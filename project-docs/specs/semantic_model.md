@@ -50,7 +50,9 @@ D-CSY-3 and D-CSY-4 stay open. The owner answered D-CSY-1 with yes on
 intelligence rung 3 (task 4166).
 
 **SEM-13e (task 4509):** §10.10 holds its design, with three slices:
-SEM-13e-1, SEM-13e-2 and SEM-13e-3. None of the three is built.
+SEM-13e-1, SEM-13e-2 and SEM-13e-3. SEM-13e-1 (task 4576) is BUILT, dark,
+with no caller: `read_shape`, the compare and the keyword `again`.
+SEM-13e-2 and SEM-13e-3 are not built.
 
 So rungs 1 and 2 are ACTIVE. The
 slices of rung 3 that need no D-CSY answer are ACTIVE too. SEM-14 is ACTIVE
@@ -669,7 +671,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-13b** | 3 | **BUILT dark (task 3836).** The profiler, step 3 of §4.2: the decide step. A `connection.` prefix and the feature `connection.map_model`, with its own day counter. The payer is the `connected_by` member. The `ai` section gets the chosen closed words. The decisions, the state, the questions, the cost and the code anchors are in §10.7 | `gateway/decide_features.py` (a new `Prefix`), `gateway/connections/profiler.py`, `gateway/connections/profiler_decide.py` (new), `crm_sync/map_pipeline.py` (a `namespace` keyword only) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, and the mode of `connection.map_model` | `test_connection_profiler.py` (extended, with the decide call faked), `test_decide_seam.py`, `test_connection_semantic_model_r8.py` (one case). The mutation of each is in §14 | SEM-13a |
 | **SEM-13c** | 3 | The scripted profiler eval (task 3837): **review gap 5**, with synthetic servers, split into a tune set and a sealed held-out set, with a committed baseline. No model arm and no live eval. The scope and the checks are in §10.8 | `evals/semantic/profiler/` (new), `tests/unit/test_profiler_eval_scripted.py` (new) | LOW (eval only). An edit under `apps/services/`, under `packages/` or of `splits.py` or `compare.py` makes it HIGH, and the build stops | none | `test_profiler_eval_scripted.py`. It reuses `splits.py` and `compare.py` of task 3649, which are on `main` since `8e421b4abb` (PR 2589) | SEM-13b |
 | **SEM-13d** (task 4508) | 3 | A map from a normalised key of the body back to the source field. **Not ready: it needs a design section first.** The raw name has no place in the body today (§10.4), and a raw name can hold a figure that §10.5 drops (rule 6). The design says where the map lives, what reads it (SEM-15 or the read tool) and its fence | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-13c |
-| **SEM-13e-1** (task 4576) | 3 | `read_shape`, the compare and the keyword `again`. A start that is not the admin's never spends on a shape with a saved row. §10.10 | `connections/semantic_model.py`, `profiler.py`, `profiler_decide.py`, `evals/semantic/profiler/world.py` | HIGH (credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | B1 to B5 of §10.10, in `test_connection_profiler.py`, `test_connection_semantic_model_r8.py` and `test_semantic_shape_only.py` | SEM-13b |
+| **SEM-13e-1** (task 4576) | 3 | **BUILT dark (task 4576).** `read_shape`, the compare and the keyword `again`. A start that is not the admin's never spends on a shape with a saved row. §10.10 | `connections/semantic_model.py`, `profiler.py`, `profiler_decide.py`, `evals/semantic/profiler/world.py` | HIGH (credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | B1 to B5 of §10.10, in `test_connection_profiler.py`, `test_connection_semantic_model_r8.py` and `test_semantic_shape_only.py` | SEM-13b |
 | **SEM-13e-2** (task 4577) | 3 | An entity with the same shape as its base row keeps its `ai` items, and asks nothing. An admin press asks each entity with no `ai` item. §10.10 | `connections/semantic_model.py` (`read_row`), `profiler_decide.py`, `profiler.py`, `evals/semantic/profiler/world.py` | HIGH (credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | B6, B7 and B7b of §10.10, and `read_row` in the cases of B3 and B4 | SEM-13e-1 |
 | **SEM-13e-3** (task 4509) | 3 | The job `connection.profile`, its producers, the weekly seed and the spend rules. The demo of task 4166 needs it, with SEM-15. §10.10 | `connections/profile_job.py` (new), three routes, `main.py`, `docs/job_queue.md` | HIGH (credits, member routes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `JOB_QUEUE` | B8 to B13 of §10.10 | SEM-13e-2 |
 | **SEM-14** | 3 | The model's summary is one input of `server_brief`, with its own header and cap, stable for a version. It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
@@ -1067,12 +1069,10 @@ It also holds no count and no date, because a new record changes a count and
 does not change the shape. `save_draft` takes it, because `_HASH` allows 16 to
 128 hex characters.
 
-So an unchanged shape gives the same hash. Until SEM-13e-1 (task 4576)
-merges, `profile` reads `semantic_model.read_approved`, and it saves no
-draft when the approved `shape_hash` is the same. SEM-13e-1 replaces that
-call with `semantic_model.read_shape`, and `profile` then calls no
+So an unchanged shape gives the same hash. `profile` reads
+`semantic_model.read_shape` (SEM-13e-1, task 4576), and it calls no
 `read_approved`. Any saved row with the same `shape_hash` stops the draft,
-except under the rule of `again` (§10.10). SEM-13e-1 changes the fixture
+except under the rule of `again` (§10.10). SEM-13e-1 changed the fixture
 fakes and three tests of `test_connection_profiler.py`, which §10.10 names.
 Fences in
 `test_connection_profiler.py`:
@@ -1533,19 +1533,16 @@ decision below binds this slice. None of them changes §4.2.
    step asks no question a second time in one run. An admin's "Read it
    again" is a new run (§10.10). A second ask of `map_pipeline` sends
    sample values, and this step sends no value.
-9. **The join with `profile`.** Until task 4576 merges, the code reads
-   `read_approved`. The step runs only when the shape differs from the
-   approved version. SEM-13e-1 replaces that read with `read_shape`, and
-   `profile` then calls no `read_approved`. The step runs only when no saved
-   row has the shape, or under the rule of `again` (§10.10).
+9. **The join with `profile`.** The code reads `read_shape` (SEM-13e-1,
+   task 4576), and `profile` calls no `read_approved`. The step runs only
+   when no saved row has the shape, or under the rule of `again` (§10.10).
    The code body must also pass the local checks:
    `shape_only` and the size cap `BODY_BYTES_MAX`. A code body that fails
    a check asks nothing, and the writer refuses it. The `ai` items can
    make the body fail. Then the run saves the code draft with an empty
    `ai` section, and the reason is `ai_dropped`. The step runs with no
    tenant session open (R5). So `profile` uses two short
-   sessions in place of one. The first reads `read_approved`, and from task
-   4576 `read_shape`. The step runs
+   sessions in place of one. The first reads `read_shape`. The step runs
    with no session. The second session calls `save_draft`.
 10. **A stop in the run.** A cap, the day counter, a cool-down or no
     answer stops the step. The run still saves the draft, with the `ai`
@@ -1606,19 +1603,15 @@ The reason `failed` keeps the items that came back before the fault.
 (`CATALOGUE_TOKENS`). One org costs at most 40 requests (`DAILY_REQUESTS`) in
 one UTC day, on the key of the step.
 
-Until SEM-13e-1 (task 4576) merges, the code reads `read_approved`, so an
-unchanged shape costs 0 only when an approved version exists. SEM-13e-1
-replaces that read with `read_shape`, so a shape with a saved row costs 0,
-except an admin's press under the rule of `again`. §10.10 lists the spend
+The code reads `read_shape` (SEM-13e-1, task 4576), so a shape with a
+saved row costs 0, except an admin's press under the rule of `again`. §10.10 lists the spend
 paths that stay.
 
 **Known limits.**
 
-- One run asks about at most 12 entities, in the body order. Until
-  SEM-13e-1 (task 4576) merges, a next run of a shape that nobody approved
-  asks about the same entities again. Then a shape with a saved row asks
-  only under the rule of `again`. SEM-13e-2 skips a reused entity before
-  the count of 12 (§10.10).
+- One run asks about at most 12 entities, in the body order. A shape with
+  a saved row asks only under the rule of `again` (SEM-13e-1, task 4576).
+  SEM-13e-2 skips a reused entity before the count of 12 (§10.10).
 - `shadow` logs counts and request ids only, and writes no answer. So a
   run in `shadow` gives little to judge. From SEM-13e-1, `shadow` asks once
   for each shape (§10.10). The review of the flip judges from the `decide`
@@ -2103,8 +2096,9 @@ names its mutation.
 
 ### 10.10 SEM-13e in detail: the trigger
 
-**Status.** A design, not built. Its file and line anchors match the code of
-`f7c5f60f88` (2026-11-30). It adds no D-number and no migration. The SEM-13e
+**Status.** SEM-13e-1 is BUILT, dark, with no caller (task 4576). SEM-13e-2
+and SEM-13e-3 are a design, not built. Its file and line anchors match the
+code of `f7c5f60f88` (2026-11-30). It adds no D-number and no migration. The SEM-13e
 rows of §10.2 and the SEM-13e blocks of §14 point here. Paths are under
 `apps/services/gateway/gateway/` unless they say otherwise.
 
@@ -2118,7 +2112,7 @@ shape that has a saved row.
 
 | Slice | Outcome | Gate · order |
 |---|---|---|
-| SEM-13e-1 | `read_shape`, the compare and its fences. No queue | AGENT-SAFE dark. Dispatchable now |
+| SEM-13e-1 | `read_shape`, the compare and its fences. No queue | AGENT-SAFE dark. BUILT (task 4576) |
 | SEM-13e-2 | An entity with the same shape as its base keeps its `ai` items | AGENT-SAFE dark. After SEM-13e-1 |
 | SEM-13e-3 | The job, the producers, the weekly seed and the spend rules | AGENT-SAFE dark. After SEM-13e-2. It runs only with `JOB_QUEUE` on |
 | The flips | `CONNECTION_MODEL_ORGS`, the mode of `connection.map_model`, `JOB_QUEUE` | OWNER-GATE |
@@ -2202,7 +2196,8 @@ first session. A row ends the run `same`, with no decide call and no row.
 
 The run asks again only when `again` is true, the mode is `on` and the base
 row has `made_by` `code`. An ask with no `ai` item writes no row and ends
-`same`. So shapes A, B and then A again ask nothing the third time.
+`same`. An ask that ends `ai_dropped` has no `ai` item too. So shapes A, B
+and then A again ask nothing the third time.
 
 **Why a row rule in SEM-13e-1.** A run that a cap or a cool-down stopped keeps
 the `ai` items that came back, so its row has `made_by` `ai` (§10.7 decision
@@ -2292,6 +2287,9 @@ a run and 40 an org and day.
   with `made_by` `ai`. Until SEM-13e-2, that row asks nothing again, also on
   an admin press, and so do entity 13 and later. From SEM-13e-2, an admin
   press asks each of its entities with no `ai` item.
+- A run that asks and saves no row spends again at its next start of any
+  kind. Two causes are a refused model call after the decide step and a
+  fault of the handler.
 
 **Done when (each check is a test that can fail).**
 

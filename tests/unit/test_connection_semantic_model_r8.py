@@ -30,7 +30,12 @@ the phase-4 rehearsal (no superuser, no BYPASSRLS), with two organizations:
     false, and its body passes ``shape_only``;
 12. (SEM-13b) with the decide step in ``on`` and a FAKE decide call, a
     draft of the profiler saves its ``ai`` items through ``save_draft``,
-    with ``made_by`` ``ai``, and its body passes ``shape_only``.
+    with ``made_by`` ``ai``, and its body passes ``shape_only``;
+13. (SEM-13e-1) ``read_shape`` gives the highest row of a hash in any
+    state: an old draft below the approved version, an archived row, and a
+    newer ``ai`` draft before an approved row (B1b, B2). It gives None for
+    another hash, another connection, another org and the flag off (B3).
+    A second profiler run of one shape ends ``same`` with no row (case 11).
 
 A hermetic fake agrees with any SQL that it gets, so none of this could be
 proved without the database.
@@ -633,6 +638,12 @@ async def test_11_a_profiler_draft_saves_through_the_writer(db, monkeypatch) -> 
     assert body["ai"] == {} and shape_only(body) is None
     assert {f["key"]: f["type"] for f in body["code"]["fields"]} == {
         "Custom_Field_1_0": "integer", "Voucher_Date": "date"}
+    # SEM-13e-1: a second run of the same shape reads the draft through the
+    # real ``read_shape``, ends ``same`` and writes no row.
+    async with tenant_engine_scope(_app_dsn(db)):
+        again = await profiler.profile(db.org_a, cid, lister=_lister, caller=_caller)
+    assert again.outcome == profiler.SAME and again.base == "draft", again
+    assert again.shape_hash == out.shape_hash and len(_rows(db, cid)) == 1
     # An org that is not the org of the row gets no profile and no row.
     async with tenant_engine_scope(_app_dsn(db)):
         other = await profiler.profile(db.org_b, cid, lister=_lister, caller=_caller)
@@ -747,3 +758,86 @@ async def test_12_a_profiler_draft_with_ai_items_saves_through_the_writer(
          "text": "It is the main business date of a record."}]
     assert day.store == {
         f"cc:{db.org_a}:connection_map_model:requests:{mp._utc_date()}": "1"}
+
+
+# ── 13. read_shape (SEM-13e-1, §10.10) ──────────────────────────────────────
+
+_HASH_B = "ab" * 32
+_HASH_C = "cd" * 32
+
+
+def _ai_body() -> dict[str, Any]:
+    """A shape-only body with one ``ai`` item, so ``made_by`` is ``ai``."""
+    from gateway.crm_sync import catalogue as cat
+
+    body = _body()
+    item = {"key": "Sales", "purpose": "invoice"}
+    body["ai"] = {"entities": [{**item, "text": cat.ai_description("entities", item)}]}
+    return body
+
+
+def _shape(row: Any) -> tuple | None:
+    return None if row is None else (row.version, row.state, row.made_by)
+
+
+async def test_13_b1b_read_shape_finds_an_old_draft_below_the_approved_version(db) -> None:
+    """B1b. Hash A is on the draft v1, below the approved v2 of hash B.
+    Mutation: read only the drafts above the approved version, and this
+    fails."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH_B, False)
+    await _call(db, db.org_a, "approve", cid, 2, "admin")
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (1, "draft", "code")
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH_B)) == (
+        2, "approved", "code")
+
+
+async def test_13_b1b_read_shape_finds_an_archived_row(db) -> None:
+    """B1b. Hash A is on the archived v1. Mutation: read only the drafts
+    above the approved version, and this fails."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH_B, False)
+    await _call(db, db.org_a, "approve", cid, 2, "admin")
+    assert [r[2] for r in _rows(db, cid)] == ["archived", "approved"]
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (
+        1, "archived", "code")
+
+
+async def test_13_b2_read_shape_gives_the_newer_ai_draft_not_the_approved_row(db) -> None:
+    """B2. An approved code-only v1 and a newer ``ai`` draft v2 share a hash.
+    Mutation: prefer the approved row, and this fails."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    await _call(db, db.org_a, "save_draft", cid, _ai_body(), _HASH, False)
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (2, "draft", "ai")
+
+
+async def test_13_b3_read_shape_gives_the_highest_row_of_its_hash_and_none_else(
+        db, monkeypatch) -> None:
+    """B3, as the app role. Mutations: drop the hash, the connection or the
+    flag check of the read, and its case fails. Drop the policy, and the
+    writer and the read of org A fail (no policy under FORCE RLS denies each
+    row). The ``_BOUND_ORG`` filter has its source case in
+    ``test_semantic_shape_only.py``."""
+    from acb_common import get_settings
+
+    cid = _connection(db, db.org_a)
+    other = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH_B, False)
+    # The highest row of the hash, in org A.
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (2, "draft", "code")
+    # Another hash.
+    assert await _call(db, db.org_a, "read_shape", cid, _HASH_C) is None
+    # Another connection of the same org.
+    assert await _call(db, db.org_a, "read_shape", other, _HASH) is None
+    # Another org.
+    assert await _call(db, db.org_b, "read_shape", cid, _HASH) is None
+    # The flag off for org A.
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", db.org_b, raising=False)
+    assert await _call(db, db.org_a, "read_shape", cid, _HASH) is None
