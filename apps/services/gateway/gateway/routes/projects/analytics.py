@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import math
+import uuid
 from collections.abc import Iterable
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -1685,6 +1686,10 @@ def history_where(scope_sql: str, vis: Any) -> str:
     )
 
 
+#: SF-9. The largest row offset that the stage times read sends.
+_MAX_OFFSET = 2**62
+
+
 @router.get("/analytics/stage-times")
 async def stage_times_of_tasks(
     project_id: str | None = None,
@@ -1708,6 +1713,15 @@ async def stage_times_of_tasks(
 
     if not agent_map_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
+    if project_id is not None:
+        # An id that is not a uuid names no project. Without this check the
+        # database refuses the cast, and the answer is a 500.
+        try:
+            project_id = str(uuid.UUID(project_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Project not found") from exc
+    # A page past the last one is empty. The cap keeps the offset in a bigint.
+    offset = min((page.page - 1) * page.page_size, _MAX_OFFSET)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         where = history_where(await scope_clause(db, vis, project_id, include_subtree), vis)
@@ -1717,8 +1731,7 @@ async def stage_times_of_tasks(
         ids = [str(r.id) for r in (await db.execute(
             text(f"SELECT t.id FROM pm_tasks t WHERE {where}"
                  " ORDER BY t.created_at DESC, t.id LIMIT :limit OFFSET :offset"),
-            {**params, "limit": page.page_size,
-             "offset": (page.page - 1) * page.page_size},
+            {**params, "limit": page.page_size, "offset": offset},
         )).fetchall()]
         times = await task_stage_times(db, ids)
     return {

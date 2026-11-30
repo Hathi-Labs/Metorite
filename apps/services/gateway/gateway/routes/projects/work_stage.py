@@ -631,7 +631,10 @@ def stage_times(
     Nothing is guessed. A time that no record proves is null with a reason of
     :data:`TIME_REASONS`. The read never uses ``updated_at``,
     ``checks_fetched_at`` or ``landing_at``, because each one is written again
-    later. An entry later than the pass reads null, "no record"."""
+    later. An entry later than the pass reads null, "no record". So does a
+    ``record`` time that is later than the pass of a LATER stage, for example a
+    pull request that a person linked after its merge. So two ``record`` passes
+    never run backwards."""
     firsts: dict[str, list[Any]] = {"verify": [], "review": [], "ci": [], "merge": []}
     for child in child_firsts:
         stage = _child_stage(child)
@@ -668,12 +671,20 @@ def stage_times(
         passed["live"] = _time(_get(record, "live_at"))
 
     out = []
-    for stage in STAGES:
+    ceiling = float("inf")  # the earliest pass of the stages after this one
+    for stage in reversed(STAGES):
         entry, end = entered[stage], passed[stage]
-        if entry[0] and end[0] and _sort_key(entry[0]) > _sort_key(end[0]):
+        if end[0] and _sort_key(end[0]) > ceiling:
+            end = _time(None)
+        if entry[0] and (
+            (end[0] and _sort_key(entry[0]) > _sort_key(end[0]))
+            or (entry[1] == "record" and _sort_key(entry[0]) > ceiling)
+        ):
             entry = _time(None)
+        if end[0]:
+            ceiling = min(ceiling, _sort_key(end[0]))
         out.append(dict(zip(STAGE_TIME_KEYS, (stage, *entry, *end), strict=True)))
-    return out
+    return out[::-1]
 
 
 async def task_stage_times(db: Any, task_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:

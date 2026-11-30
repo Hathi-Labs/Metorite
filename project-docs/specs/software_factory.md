@@ -857,12 +857,14 @@ wrote about the fact. `claim` is the time of a record that an agent reported.
 | ci | The first `github_action` or `ci_local` job (`claim`) | `no event time` when GitHub says the checks pass, else `no record` |
 | merge | The first `merge_queue` job (`claim`) | The first `merged_at` (`record`). `no event time` when a merged reference holds none |
 | release | `no record` | `released_at` of the release record (`record`), else `no release record` |
-| live | `no record` | `live_at` of that record (`record`) |
+| live | `no record` | `live_at` of that record (`record`). With no record, `no release record`. With a null `live_at`, `no record` |
 
 The rules:
 
 - Only a GitHub record or the release record passes a stage, as in SW-119.
 - An entry that is later than the pass reads null, `no record`.
+- A `record` time that is later than the pass of a later stage reads null,
+  `no record`. So two `record` passes never run backwards.
 - The read never uses `updated_at`, `checks_fetched_at`, `landing_at` or the
   `since` of SW-119. Each one can be written again later.
 - The earliest record counts, so the read has no newest-first cap.
@@ -870,6 +872,10 @@ The rules:
   GitHub opened the pull request.
 - Only the GitHub App path writes `merged_at`. With no App, merge pass reads
   `no event time`.
+- Release and live read the first release record that lists a merged pull
+  request, as SW-119 does. When an earlier release stored no record, the time is
+  the one of the later release.
+- A bad `project_id` gives 404. A page past the last one is empty.
 
 **AMR-14 and AMR-15 use `record` times only for a flow figure.** A `claim` time
 shows as a claim, never as a proved time.
@@ -1291,7 +1297,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | No second vector store: tasks use `pm_task_vectors` only, and only `task_vectors.py` names it | `test_no_second_vector_store_for_tasks` in `tests/unit/test_task_vectors.py` | Binds now |
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | `find_similar_tasks` filters by visibility in SQL in each layer and in its answer, embeds nothing for an agent and nothing with a session open, and its route is dark | `tests/unit/test_similar_tasks.py`, `tests/unit/test_similar_tasks_r8.py` | Binds now |
-| Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
+| Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-15 to SF-19, SF-21 |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |

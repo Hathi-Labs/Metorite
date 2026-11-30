@@ -162,6 +162,20 @@ def test_an_entry_later_than_the_pass_is_not_a_time() -> None:
     assert found["merge"] == none() + at(20)
 
 
+def test_a_record_pass_never_runs_backwards() -> None:
+    """A pull request linked after its merge: the link time is not the time
+    that build passed. A claim keeps its time, and it is marked as a claim."""
+    found = by_stage(ws.stage_times(
+        build_started=t(40), child_firsts=[first(50, label="verifier")],
+        refs=[ref("merged", 500, merged=20)],
+        releases=[{"pull_requests": [PR], "released_at": t(30), "live_at": t(31)}]))
+    assert found["build"] == none() + none()
+    assert found["merge"] == none() + at(20)
+    assert found["release"] == none() + at(30)
+    assert found["live"] == none() + at(31)
+    assert found["verify"][:3] == at(50, "claim")
+
+
 def test_a_release_record_of_an_unmerged_reference_passes_nothing() -> None:
     releases = [{"pull_requests": [PR], "released_at": t(30), "live_at": None}]
     assert by_stage(ws.stage_times(refs=[ref("open", 4)], releases=releases))[
@@ -377,10 +391,29 @@ class TestTheRead:
         one = await _get(w, w.admin_a, ROUTE + parent["id"] + "&page_size=1")
         two = await _get(w, w.admin_a, ROUTE + parent["id"] + "&page_size=1&page=2")
         assert one.json()["total"] == two.json()["total"] == 2
-        assert set(_rows_by_task(one)) | set(_rows_by_task(two)) == {top, below}
+        # The newest task comes first.
+        assert [r["task_id"] for r in one.json()["rows"]] == [below]
+        assert [r["task_id"] for r in two.json()["rows"]] == [top]
         portfolio = await _get(w, w.admin_a, "/projects/analytics/stage-times")
         assert {top, below} <= set(_rows_by_task(portfolio))
         assert portfolio.json()["project_id"] is None
+
+    @pytest.mark.parametrize(("query", "status", "rows"), [
+        ("?project_id=not-a-uuid", 404, None),
+        ("?project_id=", 404, None),
+        ("?page=1000000000000000000", 200, 0),
+        ("?page=9223372036854775807&page_size=100", 200, 0),
+        ("?page=0", 422, None),
+        ("?page_size=100000", 422, None),
+    ])
+    async def test_a_bad_input_never_gives_a_500(self, w, query, status, rows):
+        p, org = w.p, w.p.org_a
+        proj = b.project(p, org, OWNER_A, grant="org")
+        b.task(p, org, OWNER_A, proj, title="SF-9 bad input")
+        answer = await _get(w, w.admin_a, "/projects/analytics/stage-times" + query)
+        assert answer.status_code == status, answer.text
+        if rows is not None:
+            assert len(answer.json()["rows"]) == rows
 
     async def test_the_flag_off_answers_404(self, w, monkeypatch):
         """T6."""
