@@ -871,6 +871,9 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: gateway, behind one card, and says open_world=False.
 #: 2026-11-11 (SW-43c): change_agent_answer joined. It changes the member's own answer to
 #: an agent through the gateway, behind one card, and says open_world=False.
+#: 2026-11-30 (WS-SF SF-2): find_similar_tasks (a read) joined. It reads one gateway route,
+#: and writes nothing. The route sends a text search only to the metered tier-embed
+#: model of the Console. The tool says open_world=False.
 COVERED_PROJECTS_TOOLS = frozenset({
     "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
@@ -896,7 +899,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "file_tasks",
     "file_access_ls", "file_access_read", "file_access_read_lines",
     "file_access_replace", "file_access_replace_lines", "file_access_write",
-    "find_conflicts", "find_tasks", "fit_for_task", "get_plan",
+    "find_conflicts", "find_similar_tasks", "find_tasks", "fit_for_task", "get_plan",
     "intake_queue", "link_tasks", "link_tasks_batch", "list_tasks",
     "make_document", "make_report", "mark_notifications_read", "merge_tags", "merge_tasks",
     "move_project", "convert_folder_to_project",

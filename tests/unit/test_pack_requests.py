@@ -185,6 +185,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_view": ("delete my saved view Overdue",),
     "grant_access": ("give Ravi project access",),
     "intake_queue": ("show my intake queue",),
+    # WS-SF SF-2: a pasted report, with no word of intake.
+    "find_similar_tasks": ("is this a known bug? the pump at plant 7 leaks oil",
+                           "was this reported before? the login page shows a blank screen"),
     "mark_notifications_read": ("mark my notifications as read",),
     "merge_tags": ("merge the task tags urgent and asap",),
     "my_areas": ("list my areas",),
@@ -304,6 +307,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_list_approvals": ("list the pending approvals of studio apps",),
     "studio_approve": ("approve version 2 of the studio app for the org",),
     "studio_reject": ("reject version 2 of the studio app",),
+    # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
+    "studio_view_manage": ("save this view of my studio app",
+                           "share the view with my team in the studio app",
+                           "delete the view of my studio app"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
