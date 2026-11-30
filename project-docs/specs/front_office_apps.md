@@ -8,7 +8,7 @@
 
 **Anchor.** `origin/main` at `76d209444f`, read on 2026-11-30. **V** = verified on `main`, with a path. **P** = planned, with a row or a task. A row state in this spec is a pointer. The owning spec holds the state of record.
 
-**D-number.** `main` holds D238. The branch `ea18e-mt-fddfa15d` holds D239, and the branch `ppl-spec-mt-8fb5c672` holds D240. This spec takes D241. Re-check the number at merge, because the first merge wins.
+**D-number.** `main` holds D239 (merged on 2026-11-30), and the branch `ppl-spec-mt-8fb5c672` holds D240. This spec takes D241. Re-check the number at merge, because the first merge wins.
 
 **The source.** The pilot clinic use case (task 4414) is a clinic in India with one doctor and many patients abroad. This spec cites its sections as "UC §n" (§1 to §15). The repo holds no copy of it, and no detail that names the clinic or a person. §2.1a holds the facts of the use case that the acceptance needs, and none of them names anybody.
 
@@ -267,7 +267,9 @@ The trial amends the founder decision of July 2026 in `whatsapp_message_manager.
 | **Prerequisite** | Task 701 (MT-1g) moves the files off the disk of the box and out of the BYTEA column of `studio_record_files` (10 MB cap, `infra/postgres/523_studio_record_files.sql`) |
 | **Upload size** | The largest file follows the plan of the seat (the Limit row of `seat_plans.md` §6, PLN-14) |
 
-**Storage packs.** Each tier keeps its allowance: 30 GB, 250 GB or 1 TB per seat, pooled per org (`seat_plans.md` §3.1, PLN-15, task 1326). An org may BUY packs on top of it. The sale goes through the one billing seam (PLN-1) and the entitlement intersect. A pack raises the storage Limit of the org (`seat_plans.md` §6), so it adds no fourth mechanism. `seat_plans.md` PLN-51 holds the row.
+**Storage packs.** Each tier keeps its allowance: 30 GB, 250 GB or 1 TB per seat, pooled per org (`seat_plans.md` §3.1, PLN-15 of epic 1273). Its task 1326 is not verified on the board.
+
+An org may BUY packs on top of it. The sale goes through the one billing seam (PLN-1) and the entitlement intersect. A pack raises the storage Limit of the org (`seat_plans.md` §6), so it adds no fourth mechanism. `seat_plans.md` PLN-51 holds the row.
 
 | Pack, per org | A month | A year |
 |---|---|---|
@@ -835,6 +837,8 @@ Run the R8 database first: `bash scripts/dev_db.sh`, then `eval "$(bash scripts/
 
 Each slice below adds a migration. It takes its number at build time and re-checks it at merge (R1). Each step is expand first: a new table or a nullable column with a default, so the code of the release before still runs. A contract step comes in a later release. Each new table is tenant-scoped with FORCE ROW LEVEL SECURITY (R5).
 
+A hand-off slice with a migration (FO-8, FO-13, FO-16 and the other hand-offs) follows the R6 note of its owning row.
+
 | Slice | Expand | Contract, in a later release |
 |---|---|---|
 | FO-2 | The booking tables, with a nullable link to `calendar_entries` | None planned |
@@ -856,7 +860,7 @@ Each slice below adds a migration. It takes its number at build time and re-chec
 
 ## 11. Spec defects found
 
-This PR fixes item 1 with D241 and the board text of item 9. It marks the ids of items 7 and 10 as not verified, and it deletes none of them. The others stay as findings for the board.
+This PR fixes item 1 with D241 and the board text of item 9. It keeps the ids of item 7, marked not verified, and it maps the ids of item 10. It deletes no id. The others stay as findings for the board.
 
 | # | Defect | Evidence | The fix it needs |
 |---|---|---|---|
@@ -875,11 +879,11 @@ This PR fixes item 1 with D241 and the board text of item 9. It marks the ids of
 | 13 | `workflows_app.md` §1.4 still says that Metorite is an internal tool with no marketplace | `workflows_app.md` §1.4, D15, D207 | Refresh §1.4 in FO-25 |
 | 14 | Tasks 4403, 4404 and 4405 have no spec that names them | `workflows_app.md` | FO-25 |
 | 15 | `workflows_app.md` §13.4 refuses a `call_api` node, but `http.request` is built and calls any public host | `routes/workflows/tools.py` near lines 101 and 252 | D241.10: FO-62 restricts it to an allow list for each org |
+| 16 | `whatsapp_assistant_channel.md` §19.2 fact 6 gives only "per-message pricing" for a group | Meta's group pricing page, read on 2026-11-30 | FO-43 brings fact 6 up to date (§2.7) |
 | 17 | Task 2442 and story 8 of epic 2650 keep the participant test for a post | The board, 2026-11-30 | D241.6 amends both, with limits (a) to (e) of §2.7. FO-43 brings the task text up to date |
 | 18 | Rule 7 of epic 2732 reads "It is not an EMR" | The board, 2026-11-30 | D241.1 amends it. The CRM keeps the contact, and K9 keeps the record |
 | 19 | D24a keeps 2048 px only, and D24d (task 3347) caps a video at 100 MiB | `ai_studio_rows/D24a.md`, `ai_studio_rows/D24d.md` | D241.7 amends both. The original stays at full resolution, and the re-encode is the display copy. The largest file follows the plan: 100 MB, 1 GB or 5 GB (`seat_plans.md` §3.1, PLN-14) |
 | 20 | The brief of 2026-11-02 on epic 477 asked for Apollo search, and CRX-10d restored enrichment | The board, 2026-11-30 | Under Q3 (D241.9), the enrichment of an INBOUND lead stays. A prospect SEARCH in Apollo for cold outreach is out. metorite-78 confirms this reading with the owner |
-| 16 | `whatsapp_assistant_channel.md` §19.2 fact 6 gives only "per-message pricing" for a group | Meta's group pricing page, read on 2026-11-30 | FO-43 brings fact 6 up to date (§2.7) |
 
 ---
 

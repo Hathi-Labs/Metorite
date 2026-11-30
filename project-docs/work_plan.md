@@ -6638,6 +6638,22 @@ This decision flips no flag. Health data in a clinic app still waits on D174.6 a
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D238 entries exist. D238.1 gets the fence of ERW-3, which pins the set of rule action types. The other points are advisory until their rows build. Each row names its fence.
 
+### D239 — An agent may name the person that its question is for. The circle, an owner, an admin or a manager may be named, and the named person may answer (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29 at 20:48 UTC, on task 4346, answer `d44d9e1d`. The owner reported that a question in which an agent asks the owner to approve shows under "Everyone" and not under "For me".
+
+```text
+"Circle, plus the owner, admins and managers. The named person may answer."
+```
+
+1. **D239.1: `for` on `ask_on_task`.** An agent may name one person that a question is for. The person must be an active member of the org who can open the task. The person must also be in the circle of the task, or hold the role owner, admin or manager. The circle is the run's member, the creator, the assignees, the watchers and the lead. This amends AP-Q10 of `waiting_on_me.md`, which allowed the circle only.
+2. **D239.2: the named person may answer.** The person joins the answer set of D-EA-14 for that question. "For me" lists it for them with `why` `asked_you`, first in the order, and they get the bell. This amends D-EA-14 (`external_agent_access.md` §6 and §12.8) and the invariant of `agent_coordination.md` §3.10.2.
+3. **D239.3: ship it on the lists of today (Q-C).** AP-16 ships on "For me", "Waiting on me" and My Day now, before AP-15. The later Waiting seam (AP-15, AP-1b) reads the same field.
+
+This decision flips no flag. The read routes and the bell of the named person stay dark behind `AGENT_QUESTIONS_ORGS`. The field `for` and its check stay live.
+
+Fence: `tests/unit/test_agent_ask_for_r8.py` (AP-16). `tests/unit/test_decision_ids.py` fails when two D239 entries exist.
+
 ### D241 — Front office apps: a clinic keeps its medical records in Metorite, the Clinic preset includes the patient record, and WS-FO plans the first App Store apps and workflow parity (2026-11-30)
 
 Owner directive, 2026-11-30, in chat, on task 4414. Owner spec: `specs/front_office_apps.md` (WS-FO, epic task 4425). The source is the pilot clinic use case of task 4414.
@@ -6705,7 +6721,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
 
 This decision flips no flag. It amends Q-CHT-6, CH-TEAM-4 item 5, the D24a and D24d rows, D122.2 and D206.1 only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
 
-**Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D238, the branch `ea18e-mt-fddfa15d` held D239 and the branch `ppl-spec-mt-8fb5c672` held D240.
+**Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D239 (AP-16, task 4346), and the branch `ppl-spec-mt-8fb5c672` held D240.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D241 entries exist. `tests/unit/test_doc_names_resolve.py` fails when the spec name does not resolve. `specs/front_office_apps.md` §2.7 and §9 name a planned test file for each rule. The rest is advisory until the rows of WS-FO build (R7).
 
