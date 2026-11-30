@@ -591,7 +591,8 @@ STAGE_TIME_KEYS: tuple[str, ...] = (
 _BUILD_START_SQL = f"""
 SELECT r.task_id, min(r.started_at) AS first_at
   FROM pm_agent_runs r
- WHERE r.task_id = ANY(CAST(:ids AS uuid[]))
+ WHERE r.task_id IS NOT NULL
+   AND r.task_id = ANY(CAST(:ids AS uuid[]))
    AND r.organization_id = {BOUND_ORG_SQL}
  GROUP BY r.task_id
 """
