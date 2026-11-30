@@ -223,8 +223,10 @@ async def infer_speaker_names(
                 found = await _read_inputs(db, meeting_id)
         else:
             # H4: shared helper also consumed by the background transcription
-            # pipeline (`pipeline.run_transcription`, a spawned task) — no
-            # ambient tenant there; derive it from the meeting row.
+            # pipeline (`pipeline.run_transcription`, a spawned task). A browser
+            # upload's task sees the member's bound tenant (`create_task` copies
+            # the context). The meeting-bot ingest's task has none. Derive it
+            # from the meeting row.
             async with await _get_db() as db:
                 found = await _read_inputs(db, meeting_id)
         if found is None:

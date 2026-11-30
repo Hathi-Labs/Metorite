@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import DEFAULT_BRAND, current_brand
 
 from acb_skills import whatsapp_render as render
 
@@ -109,6 +110,11 @@ def _render_many(specs: list[dict[str, Any]], mode: str,
     request: dict[str, Any] = {"charts": specs, "mode": mode}
     if scale != 1:
         request["scale"] = scale
+    # AROH-3c: the brand word on the image. The child has no BRAND in its
+    # environment, so the request carries it. Metorite sends no key.
+    brand = current_brand()
+    if brand.key != DEFAULT_BRAND:
+        request["mark"] = brand.product_name
     payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
     if not _SLOTS.acquire(timeout=TIMEOUT_S):
         raise EngineUnavailable("the chart engine is busy")

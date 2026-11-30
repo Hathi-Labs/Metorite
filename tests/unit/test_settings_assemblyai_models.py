@@ -107,3 +107,7 @@ def test_a_configured_key_is_reported_as_configured(monkeypatch) -> None:
     monkeypatch.delenv("ASSEMBLYAI_API_KEY", raising=False)
     monkeypatch.setattr(st, "get_settings", lambda: type("S", (), {})())
     assert st._is_provider_configured("assemblyai") is False
+    # Task 625 (D58.2): a BYOK save writes the caller's store only. The page
+    # passes the providers that the caller's own org holds, never another's.
+    assert st._is_provider_configured("assemblyai", frozenset({"assemblyai"})) is True
+    assert st._is_provider_configured("assemblyai", frozenset({"deepgram"})) is False

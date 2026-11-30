@@ -38,6 +38,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from acb_auth.agent_oauth import s256
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from mcp.client.auth import OAuthFlowError
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
@@ -70,7 +71,7 @@ REDIRECT_PATH = "/api/integrations/mcp/oauth/callback"
 #: The public path of the CIMD document, on the workbench origin.
 CLIENT_METADATA_PATH = "/oauth/mcp-client.json"
 #: The name that a consent screen shows.
-CLIENT_NAME = "Metorite"
+CLIENT_NAME = branded("Metorite")
 
 #: The registration kinds that ``provider_meta.registration`` holds.
 REG_PRE_REGISTERED = "pre_registered"

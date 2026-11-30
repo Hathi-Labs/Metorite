@@ -858,11 +858,14 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # of these. PAR-11c (task 4014): the chat-files pack of org-admin comes after
     # it, and task 3970 puts agent-registry last of all, so each position moves
     # back by one more.
-    assert sf.pack_slugs()[-14:-7] == ("studio", "studio-more", "studio-approvals", PACK,
-                                      "studio-repair", "studio-apps", "studio-share"), (
+    # STU-AF10b-3 (task 3292): the view pack of the studio owner comes before the share pack.
+    assert sf.pack_slugs()[-15:-7] == ("studio", "studio-more", "studio-approvals", PACK,
+                                      "studio-repair", "studio-apps", "studio-views",
+                                      "studio-share"), (
         "after studio, so the cap drops it first")
     assert tp.owner_packs(STUDIO) == ("studio", "studio-more", "studio-approvals", PACK,
-                                      "studio-repair", "studio-apps", "studio-share")
+                                      "studio-repair", "studio-apps", "studio-views",
+                                      "studio-share")
     assert not set(fam["tools"]) & set(sf.SKILL_FAMILIES["studio-more"]["tools"])
     found = tp.PACKS[PACK]
     assert found.owner == STUDIO and found.delegation_refusal and not found.surface_slugs

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
 from acb_common import honorifics, member_actions
+from acb_common.brand import branded
 from acb_llm.context import StreamTimeout
 from acb_llm.voice import voice_prompt
 from acb_skills.card_revise import draft_digest, draft_files_digest
@@ -3814,8 +3815,8 @@ async def trash_chat_draft_live(
     if not ok:
         raise HTTPException(
             status_code=409,
-            detail=("The draft at the mailbox is not the draft that Metorite holds, or "
-                    "Metorite could not read it there. Nothing was deleted."))
+            detail=(branded("The draft at the mailbox is not the draft that Metorite holds, or "
+                    "Metorite could not read it there. Nothing was deleted.")))
     from gateway.routes.email.transport.messages import delete_message
 
     return await delete_message(draft_id, user, report=True)
