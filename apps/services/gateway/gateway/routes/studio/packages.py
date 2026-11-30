@@ -359,9 +359,10 @@ from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.studio import actions, flags, invoke
+from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
+from gateway.studio import catalog as studio_catalog
 from gateway.studio import objects_store
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
@@ -630,14 +631,13 @@ async def _require_owned(member: str, pid: str) -> None:
 
 async def _catalog() -> dict[str, str]:
     """The catalog as ``{id: class}``, for the publish check. It opens its own
-    session, so the caller runs it BEFORE the store session. A failure is 503."""
+    session, so the caller runs it BEFORE the store session. A failure is 503.
+    The loader is ``gateway/studio/catalog.py`` (SBX-5b3, §12.6 decision 18)."""
     try:
-        rows = await actions.catalog_rows()
-    except Exception as exc:
-        _log.warning("studio.packages.catalog_failed", error=type(exc).__name__)
+        return await studio_catalog.load_catalog()
+    except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
-    return {str(r["id"]): str(r["class"]) for r in rows}
 
 
 def _package_out(package: store.Package, *, manifest: bool = True) -> dict[str, Any]:

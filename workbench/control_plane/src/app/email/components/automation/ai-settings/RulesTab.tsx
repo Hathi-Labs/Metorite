@@ -36,6 +36,7 @@ import {
   exampleActionType,
 } from "./actionFormat";
 import { Empty, Field, IconAction, INPUT_BASE, INPUT_CLS, Spinner } from "./common";
+import { productName } from "@/lib/brand";
 
 /**
  * Default rule set, mirroring inbox-zero's presets. Installed on demand into the
@@ -1834,7 +1835,7 @@ function ProcessPastEmailsDialog({
         </p>
       ) : estimateFailed ? (
         <div role="alert" className="text-[11px] text-destructive px-2.5 py-2 space-y-1">
-          <p>Metorite could not count the emails in this range, so it cannot start a run yet.</p>
+          <p>{productName()} could not count the emails in this range, so it cannot start a run yet.</p>
           <Button variant="secondary" size="sm" icon="RefreshCw" onClick={() => setEstimateTry((n) => n + 1)}>
             Count again
           </Button>

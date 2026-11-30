@@ -34,6 +34,7 @@ import type {
 } from "./api";
 import { asList } from "./analyticsRead";
 import { type WaitingLine, agentLine, taskLabel, waitedFor } from "./waiting";
+import { productName } from "@/lib/brand";
 
 /** The six outcomes, in the server's order, with the rule of each. */
 export const RUN_OUTCOME_SEGMENTS: readonly { key: RunOutcome; label: string; title: string }[] = [
@@ -57,9 +58,9 @@ export const RUN_OUTCOME_SEGMENTS: readonly { key: RunOutcome; label: string; ti
   },
   {
     key: "server_closed",
-    label: "Closed by Metorite",
+    label: `Closed by ${productName()}`,
     title:
-      "Closed by Metorite: the task was done, cancelled or archived, and Metorite closed the run. The agent did not finish it, so it is no success.",
+      `Closed by ${productName()}: the task was done, cancelled or archived, and ${productName()} closed the run. The agent did not finish it, so it is no success.`,
   },
 ];
 
@@ -98,7 +99,7 @@ export const AGENT_RUN_RULES = {
   outcomes: (days: number) =>
     `The agent runs that ended in the last ${days} days, today included, by outcome. A day starts at midnight UTC. A run ends when it reaches one of the six outcomes.`,
   success: (days: number) =>
-    `Completed runs over the runs that completed, failed or were abandoned in the last ${days} days. A stop, a release and a run that Metorite closed are left out: a person chose the stop, a release gives the task back with no outcome, and a server close says nothing of the agent's work. The trend compares the ${days} days before.`,
+    `Completed runs over the runs that completed, failed or were abandoned in the last ${days} days. A stop, a release and a run that ${productName()} closed are left out: a person chose the stop, a release gives the task back with no outcome, and a server close says nothing of the agent's work. The trend compares the ${days} days before.`,
   silent: (minutes: number) =>
     `Open runs in progress on open tasks whose agent sent no activity for ${minutes} minutes or more. A run with no activity yet counts from its start. The longest silence comes first.`,
   sizes: (days: number, hours: number) =>

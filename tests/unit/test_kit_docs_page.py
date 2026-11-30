@@ -175,7 +175,9 @@ def test_the_page_would_fail_if_it_copied_a_second_line_of_the_block():
 
 def _copy_text_equals_kit(ts: str, kit: str) -> bool:
     match = re.search(r"AGENT_SETUP_TEXT = `([\s\S]*?)`;", ts)
-    return bool(match) and match.group(1) == kit
+    # AROH-3b: the copy takes the product name from the brand. The kit file is
+    # the Metorite text, so the pin reads the default brand.
+    return bool(match) and match.group(1).replace("${productName()}", "Metorite") == kit
 
 
 def test_the_copy_button_text_equals_the_kit_block():
