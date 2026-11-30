@@ -1478,6 +1478,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_spawn_subagents.py.
     spawn_subagents_orgs: str = ""
 
+    # ── Retire the specialist assistants (RSA-2, one_assistant_context.md §10.8) ──
+    #
+    # `specialists_retired_orgs` lists the organization ids, or `*` for each
+    # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
+    # (Email and Projects) in a pack-turn run. Empty means off, the default,
+    # and each tool list and persona is then byte for byte as before. The one
+    # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
+    # closed. It reads the setting on each call, so a SIGHUP reload applies a
+    # change (docs/flag_reload.md).
+    #
+    # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
+    # D4). The owner reads the evals of §10.6 for each org before a flip.
+    # Fence: tests/unit/test_specialists_retired.py.
+    specialists_retired_orgs: str = ""
+
     # ── The status-set guard in chat (WS-42 PST-4, projects_settings.md §7.1) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1783,6 +1798,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_templates_orgs
     provider_alert_orgs
     spawn_subagents_orgs
+    specialists_retired_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs

@@ -2596,14 +2596,19 @@ def _pack_left_block(agent_name: str) -> str:
     ``_apply_tool_packs`` built and the run bound after
     ``bind_artifact_context``. A delegated run drops the record, so it gets no
     line. The line is part of the context of the turn, after the cache break,
-    so the persona keeps its bytes. Never raises."""
+    so the persona keeps its bytes. Never raises.
+
+    RSA-2 (B4): beside it, ``tool_packs.retired_off_line`` names the packs of
+    a retired owner that an admin turned off. ``left_line`` gives "" when no
+    sticky pack left, so the off line is a second call, not a branch of it."""
     if agent_name != _PACK_AGENT:
         return ""
     try:
-        from acb_skills.tool_packs import PACKS_KEY, left_line
+        from acb_skills.tool_packs import PACKS_KEY, left_line, retired_off_line
         from acb_skills.write_artifact import artifact_context
 
-        return left_line(artifact_context().get(PACKS_KEY))
+        run = artifact_context().get(PACKS_KEY)
+        return " ".join(filter(None, (left_line(run), retired_off_line(run))))
     except Exception:
         return ""
 
