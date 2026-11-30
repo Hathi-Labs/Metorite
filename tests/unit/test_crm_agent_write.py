@@ -61,6 +61,7 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
 from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 
 #: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
@@ -182,6 +183,10 @@ def _setup(call: dict) -> Any:
     studio = studio_answer(call)
     if studio is not NOT_STUDIO:
         return studio
+    # P-3f (task 3956): the business rules, the saved views and the digests.
+    mine = rules_views_answer(call)
+    if mine is not NOT_MINE:
+        return mine
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -496,6 +501,21 @@ _CARD_MUST_NAME["crm_edit_field_section"] = "«More» → «Extra»"
 _CARD_MUST_NAME["crm_delete_field_section"] = "«More»"  # the section being deleted
 _CARD_MUST_NAME["crm_order_fields"] = "«Main»: «Amount» → «Deal name»"
 _CARD_MUST_NAME["crm_map_conversion_field"] = "«Zone»"  # the new target of the cell
+
+
+# P-3f (task 3956): a business rule and a saved view. Each reads first.
+_WRITE_TOOLS += ["crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view"]
+_CALLS["crm_edit_rule"] = lambda: said("save this for all: amounts are in lakh",
+                                       lambda: _M.crm_edit_rule("add", "Amounts are in lakh",
+                                                                scope="org"))
+_CALLS["crm_delete_rule"] = lambda: _M.crm_delete_rule("all-amounts-net-of-gst")
+_CALLS["crm_edit_view"] = lambda: _M.crm_edit_view("change", "deals", "Big pumps",
+                                                   search="valve")
+_CALLS["crm_delete_view"] = lambda: _M.crm_delete_view("deals", "Big pumps")
+_CARD_MUST_NAME["crm_edit_rule"] = "«Amounts are in lakh»"        # the new rule
+_CARD_MUST_NAME["crm_delete_rule"] = "«All amounts net of GST»"   # the rule that goes
+_CARD_MUST_NAME["crm_edit_view"] = "search: «pump» → search: «valve»"
+_CARD_MUST_NAME["crm_delete_view"] = "«Big pumps»"                # the view that goes
 
 
 def test_the_call_table_covers_every_write_tool() -> None:

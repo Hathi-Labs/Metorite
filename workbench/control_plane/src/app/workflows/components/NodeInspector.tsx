@@ -10,7 +10,12 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { useCallback, useMemo, useState } from "react";
 import { FALLBACK_ICON, NODE_ICON, NODE_KIND_LABEL } from "../lib/nodeVisuals";
-import { NODE_CATEGORY_STYLE, agentLabel, categoryForType } from "../lib/types";
+import {
+  NODE_CATEGORY_STYLE,
+  RETIRED_AGENT_NAMES,
+  agentLabel,
+  categoryForType,
+} from "../lib/types";
 import type {
   Catalog,
   GraphIssue,
@@ -242,9 +247,17 @@ function WaitDuration({
   );
 }
 
-/** The words of a node that names an agent that the catalog no longer offers. */
+/** The words of a node that names an agent of the old registry (`RETIRED_AGENT_NAMES`). */
 export function retiredAgentNote(offer: string): string {
   return `This step uses an assistant that Metorite retired. Replace it with ${offer}.`;
+}
+
+/**
+ * The words of a node that names another agent that the catalog does not
+ * offer: an agent of the org, or a typo (WFC-2c). Metorite did not retire it.
+ */
+export function unofferedAgentNote(offer: string): string {
+  return `This step uses an assistant that Workflows does not offer. Replace it with ${offer}.`;
 }
 
 /** A value that the inspector shows and does not let the member change. */
@@ -262,12 +275,15 @@ function ReadOnly({ label, children }: { label: string; children: React.ReactNod
 }
 
 /**
- * The fields of the AI step (WFC-2, D223 proposed).
+ * The fields of the AI step (WFC-2, D223).
  *
  * The catalog offers one agent, Ask Mira, so the step has nothing to choose:
  * it shows its name and what it does. A node that names an agent that the
  * catalog does not offer comes from a graph of before. It still runs, so the
- * inspector shows it read only, with a note that says what to do.
+ * inspector shows it read only, with a note that says what to do. The note
+ * says "retired" only for a name of the old registry (WFC-2c). When the
+ * catalog offers no agent, a node that is not retired shows the fields, with
+ * the words that the AI step did not load.
  *
  * No model field: the platform picks the model (D90). A `model` that an old
  * graph stores stays in the config, and the run still reads it.
@@ -288,10 +304,12 @@ function AgentFields({
   const offered = catalog?.agents ?? [];
   const picked = offered.find((a) => a.name === agent) ?? null;
   const offer = offered[0] ?? null;
+  const offerName = offer ? agentLabel(offer) : "Ask Mira";
   // Before the catalog loads, no node can read as retired.
-  const retired = agent !== "" && catalog !== null && picked === null;
+  const unoffered = agent !== "" && catalog !== null && picked === null;
+  const retired = unoffered && RETIRED_AGENT_NAMES.includes(agent);
 
-  if (retired) {
+  if (retired || (unoffered && offer !== null)) {
     return (
       <>
         <ReadOnly label="AI step">
@@ -301,7 +319,7 @@ function AgentFields({
           role="note"
           className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-[11px] text-foreground"
         >
-          {retiredAgentNote(offer ? agentLabel(offer) : "Ask Mira")}
+          {retired ? retiredAgentNote(offerName) : unofferedAgentNote(offerName)}
         </p>
         <ReadOnly label="Message">
           {message || <span className="text-muted-foreground">No message.</span>}

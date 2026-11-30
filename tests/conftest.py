@@ -777,7 +777,7 @@ _turn_off_the_structlog_cache()
 
 @pytest.fixture(autouse=True)
 def _reset_job_worker_stop_flag():
-    """Leave ``gateway.jobs.worker._stopping`` clear after each test.
+    """Leave ``gateway.jobs.worker._stopping`` clear before and after each test.
 
     ``stop_job_worker`` sets the module-level flag, and ``run_org`` reads it
     before each claim. A test that stops the worker and does not clear the
@@ -785,12 +785,17 @@ def _reset_job_worker_stop_flag():
     nothing. The pr-check shard runs about 700 files in one process, so that
     shows as an order-dependent failure far from its cause. The module is not
     imported here: a test that never imported it left no flag to clear.
-    Fence: ``tests/unit/test_job_worker_stop_flag_reset.py``.
+    The clear before the test also covers a flag that an import or a
+    session fixture set. Fence: ``tests/unit/test_job_worker_stop_flag_reset.py``.
     """
-    yield
     import sys
 
-    worker = sys.modules.get("gateway.jobs.worker")
-    flag = getattr(worker, "_stopping", None)
-    if flag is not None:
-        flag.clear()
+    def _clear() -> None:
+        worker = sys.modules.get("gateway.jobs.worker")
+        flag = getattr(worker, "_stopping", None)
+        if flag is not None:
+            flag.clear()
+
+    _clear()
+    yield
+    _clear()

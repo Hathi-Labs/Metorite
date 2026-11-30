@@ -92,6 +92,13 @@
     "crm_accept_best_guesses",
     "crm_undo_dismissal",
     "crm_clear_my_question_pick",
-    "crm_change_setup_answer"
+    "crm_change_setup_answer",
+    "crm_list_rules",
+    "crm_edit_rule",
+    "crm_delete_rule",
+    "crm_list_views",
+    "crm_edit_view",
+    "crm_delete_view",
+    "crm_list_digests"
   ]
 }

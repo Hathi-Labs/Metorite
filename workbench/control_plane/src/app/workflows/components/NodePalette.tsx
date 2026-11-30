@@ -5,7 +5,7 @@
  * append. Everything here comes from the served catalog (spec D7): the AI
  * step, integration actions, ready modules — never a hard-coded capability.
  *
- * The AI step is ONE entry since WFC-2 (D223 proposed): Ask Mira. The gateway
+ * The AI step is ONE entry since WFC-2 (D223): Ask Mira. The gateway
  * offers no specialist, and a dropped node takes the member's label of the
  * step, never its runtime name.
  *

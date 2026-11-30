@@ -314,7 +314,8 @@ CRM = App(
         Route("DELETE", "/crm/deals/{deal_id}/contacts/{contact_id}", "", "B",
               planned="CRM-M2d", off_door=_DOOR_WRITE),
         # ── digests ──
-        Route("GET", "/crm/digests", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        # P-3f (task 3956): the chat reads the weekly digests.
+        Route("GET", "/crm/digests", "crm_list_digests", "A", off_door=_DOOR_READ),
         # ── import ──
         Route("POST", "/crm/import/zoho", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
         # ── mapping ──
@@ -372,10 +373,12 @@ CRM = App(
         Route("GET", "/crm/questions/{question_id}/sum-check", "crm_check_question_sum", "A",
               off_door=_DOOR_READ),
         # ── rules ──
-        Route("GET", "/crm/rules", "", "A", planned="CRM-M2h", off_door=_DOOR_READ),
-        Route("POST", "/crm/rules", "", "B", planned="CRM-M2h", off_door=_SETUP),
-        Route("PATCH", "/crm/rules/{rule_id}", "", "B", planned="CRM-M2h", off_door=_SETUP),
-        Route("DELETE", "/crm/rules/{rule_id}", "", "C", planned="CRM-M2h", off_door=_SETUP),
+        # P-3f (task 3956): the read, and an add, a change and a removal, each on
+        # one card. The DELETE is on `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("GET", "/crm/rules", "crm_list_rules", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/rules", "crm_edit_rule", "B", off_door=_SETUP),
+        Route("PATCH", "/crm/rules/{rule_id}", "crm_edit_rule", "B", off_door=_SETUP),
+        Route("DELETE", "/crm/rules/{rule_id}", "crm_delete_rule", "C", off_door=_SETUP),
         Route("POST", "/crm/rules/propose", "crm_propose_rule", "B", off_door=_AI_RUN),
         Route("POST", "/crm/rules/pending/{rule_id}", "crm_answer_question", "B",
               off_door=_DECISION),
@@ -416,10 +419,12 @@ CRM = App(
         Route("POST", "/crm/verified-queries/match", "org_facts", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/verified-queries/{key}", "org_facts", "A", off_door=_DOOR_READ),
         # ── views ──
-        Route("GET", "/crm/views", "", "A", planned="CRM-M2g", off_door=_DOOR_READ, sandbox=True),
-        Route("POST", "/crm/views", "", "B", planned="CRM-M2g", off_door=_VIEW),
-        Route("PATCH", "/crm/views/{view_id}", "", "B", planned="CRM-M2g", off_door=_VIEW),
-        Route("DELETE", "/crm/views/{view_id}", "", "C", planned="CRM-M2g", off_door=_VIEW),
+        # P-3f (task 3956): the read, and a save, a change and a delete, each on
+        # one card. The DELETE is on `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("GET", "/crm/views", "crm_list_views", "A", off_door=_DOOR_READ, sandbox=True),
+        Route("POST", "/crm/views", "crm_edit_view", "B", off_door=_VIEW),
+        Route("PATCH", "/crm/views/{view_id}", "crm_edit_view", "B", off_door=_VIEW),
+        Route("DELETE", "/crm/views/{view_id}", "crm_delete_view", "C", off_door=_VIEW),
     ),
 )
 

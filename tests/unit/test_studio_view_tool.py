@@ -733,7 +733,8 @@ async def test_each_shared_write_shows_the_value_once_in_guillemets(
         assert shown["context"].count(QUOTED) == 1, shown["context"]
         assert "«status» eq" in shown["context"]
         assert ("roles let them read" in shown["context"]
-                or "only you read its name and filter" in shown["context"])  # the unshare
+                or "only you read its name and filter" in shown["context"]  # the unshare
+                or "no member after the delete" in shown["context"])  # the delete
     assert gw.writes() == []
 
 
@@ -867,6 +868,88 @@ async def test_an_unshare_card_says_only_the_owner_reads_the_filter_after_it(
     assert "every member who opens this app reads the filter" not in ctx.lower()
 
 
+async def test_a_delete_card_says_no_member_reads_the_spec_after_it(
+    gw: Gateway, card: Card,
+) -> None:
+    """Task 4393. Mutation: pass no ``deleted`` to ``_view_spec_rows`` -> red."""
+    card.answer = False
+    shared = gw.add(name="Team", shared=True)
+    await _call(op="delete", view_id=shared)
+    ctx = card.shown[0]["context"]
+    assert st._VIEW_DELETED_SPEC in ctx and QUOTED in ctx
+    assert "reads the filter values" not in ctx
+
+
+LONG = "x" * (st.MAX_VIEW_CARD_VALUE + 1)
+SMUGGLE = "a" + chr(0xE0041) + chr(0xE0101) + "b"
+
+
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("op,extra", [("delete", {}), ("update", {"shared": False}),
+                                      ("update", {"shared": False, "position": 2})])
+async def test_a_removal_of_a_shared_view_names_a_long_or_hidden_value_and_goes_on(
+    gw: Gateway, card: Card, mark: Mark, held: bool, op: str, extra: dict[str, Any],
+) -> None:
+    """Task 4393. A delete or an unshare publishes no value, so a value that is
+    too long or that holds a smuggle character shows as words, and the act goes
+    on after approved. No smuggle character reaches the card. Mutation: raise
+    ``_VIEW_VALUE_TOO_LONG`` for a removal, or run ``_smuggle_refusal`` for it -> red."""
+    mark.held = held
+    spec = {"filter": [{"field": "status", "op": "eq", "value": LONG},
+                       {"field": "owner", "op": "eq", "value": SMUGGLE}]}
+    vid = gw.add(name="Team" + chr(0xE0042), shared=True, spec=spec)
+    out = await _call(op=op, view_id=vid, **extra)
+    assert out["ok"] is True and out["decision"] == "approved", out
+    assert len(card.shown) == 1 and len(gw.writes()) == 1
+    shown = card.shown[0]
+    ctx = shown["context"]
+    assert st._VIEW_VALUE_LONG_SHOWN in ctx and st._VIEW_VALUE_HIDDEN_SHOWN in ctx
+    assert LONG not in ctx and "«ab»" not in ctx
+    assert "View: «Team»" in ctx and "1 in the name" in ctx
+    for text in (ctx, shown["title"], shown["detail"]):
+        assert not st._smuggled([("t", text)]), text
+
+
+@pytest.mark.parametrize("extra", [{"position": 2}, {"name": "Renamed"},
+                                   {"shared": False, "name": "Renamed"},
+                                   {"shared": False, "spec": {"layout": "board", "filter": [
+                                       {"field": "status", "op": "eq", "value": LONG}]}}])
+async def test_a_write_that_keeps_or_changes_a_shared_value_still_refuses_a_long_one(
+    gw: Gateway, card: Card, extra: dict[str, Any],
+) -> None:
+    """Task 4393: only a delete and a bare unshare go on. Mutation: make
+    ``_view_removal`` True for every update -> red."""
+    vid = gw.add(name="Team", shared=True,
+                 spec={"filter": [{"field": "status", "op": "eq", "value": LONG}]})
+    out = await _call(op="update", view_id=vid, **extra)
+    assert out["ok"] is False and "too long to show" in out["errors"][0]["message"]
+    assert card.shown == [] and gw.writes() == []
+
+
+async def test_a_held_chat_still_refuses_a_hidden_name_that_a_rename_keeps_shared(
+    gw: Gateway, card: Card, mark: Mark,
+) -> None:
+    """Task 4393: a change of a shared view keeps the smuggle refusal."""
+    mark.held = True
+    vid = gw.add(name="Team" + chr(0xE0042), shared=True)
+    out = await _call(op="update", view_id=vid, position=2)
+    assert out["ok"] is False and "hidden characters" in out["errors"][0]["message"]
+    assert card.shown == [] and gw.writes() == []
+
+
+async def test_the_package_owner_writes_a_shared_view_that_another_member_saved(
+    gw: Gateway, card: Card,
+) -> None:
+    """Task 4393. The route lets the package owner write any shared view
+    (``views.update_view``: ``app is None``). Mutation: refuse a shared view
+    with ``mine`` false -> red."""
+    for op, extra in (("update", {"name": "Renamed"}), ("delete", {})):
+        vid = gw.add(name="Their board", shared=True, mine=False)
+        out = await _call(op=op, view_id=vid, **extra)
+        assert out["ok"] is True and out["decision"] == "approved", out
+    assert len(card.shown) == 2 and len(gw.writes()) == 2
+
+
 async def test_a_list_leaves_the_hidden_characters_out_of_the_values(
     gw: Gateway, card: Card,
 ) -> None:
@@ -885,11 +968,24 @@ async def test_a_list_leaves_the_hidden_characters_out_of_the_values(
     "save this as a saved view", "show my saved views", "delete my saved view Overdue",
     "open my saved view Overdue", "build me a studio app for site visits", "check my emails",
     "share the file with Ravi",
+    # Task 4393: an act on "the view" with no Studio word is of another app.
+    "delete the view Overdue", "rename the view", "share this view with sales",
+    "save this view of my calendar", "make this view private", "unshare my view",
 ])
 def test_a_turn_of_another_pack_does_not_match_the_view_words(words: str) -> None:
-    """The Projects pack owns "saved view". Mutation: add "saved view" to the
-    words of this pack -> red."""
+    """The Projects pack owns "saved view". Mutation: add "saved view" or
+    "delete the view" to the words of this pack -> red."""
     assert tp.matched_layer("studio-views", words) is None, words
+
+
+@pytest.mark.parametrize("words", [
+    "save this view of my studio app", "share the studio view with my team",
+    "delete the view of my studio app", "rename the Open orders view in my studio app",
+    "list the views of the studio app", "make my studio view private",
+])
+def test_a_studio_phrasing_still_matches_the_view_words(words: str) -> None:
+    """Task 4393. Mutation: drop "view of my studio app" or "studio view" -> red."""
+    assert tp.matched_layer("studio-views", words) == "words", words
 
 
 # -- 8. the R8 twin runs in CI ----------------------------------------------------

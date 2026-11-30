@@ -9,8 +9,9 @@ sandbox broker.
 grants egress with no card, so only :func:`build_tool` calls it, and only
 after the member approves the build card. ``tests/unit/test_user_tool_build.py``
 holds that scan (``test_only_build_tool_starts_a_build_after_the_card``).
-``_tool_injection.py`` imports :func:`build_tool` and nothing else of this
-module.
+``_tool_injection.py`` imports :func:`build_tool` and :func:`run_tool`, and
+nothing else of this module. Only :func:`run_tool` calls :func:`start_run`
+(SBX-5b4).
 
 **The chat half (SBX-4b2, decisions 12 to 15).** :func:`build_tool` reads
 the gap row, shows the card, reads the gap row again, and starts the build.
@@ -64,6 +65,51 @@ fails the round (decision 20). Then
 ``packages_store.persist_tool`` writes the package, version 1 and the move
 of the gap to ``built``, in one transaction. Each refusal moves the gap to
 ``build_failed`` and persists nothing.
+
+**The run of a stored tool (SBX-5b4, task 4295).** Spec §12.6 decisions 4,
+5, 6, 14, 15 and 17. :func:`run_tool` runs the live version of a package
+that the member of the run binding owns, with no build and no card. The
+member approved the scopes on the build card, and the build stored them in
+``tool.json``. It has the gate of :func:`build_tool`
+(:func:`build_tool_open` and the pack turn of the orchestrator).
+``_tool_injection.py`` imports it beside :func:`build_tool`.
+
+1. **The package (R5).** The org and the member come from the run binding.
+   The model gives the package id only, and
+   ``packages_store.live_tool_files`` reads it in SQL under RLS, filtered on
+   the member. A package of another member or org, a paused package, an
+   archived package and a live version with no files refuse.
+2. **The hash** (decision 14). :func:`stored_files` checks the hash of the
+   stored files before each run, before any file reaches the run-data dir.
+   :func:`check_package` rules then run on the stored bytes again.
+3. **The steps** (:func:`start_run` and :meth:`ToolBuild.stored_run`). A
+   fresh ``pkg/``, the stored files, the install with the package hosts
+   only, then the run step of the first run (:meth:`ToolBuild._run_step`)
+   with the door host only. The run step has :data:`RUN_BUDGET_S`, and the
+   run command has the shared clamp of :data:`RUN_COMMAND_S` (decision 6).
+4. **The capability** (decision 5) has the phase ``run``, the read scopes of
+   the stored ``tool.json``, no write scope and :data:`RUN_TTL_S`. The
+   ``finally`` of the run step and the end of :func:`start_run` each revoke
+   the ``run`` phase and the grant, a cancel included.
+5. **No persist.** A run of a stored tool writes one ``run`` row and no
+   version. So it reads no mark, no 5xx count and no package check: those
+   gate a persist only (decisions 8, 10, 19 and 20).
+
+**A stored tool that writes (SBX-5c1, task 4232).** Spec §12.6 decision 9.
+
+1. **The scopes.** :func:`_stored_tool` takes a write scope of the hashed
+   ``tool.json`` only when it is in ``SANDBOX_WRITE_SCOPES``. Any other
+   write scope refuses, and nothing is minted. A build still refuses each
+   write scope (SBX-5c2 lifts that).
+2. **The mint.** :meth:`ToolBuild._run_step` of a stored run mints those
+   write scopes, with the package and the version of :func:`start_run`. A
+   read-only tool and the first run of a build mint no write scope.
+3. **The watcher.** A run with a write scope runs
+   ``sandbox_held.watch_held`` beside ``broker.exec``, with the run id and
+   the thread of the run binding. The run step stops and awaits it on each
+   path. Each write goes through the batch and its card (SBX-3).
+4. **A failed act.** When the watcher stopped its cards, the answer of
+   :func:`run_tool` ends with ``sandbox_held.ACT_FAILED_LINE``.
 """
 from __future__ import annotations
 
@@ -194,6 +240,7 @@ RESULT_TEXT_MAX = 8000
 # The fixed codes of a first run and a persist that failed.
 RUN_INPUT_SCHEMA = "run_input_schema"
 RUN_FAULT = "run_fault"
+RUN_TIMEOUT = "run_timeout"
 PACKAGE_CHANGED = "package_changed"
 DOOR_MARKED = "door_count_lost"
 DOOR_5XX = "door_5xx"
@@ -236,6 +283,9 @@ class Package:
     output_schema: Any
     smoke_input: Any
     lock_lines: int
+    #: The write scopes of ``tool.json``. Only the check of a stored tool
+    #: takes one (SBX-5c1, §12.6 decision 9). A build refuses each.
+    write_scopes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -387,8 +437,15 @@ def _read_files(pkg_dir: Path) -> dict[str, bytes]:
     return files
 
 
-def _check_tool_json(raw: bytes, approved: frozenset[str]) -> tuple[Any, Any, list[str]]:
-    """The input schema, the output schema and the read scopes of ``tool.json``."""
+def _check_tool_json(raw: bytes, approved: frozenset[str], writable: frozenset[str] = frozenset(),
+                     ) -> tuple[Any, Any, list[str], list[str]]:
+    """The input schema, the output schema, the read scopes and the write
+    scopes of ``tool.json``.
+
+    *writable* holds the write scopes that the caller lets through. A build
+    gives none, so each write scope refuses (until SBX-5c2). The check of a
+    stored tool gives ``SANDBOX_WRITE_SCOPES`` (SBX-5c1). A write scope
+    outside *writable* refuses with :data:`WRITE_SCOPE`."""
     from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
 
     tool = _json(raw, TOOL_JSON)
@@ -406,9 +463,9 @@ def _check_tool_json(raw: bytes, approved: frozenset[str]) -> tuple[Any, Any, li
         raise PackageRefused(READ_SCOPE_UNKNOWN)
     if any(scope not in approved for scope in reads):
         raise PackageRefused(READ_SCOPE_NOT_APPROVED)
-    if writes:
+    if not all(isinstance(scope, str) and scope in writable for scope in writes):
         raise PackageRefused(WRITE_SCOPE)
-    return input_schema, output_schema, reads
+    return input_schema, output_schema, reads, writes
 
 
 def _lock_lines(raw: bytes) -> int:
@@ -487,10 +544,13 @@ def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str]) -> CheckedCopy
     return CheckedCopy(package=package, files=files, sha256=files_sha256(files))
 
 
-def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str]) -> Package:
-    """The checks of decision 5 on the bytes of the five files."""
-    input_schema, output_schema, reads = _check_tool_json(
-        files["tool.json"], frozenset(approved_scopes),
+def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str],
+                 writable: Iterable[str] = ()) -> Package:
+    """The checks of decision 5 on the bytes of the five files. *writable*
+    is empty for a build, so a write scope refuses (see
+    :func:`_check_tool_json`)."""
+    input_schema, output_schema, reads, writes = _check_tool_json(
+        files["tool.json"], frozenset(approved_scopes), frozenset(writable),
     )
     smoke = _json(files["smoke.json"], SMOKE_INPUT)
     if not isinstance(smoke, dict) or "input" not in smoke:
@@ -503,6 +563,7 @@ def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str]) -> Pac
     return Package(
         read_scopes=tuple(dict.fromkeys(reads)), input_schema=input_schema,
         output_schema=output_schema, smoke_input=smoke["input"], lock_lines=count,
+        write_scopes=tuple(dict.fromkeys(writes)),
     )
 
 
@@ -593,6 +654,10 @@ class ToolBuild:
     approved: frozenset[str]
     deadline: float
     gap_id: str | None = None
+    #: The package and the version of a stored run (SBX-5b4). None for a
+    #: build, as §7.3 says for a build that did not persist.
+    app_id: str | None = None
+    version: int | None = None
     backend: str = "docker-runc"
     rounds: int = 0
     passed: bool = False
@@ -607,6 +672,9 @@ class ToolBuild:
     run_token: str | None = field(default=None, repr=False)
     #: The result of the first run, or None before it ran.
     run_result: RoundResult | None = None
+    #: The report of the held-card watcher of a stored run with a write
+    #: scope (``sandbox_held.WatchReport``), or None (SBX-5c1).
+    watch_report: Any = None
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
     #: One round at a time. MAF can run two tool calls at once, and a round
@@ -933,9 +1001,27 @@ class ToolBuild:
             result = RoundResult(False, "refused", RUN_INPUT_SCHEMA)
             self.run_result = result
             return result
+        return await self._run_row(lambda: self._run_step(copy, text),
+                                   "user_tool_build.first_run")
+
+    async def stored_run(self, copy: CheckedCopy, text: str) -> RoundResult:
+        """The run of a stored tool (SBX-5b4, §12.6 decisions 5 and 6), in the
+        dir of :func:`start_run`. *copy* holds the stored files after the hash
+        check of decision 14. *text* is the canonical text of the inputs that
+        :func:`run_tool` checked. It writes one ``run`` row.
+
+        The steps: a clean dir, the five files in ``pkg/``, the install with
+        the package hosts only, and then the run step of the first run with
+        the door host only. All of it ends in :data:`RUN_BUDGET_S`."""
+        return await self._run_row(lambda: self._stored_steps(copy, text),
+                                   "user_tool_build.stored_run")
+
+    async def _run_row(self, step: Any, event: str) -> RoundResult:
+        """Run *step* and write its ``run`` row. A cancel writes the row
+        ``cancelled`` and goes on up. A fault gives :data:`RUN_FAULT`."""
         started, started_at = time.monotonic(), datetime.now(UTC)
         try:
-            result = await self._run_step(copy, text)
+            result = await step()
         except asyncio.CancelledError:
             await asyncio.shield(self._record(
                 "run", "cancelled", None, None, 0, started, started_at))
@@ -948,10 +1034,47 @@ class ToolBuild:
         self.run_result = result
         await self._record("run", result.outcome, result.error_class, result.exit_code,
                            result.api_reads, started, started_at)
-        _log.info("user_tool_build.first_run", org=self.org, outcome=result.outcome,
+        _log.info(event, org=self.org, outcome=result.outcome,
                   error_class=result.error_class, api_reads=result.api_reads,
                   wall_ms=wall_ms)
         return result
+
+    async def _write_files(self, files: dict[str, str]) -> None:
+        """The five stored files into ``pkg/``, through the safe opener."""
+        from acb_skills import safe_open
+
+        def write() -> None:
+            for name in PACKAGE_FILES:
+                safe_open.replace_bytes(self.tool_data, f"{PKG_DIR}/{name}",
+                                        files[name].encode("utf-8"))
+
+        async with _broker().host_files(self.handle):
+            await asyncio.to_thread(write)
+        await _broker().measure_workspace(self.handle)
+
+    async def _stored_steps(self, copy: CheckedCopy, text: str) -> RoundResult:
+        """The steps of :meth:`stored_run`. The install has the package hosts
+        only, and the run step replaces that grant with the door host only
+        (SBX-Q2). A fault or a cancel of the install revokes its grant."""
+        from orchestrator import sandbox_broker as sb
+
+        try:
+            async with asyncio.timeout(max(self.remaining(), 0.0)):
+                await self._clean_round()
+                await self._write_files(copy.files)
+        except TimeoutError:
+            return RoundResult(False, "timeout", RUN_TIMEOUT)
+        except (sb.SandboxError, OSError):
+            return RoundResult(False, "failed", SANDBOX_FAILED)
+        try:
+            failed = await self._install(copy.package)
+        except BaseException:
+            await asyncio.shield(self._revoke(False))
+            raise
+        if failed is not None:
+            await asyncio.shield(self._revoke(False))
+            return failed
+        return await self._run_step(copy, text, budget=self.remaining())
 
     async def _write_inputs(self, text: str) -> None:
         from acb_skills import safe_open
@@ -960,21 +1083,37 @@ class ToolBuild:
             await asyncio.to_thread(safe_open.replace_bytes, self.tool_data, INPUT_FILE,
                                     text.encode("utf-8"))
 
-    async def _run_step(self, copy: CheckedCopy, text: str) -> RoundResult:
+    async def _run_step(self, copy: CheckedCopy, text: str, *,
+                        budget: float = RUN_BUDGET_S) -> RoundResult:
         """The run step: a clean dir, the inputs, the door grant, the run
         capability, the run command and the counts. Its own ``finally``
         revokes the ``run`` phase and the grant on each path (decision 2).
         The ``finally`` of :func:`start_build` revokes the ``smoke`` phase
-        only."""
+        only. *budget* is :data:`RUN_BUDGET_S` for the first run, and the
+        time left of a stored run after its install (SBX-5b4).
+
+        SBX-5c1 (§12.6 decision 9): a stored run mints the write scopes of
+        its checked copy, with the package and the version of
+        :func:`start_run`. The first run of a build has no package, so it
+        mints no write scope. A run with a write scope runs
+        ``sandbox_held.watch_held`` beside the run command, with the run id
+        and the thread of this build (the run binding). The ``finally``
+        stops and awaits the watcher on each path (:meth:`_end_watch`)."""
         from acb_auth import agent_tokens, sandbox_capabilities
         from orchestrator import sandbox_broker as sb
+
+        from acb_skills import sandbox_held
 
         broker = _broker()
         minted = False
         ran: Any = None
         counts: Any = None
+        writes = copy.package.write_scopes if self.app_id is not None else ()
+        stop = asyncio.Event()
+        report = sandbox_held.WatchReport()
+        watcher: asyncio.Task[Any] | None = None
         try:
-            async with asyncio.timeout(float(RUN_BUDGET_S)):
+            async with asyncio.timeout(max(float(budget), 0.0)):
                 await self._clean_round(keep_site=True)
                 await self._write_inputs(text)
                 # The run command runs with the door host only (SBX-Q2).
@@ -982,15 +1121,22 @@ class ToolBuild:
                 capability = await sandbox_capabilities.mint(
                     org=self.org, member=self.member, run_id=self.run_id,
                     thread_id=self.thread, phase="run",
-                    read_scopes=copy.package.read_scopes, write_scopes=(),
+                    read_scopes=copy.package.read_scopes, write_scopes=writes,
+                    app_id=self.app_id if writes else None,
+                    version=self.version if writes else None,
                     ttl_s=RUN_TTL_S,
                 )
                 minted = True
                 self.run_token = agent_tokens.hash_token(capability.token)
+                if writes:
+                    watcher = asyncio.create_task(self._watch(stop, report))
                 ran = await broker.exec(
                     self.handle, RUN_COMMAND, float(RUN_COMMAND_S),
                     env_file={"METORITE_API_TOKEN": capability.token},
                 )
+                # The command ended. The watcher shows no new card, and it
+                # reads the results of the cards it showed.
+                stop.set()
                 try:
                     counts = await sandbox_capabilities.door_counts(self.org, self.run_token)
                 except Exception as exc:
@@ -1001,8 +1147,73 @@ class ToolBuild:
         except sb.SandboxError:
             return RoundResult(False, "failed", SANDBOX_FAILED)
         finally:
-            await asyncio.shield(self._revoke(minted, phase="run"))
+            try:
+                if watcher is not None:
+                    self.watch_report = await self._end_watch(watcher, stop, report)
+            finally:
+                await asyncio.shield(self._revoke(minted, phase="run"))
         return _as_run(await self._judge(copy.package, ran, counts))
+
+    async def _watch(self, stop: asyncio.Event, report: Any) -> Any:
+        """The held-card watcher of this run (SBX-3b). The run id and the
+        thread come from this build, which :func:`start_run` made from the
+        run binding (R5). No argument of the model reaches it. The watcher
+        fills *report*, so the run step can read it after a cancel too."""
+        from acb_skills import sandbox_held
+
+        return await sandbox_held.watch_held(self.run_id, self.thread, stop=stop,
+                                             report=report)
+
+    @staticmethod
+    async def _end_watch(watcher: asyncio.Task[Any], stop: asyncio.Event, report: Any) -> Any:
+        """Stop the watcher and await it, so no task outlives the run step.
+
+        When the run command ended (*stop* is set), the watcher finishes the
+        card that it shows and reads the results of its cards. On a fault, a
+        timeout or a cancel, the command did not end, so the watcher is
+        cancelled. The whole wait has a hard cap: the latest deadline of a
+        card that the watcher showed, plus ``sandbox_held.RESULTS_GRACE_S``.
+        At the cap the watcher is cancelled. A cancel of the run step during
+        the wait cancels the watcher, awaits it, and goes on up. Gives
+        *report*, which the watcher filled."""
+        from acb_skills import sandbox_held
+
+        ended = stop.is_set()
+        stop.set()
+        if not ended:
+            watcher.cancel()
+        cap = max(float(report.last_deadline), time.monotonic()) + sandbox_held.RESULTS_GRACE_S
+        try:
+            done, _left = await asyncio.wait({watcher}, timeout=max(cap - time.monotonic(), 0.0))
+        except asyncio.CancelledError:
+            await ToolBuild._drain(watcher)
+            raise
+        if not done:
+            _log.warning("user_tool_build.watch_capped")
+            await ToolBuild._drain(watcher)
+        elif not watcher.cancelled() and watcher.exception() is not None:
+            _log.warning("user_tool_build.watch_failed",
+                         error=type(watcher.exception()).__name__)
+        return report
+
+    @staticmethod
+    async def _drain(watcher: asyncio.Task[Any]) -> None:
+        """Cancel the watcher and await its end. A cancel of the caller
+        during the wait goes on up. Any other fault of the watcher is
+        dropped, because its report holds what it did."""
+        watcher.cancel()
+        try:
+            await watcher
+        except asyncio.CancelledError:
+            # A cancel of the run step goes on up. Accepted case: a SECOND
+            # cancel of the run step during this ``await`` raises before the
+            # watcher unwinds. No shield is needed, because the revoke after
+            # this is shielded, and the broker stops each stray process.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+        except Exception:
+            _log.warning("user_tool_build.watch_failed", error="drain")
 
     async def package_unchanged(self) -> bool:
         """True when ``pkg/`` holds the checked copy, byte for byte in the
@@ -1037,7 +1248,8 @@ class ToolBuild:
                     db, member=self.member, run_id=self.run_id, thread_id=self.thread,
                     phase=phase, backend=self.backend, outcome=outcome,
                     exit_code=exit_code, wall_ms=wall_ms, api_reads=api_reads,
-                    error_class=error_class, gap_id=self.gap_id, started_at=started_at,
+                    error_class=error_class, gap_id=self.gap_id, app_id=self.app_id,
+                    version=self.version, started_at=started_at,
                 )
         except Exception as exc:
             _log.warning("user_tool_build.row_failed", phase=phase, error=type(exc).__name__)
@@ -1132,6 +1344,55 @@ async def start_build(
             await broker.release_tool(handle)
         _log.info("user_tool_build.build", org=build.org, outcome=outcome,
                   rounds=build.rounds, error_class=error_class)
+
+
+@contextlib.asynccontextmanager
+async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
+    """Start one run of a stored tool in the bound run (SBX-5b4, §12.6
+    decisions 5 and 6). The one entry of a run with no build. Only
+    :func:`run_tool` calls it, after the store read and the hash check.
+
+    The org, the member, the thread and the run come from the run binding
+    only (R5). Before any start it refuses a run with no member, egress off,
+    and an install host or the door off the grant rules. ``acquire_tool``
+    then refuses a second build or run in the thread, and a full cap, with
+    ``SandboxBusy``. *app_id* and *version* name the package and the version
+    that run, and the ``run`` row holds them (§7.3).
+
+    The block gets a :class:`ToolBuild` with an empty ``pkg/`` and a
+    deadline of :data:`RUN_BUDGET_S`. Its end revokes the ``run`` phase and
+    the grant, also on a cancel, and frees the thread. It writes no
+    ``build`` row."""
+    from orchestrator import sandbox_broker as sb
+
+    binding = sb.read_tool_binding()
+    member = (binding.member or "").strip().lower()
+    if not member:
+        raise sb.SandboxRefused("No member is bound to this run, so no tool run starts.")
+    settings = get_settings()
+    if not sb.egress_enabled(settings):
+        raise sb.SandboxRefused(sb.EGRESS_OFF)
+    sb.check_grant_hosts(INSTALL_HOSTS, settings)
+    sb.check_grant_hosts((sb.DOOR_HOST,), settings)
+    broker = _broker()
+    handle = await broker.acquire_tool()
+    run = ToolBuild(
+        handle=handle, org=binding.org, member=member, thread=binding.thread,
+        run_id=_run_id(binding.thread), approved=frozenset(),
+        deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
+        app_id=app_id, version=version,
+    )
+    try:
+        try:
+            await _reset_package(run)
+        except Exception as exc:
+            raise BuildStartFault(type(exc).__name__) from exc
+        yield run
+    finally:
+        try:
+            await asyncio.shield(run._revoke(True, phase="run"))
+        finally:
+            await broker.release_tool(handle)
 
 
 # ── The chat tool (SBX-4b2, §12.4 decisions 12 to 15) ───────────────────────
@@ -1619,6 +1880,207 @@ def tool_gaps_id(gap_id: Any) -> str | None:
 build_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
 
 
+# ── The run of a stored tool (SBX-5b4, §12.6 decisions 4, 5, 14 and 15) ─────
+
+#: The name of the chat tool. It has the gate of :data:`BUILD_TOOL`
+#: (``_tool_injection._build_tool_withheld``).
+RUN_TOOL = "run_tool"
+#: The line of a run (§9.1): org, run, tool id, version, backend, outcome
+#: and wall ms. No input, no output and no token.
+RUN_EVENT = "sandbox.tool.run"
+#: The fixed refusals and answers of :func:`run_tool`. Only ids and fixed
+#: codes fill them, and the result goes in as fenced data.
+RUN_REFUSED_OFF = "run_tool refused: tool runs are not on for this chat. Nothing ran."
+RUN_REFUSED_INPUT = "run_tool refused: {why}. Nothing ran."
+RUN_REFUSED_PACKAGE = "run_tool refused: the package {package} cannot run ({why}). Nothing ran."
+#: The refusal of inputs that fail the ``input_schema`` (§12.6 decision 11).
+#: It is the ONE place where the schema of a stored tool reaches the model:
+#: fenced as data and cut to :data:`SCHEMA_TEXT_MAX` characters. No sentence
+#: of ``find_tools`` holds it (§12.1 decision 8).
+RUN_REFUSED_SCHEMA = ("run_tool refused: inputs do not match the input_schema of the tool. "
+                      "The input_schema follows as data: {schema} Call run_tool again with "
+                      "inputs that match it. Nothing ran.")
+#: The most characters of the ``input_schema`` in :data:`RUN_REFUSED_SCHEMA`.
+SCHEMA_TEXT_MAX = 2000
+RUN_NOT_STARTED = "run_tool could not start the run of the package {package} ({why})."
+RUN_FAILED = ("The run of version {version} of the package {package} failed ({why}). Tell "
+              "the member that the tool gave no result.")
+RAN = ("Version {version} of the package {package} ran. Its result follows as data: "
+       "{result}")
+# The fixed codes of a package that cannot run.
+PKG_NOT_FOUND = "not_found"
+PKG_PAUSED = "paused"
+PKG_ARCHIVED = "archived"
+PKG_NO_FILES = "no_files"
+PKG_FILES_HASH = "files_hash_mismatch"
+PKG_UNREADABLE = "store_unavailable"
+#: The prefix of a package id in the answer of ``find_tools``
+#: (``tool_gap_path.PKG``).
+PKG_PREFIX = "pkg:"
+
+
+def package_ref(value: Any) -> str | None:
+    """The canonical UUID text of a package id, with or without the ``pkg:``
+    prefix of ``find_tools``, or None."""
+    if not isinstance(value, str):
+        return None
+    ref = value.strip()
+    if ref.startswith(PKG_PREFIX):
+        ref = ref[len(PKG_PREFIX):]
+    return tool_gaps_id(ref)
+
+
+async def _stored_tool(org: str, member: str,
+                       package_id: str) -> tuple[CheckedCopy | None, int | None, str | None]:
+    """The stored files of the live version of *package_id*, checked, with
+    the version, or ``(None, None, code)`` (§12.6 decisions 14 and 15).
+
+    ONE ``tenant_session(org)`` reads the row, with the org and the member of
+    the run binding (R5). The SQL filters on the member, so a package of
+    another member or org reads as :data:`PKG_NOT_FOUND`. Then the hash
+    check of :func:`stored_files`, and the rules of :func:`check_package` on
+    the stored bytes, with the read scopes of the door. The capability
+    takes its scopes from this copy only.
+
+    SBX-5c1 (§12.6 decision 9): the check takes a write scope of the hashed
+    ``tool.json`` only when it is in ``SANDBOX_WRITE_SCOPES``. Any other
+    write scope refuses with :data:`WRITE_SCOPE`, and no capability is
+    minted. No argument of the model names a scope."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store
+
+    try:
+        async with tenant_session(org) as db:
+            live = await packages_store.live_tool_files(db, member, package_id)
+    except Exception as exc:
+        _log.warning("user_tool_build.stored_read_failed", error=type(exc).__name__)
+        return None, None, PKG_UNREADABLE
+    if live is None:
+        return None, None, PKG_NOT_FOUND
+    if live.status == "archived":
+        return None, live.version, PKG_ARCHIVED
+    if live.paused:
+        return None, live.version, PKG_PAUSED
+    if live.version is None or live.files is None:
+        return None, live.version, PKG_NO_FILES
+    try:
+        files = stored_files(live.files, live.files_sha256)
+    except FilesHashMismatch:
+        return None, live.version, PKG_FILES_HASH
+    try:
+        package = _check_files({name: files[name].encode("utf-8") for name in PACKAGE_FILES},
+                               SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES)
+    except PackageRefused as refused:
+        return None, live.version, refused.code
+    return CheckedCopy(package=package, files=files, sha256=str(live.files_sha256)), \
+        live.version, None
+
+
+def _schema_text(schema: Any) -> str:
+    """The ``input_schema`` of a stored tool for the model, fenced as data and
+    cut to :data:`SCHEMA_TEXT_MAX` characters. It is text of the package, so
+    it goes in the fence of ``tool_refusals.data``."""
+    from acb_common.tool_refusals import data
+
+    try:
+        text = json.dumps(schema, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = ""
+    return str(data(text[:SCHEMA_TEXT_MAX]))
+
+
+def _log_run(org: str, run: str, package: str, version: int | None, backend: str | None,
+             outcome: str, wall_ms: int) -> None:
+    """The line of §9.1: ids, an outcome and the time only."""
+    _log.info(RUN_EVENT, org=org, run=run, tool=package, version=version, backend=backend,
+              outcome=outcome, wall_ms=wall_ms)
+
+
+async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
+    """Run a saved tool of the member again, with no build. Call it only
+    when find_tools names a pkg: id and tells you to call run_tool. The run
+    happens in a sandbox.
+
+    Args:
+        package_id: The pkg: id from the answer of find_tools, for example
+            "pkg:<id>".
+        inputs: The input of this request, a JSON object of at most 16384
+            bytes. It must match the input_schema of the tool.
+
+    Returns:
+        The result of the run, or why it did not run.
+    """
+    from orchestrator import sandbox_broker as sb
+
+    started = time.monotonic()
+    turn = _chat_turn()
+    if turn is None or not build_tool_open(turn[0]):
+        return RUN_REFUSED_OFF
+    org, member, _thread, run = turn
+    pid = package_ref(package_id)
+    if pid is None:
+        return RUN_REFUSED_INPUT.format(why="package_id must be a pkg: id from find_tools")
+    # Decision 11: an object of at most 16 KiB, before any read.
+    text = inputs_text(inputs)
+    if text is None:
+        return RUN_REFUSED_INPUT.format(
+            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
+    why = _member_refusal(member)
+    if why is not None:
+        _log_run(org, run, pid, None, None, f"refused_{why}", 0)
+        return RUN_NOT_STARTED.format(package=pid, why=why)
+    copy, version, why = await _stored_tool(org, member, pid)
+    if why == PKG_NO_FILES:
+        _log_run(org, run, pid, version, None, f"refused_{why}", 0)
+        return RUN_REFUSED_INPUT.format(why=f"the package {pid} is not a sandbox tool")
+    if why is not None or copy is None:
+        _log_run(org, run, pid, version, None, f"refused_{why}", 0)
+        return RUN_REFUSED_PACKAGE.format(package=pid, why=why)
+    if not _valid(copy.package.input_schema, inputs):
+        _log_run(org, run, pid, version, None, f"refused_{RUN_INPUT_SCHEMA}", 0)
+        return RUN_REFUSED_SCHEMA.format(schema=_schema_text(copy.package.input_schema))
+    backend: str | None = None
+    report: Any = None
+    try:
+        async with start_run(app_id=pid, version=int(version or 0)) as tool_run:
+            backend = tool_run.backend
+            result = await tool_run.stored_run(copy, text)
+            report = tool_run.watch_report
+    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        _log_run(org, run, pid, version, backend, "not_started",
+                 int((time.monotonic() - started) * 1000))
+        return RUN_NOT_STARTED.format(package=pid, why=type(exc).__name__)
+    except BuildStartFault:
+        _log_run(org, run, pid, version, backend, "failed",
+                 int((time.monotonic() - started) * 1000))
+        return RUN_FAILED.format(version=version, package=pid, why=SANDBOX_FAILED)
+    wall_ms = int((time.monotonic() - started) * 1000)
+    if result.passed:
+        _log_run(org, run, pid, version, backend, "succeeded", wall_ms)
+        told = RAN.format(version=version, package=pid, result=_result_text(result.value))
+    else:
+        _log_run(org, run, pid, version, backend, result.outcome, wall_ms)
+        told = RUN_FAILED.format(version=version, package=pid,
+                                 why=result.error_class or RUN_FAULT)
+    return told + _cards_stopped_line(report)
+
+
+def _cards_stopped_line(report: Any) -> str:
+    """The fixed line of §12.6 decision 9 (B2), after the answer of
+    :func:`run_tool`, when the watcher of the run stopped its cards after a
+    failed act. ``publish_card_rows`` carries no plain line, so the answer of
+    the tool carries it, and the model reads it to the member."""
+    from acb_skills import sandbox_held
+
+    if report is not None and getattr(report, "cards_stopped", False):
+        return " " + sandbox_held.ACT_FAILED_LINE
+    return ""
+
+
+run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
+
+
 # ── The build session (SBX-4b2, §12.4 decision 13) ──────────────────────────
 
 _SESSION_INSTRUCTIONS = """You build ONE small Python tool for a member of \
@@ -1884,6 +2346,8 @@ __all__ = [
     "INSTALL_HOSTS",
     "MAX_ROUNDS",
     "PACKAGE_FILES",
+    "RUN_EVENT",
+    "RUN_TOOL",
     "BuildBudgetExceeded",
     "CheckedCopy",
     "FilesHashMismatch",
@@ -1900,7 +2364,10 @@ __all__ = [
     "inputs_text",
     "install_command",
     "lock_pins",
+    "package_ref",
+    "run_tool",
     "start_build",
+    "start_run",
     "stored_files",
     "tool_manifest",
 ]

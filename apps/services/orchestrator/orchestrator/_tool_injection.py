@@ -1227,7 +1227,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
-                held = await _untrusted_answer_hold(tool_name, kwargs)
+                held = await _untrusted_answer_hold(tool_name, kwargs, args)
                 if held is not None:
                     return held
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
@@ -1252,7 +1252,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             # A sync tool cannot wait for a card, so it is refused. A
             # WhatsApp run waits for no card (WS-47 WAC-P4): it parks the
             # call, or runs the call that the member confirmed.
-            held = _untrusted_answer_hold_sync(tool_name, kwargs)
+            held = _untrusted_answer_hold_sync(tool_name, kwargs, args)
             if held is not None:
                 return held
         return fn(*args, **kwargs)
@@ -1265,7 +1265,8 @@ _WA_PARKED = "parked"
 _WA_TOO_LONG = "too_long"
 
 #: The most characters of the call's view on the web card: the context limit
-#: of ``ask_tools.request_confirmation``. Review P1-1.
+#: of ``ask_tools.request_confirmation``. Review P1-1. Task 2126: a view
+#: that does not fit is never cut, and the call asks no card.
 WEB_CALL_VIEW_CHARS = 4000
 
 
@@ -1275,33 +1276,84 @@ def _whatsapp_hold_text(verdict: str | None, tool_name: str) -> str | None:
     if verdict == _WA_PARKED:
         return _whatsapp_parked_text()
     if verdict == _WA_TOO_LONG:
-        from acb_skills.whatsapp_acts import EGRESS_TOO_LONG_TEXT
+        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
 
-        return EGRESS_TOO_LONG_TEXT.format(tool=tool_name)
+        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
     return None
 
 
-async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
+def _too_long_for_web_card(tool_name: str, call_kwargs: dict[str, Any]) -> bool:
+    """True when the web card cannot show this call whole (task 2126).
+
+    Owner decision of 2026-11-30: "Refuse a step that does not fit on the
+    card". Only a run that can show a card asks it, so a run with no card
+    channel keeps its own refusal. A fault reads False, and then
+    :func:`_untrusted_answer_card` fails closed on its own check."""
+    if _untrusted_answer_card_refusal() is not None:
+        return False
+    try:
+        from acb_skills.egress import egress_call_view
+
+        return egress_call_view(tool_name, call_kwargs, WEB_CALL_VIEW_CHARS) is None
+    except Exception:
+        return False
+
+
+def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | None:
+    """The refusal of a call with positional arguments, or None (task 2126, F5).
+
+    The card and the WhatsApp Confirm show the named arguments only. A call
+    that also passes a value by position would run a part that no member saw,
+    so it asks nothing and runs nothing."""
+    if not positional:
+        return None
+    from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+
+    _log.info("permission.untrusted_answer_refused", tool=tool_name,
+              outcome="positional_arguments")
+    return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+
+
+async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
+                                 positional: tuple[Any, ...] = ()) -> str | None:
     """Why an egress call after an untrusted answer does not run, or None.
 
     WS-47 WAC-P4: a WhatsApp run asks with its Confirm buttons where the web
     asks with a card. The call that the member confirmed runs (None). A
     call that now waits for the buttons answers the parked text. Every other
-    run asks the card (:func:`_untrusted_answer_card`), and a no refuses."""
+    run asks the card (:func:`_untrusted_answer_card`), and a no refuses.
+
+    Task 2126: a call that the card of its channel cannot show whole asks
+    nothing and runs nothing. It answers
+    ``egress.EGRESS_CALL_TOO_LONG_TEXT``, which holds no argument text. So
+    does a call with a positional argument (:func:`_positional_refusal`)."""
+    refused = _positional_refusal(tool_name, positional)
+    if refused is not None:
+        return refused
     verdict = _whatsapp_untrusted_answer(tool_name, call_kwargs)
     if verdict == _WA_APPROVED:
         return None
     held = _whatsapp_hold_text(verdict, tool_name)
     if held is not None:
         return held
+    if _too_long_for_web_card(tool_name, call_kwargs):
+        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+
+        _log.info("permission.untrusted_answer_refused", tool=tool_name,
+                  outcome="view_too_long")
+        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
     if await _untrusted_answer_card(tool_name, call_kwargs):
         return None
     return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
 
 
-def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
+def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any],
+                                positional: tuple[Any, ...] = ()) -> str | None:
     """:func:`_untrusted_answer_hold` for a sync tool, which cannot wait for
     a card: only the WhatsApp answer can let it run."""
+    refused = _positional_refusal(tool_name, positional)
+    if refused is not None:
+        return refused
     verdict = _whatsapp_untrusted_answer(tool_name, call_kwargs)
     if verdict == _WA_APPROVED:
         return None
@@ -1446,8 +1498,10 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
 
     WS-47 review P1-1: the card shows the call through
     ``egress.egress_call_view``, the one builder that WhatsApp uses too. The
-    recipients, the subject and the attachments come first and whole. A call
-    whose key fields do not fit gets no card, and so a no."""
+    recipients, the subject and the attachments come first and whole. Task
+    2126: the other arguments show whole too. A call that does not fit gets
+    no card, and so a no. :func:`_untrusted_answer_hold` checks the fit
+    first, so the model reads why."""
     refusal = _untrusted_answer_card_refusal()
     if refusal is not None:
         _log.info("permission.untrusted_answer_refused", tool=tool_name, outcome=refusal)
@@ -2068,44 +2122,42 @@ def _compute_withheld() -> frozenset[str]:
     return frozenset({"compute_run"})
 
 
-#: SBX-4b2 (``agent_sandbox.md`` §12.4 decision 12, audit B2). Whether
-#: ``build_tool`` fits in the request of THIS turn. The pack step
-#: (:func:`_apply_tool_packs`) sets it after ``compute_run`` takes its place,
-#: so the tool never costs a pack or ``compute_run`` a place. Default False:
-#: only a pack turn ever sets it. Fence: ``tests/unit/test_user_tool_injection.py``.
+#: SBX-4b2 (``agent_sandbox.md`` §12.4 decision 12, audit B2), amended by
+#: SBX-5b4 (§12.6 decision 15, blocker 11). Whether ``build_tool`` and
+#: ``run_tool`` fit in the request of THIS turn. When the gate is open, the
+#: pack step (:func:`_apply_tool_packs`) counts the two in the base before
+#: the first choice, so each keeps its place under the cap of 110. At the
+#: cap the turn drops the lowest-ranked other tool: the last pack, then
+#: ``compute_run``. The room is False only when the base of always-on
+#: tools leaves no two places. Default False: only a pack turn ever sets it.
+#: Fence: ``tests/unit/test_user_tool_injection.py``.
 _BUILD_ROOM: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "build_room", default=False)
 
-#: The one agent that may hold ``build_tool`` (SBX-F7).
+#: The one agent that may hold ``build_tool`` and ``run_tool`` (SBX-F7).
 _BUILD_AGENT = "orchestrator"
+#: The two tools of a user tool, under one gate (SBX-5b4, decision 15).
+_BUILD_TOOLS = frozenset({"build_tool", "run_tool"})
 
 
-def _build_tool_withheld(
+def _build_gate_open(
     agent_name: str | None, run_ctx: Mapping[str, Any], *, pack_turn: bool,
-) -> frozenset[str]:
-    """``build_tool`` unless THIS run may hold it (SBX-4b2, SBX-F7).
+) -> bool:
+    """True when THIS run may hold ``build_tool`` and ``run_tool``, before
+    the room (SBX-4b2, SBX-5b4, SBX-F7).
 
     Each of these must hold. The agent is ``orchestrator``. *pack_turn* is
     True: :func:`_apply_tool_packs` passes it for a web pack turn of
     ``executor._start_pack_turn`` with the tool search on, so a delegated
     run, a WhatsApp turn, a chat turn with no pack and a run with no chat
-    never pass. The run is not ``no_egress`` (H-236), because the tool
-    reaches PyPI. The tool has its room (:data:`_BUILD_ROOM`). And the four
-    switches of decision 12 are on for the org of the binding:
-    ``MAF_CODING_SCOPE`` names ``tools:<org>``, ``user_tool_find_enabled``
-    is on, ``SANDBOX_DOOR_ORGS`` names the org, and
-    ``sandbox_egress_enabled`` is on.
-
-    An agent ``tool_scope`` is never the gate: the tool is not in
-    :func:`_collect_injectable_platform_tools`, so no scope entry reaches it.
-    The tool checks the switches and the turn again on each call. A fault
-    withholds the tool.
+    never pass. The run is not ``no_egress`` (H-236), because the tools
+    reach PyPI. And the four switches of decision 12 are on for the org of
+    the binding: ``MAF_CODING_SCOPE`` names ``tools:<org>``,
+    ``user_tool_find_enabled`` is on, ``SANDBOX_DOOR_ORGS`` names the org,
+    and ``sandbox_egress_enabled`` is on. A fault reads as closed.
     """
-    name = frozenset({"build_tool"})
     if agent_name != _BUILD_AGENT or not pack_turn or run_ctx.get("no_egress"):
-        return name
-    if not _BUILD_ROOM.get():
-        return name
+        return False
     try:
         from acb_auth.sandbox_capabilities import door_orgs
         from acb_common import get_settings
@@ -2115,30 +2167,48 @@ def _build_tool_withheld(
         org = str(_run_org_or_none() or "").strip().lower()
         settings = get_settings()
         doors = door_orgs()
-        open_ = bool(
+        return bool(
             org and bool(getattr(settings, "user_tool_find_enabled", False))
             and sb.maf_coding_scope_allows(sb.TOOLS_TARGET, org)
             and (org in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
-        return name
-    return frozenset() if open_ else name
+        return False
+
+
+def _build_tool_withheld(
+    agent_name: str | None, run_ctx: Mapping[str, Any], *, pack_turn: bool,
+) -> frozenset[str]:
+    """``build_tool`` and ``run_tool`` unless THIS run may hold them
+    (SBX-4b2, SBX-5b4, SBX-F7). One gate for both: :func:`_build_gate_open`
+    and the room (:data:`_BUILD_ROOM`). So ``run_tool`` is never offered
+    where ``build_tool`` is not.
+
+    An agent ``tool_scope`` is never the gate: neither tool is in
+    :func:`_collect_injectable_platform_tools`, so no scope entry reaches
+    one. Each tool checks the switches and the turn again on each call.
+    """
+    if not _BUILD_ROOM.get():
+        return _BUILD_TOOLS
+    if not _build_gate_open(agent_name, run_ctx, pack_turn=pack_turn):
+        return _BUILD_TOOLS
+    return frozenset()
 
 
 def _add_build_tool(
     pool: list[Any], agent_name: str | None, run_ctx: Mapping[str, Any], *, pack_turn: bool,
 ) -> None:
-    """SBX-4b2: put ``build_tool`` in *pool* when :func:`_build_tool_withheld`
-    names nothing. :func:`_apply_tool_packs` calls it at its end, for the
-    agent's own list of THIS run only. So the B6 gate of
-    :func:`_inject_agent_tools` wraps it (``_gate_own_maf_tools``), and no
-    other run holds it."""
+    """SBX-4b2 and SBX-5b4: put ``build_tool`` and ``run_tool`` in *pool*
+    when :func:`_build_tool_withheld` names nothing. :func:`_apply_tool_packs`
+    calls it at its end, for the agent's own list of THIS run only. So the
+    B6 gate of :func:`_inject_agent_tools` wraps them (``_gate_own_maf_tools``),
+    and no other run holds them."""
     if _build_tool_withheld(agent_name, run_ctx, pack_turn=pack_turn):
         return
     try:
-        from acb_skills.user_tool_build import build_tool
+        from acb_skills.user_tool_build import build_tool, run_tool
     except ImportError:
         return
-    pool.extend(_as_agent_tools([build_tool]))
+    pool.extend(_as_agent_tools([build_tool, run_tool]))
 
 
 def _whatsapp_withheld() -> frozenset[str]:
@@ -4941,7 +5011,7 @@ async def _apply_tool_packs(
     base = _pack_base_count(agent, agent_name=agent_name, tool_scope=tool_scope,
                             agent_config=agent_config, disabled=disabled)
     _COMPUTE_ROOM.set(base + 1 <= tool_packs.MAX_REQUEST_TOOLS)  # a no-pack exit keeps it
-    _BUILD_ROOM.set(False)  # only the end of this apply gives build_tool a place
+    _BUILD_ROOM.set(False)  # only the end of this apply gives the two tools a place
     # WS-67 TS-2a (D222 decision 13): ``find_tools`` rides in each request of
     # a run where the search is on, so the cap counts it before the first
     # choice. The org is the bound tenant, never a request field (R5). At the
@@ -4953,6 +5023,13 @@ async def _apply_tool_packs(
     search_on = offer_loader and tool_packs.tool_search_on(org)
     if search_on:
         base += 1
+    # SBX-5b4 (``agent_sandbox.md`` §12.6 decision 15, blocker 11): with the
+    # gate open, ``build_tool`` and ``run_tool`` each count one place in the
+    # base before the first choice, as ``find_tools`` does. At the cap,
+    # ``choose`` then drops the last pack, and never one of the two.
+    user_tools = len(_BUILD_TOOLS) if _build_gate_open(
+        agent_name, run_ctx, pack_turn=search_on and not read_only) else 0
+    base += user_tools
     # G2: in a read-only turn the specialist of each owner stays.
     specialists = {} if read_only else _specialist_counts(pool)
     # TOF-1b: the code packs that each skill of the turn brings. A turn with no
@@ -5082,9 +5159,11 @@ async def _apply_tool_packs(
                      if slug in SKILL_FAMILIES) if planned_tools + n <= cap),
         default=0)
     _COMPUTE_ROOM.set(planned_tools + reserve + 1 <= cap)
-    # SBX-4b2 (audit B2): ``build_tool`` takes the place after ``compute_run``,
-    # and no other. A turn at the cap keeps its packs and ``compute_run``.
-    _BUILD_ROOM.set(planned_tools + reserve + int(not _compute_withheld()) + 1 <= cap)
+    # SBX-5b4 (decision 15): the plan counts the two tools already, so they
+    # keep their places, and ``compute_run`` takes only a place that is left.
+    # A base of always-on tools at the cap leaves no room, and then neither
+    # tool goes in, so the request never holds more than the cap.
+    _BUILD_ROOM.set(bool(user_tools) and planned_tools <= cap)
     opts["instructions"] = persona
     pool[:] = [t for t in pool if _delegates_to(t) not in replaced]
     pool.extend(added)

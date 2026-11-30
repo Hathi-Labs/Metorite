@@ -194,6 +194,10 @@ const EVIDENCE: readonly string[] = [
   "crm_list_questions",
   "crm_my_question_picks",
   "crm_check_question_sum",
+  // P-3f (task 3956): the business rules, the saved views and the digests.
+  "crm_list_rules",
+  "crm_list_views",
+  "crm_list_digests",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -309,6 +313,9 @@ const WRITE: readonly string[] = [
   "answer_decision",
   // SW-43c: the member's own answer to an agent, taken back or changed. Class C.
   "change_agent_answer",
+  // WS-AP AP-10a: a member asks a person, and withdraws the ask. Each shows a card.
+  "ask_person",
+  "withdraw_ask",
   "add_report_recipient",
   "remove_report_recipient",
   "set_report_schedule",
@@ -428,6 +435,11 @@ const WRITE: readonly string[] = [
   "crm_undo_dismissal",
   "crm_clear_my_question_pick",
   "crm_change_setup_answer",
+  // P-3f (task 3956): a business rule and a saved view.
+  "crm_edit_rule",
+  "crm_delete_rule",
+  "crm_edit_view",
+  "crm_delete_view",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
