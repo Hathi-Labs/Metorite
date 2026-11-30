@@ -76,6 +76,10 @@ PRINTED: dict[str, tuple[str, list[str]]] = {
     # Agent questions: the run and the option ids that answer_agent_question takes.
     "run_id": ("run_id:", ["skill_projects.reads:_question_lines"]),
     "option_ids": ("option['id']", ["skill_projects.reads:_option_text"]),
+    # AP-10a (task 4371): withdraw_ask with no ask_id reads the asks of the
+    # member on the task. With several open asks it prints each ask_id and
+    # takes no action, so the model reads the id before it gives one.
+    "ask_id": ("ask_id: {a.get('id')}", ["skill_projects.guarded:withdraw_ask"]),
 }
 
 #: Ids that have their own resolver or a second reader. Each entry has a reason.
