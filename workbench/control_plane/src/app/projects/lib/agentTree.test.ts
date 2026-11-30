@@ -905,3 +905,17 @@ describe("no tree, dispatch or context line passes behind a card (AMR-20 review)
     });
   }
 });
+
+describe("the Machines panel rules (MCAP-3)", () => {
+  it("matches a host to a machine label after a trim and a case fold, and never on an empty side", async () => {
+    const { hostLabelMatches } = await import("./agentTree");
+    expect(hostLabelMatches(" VJ PC ", "vj pc")).toBe(true);
+    expect(hostLabelMatches("vj", "vj pc")).toBe(false);
+    expect(hostLabelMatches(null, "")).toBe(false);
+  });
+  it("warns at 70 percent and is critical at 90 percent, and a missing figure draws no tone", async () => {
+    const { machineTone } = await import("./agentTree");
+    expect([0, 69, 70, 89, 90, 100].map(machineTone)).toEqual(["ok", "ok", "warning", "warning", "critical", "critical"]);
+    expect(machineTone(null)).toBe("ok");
+  });
+});

@@ -44,7 +44,7 @@ This spec does not add a second app model. It grows the AI Studio package (`ai_s
 5. **No app-local look.** A package names no colour, font or pixel size (`ai_studio.md` §1.2).
 6. **No move without consent.** The AI never moves a stable region (§9.2).
 7. **No schema change for each tenant.** A field extension is a row, never a column (§8.3).
-8. **No cross-company marketplace.** That needs its own spec. A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8).
+8. **No cross-company marketplace.** That needs its own spec. A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8). **Amended by D207 (2026-11-11) for stages 1 and 2.** `app_marketplace.md` owns the App Store. Each install runs in its own company.
 
 ---
 
@@ -136,6 +136,8 @@ Each point keeps the seam that owns it today. Only the place where the seam read
 | `slot` | Content in a host slot (§8) | The host page | The host declares the limit |
 | `fields` | Fields on a host record (§8.3) | The field layer (PKG-13) | One owner for each field key |
 | `settings` | A section in Settings | `personalization.md` §12.6 | One owner for each section id |
+
+**The `channels` point (`whatsapp_bots.md` §7.2, planned with `ai_studio.md` O6) is named here and is not in the table above.** It holds a bound claim: an admin act writes it, so it is no manifest claim. A publish keeps it while the manifest still declares the purpose. `GET /shell/manifest` never returns it. The store refuses a second claim of one number and purpose under the org lock. The point joins the table and the CHECK in the slice that builds it.
 
 **The `nudges` and `insights` points (HX-0, task 3590) are named here and are not in the table above.** The table lists the points that the registry holds, and the CHECK of `package_contribution` (`package_contribution_point`, migration of PKG-4) holds the same 13. `tests/unit/test_package_registry_r8.py` keeps the two equal. The two new points join the table in the slice that builds their consumer, with a migration that widens the CHECK (expand only, R6). `proactive_loop.md` §6 owns the fields of a finding and of a kind.
 
@@ -537,6 +539,8 @@ An overlay may:
 4. Add rules to the target's skill.
 
 An overlay may not change an action's class, remove a permission check, or reach data that the target's actions do not serve. An admin sees each layer of a package and who installed it, in the J4 admin view. A system package update keeps every overlay, or names the conflict (`ai_studio.md` K2).
+
+**An installed store app changes in another way.** `app_marketplace.md` §9.3 owns its overlay of operations that publish a version (MKT-2), and its §9.4 owns the three-way merge of an update.
 
 ### 8.5 A sub-app feels native in its host (D238.7, 2026-11-29)
 
