@@ -106,6 +106,14 @@ _CARD_ANSWER_REASON = (
     "Only the run's member answers an agent's request, on the task card (EA3-40, "
     "D-OP-13). The chat lists the request and links the card."
 )
+#: SW-62 item 4: the release of a session on the Agents map. SW-62 item 5 gives
+#: the chat its own tool (class B, one confirm card). Until then the chat
+#: releases one run at a time through `release_agent_run`.
+_SESSION_RELEASE_REASON = (
+    "The release of the open runs of one session node of the Agents map (SW-62 "
+    "item 4). SW-62 item 5 builds its chat tool. Until then the chat releases one "
+    "run at a time."
+)
 #: SW-39 (task 3799). A child run is a sub-agent of an open run. A hook of
 #: the agent writes it, and only a signed agent may (a person gets 422). The
 #: chat starts no sub-agent, and SW-114 adds the edge tool.
@@ -113,12 +121,21 @@ _CHILD_RUN_REASON = (
     "A child run is a sub-agent of an open run. Only a signed agent starts one, "
     "through its hook, and the parent run shows it (SW-39). The chat starts no sub-agent."
 )
+#: SW-116. A job of a run is a child run with a job kind. A lane hook reports it.
+_JOB_REASON = (
+    "A job is an external job of an open run, such as CI or the merge queue. Only a "
+    "signed agent reports one, through its hook (SW-116). The chat runs no job."
+)
 #: Per-client UI state and board order. The browser owns these.
 _UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no view to keep."
 #: The day planner belongs to the Calendar app and the Tasks assistant
 #: (``calendar_ai_review.md`` §4). A second caller would be a second planner.
 #: CAL-1a (task 1675): the main chat reaches it through the ``calendar-day``
 #: pack, which holds the My Tasks planner tools. No Projects tool calls these routes.
+_SPREADSHEET_REASON = (
+    "The Excel file of a task query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6). It reads the tasks through the CSV export as the member."
+)
 _PLANNER_REASON = (
     "The day planner is the Calendar app's and the Tasks assistant's (calendar_ai_review.md §4). "
     "The chat reaches it through the calendar-day pack (my_tasks_plan_day and its siblings)."
@@ -435,6 +452,12 @@ MANIFEST: tuple[Route, ...] = (
     ),
     # WS-64 OP-6c: the CSV comes back as a document of the chat. A read, so no card.
     Route("GET", "/projects/export/tasks.csv", "export_tasks", "A"),
+    # Task 4139: the Excel twin of the CSV export, for the Export menu. The
+    # chat makes Excel with make_document (format spreadsheet).
+    Route("GET", "/projects/export/tasks.xlsx", "", "X", _SPREADSHEET_REASON),
+    # DOC-6 (chat_parity.md): the Excel file of a task query. The platform tool
+    # make_document (format spreadsheet) calls it. No tool of this skill does.
+    Route("GET", "/projects/export/workbook.xlsx", "", "X", _SPREADSHEET_REASON),
     Route(
         "GET",
         "/projects/delta/tasks",
@@ -603,6 +626,10 @@ MANIFEST: tuple[Route, ...] = (
     # a task up. The assignees stay, and the task moves to its lane (task 3648), a
     # status write on a task the caller holds, so class B.
     Route("POST", "/projects/agent-runs/{run_id}/release", "release_agent_run", "B"),
+    # WS-MCP SW-62 item 4 (task 4137). A person releases the open runs of one
+    # session node of the Agents map, dark behind AGENT_BULK_RELEASE_ORGS.
+    Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
+          _SESSION_RELEASE_REASON),
     # WS-55 SW-11a (spec §12.7). A person hands a stalled run back to an agent:
     # one member prompt, with the rule of Release. The task does not change, so
     # class B. The chat gets the tool with the other run tools in EA-12e.
@@ -640,6 +667,9 @@ MANIFEST: tuple[Route, ...] = (
     # and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
     Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", _CHILD_RUN_REASON),
     Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", _CHILD_RUN_REASON),
+    # SW-116: the jobs of a run. A pair of MCP_WRITE_ROUTES, the route of
+    # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
+    Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", _JOB_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).
@@ -687,10 +717,15 @@ MANIFEST: tuple[Route, ...] = (
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
     # Dark behind PROJECTS_TEMPLATES_ORGS. A template is org-wide. The save
     # and the apply are class C: one card each, and neither has an undo in
-    # the app. The MCP edge reaches the same three routes.
+    # the app. The MCP edge reaches the list only. The save and the apply
+    # stay off it until each has a preview and a confirm step (§14.8).
     Route("GET", "/projects/templates", "list_templates", "A"),
     Route("POST", "/projects/templates", "save_as_template", "C"),
     Route("POST", "/projects/templates/{template_id}/apply", "create_project_from_template", "C"),
+    # ── teams.py (WS-39 T-1, task 2532) ──────────────────────────────────
+    # Dark behind TEAMS_ORGS. The teams of the member and the spaces of each.
+    # A read, so class A. T-6 (task 2537) builds the chat and MCP read.
+    Route("GET", "/projects/teams", "list_teams", "A"),
 )
 
 #: Tools the manifest names that no slice has built yet, with the slice that
@@ -766,6 +801,9 @@ PLANNED: dict[str, str] = {
     # WS-MCP SW-32 (2026-11-11) added the run plan for an outside agent. The
     # chat has no run of its own.
     "set_run_plan": "WS-MCP SW-32, in-product chat parity, after EA-12e",
+    # WS-39 T-1 (2026-11-11) added the read of the teams of a member. The chat
+    # and the MCP get it through the app door in T-6.
+    "list_teams": "Metorite task 2537, T-6 the teams in the chat and over the MCP",
     # ⚠️ `approve_task_archive` is NOT a chat tool, ever (EA3-40, D-OP-13). Its
     # route is class X with a reason, and `waiting_agent_requests` lists it.
     # WS-66 RM-3 (2026-10-25) built the seven reminder tools that RM-1 planned.
@@ -1566,6 +1604,11 @@ _STATUS_PLACE_REASON = (
     "every organization, and the route accepts it at all times. "
     "test_projects_status_chat.py proves the send."
 )
+#: WS-39 T-1 (task 2532). The team scope of the app, dark behind TEAMS_ORGS.
+_TEAM_SCOPE_REASON = (
+    "The team scope of the app (WS-39 T-1, dark behind TEAMS_ORGS). The chat "
+    "and the MCP get it through the app door in T-6, Metorite task 2537."
+)
 
 
 #: WS-MCP SW-7b (``agent_coordination.md`` §3.7 item 2). The name that an
@@ -1593,6 +1636,9 @@ _AGENT_OVERVIEW_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
+    ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
+    ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
@@ -1634,6 +1680,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "unheld": _STATS_ROUTE_REASON,
         "updated_after": _STATS_ROUTE_REASON,
         "updated_before": _STATS_ROUTE_REASON,
+        "team": _TEAM_SCOPE_REASON,
     },
     # WS-42 PST-4: the place of a lane. The tools send them when the model
     # passes a place, and this fence's witnesses pass none.
@@ -1696,6 +1743,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         ),
         "scope": _MINE_SCOPE_REASON,
         "with_overlay": _MINE_OVERLAY_REASON,
+        "team": _TEAM_SCOPE_REASON,
     },
     # WS-64 OP-6c: the export takes the same subset as list_tasks.
     ("GET", "/projects/export/tasks.csv"): {
@@ -1850,6 +1898,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/search"): {
         "exclude_relatives_of": "The link picker's filter in the app. task_detail reads links.",
         "include_triage": _TRIAGE_READ_REASON,
+        "team": _TEAM_SCOPE_REASON,
     },
     ("PATCH", "/projects/comments/{activity_id}"): {
         "parent_id": "Only POST reads it. An edit cannot re-parent a comment (activities.py).",
@@ -2000,11 +2049,22 @@ FIELD_GAPS: dict[str, str] = {
     # WS-39 SP-1: the cycle routes. SP-5a sent the fields of the plan, the
     # start and the close. The edit fields and the capacity wait.
     "G26": "SP-5",
+    # WS-39 WM-5: the Goal of an epic and the Goal type. `get_task` reads the
+    # roll-up of a Goal now. A later slice gives the chat and the MCP a tool
+    # argument for each field.
+    "G27": "WM-5 follow-up",
 }
 
 #: A field that a later slice gives the chat: field -> its gap id. The slice
 #: that closes a gap moves its rows to ``SENDS``, so this table only shrinks.
 FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
+    # G27 (WS-39 WM-5, Metorite task 984): the Goal fields. Dark behind
+    # PROJECTS_GOALS_ORGS. A signed agent cannot send them yet either
+    # (`tasks.AGENT_CREATE_FIELDS` and `AGENT_PATCH_FIELDS` leave them out).
+    ("POST", "/projects/tasks"): {"goal_task_id": "G27"},
+    ("PATCH", "/projects/tasks/{task_id}"): {"goal_task_id": "G27"},
+    ("POST", "/projects/nodes/{project_id}/types"): {"is_goal": "G27"},
+    ("PATCH", "/projects/types/{type_id}"): {"is_goal": "G27"},
     # G26 (WS-39 SP-1): the cycle routes. SP-5a (Metorite task 964) sends the
     # fields of the plan, the add, the start and the close. The edit and the
     # two optional fields of a plan stay planned.
@@ -2244,6 +2304,10 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    "agentRunsApi.releaseSession": (
+        "The Release all runs button of a session on the Agents map (SW-62 item 4). "
+        "The route is class X until SW-62 item 5 builds its chat tool."
+    ),
     "agentRunsApi.archiveApproval": (
         "The run's member answers an agent's request on the task card only "
         "(EA3-40, D-OP-13). The chat lists the request and links the card."

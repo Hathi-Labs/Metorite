@@ -403,6 +403,21 @@ def test_the_task_refs_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_task_refs FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_release_events_table_is_tenant_scoped() -> None:
+    """WS-MCP SW-72 (``agent_coordination.md`` row SW-72, migration 538).
+    ``pm_release_events`` holds the releases of one organization, and the
+    read joins it to that organization's task references. It must never be
+    exempt, and the committed policy phase must carry it (R5)."""
+    gen = _generator()
+    assert "pm_release_events" in gen.discover_tables()
+    assert "pm_release_events" not in gen.EXEMPT
+    assert "pm_release_events" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_release_events FORCE  ROW LEVEL SECURITY" in policies
+
+
 @pytest.mark.parametrize("table", ["pm_agent_runs", "pm_agent_run_activities",
                                    "pm_agent_run_strands", "pm_project_sequences",
                                    "pm_sequence_reservations"])
@@ -754,7 +769,8 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
     "table", ["studio_objects", "studio_object_fields", "studio_records", "studio_record_hot",
               "studio_record_changes", "studio_batches", "studio_batch_items",
               "studio_saved_views", "studio_object_counters", "integration_attention",
-              "studio_mcp_tool_approvals", "member_action"],
+              "studio_mcp_tool_approvals", "member_action",
+              "studio_record_files"],
 )
 def test_the_studio_object_tables_are_tenant_scoped(table: str) -> None:
     """WS-STU C1 (``ai_studio.md`` §3.1). An object, its fields, its records,
@@ -861,6 +877,20 @@ def test_the_epic_contract_table_is_tenant_scoped() -> None:
     )
     assert "ALTER TABLE pm_epic_contracts FORCE  ROW LEVEL SECURITY" in policies
 
+
+def test_the_box_health_table_is_tenant_scoped() -> None:
+    """WS-MCP SW-77a (``agent_coordination.md`` SW-77a). The machine record
+    holds the health of one org's boxes. The table may not be exempt, and the
+    committed policy phase must carry it (R5). The numbered file's own policy
+    is pinned in ``test_agent_box_health_r8.py``."""
+    gen = _generator()
+    assert "agent_box_health" in gen.discover_tables()
+    assert "agent_box_health" not in gen.EXEMPT
+    assert "agent_box_health" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE agent_box_health FORCE  ROW LEVEL SECURITY" in policies
 
 def test_generated_policies_carry_all_four_load_bearing_clauses() -> None:
     """FORCE, WITH CHECK and the missing-ok flag each have an incident behind

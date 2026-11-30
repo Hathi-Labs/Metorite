@@ -262,7 +262,11 @@ PEOPLE_WORDS = "Search the people directory and show my person record"
 PEOPLE_TOOLS = ("people_directory", "people_me", "people_work", "reach_preview",
                 # P-5b-2 (task 3943): the five self writes of the same pack.
                 "update_my_profile", "set_my_skills", "set_my_credentials",
-                "add_my_absence", "remove_my_absence")
+                "add_my_absence", "remove_my_absence",
+                # P-5b-4 (task 3945): the work schedule of the company.
+                "set_work_schedule",
+                # P-5b-5 (task 3946): the one send of the same pack.
+                "reach_send_brief")
 
 
 def test_flag_off_the_people_pack_reaches_no_chat(store, monkeypatch) -> None:
@@ -297,6 +301,47 @@ def test_flag_on_the_same_people_turn_holds_the_people_tools(store, monkeypatch)
     names = _tool_names(on["body"])
     assert set(PEOPLE_TOOLS) <= set(names), names
     assert "PEOPLE TOOLS." in on["body"]["messages"][0]["content"]
+
+
+#: PAR-11c (task 4014): words of the dark ``chat-files`` pack, under 12 words.
+CHAT_FILES_WORDS = "List the files of this chat and show the file history"
+CHAT_FILES_TOOLS = ("list_chat_files", "edit_chat_file", "promote_chat_file",
+                    "delete_chat_file")
+
+
+def test_flag_off_the_chat_files_pack_reaches_no_chat(store, monkeypatch) -> None:
+    """PAR-11c (task 4014): the ``chat-files`` pack is off while ``TOOL_PACKS``
+    is empty. The real stream run of the orchestrator, with words of the pack,
+    holds none of its tools and reads no pack state. Mutation: put
+    ``chat-files`` in ``FOLLOWS``, in a default list, or in the core tools of
+    the orchestrator -> a chat-files tool joins the request -> red."""
+    _flag(monkeypatch, False)
+    assert "chat-files" in tp.PACKS and "chat-files" not in tp.FOLLOWS
+    assert tp.matched_layer("chat-files", CHAT_FILES_WORDS) is not None, "the words name it"
+    assert tp.packs_on(ORG) == frozenset()
+    off = _drive(monkeypatch, "run-par11c-off-1", CHAT_FILES_WORDS)
+    kinds = [e.get("type") for e in off["events"]]
+    assert kinds[-1] == "RUN_FINISHED" and "RUN_ERROR" not in kinds, off["events"]
+    names = _tool_names(off["body"])
+    assert names, "non-vacuity: the request holds tools"
+    assert not set(CHAT_FILES_TOOLS) & set(names), sorted(set(CHAT_FILES_TOOLS) & set(names))
+    assert "CHAT FILES TOOLS." not in off["body"]["messages"][0]["content"]
+    assert _pack_calls(store) == []
+
+
+def test_flag_on_the_same_chat_files_turn_holds_the_chat_files_tools(store, monkeypatch) -> None:
+    """Non-vacuity of the case above: the owner's own line, ``chat-files``,
+    turns the pack on for the same turn. Mutation: the pack builds no tool ->
+    red."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tool_packs", "chat-files", raising=False)
+    monkeypatch.setattr(settings, "tool_packs_orgs", "*", raising=False)
+    on = _drive(monkeypatch, "run-par11c-on-1", CHAT_FILES_WORDS)
+    kinds = [e.get("type") for e in on["events"]]
+    assert kinds[-1] == "RUN_FINISHED" and "RUN_ERROR" not in kinds, on["events"]
+    names = _tool_names(on["body"])
+    assert set(CHAT_FILES_TOOLS) <= set(names), names
+    assert "CHAT FILES TOOLS." in on["body"]["messages"][0]["content"]
 
 
 #: P-1c (task 3923): words of the dark ``calendar-connections`` pack.
@@ -338,3 +383,83 @@ def test_flag_on_the_same_connection_turn_holds_the_act(store, monkeypatch) -> N
     names = _tool_names(on["body"])
     assert set(CONNECTION_TOOLS) <= set(names), names
     assert "CALENDAR CONNECTION TOOLS." in on["body"]["messages"][0]["content"]
+
+
+#: PAR-11 part a (task 4012): words of the dark ``chat-threads`` pack.
+CHAT_LIST_WORDS = "Rename this chat to Budget and archive the chat about the offsite"
+CHAT_LIST_TOOLS = ("list_chats", "edit_chat", "delete_chat")
+
+
+def test_flag_off_the_chat_threads_pack_reaches_no_chat(store, monkeypatch) -> None:
+    """PAR-11 part a: the chat list tools ship dark. The real stream run of the
+    orchestrator, with words of the pack, holds none of its tools and reads no
+    pack state while ``TOOL_PACKS`` is empty. Mutation: put ``chat-threads`` in
+    ``FOLLOWS``, in a default list, or in the core tools of the orchestrator
+    -> a tool joins the request -> red."""
+    _flag(monkeypatch, False)
+    slug = "chat-threads"
+    assert slug in tp.PACKS and slug not in tp.FOLLOWS
+    assert tp.matched_layer(slug, CHAT_LIST_WORDS) is not None, "the words name the pack"
+    assert tp.packs_on(ORG) == frozenset()
+    off = _drive(monkeypatch, "run-par11-off-1", CHAT_LIST_WORDS)
+    kinds = [e.get("type") for e in off["events"]]
+    assert kinds[-1] == "RUN_FINISHED" and "RUN_ERROR" not in kinds, off["events"]
+    names = _tool_names(off["body"])
+    assert names, "non-vacuity: the request holds tools"
+    assert not set(CHAT_LIST_TOOLS) & set(names)
+    assert "CHAT LIST TOOLS." not in off["body"]["messages"][0]["content"]
+    assert _pack_calls(store) == []
+
+
+def test_flag_on_the_same_chat_list_turn_holds_the_tools(store, monkeypatch) -> None:
+    """Non-vacuity of the case above: the owner's own line, ``chat-threads``,
+    turns the pack on for the same turn. Mutation: the pack builds no tool -> red."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tool_packs", "chat-threads", raising=False)
+    monkeypatch.setattr(settings, "tool_packs_orgs", "*", raising=False)
+    on = _drive(monkeypatch, "run-par11-on-1", CHAT_LIST_WORDS)
+    kinds = [e.get("type") for e in on["events"]]
+    assert kinds[-1] == "RUN_FINISHED" and "RUN_ERROR" not in kinds, on["events"]
+    names = _tool_names(on["body"])
+    assert set(CHAT_LIST_TOOLS) <= set(names), names
+    assert "CHAT LIST TOOLS." in on["body"]["messages"][0]["content"]
+
+
+#: PAR-10 part a (task 3970): words of the dark ``agent-registry`` pack.
+REGISTRY_WORDS = "Show the agent registry and the agent run history of the sales agent"
+REGISTRY_TOOLS = ("agent_registry_list", "agent_registry_runs", "agent_registry_set_avatar")
+
+
+def test_flag_off_the_agent_registry_pack_reaches_no_chat(store, monkeypatch) -> None:
+    """PAR-10 part a: the Agent Registry tools ship dark. The real stream run of
+    the orchestrator, with words of the pack, holds none of its tools and reads
+    no pack state while ``TOOL_PACKS`` is empty. Mutation: put
+    ``agent-registry`` in ``FOLLOWS``, in a default list, or in the core tools of
+    the orchestrator -> a tool joins the request -> red."""
+    _flag(monkeypatch, False)
+    slug = "agent-registry"
+    assert slug in tp.PACKS and slug not in tp.FOLLOWS
+    assert tp.matched_layer(slug, REGISTRY_WORDS) is not None, "the words name the pack"
+    assert tp.packs_on(ORG) == frozenset()
+    off = _drive(monkeypatch, "run-par10-off-1", REGISTRY_WORDS)
+    kinds = [e.get("type") for e in off["events"]]
+    assert kinds[-1] == "RUN_FINISHED" and "RUN_ERROR" not in kinds, off["events"]
+    names = _tool_names(off["body"])
+    assert names, "non-vacuity: the request holds tools"
+    assert not set(REGISTRY_TOOLS) & set(names)
+    assert "AGENT REGISTRY TOOLS." not in off["body"]["messages"][0]["content"]
+    assert _pack_calls(store) == []
+
+
+def test_flag_on_the_same_registry_turn_holds_the_tools(store, monkeypatch) -> None:
+    """Non-vacuity of the case above: the owner's own line, ``agent-registry``,
+    turns the pack on for the same turn. Mutation: the pack builds no tool -> red."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tool_packs", "agent-registry", raising=False)
+    monkeypatch.setattr(settings, "tool_packs_orgs", "*", raising=False)
+    on = _drive(monkeypatch, "run-par10-on-1", REGISTRY_WORDS)
+    kinds = [e.get("type") for e in on["events"]]
+    assert kinds[-1] == "RUN_FINISHED" and "RUN_ERROR" not in kinds, on["events"]
+    names = _tool_names(on["body"])
+    assert set(REGISTRY_TOOLS) <= set(names), names
+    assert "AGENT REGISTRY TOOLS." in on["body"]["messages"][0]["content"]

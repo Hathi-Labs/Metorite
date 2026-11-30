@@ -20,6 +20,25 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
+the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
+lists every org, and the default is empty. Empty means the edge does not list
+the tool and the route answers 404. Its one reader is
+`acb_auth.agent_oauth.box_health_allowed`. A reload applies a change on the
+gateway, and the edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+The flip stays OWNER-GATE (`enforcement-flip`).
+
+`AGENT_BULK_RELEASE_ORGS` opens the release of a session on the Agents map
+(`agent_coordination.md` SW-62 item 4, task 4137). For each listed org,
+`POST /projects/agents/sessions/{node_id}/release` releases the open runs of
+one session, and the `session=` read of the map says `can_release: true`. `*`
+lists every org, and the default is empty. Empty means the route answers 404
+and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
+`AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
+owner preview.
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -44,12 +63,14 @@ OWNER-GATE (`enforcement-flip`), after the owner preview.
 it does not change who may flip it. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
-`AGENT_WRITE_CAP` and `AGENT_WRITE_WINDOW_S` set the write cap of each agent
-connection (`external_agent_access.md` §9.2, MCP-G20). The defaults are 120
-writes in 600 s. They are not `*_ORGS` or `*_MODES` keys, so a reload does
-NOT apply them. The gateway counts the writes, and the agent edge names the
-numbers in each write tool. Set both units to the same value. Then restart
-`acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
+`AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP` and `AGENT_WRITE_WINDOW_S` set the
+write cap of each agent connection (`external_agent_access.md` §9.2, MCP-G20
+and MCP-G28a, D209). The cap has two counters. The defaults are 120 write
+calls and 5000 changed rows in 600 s. One call of `update_tasks` is 1 call
+and 1 row for each item. They are not `*_ORGS` or `*_MODES` keys, so a reload
+does NOT apply them. The gateway counts the writes, and the agent edge names
+the numbers in each write tool. Set both units to the same values. Then
+restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
 `AI_TURN_KIND_NOWAIT_ORGS` stops the turn-kind wait of a delegated run
@@ -68,6 +89,23 @@ API connection in the chat. Its one reader is
 `acb_common.api_connections_flag.api_connections_allowed`. A reload applies a
 change. The flip waits for the rung 1 demo, and it stays OWNER-GATE
 (`enforcement-flip`).
+
+`APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
+Release and Resume an agent run on that project (`agent_coordination.md`
+§3.10.2, SW-48). Its one reader is
+`gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
+concern (`personalization.md` §20.1, PZ-54). A concern is what the member
+worries about, or asks Metorite to watch, in the member's own words. Only the
+member reads it.
+
+`*` lists every org, and the default is empty. Empty writes no concern, and
+every answer, prompt and tool list stays as before PZ-54. The offer also
+needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
+`acb_common.assistant_profile.concerns_for`. A reload applies a change. The
+flip stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
@@ -154,6 +192,33 @@ empty. Empty gives each prompt of before, byte for byte.
 
 Its one reader is `acb_skills.chat_focus.focus_on`. The executor asks it at
 the start of each turn, and each write and each block ask it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GLOSSARY_ORGS` turns on the glossary block in the chat
+(`memory_architecture.md` §11.2 row MEM-10). For each listed org, the
+per-turn context of the chat shows the member's own glossary terms of that
+org, as data, after the guidance block. Only the verified member of a solo
+room gets it. The chat reads the terms as the member, through the reader of
+the Notes route, and the member needs `feature:notes`. The cap is 50 terms
+and 2000 characters.
+
+`*` lists every org, and the default is empty. Empty gives each prompt of
+before, byte for byte.
+
+Its one reader is `gateway.routes.notes.glossary.chat_glossary_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GUIDANCE_ORGS` turns on the guidance of the task in focus in the chat
+(`memory_architecture.md` §11.2 row MEM-11). For each listed org, the
+per-turn context of the chat shows the guidance blocks of the task in focus,
+nearest first, as data. The chat reads them as the member, through the reader
+of the MCP edge. The task in focus needs `CHAT_FOCUS_ORGS`, and the read
+needs `AGENT_GUIDANCE_ORGS`. `*` lists every org, and the default is empty.
+Empty gives each prompt of before, byte for byte.
+
+Its one reader is `gateway.routes.agent_guidance.chat_guidance_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_JOIN_SHADOW_ORGS` turns on the shadow join log
@@ -460,6 +525,10 @@ rule of the engine and the drift check ask it on each run. A reload applies a
 change. A full read spends Zoho API credits inside the budget of the sync run,
 so the flip is `enforcement-flip`.
 
+⚠️ Since task 3870 the same flag turns on the delete walk of that weekly read.
+The sync deletes a mirror row that two complete weekly reads missed, with the
+guards of the core walk. It deletes mirror rows only, never a Zoho record.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new
@@ -557,6 +626,40 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GRAPH_CONNECTION_ORGS` turns the Zoho Books customers of each listed org
+into graph nodes (`knowledge_graph.md` §9, KG-20). Each night one job reads the
+customers through `org_read`, and writes `books_customer` edges that hold ids
+only. Its one reader is
+`gateway.kb_entities.graph_connections.connection_allowed`. The job also needs
+`GRAPH_SWEEP_ORGS` and `API_CONNECTIONS_ORGS`. A reload applies a change at the
+next seed. The flip is AGENT-SAFE under the `enforcement-flip` grant, after
+the owner sees the first live Zoho consent.
+
+`GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
+(`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in
+E.164 form, and a number that 5 records or more share links nothing. Its
+one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
+`GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
+AGENT-SAFE under the `enforcement-flip` grant.
+
+`GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
+(`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
+reads the candidate sets of the AMBIGUOUS links, confirms one candidate, and
+removes or restores a link. `*` lists every org, and the default is empty.
+Empty answers 404 on each route. Its one reader is
+`gateway.kb_entities.graph.review_allowed`. A reload applies a change at the
+next request. The flip is AGENT-SAFE under the `enforcement-flip` grant. The
+screen of KG-23b needs owner preview first.
+
+`GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
+of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
+the related step reads the edges of the best hits, and each app opens a
+neighbour as the member. `*` lists every org, and the default is empty. Empty
+reads no edge, and the answer is the one of FIND-3. It acts only with
+`FIND_ORGS` and `CONTEXT_RECENCY` on. Its one reader is
+`gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
+in the list spends nothing, so the flip is `enforcement-flip`.
+
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
 you, the brief, the quick find and the Home settings. They change a Home card,
@@ -634,8 +737,14 @@ seeing this". A failed state read or learned read gives no `why_seen`.
 
 The reach loop, the briefs and the chat brief read the same learned feed. So
 a kind that the member mutes leaves them too. A muted needs card in Later is
-no interrupt, and it is in no brief. LOOP-5 owns the rest of the effect on
-reach.
+no interrupt, and it is in no brief.
+
+The flag also lowers a reach class for one member (LOOP-5,
+`proactive_loop.md` §7.3). When the member marks 3 cards of a kind "Not
+useful" in 30 days, that kind goes one class lower for that member only. So
+an `interrupt` kind waits for the brief. The member's own requests and the
+reminder kinds never move, and no path raises a class. The card stays in
+the feed and in the brief.
 
 Its one reader is `gateway.routes.shell.state.learn_allowed`, and each feed
 read asks it. The read cache keys on the flag, so a flip misses at once. A
@@ -648,6 +757,12 @@ also selects the orgs where the daily expiry tick may delete installs
 the next tick. The owner must treat a change of this list as part of the
 expiry decision. `PACKAGE_EXPIRY_ENABLED` does not reload. Only a restart
 changes it.
+
+`PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
+§13.6a row WM-5). Its one reader is
+`gateway.routes.projects.core.goals_allowed`. While the list does not hold the
+org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of
@@ -672,6 +787,15 @@ SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its
 one reader is `acb_auth.sandbox_capabilities.door_orgs`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`SECRET_STARTUP_CHECK` sets what a service does at start when a secret that
+it needs is empty or public (task 574, `docs/secrets_drop.md` §6). `shadow`
+is the default, and `enforce` refuses the start. It is not a `*_ORGS` or
+`*_MODES` key, and a service reads it at start only. The gateway and the
+agent edge read it, and each unit reads its own env file. Set the value in
+that file, then restart the unit. A flip to `enforce` is the grant
+`enforcement-flip`, and only after the shadow line of the unit reads
+`unusable=0`.
 
 `SEMANTIC_MODEL_ORGS` turns on the semantic kinds of the CRM plan
 (`semantic_model.md` §3.4, SEM-7). For each listed org, the plan checks the
@@ -727,7 +851,9 @@ Since I9a, an `org` need also fails closed with a connected row in four cases. A
 
 An `org` need fails in an org with no approved org install. It fails in a private install and in a group install. It fails in an org install of a version with `review_status` `auto`, which migration 114 sets by default. It fails for the owner of the app, who runs the draft.
 
-Before a flip, count three things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows.
+Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
+
+Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`
@@ -805,6 +931,17 @@ The route also needs `STUDIO_ORGS`, and it refuses each run until the owner
 sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
+
+`TASK_VECTORS_ORGS` turns on the task vectors of each listed org
+(`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
+enqueues one `task.embed` job. The job keeps one vector of each open Bug or
+Ticket task in `pm_task_vectors`. `*` lists every org, and the default is
+empty.
+
+Its one reader is
+`gateway.routes.projects.flags.task_vectors_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). The job also
+needs `JOB_QUEUE`.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip

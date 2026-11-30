@@ -47,6 +47,7 @@ import {
   type PromptState,
 } from "@/lib/pushPrompt";
 import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
+import { productName } from "@/lib/brand";
 
 /** How long "Notifications are on" stays before the sheet closes. */
 export const ON_SHOWN_MS = 2500;
@@ -68,7 +69,7 @@ export interface PushPromptPanelProps {
 /** What a member does in the phone's settings after a refusal. */
 export const DENIED_STEPS: readonly string[] = [
   "Open your phone's Settings.",
-  "Find your browser or the Metorite app, and open Notifications.",
+  `Find your browser or the ${productName()} app, and open Notifications.`,
   "Allow notifications, then come back here.",
 ];
 
@@ -114,7 +115,7 @@ export function PushPromptPanel({ kind, phase, note, onTurnOn, onLater, onNever,
           {kind === "denied" && (
             <>
               <p className="mt-2 pl-6 text-muted-foreground">
-                This phone blocks notifications from Metorite. To turn them on:
+                This phone blocks notifications from {productName()}. To turn them on:
               </p>
               <ol className="mt-1 list-decimal space-y-1 pl-9 text-muted-foreground">
                 {DENIED_STEPS.map((s) => (
@@ -299,7 +300,7 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
       },
       () => {
         setPhase("ask");
-        setNote("Metorite could not turn on notifications. Try again.");
+        setNote(`${productName()} could not turn on notifications. Try again.`);
       },
     );
   }

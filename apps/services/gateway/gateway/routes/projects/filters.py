@@ -107,6 +107,21 @@ def task_number(raw: str) -> int | None:
     return int(stripped)
 
 
+#: ``mt-`` and the first 8 hex digits of a task id: the ``short_id`` that
+#: ``get_task`` gives, and the form a branch name carries (IDLE-1b, task 4234).
+_SHORT_ID = re.compile(r"^mt-([0-9a-fA-F]{8})$")
+
+
+def task_short_id(raw: str) -> str | None:
+    """``mt-ca6db440`` → ``ca6db440`` (lower case), else ``None``.
+
+    A short id is a lookup, like a task number. The route matches it against
+    the start of the task id, inside the same visibility clause as every hit.
+    """
+    m = _SHORT_ID.match(clean_query(raw))
+    return m.group(1).lower() if m else None
+
+
 #: The parser of :func:`task_number`, by a second name. ``build_task_filters``
 #: has a ``task_number`` parameter that hides the function inside it.
 _parse_task_number = task_number
@@ -1527,6 +1542,25 @@ def agent_questions_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "agent_questions_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def app_lead_runs_allowed(organization_id: str | None) -> bool:
+    """True when ``APP_LEAD_RUNS_ORGS`` holds the org, or holds ``*``.
+    Default OFF (WS-MCP SW-48, ``agent_coordination.md`` §3.10.2).
+
+    The one reader of the flag. ``agent_runs.may_end_run`` (Release and
+    Resume) and Needs attention (``can_act``) each bind its answer as
+    ``:lead_runs`` of ``agent_runs.person_may_end_sql``, so the route and the
+    button move together. The org comes from the session, never from request
+    input (R5). It reads ``get_settings()`` on each call, so a flag reload
+    applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "app_lead_runs_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 

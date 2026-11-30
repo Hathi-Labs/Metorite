@@ -162,16 +162,22 @@ def test_a_text_field_that_holds_numbers_takes_a_range_and_each_word() -> None:
 # ── 3. The flag off, and the SQL of before ──────────────────────────────────
 
 #: The SQL and the bound values of five old calls, as sha256, proven on the
-#: base commit 96dad67f3 (field_sql.py before this slice).
+#: base commit 96dad67f3 (field_sql.py before this slice). Task 4282 moved the
+#: pins of a text filter: it trims a no-break space, and nothing else differs.
+#: Task 4377 moved the four pins of a text filter again: it binds each value as
+#: it is, and Postgres lowers and trims both sides. A script showed that the
+#: SQL differs only by that bound side. Each value is bound in two forms.
+#: SEM-3 moved the third pin: this call gives stored names to a lookup filter,
+#: and the filter now counts them. Only SEMANTIC_MODEL_ORGS gives any.
 _OLD = [
-    ([("Notes", "Abc")], "00d0043d7d17a0a70cb203e414a489fdd00bb44bd8200ee24e2dd6777c3b1560"),
+    ([("Notes", "Abc")], "f187572a4fe41da1165cf50a08cf2b5e55673d106d3ab848cebc03c6e56a0950"),
     ([("Amount", "5"), ("Amount.from", "1"), ("Amount.to", "9")],
      "0335614d439870b55914f693dc3804cd4f0c78ee6d90bc4e7580ba790e5a75bd"),
     ([("Site", "Acme"), ("Status", "Open"), ("Paid", "true"), ("Due", "2026-01-02")],
-     "8d3feafdc480db5ba1a9f988f09635437ea13ce41f99e7ca2aa9591ad5b38519"),
+     "d9859bee99e9e100fcec699753749ca6457edbed507576ad7ff1a86c33ae17e0"),
     ([("Due.from", "2026-01-01"), ("Due.to", "2026-02-01")],
      "d82dbf9304607f16fda565d7c7de205da3d6e38d4fe0a14752840ca828503645"),
-    ([("Notes.has", "x")], "359d321df5c849270f47b8af3033c3b740b977664b92d5c4c4e595728b26b895"),
+    ([("Notes.has", "x")], "f24ae6cce314e72b4706ab6da87af9014ea0666916c0a87e823b7afc32a8ccaa"),
 ]
 _BASE_FIELDS = {k: v for k, v in _FIELDS.items() if k not in ("Qty", "When", "Tags")}
 
@@ -211,7 +217,7 @@ _SCOPE_MORE = fs.FieldScope(column="fields", owner="module:Invoices", fields={
     "Tags": R("Tags", "multiselect", "Tags"), "When": R("When", "datetime", "When"),
     "T": R("T", "text", "T", text_number=True)})
 _OLD_MORE = [
-    ([("Tags", "Red")], "4874f46ef0b15c160a0318e18f7fd4bb0fd587ec49c28dde82b5db6a01367696"),
+    ([("Tags", "Red")], "bad36ec7526eb21293384f256d1c92c694bbddae5b9ba5b5e8b9858bb3197eb9"),
     ([("When", "2026-01-05")], "7ad865597a0845bc424b2651ef72f7fcbe785a9e642050391b05301bf8610f54"),
     ([("T.from", "5"), ("T.to", "9")],
      "fafe1d87753adf65abe115da944d485ed22f5cb178344b6260e3a214ddcdef5e"),

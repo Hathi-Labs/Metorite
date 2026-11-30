@@ -25,6 +25,9 @@ Spec ``project-docs/specs/external_agent_access.md`` §7.1 and §9.6, check 6.
    stamps the use with ``agent_tokens.touch_box_use`` and the client
    address that ``mcp.py`` passes in (``request.client.host``, never
    ``X-Real-IP``). A failed stamp never fails the request.
+6. **The runner scope (SW-77a).** The bearer passes the credential of the
+   connection row to ``agent_oauth.effective_scopes``. That ONE rule counts
+   ``box:runner`` only for a box token. This module adds no scope rule.
 
 The tenant comes from the token row and from nowhere else. This module reads
 one request input, the ``Authorization`` header, and it never sends that
@@ -84,7 +87,8 @@ def token_of(header_value: str | None) -> str | None:
     return token or None
 
 
-def effective_scopes(token_scope: str | None, connection_scopes: Iterable[str]) -> frozenset[str]:
+def effective_scopes(token_scope: str | None, connection_scopes: Iterable[str], *,
+                     credential: str | None = None) -> frozenset[str]:
     """The token scope intersected with the connection scopes (§7.1 step 4).
 
     ``agent_oauth.effective_scopes`` holds the ONE rule, and this name calls
@@ -93,9 +97,11 @@ def effective_scopes(token_scope: str | None, connection_scopes: Iterable[str]) 
     connection may read. A malformed token scope gives no scope. ⚠️ Since
     EA-17c-3 a token carries every scope that the agent asked for, so the
     connection side is the grant. Never read the token scope of a lookup
-    alone.
+    alone. SW-77a: *credential* is the credential of the connection row.
+    The ONE rule counts a box scope only for ``box`` (Q18).
     """
-    return agent_oauth.effective_scopes(token_scope, connection_scopes)
+    return agent_oauth.effective_scopes(token_scope, connection_scopes,
+                                        credential=credential)
 
 
 def read_only(caller: Caller) -> Caller:
@@ -161,7 +167,8 @@ async def authenticate(header_value: str | None, client_addr: str | None = None)
         raise BearerRefused(401, sent=True, reason="audience")
     if box:
         await _touch_box(found, client_addr)
-    return Caller(lookup=found, scopes=effective_scopes(found.scope, found.scopes))
+    return Caller(lookup=found, scopes=effective_scopes(
+        found.scope, found.scopes, credential=found.credential))
 
 
 __all__ = [

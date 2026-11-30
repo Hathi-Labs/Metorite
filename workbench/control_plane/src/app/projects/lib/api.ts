@@ -187,6 +187,8 @@ export interface ProjectRow {
   name: string;
   description?: string | null;
   parent_project_id?: string | null;
+  /** Task 3852. The parent is hidden from the member. Read a root through `tree.isTrueRoot`. */
+  parent_hidden?: boolean | null;
   /**
    * WS-64 OP-8 (D-OP-12). False when the server will refuse this member's
    * delete. `/tree` and `/nodes/{id}` carry it, from `authority.py`, the
@@ -3465,6 +3467,13 @@ export const decisionsApi = {
  * WS-55 EA-12c — agent runs on a task (`external_agent_access.md` §12.1).
  * The wire types and the pure rules are in `agentRuns.ts`.
  */
+/** SW-62 item 4: what the release of a session did. */
+export interface SessionReleaseResult {
+  released: number;
+  skipped: number;
+  waiting: number;
+}
+
 export const agentRunsApi = {
   /**
    * The runs of a task, newest first. `null` means the routes are OFF: the
@@ -3515,6 +3524,25 @@ export const agentRunsApi = {
     call<{ run: AgentRun; released: boolean }>(
       `agent-runs/${encodeURIComponent(runId)}/release`,
       { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  /**
+   * SW-62 item 4 (task 4137). Release each open run of one session node of the
+   * Agents map. A run that the caller may not end, and a working run, are
+   * skipped. Without `confirm`, a run that waits on a person or on a wait
+   * makes it answer 409 with `detail.waiting`, and it releases nothing. 404
+   * while `AGENT_BULK_RELEASE_ORGS` is off. `projectId` keeps the scope of the map.
+   */
+  releaseSession: (nodeId: string, opts: { confirm?: boolean; projectId?: string } = {}) =>
+    call<SessionReleaseResult>(
+      `agents/sessions/${encodeURIComponent(nodeId)}/release`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          confirm: opts.confirm === true,
+          ...(opts.projectId ? { project_id: opts.projectId } : {}),
+        }),
+      },
     ),
 
   /**
@@ -3626,6 +3654,8 @@ export interface AgentMapQuery {
   summary?: boolean;
   /** AMR-4: the runs and the sub-agents of one session node. */
   session?: string;
+  /** AMR-7: the summary and the sub-agent rows of each session (`detail=tree`). */
+  tree?: boolean;
 }
 
 /** The query string of one map read. `project_id` is present only for a project. */
@@ -3633,9 +3663,30 @@ export function agentMapQuery(opts: AgentMapQuery = {}): string {
   let query = "shape=map";
   if (opts.projectId) query += `&project_id=${encodeURIComponent(opts.projectId)}`;
   if (opts.session) return `${query}&session=${encodeURIComponent(opts.session)}`;
+  if (opts.tree) return `${query}&detail=tree`;
   if (opts.summary) return `${query}&detail=summary`;
   if (opts.showQuiet) query += "&show_quiet=true";
   return query;
+}
+
+/** Which map read one refresh makes: the plain map, the summary (Active) or the tree (All). */
+export type MapDetail = "plain" | "summary" | "tree";
+
+/**
+ * AMR-7. The one read of a refresh of the Agents canvas. With the lenses on,
+ * Active reads the summary and All reads the tree. The tree holds the whole
+ * summary, so All never reads the summary too.
+ */
+export function mapDetail(lenses: boolean, mode: "active" | "all"): MapDetail {
+  if (!lenses) return "plain";
+  return mode === "all" ? "tree" : "summary";
+}
+
+/** The query of one read of `detail`. Exactly one query, so one call for each refresh. */
+export function mapReadQuery(detail: MapDetail, opts: { showQuiet?: boolean; projectId?: string } = {}): AgentMapQuery {
+  if (detail === "tree") return { projectId: opts.projectId, tree: true };
+  if (detail === "summary") return { projectId: opts.projectId, summary: true };
+  return { projectId: opts.projectId, showQuiet: opts.showQuiet };
 }
 
 /**

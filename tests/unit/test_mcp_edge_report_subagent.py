@@ -21,6 +21,10 @@ Mutations (R7). ``T`` is ``agent_edge/tools.py``.
 * E3. ``T`` ``_SUBAGENT_DETAILS``: drop the 429 row.
   ``test_each_refusal_gives_its_fixed_text`` (the cap of the write window
   text shows in its place).
+* E4 (SW-114c). ``T`` ``_report_subagent``: send no path word when the call
+  names no run_id. ``TestTheSessionRun`` (the client refuses the path).
+* E5 (SW-114c). ``T`` ``_report_subagent``: call ``gateway_write`` with no
+  ``session``. ``test_the_write_signs_the_session_key_in_a_session``.
 """
 from __future__ import annotations
 
@@ -79,7 +83,9 @@ class TestTheToolRecord:
         schema = tool["inputSchema"]
         assert set(schema["properties"]) == {"run_id", "agent_id", "agent_type", "event",
                                              "model"}
-        assert set(schema["required"]) == {"run_id", "agent_id", "agent_type", "event"}
+        # SW-114c: run_id is optional. With none, the gateway takes the run
+        # of this MCP session.
+        assert set(schema["required"]) == {"agent_id", "agent_type", "event"}
         assert schema["additionalProperties"] is False
         assert schema["properties"]["event"]["enum"] == ["start", "stop"]
         assert schema["properties"]["run_id"]["pattern"] == tools._UUID_PATTERN
@@ -88,7 +94,7 @@ class TestTheToolRecord:
         assert tools.REPORT_SUBAGENT.runs is True
 
     @pytest.mark.parametrize("bad", [
-        {"run_id": "not-a-run"},
+        {"run_id": "not-a-run"}, {"run_id": "session"},
         {"agent_id": ""}, {"agent_id": "a" * 65}, {"agent_id": "a b"}, {"agent_id": "a/b"},
         {"agent_type": ""}, {"agent_type": "x" * 41}, {"agent_type": "a\nb"},
         {"agent_type": "a\x00b"}, {"event": "pause"}, {"event": "START"},
@@ -109,6 +115,7 @@ class TestTheToolRecord:
         assert tools.CHILD_OTHER_CONNECTION_DETAIL == gw.CHILD_OTHER_CONNECTION
         assert tools.CHILD_CAP_DETAIL == gw.CHILD_CAP_REFUSED
         assert tools.CHILD_KEY_USED_DETAIL == gw.CHILD_KEY_USED
+        assert tools.SUBAGENT_SESSION_RUN == gw.CHILD_SESSION_RUN
         assert str(gw.MAX_OPEN_CHILDREN) in tools.TEXT_SUBAGENT_CAP
         assert set(tools.SUBAGENT_BODY_KEYS) <= set(gw.ChildIn.model_fields)
         assert tuple(gw.ChildIn.model_fields["event"].annotation.__args__) == (
@@ -280,3 +287,74 @@ class TestTheFlags:
         monkeypatch.setattr(settings, "agent_runs_enabled", True)
         monkeypatch.setattr(settings, "agent_access_writes_enabled", True)
         assert TOOL not in mcp.instructions(w.WRITE_SCOPES)
+
+
+SESSION_PATH = "/projects/agent-runs/session/children"
+
+
+class TestTheSessionRun:
+    """SW-114c (``agent_coordination.md`` SW-114c). A call with no run_id
+    sends the path word ``session``. The gateway then takes the newest open
+    run of the signed MCP session. The path shape allows the word on this
+    one pair only, and the edge sends the session key as for every write."""
+
+    def test_the_path_shape_takes_an_id_or_the_word_only(self):
+        from acb_auth import agent_oauth
+
+        pair = ("POST", tools.RUN_CHILDREN_ROUTE)
+        shape = agent_oauth.path_shapes(*pair)["run_id"]
+        import re
+
+        assert re.fullmatch(shape, "session") and re.fullmatch(shape, RUN)
+        for bad in ("Session", "sessions", "session/x", "", "..", "x" + RUN):
+            assert not re.fullmatch(shape, bad), bad
+        # The word is not a shape of the jobs route or of any other run pair.
+        for other in (("POST", "/projects/agent-runs/{run_id}/jobs"),
+                      ("POST", "/projects/agent-runs/{run_id}/activities"),
+                      ("POST", "/projects/agent-runs/{run_id}/finish")):
+            assert agent_oauth.path_shapes(*other) == {}, other
+
+    @pytest.mark.parametrize("event", ["start", "stop"])
+    async def test_no_run_id_posts_the_session_word(self, edge, runs_on, event):
+        edge.gateway.answers[("POST", SESSION_PATH)] = (201, {
+            "run": _child_row(), "created": True, "ended": False})
+        args = _args(event=event)
+        del args["run_id"]
+        body = _structured(await _tool(TOOL, args))
+        [post] = edge.gateway.writes()
+        assert (post.method, post.path) == ("POST", SESSION_PATH)
+        assert json.loads(post.body) == {"agent_id": "a1b2c3d4", "event": event,
+                                         "agent_label": "verifier"}
+        assert body["child"]["id"] == CHILD
+
+    async def test_no_session_run_gives_the_one_not_found_text(self, edge, runs_on):
+        edge.gateway.answers[("POST", SESSION_PATH)] = (404, {
+            "detail": "No open run of yours holds a task with that id."})
+        args = _args()
+        del args["run_id"]
+        result = await _tool(TOOL, args)
+        assert result["isError"] is True
+        assert _text(result) == tools.TEXT_SUBAGENT_RUN_NOT_FOUND
+
+    @pytest.mark.parametrize("named", [True, False])
+    async def test_the_write_signs_the_session_key_in_a_session(
+            self, edge, runs_on, monkeypatch, named):
+        """In an MCP session (SW-7) the write carries the signed
+        ``X-Agent-Session``, with a run_id and with none. The gateway reads
+        the key from that header only."""
+        from acb_auth import agent_signing
+
+        from tests.unit import test_mcp_edge_session as s7
+
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        path = CHILDREN_PATH if named else SESSION_PATH
+        edge.gateway.answers[("POST", path)] = (201, {
+            "run": _child_row(), "created": True, "ended": False})
+        sid = await s7._initialize()
+        key = agent_signing.read_mcp_session(sid, s7.CONN, [s7.KEY])
+        args = _args() if named else {k: v for k, v in _args().items() if k != "run_id"}
+        r = await s7._send(_call(TOOL, args), session=sid)
+        assert r.status_code == 200, r.text
+        [post] = edge.gateway.writes()
+        assert post.path == path
+        assert post.headers["x-agent-session"] == key

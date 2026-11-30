@@ -48,6 +48,7 @@ import { type FeedAnswer, feedAppIcon, feedKey, fetchFeed } from "@/lib/shell/fe
 import { holdsOnlyBrief } from "@/lib/shell/briefTurn";
 import { announceHelloOnce, isHelloRow } from "@/lib/shell/buddyHello";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { requestFollowUps, useFollowUps } from "@/lib/followUpPref";
 import ConfirmationQueue, { type ConfirmationAnswer } from "@/components/ConfirmationQueue";
 import { DELETE_EARLIER_ANSWER } from "@/lib/replyCard";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
@@ -78,6 +79,7 @@ import { attachStickToBottom, nearAfterScroll, showJumpToBottom } from "@/lib/st
 import { segmentsForCache } from "@/lib/chatPlacement";
 import {
   CONFIRMATION_NOT_DONE,
+  CONFIRMATION_ROW_RESULTS,
   CONFIRMATION_RESOLVED,
   EMPTY_CONFIRMATIONS,
   NO_EDITS,
@@ -88,6 +90,7 @@ import {
   heldKeys,
   answerReceiptLabel,
   receiptLabel,
+  rowResultsFromEvent,
   settleAnswer,
   type FormEdit,
   type FormEdits,
@@ -101,7 +104,7 @@ import {
   type KeptDraft,
   type SentVersion,
 } from "@/lib/redraftCard";
-import { resendsAnswer, sendRespondInputResult } from "@/lib/respondInput";
+import { answeredGivesBack, resendsAnswer, sendRespondInputResult, type AnsweredBy } from "@/lib/respondInput";
 import { createRejectHold } from "@/lib/rejectHold";
 import {
   CONFIRMATION_UNDO,
@@ -164,6 +167,7 @@ import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
+import { hydrateRows } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
@@ -187,6 +191,7 @@ import {
   tierRoutingUiOn,
   type ThinkMode,
 } from "@/lib/tierRouting";
+import { productName } from "@/lib/brand";
 
 // Unified model fallback — shown while /api/models/all is loading.
 // Always includes the tiers (always accessible) and Gemini models (default provider).
@@ -852,17 +857,15 @@ export default function AgentChat({
       const cur = getSessionState(sessionId);
       const local = cur.messages;
       // The reply of a live run is the stream's own: the saved row lags it.
+      // The load may have read before the gateway saved the prompt of that
+      // run. The prompt then stays, before its reply (task 4146): dropping
+      // it let the poll append it after the reply. `lib/chatOrder.ts` is
+      // the one merge of server rows.
       const liveId = isLivePhase(cur.run.phase) ? cur.run.messageId : null;
-      const mine = liveId ? local.find((m) => m.id === liveId) : undefined;
-      const withLive = (rows: ChatMessage[]): ChatMessage[] => {
-        if (!mine) return rows;
-        return rows.some((m) => m.id === mine.id)
-          ? rows.map((m) => (m.id === mine.id ? mine : m))
-          : [...rows, mine];
-      };
+      const hydrated = () => hydrateRows(local, remote as ChatMessage[], liveId);
       // Quick check: more messages → definitely use DB.
       if (remote.length > local.length) {
-        setMessages(withLive(remote as ChatMessage[]));
+        setMessages(hydrated());
         return;
       }
       // Same count but maybe richer content?  Compare total content length,
@@ -882,7 +885,7 @@ export default function AgentChat({
         remoteToolCount > localToolCount ||
         remoteCustomCount > localCustomCount
       ) {
-        setMessages(withLive(remote as ChatMessage[]));
+        setMessages(hydrated());
       }
     }).catch(() => {}).finally(() => {
       if (!cancelled) setLoadingHistory(false);
@@ -1341,6 +1344,12 @@ export default function AgentChat({
         const rid = (value as Record<string, unknown>).request_id;
         if (rid) dispatchConfirmation({ type: "notDone", requestId: String(rid) });
       }
+      // SBX-3b: the result of each row of a held sandbox card goes on the
+      // receipt line of that card.
+      if (name === CONFIRMATION_ROW_RESULTS) {
+        const results = rowResultsFromEvent(value);
+        if (results) dispatchConfirmation({ type: "rowResults", ...results });
+      }
       if (name === CONFIRMATION_RESOLVED && value && typeof value === "object") {
         const rid = (value as Record<string, unknown>).request_id;
         const answer = (value as Record<string, unknown>).answer;
@@ -1655,12 +1664,13 @@ export default function AgentChat({
   // took an answer for this card, from another device or a double tap. The
   // caller hears "answered" and sends NOTHING: no message, no run. A notice
   // says that someone answered it, unless the card's own line says so
-  // (`answeredLine`, the confirmation receipt).
+  // (`answeredLine`, the confirmation receipt). Task 4036: when the member's
+  // own answer was taken, the notice says so, and `settle` hears `answeredBy`.
   const postRespondInput = useCallback(
     (
       payload: { request_id: string; answer: string; was_freeform: boolean; declined?: boolean },
       restoreCard: (reason?: string) => void,
-      settle?: (outcome: "ok" | "drop" | "resent" | "answered", reason?: string) => void,
+      settle?: (outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy) => void,
       /** A held Reject sends for the session that held it (`lib/rejectHold.ts`). */
       sessionOverride?: string,
       /** The card draws its own "someone answered it" line, so no notice. */
@@ -1670,7 +1680,7 @@ export default function AgentChat({
       // The account this tab drew the card for. The route refuses the answer
       // when the browser is signed in to another account now (WS-51 S2).
       const drawnFor = boundIdentity();
-      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed }) => {
+      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy }) => {
         // RESUME-3a: the late Approve started a continuation run. The run
         // state of its thread hears it, and the run list is asked at once, so
         // the attach starts. No envelope goes and no notice draws.
@@ -1701,11 +1711,13 @@ export default function AgentChat({
             setMessages((prev) => [...prev.filter((m) => m.id !== `answered-once-${payload.request_id}`), {
               id: `answered-once-${payload.request_id}`,
               role: "system",
-              content: `__ERROR__${JSON.stringify({ code: "answered_once", ref: null, raw: "" })}`,
+              content: `__ERROR__${JSON.stringify(answeredBy === "you"
+                ? { code: "answered_by_you", ref: null, raw: "" }
+                : { code: "answered_once", ref: null, raw: "" })}`,
               timestamp: Date.now(),
             }]);
           }
-          settle?.("answered", reason);
+          settle?.("answered", reason, answeredBy);
           return;
         }
         if (resend) {
@@ -1910,10 +1922,13 @@ export default function AgentChat({
   const missingMandatory = missingAgentIntegrations(statuses);
 
   // ── Smart follow-up suggestions (LLM-generated, contextual) ───────
+  // The whole segment is off until the member turns it on (task 4002,
+  // `lib/followUpPref.ts`). Off: no pill, and no request to the model.
+  const followUps = useFollowUps();
   const [smartSuggestions, setSmartSuggestions] = useState<string[]>([]);
   const lastSuggestedForRef = useRef<string>("");
   useEffect(() => {
-    if (isLoading) return;
+    if (!followUps || isLoading) return;
     const last = lastNonSteer(messages);
     if (last?.role !== "assistant" || !last.content.trim() || last.streaming) return;
     if (lastSuggestedForRef.current === last.id) return; // already fetched
@@ -1921,25 +1936,21 @@ export default function AgentChat({
     setSmartSuggestions([]); // clear stale suggestions while fetching
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     const ctrl = new AbortController();
-    fetch("/api/chat/suggestions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    requestFollowUps(
+      followUps,
+      {
         userMessage: lastUser?.content ?? "",
         assistantMessage: last.content.slice(0, 4000),
         agentName: currentAgentName,
-      }),
-      signal: ctrl.signal,
-    })
-      .then((r) => r.json())
-      .then((d: { suggestions?: string[] }) => {
-        if (Array.isArray(d.suggestions) && d.suggestions.length > 0) {
-          setSmartSuggestions(d.suggestions);
-        }
+      },
+      ctrl.signal,
+    )
+      .then((pills) => {
+        if (pills.length > 0) setSmartSuggestions(pills);
       })
       .catch(() => {});
     return () => ctrl.abort();
-  }, [messages, isLoading, currentAgentName]);
+  }, [followUps, messages, isLoading, currentAgentName]);
 
   // ── Smart auto-scroll + scroll-to-bottom button ─────────────────────
   const threadRef = useRef<HTMLDivElement>(null);
@@ -2550,14 +2561,15 @@ export default function AgentChat({
         // The answer goes out as a message, as the genUI path
         // does, so it is never lost (2026-10-09). The message
         // carries the answer, so the card leaves.
-        (outcome) => {
+        (outcome, _reason, answeredBy) => {
           if (outcome === "ok") return;
           setElicitation((prev) => (prev?.requestId === reqId ? null : prev));
           // A card redrawn from the log may be one the run already
           // took an answer for: a refusal then is no lost answer,
           // and a steer would send it twice (review of #1171, P1).
-          // HRD-16: "answered" sends nothing. The words go back to the box.
-          if (outcome === "answered") { giveBack?.(); return; }
+          // HRD-16: "answered" sends nothing. Task 4036: the words go back
+          // only when another member answered, so they never act twice.
+          if (outcome === "answered") { if (answeredGivesBack(answeredBy)) giveBack?.(); return; }
           if (!resendsAnswer(outcome)) return;
           if (!redrawnRef.current.all.has(reqId)) submitText(answer, heldBack(giveBack));
           else giveBack?.();
@@ -2577,11 +2589,12 @@ export default function AgentChat({
     postRespondInput(
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
       () => { setUserInput(card); giveBack?.(); },
-      (outcome) => {
+      (outcome, _reason, answeredBy) => {
         if (outcome === "ok") return;
         setUserInput((prev) => (prev?.requestId === card.requestId ? null : prev));
-        // HRD-16: "answered" sends nothing. The words go back to the box.
-        if (outcome === "answered") { giveBack?.(); return; }
+        // HRD-16: "answered" sends nothing. Task 4036: the words go back
+        // only when another member answered, so they never act twice.
+        if (outcome === "answered") { if (answeredGivesBack(answeredBy)) giveBack?.(); return; }
         if (!resendsAnswer(outcome) || !answer) return;
         if (!redrawnRef.current.all.has(card.requestId)) submitText(answer, heldBack(giveBack));
         else giveBack?.();
@@ -3065,7 +3078,7 @@ export default function AgentChat({
               align="start"
             />
           )}
-          {!isLoading && !outage && !interruptedId && messages.length > 0 && !(briefOnly && starterFeedWanted) && (() => {
+          {followUps && !isLoading && !outage && !interruptedId && messages.length > 0 && !(briefOnly && starterFeedWanted) && (() => {
             const last = lastNonSteer(messages);
             // No follow-ups under the hello: its chips are the next step (BUD-1).
             if (last && isHelloRow(last.id)) return null;
@@ -3584,7 +3597,7 @@ export default function AgentChat({
           {/* Disclaimer */}
           {!compact && (
             <p className="text-[9px] text-muted-foreground/50 text-center mt-1.5">
-              Metorite can make mistakes. Please verify important information.
+              {productName()} can make mistakes. Please verify important information.
             </p>
           )}
         </div>

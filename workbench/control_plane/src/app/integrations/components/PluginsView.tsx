@@ -6,6 +6,7 @@ import { useCloseOnBarTap } from "@/lib/phoneBarTap";
 import Button from "@/components/ui/Button";
 import Icon, { themedIcon } from "@/components/Icon";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { productName } from "@/lib/brand";
 
 // ===========================================================================
 // PLUGINS TAB — Claude-style plugin registry (coming soon)
@@ -17,7 +18,7 @@ const PLUGIN_EXAMPLES = [
   { name: "Document Analysis", icon: themedIcon("HardDrive"), desc: "Upload PDFs, spreadsheets, or images and let agents extract and reason over content." },
   { name: "Email Actions",     icon: themedIcon("Mail"),     desc: "Draft, send, and thread emails directly from agent workflows without extra API setup." },
   { name: "Calendar & Booking",icon: themedIcon("CheckSquare"), desc: "Check availability, schedule meetings, and create calendar events autonomously." },
-  { name: "Community Plugins", icon: themedIcon("Users"),    desc: "Install third-party plugins published by the Metorite community or build your own." },
+  { name: "Community Plugins", icon: themedIcon("Users"),    desc: `Install third-party plugins published by the ${productName()} community or build your own.` },
 ];
 
 export default function PluginsView() {

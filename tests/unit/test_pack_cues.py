@@ -68,6 +68,8 @@ WHEN = {
     "studio-more": (
         "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
         "or read and change the records of a package."),
+    # STU-J2b-3a: the dark approval pack of the studio owner. It loads by its own words.
+    "studio-approvals": "Load to ask for, list, approve or reject the approval of an AI Studio app version for the organization.",
     # STB-6b: the small pack of the workflow writes, of the studio owner.
     # PAR-8a: the pack holds each act of the Workflows app.
     "studio-workflows": (
@@ -89,17 +91,32 @@ WHEN = {
         "Load for org members, seats, sign-in requests, groups, roles, overrides or name, or "
         "integrations, MCP servers, plugins, GitHub."),
     # P-5b-1 (task 3114): the dark people pack of the same owner. P-5b-2 (task
-    # 3943) added the changes of your own row and your absences.
+    # 3943) added the changes of your own row and your absences. P-5b-5 (task
+    # 3946) added the send of my brief.
     "people": (
-        "Load for the people directory, your own row or its changes, your absences, the open "
-        "work of a colleague, or the Reach preview."),
+        "Load for the people directory, your row or its changes, your absences, a "
+        "colleague's work, the Reach preview, or to send my brief."),
     # P-1c (task 3923): the dark calendar-connections pack of the same owner.
     "calendar-connections": (
         "Load to sync a connected Google or Outlook calendar now, or to show or hide "
         "your tasks in it."),
     # Task 3963: the notes pack of the same owner.
     "notes": (
-        "Load for your meetings, a meeting transcript or the Note Taker settings."),
+        "Load for your meetings or a transcript, or to read or change Note Taker "
+        "settings, copilot instructions or glossary."),
+    # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
+    # PAR-11 part b (task 4013): and who is in a chat.
+    "chat-threads": (
+        "Load to list, rename, archive, restore, delete or move a chat, make a topic, "
+        "or see or change who is in a chat."),
+    # PAR-11c (task 4014): the dark chat-files pack of the same owner.
+    "chat-files": (
+        "Load to list the files of this chat, see the history of a file, or save, delete or "
+        "move a file."),
+    # Task 3970: the agent-registry pack of the same owner.
+    "agent-registry": (
+        "Load for the agents of the Agent Registry, the mutation queue, the office roster, "
+        "the AI cost, the run history or an agent avatar."),
 }
 
 

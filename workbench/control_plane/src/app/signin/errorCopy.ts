@@ -1,4 +1,5 @@
 import { DEFAULT_OTP_MAX_AGE_S } from "@/lib/emailOtp";
+import { productName } from "@/lib/brand";
 
 /** How long an email code lives, in the minutes the copy names. */
 const OTP_MINUTES = Math.round(DEFAULT_OTP_MAX_AGE_S / 60);
@@ -84,6 +85,10 @@ export function signInErrorMessage(code: string | null): string | null {
       return "Sign-in could not finish. This happens after too many codes or wrong tries in a short time, or when our service has a problem. Wait 10 minutes and try again, or up to an hour if you asked for three codes. If it keeps failing, contact your admin.";
     case "AccessDenied":
       return "Your account isn't authorized for this workspace. Ask your admin for an invite.";
+    case "EmailUnverified":
+      // AROH-5 (task 4242). `auth.ts` refuses a Google account whose address
+      // Google did not verify, when `AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED` is on.
+      return "Google has not verified the email address of this account. Verify the address in your Google account, then sign in again.";
     case "ConsoleUnavailable":
       return "Sign-in is temporarily unavailable. This is a problem on our side, not with your account — please try again in a few minutes.";
     case "WorkspaceChooserRequired":
@@ -135,7 +140,7 @@ export function signInErrorMessage(code: string | null): string | null {
     case "InvalidGstin":
       return "That GSTIN doesn't look valid. Check it, or leave it blank and add it later.";
     case "InvalidTeamSize":
-      return "Please enter how many people will use Metorite, as a whole number.";
+      return `Please enter how many people will use ${productName()}, as a whole number.`;
     case "InvalidBody":
       // R11: the request asserted a tenant or an identity. A person cannot
       // cause this from the form, so it names no field — it is "this is our

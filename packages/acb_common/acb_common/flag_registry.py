@@ -46,6 +46,29 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the edge does not list `report_box_health`, and
+    # `POST /agent-box-health` answers 404, so no box writes its health. The
+    # one reader is `acb_auth.agent_oauth.box_health_allowed`. The gateway and
+    # the edge both read it, so both units need the same value. A SIGHUP
+    # reload applies a change in the gateway. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_box_health_r8.py.
+    agent_box_health_orgs: str = ""
+
+    # ── Agents: release the runs of a session (WS-MCP SW-62 item 4, task 4137) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `POST /projects/agents/sessions/{node_id}/release`
+    # answers 404, and the `session=` read of the map says `can_release: false`,
+    # so the Agents view shows no "Release all runs" button. The route also
+    # needs AGENTS_VIEW_ORGS and AGENT_MAP_ORGS. The one reader is
+    # `gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_bulk_release_r8.py.
+    agent_bulk_release_orgs: str = ""
+
     # EA-17c-1 (D-EA-13, spec §10.8): the organizations where a member may
     # change the grant of their own agent connection, through
     # `PATCH /agent-access/connections/{id}`. The same shape as
@@ -205,6 +228,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_api_templates.py.
     api_connections_orgs: str = ""
 
+    # ── The app lead acts on a teammate's run (WS-MCP SW-48) ────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default, and the rule of Release stays as it was. On, a lead of the
+    # project of a run's task, or of an ancestor project, may Release and
+    # Resume the run (agent_coordination.md §3.10.2, Q9). It never lets the
+    # lead answer a question. The one reader is
+    # `gateway.routes.projects.filters.app_lead_runs_allowed`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_runs_r8.py.
+    app_lead_runs_orgs: str = ""
+
     # ── The app roots of the app-owner map (WS-MCP SW-44) ───────────────────
     #
     # `org_id=root_project_id` pairs with a comma between pairs. A root is the
@@ -267,6 +302,21 @@ class FlagRegistry(BaseSettings):
     # a change (`gateway/flag_reload.py`). Fence:
     # tests/unit/test_profile_pz32.py.
     assistant_profile_card_writes_orgs: str = ""
+
+    # ── The concerns of the member profile (WS-63 PZ-54, D235.1) ────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On for an org, the offer card of D-PZ-22 may keep a fact of
+    # the kind `concern`: what the member worries about, or asks Metorite to
+    # watch (`personalization.md` §20.1). The offer needs
+    # `assistant_profile_card_writes_orgs` too. Off, no path writes a concern,
+    # and every answer, prompt and tool list is as before PZ-54. Only the
+    # member reads a concern. The one reader is
+    # `acb_common.assistant_profile.concerns_for`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). Fences:
+    # tests/unit/test_profile_concern.py,
+    # tests/unit/test_assistant_profile_concern_r8.py.
+    assistant_profile_concerns_orgs: str = ""
 
     assistant_profile_orgs: str = ""
 
@@ -401,6 +451,34 @@ class FlagRegistry(BaseSettings):
     # change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_focus_item.py.
     chat_focus_orgs: str = ""
+
+    # ── The chat reads the glossary (MEM-10, memory_architecture.md §11.2) ──
+    #
+    # CHAT_GLOSSARY_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default, and each turn keeps the bytes of its prompt. On, the
+    # per-turn context of the orchestrator shows the member's own glossary
+    # terms of the run's org, as data, after the guidance block. Only the
+    # verified member of a solo room gets it. The read is the reader of the
+    # Notes route (`glossary.read_glossary_terms`), as the member, with
+    # `feature:notes`. The cap is 50 terms and 2000 characters. The one reader
+    # is `gateway.routes.notes.glossary.chat_glossary_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). It calls no model.
+    # Fence: tests/unit/test_chat_glossary_block.py.
+    chat_glossary_orgs: str = ""
+
+    # ── The chat reads guidance (MEM-11, memory_architecture.md §11.2) ──────
+    #
+    # CHAT_GUIDANCE_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default, and each turn keeps the bytes of its prompt. On, the
+    # per-turn context of the orchestrator shows the guidance blocks of the
+    # task in focus (CHAT_FOCUS_ORGS), nearest first, as data, after the focus
+    # block. The read is the reader of the MCP edge
+    # (`agent_guidance.read_task_guidance`), as the member, so it also needs
+    # AGENT_GUIDANCE_ORGS. The one reader is
+    # `gateway.routes.agent_guidance.chat_guidance_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). It calls no model.
+    # Fence: tests/unit/test_chat_reads_guidance.py.
+    chat_guidance_orgs: str = ""
 
     # ── The shadow join log (chat_organization.md §7, WS-CO CO-4) ──────────
     #
@@ -947,6 +1025,48 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # WS-KG KG-20 (knowledge_graph.md §9). The organization ids whose Zoho
+    # Books customers become graph nodes. A nightly job reads the customers
+    # through `api_org_read.org_read` and writes `books_customer` edges of ids
+    # only. `*` is each org. Empty, the default, means no organization: the
+    # seed hook enqueues no job, and no call goes out. It needs
+    # `graph_sweep_orgs` and `api_connections_orgs` too. The one reader is
+    # `gateway.kb_entities.graph_connections.connection_allowed`. It calls no
+    # model, and it spends at most the org read share of the connection.
+    # AGENT-SAFE: a flip is gate `enforcement-flip`, after the owner sees the
+    # first live Zoho consent. Fence: tests/unit/test_kg_connection_nodes_r8.py.
+    graph_connection_orgs: str = ""
+    # WS-KG KG-21 (knowledge_graph.md §9). The organization ids whose graph
+    # sweep reads a phone in E.164 form: a national number takes the calling
+    # code of the org's own WhatsApp numbers, and a number that 5 records or
+    # more share links nothing. `*` is each org. Empty, the default, keeps
+    # the KG-5 phone form, so the sweep writes what it wrote before. It needs
+    # `graph_sweep_orgs` too. The one reader is
+    # `gateway.kb_entities.graph.keys_allowed`. It calls no model. AGENT-SAFE:
+    # a flip is gate `enforcement-flip`. Fences:
+    # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
+    graph_keys_orgs: str = ""
+    # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
+    # holders of `knowledge:manage` reach the graph review routes: the
+    # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
+    # restore. `*` is each org. Empty, the default, means no organization:
+    # each route answers 404. The one reader is
+    # `gateway.kb_entities.graph.review_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE: a flip is gate `enforcement-flip`, and the screen
+    # of KG-23b needs owner preview first. Fences:
+    # tests/unit/test_kg_link_confirm.py, test_kg_link_confirm_r8.py.
+    graph_review_orgs: str = ""
+    # WS-KG CI-R1b (knowledge_graph.md §8 and §9.1). The organization ids
+    # whose company search also reads the stored edges of `kb_links` in the
+    # related step, each neighbour opened again as the member. `*` is each org.
+    # Empty, the default, means no organization: no edge is read, and the
+    # answer is the one of FIND-3. It acts only with FIND_ORGS and
+    # CONTEXT_RECENCY on. It calls no model and spends nothing. The one reader
+    # is `gateway.kb_entities.graph.search_allowed`. A SIGHUP reload applies a
+    # change. A flip is gate `enforcement-flip`.
+    # Fences: tests/unit/test_find_stored_edges.py, test_find_stored_edges_r8.py.
+    graph_search_orgs: str = ""
+
     # WS-KG KG-4 (knowledge_graph.md §4.1 and §8). The organization ids whose
     # records the graph sweep joins each night, in the grammar of
     # `knowledge_orgs`. `*` is each org. Empty, the default, means no
@@ -1171,7 +1291,7 @@ class FlagRegistry(BaseSettings):
 
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
-    # `write_brief`, `review_my_fleet`, `run_retro`). The same shape as
+    # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`). The same shape as
     # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
     # default, keeps them dark. The edge and the gateway read it, at each call, through
     # `acb_auth.agent_oauth.playbook_allowed`. 🔴 A change on a box is gate
@@ -1232,6 +1352,17 @@ class FlagRegistry(BaseSettings):
     # billed to the org (`work_plan.md` §6). Fence:
     # tests/unit/test_decide_seam.py.
     projects_decide_orgs: str = ""
+
+    # ── The Goals of Projects (WS-39 WM-5, task 984) ───────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, a task write or a type write that sends a Goal field
+    # gets 422 `goals_off`, and `GET /projects/tasks/{id}` adds no roll-up to
+    # a Goal. The one reader is
+    # `gateway.routes.projects.core.goals_allowed`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
+    projects_goals_orgs: str = ""
 
     # ── The cycles of Projects (WS-39 SP-1, D195) ───────────────────────────
     #
@@ -1446,6 +1577,30 @@ class FlagRegistry(BaseSettings):
     # spends credits. Spec: ai_studio_rows/F4.md.
     studio_skill_tests_orgs: str = ""
 
+    # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
+    #
+    # TASK_VECTORS_ORGS: a comma list of organization ids, or `*` for each one.
+    # Empty means off, the default. On, a create, an edit or a move of a task
+    # enqueues one `task.embed` job, and the job keeps one vector of the title
+    # and the description of each open Bug or Ticket task in `pm_task_vectors`.
+    # The daily prune removes a row 90 days after its task closed. Off, no job,
+    # no SQL and no embed call. The one reader is
+    # `gateway.routes.projects.flags.task_vectors_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_task_vectors.py and
+    # tests/unit/test_task_vectors_r8.py.
+    task_vectors_orgs: str = ""
+
+    # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET /projects/teams` answers 404, and so does a read
+    # of `/projects` that sends a `team` value. The one reader is
+    # `gateway.routes.projects.team_scope.teams_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). Only the owner writes the
+    # value. Fence: tests/unit/test_teams_read_model_r8.py.
+    teams_orgs: str = ""
+
     # ── One Today rule (my_day_command_centre.md §9.2, WS-MDC CC-2) ─────────
     #
     # `today_rule_orgs` lists the organization ids where the Today chip of My
@@ -1589,6 +1744,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
+    teams_orgs
     today_rule_orgs
     tool_search_orgs
     whatsapp_assistant_orgs
