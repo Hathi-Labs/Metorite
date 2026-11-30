@@ -117,7 +117,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 
 The CRM rules run on the workflow engine (P 2744). Its nudges are My Day card kinds (P 2771). Its prices come from its catalog (P 2736).
 
-**A clinic front-desk bot.** It is a Studio package. It claims the clinic's number (P 1511). A message starts a conversation run (P 1512). The run acts as the bot's `run_as` member, cut down to its allow list (P 1413).
+**A clinic front-desk bot.** It is a Studio package. It claims the clinic's number (P 1511). A message starts a conversation run (P 4560). The run acts as the bot's `run_as` member, cut down to its allow list (P 1413).
 
 The run answers from Knowledge pages with the `customer-safe` audience (P 2725). It books through the booking API (P 4439) on the public door (P 1506). It takes payment through STU-O10 (P 1515). A hand-over makes a task (P 2656).
 
