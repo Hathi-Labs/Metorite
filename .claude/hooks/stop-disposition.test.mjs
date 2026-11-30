@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { openClaims, openPrs, checkDisposition, parseTranscript, message, prMessage, LANDING_ENABLED } from './stop-disposition.mjs'
+import { openClaims, openPrs, checkDisposition, parseTranscript, message, prMessage, LANDING_ENABLED, isPark, PARK_MAX_MINUTES } from './stop-disposition.mjs'
 import { main } from './stop-children.mjs'
 
 const T = 'aaaaaaaa-0000-0000-0000-000000000001'
@@ -40,6 +40,28 @@ test('each disposition closes the claim', () => {
     ['post_agent_activity', { run_id: R, type: 'thought', waiting: { on: 'ci', until_minutes: 30 } }],
     ['post_agent_activity', { run_id: R, type: 'thought', waiting: { on: 'agent', until_minutes: 30 }, wake_on: [{ kind: 'pr_merged' }] }],
   ]) assert.equal(openClaims([...claim(), ...call(name, input)]).length, 0, name)
+})
+test('task 4515: a bounded wait on agent, review or deploy is a park and closes the claim', () => {
+  for (const on of ['agent', 'review', 'deploy']) {
+    const t = [...claim(), ...call('post_agent_activity', { run_id: R, type: 'thought', waiting: { on, until_minutes: 30 } })]
+    assert.equal(openClaims(t).length, 0, on)
+  }
+})
+test('task 4515: the bounded park needs until_minutes from 1 to 120', () => {
+  const p = (w) => isPark({ waiting: w })
+  assert.equal(p({ on: 'agent', until_minutes: 1 }), true)
+  assert.equal(p({ on: 'agent', until_minutes: PARK_MAX_MINUTES }), true)
+  assert.equal(p({ on: 'agent', until_minutes: PARK_MAX_MINUTES + 1 }), false)
+  assert.equal(p({ on: 'agent', until_minutes: 0 }), false)
+  assert.equal(p({ on: 'agent' }), false)
+  assert.equal(p({ on: 'review', until_minutes: '30' }), false)
+  assert.equal(p({ on: 'ci' }), true)
+})
+test('task 4515: a wait on a member is not a park, and a park of another run does not count', () => {
+  const member = [...claim(), ...call('post_agent_activity', { run_id: R, type: 'thought', waiting: { on: 'member', until_minutes: 30 } })]
+  assert.equal(openClaims(member).length, 1)
+  const other = [...claim(), ...call('post_agent_activity', { run_id: 'cccccccc-0000-0000-0000-000000000003', type: 'thought', waiting: { on: 'agent', until_minutes: 30 } })]
+  assert.equal(openClaims(other).length, 1)
 })
 test('a plain thought, a comment or another task does not close it', () => {
   assert.equal(openClaims([...claim(), ...call('post_agent_activity', { run_id: R, type: 'thought' })]).length, 1)
