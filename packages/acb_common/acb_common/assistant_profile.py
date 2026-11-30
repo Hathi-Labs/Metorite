@@ -104,10 +104,10 @@ APP_PREFERENCES: dict[str, dict[str, Any]] = {
     # WS-63 PZ-35 (``personalization.md`` §15.5): "Keep chat summaries". The
     # job of PZ-33b reads ``app_prefs(raw, "chat")["summaries"]`` and writes
     # no new summary while it reads False.
-    # Task 4002: "Show follow-up suggestions", off by default (Ishaan,
-    # 2026-11-26). While it reads False, the chat draws no "Follow up" pills
-    # and sends no request to ``/api/chat/suggestions``. Change the default
-    # here to show them to each member who made no choice.
+    # Task 4002 added "Show follow-up suggestions". Task 4419 (2026-11-30)
+    # removed the switch and the gate: the chat reads no preference now. The
+    # key stays here, accepted and ignored, so an old client gets no 400
+    # during a release (R6). A later release removes it.
     "chat": {"summaries": True, "follow_up_suggestions": False},
 }
 

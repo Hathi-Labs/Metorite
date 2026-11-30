@@ -437,3 +437,33 @@ def test_an_unknown_revision_is_a_bad_argument(tmp_path: Path) -> None:
         cwd=repo, capture_output=True, text=True, check=False,
     )
     assert got.returncode == 2, got
+
+
+def test_civ31g_a_probe_with_no_private_network_is_skip_not_bad(tmp_path: Path) -> None:
+    """F4: the default probe (probe_present_tests.sh) cannot start its private
+    network. The good-commit check then reads "cannot judge" (skip). Before
+    CIV-31g, the probe ran on the box network, a hung connect failed a test,
+    and the check read the good commit as bad."""
+    repo, shas = make_repo(tmp_path, broken={104, 105, 106})
+    env = {k: v for k, v in os.environ.items() if k != "BISECT_TEST_CMD"}
+    proc = subprocess.run(
+        ["bash", str(BISECT), shas[101], shas[106], "test_calc.py::test_add"],
+        cwd=repo,
+        env={
+            **env,
+            "PY": sys.executable,
+            "PROBE_PYTEST_CMD": '"$PY" -m pytest',
+            "PROBE_NETNS_CMD": "false",
+            "TMPDIR": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines() == [
+        f"ASSUMPTION FAILED: the good commit {shas[101][:12]} does not pass (skip)."
+    ], proc.stdout
+    assert "private network did not start" in proc.stderr
+    assert "passed" not in proc.stderr and "failed" not in proc.stderr

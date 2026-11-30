@@ -22,6 +22,7 @@
  * button that opens the card of the machine.
  */
 import Icon from "@/components/Icon";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { relativeTime } from "@/lib/taskCard";
 
@@ -47,6 +48,7 @@ import {
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
 import { hostKindWord } from "../lib/agentPlace";
 import { machineChip } from "../lib/agentTree";
+import { roleChip } from "../lib/runRole";
 import { JobShort } from "./AgentJobs";
 
 export const STATE_PILL = "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[11px] font-medium";
@@ -362,6 +364,7 @@ function MapBody({
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
         <CardFact session={session} nowMs={nowMs} inScope={inScope} />
+        <RoleChip role={session.role} />
         {down ? (
           <span
             className={`${CHIP} ml-auto ${holdCount ? "invisible" : ""}`}
@@ -375,6 +378,18 @@ function MapBody({
       </span>
     </>
   );
+}
+
+/** SW-59b. The role of the session on the map card. No role, no chip. Display data only. */
+export function RoleChip({ role }: { role: LensSession["role"] }) {
+  const chip = roleChip(role);
+  return chip ? (
+    <span className="inline-flex shrink-0" data-agent-role={role ?? undefined}>
+      <Badge size="md" title={chip.title}>
+        <span className="truncate">{chip.label}</span>
+      </Badge>
+    </span>
+  ) : null;
 }
 
 /** "1 needs you · 2 working", with the need in the warning tone. */
