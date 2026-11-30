@@ -348,6 +348,7 @@ from acb_auth import app_requests as store
 from acb_auth import direct_proof as _direct_proof
 from acb_common import app_manifests, get_logger, studio_query
 from acb_common.app_manifests.base import OP_PATTERN, DoorOp
+from acb_common.brand import branded
 from acb_common.connector_list import connector
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
@@ -544,8 +545,8 @@ REFUSALS: dict[str, str] = {
     APPROVAL_REQUIRED: (
         "This action writes data and needs an approval, which this door cannot ask for yet."),
     SOURCE_NOT_OPEN: (
-        "This door runs get, list, aggregate, tree, history, create, update and delete on an "
-        "object, and a read of another app that Metorite allows."),
+        branded("This door runs get, list, aggregate, tree, history, create, update and delete on an "
+        "object, and a read of another app that Metorite allows.")),
     NO_PERSON: "This run has no person present, so it cannot ask a member to approve a write.",
     READ_ONLY: "This app is shared with you to read, so you cannot change its records.",
     OUTSIDE_AGENT: (

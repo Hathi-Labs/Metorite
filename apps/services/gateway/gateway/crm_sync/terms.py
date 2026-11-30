@@ -303,7 +303,8 @@ def _value_words(text: Any) -> str:
     word of its own, and a minus that leads a number, with no letter and no
     digit before it. So "A+", "C#" and "-5" are not "A", "C" and "5", while
     "North+South" is "North + South" and "Area-6" is "Area 6"."""
-    text = _CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))).lower()
+    text = _fold_case(_CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))))
+    # A lower-case letter can come apart, so the marks join it once more.
     text = unicodedata.normalize("NFC", text)
     kept: list[str] = []
     named = False  # a letter or a digit stands before

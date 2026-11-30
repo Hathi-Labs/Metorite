@@ -21,6 +21,7 @@ from typing import Any
 
 from acb_auth import UserContext
 from acb_common import get_settings
+from acb_common.brand import branded
 from acb_common.child_env import child_env
 from acb_skills import safe_open
 from fastapi import Depends, HTTPException, Query
@@ -52,7 +53,7 @@ BUILD_TIMEOUT_SECONDS = 60.0
 #: The answer of the host build route while CUSTOM_APPS_HOST_BUILD is off
 #: (task 2464). It names no flag, and it tells the member what to do next.
 HOST_BUILD_OFF_MESSAGE = (
-    "This app builds in its sandbox. Ask the builder to build it, or ask Metorite support."
+    branded("This app builds in its sandbox. Ask the builder to build it, or ask Metorite support.")
 )
 
 #: The answer of the host build route while a container on the app dir is over
@@ -287,9 +288,9 @@ def host_build_refusal(workspace: Path) -> str | None:
         is_sandbox_dir = None
     if is_sandbox_dir is not None and is_sandbox_dir(workspace):
         return (
-            "This app can only be built in the App Workshop sandbox now, so it "
+            branded("This app can only be built in the App Workshop sandbox now, so it "
             "did not build here. Ask the App Workshop builder to build it. If "
-            "the builder is not available to you, ask Metorite support."
+            "the builder is not available to you, ask Metorite support.")
         )
     links = workspace_links(workspace)
     if links:

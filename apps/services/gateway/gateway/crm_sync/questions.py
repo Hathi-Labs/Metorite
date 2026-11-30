@@ -48,6 +48,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from acb_common.brand import branded
+
 from gateway.crm_sync import catalogue as cat
 
 KIND_PURPOSE = "purpose"
@@ -400,7 +402,7 @@ def why_stage(count: int) -> str:
     return f"{count:,} records with this value show as Unsorted."
 
 
-WHY_REVENUE = "Each answer about revenue uses this. Until you answer, Metorite uses Billed."
+WHY_REVENUE = branded("Each answer about revenue uses this. Until you answer, Metorite uses Billed.")
 
 
 # ── The choices ──────────────────────────────────────────────────────────────
@@ -1046,7 +1048,7 @@ def ask_sentence(q: Question) -> str:
     2026-10-18, the words of ``lib/questions.ts``). It never names the
     engine."""
     if q.kind == KIND_REVENUE:
-        return "When you ask about revenue, what should Metorite count?"
+        return branded("When you ask about revenue, what should Metorite count?")
     if q.kind == KIND_PURPOSE:
         return f"What kind of records does {q.label} hold?"
     if q.kind == KIND_TERM:

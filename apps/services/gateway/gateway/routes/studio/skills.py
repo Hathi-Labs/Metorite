@@ -105,6 +105,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.studio_manifest import MAX_DEPTH
 from acb_skills import skill_packs, tool_search
 from acb_skills.hidden_text import body_hidden_problem, hidden_problem
@@ -610,7 +611,7 @@ MAX_TEST_INPUTS = 1
 _CAP_TEXT = re.compile(r"[0-9]{1,9}(\.[0-9]{1,4})?")
 CAP_UNSET = "Skill tests have no credit cap yet. An owner must set the cap first."
 SUITE_RUNNING = "Your skill tests are running. Wait for them to end, then try again."
-SLOT_UNAVAILABLE = "Metorite cannot start skill tests now. Try again soon."
+SLOT_UNAVAILABLE = branded("Metorite cannot start skill tests now. Try again soon.")
 
 
 class _RunTests(BaseModel):

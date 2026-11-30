@@ -436,6 +436,9 @@ MANIFEST: tuple[Route, ...] = (
     # ── calendar.py · search.py · export.py · delta.py ───────────────────
     Route("GET", "/projects/calendar", "calendar", "A"),
     Route("GET", "/projects/search", "find_tasks", "A"),
+    # WS-SF SF-2: the tasks most like a report. The MCP tool of the same name
+    # reads the same route.
+    Route("GET", "/projects/search/similar", "find_similar_tasks", "A"),
     Route(
         "GET",
         "/projects/search/refs",
@@ -1124,6 +1127,13 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         # reads.py sends it with every search, so it is not an argument.
         "most_words": "find_tasks",
     },
+    # WS-SF SF-2: the tasks most like a report, by text or by a capture.
+    ("GET", "/projects/search/similar"): {
+        "q": "find_similar_tasks.text", "task_id": "find_similar_tasks.task_id",
+        "source": "find_similar_tasks.source",
+        "source_ref": "find_similar_tasks.source_ref",
+        "limit": "find_similar_tasks.limit",
+    },
     # ── activity ─────────────────────────────────────────────────────────
     ("GET", "/projects/tasks/{task_id}/timeline"): {
         "kind": "render_timeline.kind",
@@ -1775,6 +1785,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "host": _AGENT_SESSION_REASON,
         "host_kind": _AGENT_SESSION_REASON,
         "model": _AGENT_SESSION_REASON,
+        "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
     },
     # SW-7b. The start route keeps its other fields in FIELD_PLANNED (G23).
@@ -1783,7 +1794,12 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "host": _AGENT_SESSION_REASON,
         "host_kind": _AGENT_SESSION_REASON,
         "model": _AGENT_SESSION_REASON,
+        "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
+    },
+    # SW-115: the topology of the team that the run leads. Only a signed agent sends it.
+    ("PUT", "/projects/agent-runs/{run_id}/plan"): {
+        "topology": _AGENT_SESSION_REASON,
     },
     # The read of the agents overview (AGA-7). The chat reads agents with the
     # run tools. These fields shape the web section only.

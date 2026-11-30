@@ -282,7 +282,8 @@ step, dispatch `diff-reviewer` on item 8 only (1d).
 - `RELEASE_HOLD` stops the slot releases only. Set it to `1` to hold the
   release of each slot until you clear it. `specs/staging_and_daily_release.md` owns the design.
 - Watch the job `Unit tests (a signal on a push, a gate on a release)` in that
-  same `deploy` run to its end. On a push it does not gate, so two PRs that
+  same `deploy` run to its end. It runs 8 shards, and its job `Unit batch
+  (every shard)` gives the verdict (CIV-4d). On a push it does not gate, so two PRs that
   pass alone and fail together can land on `main`. A red `main` does not hold
   the release (D218). Each slot ships `green/main`, the newest commit that
   passed the full suite (CIV-30). If the job is red, fix forward or revert at once, and

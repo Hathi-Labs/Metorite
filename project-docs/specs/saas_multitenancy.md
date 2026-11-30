@@ -3370,6 +3370,13 @@ ratchet's cadence; each PR banks its progress.
 > | `gateway/main.py` lifespan (2 store calls) | startup: no request, no session, no tenant. |
 > | `routes/settings.py::_inject_env_into_litellm`'s `os.environ` half | same class, and it is a **cross-tenant write**: org #2 saving its key overwrites the process-wide env var for everyone. Marked, not fixed. |
 >
+> 🆕 **2026-11-22 (task 625, D58.2):** the latch now only seeds the store on first boot, and
+> task 625 removed `configure_litellm`. Each direct call takes its key per call
+> (`acb_llm.client.call_credentials`). With BYOK off (the default), that is the platform
+> key, and no row is read. With BYOK on, the bound organization's stored key wins. Task
+> 625 also removed `_inject_env_into_litellm`. A BYOK save writes only the caller's store,
+> and never `os.environ` or the env file.
+>
 > **What a real fix needs:** a **tenant-scoped API key** (`user_management_contract.md`
 > R11's second admitted identity source) plus per-request provider credentials instead of
 > per-process ones. Widening `LITELLM_MASTER_KEY`'s scope is a **credential-scope change —
@@ -3453,6 +3460,9 @@ ratchet's cadence; each PR banks its progress.
 > | `key_store.py:420` (`configure_integrations`) | `self.get(provider)` | `_resolve_org` returns `""` → the read yields `""`, so no stored integration credential reaches `os.environ` |
 > | `key_store.py:433` (`configure_integrations`) | `self.put(...)` — the env→store auto-migration | **RAISES** (`put` fails closed on a write), aborting the loop mid-way; its one caller wraps the whole block in `try/except` → `gateway.key_store_skipped`, so every integration after the raising one is silently left unconfigured rather than the process failing |
 > | `key_store.py:472` (`configure_litellm`) | `self.get_all()` | returns `{}` → no provider key is loaded into `litellm`'s module config |
+>
+> 🆕 **2026-11-22 (task 625):** the `:472` row went with `configure_litellm`. The two
+> `configure_integrations` rows stay, and their scope is task 3176.
 >
 > **Same class as H4, not a separate ticket.** The two methods holding them are called
 > from exactly the places the H4 tables already name: `configure_integrations` only from
