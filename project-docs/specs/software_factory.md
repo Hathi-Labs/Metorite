@@ -10,6 +10,7 @@ of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
+Pull request 1 of SF-7a (task 4380) is BUILT, dark, with no screen (§4.2.1).
 
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
 half of SF-10 (task 4318) is BUILT (§5.3). Nothing else in §3 to §8 is built.
@@ -422,8 +423,8 @@ no job.
    one root, so the verdict does not call it.
 9. `triage_verdict` takes `default_project_id`, None today. It serves only
    for `new`, when the model names no visible project, and only when the
-   member can see it. SF-7a (task 4380) passes the project that links to the
-   repository. SF-7a is not built here.
+   member can see it. SF-7a (task 4380) gives the read of the project that
+   links to the repository (§4.2.1). SF-3b passes it, and SF-3b is not built.
 10. The finder is `similar.find_similar_tasks` (§3.2). `default_finder` and
     `default_query_vector` import it lazily. With no `similar.py`, the verdict
     gets no candidate and no vector.

@@ -50,6 +50,8 @@ test red, and was undone with git.
 * M13 ``link_project`` keeps the old link of the project -> the same test.
 * M14 a link does not set an empty intake ->
   ``test_c1_a_link_fills_an_empty_intake_of_a_stored_repo``.
+* M15 ``_can_link`` refuses nothing ->
+  ``test_c3_a_node_that_takes_no_link``.
 
 The lock of the repo row (``stored_repo_for_write``) has no mutation of its
 own. The upsert and the unique index hold the two races without it.
