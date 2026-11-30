@@ -803,3 +803,9 @@ UPDATE kb_documents SET organization_id = (SELECT id FROM organization WHERE slu
 
 UPDATE kb_source_includes SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
+
+UPDATE agent_box_health SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE pm_task_vectors SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;

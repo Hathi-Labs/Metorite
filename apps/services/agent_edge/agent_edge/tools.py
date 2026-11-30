@@ -92,7 +92,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
-from acb_auth import agent_oauth
+from acb_auth import agent_oauth, agent_signing
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
 
@@ -1177,12 +1177,20 @@ class Context:
     Only ``update_tasks`` sets it, with a fresh key for each call
     (``gateway_client.new_batch_key``). Each write of the call signs it in as
     ``X-Agent-Batch``, so branch 0 counts the call once and each row once.
-    No tool input sets it."""
+    No tool input sets it.
+
+    EA-3c-5 (spec §12.5a): on a 2026-07-28 request, *session* is the key of
+    the header ``Metorite-Session`` or of a verified ``open_session`` handle.
+    *handles* is True on a 2026-07-28 request while ``agent_mcp_2026_enabled``
+    and ``agent_mcp_sessions_enabled`` are both on. Then ``tools/list`` lists
+    :data:`OPEN_SESSION` and the :data:`SESSION_INPUT` of each tool, and
+    ``open_session`` runs. Only ``mcp.py`` sets it. No tool input sets it."""
 
     caller: Caller
     key: str
     session: str | None = None
     batch: str | None = None
+    handles: bool = False
 
 
 #: SW-7 (spec §12.5). The sentences of a tool description that follow
@@ -1367,6 +1375,16 @@ class Tool:
     #: organization of ``agent_oauth.resources_allowed`` (:func:`offered`),
     #: the flag of the resource ``metorite://company/context`` too.
     resources: bool = False
+    #: EA-3c-5 (spec §12.5a). True for ``open_session``. It reads no gateway
+    #: route, so rules 3 and 4 of ``test_mcp_edge_coverage.py`` do not read
+    #: it. It shows, and runs, only where :attr:`Context.handles` is True.
+    session_handle: bool = False
+    #: SW-77a. True for ``report_box_health``, whose scope is the box scope
+    #: ``box:runner``. It shows only for an organization of
+    #: ``agent_oauth.box_health_allowed`` (:func:`offered`). Check 8 never
+    #: asks for its scope (:func:`scope_of`), because no sign-in can give
+    #: it, so a caller that is not a runner box gets a tool error.
+    box: bool = False
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -9516,6 +9534,11 @@ async def _check_parent_level(ctx: Context, parent_id: str, asked: str) -> None:
         raise ToolError(TEXT_PARENT_ARCHIVED)
     level = parent.get("level")
     if level == "folder":
+        # Task 3852. A folder whose parent the member cannot see: the gateway
+        # decides the level, as for a parent that the read below cannot find.
+        # Slice 2 sends no id for that parent, so the flag is the one fact.
+        if parent.get("parent_hidden") is True:
+            return
         above = _id(parent.get("parent_project_id"))
         if above is None:
             raise ToolError(TEXT_BUSY)
@@ -10055,7 +10078,10 @@ async def _check_destination(ctx: Context, project_id: str) -> None:
         raise ToolError(TEXT_MOVE_INTO_ARCHIVED)
     if node.get("kind") == "folder":
         raise ToolError(TEXT_MOVE_INTO_FOLDER)
-    if node.get("parent_project_id") is None and not node.get("personal"):
+    # Task 3852. A project under a parent that the member cannot see is not a
+    # space, also when the gateway sends no id for that parent.
+    if (node.get("parent_project_id") is None and node.get("parent_hidden") is not True
+            and not node.get("personal")):
         raise ToolError(TEXT_MOVE_INTO_SPACE)
 
 
@@ -12684,6 +12710,127 @@ REPORT_JOB = Tool(
 )
 
 
+# ── report_box_health (WS-MCP SW-77a, agent_coordination.md SW-77a) ─────────
+#
+# The heartbeat of a box. Only a box token with ``box:runner`` holds the scope
+# (``agent_oauth.effective_scopes``), so ``tools/list`` shows the tool to such
+# a box only, and only for an organization of
+# ``agent_oauth.box_health_allowed``. Branch 0 and the route check the box and
+# the scope again. Each value is untrusted display data of the box. The rules
+# of each value live once, in ``agent_oauth`` (``BOX_*``).
+
+#: The keys of the heartbeat body. The body holds these keys only (rule 18).
+BOX_HEALTH_BODY_KEYS: tuple[str, ...] = (
+    "mem_free_mb", "disk_free_mb", "load_1m", "sessions", "sign_in_state",
+    "account_state", "quota_state", "account_note", "ci_lane_busy", "leases",
+    "idle_counts")
+#: The fixed texts of the tool.
+TEXT_BOX_ONLY = (
+    "Only an agent box with a runner token (the scope box:runner) can report"
+    " its health. A coding session never calls this tool.")
+TEXT_BOX_RUNNER_ONLY = (
+    "This is a runner token (the scope box:runner). It can call"
+    " report_box_health only. Use the box's other token for other tools.")
+TEXT_BOX_HEALTH_OFF = "The box heartbeat is turned off in this organization."
+TEXT_BOX_HEALTH_REFUSED = (
+    "Metorite refused a value of the heartbeat. Check each range and list.")
+TEXT_BOX_NOTE_CONTROL = "The input 'account_note' holds a control character."
+
+_BOX_COUNT: dict[str, Any] = {"type": "integer", "minimum": 0,
+                              "maximum": agent_oauth.BOX_COUNT_MAX}
+_BOX_HEALTH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "mem_free_mb": {"type": "integer", "minimum": 0, "maximum": agent_oauth.BOX_MB_MAX,
+                        "description": "The free memory of the box, in MB."},
+        "disk_free_mb": {"type": "integer", "minimum": 0, "maximum": agent_oauth.BOX_MB_MAX,
+                         "description": "The free disk of the box, in MB."},
+        "load_1m": {"type": "number", "minimum": 0, "maximum": agent_oauth.BOX_LOAD_MAX,
+                    "description": "The load average of the last minute."},
+        "sessions": {"type": "integer", "minimum": 0,
+                     "maximum": agent_oauth.BOX_SESSIONS_MAX,
+                     "description": "The count of agent sessions that run on the box."},
+        "sign_in_state": {"type": "string", "enum": list(agent_oauth.BOX_SIGN_IN_STATES),
+                          "description": "The sign-in state of the agent client."},
+        "account_state": {"type": "string", "enum": list(agent_oauth.BOX_ACCOUNT_STATES),
+                          "description": "The account state of the agent client."
+                                         " Best effort."},
+        "quota_state": {"type": "string", "enum": list(agent_oauth.BOX_QUOTA_STATES),
+                        "description": "The quota state of the agent account."},
+        "account_note": {"type": "string", "maxLength": agent_oauth.BOX_NOTE_MAX,
+                         "description": "A short note on the account state, such as the"
+                                        " time a limit ends. No control character."},
+        "ci_lane_busy": {"type": "boolean",
+                         "description": "True when the CI lane of the box runs a job."},
+        "leases": {"type": "object", "maxProperties": agent_oauth.BOX_LEASE_KINDS_MAX,
+                   "additionalProperties": _BOX_COUNT,
+                   "description": "The count of each kind of lease, such as"
+                                  " {\"database\": 2}. A kind is a lower-case word."},
+        "idle_counts": {
+            "type": "object",
+            "properties": {key: _object({leaf: _BOX_COUNT
+                                         for leaf in agent_oauth.BOX_IDLE_LEAF_KEYS})
+                           for key in agent_oauth.BOX_IDLE_KEYS},
+            "additionalProperties": False,
+            "description": "The counts of scripts/idle_work.py for each state: what"
+                           " it did and what it would do. Counts only.",
+        },
+    },
+    "additionalProperties": False,
+}
+_BOX_HEALTH_OUTPUT: dict[str, Any] = _object({"reported_at": {"type": "string"}})
+_BOX_NOTE_CONTROL = re.compile(agent_oauth.BOX_NOTE_CONTROL)
+
+
+def is_box_runner(caller: Any) -> bool:
+    """True when *caller* (a ``bearer.Caller``) is a box token whose
+    effective scopes hold ``box:runner`` (SW-77a)."""
+    return (caller.lookup.credential == agent_oauth.BOX_CREDENTIAL
+            and agent_oauth.BOX_RUNNER in caller.scopes)
+
+
+async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """POST the heartbeat. A caller that is not a box with ``box:runner``
+    gets :data:`TEXT_BOX_ONLY` and sends no request."""
+    if not is_box_runner(ctx.caller):
+        raise ToolError(TEXT_BOX_ONLY)
+    note = args.get("account_note")
+    if isinstance(note, str) and _BOX_NOTE_CONTROL.search(note):
+        raise ToolError(TEXT_BOX_NOTE_CONTROL)
+    body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
+    _, answer = await _write(
+        ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,
+        texts={422: TEXT_BOX_HEALTH_REFUSED},
+        details={(403, agent_oauth.BOX_ONLY_CODE): TEXT_BOX_ONLY,
+                 (403, agent_oauth.BOX_RUNNER_ONLY_CODE): TEXT_BOX_RUNNER_ONLY})
+    reported = answer.get("reported_at") if isinstance(answer, dict) else None
+    return {"reported_at": _str_or_none(reported) or ""}
+
+
+REPORT_BOX_HEALTH = Tool(
+    name="report_box_health",
+    title="Report the health of a box",
+    description=(
+        "The Metorite runner on an agent box calls this each minute. It sends"
+        " the free memory and disk, the load, the count of sessions, the"
+        " sign-in, account and quota states, whether the CI lane is busy, the"
+        " lease counts and the idle work counts. Metorite keeps one record for"
+        " each box. Only a runner token (the scope box:runner) can call it. A"
+        " coding session never calls it."
+    ),
+    required_scope=agent_oauth.BOX_RUNNER,
+    input_schema=_BOX_HEALTH_INPUT,
+    output_schema=_BOX_HEALTH_OUTPUT,
+    route=agent_oauth.BOX_HEALTH_ROUTE,
+    params={k: k for k in BOX_HEALTH_BODY_KEYS},
+    not_found=TEXT_BOX_HEALTH_OFF,
+    run=_report_box_health,
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    box=True,
+)
+
+
 # ── The app door (MCP-P1a, spec §19.4) ──────────────────────────────────────
 #
 # Four fixed tools serve each app of ``acb_common.app_manifests``. The
@@ -13652,8 +13799,13 @@ def scope_of(tool: Tool, arguments: Any) -> str | None:
     ``<app>:read`` or ``<app>:write`` of ``arguments.app`` (§19.4). An app
     that no manifest holds, that the door flag does not name, or that has
     no such scope gives ``None``: the call then answers its tool error, and
-    no 403 starts a step-up that cannot help.
+    no 403 starts a step-up that cannot help. A box tool (SW-77a) gives
+    ``None`` for the same reason.
     """
+    if tool.box:
+        # SW-77a: no sign-in gives `box:runner`, so check 8 asks for nothing,
+        # and the tool answers its own error to a caller that is not a box.
+        return None
     if not tool.app_scope:
         return tool.required_scope
     app_id = arguments.get("app") if isinstance(arguments, dict) else None
@@ -13747,6 +13899,92 @@ READ_PLAYBOOK = Tool(
 )
 
 
+# ── EA-3c-5: open_session (spec §12.5a) ─────────────────────────────────────
+
+#: EA-3c-5 (spec §12.5a). The optional input of each tool on a 2026-07-28
+#: request while both flags are on (:attr:`Context.handles`). It carries a
+#: handle of :data:`OPEN_SESSION`. ``mcp.py`` reads it and removes it before
+#: :func:`call`, so no tool reads it and no static schema holds it.
+SESSION_INPUT = "session"
+
+#: EA-3c-5. The schema of :data:`SESSION_INPUT` that ``tools/list`` adds.
+SESSION_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "The handle that open_session gave. Send it on each call, so that"
+                   " Metorite keeps the runs of this session apart.",
+}
+
+#: EA-3c-5. The tool error of a handle that does not verify for this
+#: connection. The tool does not run.
+TEXT_SESSION_HANDLE = (
+    "The session handle is not valid for this connection. Call open_session"
+    " again, and send the new handle as session on each call.")
+
+#: EA-3c-5. The tool error of ``open_session`` where the sessions are off.
+TEXT_SESSIONS_OFF = "Sessions are off. Call the tools with no session input."
+
+_OPEN_SESSION_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+
+_OPEN_SESSION_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {"session": {"type": "string"}},
+    "required": ["session"],
+    "additionalProperties": False,
+}
+
+
+async def _open_session(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``open_session``: a signed handle for this connection.
+
+    No gateway request. The handle is ``s1.<key>.<hex HMAC>``, the HMAC
+    domain of ``Mcp-Session-Id``. It has no TTL, and it lives until its
+    signing key leaves ``usable_keys``.
+
+    EA-3c-5 review P1: when *ctx.session* is set, the handle binds THAT key
+    (``agent_signing.mint_mcp_session_for``). On this path only the header
+    ``Metorite-Session`` sets it, because ``mcp._handle_of`` reads no input
+    of ``open_session``. So a client whose header sends K1 and whose model
+    calls ``open_session`` gets a handle of K1, and the two carriers agree.
+    It adds no trust: that bearer already names K1 on that connection.
+    With no session, it mints a new key (``agent_signing.mint_mcp_session``)."""
+    connection = str(ctx.caller.lookup.connection_id)
+    if ctx.session is not None:
+        return {"session": agent_signing.mint_mcp_session_for(ctx.key, connection, ctx.session)}
+    return {"session": agent_signing.mint_mcp_session(ctx.key, connection)}
+
+
+OPEN_SESSION = Tool(
+    name="open_session",
+    title="Open a session",
+    description=(
+        "Open a session for this terminal. Call it once, at the start. It"
+        " returns session, a handle. Send the handle as the input session on"
+        " each later tool call. Then Metorite keeps the runs of this session"
+        " apart from the runs of another terminal on this connection. It"
+        " changes nothing."
+    ),
+    required_scope=None,
+    input_schema=_OPEN_SESSION_INPUT,
+    output_schema=_OPEN_SESSION_OUTPUT,
+    route="",
+    params={},
+    not_found=TEXT_BUSY,
+    run=_open_session,
+    session_handle=True,
+)
+
+
+def with_session_input(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """*schema* with the optional :data:`SESSION_INPUT` (EA-3c-5)."""
+    properties = schema.get("properties")
+    held = dict(properties) if isinstance(properties, Mapping) else {}
+    return {**schema, "properties": {**held, SESSION_INPUT: dict(SESSION_INPUT_SCHEMA)}}
+
+
 # ── The registry ────────────────────────────────────────────────────────────
 
 #: Every tool of the edge, by name, in the order of ``tools/list``. The two
@@ -13802,8 +14040,13 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # WS-MCP SW-116: a lane hook reports an external job. On the runs flag too.
     REPORT_JOB,
     DELETE_TASK,
+    # WS-MCP SW-77a: the heartbeat of a box. It shows only to a box token with
+    # box:runner, and only for an organization of AGENT_BOX_HEALTH_ORGS.
+    REPORT_BOX_HEALTH,
     LIST_APPS, DESCRIBE_APP, APP_READ, APP_WRITE,
     READ_PLAYBOOK,
+    # EA-3c-5: shows only on a 2026-07-28 request with both flags on.
+    OPEN_SESSION,
 )}
 
 
@@ -13817,7 +14060,9 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     ``upload_task_image`` only for an organization that
     ``mcp_image_upload_orgs`` names (CIV-14b fix round 1). The gateway
     refuses the upload of any other organization too. ``get_company_context``
-    only for an organization that ``agent_resources_orgs`` names (EA-5)."""
+    only for an organization that ``agent_resources_orgs`` names (EA-5).
+    ``report_box_health`` only for an organization that
+    ``agent_box_health_orgs`` names (SW-77a)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -13827,6 +14072,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.images and not agent_oauth.image_upload_allowed(organization_id):
         return False
     if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
+        return False
+    if tool.box and not agent_oauth.box_health_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -13844,23 +14091,38 @@ def _covered(tool: Tool, scopes: frozenset[str], organization_id: object = None)
     SW-34b: ``app_write`` shows only when *scopes* hold a write scope. So a
     connection with the read scopes only, such as the read-only door
     ``/mcp/readonly``, lists no write tool. Fence:
-    ``tests/unit/test_mcp_edge_readonly.py``."""
+    ``tests/unit/test_mcp_edge_readonly.py``.
+
+    SW-77a: *scopes* that hold ``box:runner`` cover the box tools only."""
     if tool.app_scope == "write" and not any(agent_oauth.covered_by(s) for s in scopes):
+        return False
+    if agent_oauth.box_scopes_in(scopes) and not tool.box:
+        # SW-77a: a runner token covers the box tools and nothing else, not
+        # even a tool for any live token, such as `whoami`.
         return False
     return ((tool.required_scope is None or tool.required_scope in scopes)
             and offered(tool, organization_id))
 
 
 def listed(scopes: frozenset[str], *, delete_on: bool = False,
-           organization_id: object = None) -> list[dict[str, Any]]:
+           organization_id: object = None, handles: bool = False) -> list[dict[str, Any]]:
     """The ``tools/list`` entries that *scopes* cover. Varies by scope, a
     write tool shows only while the writes flag is on (EA-6a), and an
     agent-run tool only while the runs flag is on (EA-12b). ``delete_task``
-    shows only with *delete_on*, the member's switch (EA-6h)."""
-    return [
+    shows only with *delete_on*, the member's switch (EA-6h).
+
+    EA-3c-5 (spec §12.5a): only with *handles* (:attr:`Context.handles`),
+    ``open_session`` shows, and each ``inputSchema`` gains the optional
+    :data:`SESSION_INPUT`. Without it, each entry stays as before."""
+    entries = [
         t.describe(organization_id) for t in TOOLS.values()
         if _covered(t, scopes, organization_id) and (delete_on or not t.switch)
+        and (handles or not t.session_handle)
     ]
+    if handles:
+        for entry in entries:
+            entry["inputSchema"] = with_session_input(entry["inputSchema"])
+    return entries
 
 
 async def delete_switch_on(ctx: Context) -> bool:
@@ -13880,12 +14142,13 @@ async def delete_switch_on(ctx: Context) -> bool:
 async def listed_for(ctx: Context) -> list[dict[str, Any]]:
     """The ``tools/list`` entries of this caller. It reads the member's
     switch only when the scopes and the flags would show ``delete_task``,
-    so a read connection sends no request."""
+    so a read connection sends no request. EA-3c-5: :attr:`Context.handles`
+    adds ``open_session`` and the session input."""
     scopes = frozenset(ctx.caller.scopes)
     org = ctx.caller.lookup.organization_id
     wants = any(t.switch and _covered(t, scopes, org) for t in TOOLS.values())
     return listed(scopes, delete_on=wants and await delete_switch_on(ctx),
-                  organization_id=org)
+                  organization_id=org, handles=ctx.handles)
 
 
 def call_timeout(tool: Tool, args: Mapping[str, Any]) -> float:
@@ -13907,7 +14170,11 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
     ``isError: true``. A write tool while the writes flag is off answers
     :data:`TEXT_WRITES_OFF`, and an agent-run tool while the runs flag is
     off answers :data:`TEXT_RUNS_OFF`. Neither makes a gateway request.
+    EA-3c-5: ``open_session`` with no :attr:`Context.handles` answers
+    :data:`TEXT_SESSIONS_OFF`.
     """
+    if tool.session_handle and not ctx.handles:
+        return error_result(TEXT_SESSIONS_OFF)
     if not offered(tool, ctx.caller.lookup.organization_id):
         if tool.playbook and not agent_oauth.playbook_allowed(ctx.caller.lookup.organization_id):
             return error_result(TEXT_PLAYBOOK_OFF)
@@ -13926,7 +14193,13 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
             return error_result(TEXT_RUNS_OFF)
         if tool.checks and not agent_oauth.task_checks_enabled():
             return error_result(TEXT_CHECKS_OFF)
+        if tool.box and not agent_oauth.box_health_allowed(
+                ctx.caller.lookup.organization_id):
+            return error_result(TEXT_BOX_HEALTH_OFF)
         return error_result(TEXT_WRITES_OFF)
+    if not tool.box and agent_oauth.box_scopes_in(ctx.caller.scopes):
+        # SW-77a: a runner token reaches the box tools only. No request.
+        return error_result(TEXT_BOX_RUNNER_ONLY)
     try:
         args = check_input(tool.input_schema, arguments)
         async with asyncio.timeout(call_timeout(tool, args)) as timer:
@@ -14003,6 +14276,7 @@ __all__ = [
     "AUTHOR_AGENT",
     "AUTHOR_PERSON",
     "BOARD_STATS",
+    "BOX_HEALTH_BODY_KEYS",
     "BULK_START_BUDGET_S",
     "BULK_TOOL_TIMEOUT_S",
     "CHECKS_OFF_DETAIL",
@@ -14169,6 +14443,7 @@ __all__ = [
     "NOTE_TOO_LARGE",
     "NOT_EPIC_DETAIL",
     "OPEN_RUN_STATUSES",
+    "OPEN_SESSION",
     "OUTSIDE_BODY_KEYS",
     "OUTSIDE_DECISION_ROUTE",
     "OUTSIDE_TEXTS",
@@ -14192,6 +14467,7 @@ __all__ = [
     "RELEASE_TASK",
     "REMOVE_LINK_KEYS",
     "REMOVE_TASK_LINK",
+    "REPORT_BOX_HEALTH",
     "REPORT_CHECK",
     "REPORT_CHECK_KEYS",
     "REPORT_JOB",
@@ -14217,6 +14493,8 @@ __all__ = [
     "SEARCH_TASKS",
     "SECRET_WORDS",
     "SEQUENCE_NAME_PATTERN",
+    "SESSION_INPUT",
+    "SESSION_INPUT_SCHEMA",
     "SESSION_TEXTS",
     "SET_ASSIGNEES",
     "SET_ASSIGNEES_KEYS",
@@ -14246,6 +14524,11 @@ __all__ = [
     "TEXT_BAD_CURSOR",
     "TEXT_BAD_REQUEST",
     "TEXT_BAD_SHARE",
+    "TEXT_BOX_HEALTH_OFF",
+    "TEXT_BOX_HEALTH_REFUSED",
+    "TEXT_BOX_NOTE_CONTROL",
+    "TEXT_BOX_ONLY",
+    "TEXT_BOX_RUNNER_ONLY",
     "TEXT_BULK_DUPLICATE",
     "TEXT_BULK_STOPPED",
     "TEXT_BULK_TIME",
@@ -14364,6 +14647,8 @@ __all__ = [
     "TEXT_RUNS_OFF",
     "TEXT_RUN_CONFLICT",
     "TEXT_RUN_NOT_FOUND",
+    "TEXT_SESSIONS_OFF",
+    "TEXT_SESSION_HANDLE",
     "TEXT_SPACE_NO_PARENT",
     "TEXT_SPACE_PINNED",
     "TEXT_STALE",
@@ -14443,6 +14728,7 @@ __all__ = [
     "image_result",
     "image_text",
     "image_type",
+    "is_box_runner",
     "is_text_file",
     "listed",
     "listed_for",
@@ -14469,5 +14755,6 @@ __all__ = [
     "untrusted",
     "updated_comment",
     "upload_type",
+    "with_session_input",
     "write_limit_line",
 ]

@@ -303,7 +303,8 @@ def _value_words(text: Any) -> str:
     word of its own, and a minus that leads a number, with no letter and no
     digit before it. So "A+", "C#" and "-5" are not "A", "C" and "5", while
     "North+South" is "North + South" and "Area-6" is "Area 6"."""
-    text = _CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))).lower()
+    text = _fold_case(_CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))))
+    # A lower-case letter can come apart, so the marks join it once more.
     text = unicodedata.normalize("NFC", text)
     kept: list[str] = []
     named = False  # a letter or a digit stands before
@@ -353,7 +354,33 @@ def _letters(text: str) -> int:
     return sum(1 for ch in text if ch.isalnum())
 
 
-def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
+@dataclass(frozen=True)
+class ValueIndex:
+    """The stored values of one field, folded once for each filter value of a
+    call. ``ordered`` holds the values, the most records first. ``norm`` maps
+    a value to its words, ``plain`` a word class to its words with no meaning
+    mark, and ``names`` holds each of those once. ``complete`` is False when
+    the read of the values was cut."""
+
+    ordered: tuple[str, ...]
+    norm: Mapping[str, str]
+    classes: tuple[str, ...]
+    plain: Mapping[str, str]
+    names: tuple[str, ...]
+    complete: bool = True
+
+
+def value_index(distinct: Sequence[tuple[str, int]], *, complete: bool = True) -> ValueIndex:
+    """The :class:`ValueIndex` of *distinct*, ``(value, records)`` pairs."""
+    ordered = tuple(v for v, _n in sorted(distinct, key=lambda d: (-d[1], d[0])))
+    norm = {v: _value_words(v) for v in ordered}
+    classes = tuple(sorted(set(norm.values())))
+    plain = {c: _plain(c) for c in classes}
+    return ValueIndex(ordered, norm, classes, plain, tuple(sorted(set(plain.values()))),
+                      complete)
+
+
+def value_matches(asked: str, distinct: Sequence[tuple[str, int]] | ValueIndex) -> list[str]:
     """The stored values that the filter value *asked* counts, the most
     records first: each value equal to it in another case, and each short
     form of it. A short form counts only when it is the short form of ONE
@@ -361,14 +388,18 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     also holds the same meaning marks as that value (task 4282). With
     no stored value like it, or with no letter and no digit in *asked*, the
     list holds *asked* alone. A value of any script keeps its letters
-    (:func:`_value_words`)."""
-    norm = {v: _value_words(v) for v, _n in distinct}
-    classes = sorted(set(norm.values()))
+    (:func:`_value_words`).
+
+    The short forms need EVERY stored value: one value that is not read can
+    be a second owner. So a cut read (``ValueIndex.complete`` False) counts
+    only the values equal to *asked*, and no short form (task 4339)."""
+    index = distinct if isinstance(distinct, ValueIndex) else value_index(distinct)
+    norm, classes, plain, names = index.norm, index.classes, index.plain, index.names
     target = _value_words(asked)
     if not _letters(target):
         return [asked]
-    plain = {c: _plain(c) for c in classes}
-    names = sorted(set(plain.values()))
+    if not index.complete:
+        return [v for v in index.ordered if norm[v] == target] or [asked]
     word = _plain(target)
     longer = [n for n in names if _expands(word, n)]
     # SHORT_MAX counts every character, marks too: counted by letters, a short
@@ -386,8 +417,10 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
         owners = [n for n in names if _expands(plain[c], n)]
         return owners == [word] and _meaning(c) == _meaning(target)
 
-    kept = {c for c in classes if c == target or short_of(c)}
-    found = [v for v, _n in sorted(distinct, key=lambda d: (-d[1], d[0])) if norm[v] in kept]
+    # `short_of` reads each name, so it runs only for a short form of `word`.
+    kept = {c for c in classes
+            if c == target or (_expands(plain[c], word) and short_of(c))}
+    found = [v for v in index.ordered if norm[v] in kept]
     return found or [asked]
 
 
@@ -824,6 +857,7 @@ __all__ = [
     "NameBinding",
     "Pick",
     "TermState",
+    "ValueIndex",
     "alias_lines",
     "candidates",
     "close",
@@ -838,6 +872,7 @@ __all__ = [
     "term_id",
     "term_state",
     "term_words",
+    "value_index",
     "value_matches",
     "words",
 ]

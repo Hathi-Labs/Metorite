@@ -191,6 +191,7 @@ import {
   tierRoutingUiOn,
   type ThinkMode,
 } from "@/lib/tierRouting";
+import { productName } from "@/lib/brand";
 
 // Unified model fallback — shown while /api/models/all is loading.
 // Always includes the tiers (always accessible) and Gemini models (default provider).
@@ -3596,7 +3597,7 @@ export default function AgentChat({
           {/* Disclaimer */}
           {!compact && (
             <p className="text-[9px] text-muted-foreground/50 text-center mt-1.5">
-              Metorite can make mistakes. Please verify important information.
+              {productName()} can make mistakes. Please verify important information.
             </p>
           )}
         </div>

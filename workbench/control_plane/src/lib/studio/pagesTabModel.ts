@@ -85,7 +85,7 @@ export function pagesView(manifest: unknown): PagesView {
   for (const raw of list(m.pages)) {
     const id = str(raw.id);
     if (!id) continue;
-    const page = readPage(raw) ?? { id, title: str(raw.title) || null, cols: 2, tabs: [], cells: [], side: null, layout: null, regions: {} };
+    const page = readPage(raw) ?? { id, title: str(raw.title) || null, header: null, cols: 2, tabs: [], cells: [], sections: [], side: null, layout: null, regions: {} };
     pages.push(rowOf(page, raw));
   }
   return { declared: true, pages, full: pages.length >= PAGE_CAPS.pages };

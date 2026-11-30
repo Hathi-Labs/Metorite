@@ -127,6 +127,12 @@ The run answers from Knowledge pages with the `customer-safe` audience (P 2725).
 ### 4.1 Custom objects and fields
 
 - An admin adds fields to a built-in record. Projects keeps `pm_custom_fields` (V). The CRM keeps `crm_field_defs` (V). A package adds fields through `package_field_value` (V).
+- **The field-store rule (D238.3).** One rule picks the store of a new field. The builder follows it and names the store on its plan card (P 4362).
+  1. An admin adds a field to a built-in record in the settings of that app. It goes in the store of that app: `pm_custom_fields` or `crm_field_defs`.
+  2. A package or a preset adds a field to a built-in record. It goes in `package_field_value`, through `contributes.fields` (`package_host.md` §8.3).
+  3. A new record kind is a Studio object. So is a file, a link to another record or a list of items, because a field extension refuses those types (PKG-13). The object links to the record, and a panel shows it there (`package_host.md` §8.5).
+  4. `app_data` holds the storage of a code-format app only (`ai_studio.md` L2).
+  A merge of the stores of rows 1 and 2 stays a later decision. Fence: advisory until the eval cases of task 4362 exist.
 - An admin or a builder adds a new object. A new object is a Studio object (D205.5). It gets fields, rules, state machines, formulas, views, door ops and chat tools.
 - Every field uses one type vocabulary and one value check (V `studio_fields.py`).
 - Records link through one association table with labels (P 2734).
@@ -144,6 +150,8 @@ A preset is a set of packages, settings, templates and setup items. It is data, 
 | **Software team** | An intake project with the Bug and Ticket types, the triage verdict, the GitHub connection with issues, a public report page, the factory line on the Agents map, the agent kit and its factory protocol (`software_factory.md`, D237) | P 4305 |
 
 A preset never adds a table. It installs packages and fills settings.
+
+**A preset may name the core records of the CRM (D238.6).** For example, Contacts reads "Patients" in a clinic. The names go in `crm_settings.labels` through `PUT /crm/settings/labels` (CRM-Z10g, V). The ids, the slugs, the door ops and the tool names stay. Every surface and the chat show the names (P 4358, 4359, 4360). Mirror mode keeps the names of the source.
 
 ### 4.3 Standard apps and AI Studio apps
 

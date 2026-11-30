@@ -46,6 +46,13 @@ class Settings(FlagRegistry):
     acb_env: Literal["dev", "staging", "prod"] = "prod"
     log_level: str = "INFO"
 
+    # The brand (AROH-3, task 4240): `metorite` (the default) or `aroh`. An
+    # empty or unknown value reads as Metorite. Read it through
+    # `acb_common.brand.current_brand()`, never here. A change needs a
+    # restart: the flag reload does not re-read it. Fence:
+    # tests/unit/test_brand_layer.py.
+    brand: str = "metorite"
+
     # Postgres
     database_url: str = Field(
         default="postgresql+psycopg://acb:acb_dev_change_me@localhost:5432/acb"
@@ -1963,7 +1970,7 @@ class Settings(FlagRegistry):
     # `2026-07-28` header gets 400 `-32600`, and `initialize` never answers
     # `2026-07-28`. Only the edge reads it.
     # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
-    # a box is gate `enforcement-flip`, after EA-3c-4 and EA-3c-5.
+    # a box is gate `enforcement-flip`, after the two-terminal Claude Code test of EA-3c-5.
     agent_mcp_2026_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default

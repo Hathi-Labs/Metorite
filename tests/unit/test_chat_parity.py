@@ -416,7 +416,30 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # SBX-1b (task 3984) added the tool-gaps read of /studio, paid by P-9 (3 to 4).
     # J2b-4b (task 3377) added the list, the approve and the reject of /studio/approvals,
     # paid by J2b-3 (task 3090) in P-9 (4 to 7).
-    assert cp.DEBT_CEILING["studio"] == 7
+    # PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
+    assert cp.DEBT_CEILING["studio"] == 0
+
+
+def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
+    """PAR-12 (task 4129): Keep and Restore of the end-date bar, the version
+    read of the Publish dialog and the Tool gaps section each name a tool whose
+    source sends the gateway route. Mutation: drop the keep POST of
+    ``_life_write`` -> red."""
+    acts, _ = _read()
+    pairs = {
+        "POST /api/studio/packages/{}/keep": (
+            "studio_delete_package", "POST", "/studio/packages/{}/keep"),
+        "POST /api/studio/packages/{}/restore": (
+            "studio_delete_package", "POST", "/studio/packages/{}/restore"),
+        "GET /api/studio/packages/{}/versions/{}": (
+            "studio_package_get", "GET", "/studio/packages/{}/versions/{}"),
+        "GET /api/studio/tool-gaps": ("studio_list_actions", "GET", "/studio/tool-gaps"),
+    }
+    for key, (tool, verb, path) in pairs.items():
+        assert key in acts, key
+        assert cp.COVERED[key] == tool and key not in cp.DEBT, key
+        assert r.reaches(tool, verb, path), (key, verb, path)
+    assert 4129 in cp.WAVES["P-9"][2]
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -701,7 +724,9 @@ def test_five_ceilings_are_above_p0() -> None:
     # 3109) took the integrations below their baseline (22 to 4).
     # PAR-3 (task 3105) took Knowledge below its baseline (17 to 15).
     # PAR-11 part a (task 4012) took the chat below its baseline (28 to 19).
-    assert up == ["calendar", "settings", "studio"]
+    # PAR-11 part c (task 4014) took it from 19 to 11.
+    # PAR-12 (task 4129) took AI Studio down to its baseline (4 to 0).
+    assert up == ["calendar", "settings"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:
