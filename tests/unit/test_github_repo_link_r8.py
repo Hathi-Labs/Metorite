@@ -217,7 +217,7 @@ def filtered(w: Any, project_id: str | None, caller: UserContext | None = None,
 def ids(resp: httpx.Response) -> set[str]:
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    found = {item["id"] for item in body["items"]}
+    found = {row["id"] for row in body["rows"]}
     assert body["total"] == len(found), body
     return found
 
@@ -669,7 +669,7 @@ def test_c7_the_default_is_the_linked_project_of_an_issue_task(world) -> None:
     assert default_for(w, one) == w.s.queue["id"]
 
 
-@pytest.mark.parametrize("case", ["archived", "sealed", "space", "old_install", "off"])
+@pytest.mark.parametrize("case", ["archived", "sealed", "folder", "old_install", "off"])
 def test_c7_no_default_when_the_project_cannot_take_a_task(
     world, monkeypatch, case,
 ) -> None:
@@ -686,7 +686,7 @@ def test_c7_no_default_when_the_project_cannot_take_a_task(
         monkeypatch.setattr(w.settings, "github_app_orgs", "", raising=False)
     else:
         sql = {"archived": "archived_at = now()", "sealed": "sealed_at = now()",
-               "space": "parent_project_id = NULL"}[case]
+               "folder": "kind = 'folder'"}[case]
         _exec(w.p, f"UPDATE pm_projects SET {sql} WHERE id = CAST(:proj AS uuid)",
               proj=node)
     assert default_for(w, one) is None

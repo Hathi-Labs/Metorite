@@ -1883,7 +1883,7 @@ PACKS: dict[str, Pack] = {
     ),
     "projects-structure": Pack(
         slug="projects-structure",
-        when="Load to change statuses, task types, custom fields, tags, project access, saved views, project templates or a project's GitHub repo.",
+        when="Load to change statuses, task types, custom fields, tags, project access, saved views or project templates.",
         rules=_PROJECTS_STRUCTURE_RULES,
         words=_PROJECTS_STRUCTURE_WORDS,
         replaces_core="projects",

@@ -979,6 +979,10 @@ Optionally, we can connect a particular project with the associated GitHub
 repository."
 ```
 
+**Status: PULL REQUEST 1 BUILT (task 4380), backend and chat, dark.** Checks 1
+to 8 have an R8 test. Pull request 2 holds the screens, their parity rows and
+the captures, and it is not built. The record is below the amendment.
+
 **Gate:** AGENT-SAFE to build. It is dark behind `GITHUB_APP_ENABLED` and
 `GITHUB_APP_ORGS`. With either one off, each route answers 404 and the screens
 show nothing new. No new flag and no new migration exist.
@@ -1066,6 +1070,31 @@ compact, a changed accent and 390. Fences: `tests/unit/test_github_repo_link_r8.
 **Amended 2026-11-29 (owner, task 4380):** an admin may link a project to one
 repository. Its issues default to that project when triage has no better
 place. The project gets an Issues filter.
+
+**What pull request 1 built:**
+
+| Part | Where |
+|---|---|
+| The link, the unlink, the default read and the filter clause. The one writer stays | `gateway/github_issues.py` |
+| `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` | `gateway/routes/projects/github_repo.py` |
+| `linked` on each repo of the list | `gateway/routes/github/connect.py` |
+| The filter `from_issues=true` of `GET /projects/tasks`, with `project_id` | `gateway/routes/projects/tasks.py` |
+| `set_project_github_repo`, pack `projects-structure` | `skill_projects/writes.py` |
+| `read_integrations` kind `github_repos`, and `set_github_repo_issues`, pack `org-admin` | `acb_skills/integrations_admin_tools.py` |
+| Fence | `tests/unit/test_github_repo_link_r8.py` (R8) |
+
+**The rules that the build added:**
+1. A link counts only while its row names the live installation of the org. The
+   list, the read, the filter and the default follow this rule. An unlink
+   clears the link of any installation.
+2. A link on a row of an older installation moves the row, and turns its issues
+   off. An opt-in under a new installation drops the old link.
+3. `PUT` takes `repo_id` or `full_name`, not both. The chat sends the name, so
+   its card shows what goes on the wire.
+4. An archived project can be unlinked. It cannot take a new link.
+5. A sealed project opens for nobody (D63). So no person can unlink it, and its
+   repository keeps the link until a new installation. This gap is open.
+6. The filter with no `project_id` answers 422.
 
 ### 4.3 Write-back (SF-8, task 4315)
 
