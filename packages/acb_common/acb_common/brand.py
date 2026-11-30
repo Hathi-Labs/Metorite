@@ -20,6 +20,7 @@ or a table because of a brand (decision of 2026-11-28, epic 4236).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -90,3 +91,31 @@ def current_brand() -> Brand:
     from acb_common.settings import get_settings
 
     return brand_for(getattr(get_settings(), "brand", None))
+
+
+def product_name() -> str:
+    """The product name of this process: "Metorite" by default."""
+    return current_brand().product_name
+
+
+#: The word that :func:`branded` replaces. A ``[Metorite`` platform tag is a
+#: protocol marker that the chat sanitisers match, so it stays.
+_PRODUCT_WORD = re.compile(r"(?<!\[)\bMetorite\b")
+
+
+def branded(text: str) -> str:
+    """*text*, with the product name of this process in place of "Metorite".
+
+    AROH-3c (task 4256): the backend words that a member reads. With the
+    default brand, the result is *text* itself.
+
+    ⚠️ Give it a literal of the code only. A value of a member or of a tenant
+    can hold the word, and that word is theirs. In an f-string, use
+    ``{product_name()}``. Fence: ``tests/unit/test_brand_backend.py``.
+    """
+    name = product_name()
+    if name == BRANDS[DEFAULT_BRAND].product_name:
+        return text
+    if name[0] in "AEIOU":
+        text = re.sub(r"\b([Aa]) (?=Metorite\b)", r"\1n ", text)
+    return _PRODUCT_WORD.sub(name, text)

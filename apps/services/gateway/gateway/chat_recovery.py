@@ -27,6 +27,7 @@ import re
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import product_name
 from orchestrator.pending_ask import KIND_BY_EVENT as _KIND_BY_EVENT
 
 _log = get_logger("gateway.chat_recovery")
@@ -233,7 +234,7 @@ def compose_resumed_call_note(title: str | None, result: str | None, outcome: st
         )
     if outcome == RESUMED_NOT_RUN:
         return (
-            f"[Metorite] The member approved the card «{name}». Metorite could "
+            f"[Metorite] The member approved the card «{name}». {product_name()} could "
             "not run its tool in this reply, so nothing was written. Call the "
             "tool again with the same values, so that the card asks the member "
             "again."
@@ -246,7 +247,7 @@ def compose_resumed_call_note(title: str | None, result: str | None, outcome: st
         )
     elif outcome == RESUMED_UNKNOWN:
         head = (
-            f"[Metorite] The member approved the card «{name}». Metorite could "
+            f"[Metorite] The member approved the card «{name}». {product_name()} could "
             "not tell if this change ran already in this chat. It may have run "
             "already. So the tool showed a new card in its place and did not "
             "write the approved values."
@@ -259,7 +260,7 @@ def compose_resumed_call_note(title: str | None, result: str | None, outcome: st
         )
     else:
         head = (
-            f"[Metorite] The member approved the card «{name}». Metorite ran "
+            f"[Metorite] The member approved the card «{name}». {product_name()} ran "
             "the tool with the values of that card."
         )
     return (

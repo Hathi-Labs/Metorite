@@ -3,7 +3,12 @@
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
 is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). Nothing else in §3 to §8 is built.
+(§3.1). SF-2 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2).
+Nothing else in §3 to §8 is built.
+
+**SF-3b (task 4384) is SPEC READY, not built (2026-11-30).** It stores the
+triage verdict in the shared findings store (§3.3b). Its build waits for PR
+3115 (SF-3) to merge.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -225,8 +230,8 @@ a task with a vector today. A member must set the type.
 ### 3.2 `find_similar_tasks` (SF-2, task 4308)
 
 One read in three layers:
-1. **An exact key.** The same `source` and `source_ref` (TKT-3, task 3520), or
-   the same failure fingerprint. A hit is an exact duplicate.
+1. **An exact key.** The same `source` and `source_ref` of a capture in
+   `pm_intake` (TKT-3, task 3520). A hit is an exact duplicate.
 2. **Similarity.** The nearest open Bug and Ticket tasks by the SF-1 vector,
    with a score.
 3. **Lexical.** The plain-text search, when no vector exists yet.
@@ -234,10 +239,124 @@ One read in three layers:
 It returns only tasks that the member can open. The same read serves the API,
 the chat and the MCP (chat parity).
 
-The email capture already has a private `_find_similar_tasks`
-(`routes/tasks/capture_email.py`). It finds the same thread and a fuzzy title
-match. SF-2 moves that logic into the one read and makes the email capture
-call it. No second similarity check stays behind.
+**The failure fingerprint is not a layer of SF-2.** SF-21 sends the
+fingerprint of an app error as the `source_ref` of its capture. Layer 1 then
+finds a repeat with no change to this read.
+
+**Status: BUILT (task 4308), dark.** `SIMILAR_TASKS_ORGS` is empty by default.
+The build gate is AGENT-SAFE. The flip is OWNER-GATE, gate
+`enforcement-flip`. The vector layer also needs `TASK_VECTORS_ORGS` (§3.1).
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The read `find_similar_tasks(db, vis, *, text, task_id, source, source_ref, limit, vector)` | `gateway/routes/projects/similar.py` |
+| The vector of a text, made before the session | `similar.query_vector` |
+| The stored vector of one task, with the visibility clause | `task_vectors.stored_vector` |
+| The route `GET /projects/search/similar?q=&task_id=&source=&source_ref=&limit=` | `gateway/routes/projects/search.py` |
+| The flag | `routes/projects/flags.similar_tasks_allowed`, `acb_common/flag_registry.py` |
+| The chat tool `find_similar_tasks`, class A, pack `projects-authority` (the words "known bug", "known issue", "reported before" and "seen this bug") | `skill_projects/reads.py`, `acb_skills/tool_packs.py` |
+| The MCP tool `find_similar_tasks`, scope `projects:read` | `agent_edge/tools.py` |
+
+**The rules:**
+1. A caller gives `text` or `task_id`, and not both. A search by a task takes
+   the source and the reference of its own capture, so the call names none.
+   A search by a task loads it with `load_visible_task` first, so a hidden
+   task is a 404.
+2. Layer 1 matches the source with no case, and the reference as it is. No
+   unique key exists, so each such capture is a hit, the oldest first, with
+   score 1.0.
+3. Layer 2 reads only `task_vectors.nearest`. It runs only while
+   `TASK_VECTORS_ORGS` names the org. A text search embeds the text once,
+   before the session opens. A search by a task reads its stored vector and
+   makes no embed call. An outside agent gets no embed call (AD-11). Score:
+   1 minus the cosine distance.
+4. Layer 3 uses the arms of `filters.text_match_clause`. The words are the
+   first 8 distinct words of 3 letters or more, and a hit holds half of them
+   at least. Only a Bug or Ticket task, or a task with no type that came
+   through intake, is a hit. Score: the share of the words that it holds.
+5. Each layer and the answer AND `core.task_visibility_clause` in SQL. The
+   answer puts the clause on the row that a layer found, on each step of its
+   pointer, on the row that it returns, and on each step back to a reporter.
+6. A task in triage is a hit for a member. A closed task is a hit, with its
+   status.
+7. An outside agent sees no task in triage (`external_agent_access.md` §9.1,
+   D11). Each layer, each step of a pointer and the row of the answer leave
+   one out for an agent, and a search by such a task is a 404 for an agent.
+8. A merged task gives its target, once. A capture that a person ruled a
+   duplicate gives its original, once. The walk follows these pointers at most
+   5 steps (`similar.MAX_HOPS`), so a duplicate of a duplicate gives the final
+   original. A hidden step ends the walk, and an archived end gives no row.
+   So a declined capture and an archive give no row.
+9. A search by a task leaves out the task, its parents, its subtasks, each
+   linked task and the target of its merge.
+10. `reporters` counts the task of the answer and each visible task whose
+    pointers reach it within 5 steps, once each. So the duplicates of a task
+    that a merge folded into it count too.
+11. The order is the exact hits, then the similar and the lexical hits in
+    turns: similar 1, lexical 1, similar 2, lexical 2. No score floor applies.
+    So a task with no vector yet still shows beside the vector hits. A task
+    that two layers find shows once, at its first place.
+12. A row is `task_id`, `number`, `title`, `project` (`{id, name}`),
+    `status` (`{id, name, category}`), `reporters`, `match` and `score`.
+13. The route clips `q` at 2,000 characters (`similar.QUERY_CHARS`),
+    `source` at 100 (`SOURCE_CHARS`) and `source_ref` at 500
+    (`SOURCE_REF_CHARS`). A NUL byte in any input gets 422, never 500.
+14. With the flag off, the route answers 404 with
+    `agent_oauth.SIMILAR_TASKS_OFF`, and it sends no SQL and no embed call.
+    The flag gates the route, not the read.
+
+**Known limit, before the flip.** The verifier measured the read on 100,000
+tasks before the fix round. The lexical layer took about 2.7 s, and the
+answer statement took about 0.6 s. The fix round changed the answer
+statement: it reads the pointers of the org once, and it counts the
+reporters in one pass, not once for each row. Nobody measured the new
+statement at that size. The lexical layer did not change. Measure both on a
+copy of production before the owner flips `SIMILAR_TASKS_ORGS`.
+
+**Known limits of the build:**
+- An outside agent gets no exact row for the original of a capture that a
+  person ruled a duplicate. The walk starts at that capture, which is still
+  in triage, and an agent cannot see a task in triage. So the read fails
+  closed. SF-3 and SF-5 decide if an agent needs that row.
+- The first step of the answer statement reads each merge pointer and each
+  duplicate ruling of the org on each call. Nobody measured it.
+- The read clips each `source_ref` at 500 characters, in both directions.
+  A search by a task clips the stored reference of its capture. So a stored
+  reference longer than 500 characters finds no exact twin. A search by text
+  clips the reference that it sends. So a reference longer than 500
+  characters matches a stored reference equal to its first 500 characters.
+
+**Change to the approved signature:** the read takes one more keyword,
+`vector`. No session may stay open across a call of the embed door, and the
+caller holds the session. So the caller makes the vector first with
+`similar.query_vector`, and the read never embeds a text itself.
+
+**Done when:** an R8 test on a real database shows these facts:
+- an exact hit comes first, with score 1.0
+- a task with a vector and no shared word is a similar hit
+- a task with no vector is a lexical hit, also beside more vector hits than
+  the limit
+- a private project hides its task in each layer, and its owner and its
+  assignee still see it
+- each step of a pointer and each step back to a reporter is under the
+  visibility clause
+- a duplicate of a duplicate gives the final original
+- two orgs never meet
+- an outside agent gets no embed call and no task in triage
+- a NUL byte gets 422
+- with the flag off, the route answers 404, with no SQL and no embed call
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_similar_tasks.py tests/unit/test_similar_tasks_r8.py -rs
+
+**SF-2b (task 4381), not built.** The email capture already has a private
+`_find_similar_tasks` (`routes/tasks/capture_email.py`). It finds the same
+thread and a fuzzy title match. SF-2b moves that logic into the one read and
+makes the email capture call it. Then no second similarity check stays.
 
 ### 3.3 The triage verdict (SF-3, task 4309)
 
@@ -266,6 +385,295 @@ A member pastes a report or forwards an email and asks "is this a known bug?"
 The assistant captures it, runs the verdict and draws one card with Accept and
 Dismiss. These call the same act as the rail. An agent gets the same verdict
 over the MCP.
+
+### 3.3b The stored verdict in the shared findings store (SF-3b, task 4384)
+
+**Status: SPEC READY, not built (2026-11-30). HIGH: a migration, a new table
+(R5) and money.** The build waits for PR 3115 (SF-3, task 4309) to merge,
+because the job imports `gateway.align.verdict.triage_verdict`. The builder
+then cuts a branch from `main`. This section sits after §3.5, so the merge
+with PR 3115 stays clean.
+
+**The decision.** metorite-78 took it on 2026-11-29 and approved this audit
+on 2026-11-30. The store is the shared ALN findings store
+`pm_alignment_findings`, which `project_alignment.md` §4.3 names. There is
+no second engine (D237). `triage_verdict` is its first check kind.
+
+A job
+computes the verdict on capture and stores ONE row for each intake item. An
+edit runs the job again. The Triage rail (SF-4) and chat (SF-5) read that row
+and never make a second model call.
+
+**Scope.** The table, its same-org guard, its RLS, the job `align.triage`,
+its enqueue, its gate, the shared daily cap and the read
+`read_triage_finding`.
+
+**Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 and SF-5
+add them. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+index. No change to `align.check` or to its dedupe key. No change to
+`verdict.py`.
+
+#### The subject
+
+`capture_intake` writes a `pm_tasks` row first
+(`routes/projects/intake.py` l.301). Then it writes the `pm_intake` wrapper
+(l.332), whose `task_id` is UNIQUE (`infra/postgres/164_projects_intake.sql`
+l.56). So the subject of a finding is `pm_tasks(id)`. An edit of the item
+text goes through `patch_task` (`routes/projects/tasks.py` l.1593, the
+enqueue at l.1753). No path edits the text of a `pm_intake` row.
+
+#### The table `pm_alignment_findings`
+
+One migration, expand only (R6). The builder books the number at build time
+with `~/lanes/reserve_migration.sh lane-docx 4384` (R1). This spec cites no
+number.
+
+| Column | Type and rule |
+|---|---|
+| `id` | `uuid` PK, default `gen_random_uuid()` |
+| `organization_id` | `uuid NOT NULL`, default `current_setting('app.tenant_id', true)::uuid`, FK `organization` ON DELETE CASCADE |
+| `project_id` | `uuid NOT NULL`, FK `pm_projects` ON DELETE CASCADE |
+| `subject_kind` | `text NOT NULL` default `'task'`, CHECK IN (`task`) |
+| `subject_id` | `uuid NOT NULL`, FK `pm_tasks` ON DELETE CASCADE |
+| `check_kind` | `text NOT NULL` default `'rule'`, CHECK IN (`rule`, `triage_verdict`) |
+| `rule_id`, `rule_version` | `uuid NULL` FK `pm_agent_guidance` ON DELETE CASCADE, and `int NULL` |
+| `content_hash` | `text NOT NULL`. The value of `align/trigger.py` `content_hash` |
+| `verdict` | `text NOT NULL` |
+| `task_quote` | `text NULL`, at most 300 characters |
+| `target_task_id` | `uuid NULL`, FK `pm_tasks` ON DELETE CASCADE |
+| `suggested_project_id` | `uuid NULL`, FK `pm_projects` ON DELETE SET NULL |
+| `suggested_epic_id` | `uuid NULL`, FK `pm_tasks` ON DELETE SET NULL |
+| `suggested_rung` | `smallint NULL`, CHECK 0 to 9 |
+| `reason` | `text NULL`, at most 200 characters. The server builds it from closed words (`verdict.py`) |
+| `origin` | `text NULL`, CHECK IN (`model`, `exact`) |
+| `score` | `real NULL` |
+| `state` | `text NOT NULL` default `'open'`, CHECK IN (`open`, `fixed`, `accepted`, `dismissed`) |
+| `visibility` | `text NOT NULL` default `'shadow'`, CHECK IN (`shadow`, `live`) |
+| `raised_at` | `timestamptz NOT NULL` default `now()` |
+| `surfaced_at`, `answered_by`, `answered_at` | Nullable |
+| `answer_reason` | `text NULL`, at most 500 characters |
+| `decision_id` | `uuid NULL`. ALN-7 adds its FK later |
+
+`target_task_id` cascades and is not SET NULL. A SET NULL on a parent delete
+would break the kind CHECK below.
+
+**The kind CHECK `pm_alignment_findings_kind_shape`:**
+- `rule`: `verdict` IN (`deviates`, `unclear`). `rule_id`, `rule_version`
+  and `task_quote` are NOT NULL. Each suggestion column and `target_task_id`
+  is NULL.
+- `triage_verdict`: `verdict` IN (`duplicate_of`, `related_to`, `new`).
+  `rule_id`, `rule_version` and `task_quote` are NULL. And
+  `(verdict IN ('duplicate_of', 'related_to')) = (target_task_id IS NOT NULL)`.
+
+Each column has its own type, and none is JSONB. Typed keys give the same-org guards
+and a cascade on a purge. They also make "no task text in the row" a fact of
+the schema.
+
+**Indexes:**
+1. A partial UNIQUE index on (`organization_id`, `subject_id`, `check_kind`)
+   WHERE `state = 'open' AND check_kind = 'triage_verdict'`. It keeps one
+   open verdict for each item. It does not cover `rule`, because ALN-7 needs
+   one open finding for each task AND rule. ALN-7 adds its own index on
+   (`organization_id`, `subject_id`, `rule_id`) WHERE
+   `state = 'open' AND check_kind = 'rule'`.
+2. (`organization_id`, `project_id`, `state`) for the view.
+3. (`organization_id`, `subject_id`, `check_kind`, `content_hash`) for the
+   dismissal skip.
+4. (`organization_id`, `subject_id`, `target_task_id`) WHERE
+   `check_kind = 'triage_verdict'` for the pair memory of SF-4.
+
+**The pair memory of SF-4.** The memory of an undone attach (§3.4) needs no
+new state. A `dismissed` row with a `target_task_id` IS the memory. SF-4
+removes that pair from the candidates. This slice reserves index 4 for it.
+
+**RLS.** ENABLE and FORCE, with one policy
+`pm_alignment_findings_tenant_isolation`, USING and WITH CHECK on
+`organization_id`, as `541_pm_task_vectors.sql` does.
+
+**The same-org guard.** One named trigger is the guard:
+`pm_alignment_findings_same_org`. It fires `BEFORE INSERT OR UPDATE OF
+organization_id, project_id, subject_id, rule_id, target_task_id,
+suggested_project_id, suggested_epic_id`. It checks each key
+that is not NULL against the org of its parent row. The fence takes the
+named form for each key, because a PROBES row costs more to seed.
+
+`NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` (l.260) gets six
+entries: `project_id`, `subject_id`, `rule_id`, `target_task_id`,
+`suggested_project_id` and `suggested_epic_id`.
+
+**The purges.** `answered_by` is the only person column. SF-4 sets the purge
+rule for the values that it writes: the accept and the dismiss of a triage
+verdict. ALN-7 sets the purge rule for the values that it writes: the answer
+to a rule finding. Until each slice lands, no code writes `answered_by`. So
+the member purge (`routes/admin/members.py` `_PURGE_DELETES`) has nothing to
+delete, and this slice adds no entry.
+
+The tenant purge (`acb_auth/offboard.py` `purge_tenant_organization`) has no
+list of tables. It deletes the `organization` row, and the FK on
+`organization_id` cascades. `tests/unit/test_org_purge_tenant.py` re-reads
+that cascade from `information_schema`. A project delete and a task delete
+cascade through `project_id`, `subject_id` and `target_task_id`.
+
+#### The job `align.triage`
+
+A NEW job kind in `gateway/align/triage.py`. It is `detached`, idempotent,
+and its effect is `own_rows`. It does not reuse `align.check`. That kind is
+ALN-7's, and its dedupe key `align:<task>:<hash>` would collide.
+
+**The enqueue.** A new `enqueue_triage` sits beside `enqueue_check` in
+`align/trigger.py`, with the dedupe key `triage:<task_id>:<hash>`. Two
+handlers call it:
+1. `capture_intake`, after the `pm_intake` insert, in the same transaction
+   and savepoint form as `enqueue_check`.
+2. `patch_task`, beside the call at l.1753, when the hash of the text
+   changed. It reads the `pending` `pm_intake` row only after the gate
+   passes.
+
+**The gate.** A new flag `TRIAGE_VERDICT_ORGS`, empty by default, AND
+`worker_enabled()`, AND the kind registered with the worker. The gate reads
+no database. With the flag off, the handlers run no SQL, enqueue no job and
+make no model call. The model mode comes from `projects_decide_orgs`,
+through the Feature `projects.triage_verdict` (§3.3). **The owner flips
+`projects_decide_orgs` and `TRIAGE_VERDICT_ORGS`**, because each one spends
+credits (CLAUDE.md §3a rule 3).
+
+**The member of the item** is the `created_by` of the intake task, while
+that member is active in this org (`my_day_loop.departed`). The verdict runs
+as that member (§3.3 rule 1).
+
+**The payer** is the same member. This is the rule that the background
+model jobs use today: a job bills the member who owns its row. The chat
+summary job binds the member of the chat (`gateway/chat_summary_job.py`,
+`_ask`). The brief phrase binds the member of the brief
+(`gateway/brief/phrase.py`). Each one calls `job_member_scope`
+(`packages/acb_common/acb_common/_log.py` l.480). `triage_verdict` already
+takes the member as the payer by default.
+
+The job finds no payer when `created_by` is not an address, as
+`connections/profiler_decide.py` `payer_of` rules. A member who left has no
+payer, as `crm_sync/note_labels.py` `_member_left` rules. With no payer, the
+job writes no row, spends nothing and logs a count.
+
+The project lead rule of
+`project_alignment.md` §6.3 stays ALN-7's, for the `rule` kind. SF-7 and
+SF-15 name the payer of an item that has no member.
+
+**The cap.** 300 checks for each org each day (`project_alignment.md`
+§6.3). This slice lifts the `reserve_request` form of
+`crm_sync/note_labels.py` into ONE shared helper,
+`gateway/jobs/daily_cap.py`. It does not add a third private copy.
+
+The job wraps the `ask` argument of `triage_verdict` with one reservation. So an
+exact hit, which makes no model call, spends no part of the cap. Over the
+cap, the job re-queues for the next UTC day, and the item is never lost.
+
+**The order of the run.** Each step stops before any model call:
+1. The gate, as above.
+2. No SF-2: `gateway.routes.projects.similar.find_similar_tasks` does not
+   import. The job ends with NO row and no model call. Without this step,
+   the job writes a `new` row for each item, and that row blocks the later
+   run.
+3. The task is gone or archived, or it has no `pending` `pm_intake` row. The
+   job ends.
+4. No payer. The job ends.
+5. A row of this item holds the same `content_hash`, with `state` in
+   (`open`, `dismissed`, `accepted`). The job ends. A dismissal stands
+   until the text changes.
+6. The job closes its session. Then it calls `triage_verdict`. No session
+   is open during the model call.
+7. A verdict of `None` writes no row and changes no row.
+8. Else one new session writes the row. `visibility` is `live` only when
+   `mode_for("projects.triage_verdict")` is `on`, else `shadow`
+   (`gateway/decide_features.py` l.648, `project_alignment.md` §6.2). With
+   no open row, the job inserts one.
+9. With an open row, the job writes the new values and the new hash into that
+   row. It sets `raised_at` to now. It sets `visibility` from the mode at the
+   new run. It sets `surfaced_at` back to NULL, because no person saw the new
+   verdict yet.
+
+**An exact hit with the mode off.** `triage_verdict` returns an exact-key hit
+before it reads the mode (`verdict.py` in PR 3115, l.566 to l.569). So with
+the mode `off`, the job still writes a `shadow` row for an exact hit. This is safe. The
+job makes no model call and spends no credit, and a `shadow` row reaches no
+one.
+
+**A dismissal, an edit and a revert.** A member dismisses the verdict of
+hash H. Then an edit makes hash H2, and the job writes an open row for H2.
+Then a revert makes H again. Step 5 stops the job, because the H row is
+dismissed. The open H2 row stays, and read rule 4 hides it, because its hash
+is stale.
+
+Each of the three kinds writes one row, and `new` too. That is what "always
+writes a row" means. The rung of the row comes from `Verdict.rung`. The job
+stores no flag and no task text.
+
+#### The read `read_triage_finding(db, vis, task_id)`
+
+It lives in `gateway/align/triage.py`, and this slice builds it, because the
+R8 test needs it. It returns the open `triage_verdict` row of the task, or
+`None`. Five rules:
+1. The subject passes `core.task_visibility_clause` for `vis`.
+2. A `target_task_id` passes the same clause. Else the read returns `None`.
+3. A suggested project or epic that `vis` cannot see comes back as `None`.
+4. A row whose `content_hash` is not the hash of the task text now gives
+   `None`. So the read never shows a stale verdict.
+5. A `shadow` row reaches no member (`project_alignment.md` §4.3). The read
+   returns it only when the caller passes `include_shadow=True`. Only a test
+   or an eval passes it.
+
+SF-4 and SF-5 call this read. They make no model call of their own.
+
+**Choices of this spec.** The audit did not record these four, so this spec
+takes them. None of them changes who may see a row.
+- The read takes an `include_shadow` argument, and no change to who may see
+  a row follows from it.
+- The read hides a row whose hash is stale, and no change to who may see a
+  row follows from it.
+- The daily cap counts only real model calls, and no change to who may see a
+  row follows from it.
+- An exact hit with the mode off writes a `shadow` row, and no change to who
+  may see a row follows from it.
+
+#### Done when
+
+Five facts, each proved on a real database (R8):
+1. Two orgs never see each other's rows.
+2. The verdict of a private item never reaches another member.
+3. An edit runs the check again and rewrites the row.
+4. A dismissed row with the same hash blocks a second model call.
+5. With the flag off, there is no job, no SQL and no model call.
+
+#### Files
+
+| Part | Path |
+|---|---|
+| The migration | `infra/postgres/<booked number>_pm_alignment_findings.sql` |
+| The generated blocks, by hand as SF-1 did | `infra/postgres/generated/01_add_columns.sql` to `04_policies.sql` |
+| The job and the read | `apps/services/gateway/gateway/align/triage.py` |
+| The enqueue | `apps/services/gateway/gateway/align/trigger.py` |
+| The two callers | `routes/projects/intake.py`, `routes/projects/tasks.py` |
+| The shared cap | `apps/services/gateway/gateway/jobs/daily_cap.py` |
+| The flag | `packages/acb_common/acb_common/flag_registry.py`, the prefix in `packages/acb_common/acb_common/env_guard.py`, a reader in `routes/projects/flags.py`, `docs/flag_reload.md` |
+| The job import | `apps/services/gateway/gateway/main.py`, in its own `try` |
+| The import ignore list | `routes/projects/import_discard.py` `TASK_TABLES_IGNORED`, with a reason |
+| The tests | `tests/unit/test_alignment_findings.py`, `tests/unit/test_alignment_findings_r8.py` |
+
+**Fences that SF-1 learned in three red CI rounds.** Add the table or the
+job to each of these in the same change:
+- the four generated blocks, `TASK_TABLES_IGNORED` and `NAMED_GUARDS`
+- the flag files above, and `_READERS` in `tests/unit/test_flag_reload.py`
+- `_MODULES` in `tests/unit/test_job_effects_fence.py`
+- `r8.must_run` in `tests/fences.json`
+
+ Write no CRM table name in a docstring outside CRM.
+
+#### Verify
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_alignment_findings.py tests/unit/test_alignment_findings_r8.py tests/unit/test_pm_fk_same_org_r8.py tests/unit/test_import_discard_tables.py tests/unit/test_flag_reload.py tests/unit/test_job_effects_fence.py tests/unit/test_align_trigger.py tests/unit/test_triage_verdict.py -rs
+
+**Gate.** The migration, the store, the job and the read are AGENT-SAFE. The
+flips of `projects_decide_orgs` and `TRIAGE_VERDICT_ORGS` are OWNER-GATE.
 
 ## 4. Rung F2: GitHub issues on the board
 
@@ -582,8 +990,10 @@ the gaps as "not found", not "does not exist".
 |---|---|---|---|---|
 | SF-0 | F1 | This spec, D237, the INDEX and work-plan rows, the preset row | LOW | 4306 |
 | SF-1 | F1 | Tasks join the retrieval seam | HIGH | 4307 |
-| SF-2 | F1 | `find_similar_tasks` | HIGH | 4308 |
+| SF-2 | F1 | `find_similar_tasks` (BUILT, dark) | HIGH | 4308 |
+| SF-2b | F1 | The email capture calls `find_similar_tasks` | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
+| SF-3b | F1 | The ALN findings store, with the stored verdict | HIGH | 4384 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
 | SF-5 | F1 | "Is this a known bug?" in chat and over the MCP | STANDARD | 4311 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
@@ -629,6 +1039,15 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | One door: no new route writes a task outside `capture_intake` | `tests/unit/test_mcp_edge_coverage.py`, `tests/unit/test_chat_parity.py` for the doors that SF-2, SF-5 and SF-14 add | Binds per slice |
 | No second vector store: tasks use `pm_task_vectors` only, and only `task_vectors.py` names it | `test_no_second_vector_store_for_tasks` in `tests/unit/test_task_vectors.py` | Binds now |
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
+| `find_similar_tasks` filters by visibility in SQL in each layer and in its answer, embeds nothing for an agent and nothing with a session open, and its route is dark | `tests/unit/test_similar_tasks.py`, `tests/unit/test_similar_tasks_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
+| SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds at SF-3b |
+| SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds at SF-3b |
+| SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds at SF-3b |
+| SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds at SF-3b |
+| SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds at SF-3b |
+| SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds at SF-3b |
+| SF-3b: the job declares its effect | `tests/unit/test_job_effects_fence.py` | Binds at SF-3b |
+| SF-3b: an import knows the table | `tests/unit/test_import_discard_tables.py` | Binds at SF-3b |
