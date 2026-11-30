@@ -149,6 +149,11 @@ Each table gives what the app does, the core blocks that it uses, its install se
 | **Shape 3: a larger team** | 1:1 fan-out on the bot, or a channel bot on Slack (CH-TEAM-6) or Microsoft Teams (new, FO-55, FO-56). Quote 7 decides Teams, and it supersedes the answer to Q-CHT-6. Google Chat is later, and not planned |
 | **Ruled out** | An unofficial WhatsApp Web reader. It can join any group, and it breaks the WhatsApp terms and risks a ban (D122.2, D206.1) |
 
+**The message cost.** A member who talks to the bot costs nothing. A reply that is not a template is free, and a utility template inside an open 24-hour window is free. Only a message that the bot starts outside a 24-hour window costs money. In a group, each message that is not a template is free, and Meta charges a template for each recipient that gets it. The group pricing page also states the cap of 8 participants. metorite-78 checked both pages on 2026-11-30:
+
+- 1:1 pricing: https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing
+- Group pricing: https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/pricing
+
 **The information boundary (decided by quote 7).** The admin's channel policy alone decides what a bot may post in a group. This replaces the participant test of CH-TEAM-1 for posts. Rule 5, marked NEW, waits on Q-group-3.
 
 | # | Rule | Owner |
