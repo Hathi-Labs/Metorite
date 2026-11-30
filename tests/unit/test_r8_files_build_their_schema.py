@@ -21,6 +21,7 @@ The rule, by text, over tests/unit:
 """
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 
@@ -62,34 +63,36 @@ def _imports(text: str) -> set[str]:
     return names
 
 
+def _closed(flags: dict[str, bool], deps: dict[str, set[str]]) -> dict[str, bool]:
+    """Spread each flag to every module that imports a flagged one."""
+    out = dict(flags)
+    changed = True
+    while changed:
+        changed = False
+        for m, ds in deps.items():
+            if not out[m] and any(out[d] for d in ds):
+                out[m] = changed = True
+    return out
+
+
+@functools.cache
 def _schema_debt() -> dict[str, str]:
+    """Read the tree once for both tests: it is a scanner (fences.json safety)."""
     texts = {p.stem: p.read_text(encoding="utf-8", errors="replace")
              for p in _UNIT.glob("*.py")}
     deps = {m: _imports(t) & texts.keys() for m, t in texts.items()}
-
-    def group(m: str) -> set[str]:
-        seen, todo = {m}, [m]
-        while todo:
-            for d in deps[todo.pop()]:
-                if d not in seen:
-                    seen.add(d)
-                    todo.append(d)
-        return seen
-
-    debt = {}
-    for m, text in sorted(texts.items()):
-        if not m.startswith("test_"):
-            continue
-        members = group(m)
-        reads = any(v in texts[x] for x in members for v in _READS)
-        builds = any(_BUILDS.search(texts[x]) for x in members if x not in _LADDERS)
-        if reads and not builds:
-            debt[f"{m}.py"] = "direct" if any(v in text for v in _READS) else "by import"
-    return debt
+    direct = {m: any(v in t for v in _READS) for m, t in texts.items()}
+    reads = _closed(direct, deps)
+    builds = _closed(
+        {m: m not in _LADDERS and bool(_BUILDS.search(t)) for m, t in texts.items()},
+        {m: ds - _LADDERS for m, ds in deps.items()})
+    return {f"{m}.py": "direct" if direct[m] else "by import"
+            for m in sorted(texts)
+            if m.startswith("test_") and reads[m] and not builds[m]}
 
 
 def test_every_r8_file_builds_its_own_schema() -> None:
-    debt = _schema_debt()
+    debt = dict(_schema_debt())
     unlisted = sorted(set(debt) - set(NO_SCHEMA_NEEDED))
     assert not unlisted, (
         "These files read an R8 database and build no schema. Under pytest-xdist "

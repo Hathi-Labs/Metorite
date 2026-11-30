@@ -702,6 +702,19 @@ serial FULL run 46448390047, and of the xdist run 46475024647 (head
   the runner and not to one test, for example a lack of memory. One collection
   of the tree holds 1.3 GB or more on the box. It is not proven. The
   `SHARD-MONITOR` lines of the next run give the evidence.
+- Run 46505998117 proved it. On shard 2 the free memory fell by about 1 GB a
+  minute, from 9.3 GB to 0.3 GB, and the swap filled. The log then stopped.
+- The cause is in `tests/unit/test_mcp_edge_authority.py`. Its `_gateway()`
+  built a new app for each request. Each app built the route contexts of the
+  whole Projects router again. One process of `test_board_stats_filters_r8.py`
+  grew from 0.3 GB to 4.3 GB in 5 min, and it did not end in 15 min.
+- `_gateway()` now builds the app once, and it sets the overrides again on each
+  call. The same file then holds 0.4 GB and passes in 150 s. The compact file
+  holds 0.4 GB and passes in 159 s. The fix costs no speed. It keeps `-n 4`.
+- The `SHARD-MONITOR` line also prints the tmpfs of the two Postgres services
+  (`shmem`) and the four largest processes (`top`).
+- `test_r8_files_build_their_schema.py` reads the tree, so it is a scanner. It
+  is in the `safety` list of `tests/fences.json`.
 
 **Fences.** `tests/unit/test_xdist_worker_databases.py` (R8, in the `must_run`
 list), `tests/unit/test_collection_ids_are_stable.py`,

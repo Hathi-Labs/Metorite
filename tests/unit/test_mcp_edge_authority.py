@@ -588,15 +588,31 @@ def armed(monkeypatch, world):
 _ARMED: list = []
 
 
+#: One app for the process (CIV-4e-2). A new app for each request built the
+#: route contexts of the whole Projects router again on its first match. The
+#: board_stats R8 files send hundreds of requests, and one worker grew by about
+#: 0.8 GB a minute. Under 4 xdist workers, shard 2 of pr-check run 46505998117
+#: ran out of memory.
+_APP: list[FastAPI] = []
+
+
 def _gateway() -> FastAPI:
     """The Projects router and ``/auth/me`` behind the real default-deny guard,
-    with branch 0 under the tripwire while a test has armed it."""
-    from gateway.routes.admin.me import me_router
-    from gateway.routes.projects import router as projects_router
+    with branch 0 under the tripwire while a test has armed it.
 
-    app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
-    app.include_router(projects_router)
-    app.include_router(me_router)
+    The app is built once. Each call sets its overrides again from ``_ARMED``,
+    so an armed test and an unarmed test still see their own guard.
+    """
+    if not _APP:
+        from gateway.routes.admin.me import me_router
+        from gateway.routes.projects import router as projects_router
+
+        app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
+        app.include_router(projects_router)
+        app.include_router(me_router)
+        _APP.append(app)
+    app = _APP[0]
+    app.dependency_overrides.clear()
     if _ARMED:
         app.dependency_overrides[get_current_user] = (
             tripwire.current_user_override(_ARMED[0]))
