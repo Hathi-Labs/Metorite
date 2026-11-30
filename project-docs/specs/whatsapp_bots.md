@@ -275,7 +275,7 @@ The rules of the claim:
 3. The writer refuses a second claim of one pair under the org lock (`package_host.md` §5.1, point 4). No index does it.
 4. The writer refuses a second route that claims the same entry value on one number.
 5. Only an org-scope install claims a channel (`ai_studio.md` §20.3). Only an admin binds one.
-6. **A publish keeps a bound claim.** `set_version` keeps each `channels` row whose purpose the new manifest still declares, and it deletes the rest with a needs item. Today it deletes every claim (M9).
+6. **A publish keeps a bound claim.** `set_version` keeps each `channels` row whose purpose the new manifest still declares. It deletes each other row and raises a needs item. Today it deletes every claim (M9).
 7. **`GET /shell/manifest` never returns a `channels` claim.** The resolve copies each payload to the viewer today, and a route payload is server data.
 8. An uninstall frees the pair. The thread history stays.
 
@@ -492,7 +492,7 @@ WB-1 reads the field names at build time. The Meta pages give them, and §17 mar
 | Risk | The control |
 |---|---|
 | A forged webhook | HMAC on every POST, and fail closed with no secret |
-| A tenant from the request | The org comes from the number only (§8) |
+| A tenant from the request | The org comes from the number, or from one verified account id (§8, §9.7). No other field names a tenant |
 | Hostile text of an outside person | The text is data. The allow list is outside the model. A server check runs on each tool call (WB-26) |
 | A leak between contacts | A customer route holds no CRM read tool (§4). WB-2 tests the refusal of the allow-list check |
 | A leak between teams | The reads run as `run_as`, cut to the route. A restricted field never posts. An output scan runs before a send (WB-26) |
@@ -501,7 +501,7 @@ WB-1 reads the field names at build time. The Meta pages give them, and §17 mar
 | A secret | Tokens stay encrypted in `wa_accounts.credentials_encrypted`. No log line holds a token or a message text |
 | A phone that changes hands | A record answer needs the signed link (E12) |
 
-**Flags.** Each slice ships dark behind a per-org flag, default off. The working name is `WHATSAPP_BOTS_ORGS`, in `flag_registry.py` at its sorted place. A flip is the `enforcement-flip` act.
+**Flags.** Each slice ships dark behind a per-org flag, default off. The working name is `WHATSAPP_BOTS_ORGS`, in `flag_registry.py` at its sorted place. WB-45 has its own flag (§14.3). A flip is the `enforcement-flip` act.
 
 ---
 
