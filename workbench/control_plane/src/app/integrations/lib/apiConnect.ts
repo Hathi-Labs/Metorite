@@ -17,6 +17,7 @@
 import { chatReads, connectorRows, type Connector } from "@/lib/connectors";
 
 import type { Connection } from "./connections";
+import { productName } from "@/lib/brand";
 
 /** The provider of the Zoho Books connection (`connect.py`, `PROVIDER`). */
 export const BOOKS_PROVIDER = "api:zoho_books";
@@ -149,26 +150,26 @@ function ownText(table: Record<string, string>, code: string | null | undefined)
 }
 
 const START_TEXT: Record<string, string> = {
-  zoho_not_configured: "Metorite has no Zoho sign-in on this server. Ask your Metorite contact to set it up.",
-  signing_unavailable: "Metorite cannot start a sign-in now. Try again in a few minutes.",
-  pending_unavailable: "Metorite cannot start a sign-in now. Try again in a few minutes.",
+  zoho_not_configured: `${productName()} has no Zoho sign-in on this server. Ask your ${productName()} contact to set it up.`,
+  signing_unavailable: `${productName()} cannot start a sign-in now. Try again in a few minutes.`,
+  pending_unavailable: `${productName()} cannot start a sign-in now. Try again in a few minutes.`,
   not_available: "Zoho Books is not on for your organization.",
 };
 
 /** A refused start: what is wrong, and what to do. */
 export function startErrorText(code: string | null | undefined): string {
-  return ownText(START_TEXT, code) ?? "Metorite cannot start the Zoho sign-in. Try again.";
+  return ownText(START_TEXT, code) ?? `${productName()} cannot start the Zoho sign-in. Try again.`;
 }
 
 const RETURN_TEXT: Record<string, string> = {
   access_denied: "You cancelled the sign-in at Zoho. Nothing was saved. Connect again when you are ready.",
   invalid_state: "The sign-in expired or came from another session. Nothing was saved. Connect again.",
-  untrusted_host: "Zoho sent the sign-in from a server that Metorite does not trust. Nothing was saved.",
-  zoho_not_configured: "Metorite has no Zoho sign-in on this server. Ask your Metorite contact to set it up.",
-  pending_unavailable: "Metorite cannot keep the sign-in now. Nothing was saved. Try again in a few minutes.",
+  untrusted_host: `Zoho sent the sign-in from a server that ${productName()} does not trust. Nothing was saved.`,
+  zoho_not_configured: `${productName()} has no Zoho sign-in on this server. Ask your ${productName()} contact to set it up.`,
+  pending_unavailable: `${productName()} cannot keep the sign-in now. Nothing was saved. Try again in a few minutes.`,
   no_books_organization: "Your Zoho account has no Zoho Books organization. Sign in with an account that uses Zoho Books.",
-  context_unreadable: "Metorite cannot read your Zoho Books organizations. Nothing was saved. Try again.",
-  test_read_failed: "Metorite cannot read invoices with this sign-in, so nothing was saved. Check your Zoho Books role and connect again.",
+  context_unreadable: `${productName()} cannot read your Zoho Books organizations. Nothing was saved. Try again.`,
+  test_read_failed: `${productName()} cannot read invoices with this sign-in, so nothing was saved. Check your Zoho Books role and connect again.`,
   no_code: "Zoho sent no sign-in code. Nothing was saved. Connect again.",
 };
 
@@ -183,15 +184,15 @@ const PICK_TEXT: Record<string, string> = {
   // P1-A of the API-5 review: the gateway took the pending entry and revoked
   // its token before it answered, so no second pick can work.
   test_read_failed:
-    "Metorite cannot read invoices with this sign-in, so nothing was saved. " +
+    `${productName()} cannot read invoices with this sign-in, so nothing was saved. ` +
     "Connect Zoho Books again with an account that can read invoices.",
-  untrusted_host: "Zoho sent the sign-in from a server that Metorite does not trust. Nothing was saved.",
-  pending_unavailable: "Metorite cannot finish the connection now. Try again in a few minutes.",
+  untrusted_host: `Zoho sent the sign-in from a server that ${productName()} does not trust. Nothing was saved.`,
+  pending_unavailable: `${productName()} cannot finish the connection now. Try again in a few minutes.`,
 };
 
 /** The line under the pick sheet after a refused pick. */
 export function pickErrorText(code: string | null | undefined): string {
-  return ownText(PICK_TEXT, code) ?? "Metorite cannot save this choice. Try again.";
+  return ownText(PICK_TEXT, code) ?? `${productName()} cannot save this choice. Try again.`;
 }
 
 /** True when a refused pick ends the pick: the sheet then offers a new connect. */
@@ -311,7 +312,7 @@ export function apiDisconnectCopy(row: Pick<Connection, "provider" | "label">): 
   return {
     title: `Disconnect ${row.label}?`,
     body:
-      `Metorite revokes the sign-in at ${at} and deletes it. ${stops} ` +
+      `${productName()} revokes the sign-in at ${at} and deletes it. ${stops} ` +
       "To use it again, connect it again in Integrations.",
     confirmLabel: "Disconnect",
   };
