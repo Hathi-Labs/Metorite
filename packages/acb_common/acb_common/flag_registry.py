@@ -1491,6 +1491,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # WS-STU F10b-1: STUDIO_APP_SKILLS_ORGS lists the org ids where the skill
+    # of a live Studio app loads in the chat of the member who owns the app.
+    # A turn that names the app gets the pack of its skill and the record
+    # tools that it needs. `*` opens every org. Empty opens none, and no turn
+    # reads an app skill. Reader:
+    # `gateway.routes.studio.flags.app_skills_allowed`. The read also needs
+    # STUDIO_ORGS and the tool pack switches. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. The flip also needs APP_REQUESTS_ORGS and
+    # AGENT_ACCESS_ENABLED. With either off, the Studio filter drops
+    # studio_record_create. Then each of the five create-only templates
+    # (expense_claims, hiring, purchase_requests, spares, support_desk) fails
+    # with tool_absent and gives no pack. Spec: ai_studio_rows/F10.md, F10b-1.
+    studio_app_skills_orgs: str = ""
+
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the
     # CRM, Email, Projects and Calendar packs. `*` opens every org. Empty

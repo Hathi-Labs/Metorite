@@ -853,6 +853,21 @@ Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
+the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
+names the app loads the pack of its skill and the record tools that it needs.
+`*` lists every org, and the default is empty, so no turn reads an app skill.
+Its one reader is `gateway.routes.studio.flags.app_skills_allowed`, and each
+turn of a member with Studio asks it once. The read also needs `STUDIO_ORGS` and the tool pack
+switches. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
+The flip of `STUDIO_APP_SKILLS_ORGS` also needs `APP_REQUESTS_ORGS` and
+`AGENT_ACCESS_ENABLED`. With either off, `_drop_studio_writes_unless_requests`
+drops `studio_record_create`. Then each of the five create-only templates fails
+with `tool_absent` and gives no pack. They are `expense_claims`, `hiring`,
+`purchase_requests`, `spares` and `support_desk`.
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
