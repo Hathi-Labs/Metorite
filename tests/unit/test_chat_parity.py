@@ -740,11 +740,12 @@ def test_a_raise_with_no_task_in_its_comment_is_found() -> None:
 
 
 def test_a_raise_that_names_a_task_of_another_wave_is_found() -> None:
-    # P-2c (task 3919) took email below its baseline. PAR-5 (task 3108) took
-    # settings below its baseline too, so the case reads studio (P-9).
-    comments = {**_ceiling_comments(), "studio": "added a row. Paid by task 3112."}  # P-1, not P-9
+    # PAR-5 (task 3108) took settings below its baseline, and no ceiling is above
+    # its baseline now. So the case raises settings (P-8) by one.
+    ceiling = {**cp.DEBT_CEILING, "settings": cp.P0_CEILING["settings"] + 1}
+    comments = {**_ceiling_comments(), "settings": "added a row. Paid by task 3112."}  # P-1, not P-8
     assert [m.split(":")[0] for m in raises_without_a_task(
-        cp.DEBT_CEILING, cp.P0_CEILING, comments, cp.WAVES)] == ["studio"]
+        ceiling, cp.P0_CEILING, comments, cp.WAVES)] == ["settings"]
 
 
 def test_a_ceiling_at_or_below_its_baseline_needs_no_task() -> None:
