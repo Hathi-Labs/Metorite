@@ -15,7 +15,8 @@ name of the org. PAR-4c: the removal and the purge of a member. PAR-4d: the
 seats), ``acb_skills.integrations_admin_tools`` (PAR-6a) and
 ``acb_skills.people_tools`` (P-5b-1 and P-5b-5, the pack ``people``) and
 ``acb_skills.notes_read_tools`` (task 3963, the pack ``notes``), with its four
-writes in ``acb_skills.notes_write_tools`` (task 4117). The four tools
+writes in ``acb_skills.notes_write_tools`` (task 4117), and
+``acb_skills.agent_registry_tools`` (task 3970, the pack ``agent-registry``). The four tools
 of the dark pack ``chat-files`` are in ``acb_skills.chat_workspace_tools``
 (PAR-11 part c, task 4014). The one act of
 the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
@@ -41,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_skills.agent_registry_tools import AGENT_REGISTRY_TOOLS
 from acb_skills.chat_room_tools import CHAT_ROOM_TOOLS
 from acb_skills.chat_thread_tools import CHAT_THREAD_TOOLS
 from acb_skills.chat_workspace_tools import CHAT_WORKSPACE_TOOLS
@@ -75,7 +77,7 @@ except ImportError:
 _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPLE_TOOLS,
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
           *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
-          *INTEGRATIONS_ADMIN_TOOLS]
+          *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

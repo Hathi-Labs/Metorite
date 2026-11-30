@@ -1558,15 +1558,16 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # Task 3963: notes, the dark pack of that owner, comes next.
     # PAR-9 (task 3950): studio-apps, the six Custom Apps tools, comes before studio-share.
     # PAR-11 part a (task 4012): chat-threads, the dark chat list pack, comes next.
-    # PAR-11c (task 4014): chat-files, the dark pack of that owner, is last of all.
+    # PAR-11c (task 4014): chat-files, the dark pack of that owner, comes next.
+    # Task 3970: agent-registry, the dark pack of that owner, is last of all.
     # STU-AF10b-3 (task 3292): studio-views, the one view tool, sits before studio-share.
-    assert list(tp.PACKS)[-25:] == [
+    assert list(tp.PACKS)[-26:] == [
         "crm-records", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "calendar-day", "mail-tasks", "studio", "studio-more", "studio-approvals",
         "studio-workflows", "studio-repair", "studio-apps", "studio-views", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "chat-threads",
-        "chat-files"]
+        "chat-files", "agent-registry"]
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
     # Email 31 and CRM 9 beside a base of 75 is over 110: the CRM pack leaves,
     # and the email pack stays.
