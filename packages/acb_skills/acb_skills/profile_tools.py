@@ -1814,7 +1814,7 @@ async def profile_read(
     """
     if part not in _PROFILE_PARTS:
         raise _Refused(f"Say one part: {', '.join(_PROFILE_PARTS)}.")
-    if "@" not in _current_user_email():
+    if run_member_address(_current_user_email()) is None:
         raise _Refused(SHARED_ROOM_READ)
     headers = _headers()
     try:
