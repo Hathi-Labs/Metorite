@@ -1305,7 +1305,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 **What waits.**
 
-- **The machine state on the chip.** The map read gives no heartbeat, quota or disk field for a machine. SW-77a writes the machine record, and its read `GET /agent/machines` is SW-77b (task 4289), which is not built. So the chip shows no warning tone yet. When SW-77b lands, the chip shows offline, near its quota or low on disk in the warning tone of `statusAccent.ts`.
+- **The machine state on the chip.** The map read gives no heartbeat, quota or disk field for a machine. SW-77a writes the machine record, and its read `GET /agent-machines` is SW-77b (task 4289), merged and dark. So the chip shows no warning tone yet. When SW-77b lands, the chip shows offline, near its quota or low on disk in the warning tone of `statusAccent.ts`.
 - **The heartbeat card.** The machine card of SW-110 (task 3631) is not built. AMR-20 draws a small machine card from the map read in its place. SW-110 replaces its Health row with memory, load, sessions and the time of the last report.
 
 **Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level by default`), `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`.
@@ -1341,9 +1341,12 @@ reads `idle_counts: {}`. IDLE-6b adds the sender.
 3. **No count, no half.** The read can answer 404 (the flag is off), or be
    empty, or hold only offline rows. Then the pill draws no "Idle work" half,
    and My Day draws no card. The view never shows "0".
-4. **A click.** The item detail stays in the report on the box (rule 6 of
-   §7b.11.4 of `engineering_practice.md`). So the half of the pill is not a
-   button. The card has one act: it opens the Agents map.
+4. **A click.** The item detail stays in the report on the box (the IDLE-6
+   row of §7b.11.6 of `engineering_practice.md`). So the half of the pill is
+   not a button. The card has one act: it opens the Agents map.
+7. **The card kind** is `idle_work`. Its reach class is `brief`, so it never
+   interrupts. `agent_questions` interrupts, because a person must answer it.
+   Idle work waits for a person and needs no answer now.
 5. **The flag.** No new flag. The pill needs `AGENT_LENSES_ORGS` and the read
    on (`AGENT_BOX_HEALTH_ORGS`). The card needs the source in
    `MY_DAY_PROVIDERS` and `box_health_allowed(org)`. Each slice merges on
@@ -1360,9 +1363,9 @@ AMR-10.
 | Slice | What | Tier | Gate | Rung | Done when |
 |---|---|---|---|---|---|
 | IDLE-6a (task 4221) | This section, the status line of §7b.11 of `engineering_practice.md`, and the board rows | docs | AGENT-SAFE | M4 | metorite-78 approves the PR |
-| IDLE-6b (task 4496) | The sender: `scripts/home_server/box_health.sh` maps the dry report of `scripts/idle_work.py` to `idle_counts` and posts the record through `report_box_health` | HIGH (box token, deploy path) | AGENT-SAFE to build. The mint of a `box:runner` token on a live box is an owner act (SW-77a) | M4 | A test maps each state of the report to its key of `BOX_IDLE_KEYS`. The one-channel structural test of SW-77a stays green. No token reaches a log or a file of the repo |
-| IDLE-6c (task 4497) | The half "Idle work (M)" of the pill, in `AgentLenses.tsx` with its sum in `lib/agentScale.ts` | STANDARD, client only | AGENT-SAFE. The flip is `enforcement-flip` after the owner preview | M4 | A vitest holds each case: M from the rows that are not offline, no half on a 404, on an empty read and on an all-offline read, and never "0". The visual review at four widths |
-| IDLE-6d (task 4498) | The My Day card, a gated provider `idle_work` in `routes/shell/feed.py` as `agent_questions` is | STANDARD, shared seam | AGENT-SAFE. The flip is `enforcement-flip` after the owner preview | M4 | With `MY_DAY_PROVIDERS` holding `idle_work` and the org in `AGENT_BOX_HEALTH_ORGS`, a reader with M > 0 gets one card. With the flag off, the source is `SourceAbsent`. `MAX_KINDS` is 33. The golden fixture is byte-equal for an org without the source. An R8 test with two orgs shows no count of org B |
+| IDLE-6b (task 4496) | The sender. `scripts/home_server/box_health.sh` counts the lines of the report of `scripts/idle_work.py` for each state, as `would` or `did` (column 4 of the report). It calls the MCP tool `report_box_health` through the `/mcp` edge with its own box token. That token holds `box:runner` alone, because a mint with any other scope gets 422. It lives in its own file, read as `scripts/metorite_box_headers.sh` reads the token file of `scripts/box_connect.sh`. The slice changes the header of `box_health.sh`, which says today that it reads only | HIGH (box token, deploy path) | AGENT-SAFE to build. The mint of a `box:runner` token on a live box is an owner act (SW-77a) | M4 | A test maps each state of the report to its key of `BOX_IDLE_KEYS`, and RESCUE, LBB-3 and REAPER lines to no key. A test sends the record to a fake edge and reads the bearer from the file. The one-channel structural test of SW-77a stays green. No token reaches a log, the TSV or a file of the repo |
+| IDLE-6c (task 4497) | The half "Idle work (M)" of the pill. A proxy route `src/app/api/agent-machines/route.ts` beside `api/agent-access`, a typed read hook in `src/app/projects/lib/agentMachines.ts`, the sum in `lib/agentScale.ts`, and the half beside `endedPillText` in `AgentLenses.tsx` | STANDARD, client only | AGENT-SAFE. The flip is `enforcement-flip` after the owner preview | M4 | A vitest holds each case: M from the rows that are not offline, no half on a 404, on an empty read and on an all-offline read, and never "0". The visual review at four widths |
+| IDLE-6d (task 4498) | The My Day card. A gated provider and the kind `idle_work` in `routes/shell/feed.py`, as `agent_questions` is. One row in `feed_rank.BASE` (`routes/shell/feed_rank.py`), below `agent_questions`. One row in `gateway/reach/classes.py`, class `brief`. The label in `FEED_KIND_LABELS` of `src/lib/shell/feed.ts`, and its place in `src/lib/chatPlacement.ts`. `prefs.MAX_KINDS` goes from 32 to 33 | STANDARD, shared seam | AGENT-SAFE. The flip is `enforcement-flip` after the owner preview | M4 | With `MY_DAY_PROVIDERS` holding `idle_work` and the org in `AGENT_BOX_HEALTH_ORGS`, a reader with M > 0 gets one card. With the flag off, the source is `SourceAbsent`. `MAX_KINDS` is 33. The golden fixture is byte-equal for an org without the source. An R8 test with two orgs shows no count of org B. The class is `brief` |
 
 IDLE-6c and IDLE-6d wait for IDLE-6b, because without the sender a demo on
 production shows nothing. They can show locally with a seeded
@@ -1372,12 +1375,13 @@ production shows nothing. They can show locally with a seeded
 
 ```
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run \
-  src/app/projects/components/AgentLenses.test.ts src/app/projects/lib/agentProgram.test.ts \
+  src/app/projects/components/AgentLenses.test.ts src/app/projects/lib/agentScale.test.ts \
   src/lib/shell/feed.test.ts
 eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest -q -p no:cacheprovider tests/unit/test_shell_feed.py \
   tests/unit/test_feed_fold_fingerprint.py tests/unit/test_feed_agent_questions.py \
-  tests/unit/test_my_day_prefs.py tests/unit/test_agent_box_health_r8.py tests/unit/test_idle_work.py
+  tests/unit/test_my_day_prefs.py tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py \
+  tests/unit/test_agent_box_health_r8.py tests/unit/test_idle_work.py tests/unit/test_heavy_sh.py
 ```
 
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
