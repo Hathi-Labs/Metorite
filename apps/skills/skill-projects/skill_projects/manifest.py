@@ -1755,7 +1755,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/tasks"): {
         "from_issues": (
             "The Issues filter of the project list and board (SF-7a, task 4380). "
-            "Pull request 2 builds its control. The chat reads the same tasks with "
+            "It is page state of that view. The chat reads the same tasks with "
             "list_tasks, with no filter for the repository."
         ),
         "assigned": _AUDIT_FILTER_REASON,
@@ -2205,6 +2205,11 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
 UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
+    # SF-7a (task 4380): the GitHub repository dialog. One tool reads the link,
+    # sets it and clears it.
+    "projectsApi.githubRepo": "set_project_github_repo",
+    "projectsApi.linkGithubRepo": "set_project_github_repo",
+    "projectsApi.unlinkGithubRepo": "set_project_github_repo",
     "projectsApi.summary": "project_summary",
     "projectsApi.portfolio": "project_summary",
     "projectsApi.createProject": "create_project",

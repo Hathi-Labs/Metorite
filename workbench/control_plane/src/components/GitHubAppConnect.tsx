@@ -82,9 +82,17 @@ export interface GitHubAppConnectProps {
   onConfigured?: () => void;
   /** Open the Advanced fold at once (the agent wizards need a token). */
   advancedOpen?: boolean;
+  /** False hides the token fold, where only the App works (the project
+   *  repository dialog, SF-7a). */
+  tokenFold?: boolean;
 }
 
-export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen }: GitHubAppConnectProps) {
+export default function GitHubAppConnect({
+  onChange,
+  onConfigured,
+  advancedOpen,
+  tokenFold = true,
+}: GitHubAppConnectProps) {
   const { access } = useAccess();
   const canManage = consoleAccess(access).canManage;
   const [info, setInfo] = useState<GitHubAccount | null>(null);
@@ -271,7 +279,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
         </p>
       ) : null}
 
-      {canManage ? (
+      {canManage && tokenFold ? (
         <CollapsibleSection label={TOKEN_FOLD_LABEL} icon="KeyRound" defaultOpen={advancedOpen ?? false}>
           <div className="space-y-2 pt-1">
             <p className="text-xs text-muted-foreground">{TOKEN_FOLD_HELP}</p>

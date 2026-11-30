@@ -697,6 +697,11 @@ COVERED: dict[str, str | tuple[str, str]] = {
         "read_agent_access", "GET /integrations/agent-connections"),
     "GET /api/integrations/connections": "read_integrations",
     "GET /api/integrations/github/account": "read_integrations",
+    # SF-7a (task 4380): the repository list and the opt-in of the GitHub tile.
+    "GET /api/integrations/github/app/repos": (
+        "read_integrations", "GET /integrations/github/app/repos"),
+    "PUT /api/integrations/github/app/repos/{}": (
+        "set_github_repo_issues", "PUT /integrations/github/app/repos/{}"),
     "GET /api/integrations/plugins": "read_integrations",
     "GET /api/integrations/skills": "read_integrations",
     "GET /api/integrations/status": "read_integrations",

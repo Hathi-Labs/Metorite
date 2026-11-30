@@ -183,6 +183,14 @@ export interface MoveResult extends CascadeReport {
   dropped_fields: string[];
 }
 
+/** SF-7a: the repository that links to one project (`ProjectRepoOut`). */
+export interface ProjectGitHubRepo {
+  project_id: string;
+  /** The org has a live installation of the GitHub App. */
+  connected: boolean;
+  repository: { repo_id: number; full_name: string; issues_enabled: boolean } | null;
+}
+
 export interface ProjectRow {
   id: string;
   name: string;
@@ -2458,6 +2466,18 @@ export function isReadOnlyPost(method: string, path: string): boolean {
 export { call as projectsCall };
 
 export const projectsApi = {
+  // ── SF-7a (task 4380): the GitHub repository of a project ────────────────
+  // Dark behind GITHUB_APP_ENABLED and GITHUB_APP_ORGS: the read answers 404.
+  githubRepo: (projectId: string) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`),
+  linkGithubRepo: (projectId: string, repoId: number) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`, {
+      method: "PUT",
+      body: JSON.stringify({ repo_id: repoId }),
+    }),
+  unlinkGithubRepo: (projectId: string) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`, { method: "DELETE" }),
+
   tree: () =>
     call<{
       rows: ProjectRow[];
