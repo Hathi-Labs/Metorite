@@ -289,8 +289,10 @@ def _shape(task_row: Any, wrapper_row: Any) -> dict[str, Any]:
 # report link is a `duplicates` row of `pm_task_links` whose
 # `source_task_id` is the intake item (the repeat) and whose
 # `target_task_id` is the known bug. It reads "source duplicates target".
-# The report count is DERIVED from it: no column, no table, no migration.
-# `relations.report_count` is the one count, and the relations read serves it.
+# The report count is DERIVED: no column, no table, no migration.
+# SF-4b: `relations.report_counts` is the one count. It counts the reports
+# that the reader can open, through a merge, a ruling or a report link. SF-2
+# search, the relations read and the attach all read it, so they agree.
 
 #: The one link that an attach wrote, found by its two ends and its type.
 _ATTACH_LINK_SQL = (
@@ -301,8 +303,9 @@ _ATTACH_LINK_SQL = (
 )
 
 #: The timeline line on the known bug. It names no task text: a member who
-#: sees the bug may not see the intake item. Its meta holds the count and a
-#: short label only (`reporter_label`), never an id or a `source_ref`.
+#: sees the bug may not see the intake item. Its meta holds a short label only
+#: (`reporter_label`), never an id or a `source_ref`. SF-4b: and no number,
+#: because each reader counts only the reports that they can open.
 REPORTED_AGAIN_BODY = "Reported again"
 
 #: The longest reporter label that the bug's timeline keeps.
@@ -607,10 +610,11 @@ async def duplicate_intake(
 
     WS-SF SF-4: ``attach: true`` does more in the SAME transaction. It writes
     the `duplicates` link (intake item to known bug) through the one link
-    writer, and one `system` activity on the known bug with the count and a
-    short reporter label (no id, no `source_ref`). The ruling on the item
-    records the link for the undo. It answers the report count. It writes no watcher, no assignee
-    and no mail: the verdict suggests, a member acts (D-PC-13, D237.3).
+    writer, and one `system` activity on the known bug with a short reporter
+    label (no id, no `source_ref`, no number). The ruling on the item records
+    the link for the undo. It answers the report count as the caller sees it
+    (`relations.report_counts`). It writes no watcher, no assignee and no
+    mail: the verdict suggests, a member acts (D-PC-13, D237.3).
     """
     original = str(payload.duplicate_of_task_id)
     if original == str(task_id):
@@ -662,13 +666,14 @@ async def duplicate_intake(
         )
         result = _shape(task, wrapper)
         if payload.attach:
-            count = await report_count(db, original)
-            # SF-4 review (P2-1). The bug's row holds the count and a short
-            # label only: no id and no `source_ref` of the intake item.
+            count = await report_count(db, vis, original)
+            # SF-4 review (P2-1). The bug's row holds a short label only: no
+            # id and no `source_ref` of the intake item. SF-4b: no number
+            # either, because each reader of the bug has their own count.
             await record_activity(
                 db, activity_type="system", created_by=actor(user),
                 task_id=original, body=REPORTED_AGAIN_BODY,
-                meta={"report_count": count, "reporter_label": reporter_label(wrapper)},
+                meta={"reporter_label": reporter_label(wrapper)},
             )
             result["link_id"] = link_id
             result["report_count"] = count

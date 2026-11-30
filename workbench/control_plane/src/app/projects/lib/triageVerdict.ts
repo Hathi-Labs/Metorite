@@ -178,7 +178,7 @@ export function verdictLabel(kind: VerdictKind): {
   return { word: "New bug", tone: "neutral" };
 }
 
-/** "Reported 3 times". The count is 1 + the `duplicates` links to the bug. */
+/** "Reported 3 times". The one report count, of the reports the reader can open. */
 export function reportedLine(count: number): string {
   return count === 1 ? "Reported once" : `Reported ${count} times`;
 }

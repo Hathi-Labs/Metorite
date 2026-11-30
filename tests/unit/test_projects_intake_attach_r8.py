@@ -20,9 +20,15 @@ the member, through the internal bearer. It proves on Postgres:
 * the undo of a merged item is 422
 * the undo keeps a hand-made link after a plain ruling, and after an attach
   that reused it (SF-4 review, P2-3)
-* the relations read serves ``report_count``: it counts a report from an item
-  that the reader cannot see, while ``links`` leaves that item out. A task
-  with no report link reads 1, and each organization reads its own count
+* the relations read serves ``report_count``. A task with no report link
+  reads 1, and each organization reads its own count
+* SF-4b (task 4415, owner ruling 2026-11-30, "visible only"): SF-2 search,
+  the relations read and the attach give ONE count. It holds a plain ruling,
+  a hand-made link, an attach (a ruling and a link, counted once) and a
+  merge, and only the reports that the reader can open. A reader who cannot
+  open the hidden item reads 5, and its owner reads 6. A cycle of links
+  ends. Two organizations never meet. A signed agent's pin hides a report,
+  and the walk does not go on behind it. "Reported again" stores no number.
 
 Run, on a PRIVATE database::
 
@@ -37,23 +43,30 @@ not a pass.
 
 * M1. ``I``: ``duplicate_intake`` swaps the two ends of ``insert_task_link``.
   ``test_an_attach_writes_one_link_in_the_one_direction`` goes red.
-* M2. ``I``: ``_REPORT_LINKS_SQL`` reads ``source_task_id``.
-  ``test_the_count_is_two_then_three`` goes red.
+* M2. ``R`` (``relations.py``): ``_REPORT_LINK_EDGES_SQL`` swaps its two
+  ends. ``test_the_count_is_two_then_three`` goes red.
 * M3. ``I``: ``duplicate_intake`` drops the load of the original.
   ``test_a_bug_the_member_cannot_see_is_404`` goes red.
 * M4. ``I``: ``undo_duplicate_intake`` drops the source in ``_ATTACH_LINK_SQL``.
   ``test_the_undo_removes_one_link_and_restores_the_item`` goes red.
+* M5. ``R``: ``report_counts_sql`` drops the clause on a step (``c``).
+  ``test_search_relations_and_attach_give_one_count`` and
+  ``test_a_pin_hides_a_report_and_the_walk_behind_it`` go red.
+* M6. ``R``: ``report_counts_sql`` drops the link arm.
+  ``test_search_relations_and_attach_give_one_count`` goes red.
 """
 from __future__ import annotations
 
 import uuid
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from sqlalchemy import text
 
 from tests.unit import test_mcp_edge_task_writes as t
@@ -124,6 +137,66 @@ async def _attach(live, item: str, bug: str, attach: bool = True) -> Any:
                        {"duplicate_of_task_id": bug, "attach": attach})
 
 
+def _bug_ref(live, bug: str, seeder: Any = None) -> str:
+    """Give *bug* its own capture reference, so SF-2 finds it by its exact layer."""
+    ref = f"sf4b-{uuid.uuid4().hex}"
+    (seeder or live.seeder).one(
+        "INSERT INTO pm_intake (task_id, status, source, source_ref, created_by)"
+        " VALUES (CAST(:t AS uuid), 'accepted', 'email', :r, :a) RETURNING id",
+        t=bug, r=ref, a=w.OWNER)
+    return ref
+
+
+def _similar_on(monkeypatch) -> None:
+    """SF-2 on for every org, and no vector layer, so no embed call."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "similar_tasks_orgs", "*", raising=False)
+    monkeypatch.setattr(settings, "task_vectors_orgs", "", raising=False)
+
+
+async def _search(live, ref: str, *, who: str | None = None,
+                  signed: str | None = None) -> dict[str, int]:
+    """SF-2 by the exact layer: ``{task_id: reporters}`` of each row."""
+    query = urlencode({"q": "zebra quartz", "source": "email", "source_ref": ref})
+    if who is not None:
+        sent = await _send_as(live, who, "GET", f"/projects/search/similar?{query}")
+    else:
+        sent = await t._send(live, "GET", "/projects/search/similar", query=query,
+                             signed=signed)
+    assert sent.status_code == 200, sent.text
+    return {row["task_id"]: row["reporters"] for row in sent.json()["rows"]}
+
+
+async def _relations_count(live, bug: str, *, who: str | None = None,
+                           signed: str | None = None) -> int:
+    path = f"/projects/tasks/{bug}/relations"
+    if who is not None:
+        sent = await _send_as(live, who, "GET", path)
+    else:
+        sent = await t._send(live, "GET", path, signed=signed)
+    assert sent.status_code == 200, sent.text
+    return sent.json()["report_count"]
+
+
+def _ann_only(live) -> str:
+    """A project that Ann can open and the member cannot."""
+    s = live.seeder
+    private = s.project(f"SF4b ann only {uuid.uuid4().hex[:6]}", in_space=True)
+    s.one("DELETE FROM pm_project_grants WHERE project_id IN (CAST(:p AS uuid),"
+          " CAST(:r AS uuid)) AND subject = :m RETURNING project_id",
+          p=private, r=s.root(private), m=w.MEMBER)
+    s.one("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+          " organization_id) VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid))"
+          " RETURNING project_id", p=private, s=ANN, a=w.OWNER, o=live.org)
+    return private
+
+
+def _merge(live, task: str, into: str) -> None:
+    live.seeder.one("UPDATE pm_tasks SET merged_into_task_id = CAST(:b AS uuid),"
+                    " archived_at = now() WHERE id = CAST(:t AS uuid) RETURNING id",
+                    b=into, t=task)
+
+
 def _links_to(live, bug: str) -> list[Any]:
     return _q(live, "SELECT source_task_id::text AS src, target_task_id::text AS tgt"
                     " FROM pm_task_links WHERE link_type = 'duplicates'"
@@ -172,6 +245,8 @@ class TestTheAttachOnARealDatabase:
         assert len(attached) == 1
         # P2-1: the source word only. No id and no source_ref of the item.
         assert '"reporter_label": "email"' in attached[0].meta
+        # SF-4b: no number. Each reader of the bug has their own count.
+        assert "report_count" not in attached[0].meta
         assert item not in attached[0].meta
         assert "ann@client.test" not in attached[0].meta
         for r in rows:
@@ -320,9 +395,10 @@ class TestTheAttachOnARealDatabase:
                           " WHERE i.task_id = CAST(:t AS uuid)", t=item)
         assert row.status == "pending"
 
-    async def test_the_relations_read_counts_every_report_and_lists_only_seen_links(
+    async def test_the_relations_read_counts_and_lists_only_what_the_reader_opens(
             self, live):
-        """SF-4 rail ruling 2. The rail reads "N reports" from this key."""
+        """SF-4 rail ruling 2. The rail reads "N reports" from this key. SF-4b:
+        the count holds only the reports that the reader can open."""
         s = live.seeder
         bug = _bug(live, "sf4 rel bug")
         seen_item = await _capture(live, "sf4 rel seen item")
@@ -343,13 +419,14 @@ class TestTheAttachOnARealDatabase:
                                   f"/projects/intake/{hidden_item}/duplicate",
                                   {"duplicate_of_task_id": bug, "attach": True})
         assert attached.status_code == 200, attached.text
+        # Ann opens both items, so Ann's attach answers 3.
         assert attached.json()["report_count"] == 3
 
         read = await t._send(live, "GET", f"/projects/tasks/{bug}/relations", signed=None)
 
         assert read.status_code == 200, read.text
         body = read.json()
-        assert body["report_count"] == 3
+        assert body["report_count"] == 2
         listed = {(link["id"], link["link_type"], link["direction"]) for link in body["links"]}
         assert listed == {(seen_item, "duplicates", "incoming")}
         assert hidden_item not in read.text
@@ -387,3 +464,125 @@ class TestTheAttachOnARealDatabase:
         assert mine.json()["report_count"] == 2
         assert (await _send_as(live, EVE, "GET",
                                f"/projects/tasks/{bug1}/relations")).status_code == 404
+
+    # ── SF-4b (task 4415): one count, of the reports the reader can open ──
+
+    async def test_search_relations_and_attach_give_one_count(self, live, monkeypatch):
+        """A plain ruling, a hand-made link, a hidden reporter, an attach and
+        a merge. The member cannot open the hidden item and reads 5 in all
+        three reads. Ann, who opens it, reads 6 in both reads."""
+        _similar_on(monkeypatch)
+        bug = _bug(live, "sf4b one count")
+        ref = _bug_ref(live, bug)
+        plain = await _capture(live, "sf4b plain ruling")
+        assert (await _attach(live, plain, bug, attach=False)).status_code == 200
+        hand = _bug(live, "sf4b hand link")
+        _hand_link(live, hand, bug)
+        made = await _send_as(live, ANN, "POST", "/projects/intake",
+                              {"project_id": _ann_only(live), "title": "sf4b hidden item",
+                               "source": "email", "source_ref": "sf4b-hidden"})
+        assert made.status_code == 201, made.text
+        hidden = made.json()["task"]["id"]
+        by_ann = await _send_as(live, ANN, "POST", f"/projects/intake/{hidden}/duplicate",
+                                {"duplicate_of_task_id": bug, "attach": True})
+        assert by_ann.status_code == 200, by_ann.text
+        merged = _bug(live, "sf4b merged")
+        _merge(live, merged, bug)
+        # Last: the member's attach writes a ruling AND a link. It counts once.
+        item = await _capture(live, "sf4b attach")
+
+        sent = await _attach(live, item, bug)
+
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["report_count"] == 5
+        assert await _relations_count(live, bug) == 5
+        assert (await _search(live, ref)).get(bug) == 5
+        assert await _relations_count(live, bug, who=ANN) == 6
+        assert (await _search(live, ref, who=ANN)).get(bug) == 6
+        # "Reported again" stores no number, and keeps the reporter's label.
+        reported = _q(live, "SELECT meta::text AS meta FROM pm_activities"
+                            " WHERE task_id = CAST(:b AS uuid) AND body = 'Reported again'",
+                      b=bug)
+        assert len(reported) == 2
+        for row in reported:
+            assert "report_count" not in row.meta
+            assert '"reporter_label": "email"' in row.meta
+            assert hidden not in row.meta and "sf4b-hidden" not in row.meta
+
+    async def test_a_cycle_of_links_counts_each_task_once(self, live, monkeypatch):
+        """A links to B, B links to A, and C links to B. UNION and the step cap
+        end the walk. Each read of A and of B counts A, B and C once."""
+        _similar_on(monkeypatch)
+        a_task, b_task, c_task = (_bug(live, f"sf4b cycle {n}") for n in "abc")
+        ref = _bug_ref(live, a_task)
+        _hand_link(live, a_task, b_task)
+        _hand_link(live, b_task, a_task)
+        _hand_link(live, c_task, b_task)
+
+        assert await _relations_count(live, a_task) == 3
+        assert await _relations_count(live, b_task) == 3
+        assert (await _search(live, ref)).get(a_task) == 3
+
+    async def test_two_organizations_never_meet_in_the_count(self, live, monkeypatch):
+        """The same capture reference in two orgs. Each member's search and
+        relations read count only the reports of their own org."""
+        _similar_on(monkeypatch)
+        (org2,) = [r.organization_id for r in _q(
+            live, "SELECT organization_id::text AS organization_id FROM app_user"
+                  " WHERE email = :e", e=EVE)]
+        other = w._Seeder(live.admin, org2)
+        other.number = 960_000
+        project = other.project(f"SF4b org two {uuid.uuid4().hex[:6]}", in_space=True)
+        other.one("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                  " organization_id) VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid))"
+                  " RETURNING project_id", p=project, s=EVE, a=w.OWNER, o=org2)
+        todo = other.status(project, "To do", "todo", 0)
+        bug2, linked2, merged2 = (other.task(project, todo, f"sf4b org two {n}")
+                                  for n in ("bug", "linked", "merged"))
+        other.one("INSERT INTO pm_task_links (source_task_id, target_task_id, link_type,"
+                  " created_by) VALUES (CAST(:s AS uuid), CAST(:t AS uuid), 'duplicates', :a)"
+                  " RETURNING id", s=linked2, t=bug2, a=w.OWNER)
+        other.one("UPDATE pm_tasks SET merged_into_task_id = CAST(:b AS uuid),"
+                  " archived_at = now() WHERE id = CAST(:t AS uuid) RETURNING id",
+                  b=bug2, t=merged2)
+        ref = _bug_ref(live, bug2, seeder=other)
+        bug1 = _bug(live, "sf4b org one")
+        live.seeder.one(
+            "INSERT INTO pm_intake (task_id, status, source, source_ref, created_by)"
+            " VALUES (CAST(:t AS uuid), 'accepted', 'email', :r, :a) RETURNING id",
+            t=bug1, r=ref, a=w.OWNER)
+        item1 = await _capture(live, "sf4b org one item")
+        assert (await _attach(live, item1, bug1)).status_code == 200
+
+        theirs = await _search(live, ref, who=EVE)
+        mine = await _search(live, ref)
+
+        assert theirs.get(bug2) == 3 and bug1 not in theirs
+        assert mine.get(bug1) == 2 and bug2 not in mine
+        assert await _relations_count(live, bug2, who=EVE) == 3
+        assert await _relations_count(live, bug1) == 2
+
+    async def test_a_pin_hides_a_report_and_the_walk_behind_it(self, live, monkeypatch):
+        """A signed agent pinned to the team project. One report sits in the
+        team, one in the other project, and one more in the team links to the
+        second. The member and an agent with no pin count 4. The pinned agent
+        counts 2: the walk stops at the task that its pin hides."""
+        _similar_on(monkeypatch)
+        bug = _bug(live, "sf4b pin bug")
+        ref = _bug_ref(live, bug)
+        near = _bug(live, "sf4b pin near")
+        _hand_link(live, near, bug)
+        away = live.seeder.task(live.other, live.s.other, "sf4b pin away")
+        _hand_link(live, away, bug)
+        behind = _bug(live, "sf4b pin behind")
+        _hand_link(live, behind, away)
+        if "sf4b_pinned" not in live.c:
+            live.c["sf4b_pinned"], _token = live.seeder.connection(
+                scopes=("projects:read",), pins=(live.team,))
+
+        assert await _relations_count(live, bug) == 4
+        assert (await _search(live, ref)).get(bug) == 4
+        assert await _relations_count(live, bug, signed="read") == 4
+        assert (await _search(live, ref, signed="read")).get(bug) == 4
+        assert await _relations_count(live, bug, signed="sf4b_pinned") == 2
+        assert (await _search(live, ref, signed="sf4b_pinned")).get(bug) == 2

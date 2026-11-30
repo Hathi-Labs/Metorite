@@ -8,7 +8,8 @@ SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
 of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 
-SF-4 (task 4310) is BUILT and dark (§3.4). SF-12 (task 4321) is BUILT as a
+SF-4 (task 4310) is BUILT and dark (§3.4). SF-4b (task 4415) is BUILT: one
+report count, of the reports that the reader can open (§3.4). SF-12 (task 4321) is BUILT as a
 pure module with no caller (§6.2). The write half of SF-10 (task 4318) is
 BUILT (§5.3). Apart from SF-9 below, nothing else in §3 to §8 is built.
 
@@ -302,9 +303,11 @@ The build gate is AGENT-SAFE. The flip is OWNER-GATE, gate
    So a declined capture and an archive give no row.
 9. A search by a task leaves out the task, its parents, its subtasks, each
    linked task and the target of its merge.
-10. `reporters` counts the task of the answer and each visible task whose
-    pointers reach it within 5 steps, once each. So the duplicates of a task
-    that a merge folded into it count too.
+10. `reporters` is the one report count, `relations.report_counts` (SF-4b,
+    task 4415). It counts the task of the answer, and each task that the
+    reader can open whose merge, duplicate ruling or `duplicates` link
+    reaches it within 5 steps, once each. A hidden step ends that walk. A
+    link joins the count only, and rule 8 never follows a link.
 11. The order is the exact hits, then the similar and the lexical hits in
     turns: similar 1, lexical 1, similar 2, lexical 2. No score floor applies.
     So a task with no vector yet still shows beside the vector hits. A task
@@ -539,7 +542,7 @@ With no rows, the rail looks and acts as it did before.
 | The attach: `attach: true` on `POST /projects/intake/{task_id}/duplicate`. It writes the `duplicates` link and one activity on the known bug, and it returns `report_count` | `routes/projects/intake.py` (`duplicate_intake`, `report_count`, `reporter_of`) |
 | The undo: `POST /projects/intake/{task_id}/undo-duplicate` | `routes/projects/intake.py` (`undo_duplicate_intake`) |
 | The verdict line, Accept, "Dismiss suggestion" and Undo | `src/app/projects/components/TriageRail.tsx` |
-| The report count on the relations read (`report_count`) | `routes/projects/relations.py` (`report_count`, `get_relations`) |
+| The one report count (SF-4b, task 4415), on the relations read (`report_count`), in SF-2 (`reporters`) and in the attach | `routes/projects/relations.py` (`report_counts`, `report_counts_sql`, `get_relations`) |
 | The verdict type, the stub read and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
 | The undo in the chat: the `undo_duplicate` action of `triage_intake`. Its card and its receipt say what happens to the link (rule 10) | `skill_projects/inbox.py` (`_undo_link_line`) |
 
@@ -547,13 +550,15 @@ With no rows, the rail looks and acts as it did before.
 1. A report link is a `duplicates` row of `pm_task_links`. Its
    `source_task_id` is the intake item, and its `target_task_id` is the
    known bug.
-2. The report count is 1 plus the number of report links that point at the
-   bug. No column and no table holds it.
+2. The report count holds the bug itself. It also holds each task that the
+   reader can open and that reaches the bug within 5 steps. A merge, a
+   duplicate ruling and a report link are the steps. Each task counts once. A hidden step ends the walk. No column and no
+   table holds the count. `relations.report_counts` is the one count.
 3. The attach writes the link through `relations.insert_task_link`, in the
    transaction of the ruling.
-4. The activity on the bug holds the report count and one short label. The
-   label is the `source` word of an outside capture, such as "email". For a
-   member capture, it is the member. It holds at most 80 characters.
+4. The activity on the bug holds one short label and no number. The label
+   is the `source` word of an outside capture, such as "email". For a member
+   capture, it is the member. It holds at most 80 characters.
 5. The activity on the bug holds no id, no `source_ref` and no text of the
    intake item. A reader of the bug may not see the item.
 6. The attach writes no watcher, no assignee and no mail (D-PC-13).
@@ -582,8 +587,8 @@ With no rows, the rail looks and acts as it did before.
 18. A duplicate line reads "Same as #N title, 2 reports". The title opens
     the known bug. The count is the CURRENT count, before this attach.
 19. The rail reads the count from `report_count` on
-    `GET /projects/tasks/{id}/relations`. It counts every report link, also
-    one from an item that the reader cannot see.
+    `GET /projects/tasks/{id}/relations`. It counts only the reports that the
+    reader can open. SF-2 search and the attach give the same number.
 20. When the count read fails, the line shows no count.
 21. A related line shows the title as a link that opens the task, and the
     sentence. It has no Accept, because a related task is a suggestion only.
@@ -596,17 +601,18 @@ With no rows, the rail looks and acts as it did before.
     neutral tone.
 25. Each line has "Dismiss suggestion". The item row keeps Decline.
 
-**Privacy of the count:** `report_count` is a number only. It includes
-report links from items that the reader cannot see. It names no task and no
-person. The `links` list of the same read shows only the tasks that the reader
-can see (D12).
-
-**Gap, recorded and not fixed:** after an undo, the "Reported again" row on
-the bug keeps its old count. The live count is correct.
+**Privacy of the count (owner ruling, 2026-11-30, "visible only"):** each
+"N reports" count holds only the reports that the reader can open. A report
+from an item that the reader cannot see does not count, and the walk does not
+go on behind it. So the count cannot tell a reader that a hidden item exists
+(D12). The "Reported again" row keeps the reporter's label and stores no
+number, because each reader has their own count. The `links` list of the same
+read also shows only the tasks that the reader can see. SF-4b (task 4415)
+built this.
 
 **Verify:**
 
-    uv run pytest tests/unit/test_projects_intake_attach.py tests/unit/test_projects_intake.py
+    uv run pytest tests/unit/test_projects_intake_attach.py tests/unit/test_projects_intake.py tests/unit/test_similar_tasks.py
     eval "$(bash scripts/dev_db.sh --export)"
     uv run pytest tests/unit/test_projects_intake_attach_r8.py -rs
     npx vitest run src/app/projects/lib/triageVerdict.test.ts src/app/projects/components/TriageRail.test.ts
@@ -1629,6 +1635,7 @@ the gaps as "not found", not "does not exist".
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-3b | F1 | The ALN findings store, with the stored verdict | HIGH | 4384 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
+| SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
@@ -1684,7 +1691,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The write-back sends only fixed words, through `installation_call` only, and one comment per step | `tests/unit/test_github_writeback.py`, `tests/unit/test_github_writeback_r8.py` | Binds at SF-8a |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
-| A report link points from the intake item to the known bug, and the count reads only those links | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
+| A report link points from the intake item to the known bug. Search, the relations read and the attach give one count, of the reports that the reader can open (SF-4b) | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
 | A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
 | A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
 | The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |

@@ -367,24 +367,91 @@ def _is_uuid(value: Any) -> bool:
     return True
 
 
-#: WS-SF SF-4 (`software_factory.md` §3.4). The `duplicates` links that point
-#: AT one task: a report link runs from the repeat (`source_task_id`) to the
-#: known bug (`target_task_id`). RLS and the tenant session bind the org.
-_REPORT_LINKS_SQL = (
-    "SELECT id FROM pm_task_links "
-    "WHERE link_type = 'duplicates' AND target_task_id = CAST(:bug AS uuid)"
+#: The most steps of a walk back to a reporter. `similar.MAX_HOPS` is this
+#: number, so the redirect of SF-2 and the count walk the same distance.
+REPORT_HOPS = 5
+
+#: WS-SF SF-2 (`software_factory.md` §3.2). The two POINTERS of the org. A
+#: merged task points at its target. A capture that a person ruled a
+#: duplicate, and that no merge moved, points at its original. SF-2 follows
+#: these pointers to the task of an answer. The partial index of the merge
+#: (`idx_pm_tasks_merged_into`) and `idx_pm_intake_status` serve the arms.
+POINTER_EDGES_SQL = (
+    "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
+    "WHERE t.organization_id = CAST(:vis_org AS uuid) "
+    "AND t.merged_into_task_id IS NOT NULL "
+    "UNION "
+    "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
+    "JOIN pm_tasks t ON t.id = i.task_id "
+    "WHERE i.organization_id = CAST(:vis_org AS uuid) AND i.status = 'duplicate' "
+    "AND i.duplicate_of_task_id IS NOT NULL AND t.archived_at IS NOT NULL "
+    "AND t.merged_into_task_id IS NULL"
+)
+
+#: WS-SF SF-4b (`software_factory.md` §3.4). The `duplicates` links of the
+#: org: a report link runs from the repeat (`source_task_id`) to the known bug
+#: (`target_task_id`). A link is a report, never a pointer: it joins the
+#: count, and SF-2 never follows it to another task.
+_REPORT_LINK_EDGES_SQL = (
+    "SELECT l.source_task_id, l.target_task_id FROM pm_task_links l "
+    "WHERE l.organization_id = CAST(:vis_org AS uuid) "
+    "AND l.link_type = 'duplicates'"
 )
 
 
-async def report_count(db: Any, bug_id: str) -> int:
-    """How many times a task was reported: 1 + its incoming `duplicates` links.
+def report_counts_sql(vis: Any) -> str:
+    """The one statement of the report count (SF-4b, owner ruling 2026-11-30).
 
-    The 1 is the task itself, the first report. Each link whose TARGET is the
-    task adds one. It counts every link, seen or not, because it is a number
-    and names no task. The attach answers it, and the relations read serves it.
-    """
-    rows = (await db.execute(text(_REPORT_LINKS_SQL), {"bug": bug_id})).fetchall()
-    return 1 + len(rows)
+    ``edges`` is the union of the merges, the duplicate rulings and the
+    ``duplicates`` links. ``UNION``, so one task with two edges to one parent
+    is one edge. ``rev`` walks the edges back from each root, at most
+    :data:`REPORT_HOPS` steps. The visibility clause of the reader binds the
+    root and EACH step (``c``), so a task that the reader cannot open is not
+    counted, and the walk does not go on behind it. ``UNION`` and the step cap
+    both end a walk on a cycle of links. Each arm binds the org itself."""
+    return (
+        "WITH RECURSIVE edges (child, parent) AS ("
+        f"{POINTER_EDGES_SQL} UNION {_REPORT_LINK_EDGES_SQL}), "
+        "rev (root, id, depth) AS ("
+        "SELECT r.id, r.id, 0 FROM pm_tasks r "
+        "WHERE r.id = ANY(CAST(:report_ids AS uuid[])) "
+        "AND r.organization_id = CAST(:vis_org AS uuid) "
+        f"AND {task_visibility_clause(vis, 'r')} "
+        "UNION "
+        "SELECT v.root, c.id, v.depth + 1 FROM rev v "
+        "JOIN edges e ON e.parent = v.id "
+        "JOIN pm_tasks c ON c.id = e.child "
+        "WHERE v.depth < :report_hops "
+        f"AND {task_visibility_clause(vis, 'c')}) "
+        "SELECT root::text AS report_root, count(DISTINCT id) AS reports "
+        "FROM rev GROUP BY root"
+    )
+
+
+async def report_counts(db: Any, vis: Any, ids: Any) -> dict[str, int]:
+    """How many times each task of *ids* was reported, as the reader sees it.
+
+    THE one count (owner ruling, 2026-11-30: "visible only"). A task counts
+    itself, the first report. Then each task whose merge, duplicate ruling or
+    ``duplicates`` link reaches it within :data:`REPORT_HOPS` steps adds one,
+    once, when the reader can open it. *vis* is the
+    ``core.resolve_visibility`` answer of the reader. SF-2 search, the
+    relations read and the attach all read this, so the three agree. An id
+    that the reader cannot open reads 1. One statement for all ids."""
+    wanted = sorted({canonical_task_id(i) for i in ids if i})
+    if not wanted:
+        return {}
+    rows = (await db.execute(text(report_counts_sql(vis)), {
+        **vis.params, "report_ids": wanted, "report_hops": REPORT_HOPS,
+    })).fetchall()
+    found = {str(r.report_root): int(r.reports) for r in rows}
+    return {i: max(1, found.get(i, 1)) for i in wanted}
+
+
+async def report_count(db: Any, vis: Any, bug_id: str) -> int:
+    """:func:`report_counts` of one task."""
+    key = canonical_task_id(bug_id)
+    return (await report_counts(db, vis, [key])).get(key, 1)
 
 
 #: Subtasks, with the one status field the panel needs to draw progress.
@@ -528,9 +595,9 @@ async def get_relations(
             "links": links,
             "blocked_by": blocked_by_open(blockers),
             # SF-4: the Triage rail shows "N reports" beside a known bug.
-            # Additive (R6). `links` lists only the far ends the reader can
-            # see, so a count of those could be low. This one is not.
-            "report_count": await report_count(db, task_id),
+            # Additive (R6). SF-4b: the one count, of the reports that this
+            # reader can open, as SF-2 search and the attach count them.
+            "report_count": await report_count(db, vis, task_id),
         }
 
 
@@ -636,6 +703,8 @@ __all__ = [
     "LINK_TYPES",
     "MAX_NOTE_CHARS",
     "NOTE_TYPES",
+    "POINTER_EDGES_SQL",
+    "REPORT_HOPS",
     "assert_no_block_cycle",
     "blocked_by_open",
     "canonical_task_id",
@@ -645,5 +714,7 @@ __all__ = [
     "insert_task_link_row",
     "lock_block_graph",
     "report_count",
+    "report_counts",
+    "report_counts_sql",
     "subtask_progress",
 ]

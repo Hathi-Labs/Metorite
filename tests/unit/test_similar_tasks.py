@@ -80,14 +80,16 @@ def test_each_layer_puts_the_clause_in_its_where() -> None:
 
 
 def test_the_answer_puts_the_clause_on_each_alias() -> None:
-    """The row of the layer (r), each step of its pointer (n), the row of the
-    answer (g), and each step back to a counted reporter (c). A dropped arm is
-    a leak (D12)."""
+    """The row of the layer (r), each step of its pointer (n) and the row of
+    the answer (g). A dropped arm is a leak (D12). SF-4b: the count of
+    reporters left this statement for ``relations.report_counts``, and a
+    ``duplicates`` link never joins the walk to an answer."""
     sql = similar.hydrate_sql(_vis())
-    for alias in ("r", "n", "g", "c"):
+    for alias in ("r", "n", "g"):
         assert _tenant_marks(sql, alias) == 1, alias
     assert "g.archived_at IS NULL" in sql
-    assert "h.depth < :max_hops" in sql and "v.depth < :max_hops" in sql
+    assert "h.depth < :max_hops" in sql
+    assert "rev" not in sql and "pm_task_links" not in sql and "reporters" not in sql
 
 
 def test_an_agent_reads_no_task_in_triage_in_any_statement() -> None:
@@ -118,7 +120,7 @@ def test_the_agent_narrowing_reaches_each_clause() -> None:
     vis = _vis(agent=agent)
     assert ":vis_pins" in similar.exact_sql(vis)
     assert ":vis_pins" in similar.lexical_sql(vis, ["pump"])
-    assert similar.hydrate_sql(vis).count(":vis_pins") >= 4
+    assert similar.hydrate_sql(vis).count(":vis_pins") >= 3
 
 
 def test_the_lexical_layer_holds_the_type_rule() -> None:

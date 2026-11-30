@@ -56,7 +56,8 @@ export interface Relations {
   links: RelatedTask[];
   blocked_by: RelatedTask[];
   /**
-   * SF-4: 1 + the `duplicates` links that point AT this task, seen or not.
+   * SF-4b: the one report count. This task, and each merge, duplicate
+   * ruling or `duplicates` link that reaches it, when the reader can open it.
    * Absent from an older gateway.
    */
   report_count?: number;

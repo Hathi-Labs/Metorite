@@ -875,7 +875,8 @@ def _undo_link_line(row: dict[str, Any]) -> str:
     if row.get("link_removed"):
         return "The duplicate link that the attach wrote is removed."
     if row.get("link_kept"):
-        return "A duplicate link from before the attach stays, and it still counts as a report."
+        return ("A duplicate link from before the attach stays. It still counts as a report "
+                "for each reader who can open this task.")
     return "No link was removed. A duplicate link between the two tasks, if there is one, stays."
 
 

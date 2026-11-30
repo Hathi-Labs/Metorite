@@ -7,10 +7,13 @@ against ``_projects_fakes.FakeProjectsDB``. The real SQL runs in
 ``test_projects_intake_attach_r8.py`` (R8).
 
 The direction of a report link: ``source_task_id`` is the intake item,
-``target_task_id`` is the known bug. The count is 1 + those links.
+``target_task_id`` is the known bug. SF-4b (task 4415): the count is
+``relations.report_counts``, of the reports that the reader can open.
 """
 
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -59,6 +62,11 @@ def _bug_activities(db, bug) -> list[dict]:
 def _reported(db, bug) -> list[dict]:
     return [a for a in _bug_activities(db, bug)
             if a.get("body") == pm_intake.REPORTED_AGAIN_BODY]
+
+
+async def _count(bug, *, user=USER) -> int:
+    """The report count of *bug*, as *user* reads it on the relations read."""
+    return (await pm_relations.get_relations(str(bug.id), user=user))["report_count"]
 
 
 def _world(db):
@@ -111,7 +119,8 @@ async def test_attach_writes_the_link_the_activity_and_the_count(db, events) -> 
     assert result["task"]["archived_at"] is not None
     (reported,) = _reported(db, bug)
     assert reported["meta"]["reporter_label"] == "owner@fracktal.in"
-    assert reported["meta"]["report_count"] == 2
+    # SF-4b: the row stores no number. Each reader has their own count.
+    assert "report_count" not in reported["meta"]
     # The ruling on the ITEM records the link, for the undo.
     (ruling,) = [a for a in db.activities("system")
                  if str(a["task_id"]) == str(item.id)
@@ -133,7 +142,7 @@ async def test_a_second_attach_raises_the_count_to_three(db, events) -> None:
 
     assert (await _attach(first, bug))["report_count"] == 2
     assert (await _attach(second, bug))["report_count"] == 3
-    assert await pm_intake.report_count(db, str(bug.id)) == 3
+    assert await _count(bug) == 3
 
 
 async def test_the_count_reads_only_links_that_point_at_the_bug(db, events) -> None:
@@ -144,8 +153,8 @@ async def test_the_count_reads_only_links_that_point_at_the_bug(db, events) -> N
             link_type="duplicates")
     db.seed("pm_task_links", source_task_id=other.id, target_task_id=bug.id,
             link_type="relates_to")
-    assert await pm_intake.report_count(db, str(bug.id)) == 1
-    assert await pm_intake.report_count(db, str(other.id)) == 2
+    assert await _count(bug) == 1
+    assert await _count(other) == 2
 
 
 SECRET_REF = "board-only-thread-" + "x" * 200 + "-salaries"
@@ -163,7 +172,7 @@ async def test_the_bug_row_holds_no_item_id_and_no_source_ref(db, events) -> Non
 
     (reported,) = _reported(db, bug)
     meta = {k: v for k, v in reported["meta"].items() if k != "via"}
-    assert set(meta) == {"report_count", "reporter_label"}
+    assert set(meta) == {"reporter_label"}
     assert meta["reporter_label"] == "email"
     dumped = repr(reported)
     assert str(item.id) not in dumped
@@ -222,7 +231,7 @@ async def test_undo_removes_the_link_and_restores_the_item(db, events) -> None:
     assert result["intake"]["status"] == "pending"
     assert result["intake"]["duplicate_of_task_id"] is None
     assert result["task"]["archived_at"] is None
-    assert await pm_intake.report_count(db, str(bug.id)) == 1
+    assert await _count(bug) == 1
     queue = await pm_intake.list_intake(user=USER, page=page())
     assert [str(r["id"]) for r in queue["rows"]] == [str(item.id)]
     assert any(
@@ -260,7 +269,7 @@ async def test_undo_leaves_another_report_link_alone(db, events) -> None:
 
     (left,) = _links(db)
     assert str(left["source_task_id"]) == str(second.id)
-    assert await pm_intake.report_count(db, str(bug.id)) == 2
+    assert await _count(bug) == 2
 
 
 async def test_undo_needs_a_duplicate(db, events) -> None:
@@ -414,8 +423,8 @@ async def test_each_ruling_locks_the_wrapper_and_the_reads_do_not(db, events) ->
 
 async def test_the_relations_read_serves_the_report_count(db, events) -> None:
     """SF-4 rail ruling 2. The rail reads "N reports" from the relations
-    read. It counts every link that points at the bug, also one from an item
-    the reader cannot see, so the count is never low."""
+    read. SF-4b (owner ruling, 2026-11-30): it counts only the reports that
+    the reader can open. A report from a hidden item counts for its owner."""
     project, _, triage, bug = _world(db)
     first = _captured(db, project, triage, title="Once")
     assert (await pm_relations.get_relations(str(bug.id), user=USER))["report_count"] == 1
@@ -429,5 +438,61 @@ async def test_the_relations_read_serves_the_report_count(db, events) -> None:
 
     seen = await pm_relations.get_relations(str(bug.id), user=member)
 
-    assert seen["report_count"] == 3
+    assert seen["report_count"] == 2
     assert str(unseen.id) not in {link["id"] for link in seen["links"]}
+    assert await _count(bug) == 3
+
+
+async def test_the_count_unions_merges_rulings_and_links_once_each(db, events) -> None:
+    """SF-4b. A plain ruling, a hand-made link, an attach (a ruling AND a
+    link, counted once) and a merge. With the bug: 5. A cycle of links ends."""
+    project, todo, triage, bug = _world(db)
+    plain = _captured(db, project, triage, title="Plain")
+    await _attach(plain, bug, attach=False)
+    hand = db.seed_task(project.id, todo.id, title="Hand")
+    _hand_link(db, hand, bug)
+    merged = db.seed_task(project.id, todo.id, title="Merged", merged_into_task_id=bug.id)
+    assert merged is not None
+    attached = _captured(db, project, triage, title="Attached")
+    assert (await _attach(attached, bug))["report_count"] == 5
+    assert await _count(bug) == 5
+    # A cycle: the bug duplicates the hand-made task too. Each counts once.
+    _hand_link(db, bug, hand)
+    assert await _count(bug) == 5
+    assert await _count(hand) == 5
+
+
+async def test_the_count_is_one_statement_for_many_ids(db, events) -> None:
+    project, todo, _, bug = _world(db)
+    other = db.seed_task(project.id, todo.id, title="Other")
+    _hand_link(db, other, bug)
+    vis = SimpleNamespace(params={"vis_org": str(db.organization_id), "vis_email": "x",
+                                  "vis_groups": []}, agent=None, unrestricted=True)
+    mark = len(db.statements)
+    counts = await pm_relations.report_counts(db, vis, [str(bug.id), str(other.id), ""])
+    assert counts == {str(bug.id): 2, str(other.id): 1}
+    assert len(db.statements) - mark == 1
+    assert await pm_relations.report_counts(db, vis, []) == {}
+
+
+def test_the_count_binds_each_step_and_each_arm() -> None:
+    """SF-4b, D12. The visibility clause on the root (r) and on each step (c),
+    the org on each arm, UNION and not UNION ALL, and the step cap."""
+    from gateway.routes.projects import similar
+    from gateway.routes.projects.core import Visibility
+
+    vis = Visibility(unrestricted=False, email="m@x.test", groups=("org",),
+                     organization_id="00000000-0000-0000-0000-0000000000aa")
+    sql = pm_relations.report_counts_sql(vis)
+    for alias in ("r", "c"):
+        assert f"({alias}.organization_id = CAST(:vis_org AS uuid) AND ({alias}.project_id IN (" in sql
+    for arm in ("t.organization_id = CAST(:vis_org AS uuid)",
+                "i.organization_id = CAST(:vis_org AS uuid)",
+                "l.organization_id = CAST(:vis_org AS uuid)"):
+        assert arm in sql, arm
+    assert "UNION ALL" not in sql
+    assert "v.depth < :report_hops" in sql
+    assert pm_relations.REPORT_HOPS == similar.MAX_HOPS == 5
+    # The ruling arm keeps its conditions.
+    assert "i.status = 'duplicate'" in sql and "t.archived_at IS NOT NULL" in sql
+    assert "t.merged_into_task_id IS NULL" in sql
