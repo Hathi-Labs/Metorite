@@ -466,7 +466,7 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | Products and prices | `crm_complete.md` (planned), CRX-3a | No task, a line of epic 2732 (was 2736) | Specified. The catalog owns price (D205.7) | a |
 | Campaigns, forms, thank-you mail | `crm_conversational.md` CRM-M8, CRM-M10, CRM-M12 | Tasks 4470 (CRM-M8, was 1436) and 1438 (CRM-M10, with the thank-you mail of CRM-M12 merged in, was 1440) | Specified | c, e |
 | Mail merge | `ai_studio.md` I3 | I3 | Specified | e |
-| Customer bots | `whatsapp_bots.md` (planned, WB-0) | Epic 2650, tasks 2651 to 2656, 2658, 2663, 2667, 2693, 2700 | Specified in the epic text | a, g |
+| Customer bots | `whatsapp_bots.md` (WB-0) | Epic 2650, tasks 2651 to 2656, 2658, 2663, 2667, 2693, 2700 | Specified in the epic text | a, g |
 | Coexistence on a member number | `whatsapp_message_manager.md` §12 | WA-C2, WA-C3 | Built for a member number (migration 232). Not for an org number. D205.3 holds the inbox ingest on hold (FO-G8). The "My WhatsApp" pane is live (WA-C6), and QW-4 decides its future | a |
 | The personal-number bridge (whatsmeow) | `whatsapp_message_manager.md` §12, "One official way in" | none | Retired on 2026-10-08, switched off, still in the tree (§2.7). FO-70 deletes it, or rebuilds it in isolation (TR9) | g |
 | Team channels | `whatsapp_assistant_channel.md` §19 | CH-TEAM-1 to CH-TEAM-6, tasks 2442 to 2447. CH-TEAM-4 is now task 4468 (was 2445), and CH-TEAM-6 is task 4469 (was 2447) | Specified | g |
