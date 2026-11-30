@@ -10,7 +10,8 @@ of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
-Pull request 1 of SF-7a (task 4380) is BUILT, dark, with no screen (§4.2.1).
+SF-7a (task 4380) is BUILT, dark, in two pull requests: the backend with the
+chat, and the screens (§4.2.1). It is not on production yet.
 
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
 half of SF-10 (task 4318) is BUILT (§5.3). Apart from SF-9 below, nothing else
@@ -1025,8 +1026,8 @@ and `routes/projects/task_vectors.py`, all in
    that is on keeps them.
 10. The opt-in list gives the suggested projects for each repo. A project that
     the caller cannot open shows nowhere.
-11. The new routes have no chat parity row, because no screen sends them yet.
-    SF-7a adds the chat act.
+11. SF-7a pull request 2 gives the list and the opt-in their chat parity rows,
+    because its screens send them.
 
 #### 4.2.1 A project and its repository (SF-7a, task 4380)
 
@@ -1038,9 +1039,11 @@ Optionally, we can connect a particular project with the associated GitHub
 repository."
 ```
 
-**Status: PULL REQUEST 1 BUILT (task 4380), backend and chat, dark.** Checks 1
-to 8 have an R8 test. Pull request 2 holds the screens, their parity rows and
-the captures, and it is not built. The record is below the amendment.
+**Status: BUILT (task 4380), dark, in two pull requests.** Pull request 1 holds
+the backend and the chat, and checks 1 to 8 have an R8 test. Pull request 2
+holds the screens, their parity rows and the captures. Neither is merged. The
+flag stays off until the owner approves the captures. The records are below the
+amendment.
 
 **Gate:** AGENT-SAFE to build. It is dark behind `GITHUB_APP_ENABLED` and
 `GITHUB_APP_ORGS`. With either one off, each route answers 404 and the screens
@@ -1167,6 +1170,30 @@ place. The project gets an Issues filter.
    `org-admin`.
 9. Pull request 2 adds the receipt label of the link tool in
    `ProjectToolCards.tsx`, with the screens.
+
+**What pull request 2 built** (the screens, 2026-12-01):
+
+| Part | Where (`workbench/control_plane/src/`) |
+|---|---|
+| The BFF list and opt-in. The Projects proxy serves the project link | `app/api/integrations/github/app/repos/` |
+| The words and the decisions of the repo list | `lib/githubRepos.ts` |
+| The repo list below the GitHub card of the API keys view | `components/GitHubRepoList.tsx` |
+| The menu item, the dialog and the Issues filter rules | `app/projects/lib/githubRepo.ts` |
+| The dialog | `app/projects/components/GitHubRepoDialog.tsx` |
+| The filter parameter, the chip and the toggle | `lib/paging.ts`, `lib/compactChrome.ts`, `FilterBar.tsx`, `FilterSheet.tsx` |
+| The parity rows | `manifest.UI_ACTIONS` and `chat_parity.COVERED` |
+| Fences | `githubRepos.test.ts`, `githubRepo.test.ts`, `GitHubRepoList.test.tsx`, `GitHubRepoDialog.test.tsx`, `repos/route.test.ts` |
+
+**The rules that pull request 2 added:**
+1. The page reads the link of the selected project. A 404 draws no menu item,
+   no command and no filter.
+2. The Issues filter is page state. It is on for one project, and another
+   selection clears it. The list and the board take it. The table, the
+   calendar, the timeline and the export do not.
+3. The picker of the repo list never chooses a project for the admin. It starts
+   with the stored intake project, or the linked one.
+4. The dialog draws the GitHub card with no token field when the org has no
+   installation. Only a member with `integrations:manage` sees it.
 
 ### 4.3 Write-back (SF-8, task 4315)
 
