@@ -359,6 +359,12 @@ integration resolvers. IN-5 removes the old writes.
 | See and revoke your own outside agents (AI agents view) | The member. WS-55 owns the routes (`external_agent_access.md` §15 EA-4b) |
 | See and revoke every agent connection of the organization | `feature:integrations` and `integrations:manage`. WS-55 owns the routes |
 
+**The Test of an MCP server** (task 4625, 2026-11-30). It is an MCP
+`initialize` and `tools/list` through the pinned client of the egress guard,
+with the stored headers. It answers the tool count, or a short code. The
+deadline is hard, and the MCP SDK logs nothing during a Test. Fence:
+`tests/unit/test_integrations_mcp_handshake.py`.
+
 ### 3.6 MCP OAuth for an org connection (IN-8)
 
 > **Decision:** D98 (`work_plan.md` §3), the owner, 2026-10-12. **Flag:**

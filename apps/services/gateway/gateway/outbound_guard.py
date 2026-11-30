@@ -90,6 +90,8 @@ _PUBLIC_ONLY = "Use the public https address of the server. Private and local ad
 
 def refusal_advice(reason: str) -> str:
     """What to do about a refused URL, in one sentence. It names no address."""
+    if reason.startswith("redirect"):
+        return "The address redirects. Use the final address."
     return _ADVICE.get(reason, _PUBLIC_ONLY)
 
 

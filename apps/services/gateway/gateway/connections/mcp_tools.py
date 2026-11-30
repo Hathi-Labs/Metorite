@@ -117,8 +117,10 @@ Fences: ``tests/unit/test_studio_mcp_tools.py``,
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
+import logging
 import math
 import re
 import time
@@ -138,6 +140,25 @@ from gateway.studio import mcp_actions, mcp_approvals
 
 _log = get_logger("connections.mcp_tools")
 
+#: True inside a console Test, where the SDK must log nothing.
+_QUIET_SDK: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mcp_quiet_sdk", default=False)
+
+
+class _QuietSdk(logging.Filter):
+    """Drop each SDK record while :data:`_QUIET_SDK` is set. The SDK writes the
+    answer of a server into some records, and a server can echo a header."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _QUIET_SDK.get()
+
+
+#: The loggers that the MCP SDK writes an answer to. ``""`` is the root logger,
+#: which ``mcp.shared.session`` calls directly.
+_SDK_LOGGERS = ("mcp.client.streamable_http", "client", "mcp.shared.session", "")
+for _name in _SDK_LOGGERS:
+    logging.getLogger(_name).addFilter(_QuietSdk())
+
 #: The namespace of each cache key: ``cc:<org>:studio-mcp:...``.
 NAMESPACE = "studio-mcp"
 #: The age in seconds past which a cached list is stale. A stale list is
@@ -151,6 +172,8 @@ REFRESH_INTERVAL_S = 30
 READ_TIMEOUT_S = 20.0
 #: The seconds for the console Test (task 4625). Its BFF relay waits longer.
 HANDSHAKE_TIMEOUT_S = 10.0
+#: The seconds that a Test past its deadline waits for its client to close.
+HANDSHAKE_CLOSE_S = 2.0
 #: The most ``tools/list`` pages that one read follows.
 MAX_PAGES = 5
 #: The most tools that the cache keeps for one server.
@@ -336,14 +359,16 @@ def clean_tools(items: Iterable[Any]) -> ToolList:
 
 
 async def _pages(client: Any, url: str,
-                 on_initialized: Callable[[], None] | None = None) -> list[Any]:
+                 on_initialized: Callable[[], None] | None = None,
+                 terminate_on_close: bool = True) -> list[Any]:
     """The ``tools/list`` pages of one session, at most :data:`MAX_PAGES`
     pages and :data:`MAX_LISTED` + 1 items. *on_initialized* runs when the
     server answered ``initialize``, for :func:`handshake`."""
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    async with streamable_http_client(url, http_client=client) as streams:
+    async with streamable_http_client(
+            url, http_client=client, terminate_on_close=terminate_on_close) as streams:
         read, write = streams[0], streams[1]
         async with ClientSession(read, write) as session:
             await session.initialize()
@@ -361,10 +386,12 @@ async def _pages(client: Any, url: str,
             return items
 
 
-async def _sdk_list(server: Any) -> Sequence[Any]:
+async def _sdk_list(
+    server: Any, work: Callable[[Any, str], Awaitable[Any]] = _pages,
+) -> Sequence[Any]:
     """The raw ``tools/list`` items of ONE server, through the pinned client
-    (:func:`_pinned`)."""
-    return await _pinned(server, _pages, total=MAX_READ_BYTES)
+    (:func:`_pinned`). :func:`handshake` gives its own *work*."""
+    return await _pinned(server, work, total=MAX_READ_BYTES)
 
 
 async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
@@ -509,33 +536,67 @@ async def _list_stored(stored: Any, lister: Lister | None) -> ToolList:
 
 async def handshake(server: Any) -> int:
     """One MCP ``initialize`` and ``tools/list`` of *server*, through
-    :func:`_pinned`, under the one read deadline. The count of its tools.
+    :func:`_sdk_list`, under a hard deadline. The count of its tools.
 
     The console Test calls it, with the stored headers of the server. A plain
     GET said "answered" for any web page. A failure raises, and
-    ``mcp_probe.failure_code`` names it. It writes no cache and no failure record.
+    ``mcp_probe.failure_code`` names it. It writes no cache and no failure
+    record.
+
+    **The deadline is hard** (review of task 4625). It ends the session with no
+    ``DELETE``, it closes the client, and it waits at most
+    :data:`HANDSHAKE_CLOSE_S` for the close. A server that drips bytes cannot
+    hold the request.
+
+    **The SDK logs nothing here.** The SDK writes the answer of a server into
+    its log lines, and a server can echo the stored header.
 
     The SDK waits for ever for an answer that is not an MCP answer. So a wait
     that ends after an HTTP answer and before ``initialize`` is
-    :class:`NotMcp`, and not a timeout. ``mcp_probe.failure_code`` names it."""
-    seen = {"answered": False, "initialized": False}
+    :class:`NotMcp`, and not a timeout."""
+    seen: dict[str, Any] = {"answered": False, "initialized": False, "client": None}
 
     async def _answered(response: Any) -> None:
         if response.is_success:
             seen["answered"] = True
 
     async def _work(client: Any, url: str) -> list[Any]:
+        seen["client"] = client
         client.event_hooks = {"response": [_answered]}
-        return await _pages(client, url, lambda: seen.update(initialized=True))
+        return await _pages(client, url, lambda: seen.update(initialized=True),
+                            terminate_on_close=False)
 
+    quiet = _QUIET_SDK.set(True)
     try:
-        async with asyncio.timeout(HANDSHAKE_TIMEOUT_S):
-            items = await _pinned(server, _work, total=MAX_READ_BYTES)
+        task = asyncio.ensure_future(_sdk_list(server, _work))
+    finally:
+        _QUIET_SDK.reset(quiet)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=HANDSHAKE_TIMEOUT_S)
+        if not done:
+            raise TimeoutError
+        items = task.result()
     except Exception as exc:
         if seen["answered"] and not seen["initialized"]:
             raise NotMcp() from exc
         raise
+    finally:
+        if not task.done():
+            await _abandon(task, seen["client"])
     return len(clean_tools(items).tools)
+
+
+async def _abandon(task: asyncio.Future[Any], client: Any) -> None:
+    """Stop a handshake that passed its deadline: cancel it, close its client,
+    and wait at most :data:`HANDSHAKE_CLOSE_S` for both."""
+    task.cancel()
+    closing = [task]
+    if client is not None:
+        closing.append(asyncio.ensure_future(client.aclose()))
+    await asyncio.wait(closing, timeout=HANDSHAKE_CLOSE_S)
+    for left in closing:
+        # A fault of a task that nobody awaits is read here, and dropped.
+        left.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 
 class NotMcp(Exception):

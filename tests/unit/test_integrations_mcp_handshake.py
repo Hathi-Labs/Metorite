@@ -8,7 +8,9 @@ that gave a status under 500, and that an unreachable server read only
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from typing import Any
 
 import httpx
@@ -121,3 +123,50 @@ def test_each_refusal_gives_a_sentence_with_an_act(reason: str) -> None:
     advice = outbound_guard.refusal_advice(reason)
     assert advice.endswith(".") and len(advice.split()) >= 4
     assert advice != f"{reason}."
+
+
+async def test_a_server_that_drips_cannot_hold_the_request(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The review of task 4625: the deadline is hard, also in the cleanup."""
+    monkeypatch.setattr(mcp_tools, "HANDSHAKE_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(mcp_tools, "HANDSHAKE_CLOSE_S", 0.5)
+
+    async def _stuck(request: httpx.Request) -> httpx.Response:
+        msg = json.loads(request.content) if request.content else {}
+        if msg.get("method") == "initialize":
+            return _mcp(request)
+        if "id" not in msg and request.method == "POST":
+            return httpx.Response(202)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(60)  # a cleanup that does not stop
+        return httpx.Response(200)
+
+    _guard(monkeypatch, _stuck)
+    started = time.monotonic()
+    with pytest.raises(BaseException) as caught:  # the SDK wraps in groups
+        await mcp_tools.handshake(_server())
+    assert time.monotonic() - started < 5
+    assert mcp_probe.failure_code(caught.value) == "timeout"
+
+
+async def test_the_sdk_logs_no_server_text_during_a_test(
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(mcp_tools, "HANDSHAKE_TIMEOUT_S", 0.5)
+    echo = httpx.Response(200, text=f"not json {SECRET}",
+                          headers={"content-type": "application/json"})
+    with caplog.at_level("DEBUG"):
+        assert await _code(monkeypatch, lambda _r: echo) == "not_mcp"
+    assert "sentinel-header" not in caplog.text
+
+
+@pytest.mark.parametrize(("status", "code"), [(429, "server_error"), (302, "redirect")])
+async def test_a_busy_or_redirecting_server_says_so(
+        monkeypatch: pytest.MonkeyPatch, status: int, code: str) -> None:
+    response = httpx.Response(status, headers={"location": "https://other.example.com/"})
+    assert await _code(monkeypatch, lambda _r: response) == code
+
+
+def test_a_redirect_says_to_use_the_final_address() -> None:
+    assert "redirects" in outbound_guard.refusal_advice("redirect 301")

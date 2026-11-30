@@ -834,6 +834,7 @@ const TEST_TEXT: Record<string, string> = {
   // Task 4625: the Test is a real MCP handshake.
   not_mcp: "The address answered, but not as an MCP server. Check the URL.",
   too_large: "The server's answer is too large to read.",
+  redirect: "The server redirects. Use its final URL.",
   no_url: "This server has no URL.",
   stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.

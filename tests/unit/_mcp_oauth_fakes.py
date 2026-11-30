@@ -75,9 +75,24 @@ class Grant:
     resource: str
 
 
+def _mcp_answer(request: httpx.Request) -> httpx.Response:
+    """A minimal MCP answer, for the console Test (task 4625)."""
+    msg = json.loads(request.content)
+    if "id" not in msg:
+        return httpx.Response(202)
+    result: dict[str, Any] = {"tools": []}
+    if msg["method"] == "initialize":
+        result = {"protocolVersion": msg["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "f", "version": "1"}}
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": result})
+
+
 @dataclass
 class World:
     """The fake providers. Change a field to change what they answer."""
+
+    #: True: a request with a good bearer gets real MCP answers.
+    speaks_mcp: bool = False
 
     www_authenticate: str | None = (
         f'Bearer resource_metadata="{PRM_URL}", scope="read write"')
@@ -203,6 +218,8 @@ class World:
     def _mcp(self, request: httpx.Request) -> httpx.Response:
         auth = request.headers.get("authorization", "")
         if auth.startswith("Bearer ") and auth[7:] in self.issued:
+            if self.speaks_mcp and request.method == "POST":
+                return _mcp_answer(request)
             return httpx.Response(200, json={"jsonrpc": "2.0"})
         headers = {"WWW-Authenticate": self.www_authenticate} if self.www_authenticate else {}
         return httpx.Response(401, headers=headers, json={"error": "unauthorized"})

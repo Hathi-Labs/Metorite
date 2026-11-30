@@ -273,6 +273,7 @@ describe("IN-2 visual fixes", () => {
     // Task 4625: the codes of the MCP handshake, and the tool count.
     expect(testMessage({ ok: false, error: "not_mcp" })).toMatch(/not as an MCP server/);
     expect(testMessage({ ok: false, error: "too_large" })).toMatch(/too large/);
+    expect(testMessage({ ok: false, error: "redirect" })).toMatch(/final URL/);
     expect(testMessage({ ok: true, error: null, tools: 1 })).toBe("The server answered with 1 tool.");
     expect(testMessage({ ok: true, error: null, tools: 3 })).toBe("The server answered with 3 tools.");
     expect(testMessage({ ok: false, error: "unauthorized" })).toBe("The server refused the stored header or sign-in.");

@@ -20,6 +20,7 @@ from gateway.connections import mcp_tools
 
 TIMEOUT = "timeout"
 URL_REFUSED = "url_refused"
+REDIRECT = "redirect"
 CONNECT_FAILED = "connect_failed"
 UNAUTHORIZED = "unauthorized"
 SERVER_ERROR = "server_error"
@@ -34,14 +35,16 @@ def failure_code(exc: BaseException) -> str:
         return TOO_LARGE
     for e in found:
         if isinstance(e, outbound_guard.OutboundRefused):
-            return TIMEOUT if e.reason == "timeout" else URL_REFUSED
+            if e.reason == "timeout":
+                return TIMEOUT
+            return REDIRECT if e.reason.startswith("redirect") else URL_REFUSED
     # A status is the most exact fact, also when the server answered first.
     for e in found:
         if isinstance(e, httpx.HTTPStatusError):
             status = e.response.status_code
             if status in (401, 403):
                 return UNAUTHORIZED
-            return SERVER_ERROR if status >= 500 else NOT_MCP
+            return SERVER_ERROR if status >= 500 or status == 429 else NOT_MCP
     if isinstance(exc, mcp_tools.NotMcp):
         return NOT_MCP
     if any(isinstance(e, TimeoutError | httpx.TimeoutException) for e in found):
