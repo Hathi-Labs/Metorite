@@ -263,7 +263,8 @@ async def list_agent_questions(
     """The open agent questions for the reader (spec §12.8).
 
     ``mine`` lists a question when the reader created the task, is an assignee,
-    or is the run's member. ``everyone`` lists each question the reader can see,
+    or is the run's member. AP-16 (D239): it also lists a question that names
+    the reader in ``for``, with ``why`` ``asked_you``. ``everyone`` lists each question the reader can see,
     for a reader with the role owner, admin or manager, and gives anybody else
     403. ``project`` keeps one project and its subprojects, and a project the
     reader cannot see answers 404. ``counts`` and ``total`` are exact.
