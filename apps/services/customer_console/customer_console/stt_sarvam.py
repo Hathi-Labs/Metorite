@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from customer_console.vendor_body import VendorBodyRefused, post_capped
 from customer_console.wav import read_wav, split_wav
 
 if TYPE_CHECKING:
@@ -221,12 +222,26 @@ class SarvamHandler:
         from customer_console.handlers import NativeProviderError
 
         try:
-            response = await client.post(
+            response = await post_capped(
+                client,
                 url,
                 headers={KEY_HEADER: payload.api_key},
                 data={"model": vendor_model, "mode": mode},
                 files={"file": (_part_name(payload.filename), part, "audio/wav")},
             )
+        except VendorBodyRefused as exc:
+            # No status, so the chain moves on. Task 2452.
+            _log.warning(
+                "stt_sarvam.body_refused",
+                extra={
+                    "vendor": SARVAM_PROVIDER,
+                    "reason": str(exc),
+                    "router_org": payload.organization_id,
+                    "router_request": payload.request_id,
+                },
+            )
+            self._note_partial(payload, index, total, None)
+            raise NativeProviderError(None, str(exc)) from exc
         except httpx.HTTPError as exc:
             # No status: a timeout or a dropped connection. Retryable.
             self._note_partial(payload, index, total, None)
