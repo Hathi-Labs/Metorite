@@ -406,6 +406,14 @@ describe("receipt bodies in plain words, from the call arguments (PZ-11)", () =>
     const a = draw("profile_alias", ALIAS, { alias: "Raj", email: "raj.k@alpha.example" });
     expect(a).toContain("now means raj.k@alpha.example");
     expect(a).not.toMatch(/&lt;|alias «|Changed alias/i);
+    // VLANG-1: a mic setting has its own title, not "Changed how I answer".
+    const v = draw("profile_set", 'profile: {"status":"saved","v":1}' + String.fromCharCode(10) + "Set voice_language: hi-IN.", {
+      key: "voice_language",
+      value: { language: "hi-IN" },
+    });
+    expect(v).toContain("Changed your voice input language");
+    expect(v).not.toContain("Changed how I answer");
+    expect(v).toContain("Hindi (हिंदी)");
     // An unknown argument leaves the title alone and shows no body.
     const u = draw("profile_set", SET, { key: "style", value: { length: "gigantic" } });
     expect(u).toContain("Changed how I answer");

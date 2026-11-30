@@ -560,7 +560,7 @@ async def test_a_chat_write_sets_the_voice_language_and_no_other_app_key(db) -> 
     """VLANG-1 (task 4553). With the chat header, ``apps.chat.voice_language``
     merges into the row beside the other keys. Every other key of ``apps``
     stays a Settings act (a 422), and the wrong value is a 422. The chat write
-    leaves ``last_change`` alone, so an undo cannot touch ``apps``.
+    records its own ``last_change`` (the next test undoes it).
 
     Mutation: let the gate pass ``summaries`` -> the 422 below is a 200 -> red.
     Mutation: rebuild ``apps`` from the chat value alone -> the kept
@@ -591,7 +591,124 @@ async def test_a_chat_write_sets_the_voice_language_and_no_other_app_key(db) -> 
         assert (await _get_apps(db.org_a, user))["chat"]["voice_language"] == "hinglish"
     ((_org, stored),) = _stored(db, email)
     assert stored["apps"] == {"chat": {"summaries": False, "voice_language": "hinglish"}}
+    assert stored["last_change"]["key"] == "apps"
+
+
+async def _chat_put(org: str, user: UserContext, key: str, value: object, via: str = "chat") -> dict:
+    with _tenant(org):
+        return await _ap().put_assistant_profile(
+            body={"key": key, "value": value}, user=user, x_profile_via=via)
+
+
+async def _undo(org: str, user: UserContext) -> dict:
+    with _tenant(org):
+        return await _ap().undo_assistant_profile(user=user, x_profile_via="chat")
+
+
+async def test_undo_after_a_voice_change_restores_the_voice_and_keeps_the_name(db) -> None:
+    """VLANG-1 P1. "Call me VJ", then "voice Hindi", then "undo that": the voice
+    goes back, and the name stays. A chat write of ``apps`` records its own undo.
+
+    Mutation: record no ``last_change`` for ``apps`` -> the undo reverts the
+    name and Hindi stays -> red."""
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _chat_put(db.org_a, user, "address", {"name": "VJ"})
+        await _chat_put(db.org_a, user, "apps", {"chat": {"voice_language": "hi-IN"}})
+        assert (await _get_apps(db.org_a, user))["chat"]["voice_language"] == "hi-IN"
+        out = await _undo(db.org_a, user)
+        assert out["undone"]["key"] == "apps"
+        assert (await _get_apps(db.org_a, user))["chat"]["voice_language"] == "auto"
+        assert (await _get(db.org_a, user))["address"]["name"] == "VJ"
+    ((_org, stored),) = _stored(db, email)
+    assert "voice_language" not in stored["apps"]["chat"]
     assert "last_change" not in stored
+
+
+async def test_undo_of_a_voice_change_alone_restores_the_old_value(db) -> None:
+    """A Settings value Hindi, a chat change to Tamil, then undo: Hindi again.
+    A second undo finds nothing, and a later Settings edit blocks the undo."""
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, user, "apps", {"chat": {"summaries": False, "voice_language": "hi-IN"}})
+        await _chat_put(db.org_a, user, "apps", {"chat": {"voice_language": "ta-IN"}})
+        await _undo(db.org_a, user)
+        chat = (await _get_apps(db.org_a, user))["chat"]
+        assert chat["voice_language"] == "hi-IN"
+        assert chat["summaries"] is False
+        with pytest.raises(HTTPException) as nothing:
+            await _undo(db.org_a, user)
+        assert nothing.value.status_code == 404
+        await _chat_put(db.org_a, user, "apps", {"chat": {"voice_language": "ta-IN"}})
+        await _put(db.org_a, user, "apps", {"chat": {"voice_language": "te-IN"}})
+        with pytest.raises(HTTPException) as changed:
+            await _undo(db.org_a, user)
+        assert changed.value.status_code == 404
+        assert (await _get_apps(db.org_a, user))["chat"]["voice_language"] == "te-IN"
+
+
+async def test_the_route_reads_the_stored_voice_language_and_sends_it(db, monkeypatch) -> None:
+    """VLANG-2 on a real database. The member's stored ``apps.chat.voice_language``
+    reaches the Console as the form field ``language``. Only the HTTP call to
+    the Console is stubbed: ``_voice_language`` is the real read.
+
+    Mutation: read the preference of another member or org -> auto -> red."""
+    import httpx
+    from acb_auth import console_resolve
+    from acb_common import tenant_redis
+    from acb_common.settings import get_settings
+    from gateway.routes import chat_transcribe as ct
+    from starlette.requests import Request
+    from tests.unit.test_chat_transcribe import FakeConsole, FakeRedis, wav_clip
+
+    email = _address()
+    db.made.append(email)
+    user = UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=db.org_a,
+                       access=build_access(["feature:chat"], roles=["member"]))
+    console, redis = FakeConsole(), FakeRedis()
+    monkeypatch.setenv("CUSTOMER_CONSOLE_URL", "https://console.metorite.test")
+    monkeypatch.setenv("CUSTOMER_CONSOLE_ORG_KEY", "cc_live_abcd_secretsecretsecret")
+    monkeypatch.setenv("ROUTER_SERVING_ENABLED", "true")
+    monkeypatch.setenv("CHAT_VOICE_ORGS", db.org_a)
+    get_settings.cache_clear()
+    monkeypatch.setattr(console_resolve, "_new_http_client", console.client)
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: redis)
+
+    def _request() -> Request:
+        built = httpx.Request("POST", "http://gw.test/chat/transcribe",
+                              files={"file": ("clip.wav", wav_clip(3), "audio/wav")})
+        body = built.read()
+        sent = {"done": False}
+
+        async def receive() -> dict:
+            if sent["done"]:
+                return {"type": "http.disconnect"}
+            sent["done"] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        scope = {"type": "http", "method": "POST", "path": "/chat/transcribe",
+                 "headers": [(k.lower().encode(), v.encode()) for k, v in built.headers.items()]}
+        return Request(scope, receive)
+
+    form = 'name="language"' + chr(13) + chr(10) + chr(13) + chr(10)
+    try:
+        async with tenant_engine_scope(_app_dsn(db)):
+            with _tenant(db.org_a):
+                await ct.transcribe(_request(), user=user)
+            assert form + "auto" + chr(13) in console.requests[0].content.decode("latin-1")
+            await _put(db.org_a, user, "apps", {"chat": {"voice_language": "hi-IN"}})
+            with _tenant(db.org_a):
+                await ct.transcribe(_request(), user=user)
+            assert form + "hi-IN" + chr(13) in console.requests[1].content.decode("latin-1")
+            # Another org holds no value for this address: auto.
+            with _tenant(db.org_b):
+                assert await ct._voice_language(db.org_b, email) == "auto"
+    finally:
+        get_settings.cache_clear()
 
 
 async def test_a_chat_fact_takes_its_channel_as_source(db) -> None:

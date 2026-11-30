@@ -196,7 +196,12 @@ from customer_console.router import (
     usage_from_response,
 )
 from customer_console.seats import CORE_PLAN_SLUG, decide_assignment, seat_counts
-from customer_console.voice_language import clean_hint, detected_code, whisper_language
+from customer_console.voice_language import (
+    clean_hint,
+    detected_code,
+    whisper_language,
+    whisper_name_code,
+)
 from customer_console.wav import wav_seconds
 
 _log = logging.getLogger("platform.router")
@@ -11195,15 +11200,17 @@ def audio_transcriptions(
         return answer
     # VLANG-3: the caller that sent the hint also gets the detected code and
     # the vendor. No transcript text goes in the log line.
-    detected = detected_code(
-        response.get("language") if isinstance(response, dict)
-        else getattr(response, "language", None)
-    )
+    said = (response.get("language") if isinstance(response, dict)
+            else getattr(response, "language", None))
+    # A native handler gives a code. Whisper's verbose_json gives a name
+    # ("hindi"), so a closed table maps it, and any other name is dropped.
+    detected = detected_code(said) or whisper_name_code(said)
     vendor = resolved.model.split("/", 1)[0]
     _log.info(
         "console.transcribe.language",
         extra={
-            "lang_hint": hint or "auto",
+            # The same value as the gateway line: the one that the caller sent.
+            "lang_hint": language[:32],
             "lang_detected": detected,
             "vendor": vendor,
             "router_org": org_id,

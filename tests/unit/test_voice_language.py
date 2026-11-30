@@ -178,12 +178,34 @@ def test_sarvam_hinglish_is_translit() -> None:
     assert form["language_code"] == b"hi-IN"
 
 
-@pytest.mark.parametrize("code", ["en-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN",
-                                  "kn-IN", "ml-IN", "gu-IN", "pa-IN"])
-def test_sarvam_other_codes_send_the_language_code_and_keep_the_id_mode(code: str) -> None:
-    form, _ = _sarvam(code)
+INDIC = ["hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN", "kn-IN", "ml-IN", "gu-IN", "pa-IN"]
+
+
+@pytest.mark.parametrize("model", ["sarvam/saaras:v4/codemix", "sarvam/saaras:v3/translit",
+                                   "sarvam/saaras:v4/translit", "sarvam/saaras:v4"])
+@pytest.mark.parametrize("code", INDIC)
+def test_every_indic_code_sends_transcribe_whatever_the_id_mode(code: str, model: str) -> None:
+    """A ``translit`` or ``codemix`` id would give Roman letters. The hint wins.
+
+    Mutation: keep the id mode for a Tamil hint -> ``translit`` -> red."""
+    form, _ = _sarvam(code, model=model)
     assert form["language_code"] == code.encode()
-    assert form["mode"] == b"codemix"
+    assert form["mode"] == b"transcribe"
+
+
+@pytest.mark.parametrize(("model", "mode"), [
+    ("sarvam/saaras:v4/codemix", b"codemix"), ("sarvam/saaras:v3/translit", b"translit")])
+def test_english_keeps_the_id_mode(model: str, mode: bytes) -> None:
+    form, _ = _sarvam("en-IN", model=model)
+    assert form["language_code"] == b"en-IN"
+    assert form["mode"] == mode
+
+
+@pytest.mark.parametrize("model", ["sarvam/saaras:v4/codemix", "sarvam/saaras:v3/translit"])
+def test_hinglish_forces_translit_on_any_id(model: str) -> None:
+    form, _ = _sarvam("hinglish", model=model)
+    assert form["mode"] == b"translit"
+    assert form["language_code"] == b"hi-IN"
 
 
 def test_sarvam_returns_the_detected_code() -> None:
@@ -232,7 +254,8 @@ def _assembly(hint: str | None, model: str = "assemblyai/universal-3-5-pro/en"):
 
 def test_assemblyai_takes_a_code_where_the_model_has_it() -> None:
     assert b'"language_codes": ["hi"]' in _assembly("hi-IN")["config"]
-    assert b'"language_codes": ["hi", "en"]' in _assembly("hinglish")["config"]
+    # hinglish is NOT sent: hi,en writes English speech in Devanagari.
+    assert b'"language_codes": ["en"]' in _assembly("hinglish")["config"]
     assert b'"language_codes": ["mr"]' in _assembly("mr-IN")["config"]
 
 
@@ -247,10 +270,20 @@ def test_assemblyai_is_unchanged_for_auto_and_for_a_code_it_lacks() -> None:
 
 def test_litellm_and_whisper_take_a_two_letter_language() -> None:
     assert voice_language.whisper_language("hi-IN") == "hi"
-    assert voice_language.whisper_language("hinglish") == "hi"
+    # hinglish gets no Whisper language: it would write Devanagari.
+    assert voice_language.whisper_language("hinglish") is None
     assert voice_language.whisper_language("ta-IN") == "ta"
     assert voice_language.whisper_language("auto") is None
     assert voice_language.whisper_language(None) is None
+
+
+def test_whisper_names_map_to_codes_and_unknown_names_drop() -> None:
+    f = voice_language.whisper_name_code
+    assert f("hindi") == "hi"
+    assert f(" English ") == "en"
+    assert f("klingon") is None
+    assert f(None) is None
+    assert f({"x": 1}) is None
 
 
 def test_the_door_builds_each_outgoing_call_with_the_hint() -> None:
@@ -274,5 +307,6 @@ def test_the_door_builds_each_outgoing_call_with_the_hint() -> None:
     assert native["payload"].language == "hi-IN"
     lite = build("groq/whisper-large-v3-turbo", "atranscription", "hi-IN")
     assert lite["language"] == "hi"
+    assert "language" not in build("groq/whisper-large-v3-turbo", "atranscription", "hinglish")
     assert "language" not in build("groq/whisper-large-v3-turbo", "atranscription", "auto")
     assert "language" not in build("groq/whisper-large-v3-turbo", "atranscription", None)

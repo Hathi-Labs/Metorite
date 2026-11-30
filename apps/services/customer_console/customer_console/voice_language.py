@@ -21,6 +21,7 @@ __all__ = [
     "clean_hint",
     "detected_code",
     "sarvam_params",
+    "whisper_name_code",
     "whisper_language",
 ]
 
@@ -59,15 +60,18 @@ def sarvam_params(hint: str | None, id_mode: str) -> tuple[str | None, str]:
       Devanagari.
     * ``hinglish``: ``mode=translit``, which gives Roman letters. The code is
       ``hi-IN``, because the member speaks Hindi.
-    * Any other code: ``language_code=<code>`` and the mode of the model id.
+    * ``en-IN``: ``language_code=en-IN`` and the mode of the model id.
+    * Every Indic code: ``language_code=<code>`` with ``mode=transcribe``,
+      which gives the native script. A model id with ``translit`` or
+      ``codemix`` would give Roman letters, so the hint overrides it.
     """
     if hint is None or hint == AUTO:
         return None, id_mode
-    if hint == "hi-IN":
-        return "hi-IN", "transcribe"
     if hint == "hinglish":
         return "hi-IN", "translit"
-    return hint, id_mode
+    if hint == "en-IN":
+        return hint, id_mode
+    return hint, "transcribe"
 
 
 #: The codes that AssemblyAI's ``config.language_codes`` takes, by hint. A
@@ -76,9 +80,10 @@ def sarvam_params(hint: str | None, id_mode: str) -> tuple[str | None, str]:
 _ASSEMBLYAI: dict[str, tuple[str, ...]] = {
     "en-IN": ("en",),
     "hi-IN": ("hi",),
-    "hinglish": ("hi", "en"),
     "mr-IN": ("mr",),
 }
+# ``hinglish`` is NOT here. AssemblyAI with ``hi,en`` writes English speech in
+# Devanagari (production try, 2026-11-09). Only Sarvam has a Roman-script mode.
 
 
 def assemblyai_languages(hint: str | None, allowed: frozenset[str]) -> tuple[str, ...] | None:
@@ -92,10 +97,24 @@ def assemblyai_languages(hint: str | None, allowed: frozenset[str]) -> tuple[str
 
 #: The ``language`` of a litellm or Whisper call: ISO 639-1.
 _WHISPER: dict[str, str] = {
-    "en-IN": "en", "hi-IN": "hi", "hinglish": "hi", "ta-IN": "ta", "te-IN": "te",
+    "en-IN": "en", "hi-IN": "hi", "ta-IN": "ta", "te-IN": "te",
     "bn-IN": "bn", "mr-IN": "mr", "kn-IN": "kn", "ml-IN": "ml", "gu-IN": "gu",
     "pa-IN": "pa",
 }
+
+
+#: The full names that Whisper's ``verbose_json`` gives, by code. A name that
+#: is not here is dropped, so vendor text never reaches an answer or a log.
+_WHISPER_NAMES: dict[str, str] = {
+    "english": "en", "hindi": "hi", "tamil": "ta", "telugu": "te", "bengali": "bn",
+    "marathi": "mr", "kannada": "kn", "malayalam": "ml", "gujarati": "gu",
+    "punjabi": "pa", "urdu": "ur", "nepali": "ne",
+}
+
+
+def whisper_name_code(value: object) -> str | None:
+    """The code of a language name that Whisper reported, or None."""
+    return _WHISPER_NAMES.get(value.strip().lower()) if isinstance(value, str) else None
 
 
 def whisper_language(hint: str | None) -> str | None:

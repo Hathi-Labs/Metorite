@@ -315,7 +315,8 @@ export function ProfileResultCard({ event: e }: { event: ToolEvent }) {
   const tone = failed ? "text-destructive" : neutral ? "text-muted-foreground" : "text-success";
   // A replace (PZ-6b) is a PATCH of a fact: its Undo PATCHes the old text back.
   const replaced = e.name === "profile_remember" && undo?.op === "patch";
-  const label = replaced ? "Replaced in your profile" : meta.label;
+  const voice = e.name === "profile_set" && e.args?.key === "voice_language";
+  const label = replaced ? "Replaced in your profile" : voice ? "Changed your voice input language" : meta.label;
   const title = failed || declined ? "Not saved" : status === "duplicate" ? "Already saved" : label;
   const icon = failed || declined ? "X" : status === "duplicate" ? "Check" : replaced ? "Replace" : meta.icon;
 

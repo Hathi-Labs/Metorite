@@ -7482,7 +7482,9 @@ first live run (task 2265).
 its pull request.
 
 **VLANG status.** VLANG-1 to VLANG-3 (tasks 4553 to 4555, epic 4548) BUILT
-2026-11-30 on branch `vlang-mt-ecbb1321`, dark. They wait for their pull request
+2026-11-30 on branch `vlang-mt-ecbb1321`. No flag hides the row or the tool key:
+it is live for every member when the branch ships. The default `auto` leaves
+every vendor call as on main. They wait for their pull request
 (see "VLANG, the voice input language" below).
 
 Epic: Metorite task 2240. The owner decided the four calls of §31.6 on
@@ -8001,17 +8003,23 @@ stays deferred. VLANG adds its own member preference.
   "How the assistant answers", has the row "Voice input language". The chat
   sets it with `profile_set` (key `voice_language`, value
   `{"language": "hi-IN"}`). A chat write may set this one key of `apps`. It
-  may not set `summaries` or `brief`. The key is additive, so an old client
-  works (R6).
+  may not set `summaries` or `brief`. The chat write records its own
+  `last_change` with the prior value, so "undo that" restores the old voice
+  language and leaves an earlier change alone. The key is additive, so an old
+  client works (R6).
 - **VLANG-2, the hint.** `chat_transcribe.py` reads the preference from the
   member's own profile, and sends it as the form field `language`. A client
   field changes nothing (R11). The Console door ignores a value off the list.
   Sarvam: `auto` keeps the model id mode with no `language_code`, `hi-IN`
   sends `language_code=hi-IN` with `mode=transcribe`, `hinglish` sends
-  `language_code=hi-IN` with `mode=translit`, and any other code sends
-  `language_code=<code>`. AssemblyAI: `config.language_codes` for `en`, `hi`,
-  `mr` and `hi,en`, and no change for the other codes. litellm: `language`
-  (`hi`). No binding row changes.
+  `language_code=hi-IN` with `mode=translit`, `en-IN` sends
+  `language_code=en-IN` with the model id mode, and every Indic code sends
+  `language_code=<code>` with `mode=transcribe` (a `translit` id would give
+  Roman letters). AssemblyAI: `config.language_codes` for `en`, `hi` and
+  `mr`, and no change for the other codes and for `hinglish`. litellm:
+  `language` (`hi`), and none for `hinglish`. Only Sarvam has a Roman-script
+  mode. A production try on 2026-11-09 showed `hi,en` and Whisper `hi` write
+  English speech in Devanagari. No binding row changes.
 - **VLANG-3, the log.** The gateway logs one line for each clip:
   `chat.transcribe.clip lang_hint lang_detected vendor seconds`. It holds no
   transcript. A request that carries `language` gets the extra answer keys

@@ -491,6 +491,14 @@ _PUT_LAST_MERGE = (
 )
 
 
+#: The record of a chat PUT of ``apps`` (VLANG-1): the base, and the prior
+#: value of ``apps.<:app>.<:pref>`` (null when it was not set).
+_APPS_LAST_NEW = f"{_LAST} || jsonb_build_object('prior', CAST('null' AS jsonb))"
+_APPS_LAST_MERGE = (
+    f"{_LAST} || jsonb_build_object('prior', "
+    "user_settings.assistant_profile -> 'apps' -> CAST(:app AS text) -> CAST(:pref AS text))"
+)
+
 def _item_last(after: bool) -> str:
     """The record of a PATCH (*after*) or a DELETE: the item as it was, and
     for a PATCH the item as it becomes."""
@@ -747,6 +755,21 @@ def _undo_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(at, (int, float)) or not 0 <= now - at <= UNDO_WINDOW_S:
         return None, UNDO_TOO_OLD
     op = last.get("op")
+    if op == "put" and last.get("key") == "apps":
+        # VLANG-1: a chat write of one app preference. It is undone only while
+        # the value is still the one that the chat wrote.
+        app, pref = last.get("app"), last.get("pref")
+        if (app, pref) not in CHAT_APP_KEYS:
+            return None, UNDO_NOTHING
+        apps = out.get("apps") if isinstance(out.get("apps"), dict) else {}
+        chat = apps.get(app) if isinstance(apps.get(app), dict) else {}
+        if chat.get(pref) != last.get("after"):
+            return None, UNDO_CHANGED
+        chat = {k: v for k, v in chat.items() if k != pref}
+        if isinstance(last.get("prior"), str):
+            chat[pref] = last["prior"]
+        out["apps"] = {**apps, app: chat}
+        return out, ""
     if op == "put":
         key = last.get("key")
         if key not in ("address", "style", "celebrations") or out.get(key) != last.get("after"):
@@ -1130,9 +1153,18 @@ async def put_assistant_profile(
         new, merge = _NEW_APP, _MERGE_APP
     if via is not None:
         where = _LEARNING_NOT_OFF
-        if put.key != "apps":
-            # A chat write of ``apps`` (the voice language) records no undo:
-            # it merges into ``apps.<app>`` and leaves ``last_change`` alone.
+        if put.key == "apps":
+            # A chat write of ``apps`` (the voice language) records its own
+            # undo: the key and its prior value. "Undo that" then restores it
+            # and never reverts an earlier change of the profile.
+            ((_app, _prefs),) = put.value.items()
+            ((_pref, _after),) = _prefs.items()
+            params["pref"] = _pref
+            params["last"] = _last({"op": "put", "key": "apps", "app": _app,
+                                    "pref": _pref, "after": _after})
+            new = _with_last(_NEW_APP, _APPS_LAST_NEW)
+            merge = _with_last(_MERGE_APP, _APPS_LAST_MERGE)
+        else:
             params["last"] = _last({"op": "put", "key": put.key, "after": put.value})
             new = _with_last(_NEW_KEY, _PUT_LAST_NEW)
             merge = _with_last(_MERGE_KEY, _PUT_LAST_MERGE)
