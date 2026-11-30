@@ -894,7 +894,7 @@ _AGENT_REGISTRY: list[dict] = [
             "create a lead, move a deal to another stage, log a note, call, "
             "meeting or task, and convert a lead into a deal — each write asks "
             "the acting user to approve it first and does nothing if nobody is "
-            "there to ask. It cannot delete a CRM record."
+            "there to ask."
         ),
         "tags": ["crm", "sales", "pipeline", "leads", "deals", "apps"],
         "status": "live",

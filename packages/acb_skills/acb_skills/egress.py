@@ -1456,6 +1456,10 @@ CARD_WRITE_KEY = "card_write"
 #: later answer, and an org rule reaches each member. Words that a held chat
 #: read must not plant a lasting instruction. ``crm_edit_view`` can share a
 #: view with each member, and ``crm_delete_view`` is class C. So a held chat
+#: drops all four. Task 3957 (P-3g): ``crm_delete_record`` deletes a record
+#: with its activities, and a Zoho twin goes in Zoho too.
+#: ``crm_remove_deal_contact`` is a DELETE. No owner decision keeps
+#: ``crm_update_module_record`` or ``crm_add_deal_contact``. So a held chat
 #: drops all four. ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
