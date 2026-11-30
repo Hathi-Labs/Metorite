@@ -628,9 +628,15 @@ this row and its label.
 **Cost of the count:** each step of the walk reads only the rows that point
 at the task of that step. `idx_pm_tasks_merged_into` serves the merges, and
 `idx_pm_task_links_target_task_id` serves the links. No index holds
-`pm_intake.duplicate_of_task_id`. So the statement reads the duplicate
-rulings of the organization once, through `idx_pm_intake_status`, and each
-step reads that set.
+`pm_intake.duplicate_of_task_id`. So the statement reads the rulings once,
+and each step reads that set. On tables with no statistics, the planner can
+take the organization index for a step. The R8 plan test runs ANALYZE first.
+
+For that one read of the rulings, the planner takes one of two
+indexes. `pm_intake_org_idx` reads each intake row of the organization.
+`idx_pm_intake_status` reads each duplicate ruling of every organization, and
+the organization filter then drops the rows of the other organizations. Task
+4606 holds the index that removes this read.
 
 **Verify:**
 

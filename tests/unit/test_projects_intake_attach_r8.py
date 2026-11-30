@@ -592,24 +592,111 @@ class TestTheAttachOnARealDatabase:
 
     async def test_no_step_of_the_count_scans_every_link(self, live):
         """SF-4b fix round (P2-1). The relations read runs on each open of a
-        task, so the count must cost by the reports, not by the org. With
-        sequential scans off, the planner still takes an index for the link
-        arm and the merge arm of a step. Only a plan that has no index path
-        keeps a Seq Scan then, so the test does not hang on the size or the
-        statistics of the tables. EXPLAIN plans the statement and runs nothing."""
+        task, so the count must cost by the reports, not by the org.
+
+        On fresh tables with no statistics, Postgres guesses one row for each
+        org, and the org index looks as cheap as any (the first CI run). So
+        this test seeds one org at a real shape: 20,000 tasks, 6,000 merges and
+        8,000 links over many targets, and 1,000 rulings. Then ANALYZE. These
+        tables are smaller than the ANALYZE sample (30,000 rows), so the
+        statistics are exact and the same on each run. At this size a read of
+        the whole org, or of all its merges or links, costs many times a
+        lookup by the step value, so the plan does not sit near a tie. EXPLAIN runs as the
+        app role with the tenant set, so the plan holds the RLS filter too.
+        It plans the statement and runs nothing.
+
+        Each step must look up by the step value, in an index condition: the
+        merge arm (m) by ``merged_into_task_id``, the link arm (l) by
+        ``target_task_id``, and the task of the step (c) by its id. No arm
+        may read the org and filter the step value out of it."""
+        import json
+
         from gateway.routes.projects.core import Visibility
         from gateway.routes.projects.relations import REPORT_HOPS, report_counts_sql
+        from sqlalchemy.engine import make_url
+
+        s = live.seeder
+        project = s.project(f"SF4b plan {uuid.uuid4().hex[:6]}", in_space=True)
+        todo = s.status(project, "To do", "todo", 0)
+        base = 7_000_000
+        s.one("INSERT INTO pm_tasks (title, project_id, root_project_id, status_id,"
+              " created_by, organization_id, task_number)"
+              " SELECT 'sf4b plan ' || g, CAST(:p AS uuid), CAST(:r AS uuid),"
+              " CAST(:s AS uuid), :a, CAST(:o AS uuid), :base + g"
+              " FROM generate_series(1, 20000) g RETURNING id",
+              p=project, r=s.root(project), s=todo, a=w.OWNER, o=live.org, base=base)
+        # 6,000 merges, each into its own target.
+        s.one("UPDATE pm_tasks c SET merged_into_task_id = t.id, archived_at = now()"
+              " FROM pm_tasks t WHERE c.project_id = CAST(:p AS uuid)"
+              " AND t.project_id = CAST(:p AS uuid)"
+              " AND c.task_number BETWEEN :base + 1 AND :base + 6000"
+              " AND t.task_number = c.task_number + 6000 RETURNING c.id",
+              p=project, base=base)
+        # 8,000 links over 8,000 targets, half of them `duplicates`.
+        s.one("INSERT INTO pm_task_links (source_task_id, target_task_id, link_type,"
+              " created_by) SELECT x.id, y.id, CASE WHEN x.task_number % 2 = 0"
+              " THEN 'duplicates' ELSE 'relates_to' END, :a"
+              " FROM pm_tasks x JOIN pm_tasks y ON y.project_id = x.project_id"
+              " AND y.task_number = x.task_number - 8000"
+              " WHERE x.project_id = CAST(:p AS uuid)"
+              " AND x.task_number BETWEEN :base + 12001 AND :base + 20000 RETURNING id",
+              p=project, a=w.OWNER, base=base)
+        # 1,000 duplicate rulings, of tasks that no merge moved.
+        s.one("INSERT INTO pm_intake (task_id, status, duplicate_of_task_id, created_by)"
+              " SELECT x.id, 'duplicate', y.id, :a FROM pm_tasks x JOIN pm_tasks y"
+              " ON y.project_id = x.project_id AND y.task_number = x.task_number - 12000"
+              " WHERE x.project_id = CAST(:p AS uuid)"
+              " AND x.task_number BETWEEN :base + 12001 AND :base + 13000 RETURNING id",
+              p=project, a=w.OWNER, base=base)
+        s.one("UPDATE pm_tasks SET archived_at = now() WHERE project_id = CAST(:p AS uuid)"
+              " AND task_number BETWEEN :base + 12001 AND :base + 13000 RETURNING id",
+              p=project, base=base)
+        bug = s.one("SELECT id::text FROM pm_tasks WHERE project_id = CAST(:p AS uuid)"
+                    " AND task_number = :n", p=project, n=base + 8002)
 
         vis = Visibility(unrestricted=False, email=w.MEMBER, groups=("org",),
                          organization_id=live.org)
-        bug = _bug(live, "sf4b explain")
-        with live.admin.begin() as c:
-            c.execute(text("SET LOCAL enable_seqscan = off"))
-            plan = "\n".join(str(r[0]) for r in c.execute(
-                text("EXPLAIN " + report_counts_sql(vis)),
-                {**vis.params, "report_ids": [bug], "report_hops": REPORT_HOPS}))
+        app_role = make_url(live.app_dsn).username
+        try:
+            with live.admin.begin() as c:
+                for table in ("pm_tasks", "pm_task_links", "pm_intake"):
+                    c.execute(text(f"ANALYZE {table}"))
+            with live.admin.begin() as c:
+                superuser = c.execute(text(
+                    "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).scalar()
+                if superuser:
+                    c.execute(text(f'SET LOCAL ROLE "{app_role}"'))
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
+                raw = c.execute(
+                    text("EXPLAIN (FORMAT JSON) " + report_counts_sql(vis)),
+                    {**vis.params, "report_ids": [bug], "report_hops": REPORT_HOPS},
+                ).scalar()
+        finally:
+            s.one("DELETE FROM pm_tasks WHERE project_id = CAST(:p AS uuid) RETURNING id",
+                  p=project)
 
-        assert "Seq Scan on pm_task_links" not in plan, plan
-        assert "idx_pm_task_links_target_task_id" in plan, plan
-        assert "idx_pm_tasks_merged_into" in plan, plan
+        plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+        shown = json.dumps(plan, indent=1)
 
+        def walk(node: dict[str, Any]):
+            yield node
+            for child in node.get("Plans", []):
+                yield from walk(child)
+
+        def conds(node: dict[str, Any]) -> str:
+            return " ".join(n.get("Index Cond", "") for n in walk(node))
+
+        def scans(alias: str) -> list[dict[str, Any]]:
+            return [n for n in walk(plan) if str(n.get("Alias", "")).split("_")[0] == alias
+                    and "Scan" in n.get("Node Type", "")]
+
+        for alias, step in (("m", "merged_into_task_id = v.id"),
+                            ("l", "target_task_id = v.id")):
+            found = scans(alias)
+            assert found, (alias, shown)
+            for node in found:
+                assert step in conds(node), (alias, shown)
+                # The step value is never a filter over a wider read.
+                assert step not in node.get("Filter", ""), (alias, shown)
+        for node in scans("c"):
+            assert "(id = " in conds(node), ("c", shown)

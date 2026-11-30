@@ -373,9 +373,11 @@ REPORT_HOPS = 5
 
 #: The duplicate rulings of the org: a capture that a person ruled a
 #: duplicate, and that no merge moved, points at its original. ⚠️ No index
-#: holds `pm_intake.duplicate_of_task_id`. `idx_pm_intake_status` serves
-#: `status = 'duplicate'`, so this arm reads each duplicate ruling once for
-#: each statement, and never each task of the org.
+#: holds `pm_intake.duplicate_of_task_id` (task 4606 holds that index). So
+#: this arm reads ONCE for each statement, by one of two indexes, as the
+#: planner chooses. `pm_intake_org_idx` reads each wrapper of this org.
+#: `idx_pm_intake_status` reads each `duplicate` wrapper of EVERY org, and the
+#: org bind then drops the rows of the other orgs. It never reads each task.
 _RULING_EDGES_SQL = (
     "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
     "JOIN pm_tasks t ON t.id = i.task_id "
@@ -388,8 +390,8 @@ _RULING_EDGES_SQL = (
 #: merged task points at its target, and a ruled capture at its original.
 #: SF-2 follows these pointers to the task of an answer. The two arms never
 #: hold one child, so `UNION ALL` gives the rows that `UNION` gives. The
-#: partial index of the merge (`idx_pm_tasks_merged_into`) and
-#: `idx_pm_intake_status` serve the arms.
+#: partial index of the merge (`idx_pm_tasks_merged_into`) serves the merge
+#: arm. The ruling arm reads as :data:`_RULING_EDGES_SQL` says.
 POINTER_EDGES_SQL = (
     "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
     "WHERE t.organization_id = CAST(:vis_org AS uuid) "
@@ -409,8 +411,8 @@ def report_counts_sql(vis: Any) -> str:
     * a ``duplicates`` link, from the repeat (``source_task_id``) to the bug
       (``target_task_id``): ``idx_pm_task_links_target_task_id``;
     * a duplicate ruling: no index holds the pointer, so ``rulings`` reads the
-      duplicate rulings of the org ONCE (``MATERIALIZED``), and each step
-      reads that small set.
+      duplicate rulings ONCE (``MATERIALIZED``), by the index that the planner
+      chooses (:data:`_RULING_EDGES_SQL`), and each step reads that set.
 
     So the cost follows the reports, not the tasks or the links of the org. A
     link is a report, never a pointer: SF-2 never follows it to an answer.
