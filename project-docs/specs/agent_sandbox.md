@@ -819,7 +819,9 @@ waits on those three for production.
   leaves its organization, and nobody copies it into another one. A tool
   reaches every organization only as reviewed first-party code in the
   repository, with the consent of the source organization (§6.8). That is a
-  `system` install at a release, not a marketplace.
+  `system` install at a release, not a marketplace. The App Store of D207
+  (`app_marketplace.md`) copies a reviewed repository bundle into one
+  organization, so this rule holds.
 - **A sandbox for each member (D187).** A sandbox serves the steps of one
   chat thread and then stops (§6.2).
 - **A change to platform code at run time (D187).** A failed built-in tool
