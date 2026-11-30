@@ -951,15 +951,20 @@ def test_each_retired_swap_text_stands_once() -> None:
     """Each old text of a swap stands exactly once where it is swapped: the
     persona, the docstring of ``delegate_to_agent`` and the rules of each
     pack. A moved line otherwise takes the exit with None and keeps the
-    specialist. Mutation: edit one of those lines -> red."""
+    specialist. The docstring is read in both shapes, as compiled and
+    through ``inspect.cleandoc`` (the shape of Python 3.13), with the match
+    of the swap, which allows any indent. Mutation: edit one of those lines
+    -> red."""
     from orchestrator import agents as orch_agents
 
     persona = _agents()[0].default_options["instructions"]
+    doc = orch_agents.delegate_to_agent.__doc__
     for owner in tp.RETIRED_OWNERS:
         for old, _new in orch_agents.RETIRED_PERSONA_SWAPS[owner]:
             assert persona.count(old) == 1, old
-        for old, _new in orch_agents.RETIRED_DELEGATE_SWAPS[owner]:
-            assert orch_agents.delegate_to_agent.__doc__.count(old) == 1, old
+        for old, new in orch_agents.RETIRED_DELEGATE_SWAPS[owner]:
+            for shape in (doc, inspect.cleandoc(doc)):
+                tp._swap_once(shape, old, new, owner)  # raises unless exactly one
     for slug, pairs in tp.RETIRED_RULES_SWAPS.items():
         assert tp.PACKS[slug].owner in tp.RETIRED_OWNERS
         for old, _new in pairs:
