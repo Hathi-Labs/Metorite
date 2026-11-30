@@ -662,6 +662,41 @@ def test_f2_a_second_writer_waits_and_makes_no_second_task(world) -> None:
     assert len(tasks_in(w)) == 1 and len(rows(w)) == 1
 
 
+def test_f2_the_cap_holds_between_two_writers_of_one_repo(world, monkeypatch) -> None:
+    """The cap counts rows, so a second writer must wait for the lock of the
+    repo before it counts. The claim cannot hold this: the issues differ."""
+    from gateway import github_issues
+
+    w = world
+    opt_in(w)
+    monkeypatch.setattr(github_issues, "DAILY_CAP", 1)
+
+    async def go() -> tuple[str, str, bool]:
+        async with tenant_engine_scope(g.app_dsn(w.p)):
+            claimed, release = asyncio.Event(), asyncio.Event()
+
+            async def write(number: int, hold: bool) -> str:
+                async with tenant_session(w.p.org_a) as db:
+                    out = await github_issues.apply_issue(
+                        db, w.p.org_a, installation_id=INSTALL_A, repo_id=REPO_A,
+                        issue=github_issues.parse_issue(issue(number)), action="opened")
+                    if hold:
+                        claimed.set()
+                        await release.wait()
+                return out.word
+
+            one = asyncio.create_task(write(1, True))
+            await claimed.wait()
+            two = asyncio.create_task(write(2, False))
+            await asyncio.sleep(1.0)
+            waited = not two.done()
+            release.set()
+            return await one, await two, waited
+
+    assert asyncio.run(go()) == ("created", "capped", True)
+    assert len(tasks_in(w)) == 1 and len(rows(w)) == 1
+
+
 def test_f2_a_deleted_task_never_comes_back(world) -> None:
     w = world
     opt_in(w)
