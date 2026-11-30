@@ -389,7 +389,7 @@ no job.
 
 | Part | Where |
 |---|---|
-| The verdict: `Candidate`, `SimilarFinder`, `decide_skip`, `parse_verdict`, `rung_zero`, `settle`, `build_request`, `read_decision`, `triage_verdict` | `apps/services/gateway/gateway/align/verdict.py` |
+| The verdict: `Candidate`, `SimilarFinder`, `default_finder`, `default_query_vector`, `decide_skip`, `parse_verdict`, `rung_zero`, `settle`, `build_request`, `read_decision`, `triage_verdict` | `apps/services/gateway/gateway/align/verdict.py` |
 | The feature | `apps/services/gateway/gateway/decide_features.py` |
 | The tests | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` (R8), `tests/unit/test_decide_seam.py` |
 | The eval | `evals/triage_verdict/` |
@@ -421,8 +421,33 @@ no job.
    for `new`, when the model names no visible project, and only when the
    member can see it. SF-7a (task 4380) passes the project that links to the
    repository. SF-7a is not built here.
-10. SF-2 is not on main yet. `default_finder` imports it lazily, and with no
-    SF-2 it gives no candidate.
+10. The finder is `similar.find_similar_tasks` (§3.2). `default_finder` and
+    `default_query_vector` import it lazily. With no `similar.py`, the verdict
+    gets no candidate and no vector.
+11. `Candidate.of` reads the row of §3.2 rule 12. It keeps the project name,
+    the status name and the `reporters` count. It drops a row that it cannot
+    read, and it logs the key. It never raises. The model request does not
+    show the count.
+12. The verdict sends a text search: `text`, `source`, `source_ref`, `limit`
+    and `vector`. It never sends `task_id`, because a fresh capture has no
+    stored vector (§3.1, the gap). A text search leaves nothing out. So the
+    verdict asks for one row more when the item has a task. Then it drops that
+    task. A parent, a subtask or a linked task of the item can be a candidate.
+
+**The vector rule.**
+- The verdict makes the vector with `similar.query_vector` before it opens its
+  session. The read never embeds a text.
+- With the feature `off`, the verdict sends no embed call. The exact and the
+  lexical layers need none.
+- The org is the bound tenant. An org off `TASK_VECTORS_ORGS` gets no call.
+- The call runs in `job_member_scope` of the payer, or of the member with no
+  payer. So one person pays for the embed and for the model call.
+- A payer that is not an address gets no embed call.
+- A failed embed gives no vector. The verdict then runs on the exact and the
+  lexical layers.
+- An exact-key hit still costs one embed call, because the vector comes before
+  the session. An embed draws no credit (D19.2).
+- No caller of the verdict serves an outside agent (AD-11).
 
 **Done when:** a pure test covers the skip on an exact key and the rung-0
 rule. The scripted eval of 32 labelled cases has the duplicate answer right
