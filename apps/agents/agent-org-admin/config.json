@@ -86,6 +86,7 @@
     "rename_org",
     "revoke_agent_connection",
     "set_chat_history",
+    "set_github_repo_issues",
     "set_mcp_server",
     "set_member_overrides",
     "set_member_roles",

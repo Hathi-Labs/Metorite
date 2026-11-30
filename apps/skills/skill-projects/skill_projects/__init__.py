@@ -152,6 +152,7 @@ from skill_projects.writes import (
     resolve_reminder,
     set_epic_contract,
     set_my_overlay,
+    set_project_github_repo,
     set_recurrence,
     set_reminder,
     unarchive_task,
@@ -270,6 +271,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "update_status",
     "update_tag",
     "update_type",
+    # Class B — the GitHub repository of a project (WS-SF SF-7a, task 4380)
+    "set_project_github_repo",
     # Class B — a task's URL references (WS-57 TR-3)
     "add_task_ref",
     "remove_task_ref",

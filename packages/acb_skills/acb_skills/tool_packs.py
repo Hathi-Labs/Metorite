@@ -523,6 +523,8 @@ No Projects agent exists to hand a task to.
 - delete_status, delete_type, delete_field, delete_tag, merge_tags,
   set_status_set and delete_view are hard to undo. Each is one card that leads
   with the counts. Never batch them. Say the number before you ask.
+- set_project_github_repo links a project to one GitHub repository
+  (owner/name), or clears the link with an empty repository. It is one card.
 - show_view changes the open page and saves nothing, so it has no card.
   save_view keeps a view with its filters.
 - list_templates lists the project templates of the organization.
@@ -917,6 +919,8 @@ _PROJECTS_STRUCTURE_WORDS = (
     # WS-39 TPL-1a. "template" alone is out: a report has templates too.
     "project template", "project templates", "as a template", "from a template",
     "from the template", "from this template", "from that template",
+    # WS-SF SF-7a: the repository of a project. "repository" alone is out.
+    "github repository", "github repo",
 )
 _PROJECTS_REPORTS_WORDS = (
     "status report", "status reports", "weekly report", "weekly reports",
@@ -1426,8 +1430,8 @@ Integrations app. Use them yourself. No admin agent exists to hand a task to.
   create_org_group, edit_org_group, delete_org_group, add_org_group_member,
   remove_org_group_member, create_org_role, delete_org_role,
   set_member_overrides, rename_org, remove_member, purge_member, set_seat,
-  revoke_agent_connection, disconnect_integration and set_mcp_server each show
-  ONE card. Do not ask in text before it. After it, say in one line what the
+  revoke_agent_connection, disconnect_integration, set_mcp_server and
+  set_github_repo_issues each show ONE card. Do not ask in text before it. After it, say in one line what the
   tool returned.
 - remove_member removes a member, and the record stays. purge_member deletes a
   member for good. Use purge_member only when the member asks for a purge or a
@@ -1480,6 +1484,8 @@ _ORG_ADMIN_WORDS = (
     "integration", "integrations", "integrations page", "mcp server", "mcp servers",
     "plugin", "plugins", "disconnect github", "connect github", "github connection",
     "github connected", "github account", "github app", "agent connection",
+    # SF-7a (task 4380): the issues of a GitHub repository.
+    "github repos", "github repositories", "github issues",
     "agent connections", "connected agents", "app request", "app requests",
 )
 
@@ -1877,7 +1883,7 @@ PACKS: dict[str, Pack] = {
     ),
     "projects-structure": Pack(
         slug="projects-structure",
-        when="Load to change statuses, task types, custom fields, tags, project access, saved views or project templates.",
+        when="Load to change statuses, task types, custom fields, tags, project access, saved views, project templates or a project's GitHub repo.",
         rules=_PROJECTS_STRUCTURE_RULES,
         words=_PROJECTS_STRUCTURE_WORDS,
         replaces_core="projects",
@@ -4310,6 +4316,8 @@ _KIND_TOOLS: dict[str, tuple[str, ...]] = {
     "tag": ("create_tag", "create_tags", "update_tag", "delete_tag", "merge_tags"),
     "area": ("create_area", "rename_area", "delete_area"),
     "view": ("save_view", "delete_view"),
+    # WS-SF SF-7a: the GitHub repository of a project.
+    "project.repository": ("set_project_github_repo",),
     "access": ("grant_access", "revoke_access"),
     "authority": ("pin_authority", "unpin_authority"),
     "project.status_update": ("post_project_update", "delete_project_update"),

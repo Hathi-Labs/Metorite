@@ -7782,6 +7782,65 @@ async def set_my_overlay(
     )
 
 
+# ── The GitHub repository of a project (WS-SF SF-7a, task 4380) ─────────────
+
+#: ``owner/name``, as GitHub writes a repository.
+_REPOSITORY = re.compile(r"\A[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z")
+_LINK_LEAD = (
+    "Issues of this repository then default to this project. A link does not turn "
+    "the issues on."
+)
+_UNLINK_LEAD = (
+    "Each task stays, and the issues still arrive. This project stops being their default."
+)
+
+
+@_annotate(read_only=False, destructive=False, idempotent=True, open_world=False)
+async def set_project_github_repo(project_id: str, repository: str = "") -> str:
+    """Link a project to one GitHub repository, or clear its link. repository
+    is owner/name, and an empty one clears the link. Issues of a linked
+    repository default to that project. A link does not turn the issues on.
+    The member needs the right to manage integrations."""
+    pid, node = await _node(project_id)
+    wanted = str(repository or "").strip()
+    if wanted and not _REPOSITORY.match(wanted):
+        return "repository is owner/name, as GitHub writes it. Nothing changed."
+    path = f"/projects/nodes/{pid}/github-repo"
+    held = str((((await get(path)) or {}).get("repository") or {}).get("full_name") or "")
+    name = data(node.get("name"))
+    if not wanted and not held:
+        return f"{name} has no GitHub repository. Nothing changed."
+    if wanted and held:
+        if held.casefold() == wanted.casefold():
+            return f"{name} already links to {data(held)}. Nothing changed."
+        return (
+            f"{name} already links to {data(held)}. Nothing changed. Clear that link "
+            "first, with an empty repository."
+        )
+    shown = wanted or held
+    if not await _confirm(
+        title="Link this GitHub repository?" if wanted else "Unlink this GitHub repository?",
+        detail=f"{data(shown)} · {_brief(node.get('name'))}",
+        context=_fields_block(
+            {"project": name, "repository": shown},
+            lead=_LINK_LEAD if wanted else _UNLINK_LEAD,
+        ),
+    ):
+        return _not_confirmed()
+    if not wanted:
+        await delete(path)
+        return f"Unlinked {data(held)} from {name}. Each task stays.\n  project_id: {pid}"
+    row = ((await put(path, {"full_name": wanted})) or {}).get("repository") or {}
+    issues = (
+        "Its issues are on." if row.get("issues_enabled")
+        else "Its issues are off, so none arrive until someone turns them on."
+    )
+    return (
+        f"Linked {data(row.get('full_name') or wanted)} to {name}. {issues}"
+        f"\n  project_id: {pid}"
+    )
+
+
 __all__ = [  # noqa: RUF022 — S2 first, then S2b, the way the spec lists them
     "add_subtasks",
     "assign",
@@ -7820,4 +7879,6 @@ __all__ = [  # noqa: RUF022 — S2 first, then S2b, the way the spec lists them
     "resolve_reminder",
     "reopen_reminder",
     "reschedule_reminder",
+    # WS-SF SF-7a (task 4380)
+    "set_project_github_repo",
 ]
