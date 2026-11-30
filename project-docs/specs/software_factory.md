@@ -379,17 +379,19 @@ removes that pair from the candidates. This slice reserves index 4 for it.
 `pm_alignment_findings_same_org`. It fires `BEFORE INSERT OR UPDATE OF
 organization_id, project_id, subject_id, rule_id, target_task_id,
 suggested_project_id, suggested_epic_id`. It checks each key
-that is not NULL against the org of its parent row. Each key takes the
-named form, because a PROBES row is heavier.
+that is not NULL against the org of its parent row. The fence takes the
+named form for each key, because a PROBES row costs more to seed.
 
 `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` (l.260) gets six
 entries: `project_id`, `subject_id`, `rule_id`, `target_task_id`,
 `suggested_project_id` and `suggested_epic_id`.
 
-**The purges.** `answered_by` is the only person column, and the triage job
-never sets it. So the member purge (`routes/admin/members.py`
-`_PURGE_DELETES`) has nothing to delete, and this slice adds no entry.
-SF-4 sets the purge rule of `answered_by`, because its Dismiss writes it.
+**The purges.** `answered_by` is the only person column. SF-4 sets the purge
+rule for the values that it writes: the accept and the dismiss of a triage
+verdict. ALN-7 sets the purge rule for the values that it writes: the answer
+to a rule finding. Until each slice lands, no code writes `answered_by`. So
+the member purge (`routes/admin/members.py` `_PURGE_DELETES`) has nothing to
+delete, and this slice adds no entry.
 
 The tenant purge (`acb_auth/offboard.py` `purge_tenant_organization`) has no
 list of tables. It deletes the `organization` row, and the FK on
@@ -427,11 +429,12 @@ as that member (§3.3 rule 1).
 **The payer** is the same member. This is the rule that the background
 model jobs use today: a job bills the member who owns its row. The chat
 summary job binds the member of the chat (`gateway/chat_summary_job.py`,
-`_ask`). The daily brief binds the member of the brief
-(`gateway/brief/run.py`). `triage_verdict` already takes the member as the
-payer by default.
+`_ask`). The brief phrase binds the member of the brief
+(`gateway/brief/phrase.py`). Each one calls `job_member_scope`
+(`packages/acb_common/acb_common/_log.py` l.480). `triage_verdict` already
+takes the member as the payer by default.
 
-A `created_by` that is not an address has no payer, as
+The job finds no payer when `created_by` is not an address, as
 `connections/profiler_decide.py` `payer_of` rules. A member who left has no
 payer, as `crm_sync/note_labels.py` `_member_left` rules. With no payer, the
 job writes no row, spends nothing and logs a count.
@@ -452,8 +455,9 @@ cap, the job re-queues for the next UTC day, and the item is never lost.
 **The order of the run.** Each step stops before any model call:
 1. The gate, as above.
 2. No SF-2: `gateway.routes.projects.similar.find_similar_tasks` does not
-   import. The job ends with NO row and no model call. Else each
-   item gets a `new` row, and that row blocks the later run.
+   import. The job ends with NO row and no model call. Without this step,
+   the job writes a `new` row for each item, and that row blocks the later
+   run.
 3. The task is gone or archived, or it has no `pending` `pm_intake` row. The
    job ends.
 4. No payer. The job ends.
@@ -465,8 +469,24 @@ cap, the job re-queues for the next UTC day, and the item is never lost.
 7. A verdict of `None` writes no row and changes no row.
 8. Else one new session writes the row. `visibility` is `live` only when
    `mode_for("projects.triage_verdict")` is `on`, else `shadow`
-   (`project_alignment.md` §6.2). An open row of this item gets the new
-   values and the new hash in place. With no open row, the job inserts one.
+   (`gateway/decide_features.py` l.648, `project_alignment.md` §6.2). With
+   no open row, the job inserts one.
+9. With an open row, the job writes the new values and the new hash into that
+   row. It sets `raised_at` to now. It sets `visibility` from the mode at the
+   new run. It sets `surfaced_at` back to NULL, because no person saw the new
+   verdict yet.
+
+**An exact hit with the mode off.** `triage_verdict` returns an exact-key hit
+before it reads the mode (`verdict.py` in PR 3115, l.566 to l.569). So with
+the mode `off`, the job still writes a `shadow` row for an exact hit. This is safe. The
+job makes no model call and spends no credit, and a `shadow` row reaches no
+one.
+
+**A dismissal, an edit and a revert.** A member dismisses the verdict of
+hash H. Then an edit makes hash H2, and the job writes an open row for H2.
+Then a revert makes H again. Step 5 stops the job, because the H row is
+dismissed. The open H2 row stays, and read rule 4 hides it, because its hash
+is stale.
 
 Each of the three kinds writes one row, and `new` too. That is what "always
 writes a row" means. The rung of the row comes from `Verdict.rung`. The job
@@ -487,6 +507,17 @@ R8 test needs it. It returns the open `triage_verdict` row of the task, or
    or an eval passes it.
 
 SF-4 and SF-5 call this read. They make no model call of their own.
+
+**Choices of this spec.** The audit did not record these four, so this spec
+takes them. None of them changes who may see a row.
+- The read takes an `include_shadow` argument, and no change to who may see
+  a row follows from it.
+- The read hides a row whose hash is stale, and no change to who may see a
+  row follows from it.
+- The daily cap counts only real model calls, and no change to who may see a
+  row follows from it.
+- An exact hit with the mode off writes a `shadow` row, and no change to who
+  may see a row follows from it.
 
 #### Done when
 
