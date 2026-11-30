@@ -159,6 +159,20 @@ class Settings(FlagRegistry):
     # `test_the_mode_has_one_reader` fails when another module reads the mode.
     secret_startup_check: str = "shadow"
 
+    # Task 691 (H-281, WS-49 BH-1): what the import gate of an agent's
+    # `agents.py` does with a process spawn that is off the env allowlist
+    # (`acb_skills.wrapper_env`). `shadow` (the default) leaves the function
+    # as it is and logs `loader.wrapper_would_refuse` with the path, the
+    # function, the line and the reason. `enforce` turns the function off,
+    # and a module-level spawn fails the load. Both modes upgrade the old
+    # auto-sync template shapes. Any other value reads as `shadow`, with a
+    # warning. The one reader is `agent_env_gate_mode` below. A unit reads it
+    # through the cached settings, so a change needs a restart
+    # (`docs/flag_reload.md`). A flip to `enforce` is the grant
+    # `enforcement-flip`, and only after the shadow lines have been read.
+    # Fence: tests/unit/test_old_wrapper_upgrade.py.
+    agent_env_gate: str = "shadow"
+
     # The pool of the sync `acb_graph` engine. It counts against the SAME
     # pooler budget as the async pool above (see the note there).
     db_sync_pool_size: int = 2
@@ -1943,6 +1957,16 @@ class Settings(FlagRegistry):
     # `acb_auth.agent_oauth.task_checks_enabled` is the one reader. 🔴 A flip
     # on a box is gate `enforcement-flip`.
     agent_task_checks_enabled: bool = False
+    # SW-18a (spec agent_coordination.md SW-18a): a person accepts agent work
+    # before it is done. Default OFF. While it is false, the approve route
+    # (`POST /projects/tasks/{id}/agent-review`) answers 404, and an agent's
+    # move to done goes to done as before, whatever the policy
+    # `review_required` says. The setting is that key of the policy store,
+    # behind `AGENT_POLICY_ORGS` (SW-94, owner 2026-11-26). The edge reads it
+    # too, for the review sentences of two tool texts, so both units need the
+    # same value. `acb_auth.agent_oauth.agent_review_enabled` is the one
+    # reader. 🔴 A flip on a box is gate `enforcement-flip`.
+    agent_review_enabled: bool = False
     # SW-7 (spec §12.5): MCP sessions at the edge. Default OFF. While it is
     # false, `initialize` answers no `Mcp-Session-Id`, an id that a client
     # still sends is read as no session (never a 404), and no
@@ -2262,6 +2286,36 @@ def secret_startup_check_mode(settings: Settings | None = None) -> str:
         return "shadow"
     mode = raw.strip().lower()
     return mode if mode in SECRET_STARTUP_CHECK_MODES else "shadow"
+
+
+#: The modes of ``AGENT_ENV_GATE`` (task 691).
+AGENT_ENV_GATE_MODES: tuple[str, ...] = ("shadow", "enforce")
+_agent_env_gate_warned: set[str] = set()
+
+
+def agent_env_gate_mode(settings: Settings | None = None) -> str:
+    """The ONE reader of ``AGENT_ENV_GATE``: ``shadow`` or ``enforce``.
+
+    Any other value, and a settings load that fails, read as ``shadow``, so a
+    typo never turns a tool off. An unknown value logs one warning.
+    """
+    try:
+        source = settings if settings is not None else get_settings()
+        raw = str(getattr(source, "agent_env_gate", "shadow") or "shadow")
+    except Exception:  # a broken settings load never turns the refusal on
+        return "shadow"
+    mode = raw.strip().lower()
+    if mode in AGENT_ENV_GATE_MODES:
+        return mode
+    if raw not in _agent_env_gate_warned:
+        _agent_env_gate_warned.add(raw)
+        from acb_common import get_logger  # a late import: no cycle at import time
+
+        get_logger(__name__).warning(
+            "settings.agent_env_gate_unknown", value=raw[:40], used="shadow",
+            hint="AGENT_ENV_GATE takes shadow or enforce.",
+        )
+    return "shadow"
 
 
 #: The modes of ``TOOL_RESULT_SPILL`` (CTX-1).

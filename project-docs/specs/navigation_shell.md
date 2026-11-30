@@ -1279,6 +1279,11 @@ a specialist opens with that specialist. The app's own agent is a tool of
 the general agent, and the manifest's `agent` names the specialist that
 knows the app best.
 
+**RSA (owner, 2026-11-30).** The specialists of CRM, Email and Projects
+retire, so their apps have no agent of their own as a tool
+(`one_assistant_context.md` §10). Question RSA-Q2 there decides what an old
+chat with one of them does.
+
 **The context.** Each turn carries the app the member is in, and the facts
 that the app publishes through `useAssistantContext`. The facts are data.
 They name the open record and the view, and they never instruct.
