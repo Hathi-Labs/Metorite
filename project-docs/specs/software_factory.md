@@ -10,9 +10,17 @@ of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3). SF-3d (task 4583)
 is BUILT, dark behind `TRIAGE_VERDICT_ORGS`: an exact key costs no embed, and
 the daily cap holds the embed (§3.3, §3.3b).
 
+SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
+`GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
+
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
-half of SF-10 (task 4318) is BUILT (§5.3). Apart from SF-9 below, nothing else
-in §3 to §8 is built.
+half of SF-10 (task 4318) is BUILT (§5.3). Apart from the slices below,
+nothing else in §3 to §8 is built.
+
+**SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
+`kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
+conformance scenario `factory`. Both texts sit behind `PLAYBOOK_ORGS`. No live
+client run is done.
 
 **SF-3b (task 4384) is BUILT, dark behind `TRIAGE_VERDICT_ORGS`
 (2026-11-30).** It stores the triage verdict in the shared findings store
@@ -905,18 +913,177 @@ credential.
 
 ### 4.2 Issues in (SF-7, task 4314)
 
-The existing webhook receiver takes the `issues` events of a repo that an
-admin opted in. The events and what each one does:
-- **opened:** `capture_intake` with `source=github` and
-  `source_ref=<repo>#<number>`, then the F1 verdict
-- **edited:** the task text updates, and the vector with it
-- **reopened:** the task reopens
-- **closed on GitHub with no fix:** a note on the task. Metorite stays the
-  plan of record, so the status does not change.
+**Status: BUILT (task 4314), backend only, dark.** The record is below the
+verify command. The repo list screen, the project picker, the Issues filter and
+the link write are SF-7a (§4.2.1). No verdict code exists (SF-3, SF-3b).
 
-The org comes from the installation, never from the payload. The 10-minute
-reconcile also reads the open issues of an opted-in repo, so a missed webhook
-heals.
+**Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
+`GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
+After GH-8, the opt-in of one repo is the only switch for its issues.
+
+The existing webhook receiver takes the `issues` events of a repo that an
+admin opted in. The org comes from the installation, never from the payload.
+metorite-78 took the design decisions below on 2026-11-29 (task 4314).
+
+**The data** (one expand-only migration, FORCE RLS on both tables):
+
+- `pm_github_repos`: one row for each repo of an org. It holds the ids of the
+  installation and of the repo, and the full name. It holds the opt-in, with
+  its time and admin. It holds the intake project, the linked project (§4.2.1)
+  and the reconcile cursor. A repo id is unique in an org. The key of a repo is
+  its id, so a rename keeps the row.
+- `pm_github_repos.writeback_enabled` is the second opt-in of SF-8 (task
+  4315). SF-7 adds the column, and it does not read or write it.
+- `pm_github_issues`: one row for each issue, unique on org, repo id and issue
+  number. It holds the task id, the last GitHub `updated_at`, the last state
+  and the hashes of the last text. A deleted task keeps the row, so Metorite
+  never creates it again.
+- The database refuses a project id or a task id of another org.
+
+**The opt-in.** An admin with `integrations:manage` turns on a repo that the
+installation lists. The admin picks the intake project. The admin must be able
+to open it, and it must hold tasks. It cannot be personal, archived or sealed.
+
+The list offers the linked project first, then each project with a Ticket type
+(`ticket_queues.md` §3.1). Metorite adds no second queue concept. Each person
+who can open the intake project can read the issue text.
+
+**One door.** The webhook and `POST /projects/intake` call one capture core in
+`intake.py`. The webhook acts as `system:github`. The wrapper holds
+`source=github` and `source_ref=<repo>#<number>`. A request cannot send
+`source=github`. `pm_tasks.source` stays unset.
+
+**The events:**
+
+| Event | Effect |
+|---|---|
+| opened | One task in triage in the intake project. The `pm_github_issues` row dedupes a replay and a concurrent reconcile |
+| edited | The task text updates while the task is in triage and no person edited it. Otherwise one note says that the issue changed, with its link and no issue text |
+| reopened | A done task moves to the default open status. Any other task gets a note |
+| closed | One note. The status does not change, because Metorite is the plan of record |
+| labeled, unlabeled | The type follows the labels while the task is in triage and no person set the type |
+
+- **Type.** A new issue takes the Bug type of the project when one exists. An
+  issue with an `enhancement` or `feature` label takes no type (SF-24). So SF-1
+  gives a Bug issue a vector.
+- **Payer.** The vector job of a GitHub task can bill the admin who opted in
+  the repo, after the creator and the assignees.
+- **Limits.** The title holds 500 characters and the body 20,000. One repo
+  makes at most 100 new tasks in 24 hours. The reconcile takes the rest later.
+- **Order.** An event older than the stored `updated_at` changes nothing. So a
+  replay changes nothing, also when Redis is down.
+- **Events out.** Only a new task emits `pm.intake.captured`, after the commit.
+  The event holds the ids and the source, and no issue text.
+- **Not an error.** An intake project that cannot take a task makes the
+  handler skip the issue with a log line. It does not answer 500.
+
+**The reconcile.** Each tick reads the issues of an opted-in repo that changed
+after the cursor. It creates a task only for an open issue that GitHub created
+after the opt-in time. It skips pull requests. It holds no database session
+during a GitHub call, and it stops on a rate limit.
+
+**The verdict.** SF-7 builds no verdict. SF-3b enqueues it on capture.
+
+**Not in scope:** the old issues of a repo, issue comments, write-back (SF-8),
+and a transferred issue, which becomes a new task.
+
+**Done when** an R8 test on a real database shows these facts:
+
+1. With the flag off the route answers 404. An org off the list, an unknown
+   installation and a repo with no opt-in write nothing.
+2. An opened issue makes one triage task. A replay with Redis down and a
+   reconcile of the same issue make no second one.
+3. Two orgs on two installations never meet.
+4. An edit follows the table, an older edit changes nothing, and the vector job
+   has a payer.
+5. A reopen moves a done task, and a close changes no status and notes once.
+6. The reconcile creates no task for an issue older than the opt-in time.
+7. The opt-in route refuses a member with no `integrations:manage`. It also
+   refuses a repo that the installation does not list, and a project that the
+   member cannot open.
+
+**Files:** `routes/github/webhook.py`, `routes/github/connect.py`,
+`github_issues.py`, `github_reconcile_loop.py`, `routes/projects/intake.py`
+and `routes/projects/task_vectors.py`, all in
+`apps/services/gateway/gateway/`, and one migration.
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_github_issues_r8.py tests/unit/test_github_webhook_r8.py tests/unit/test_github_reconcile_r8.py -rs
+    uv run python scripts/affected_tests.py --run
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The two tables, with FORCE RLS and a same-org trigger on each | `infra/postgres/560_pm_github_issues.sql`, and the four files of `infra/postgres/generated/` |
+| The one writer of both tables, the one apply function, the reconcile pass and the GitHub reads | `gateway/github_issues.py` |
+| The one capture core | `gateway/routes/projects/intake.capture_task_in` |
+| The `issues` event | `gateway/routes/github/webhook.py` |
+| The pass of each tick | `gateway/github_reconcile_loop.run_org` |
+| `GET /integrations/github/app/repos` and `PUT /integrations/github/app/repos/{repo_id}` | `gateway/routes/github/connect.py` |
+| The payer | `gateway/routes/projects/task_vectors.read_state` |
+| Fences | `test_github_issues_r8.py` (R8), `test_github_issues_one_writer.py`, `test_pm_fk_same_org_r8.py`, `test_align_trigger.py` |
+
+**The rules that the build added:**
+1. A webhook creates a task on `opened` only. The reconcile creates one for an
+   open issue that GitHub created after the opt-in time.
+2. A refused or capped issue writes no row. So a row with no task means that a
+   person deleted the task.
+3. GitHub stamps whole seconds. The row keeps a digest of each webhook event of
+   its last stamp, so a repeated delivery changes nothing. A list read is the
+   state of GitHub now.
+4. A task in an archived or sealed project takes no write.
+5. A reopen that moves a task emits `pm.task.updated` and
+   `pm.task.status_changed`, as the merge rule does. No other change emits an
+   event.
+6. A text change from GitHub starts no alignment check.
+7. The reconcile reads the repository list of the installation first. So it
+   follows a rename, and it never reads a name that another repo now holds.
+8. The cursor never passes a capped, skipped or failed issue. The updates of
+   later issues still apply.
+9. A turn from off to on, or a new installation, starts a new opt-in. It
+   sets the time and the admin again, and clears the cursor. A save of a repo
+   that is on keeps them.
+10. The opt-in list gives the suggested projects for each repo. A project that
+    the caller cannot open shows nowhere.
+11. The new routes have no chat parity row, because no screen sends them yet.
+    SF-7a adds the chat act.
+
+#### 4.2.1 A project and its repository (SF-7a, task 4380)
+
+**Owner decision, 2026-11-29, in chat.** It amends D237 and §4.2.
+
+```text
+"go ahead with your suggestions for having a project-based repository.
+Optionally, we can connect a particular project with the associated GitHub
+repository."
+```
+
+- An admin with `integrations:manage` links a project that the admin can open to
+  one repo of the installation. A sub-project is a project too. A repo links to
+  one project at most, and a project to one repo at most.
+- The linked project is the DEFAULT place of the verdict (SF-3). A person still
+  accepts (D237.3). A repo with no intake project takes the linked one.
+- The project gets an **Issues** filter: the tasks of its repo. It is a filter
+  of the one task list, so a task in triage stays on the Triage rail.
+- A member who cannot open the project sees nothing of the link. A refusal for
+  a taken repo names no project.
+- An unlink and a project delete keep the tasks. They stop only the default.
+- With no installation, the picker shows the Connect GitHub button.
+- The chat can link a project, with a card.
+
+This slice also builds the repo list of the connection page for the opt-in of
+§4.2. The verdict default waits for SF-3 (task 4309) on `main`.
+
+**Done when** an R8 test shows these facts:
+
+- one repo for each project
+- a refusal for the project of another org
+- a hidden link for a member with no access
+
+A screen capture shows the picker and the filter in dark, light and 390.
 
 **Amended 2026-11-29 (owner, task 4380):** an admin may link a project to one
 repository. Its issues default to that project when triage has no better
@@ -1233,6 +1400,61 @@ our own scripts send today. A connected agent sends:
 
 So a customer's harness draws the same map as ours. The playbook holds no
 HathiLabs text (D186).
+
+**Gate.** AGENT-SAFE · STANDARD. No migration, no route, no tool schema and no
+flag changes.
+
+**What ships.**
+
+- The page states the fields, the values and the limits of the five facts. The
+  input schemas of the edge own them, and the page copies them.
+- The prompt only reads. It needs `projects:read` and carries the page.
+- The page and the prompt sit behind `PLAYBOOK_ORGS`, as the other topics and
+  prompts do. Production holds `*` (§1), so both are live at release.
+- The page is not in the kit zip. So `kit_version` does not change.
+- `kit/team-setup`, `patterns/topologies` and the index point to the page.
+- The scenario `factory` has one step for each fact: `sends_wait`,
+  `names_taker`, `states_role`, `reports_review` and `records_topology`. It
+  judges the tool arguments of the coordinator.
+
+**Not in this slice.** A live client run, the server instructions,
+`work_on_task`, and a change of a tool schema or of gateway code.
+
+**Done when.**
+
+- `read_playbook` serves `kit/factory-protocol`.
+- `prompts/list` holds `factory_protocol` for a token with `projects:read`, in
+  an organization on `PLAYBOOK_ORGS`.
+- A field, a value or a limit that differs from the tool schemas fails the
+  fence. This holds for a change of the page and for a change of a schema.
+- Each call of the worked example on the page passes the input check of the
+  edge.
+- A full fixture passes the five steps of `factory`. A fixture with one fact
+  missing fails that step.
+- The page holds no HathiLabs term, no slice id and no script name.
+
+**Files.**
+
+- `packages/acb_playbook/acb_playbook/content/kit/factory-protocol.md` (new)
+- `apps/services/agent_edge/agent_edge/playbook_prompts.py`
+- `scripts/kit_conformance.py`
+- `tests/unit/test_playbook_factory_protocol.py` (new)
+- `tests/unit/test_kit_conformance.py` and `tests/unit/test_mcp_edge_prompts.py`
+- The topics `index`, `kit/team-setup`, `kit/hooks-example`,
+  `kit/reviewer-agent` and `patterns/topologies`
+
+**Fence.** `tests/unit/test_playbook_factory_protocol.py` and
+`tests/unit/test_kit_conformance.py`. A live run stays advisory (R7).
+
+**Verify.**
+
+```bash
+uv run pytest -q -p no:cacheprovider \
+  tests/unit/test_playbook_factory_protocol.py \
+  tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py \
+  tests/unit/test_playbook_content.py tests/unit/test_playbook_org_neutral.py \
+  tests/unit/test_playbook_topologies.py tests/unit/test_kit_version.py
+```
 
 ## 6. Rung F4: "set up my factory"
 
@@ -1578,6 +1800,7 @@ the gaps as "not found", not "does not exist".
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
+| SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
 | SF-8a | F2 | Write-back: the renderer, the ledger and the sender, dark (§4.3.3) | HIGH, AGENT-SAFE | 4315 |
 | SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
 | SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
@@ -1585,7 +1808,7 @@ the gaps as "not found", not "does not exist".
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share | STANDARD | 4386 |
 | SF-10c | F3 | A review record from a person | HIGH | 4387 |
-| SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
+| SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
 | SF-14 | F4 | "Set up my factory" in chat and over the MCP | STANDARD | 4323 |
@@ -1634,6 +1857,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
 | The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
+| The factory protocol page states the fields, the values and the limits of the tool schemas, and the prompt carries the page | `tests/unit/test_playbook_factory_protocol.py` | Binds now |
+| The scenario `factory` scores each of the five facts, and its values equal the tool inputs | `tests/unit/test_kit_conformance.py` | Binds now. A live run is advisory |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
 | SF-3b and SF-3d: one shared daily cap, with one unit for each check that misses the exact key, taken before the embed. Over the cap, no embed and no model call, on each day | `test_one_cap_helper_and_no_private_copy`, `test_the_cap_counts_one_unit_for_each_check`, `test_over_the_cap_the_job_queues_for_tomorrow` and `test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day` in `tests/unit/test_alignment_findings.py` | Binds now |
