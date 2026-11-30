@@ -4,6 +4,7 @@ Spec: ``project-docs/specs/software_factory.md`` §4.2.1.
 
     GET    /projects/nodes/{id}/github-repo  → {project_id, connected, repository}
     PUT    /projects/nodes/{id}/github-repo  → link one repository
+           body: {repo_id} (the screen) or {full_name} (the chat), not both
     DELETE /projects/nodes/{id}/github-repo  → clear the link
 
 **Dark.** With ``GITHUB_APP_ENABLED`` off, or with the org off
@@ -36,7 +37,7 @@ from fastapi import Depends, HTTPException
 from gateway.connections import github_app
 from gateway.db import current_tenant
 from gateway.routes.projects.core import _tenant_session, actor, resolve_visibility, router
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import IntegrityError
 
 _log = get_logger("gateway.projects.github_repo")
@@ -59,8 +60,27 @@ class ProjectRepoOut(BaseModel):
 
 
 class ProjectRepoIn(BaseModel):
+    """One repository, by its id or by ``owner/name``. Either one must be in
+    the list of the installation."""
+
     model_config = ConfigDict(extra="forbid")
-    repo_id: int = Field(ge=1, le=2**63 - 1, strict=True)
+    repo_id: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
+    full_name: str | None = Field(default=None, min_length=3, max_length=201)
+
+    @model_validator(mode="after")
+    def _one_name(self) -> ProjectRepoIn:
+        if (self.repo_id is None) == (self.full_name is None):
+            raise ValueError("Send repo_id or full_name, and not both.")
+        return self
+
+    def pick(self, listed: dict[int, dict[str, Any]]) -> dict[str, Any] | None:
+        """The listed repository that this body names, or ``None``. GitHub
+        compares names with no case."""
+        if self.repo_id is not None:
+            return listed.get(self.repo_id)
+        wanted = str(self.full_name).strip().casefold()
+        return next((repo for repo in listed.values()
+                     if str(repo["full_name"]).casefold() == wanted), None)
 
 
 def _organization(user: UserContext) -> str:
@@ -145,20 +165,21 @@ async def set_project_github_repo(
     if installation is None:
         raise HTTPException(status_code=404, detail=REPO_NOT_FOUND)
     # No session is open here. The installation must list the repository.
-    live = (await installation_repositories(installation)).get(payload.repo_id)
+    live = payload.pick(await installation_repositories(installation))
     if live is None:
         raise HTTPException(status_code=404, detail=REPO_NOT_FOUND)
+    repo_id = int(live["repo_id"])
     try:
         async with _tenant_session() as db:
             # The repo row first, then the project: the order of `apply_issue`.
-            await github_issues.stored_repo_for_write(db, org, payload.repo_id)
+            await github_issues.stored_repo_for_write(db, org, repo_id)
             vis = await resolve_visibility(db, user)
             project = await github_issues.open_project(db, vis, project_id)
             _can_link(project)
             if await github_issues.current_installation(db, org) != installation:
                 raise HTTPException(status_code=404, detail=REPO_NOT_FOUND)
             row = await github_issues.link_project(
-                db, org, project_id=str(project.id), repo_id=payload.repo_id,
+                db, org, project_id=str(project.id), repo_id=repo_id,
                 installation_id=installation, full_name=live["full_name"],
             )
             if row is None:
@@ -172,9 +193,9 @@ async def set_project_github_repo(
     from gateway.routes.integrations import audit_integration
 
     audit_integration(user, org, "github", action="github.repo.linked", member=member,
-                      repo_id=payload.repo_id, repo=live["full_name"],
+                      repo_id=repo_id, repo=live["full_name"],
                       project_id=answer.project_id)
-    _log.info("github.repos.linked", actor=member, repo_id=payload.repo_id,
+    _log.info("github.repos.linked", actor=member, repo_id=repo_id,
               project_id=answer.project_id)
     return answer
 
