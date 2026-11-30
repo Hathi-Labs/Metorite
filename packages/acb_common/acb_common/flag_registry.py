@@ -1241,7 +1241,7 @@ class FlagRegistry(BaseSettings):
     # body, and `GET /integrations/mcp/{name}/oauth/client` answers 404. The
     # one reader is `gateway.connections.mcp_oauth.own_client_allowed`. A
     # SIGHUP reload applies a change. A flip is OWNER-ONLY (work_plan.md §6
-    # D4) until the owner answers task 4595. Fence:
+    # D4), because it sends a customer's app secret to a third party. Fence:
     # tests/unit/test_mcp_oauth_own_client.py.
     mcp_oauth_own_client_orgs: str = ""
 
@@ -1815,6 +1815,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     image_analysis_orgs
     integration_access_orgs
     mcp_mail_precedence_orgs
+    mcp_oauth_own_client_orgs
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
