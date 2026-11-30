@@ -294,9 +294,9 @@ async def _ensure_keys_loaded() -> None:
     which copied the operator's env provider keys into the store of the sole
     organization. With BYOK on, :meth:`ProviderKeyStore.provider_key` prefers
     a stored key. So a seeded copy kept that organization on the old key
-    after the operator rotated the platform key, and the Models page showed a
-    key that the organization never brought, so its calls were not charged
-    (D61.6). The platform key lives in the env only now. Each direct call
+    after the operator rotated the platform key. The Models page also showed
+    a key that the organization never brought. The platform key lives in the
+    env only now. Each direct call
     takes its key from :func:`call_credentials`, for the organization bound
     to the call. With BYOK off, no read of the store took a seeded row, so
     nothing depended on the seed.

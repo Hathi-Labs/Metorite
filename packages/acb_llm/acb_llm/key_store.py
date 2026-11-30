@@ -567,7 +567,11 @@ class ProviderKeyStore:
         delete it.
 
         With BYOK on, a miss is remembered for :data:`MISS_TTL_S` (task 4382),
-        so an organization that brought no key opens no connection per call.
+        so a call for a bound organization that brought no key opens no
+        connection. A call with no bound tenant still runs the sole-org query
+        each time while exactly one organization exists, because a sole org is
+        never remembered (:meth:`_resolve_org`). With two or more, the "no sole
+        org" answer is remembered for the same TTL.
 
         A stored value that fails layer A (``acb_common.env_guard``) is not
         sent, because a control character in a header is an injection. A store

@@ -11818,8 +11818,8 @@ still binds no tenant (task 569).
 
 🆕 **2026-11-30 (task 4382, H-43b):** the first-boot seed is gone. It copied the
 operator's env keys into the store of the sole organization. With BYOK on, that copy
-won over a rotated platform key, and the Models page showed a key the organization never
-brought, so its calls were not charged (D61.6). `provider_key` keeps a miss for
+won over a rotated platform key. The Models page also showed a key that the
+organization never brought. `provider_key` keeps a miss for
 60 s per `(org, provider)`. Fences: `tests/unit/test_llm_call_credentials.py` and
 `tests/unit/test_provider_key_r8.py`.
 
