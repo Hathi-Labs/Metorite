@@ -33,8 +33,8 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
   ``test_a_box_token_names_its_machine_and_sets_server``.
 * P7 (task 4594). ``G`` ``_session_place``: return ``place, label`` at once.
   ``TestTheSessionInherit``.
-* P8 (task 4594). ``G`` ``_SESSION_PLACE_SQL``: drop the ``session_key`` arm.
-  ``test_another_session_does_not_inherit``.
+* P8 (task 4594). ``G`` ``_SESSION_PLACE_SQL``: drop the ``connection_id`` test.
+  ``test_another_connection_does_not_inherit``.
 * P6. ``G`` ``_runs_out``: drop ``agent_model``.
   ``test_a_claim_with_all_three_values_stores_them``.
 """
@@ -110,6 +110,8 @@ def world(promoted):  # noqa: F811
         _member_row(c, org, BOB, "Bob Place")
         _member_row(c, promoted.org_b, CARA_B, "Cara Place")
     ns.org_b = promoted.org_b
+    ns.conn_alice2 = _connection(promoted, org, ALICE, CLIENT_ID, "Claude Code")
+    ns.alice2 = _agent(ALICE, org, ns.conn_alice2, R8_VIA)
     ns.conn_bob = _connection(promoted, org, BOB, CLIENT_ID, "Claude Code")
     ns.bob = _agent(BOB, org, ns.conn_bob, R8_VIA)
     ns.conn_cara = _connection(promoted, promoted.org_b, CARA_B, CLIENT_ID, "Claude Code")
@@ -301,7 +303,9 @@ class TestThePlaceOnARealDatabase:
                                  {"idempotency_key": _key()})
             assert started.status_code == 201, started.text
         assert _place(w, claimed.json()["agent_run_id"]) == (BOX_NAME, "Sonnet 5.5", "server")
-        assert _wire(started.json()["run"]) == (BOX_NAME, None, "server")
+        # Task 4594: the start sent no model, so it takes the model of the
+        # claim on the same connection. The box name still wins the host.
+        assert _wire(started.json()["run"]) == (BOX_NAME, "Sonnet 5.5", "server")
 
     async def test_a_reopen_clears_the_place_with_the_label(self, w):
         """A finished run keeps the place of the session that ran it. A
@@ -348,9 +352,10 @@ def _full(w: Any, run_id: str) -> tuple[Any, ...]:
 
 @_DB_GATE
 class TestTheSessionInherit:
-    """Task 4594 (MCP-HOST, owner 2026-11-30). A new run of a session with no
-    host takes the host, the kind and the label of the newest other run of the
-    same session. ``ask_on_task`` opens its run through ``start_agent_run``,
+    """Task 4594 (MCP-HOST, owner 2026-11-30). A new run with no host takes
+    the host, the kind and the model of the newest other run of the
+    same connection. The label is never inherited, because the claim gate reads
+    it. ``ask_on_task`` opens its run through ``start_agent_run``,
     so a start with no place is its path."""
 
     async def _claim(self, call: Any, user: Any, task: str, body: Any = _LABELLED) -> str:
@@ -367,7 +372,7 @@ class TestTheSessionInherit:
                                  {"idempotency_key": _key()})
         assert started.status_code == 201, started.text
         assert _full(w, started.json()["run"]["id"]) == (
-            "VJ laptop", "computer", "lane-A", "Sonnet 5.5")
+            "VJ laptop", "computer", None, "Sonnet 5.5")
         assert _wire(started.json()["run"]) == ("VJ laptop", "Sonnet 5.5", "computer")
 
     async def test_a_claim_with_no_place_inherits_too(self, w):
@@ -376,16 +381,30 @@ class TestTheSessionInherit:
         async with _session(w.p) as call:
             await self._claim(call, session, one)
             second = await self._claim(call, session, two, None)
-        assert _full(w, second) == ("VJ laptop", "computer", "lane-A", "Sonnet 5.5")
+        assert _full(w, second) == ("VJ laptop", "computer", None, "Sonnet 5.5")
 
-    async def test_another_session_does_not_inherit(self, w):
+    async def test_another_connection_does_not_inherit(self, w):
         one, two = _fresh(w), _fresh(w)
+        key = _key()
         async with _session(w.p) as call:
-            await self._claim(call, _in_session(w.alice, _key()), one)
-            started = await call(_in_session(w.alice, _key()), "POST",
+            await self._claim(call, _in_session(w.alice, key), one)
+            started = await call(_in_session(w.alice2, key), "POST",
                                  f"/projects/tasks/{two}/agent-runs", {"idempotency_key": _key()})
         assert started.status_code == 201, started.text
         assert _full(w, started.json()["run"]["id"]) == (None, None, None, None)
+
+    async def test_a_finished_run_still_gives_its_host(self, w):
+        """A terminal move clears the session key. The read uses the
+        connection, so claim B finds the host of the finished run A."""
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            run_a = await self._claim(call, session, one)
+            fin = await call(session, "POST", f"/projects/agent-runs/{run_a}/finish", {})
+            assert fin.status_code == 200, fin.text
+            run_b = await self._claim(call, session, two, None)
+        assert _full(w, run_a)[:2] == ("VJ laptop", "computer")
+        assert _full(w, run_b) == ("VJ laptop", "computer", None, "Sonnet 5.5")
 
     async def test_another_member_does_not_inherit(self, w):
         one, two = _fresh(w), _fresh(w)
@@ -419,7 +438,7 @@ class TestTheSessionInherit:
         assert started.status_code == 201, started.text
         # The host and the kind of the body stay. The model was null: it fills.
         assert _full(w, started.json()["run"]["id"]) == (
-            "VJ desktop", "cloud", "lane-B", "Sonnet 5.5")
+            "VJ desktop", "cloud", "lane-B", "Sonnet 5.5")  # the label is the body's
 
     async def test_a_box_name_wins_over_the_inherit(self, w):
         one, two = _fresh(w), _fresh(w)
@@ -481,5 +500,6 @@ class TestTheSessionInherit:
             w.p, "SELECT agent_label, agent_host, agent_host_kind, agent_model FROM pm_agent_runs"
                  " WHERE parent_run_id = CAST(:par AS uuid)", par=parent)}
         # The label is the child's own, never the label "lane-A" of the parent.
+        # The child takes the host and the kind, and never the model.
         assert rows == {"reviewer": ("VJ laptop", "computer", None),
                         "implementer": ("VJ laptop", "computer", None)}

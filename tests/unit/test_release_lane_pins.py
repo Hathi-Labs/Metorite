@@ -238,11 +238,15 @@ class TestTheInstructionsSayWhatEachStageMeans:
         flat = self._flat(mcp.instructions(("projects:read", "projects:write")))
         lane = self._flat(prompts.LANE_RULE)
         host = self._flat(prompts.HOST_RULE)
-        # One space joins the two rules. The host rule may pass the cut: only
-        # its start is in the first 4096 characters, and the lane rule is not.
+        # One space joins the two rules. With the answer-change flag off (the
+        # default) the host rule ENDS before the cut. With it on, Claude Code
+        # cuts the host rule, and the hook and the tool text carry it.
         assert flat.index(host) == flat.index(lane) + len(lane) + 1
         assert flat.index(lane) + len(lane) < self.CUT
-        assert "agent_label" in host and "host_kind" in host and "Machine not named" in host
+        if not answer:
+            assert flat.index(host) + len(host) < self.CUT
+        assert len(host) <= 110
+        assert all(w in host for w in ("agent_label", "host", "host_kind", "model"))
         assert not re.search(r"[A-Za-z]:\\|/home/|\.claude|\.mjs", host)
 
     def test_with_runs_off_the_full_rule_follows_the_pr_rule_under_the_cut(

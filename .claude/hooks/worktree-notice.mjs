@@ -32,7 +32,6 @@
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { currentMachineNotice } from './machine-notice.mjs'
 
 const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || process.cwd()
 
@@ -77,11 +76,17 @@ export function staleRulesNotice(behind, changed, ahead) {
   )
 }
 
-function main() {
+async function main() {
   // Task 4594 (MCP-HOST): the machine line comes first, and it shows in
-  // every checkout, also outside a repo. It fails open on its own.
-  const machine = currentMachineNotice()
-  if (machine) console.log(machine + '\n')
+  // every checkout, also outside a repo. A dynamic import keeps a load error
+  // of that file from killing the notice below.
+  try {
+    const { currentMachineNotice } = await import('./machine-notice.mjs')
+    const machine = currentMachineNotice()
+    if (machine) console.log(machine + '\n')
+  } catch {
+    // Fail open.
+  }
 
   // `--git-common-dir` is the SHARED .git for every worktree; `--git-dir` is
   // this checkout's own. In the primary checkout they resolve to the same
@@ -145,7 +150,7 @@ const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fil
 
 if (isMain) {
   try {
-    main()
+    await main()
   } catch {
     // Deliberately silent. See the header.
   }

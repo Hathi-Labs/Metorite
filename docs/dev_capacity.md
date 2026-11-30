@@ -174,7 +174,7 @@ The declared machines today:
 |---|---|---|
 | `Ingenuity` | computer | the owner's PC |
 | `metorite-home` | server | `dev` (the lanes), `acb` |
-| `aroh-dev-1` | server | `vj` (the owner's lanes), `dev` (Ishaan) |
+| `aroh-dev-1` | server | `vj` (the owner's lanes), `dev` (a second member) |
 
 ### 5.2 Give it work
 
