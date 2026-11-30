@@ -7161,8 +7161,8 @@ WORKFLOW_OFFERED_AGENTS: frozenset[str] = frozenset({"orchestrator"})
 #: The refusal of a change by the helper that adds an AI step that is not
 #: Ask Mira (WFC-2c). No card shows, and nothing is saved to the workflow.
 _WFA_RETIRED_STEP = ("The helper added an AI step that does not use Ask Mira. A new AI step "
-                     "must use Ask Mira, because the other assistants are retired. Nothing was "
-                     "saved to the workflow. Ask again for an Ask Mira step.")
+                     "can use only Ask Mira. Nothing was saved to the workflow. Ask again for "
+                     "an Ask Mira step.")
 #: The first line of each card. ``card_body`` puts it first.
 _WFA_NOTE = {
     "run": ("Approve to start one run now. Each step of the workflow runs, and a step can "
