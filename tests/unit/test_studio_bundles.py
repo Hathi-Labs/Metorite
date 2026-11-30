@@ -8,8 +8,16 @@ templates themselves.
 
 Fence (R7). Each rule has a red case here, built in memory through the pure
 ``check_registry``. The test of the files on disk holds ``registry_errors()`` empty.
-The test cannot see an old lock hash that a person writes over. Review of the
-lock file in each pull request holds that.
+
+``RELEASED`` pins each released listing, version and hash. The lock must hold
+exactly these entries, so a deleted or renamed old entry fails, and so does an
+old hash that a person writes over. A new version needs one new pin line and
+nothing else. What a review must still hold: a pull request that edits both the
+lock and a pin of an old version. Only a reviewer sees that case.
+
+The store files are ``store/versions.lock.json``, ``store/presets.json`` and
+``store/field_visits.json``. ``scripts/affected_tests.py`` reads these names here,
+so a change of a store file alone selects this test.
 """
 
 from __future__ import annotations
@@ -26,6 +34,14 @@ from acb_common.studio_templates import bundles
 
 STORE = bundles.STORE_DIR
 LISTINGS = [x["id"] for x in reg.list_listings()]
+#: The names of the store files, for the test selector (see the docstring).
+STORE_FILES = ("versions.lock.json", "presets.json", "field_visits.json")
+
+#: Each released (listing, version) and its manifest_hash. These are the only fixed
+#: values of the test. A released line never changes and never goes (section 5.3 rule 1).
+RELEASED: dict[tuple[str, str], str] = {
+    ("field-visits", "1.0.0"): "cdc04e2376c0d18668fc7cc1fd2f38ea4695db56cb9aa89f058be26d22bf9511",
+}
 
 
 def _listing(**over: Any) -> dict[str, Any]:
@@ -37,13 +53,16 @@ def _listing(**over: Any) -> dict[str, Any]:
     return {**base, **over}
 
 
-def _manifest(mid: str, *, fields: tuple[str, ...] = ("a", "b"), needs: list[str] | None = None) -> dict:
+def _manifest(mid: str, *, fields: tuple[str, ...] = ("a", "b"), needs: list[str] | None = None,
+              extends: str | None = None) -> dict:
     doc: dict[str, Any] = {
         "studio": 1, "id": mid, "name": mid, "purpose": "A test app.",
         "objects": [{"name": "thing", "fields": [{"key": k, "type": "text"} for k in fields]}],
     }
     if needs:
         doc["needs"] = [{"package": n} for n in needs]
+    if extends:
+        doc["extends"] = extends
     return doc
 
 
@@ -64,11 +83,57 @@ def test_the_store_files_hold_no_registry_error() -> None:
     assert bundles.registry_errors() == []
 
 
-def test_mkt1_lists_field_visits_at_1_0_0() -> None:
-    assert LISTINGS == ["field-visits"]
-    (fv,) = reg.list_listings()
-    assert fv["version"] == "1.0.0" and fv["publisher"] == "metorite"
-    assert fv["name"] == "Field visits" and fv["summary"]
+def test_the_lock_holds_exactly_the_pinned_releases() -> None:
+    lock = bundles.load_lock()
+    held = {(lid, ver): e.get("manifest_hash") for lid, vers in lock.items() for ver, e in vers.items()}
+    assert held == RELEASED
+
+
+def test_each_listing_serves_its_highest_pinned_version() -> None:
+    assert "field-visits" in LISTINGS  # MKT-1 lists field-visits (section 5.1)
+    assert set(LISTINGS) == {lid for lid, _ in RELEASED}
+    for item in reg.list_listings():
+        pinned = [v for lid, v in RELEASED if lid == item["id"]]
+        assert item["version"] == max(pinned, key=bundles.parse_version)
+        assert item["publisher"] == "metorite" and item["summary"]
+        assert item["name"] == reg.get_template(item["id"])["name"]
+
+
+def test_the_test_names_each_store_file() -> None:
+    names = {p.name for p in STORE.glob("*.json")}
+    assert names == set(STORE_FILES)
+
+
+def _copy_store(tmp_path, monkeypatch) -> Any:
+    import shutil
+
+    shutil.copytree(STORE, tmp_path / "store", ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(bundles, "STORE_DIR", tmp_path / "store")
+    return tmp_path / "store"
+
+
+def test_a_duplicate_key_in_a_store_file_is_refused(tmp_path, monkeypatch) -> None:
+    store = _copy_store(tmp_path, monkeypatch)
+    lock = (store / "versions.lock.json").read_text(encoding="utf-8")
+    bogus = '"1.0.0": {"manifest_hash": "0", "components": [], "deprecated": []}, "1.0.0"'
+    (store / "versions.lock.json").write_text(lock.replace('"1.0.0"', bogus, 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate key"):
+        bundles.registry_errors()
+
+
+def test_a_duplicate_key_in_a_template_is_refused(tmp_path) -> None:
+    path = tmp_path / "x.json"
+    path.write_text('{"id": "a", "id": "b"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate key"):
+        bundles.read_json(path)
+
+
+def test_a_listing_file_with_another_spelling_is_refused(tmp_path, monkeypatch) -> None:
+    store = _copy_store(tmp_path, monkeypatch)
+    (store / "field-visits.json").write_text((store / "field_visits.json").read_text(encoding="utf-8"),
+                                             encoding="utf-8")
+    errors = bundles.registry_errors()
+    assert any("field-visits.json" in e and "field_visits.json" in e for e in errors), errors
 
 
 def test_each_listing_has_a_version_and_a_lock_hash() -> None:
@@ -95,8 +160,9 @@ def test_list_listings_is_plain_json_in_gallery_order_and_fresh() -> None:
     order = [t for t in reg.TEMPLATE_IDS if t in LISTINGS]
     assert [x["id"] for x in listed] == order
     json.dumps(listed)
+    before = copy.deepcopy(listed[0]["locked"])
     listed[0]["locked"].append("nav")
-    assert reg.list_listings()[0]["locked"] == []
+    assert reg.list_listings()[0]["locked"] == before
     assert bundles.lock_entry("nope", "1.0.0") is None
     assert bundles.lock_entry(None, "1.0.0") is None
 
@@ -171,7 +237,7 @@ def test_rule_2_a_version_lower_than_a_released_one_fails() -> None:
     assert any("lower than the released 1.1.0" in e for e in errors), errors
 
 
-@pytest.mark.parametrize("bad", ["1.0", "v1.0.0", "01.0.0", "1.0.0-beta", 1])
+@pytest.mark.parametrize("bad", ["1.0", "v1.0.0", "01.0.0", "1.0.0-beta", 1, "1.0.0\n", "1.0.1" + chr(0x0660)])
 def test_rule_2_a_version_must_be_semantic(bad: object) -> None:
     listings, manifests, lock = _one()
     listings["app-a"]["version"] = bad
@@ -227,6 +293,16 @@ def test_a_self_need_is_a_cycle() -> None:
     assert any("A dependency cycle: app-a -> app-a" in e for e in errors), errors
 
 
+def test_a_cycle_through_extends_fails() -> None:
+    # package_host.md 8.2: `extends` adds a package need of the host.
+    a = _manifest("app-a", extends="app-b")
+    b = _manifest("app-b", needs=["app-a"])
+    files = ({"app-a": _listing(), "app-b": _listing()}, {"app-a": a, "app-b": b},
+             {"app-a": {"1.0.0": _entry(a)}, "app-b": {"1.0.0": _entry(b)}})
+    errors = bundles.check_registry(*files, [])
+    assert any(e.startswith("A dependency cycle: app-a -> app-b -> app-a") for e in errors), errors
+
+
 def test_a_one_way_need_and_a_need_of_a_system_package_pass() -> None:
     assert bundles.check_registry(*_pair(["app-b", "crm"], []), []) == []
 
@@ -250,6 +326,7 @@ def test_a_preset_installs_a_needed_listing_first() -> None:
     ([_preset(["nope"])], "unknown listings"),
     ([_preset(["app-a", "app-a"])], "more than once"),
     ([_preset([])], "one listing or more"),
+    ([_preset([["app-a"]])], "must be listing ids"),
     ([_preset(["app-a"], name="")], "`name` must be text"),
     ([_preset(["app-a"]), _preset(["app-b"])], "not unique"),
 ])

@@ -17,7 +17,6 @@ is a listing. ``bundles.py`` reads the store files, and
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 from typing import Any
 
@@ -44,8 +43,9 @@ class TemplateInfo(dict[str, Any]):
 
 
 def _load(template_id: str) -> dict[str, Any]:
-    path = _DIR / f"{template_id.replace('-', '_')}.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    from acb_common.studio_templates.bundles import read_json  # refuses a duplicate key
+
+    return read_json(_DIR / f"{template_id.replace('-', '_')}.json")
 
 
 def get_template(template_id: object) -> dict[str, Any] | None:

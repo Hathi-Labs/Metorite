@@ -41,6 +41,7 @@ __all__ = [
     "load_lock",
     "lock_entry",
     "parse_version",
+    "read_json",
     "registry_errors",
 ]
 
@@ -59,7 +60,8 @@ _TEXT_KEYS = ("publisher", "category", "description", "support", "data_statement
 #: Stage 1 lists first-party apps only (D207.3).
 STAGE_1_PUBLISHER = "metorite"
 
-_VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+#: ASCII digits only: ``\d`` also takes other scripts, and ``$`` takes an end of line.
+_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 #: The top-level keys that have their own component keys (section 9.2). Each
 #: other top-level key of a manifest is one component, ``top:<key>``.
@@ -70,15 +72,31 @@ def _file_name(listing_id: str) -> str:
     return f"{listing_id.replace('-', '_')}.json"
 
 
-def _read(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def read_json(path: Path) -> Any:
+    """The JSON of a registry file. A duplicate key raises ``ValueError``.
+
+    Plain ``json.loads`` keeps the last value of a duplicate key. So a second
+    ``"1.0.0"`` entry in the lock file could hide the released hash."""
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicate_keys)
+
+
+_read = read_json
 
 
 def parse_version(version: object) -> tuple[int, int, int] | None:
     """The three numbers of a semantic version such as ``1.0.0``, or None."""
     if not isinstance(version, str):
         return None
-    m = _VERSION_RE.match(version)
+    m = _VERSION_RE.fullmatch(version)
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
 
 
@@ -112,8 +130,13 @@ def component_keys(manifest: Mapping[str, Any]) -> list[str]:
 def _needed_listings(manifest: Mapping[str, Any], listing_ids: set[str]) -> list[str]:
     """The listings that *manifest* needs: ``needs: [{"package": <id>}]`` (section 6.6).
 
-    A need of a package that is not a listing, such as a system package, is no edge."""
+    ``extends`` names a host, and the host is one more package need
+    (``package_host.md`` 8.2). A need of a package that is not a listing, such as
+    a system package, is no edge."""
     out: list[str] = []
+    host = manifest.get("extends")
+    if isinstance(host, str) and host in listing_ids:
+        out.append(host)
     for need in manifest.get("needs") or []:
         pkg = need.get("package") if isinstance(need, dict) else None
         if isinstance(pkg, str) and pkg in listing_ids and pkg not in out:
@@ -274,6 +297,9 @@ def _preset_errors(presets: Any, ids: set[str], edges: Mapping[str, list[str]]) 
         if not isinstance(members, list) or not members:
             errors.append(f"Preset {pid}: `listings` must name one listing or more.")
             continue
+        if not all(isinstance(m, str) for m in members):
+            errors.append(f"Preset {pid}: `listings` must be listing ids.")
+            continue
         if len(members) != len(set(members)):
             errors.append(f"Preset {pid}: a listing shows more than once.")
         unknown = [m for m in members if m not in ids]
@@ -289,12 +315,20 @@ def _preset_errors(presets: Any, ids: set[str], edges: Mapping[str, list[str]]) 
 # --- the files ------------------------------------------------------------
 
 
-def _listing_files() -> dict[str, dict[str, Any]]:
+def _listing_files(errors: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    """The listing files by id. A file whose name is not ``_file_name(id)``, such
+    as ``field-visits.json``, is no listing. It goes to *errors*, so it never
+    hides the real file."""
     out: dict[str, dict[str, Any]] = {}
     for path in sorted(STORE_DIR.glob("*.json")):
         if path.name in (PRESETS_FILE, LOCK_FILE):
             continue
-        out[path.stem.replace("_", "-")] = _read(path)
+        lid = path.stem.replace("_", "-")
+        if path.name != _file_name(lid):
+            if errors is not None:
+                errors.append(f"The store file {path.name} must be named {_file_name(lid)}.")
+            continue
+        out[lid] = _read(path)
     return out
 
 
@@ -338,6 +372,7 @@ def registry_errors() -> list[str]:
     """Each error of the store files on disk. The test holds it empty."""
     from acb_common.studio_templates import get_template
 
-    listings = _listing_files()
+    errors: list[str] = []
+    listings = _listing_files(errors)
     manifests = {lid: get_template(lid) for lid in listings}
-    return check_registry(listings, manifests, load_lock(), list_presets())
+    return errors + check_registry(listings, manifests, load_lock(), list_presets())
