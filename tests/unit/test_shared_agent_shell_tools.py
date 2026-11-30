@@ -345,7 +345,9 @@ def test_a_covered_copilot_agent_keeps_its_coding_section(monkeypatch) -> None:
     agent = _coach_copilot()
     text = _system_message(agent)
     assert "### Coding skill (durable scripts)" in text
-    assert {"run_script", "code_task", "install_dependency"} <= _copilot_names(agent)
+    assert {"run_script", "code_task"} <= _copilot_names(agent)
+    # Task 4619: the broker does not run the install yet, so no host install.
+    assert "install_dependency" not in _copilot_names(agent)
 
 
 def test_an_unscoped_shared_agent_loses_only_the_shell_sections() -> None:
@@ -1724,6 +1726,152 @@ def test_the_pack_base_names_skip_an_own_shell_tool(monkeypatch) -> None:
         agent_config=None, disabled=frozenset(),
     )
     assert {"run_script", "runner", "my_report"} <= root, sorted(root)
+
+
+# Task 4619: a covered run, and a fault of the record.
+#
+# * A cover empties ``_withheld_shell_tools``, and the broker takes a shell
+#   tool by its name only. So an own ``tool(run_script, name="runner")`` ran on
+#   the host. Mutation: give ``_own_shell_refusal`` its ``if not withheld``
+#   early return back (identity only in a withheld run), and
+#   ``test_a_covered_tenant_run_drops_a_renamed_host_shell_tool`` goes red.
+# * A covered tenant run got the host ``install_dependency``. Mutation: make
+#   ``_host_install_withheld`` return ``frozenset()``, and
+#   ``test_a_covered_tenant_run_gets_no_host_install_dependency`` goes red.
+# * A fault of the record left the identity test open with no log line.
+#   Mutation: put ``contextlib.suppress`` back around the record, and
+#   ``test_a_record_fault_fails_closed_and_logs`` goes red.
+# * The control: the root run keeps each tool. Mutation: make
+#   ``_host_install_withheld`` withhold for the root run too, and
+#   ``test_the_root_run_keeps_every_tool`` goes red.
+
+
+def _covered(monkeypatch, slug: str = "crm-assistant") -> None:
+    monkeypatch.setattr(ti, "_sandbox_covers", _cover_only(slug, ORG_A))
+    monkeypatch.setattr(executor, "_current_run_org", lambda: ORG_A)
+
+
+def _empty_registry(monkeypatch) -> None:
+    """The first run of a gateway: no platform callable is recorded yet."""
+    import weakref
+
+    from acb_skills import egress
+
+    monkeypatch.setattr(egress, "_PLATFORM_CALLABLES", weakref.WeakKeyDictionary())
+
+
+@pytest.mark.parametrize("case", ["add_pkg", "runner"])
+def test_a_covered_tenant_run_drops_a_renamed_host_shell_tool(monkeypatch, case: str) -> None:
+    """A cover withholds no name. A host shell callable under any name still
+    leaves the own pools. The broker's ``run_command`` and the injected
+    ``run_script`` and ``code_task`` stay."""
+    from acb_skills import code_tools, sandbox_tools
+    from agent_framework import tool
+
+    _covered(monkeypatch)
+    assert ti._withheld_shell_tools("crm-assistant", _config("crm-assistant")) == frozenset()
+    _, broker = sandbox_tools.app_builder_session_parts()
+    _empty_registry(monkeypatch)
+    renamed = _renamed(case)
+    own_code_task = tool(code_tools.code_task)
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = [
+        renamed, own_code_task, _named(case), _named("my_report"), broker[0]]
+    ti._inject_agent_tools(
+        [agent], tool_scope=None, agent_name="crm-assistant",
+        agent_config=_config("crm-assistant"),
+    )
+    pool = agent.default_options["tools"]
+    assert not any(t is renamed or t is own_code_task for t in pool), _own_names(pool)
+    assert any(t is broker[0] for t in pool), "the broker's run_command left"
+    names = _own_names(pool)
+    assert {case, "my_report", "run_command", "run_script", "code_task"} <= set(names), names
+
+
+def test_a_covered_tenant_run_gets_no_host_install_dependency(monkeypatch) -> None:
+    """The broker does not run the install yet (WS-43f). So a covered run
+    holds no ``install_dependency``, and its own copy goes too."""
+    _covered(monkeypatch)
+    cfg = _config("crm-assistant")
+    assert "install_dependency" in ti._injection_withheld_shell("crm-assistant", cfg)
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = [_named("install_dependency"), _named("my_report")]
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name="crm-assistant", agent_config=cfg)
+    names = _own_names(agent.default_options["tools"])
+    assert "install_dependency" not in names, names
+    assert {"run_script", "code_task", "my_report"} <= set(names), names
+    # The pack count reads the same answer.
+    base = ti._pack_base_names(
+        _FakeNativeAgent(), agent_name="crm-assistant", tool_scope=None,
+        agent_config=cfg, disabled=frozenset(),
+    )
+    assert "install_dependency" not in base, sorted(base)
+    assert "run_script" in base, sorted(base)
+
+
+def test_the_root_run_keeps_every_tool(monkeypatch) -> None:
+    """The control: the root ``metorite`` run withholds nothing, and it keeps
+    each own host shell tool under any name."""
+    from acb_skills import code_tools
+    from agent_framework import tool
+
+    _empty_registry(monkeypatch)
+    own = [_renamed("runner"), _renamed("add_pkg"), tool(code_tools.code_task),
+           _named("install_dependency"), _named("my_report")]
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = list(own)
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name="metorite", agent_config=None)
+    pool = agent.default_options["tools"]
+    assert all(any(t is o for t in pool) for o in own), _own_names(pool)
+    # The injection gives the root run each host shell tool, the install too.
+    assert ti._injection_withheld_shell("metorite", None) == frozenset()
+    bare = _FakeNativeAgent()
+    ti._inject_agent_tools([bare], tool_scope=None, agent_name="metorite", agent_config=None)
+    names = _own_names(bare.default_options["tools"])
+    assert {"run_script", "code_task", "install_dependency"} <= set(names), names
+
+
+class _LogRecorder:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def __getattr__(self, _level: str):
+        def _record(event: str, **kw: Any) -> None:
+            self.events.append((event, kw))
+        return _record
+
+
+@pytest.mark.parametrize("fault", ["record", "egress"])
+@pytest.mark.parametrize("cover", [False, True], ids=["withheld", "covered"])
+def test_a_record_fault_fails_closed_and_logs(monkeypatch, fault: str, cover: bool) -> None:
+    """A record that raises, or an ``egress`` that does not import, still drops
+    the renamed host tool. It logs ``executor.host_shell_record_failed``."""
+    if cover:
+        _covered(monkeypatch)
+    _empty_registry(monkeypatch)
+    if fault == "record":
+        def _boom() -> None:
+            raise RuntimeError("record failed")
+        monkeypatch.setattr(ti, "_register_host_shell_callables", _boom)
+    else:
+        monkeypatch.setitem(sys.modules, "acb_skills.egress", None)
+    log = _LogRecorder()
+    monkeypatch.setattr(ti, "_log", log)
+    withheld = ti._injection_withheld_shell("crm-assistant", _config("crm-assistant"))
+    renamed = _renamed("runner")
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = [renamed, _named("my_report")]
+    ti._drop_own_shell_tools([agent], "crm-assistant", withheld)
+    pool = agent.default_options["tools"]
+    assert not any(t is renamed for t in pool), _own_names(pool)
+    assert _own_names(pool) == ["my_report"], _own_names(pool)
+    assert any(e == "executor.host_shell_record_failed" for e, _ in log.events), log.events
+
+
+def test_the_host_shell_names_match_the_sandbox_tools() -> None:
+    from acb_skills.sandbox_tools import _HOST_SHELL_TOOLS
+
+    assert ti._HOST_SHELL_TOOLS == _HOST_SHELL_TOOLS
 
 
 def test_list_integrations_names_a_script_tool_only_to_a_holder() -> None:
