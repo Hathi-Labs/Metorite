@@ -224,6 +224,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · SEM-14 waits for D-CSY-1 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
+| WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
 | WS-SND | **Sound cues**: a few tasteful sounds for an email sent or arrived, the agent needs me, new in My Day, and a reminder (D210) | 🟢 active · M2 | `workbench/control_plane/DESIGN_SYSTEM.md` §4c and `specs/proactive_reach.md` §8.4, planned (SND-0, task 2864) | Metorite: epic 2862 (My Day), SND-P to SND-7 = tasks 2863 to 2872 · flag `NEXT_PUBLIC_SOUND_CUES`, default OFF |
 | WS-FO | **Front office apps** (D241) | 🟢 active · M2 | `specs/front_office_apps.md` | epic 4425 · task 4414 |
@@ -5815,6 +5816,8 @@ D160 and D161 left these six questions open, and the build ran on a working defa
 
 Fence: none new. The fences of `project_alignment.md` §13 and `proactive_agent.md` bind the slices that build these answers. Advisory.
 
+⚠️ *Amended by D240 (2026-11-30): point 5 holds for tier S and People Review only where D240.4 says so.*
+
 ### D193 — AI Studio builds in a full-page IDE: "Build it" opens it, and Mira works on that one app (2026-11-06)
 
 The owner tried Studio → "Build it" on production on 2026-11-06. The owner expected a contained build experience, like VS Code or the old Command Center App Workshop, and not a chat in the side panel. The old Workshop agent no longer runs (D84, D92), so the IDE is built on the manifest packages of D146.1. Owner spec: `specs/ai_studio.md` §6.3 and rows G3a, G3b, G3c and G5. Metorite: task 1188.
@@ -5914,6 +5917,8 @@ The owner accepted the recommendation of the plan audit session on 2026-11-08, i
 **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-08, branch `mt-e634d840-sh0-setup-health` held D196, and the box worktree `wt-civ23-box-runners` held D198.
 
 Fence: none new. Names in this record resolve under `tests/unit/test_doc_names_resolve.py`. The rules stay advisory until WM-5, SW-21 and WM-2 build their tests (R7).
+
+⚠️ *Amended by D240 (2026-11-30): a Goal may hold measures, have a period and belong to a team. Point 2 still refuses a check-in record.*
 
 ### D200 — A small, low-risk screen change merges after the captures, and the owner reviews it afterwards (2026-11-08)
 
@@ -6664,6 +6669,30 @@ Owner decision, 2026-11-29 at 20:48 UTC, on task 4346, answer `d44d9e1d`. The ow
 This decision flips no flag. The read routes and the bell of the named person stay dark behind `AGENT_QUESTIONS_ORGS`. The field `for` and its check stay live.
 
 Fence: `tests/unit/test_agent_ask_for_r8.py` (AP-16). `tests/unit/test_decision_ids.py` fails when two D239 entries exist.
+
+### D240 — People intelligence: the owner accepts tiers A, B and C, and tier S as a pilot, with the recommended answer to each of PPL-Q1 to PPL-Q16 (DECIDED, 2026-11-30)
+
+Owner decision, 2026-11-30, about 07:35 UTC, in chat. Board: **WS-PPL**, epic 3872. Owning spec: `specs/people_intelligence.md` §11. The owner chose the recommendation of the spec each time.
+
+```text
+"with your recommendations for all"
+"go ahead with recomendations"
+```
+
+1. **D240.1 (PPL-Q1 to PPL-Q4, tier A).** A Goal holds 1 to 5 measures. A Goal has a period of month, quarter or year, in 3 levels. A weekly goal is the cycle goal of a weekly Cycle. A Goal may belong to one team (`org_group`). A manual measure gets its number from one My Day card for each period, with one field.
+2. **D240.2 (PPL-Q5 to PPL-Q8, tier B).** The score line is B-2: facts about work and human ratings, with no machine score. Nobody reads another member's mailbox. Personal GitHub is allowed on the terms of §5.8. The org picks the review scale, and written reviews only is the default.
+3. **D240.3 (PPL-Q9 to PPL-Q11, tier C).** Outside agents are allowed, with scope off by default. India comes first. EU, California and New York staff wait for a legal review. A legal review comes before tier B, S or C reaches a customer, which means before rung 4. This is a plan only. The spend stays the owner's act when it comes.
+4. **D240.4 (PPL-Q12 to PPL-Q16, tier S).** Tier S runs as a pilot. A measure may belong to one person. It is a personal target in a scorecard that the person and the lead agree. A sales team plays the pilot season, and the owner names the team before the season starts. A person's target is a `pm_goal_measures` row, unless CRM-I2 builds `crm_targets` first. The streak is dropped and the win moment stays.
+
+**Amendments.**
+
+- D240.1 amends D199.2. A Goal may hold measures, have a period and belong to a team. D199.2 still refuses a check-in record and the words "key result" and "OKR" for a member.
+- D240.4 amends D192.5 for tier S and for the People Review surface of tier B only. Every other surface keeps "no score for any person".
+- D240.4 amends the answer to UX-Q1 (`crm_platform.md` §19.4). CRM-X7, the private streak, is dropped. CRM-X6, the win moment, stays.
+
+**What does not change.** No slice dispatches before its own board task exists. Each tier ships behind its flag, default off, and `PEOPLE_REVIEW_ORGS` and `PEOPLE_GAME_ORGS` start empty. A member or role write always asks a person.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D240 entries exist. The other points are advisory until their rows build. Each row names its fence.
 
 ### D241 — Front office apps: a clinic keeps its medical records in Metorite, the Clinic preset includes the patient record, and WS-FO plans the first App Store apps and workflow parity (2026-11-30)
 

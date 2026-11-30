@@ -29,7 +29,14 @@ spec only.**
 other agent repo that declares deps does not load, and that includes each
 GitHub repo. A skill repo that declares deps is skipped, and its agent loads
 without it. The loader still imports the `agents.py` of a tenant repo in the
-gateway. The self-heal install of task 3848 has no gate yet (task 4375).
+gateway. Only the root `metorite` run gets the self-heal install (tasks
+3848 and 3856), and the install takes wheels only (task 4375).
+
+**Task 4375 is built (2026-11-30, §7.9).** The self-heal install takes
+wheels only, so no `setup.py` runs on the host. The load-time install reads
+the dep files of the first-party source, not of the copy that the gate read.
+A run that withholds the shell tools also loses a platform host shell tool
+under another name. The pack count does not hold an own shell tool.
 
 **WS-43h (app-builder on the MAF harness, task 2280) is built and dark
 (2026-11-08).** With `app_builder:<org>` in `MAF_CODING_SCOPE`, the factory
@@ -1490,11 +1497,36 @@ owner kept delegation (§16.3).
 - `list_integrations` names `run_script` or `code_task` only to a run that
   holds one (`write_artifact.run_holds_tool`). Its description names neither.
 
-What these do not reach: MCP tools and the tools of a context provider are
-in no slot of `_tool_pool_slots`. The loader still installs the declared dependencies of
-an agent repo at load time, with wheels only (BO-7). That runs inside the
-load, before the executor binds the D85 flags for the run. The
-model does not choose those packages.
+**Task 4375 (2026-11-30) closes four gaps that the reviews of tasks 3850 and
+3856 found.**
+
+- **Wheels only for the self-heal.** `dep_tools.install_dependency` builds its
+  uv command with `only_binary=True`, so it carries `--only-binary :all:`. An
+  sdist runs its `setup.py` when uv builds it, and a wheel only unpacks. No
+  first-party agent declares a dep that needs a source build.
+- **The install reads what the gate read.** The gate compares the dep files
+  of the working copy with the first-party source. No lock holds the copy
+  after that. So `_install_agent_deps` reads the dep files of the source
+  (`dep_dir`), which `ProtectSystem=strict` makes read-only. A write to the
+  copy after the gate does not reach uv.
+- **A renamed host shell tool.** `_tool_injection._own_shell_refusal` also
+  refuses an own tool of any name whose callable is a platform host shell
+  callable (`egress._platform_owned`). So `tool(install_dependency,
+  name="add_pkg")` leaves a withheld run. The test records the three host
+  callables first. So it also sees them on the first run of a process.
+- **The pack count.** `_pack_base_names` applies the same refusal to the own
+  pools, so an own `run_script` takes no place in the base count.
+
+What these do not reach, and who owns it:
+
+- MCP tools and the tools of a context provider are in no slot of
+  `_tool_pool_slots`.
+- A repo's stdio MCP server runs as a process on the host. SBX owns it.
+- The loader imports the `agents.py` of a tenant repo in the gateway. SBX
+  owns it.
+- An own tool can wrap a host shell callable in a new function. That
+  function is not the platform's callable, so the identity test does not
+  see it. The name test and SBX still apply.
 
 **Fence.** WS43-F23, `tests/unit/test_shared_agent_shell_tools.py`.
 

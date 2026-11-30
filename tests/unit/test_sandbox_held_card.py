@@ -691,7 +691,8 @@ async def test_a_failed_act_shows_the_card_once(door, monkeypatch) -> None:
     """When the gateway does not take an act (409 or 503), the open card comes
     back on the next ask. The watcher does not show it again, and it waits
     one poll step between asks. The batch times out, and nothing runs.
-    Mutation caught: drop the set of failed cards."""
+    Mutation caught: show the card again after the failed act. SBX-5c1 makes
+    the rule wider: ``test_no_card_after_a_failed_act_of_the_run``."""
     monkeypatch.setattr(get_settings(), "sandbox_approval_timeout_seconds", 3)
     acts: list[str] = []
     asks: list[int] = []
@@ -726,6 +727,113 @@ async def test_a_failed_act_shows_the_card_once(door, monkeypatch) -> None:
     assert len(asks) < 150, len(asks)
     assert [e["code"] for e in answer.json()["rows"]] == [
         "sandbox_approval_timeout", "sandbox_approval_timeout"]
+    assert door.ran == []
+
+
+# ── SBX-5c1: no card after a failed act of the run ─────────────────────────
+
+
+async def test_no_card_after_a_failed_act_of_the_run(door, monkeypatch) -> None:
+    """SBX-5c1 done-when 30 (``agent_sandbox.md`` §12.6 decision 9). After
+    the first act that the gateway does not take (here as a 409 or a 503), the
+    watcher asks for no further card of the run: a second batch of the same
+    run shows no card. The watcher still reads results. Each held row gets
+    403 at its deadline, nothing runs, and the report sets
+    ``cards_stopped``, so ``run_tool`` adds :data:`ACT_FAILED_LINE`.
+
+    Mutation caught: show a further card of the run after a 409."""
+    monkeypatch.setattr(get_settings(), "sandbox_approval_timeout_seconds", 2)
+    acts: list[str] = []
+    asks: list[int] = []
+    delivered: list[int] = []
+    real_next = sandbox_held._next_card
+    real_deliver = sandbox_held._deliver_results
+
+    async def failing_act(body: dict[str, Any], member: str) -> bool:
+        acts.append(body["card_id"])
+        return False  # as a 409 or a 503 of the act route
+
+    async def next_card(run_id: str, member: str) -> Any:
+        asks.append(len(acts))
+        return await real_next(run_id, member)
+
+    async def deliver(run_id: str, member: str, report: Any) -> None:
+        delivered.append(len(acts))
+        await real_deliver(run_id, member, report)
+
+    monkeypatch.setattr(sandbox_held, "_act", failing_act)
+    monkeypatch.setattr(sandbox_held, "_next_card", next_card)
+    monkeypatch.setattr(sandbox_held, "_deliver_results", deliver)
+    queue: asyncio.Queue = asyncio.Queue()
+    seen: list[dict[str, Any]] = []
+    stop = asyncio.Event()
+    with _run_binding(queue=queue):
+        member = asyncio.create_task(_member_answers(queue, kit.ORG_A, lambda c: ["row-0"],
+                                                     seen))
+        watcher = asyncio.create_task(sandbox_held.watch_held(RUN, THREAD, stop=stop,
+                                                              poll_s=0.05))
+        first = await asyncio.wait_for(_start_batch(door.app, TWO_ROWS[:1]), timeout=20)
+        second = await asyncio.wait_for(_start_batch(door.app, TWO_ROWS[1:]), timeout=20)
+        stop.set()
+        report = await asyncio.wait_for(watcher, timeout=60)
+        member.cancel()
+    shown = [e for e in seen if e.get("name") == "confirmation_requested"]
+    assert len(shown) == 1 and report.shown == 1 and len(acts) == 1
+    assert report.cards_stopped and report.act_failed == 1
+    assert asks and all(n == 0 for n in asks), "an ask for a card after the failed act"
+    assert any(n == 1 for n in delivered), "no read of results after the failed act"
+    for answer in (first, second):
+        rows = answer.json()["rows"]
+        assert [(r["status"], r["code"]) for r in rows] == [
+            (403, "sandbox_approval_timeout")], rows
+    assert door.ran == []
+    assert sandbox_held.ACT_FAILED_LINE == (
+        "An approval of this tool could not be recorded, so it asks for no more "
+        "approvals in this run.")
+
+
+# ── SBX-5c1: no new card after the stop ────────────────────────────────────
+
+
+async def test_no_card_from_an_ask_that_ends_after_the_stop(door, monkeypatch) -> None:
+    """SBX-5c1, third round G2 (``agent_sandbox.md`` §12.6 decision 9). The
+    run command ends while an ask for the next card is in flight. The ask
+    gives back a card after *stop* is set. The watcher shows no card: the
+    run step caps its wait on the cards that the watcher showed, and this
+    card is not one of them. The row ends with 403 at its deadline, and
+    nothing runs.
+
+    Mutation caught: drop the check of *stop* after ``_next_card``."""
+    monkeypatch.setattr(get_settings(), "sandbox_approval_timeout_seconds", 2)
+    real_next = sandbox_held._next_card
+    stop = asyncio.Event()
+    given: list[str] = []
+
+    async def next_card(run_id: str, member: str) -> Any:
+        card = await real_next(run_id, member)
+        if card is not None:
+            # The command ends while this ask is in flight.
+            stop.set()
+            given.append(str(card["card_id"]))
+        return card
+
+    monkeypatch.setattr(sandbox_held, "_next_card", next_card)
+    queue: asyncio.Queue = asyncio.Queue()
+    seen: list[dict[str, Any]] = []
+    with _run_binding(queue=queue):
+        member = asyncio.create_task(_member_answers(queue, kit.ORG_A, lambda c: ["row-0"],
+                                                     seen))
+        watcher = asyncio.create_task(sandbox_held.watch_held(RUN, THREAD, stop=stop,
+                                                              poll_s=0.05))
+        answer = await asyncio.wait_for(_start_batch(door.app, TWO_ROWS[:1]), timeout=20)
+        report = await asyncio.wait_for(watcher, timeout=30)
+        member.cancel()
+    assert len(given) == 1, "the ask did not give a card"
+    shown = [e for e in seen if e.get("name") == "confirmation_requested"]
+    assert shown == [] and report.shown == 0 and report.last_deadline == 0.0
+    rows = answer.json()["rows"]
+    assert [(r["status"], r["code"]) for r in rows] == [
+        (403, "sandbox_approval_timeout")], rows
     assert door.ran == []
 
 
