@@ -31,8 +31,31 @@
 # It tests COMMITS, as CI does. Uncommitted changes are not tested.
 # It is not the merge gate. pr-check on GitHub still is.
 # One-time setup: bash scripts/ci_pc/setup.sh
+#
+# SW-116b (task 4223): it reports a `ci_local` job under the run of the session
+# on the Agents map: `queued` when it knows the commit, `running` when the
+# suite starts, then `passed` or `failed` when it exits. The job id is
+# ci_local:<sha>. The run comes from METORITE_RUN_ID. With none, it reports
+# nothing. A failed report never changes the output or the exit code
+# (scripts/report_job_lib.sh). Fence: tests/unit/test_report_job_wrappers.py.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=report_job_lib.sh
+. scripts/report_job_lib.sh 2>/dev/null || report_job() { :; }
+CI_JOB=""   # the job id, once the commit is known
+tmp="" bref=""
+# One trap for every exit: the bundle files, then the end of the job.
+on_exit() {
+  local rc=$?
+  [ -n "$tmp" ] && rm -f "$tmp"
+  [ -n "$bref" ] && git update-ref -d "$bref" 2>/dev/null
+  if [ -n "$CI_JOB" ]; then
+    if [ "$rc" = 0 ]; then report_job ci_local "$CI_JOB" passed "local CI"
+    else report_job ci_local "$CI_JOB" failed "local CI"; fi
+  fi
+  return "$rc"
+}
+trap on_exit EXIT
 DISTRO=metorite-ci
 CI_HOME="${CI_HOME:-ci@metorite-home}"
 CI_HOME_PORT="${CI_HOME_PORT:-2222}"
@@ -102,6 +125,8 @@ esac
 echo "local CI lane: $lane"
 
 sha="$(git rev-parse "$ref")"
+CI_JOB="ci_local:$sha"
+report_job ci_local "$CI_JOB" queued "local CI"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || \
   echo "⚠️  Uncommitted changes are NOT in this run. It tests ${sha:0:9}."
 
@@ -118,8 +143,7 @@ if ! git merge-base --is-ancestor "$sha" origin/main; then
   # "reference is not a tree" (2026-11-03).
   tag="${sha:0:12}-$$"
   bref="refs/ci-local/$tag"
-  tmp="$(mktemp)"
-  trap 'rm -f "$tmp"; git update-ref -d "$bref" 2>/dev/null' EXIT
+  tmp="$(mktemp)"   # on_exit removes it and the ref
   git update-ref "$bref" "$sha"
   git bundle create -q "$tmp" "$bref" --not origin/main
   w bash -c "cat > ~/inbox-$tag.bundle" < "$tmp"
@@ -141,6 +165,7 @@ for v in CI_LANE_LOCK CI_SELECT_BASE CI_SHARD_GB CI_FIXED_GB CI_OTHER_GB; do
   [ -n "${!v:-}" ] && tune+="export $v=$(printf %q "${!v}")"$'\n'
 done
 rc=0
+report_job ci_local "$CI_JOB" running "local CI"
 w bash -lc "$tune$(cat scripts/ci_pc/slots.sh scripts/ci_pc/remote_run.sh)
 ci_remote_run $sha$args" || rc=$?
 if [ "$lane" = home ]; then

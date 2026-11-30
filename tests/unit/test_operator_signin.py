@@ -1872,3 +1872,155 @@ def test_a_pin_written_in_mixed_case_still_admits(otp_client, eng, issuer):
 
     issuer["serve"](_otp(person))
     assert _signin(otp_client).status_code == 403
+
+
+# ── AROH-5 (task 4242): a Google ID token instead of Supabase ───────────────
+#
+# Aroh has no Supabase. With `OPERATOR_TOKEN_SOURCE=google` the console's
+# server posts a Google ID token, and the Console checks it against Google's
+# keys. These tests run the WHOLE route on a real Postgres: the bootstrap,
+# `admit`, the session row and the audit line. The key server is a fake that
+# serves a test RSA key in Google's JWKS shape (`_google_id_tokens.py`).
+
+from tests.unit import _google_id_tokens as gid  # noqa: E402
+
+
+@pytest.fixture
+def id_token_box(monkeypatch, _scratch_db):
+    """A console with the Google token source, and NO Supabase at all."""
+    from customer_console import operator_google
+
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", SHARED)
+    monkeypatch.setenv("CUSTOMER_CONSOLE_INTERNAL_TOKEN", INTERNAL)
+    monkeypatch.delenv("OPERATOR_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("OPERATOR_SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.setenv("OPERATOR_TOKEN_SOURCE", "google")
+    monkeypatch.setenv("OPERATOR_GOOGLE_CLIENT_ID", gid.CLIENT_ID)
+    monkeypatch.setenv("OPERATOR_SIGNIN_PROVIDER", "google")
+    monkeypatch.setenv("OPERATOR_GOOGLE_HD", HD)
+    monkeypatch.setenv("OPERATOR_STAFF_DOMAINS", DOMAIN)
+    monkeypatch.delenv("OPERATOR_BOOTSTRAP_EMAIL", raising=False)
+    monkeypatch.delenv("OPERATOR_ADMISSION_MODE", raising=False)
+    monkeypatch.delenv("OPERATOR_ALLOW_EMAIL_OTP", raising=False)
+
+    key = gid.new_key()
+    server = gid.KeyServer(gid.jwk_of(key))
+    monkeypatch.setattr("httpx.get", server)
+    operator_google.KEYS.clear()
+
+    from customer_console.main import app
+
+    def token(email: str, **overrides) -> str:
+        return gid.mint(key, gid.claims(email=email, **dict({"hd": HD}, **overrides)))
+
+    yield {"client": TestClient(app), "token": token, "server": server, "key": key}
+    operator_google.KEYS.clear()
+
+
+def test_a_google_id_token_signs_a_registered_operator_in(id_token_box, eng):
+    box = id_token_box
+    email = _email()
+    _register(eng, email, role="admin")
+
+    r = _signin(box["client"], box["token"](email))
+    assert r.status_code == 200, r.text
+    assert r.json()["operator"]["email"] == email
+    listed = box["client"].get("/operators", headers=_auth(r.json()["token"]))
+    assert listed.status_code == 200, listed.text
+    # The box asked Google's key server and nobody else.
+    assert box["server"].calls == [
+        "https://www.googleapis.com/oauth2/v3/certs"
+    ]
+
+
+def test_the_google_sub_becomes_the_directory_subject(id_token_box, eng):
+    box = id_token_box
+    email = _email()
+    _register(eng, email)
+    assert _signin(box["client"], box["token"](email, sub="google-sub-42")).status_code == 200
+    with eng.begin() as conn:
+        subject = conn.execute(
+            text("SELECT directory_subject FROM operator WHERE email = :e"),
+            {"e": email},
+        ).scalar()
+    assert subject == "google-sub-42"
+
+
+def test_a_google_token_from_another_workspace_is_403(id_token_box, eng):
+    box = id_token_box
+    email = _email()
+    _register(eng, email)
+    r = _signin(box["client"], box["token"](email, hd="evil.example"))
+    assert r.status_code == 403, r.text
+
+
+def test_a_google_account_outside_any_workspace_is_403(id_token_box, eng):
+    """D70.3: a Gmail-style account carries no ``hd``, so no directory."""
+    box = id_token_box
+    email = _email()
+    _register(eng, email)
+    r = _signin(box["client"], box["token"](email, hd=gid.DROP))
+    assert r.status_code == 403, r.text
+
+
+@pytest.mark.parametrize("bad", [
+    {"aud": gid.OTHER_CLIENT_ID, "azp": gid.OTHER_CLIENT_ID},
+    {"email_verified": False},
+    {"iss": "https://evil.example"},
+])
+def test_a_google_token_we_do_not_trust_is_401(id_token_box, eng, bad):
+    box = id_token_box
+    email = _email()
+    _register(eng, email)
+    r = _signin(box["client"], box["token"](email, **bad))
+    assert r.status_code == 401, r.text
+
+
+def test_a_token_signed_by_another_key_is_401(id_token_box, eng):
+    box = id_token_box
+    email = _email()
+    _register(eng, email)
+    forged = gid.mint(gid.new_key(), gid.claims(email=email, hd=HD))
+    assert _signin(box["client"], forged).status_code == 401
+
+
+def test_a_google_token_bootstraps_only_inside_the_directory(
+    id_token_box, eng, monkeypatch
+):
+    """The one-time bootstrap still reads the directory claim (D64.1)."""
+    box = id_token_box
+    _empty_registry(eng)
+    owner = _email()
+    monkeypatch.setenv("OPERATOR_BOOTSTRAP_EMAIL", owner)
+
+    outside = _signin(box["client"], box["token"](owner, hd="evil.example"))
+    assert outside.status_code == 403
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM operator")).scalar() == 0
+
+    inside = _signin(box["client"], box["token"](owner))
+    assert inside.status_code == 200, inside.text
+    assert inside.json()["operator"]["role"] == "admin"
+
+
+def test_a_google_box_with_no_client_id_is_503(id_token_box, eng, monkeypatch):
+    monkeypatch.delenv("OPERATOR_GOOGLE_CLIENT_ID")
+    box = id_token_box
+    r = _signin(box["client"], box["token"](_email()))
+    assert r.status_code == 503
+    assert "OPERATOR_GOOGLE_CLIENT_ID" in r.json()["detail"]
+
+
+def test_a_google_box_left_on_azure_is_503(id_token_box, eng, monkeypatch):
+    monkeypatch.setenv("OPERATOR_SIGNIN_PROVIDER", "azure")
+    monkeypatch.setenv("OPERATOR_ENTRA_TENANT_ID", TENANT)
+    box = id_token_box
+    r = _signin(box["client"], box["token"](_email()))
+    assert r.status_code == 503
+    assert "OPERATOR_SIGNIN_PROVIDER" in r.json()["detail"]
+
+
+def test_an_unknown_token_source_is_503(id_token_box, eng, monkeypatch):
+    monkeypatch.setenv("OPERATOR_TOKEN_SOURCE", "auth0")
+    box = id_token_box
+    assert _signin(box["client"], box["token"](_email())).status_code == 503

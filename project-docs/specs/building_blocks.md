@@ -58,7 +58,7 @@ Each block has one seam and one owner spec. A second implementation of a block i
 | **Time** | Events and reminders that are not to-dos | `calendar_entries` (V `331_calendar_entries.sql`), `reminders` (V `307_reminders.sql`) | Calendar, booking (P 2680) | A booking event is a calendar entry |
 | **Files** | Every stored file | `artifacts` and its one writer (V `268_artifacts.sql`, `acb_memory/artifacts.py`). `artifact_management.md` (D162) | Chat, Knowledge (P 2718), email bodies (P 2646), WhatsApp media, Studio file fields | An app table holds a join, never bytes |
 | **Knowledge and retrieval** | Company facts that people and agents read | `gateway/retrieval/` (V `company.py`, `sources.py`). `visible_pages_clause` (V `routes/knowledge/core.py`). `knowledge_base.md` §20 (D105) | Chat, email, CRM, bots, MCP, Studio | A second read path is a defect (P 2715) |
-| **Memory** | What Metorite keeps about one member, and the terms and rules of the company (D235.3) | Member: `user_settings.assistant_profile` and its one writer (V `acb_common/assistant_profile.py`). `personalization.md` §4 and §20. Org: the boundary table of `memory_architecture.md` §11 | Chat, My Day, Reach, the MCP | One home for each kind of memory (§10). Mem0 is not a store (D132). Fence `test_memory_isolation_r8.py` (P, MEM-14), `test_no_second_memory_store.py` (P, KG-11) |
+| **Memory** | What Metorite keeps about one member, and the terms and rules of the company (D235.3) | Member: `user_settings.assistant_profile` and its one writer (V `acb_common/assistant_profile.py`). `personalization.md` §4 and §20. Org: the boundary table of `memory_architecture.md` §11 | Chat, My Day, Reach, the MCP | One home for each kind of memory (§10). Mem0 is not a store (D132). Fence `test_memory_isolation_r8.py` (V, MEM-14), `test_no_second_memory_store.py` (P, KG-11) |
 | **Channels and conversations** | A message in or out of email, WhatsApp, Slack or a phone | The shared transport per provider (V `routes/whatsapp/transport/*`, `routes/email/transport/*`). `whatsapp_message_manager.md` | Email, My WhatsApp, team channels (P 2442), bots | One adapter per provider. See D205.8 |
 | **Workflows and automation** | A trigger, steps and approvals | The workflow engine (V `routes/workflows/scheduler.py`, `engine/*`). The capped headless turn (V `jobs/unattended.py`). `workflows_app.md` (D6), `proactive_agent.md` | CRM rules (P 2744), nudges (P 2763), Studio apps, bots | No second scheduler. A watch is a template |
 | **Actions and the door** | One typed capability of an app, with a class A, B, C or X | App manifests (V `acb_common/app_manifests/base.py`). The Studio action catalog (V `routes/studio/actions.py`). `external_agent_access.md` §19 (D136) | Mira, the MCP, Studio views, workflows, bots | Four MCP tools serve every app. See D205.9 |
@@ -127,6 +127,12 @@ The run answers from Knowledge pages with the `customer-safe` audience (P 2725).
 ### 4.1 Custom objects and fields
 
 - An admin adds fields to a built-in record. Projects keeps `pm_custom_fields` (V). The CRM keeps `crm_field_defs` (V). A package adds fields through `package_field_value` (V).
+- **The field-store rule (D238.3).** One rule picks the store of a new field. The builder follows it and names the store on its plan card (P 4362).
+  1. An admin adds a field to a built-in record in the settings of that app. It goes in the store of that app: `pm_custom_fields` or `crm_field_defs`.
+  2. A package or a preset adds a field to a built-in record. It goes in `package_field_value`, through `contributes.fields` (`package_host.md` §8.3).
+  3. A new record kind is a Studio object. So is a file, a link to another record or a list of items, because a field extension refuses those types (PKG-13). The object links to the record, and a panel shows it there (`package_host.md` §8.5).
+  4. `app_data` holds the storage of a code-format app only (`ai_studio.md` L2).
+  A merge of the stores of rows 1 and 2 stays a later decision. Fence: advisory until the eval cases of task 4362 exist.
 - An admin or a builder adds a new object. A new object is a Studio object (D205.5). It gets fields, rules, state machines, formulas, views, door ops and chat tools.
 - Every field uses one type vocabulary and one value check (V `studio_fields.py`).
 - Records link through one association table with labels (P 2734).
@@ -141,8 +147,11 @@ A preset is a set of packages, settings, templates and setup items. It is data, 
 | **Manufacturer** | Inventory, procurement and MRP-lite apps, a deliveries project for won deals, AMC renewals | P Studio K3, K4. P 2783, 2754 |
 | **Agency** | Projects with phases, time as a typed field (D197.3), deal to project, client knowledge spaces | P 2755, 2716 |
 | **Installer** | Field visits app, site photos, a job hand-off from a won deal, warranty fields on a deal | P Studio §3.6 example, P 2368, 2783 |
+| **Software team** | An intake project with the Bug and Ticket types, the triage verdict, the GitHub connection with issues, a public report page, the factory line on the Agents map, the agent kit and its factory protocol (`software_factory.md`, D237) | P 4305 |
 
 A preset never adds a table. It installs packages and fills settings.
+
+**A preset may name the core records of the CRM (D238.6).** For example, Contacts reads "Patients" in a clinic. The names go in `crm_settings.labels` through `PUT /crm/settings/labels` (CRM-Z10g, V). The ids, the slugs, the door ops and the tool names stay. Every surface and the chat show the names (P 4358, 4359, 4360). Mirror mode keeps the names of the source.
 
 ### 4.3 Standard apps and AI Studio apps
 
@@ -234,7 +243,7 @@ Before you add a table, a registry, a manifest, a queue, an engine or a spec, do
 | Credentials out of the environment | `tests/unit/test_integration_env_scoping.py` | V |
 | One sound player | `src/lib/shell/soundSeam.test.ts` (SND-1, task 2865) | P |
 | The cohesion map (§10) names a fence for each row, or says advisory | `tests/unit/test_cohesion_map.py` | V |
-| One memory boundary: no org reads another org's memory, and no member reads another member's concerns | `tests/unit/test_memory_isolation_r8.py` (MEM-14) | P |
+| One memory boundary: no org reads another org's memory, and no member reads another member's concerns | `tests/unit/test_memory_isolation_r8.py` (MEM-14) | V |
 | One nudge router: no step reaches a person who cannot open the record | `tests/unit/test_nudge_route_r8.py` (LOOP-30) | P |
 | One contribution point per need | advisory until a fence exists | P |
 | One change-record shape | advisory until a fence exists | P |
@@ -374,8 +383,8 @@ A thing has ONE home. Code that needs it reads it through the seam of that home.
 | **How to do a task**: a procedure that repeats | A Studio skill (`studio_skills`). It may point to a verified query of the model (D-SEM-6), and it never copies one | The meaning model | advisory until a skill lint exists |
 | **New logic as code**: a tool that the chat builds on the fly | A sandbox-built tool, kept as a Studio package (SBX-5, SBX-6, `agent_sandbox.md` §0d) | A second store of source facts. A tool reads a source through the door and the model, and never holds what a field means | advisory until SBX-5 names its fence |
 | **A frequent need**: Excel, PDF, an export | A core tool: `make_document`, `make_spreadsheet` (`chat_parity.md` §6.6). The sandbox covers only the long tail | A sandbox copy of a core tool for one org | advisory |
-| **A member's preferences and concerns** | The member profile: `user_settings.assistant_profile`, with the kind `concern` and its history (`personalization.md` §20) | Studio, the graph, org memory | `test_assistant_profile_r8.py` (V), `test_memory_isolation_r8.py` (P, MEM-14) |
-| **Company terms and rules** | Org memory. `memory_architecture.md` §11.1 gives each kind of term one home | Mem0 (retired, D132) | `test_memory_isolation_r8.py` (P, MEM-14) |
+| **A member's preferences and concerns** | The member profile: `user_settings.assistant_profile`, with the kind `concern` and its history (`personalization.md` §20) | Studio, the graph, org memory | `test_assistant_profile_r8.py` (V), `test_memory_isolation_r8.py` (V, MEM-14) |
+| **Company terms and rules** | Org memory. `memory_architecture.md` §11.1 gives each kind of term one home | Mem0 (retired, D132) | `test_memory_isolation_r8.py` (V, MEM-14) |
 | **Finding things** | `search_company` and its one registry (`gateway/retrieval/`) | A second index | `test_company_search_sources.py` (V) pins the registry. A second index is advisory: a reviewer checks it |
 | **A watch or a risk** | A kind of `finding_contract`, sent by My Day and Reach. A "watch this for me" of a member is a workflow template that emits findings (LOOP-34, which takes AUTO-5 of `proactive_agent.md`) | A second nudge engine | `test_finding_contract.py` (V), `test_shell_feed.py` (V) |
 | **Who gets a nudge** | The block "Roles and reporting lines" of §2: a resolver over the record owner, `org_role`, `group:<slug>` and the reporting line (D12) | A new subject, a score for a person | `test_grant_subject_grammar.py` (V) refuses a new subject. `test_nudge_route_r8.py` (P, LOOP-30). A second resolver is advisory: a reviewer checks it |

@@ -1352,8 +1352,26 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``1d1039e8…ccceacfdac`` and 3.13 ``6adc5684…24884e97d``. This test's own
     # function gave the new pins. This pin needs the diff-reviewer review and
     # the independent verification.
-    (3, 12): "dacf7efb175855183fd33ca7983181a336ed5f46e78d469ed89ce8a3d976135c",
-    (3, 13): "91fe1694ea459d9455f403720a81aa56de0f9d33a3cb6c12cd7af31df6da26f1",
+    # SW-77a (2026-11-29, task 1923, agent_coordination.md SW-77a):
+    # `_claim_call` reads the pair against `agent_oauth.BOX_WRITE_ROUTES`. A
+    # box pair needs a connection of credential `box` whose row holds the box
+    # scope, else the coded 403 of the new helper `_box_only` (`box_only`).
+    # Then the nonce and the cap of `_claim_write` with that scope. A row that
+    # holds a box scope reaches no other pair (403 `box_runner_only`). The
+    # pair is the matched template, and the credential and the scopes come
+    # from the connection row, never from the request. The pins before it were
+    # 3.12 ``dacf7efb…3d976135c`` and 3.13 ``91fe1694…f6da26f1``. This test's
+    # own function gave the new pins under CPython 3.12 and 3.13. This pin
+    # needs the diff-reviewer review and the independent verification.
+    # EA-3c-5 (2026-11-29, task 4159): agent_signing gains the helper
+    # `mint_mcp_session_for` (a GIVEN key, the HMAC of `mint_mcp_session`),
+    # and `mint_mcp_session` calls it, so its output is the same. Branch 0
+    # does not change. The pins before it were 3.12 d793cd5f…3bf1ae31 and
+    # 3.13 dd7c026a…62614941. The Opus diff-reviewer (round 2) approved the
+    # change, and the ws-verifier checked the slice. Both digests come from
+    # the steps of this test under CPython 3.12.16 and 3.13.18.
+    (3, 12): "2a6509e1fd99c8708d7650fd1359ff678a00d87dcc8b9e4eef213a0f59d61701",
+    (3, 13): "db128e76eb2d95ee07f70a407a03450762630c784951a44e0e04fc347ce6f06e",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
@@ -1372,11 +1390,13 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
 #: MCP-G28a adds ``_count_write``, the one count of a counter of the write
 #: cap, and its fix round 1 adds ``_drop_unpaid_batch``, the best-effort
 #: delete of a batch key whose row did not pay its call.
+#: SW-77a adds ``_box_only``, the coded 403 of a box pair, and of another pair
+#: from a runner connection, that ``_claim_call`` raises.
 _BRANCH_ZERO_HELPERS = ("_read_connection", "_claim_write", "_claim_call", "_door_gate",
                         "_claim_door_read", "_audit_door", "_approval_of",
                         "_spend_approval", "_refuse_sandbox", "_read_capability",
                         "_claim_sandbox_call", "_sandbox_gate", "_take_sandbox_ticket",
-                        "_count_write", "_drop_unpaid_batch")
+                        "_count_write", "_drop_unpaid_batch", "_box_only")
 
 
 def _branch_zero_digest() -> str:

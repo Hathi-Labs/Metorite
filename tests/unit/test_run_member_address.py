@@ -139,6 +139,7 @@ def _room_run(user: str = ROOM) -> Iterator[None]:
 
 
 def _tools() -> list[Any]:
+    from acb_skills import chat_workspace_tools as cw
     from acb_skills import company_search_tools as cs
     from acb_skills import crm_tools as ct
     from acb_skills import integrations_admin_tools as ia
@@ -187,6 +188,23 @@ def _tools() -> list[Any]:
                      {"ok": False, "error": pt._W_SHARED}, id="people.add_my_absence"),
         pytest.param(pt.remove_my_absence, ("00000000-0000-0000-0000-000000000001",),
                      {"ok": False, "error": pt._W_SHARED}, id="people.remove_my_absence"),
+        pytest.param(cw.list_chat_files, (), {"ok": False, "error": cw._SHARED_ROOM},
+                     id="chat_workspace.list_chat_files"),
+        pytest.param(cw.list_chat_files, ("history", "outputs/report.md"),
+                     {"ok": False, "error": cw._SHARED_ROOM},
+                     id="chat_workspace.list_chat_files_history"),
+        pytest.param(cw.edit_chat_file, ("outputs/report.md", "new"),
+                     {"ok": False, "error": cw._SHARED_ROOM},
+                     id="chat_workspace.edit_chat_file"),
+        pytest.param(cw.promote_chat_file, ("inputs/spec.pdf",),
+                     {"ok": False, "error": cw._SHARED_ROOM},
+                     id="chat_workspace.promote_chat_file"),
+        pytest.param(cw.delete_chat_file, ("outputs/report.md",),
+                     {"ok": False, "error": cw._SHARED_ROOM},
+                     id="chat_workspace.delete_chat_file"),
+        pytest.param(pt.reach_send_brief, (),
+                     {"ok": False, "error": pt._SHARED_ROOM + " Nothing was sent.",
+                      "sent": False}, id="people.reach_send_brief"),
     ]
 
 

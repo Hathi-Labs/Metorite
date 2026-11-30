@@ -186,3 +186,32 @@ test('helperArgv splits the box entry and refuses a shell line', () => {
   assert.equal(helperArgv('/b/h | nc x 1'), null)
   assert.equal(helperArgv(42), null)
 })
+
+// SW-114c (task 4212): an OAuth session has no bearer, so the script above
+// skips it. Each event also holds an `mcp_tool` hook that calls
+// `report_subagent` through the session's own Metorite connection, with no
+// run_id. The gateway then takes the newest open run of that MCP session.
+// On a box both hooks run, and they can name two open runs of one session.
+// This script sends no MCP session key, so the gateway takes the session of
+// the run that it names. The gateway answers the open child of the agent_id
+// in that session, so the second start writes nothing, and each stop ends
+// its own child first (test_agent_child_runs_r8.py, TestTheSessionTwins).
+// Each sub-agent costs four writes of the cap.
+test('settings.json holds the command hook and the mcp_tool hook for each event', () => {
+  const file = new URL('../settings.json', import.meta.url)
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const mcp = JSON.parse(fs.readFileSync(new URL('../../.mcp.json', import.meta.url), 'utf8'))
+  for (const [ev, event] of [['SubagentStart', 'start'], ['SubagentStop', 'stop']]) {
+    const hooks = settings.hooks[ev].flatMap((g) => g.hooks)
+    assert.ok(hooks.some((h) => h.type === 'command' && /subagent-report\.mjs/.test(h.command)), ev)
+    const tools = hooks.filter((h) => h.type === 'mcp_tool')
+    assert.equal(tools.length, 1, ev)
+    const [h] = tools
+    assert.equal(h.tool, 'report_subagent')
+    assert.ok(Object.hasOwn(mcp.mcpServers, h.server), `${ev}: ${h.server} is not in .mcp.json`)
+    // No run_id: the gateway takes the run of the session, never a guess.
+    assert.deepEqual(h.input, { agent_id: '${agent_id}', agent_type: '${agent_type}', event })
+    // A failed report never blocks the sub-agent.
+    assert.equal(h.onFailure, 'continue')
+  }
+})

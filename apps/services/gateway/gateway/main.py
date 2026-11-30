@@ -193,7 +193,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:
             _log.warning("gateway.clone_scrub_failed", error=str(exc)[:200])
         try:
-            from acb_skills.loader import _install_agent_deps, load_agent
+            from acb_skills.loader import load_agent, warm_install_agent_deps
 
             from gateway.routes.agent import _AGENT_REGISTRY, _load_dynamic_agents
             from gateway.routes.workspace import _agent_workspace_dir
@@ -234,9 +234,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     # Already cloned — ensure its declared deps are installed
                     # into agent-site (WS-49 BH-7; idempotent, a no-op when
                     # unchanged), so its tools work before the next run.
+                    # Task 3850: through the first-party gate. Only a
+                    # local_path inside apps/agents installs. A refusal logs
+                    # the agent and skips it, and never stops startup.
                     try:
                         await _asyncio.to_thread(
-                            _install_agent_deps, _ws, settings
+                            warm_install_agent_deps, name, _ws, settings,
+                            local_path=local_path,
                         )
                     except Exception:
                         pass
@@ -585,6 +589,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.align_jobs_skipped", error=str(exc))
     try:
+        # The task vector kind and its prune hook register at import (WS-SF
+        # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
+        # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.
+        from gateway.routes.projects import task_vectors as _task_vectors  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.task_vector_jobs_skipped", error=type(exc).__name__)
+    try:
         # The headless turn (WS-AUTO AUTO-8a, gateway/jobs/headless_turn.py)
         # registers `auto.turn` at import, only with JOB_QUEUE on. Dark: no
         # code enqueues it, and HEADLESS_TURN_ORGS ships empty.
@@ -598,6 +609,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway.kb_entities import graph as _kg_graph  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.graph_jobs_skipped", error=str(exc))
+    try:
+        # The Books customer pass of the graph (WS-KG KG-20,
+        # gateway/kb_entities/graph_connections.py) registers its detached kind
+        # and seed hook at import. Dark: the seed needs GRAPH_CONNECTION_ORGS,
+        # GRAPH_SWEEP_ORGS and API_CONNECTIONS_ORGS. Its own try, as above.
+        from gateway.kb_entities import graph_connections as _kg_connections  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.graph_connection_jobs_skipped", error=type(exc).__name__)
     try:
         # The failure sync kind, its seed hook and its prune hook register at
         # import (WS-TOF TOF-2e, gateway/failures/sync.py). Dark: each needs
@@ -1046,6 +1065,19 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # With GITHUB_APP_ENABLED off it answers 404. routes/github/webhook.py.
     "/webhooks/github",
 
+    # WS-MCP SW-72 — the release record that the deploy workflow posts.
+    # HMAC-SHA256 of the raw body (X-Metorite-Signature, through
+    # github.webhook.signature_ok) after a 64 KiB stream cap. The org comes
+    # only from the box setting RELEASE_RECORD_ORG, never from the body. With
+    # no RELEASE_RECORD_SECRET or no org it answers 404. It only stores the
+    # record. routes/releases.py.
+    "/releases",
+    # SW-72 — the signed read of the newest stored record, the base of the
+    # next record. The same cap, 404, HMAC and org checks as /releases, and a
+    # probe more than 5 minutes from now is 401. It reads in
+    # tenant_session(box org) and never writes. routes/releases.py.
+    "/releases/last",
+
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
     "/agent/webhook/{source}",
@@ -1084,6 +1116,10 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
     "/notes/stt/bot-live-token",
+    # Task 4126: the worker asks if it may stream. The route checks the bot
+    # token first, then binds the tenant of the meeting through the SECURITY
+    # DEFINER `notes_meeting_org`. The body is {wanted, reason} only.
+    "/notes/meetings/{meeting_id}/live/wanted",
 
     # Workflow webhook trigger — the unguessable per-workflow hook token IS
     # the credential (+ optional HMAC); rate-limited and it only fires
@@ -1624,6 +1660,7 @@ if _HAS_MAF:
                 enriched = await enrich_instructions_with_memory(
                     agent, user_id, last_user_msg,
                     thread_id=_thread_id_for_mem,
+                    organization_id=_organization_id,
                 )
                 opts = agent.default_options
                 if isinstance(opts, dict) and enriched:
@@ -1986,6 +2023,15 @@ try:
     from gateway.routes.github.webhook import router as _github_webhook_router
 
     app.include_router(_github_webhook_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # WS-MCP SW-72 — POST /releases, in PUBLIC_ROUTES above. It
+    # authenticates itself with the HMAC of agent_coordination.md row SW-72.
+    from gateway.routes.releases import router as _releases_router
+
+    app.include_router(_releases_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -2575,6 +2621,14 @@ app.include_router(_agent_kit_router)
 from gateway.sandbox_batch import router as _sandbox_batch_router  # noqa: E402
 
 app.include_router(_sandbox_batch_router)
+
+# WS-MCP SW-77a — the heartbeat of an agent box (agent_coordination.md
+# SW-77a): the write of `report_box_health`, for a box token with
+# `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold the
+# caller's org. A plain import, so a real import error stops the start.
+from gateway.routes.box_health import router as _box_health_router  # noqa: E402
+
+app.include_router(_box_health_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md
