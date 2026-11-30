@@ -531,6 +531,7 @@ class TestAnOversizedVendorBody:
             {"content-length": str(50 * 1024 * 1024)},
             {"content-encoding": "gzip"},
             {"content-encoding": "gzip, gzip"},
+            {"content-encoding": "identity, gzip"},
             {"content-encoding": "deflate"},
         ],
     )
