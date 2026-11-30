@@ -274,6 +274,31 @@ class TestTheRollupOnARealDatabase:
         assert item["since"] is not None
         assert item["title"] == {"untrusted_text": "sp9 w leaf"}
 
+    async def test_a_waiting_run_shows_the_named_person(self, live):
+        """AP-16 (D239). The open question names a person in ``content.for``,
+        so that person comes first, before the creator. The creator of the
+        task here is the owner, so the question names another member."""
+        _setup(live)
+        epic = _epic(live, "ap16 waits")
+        leaf = _mk(live, "ap16 w leaf", parent=epic)
+        s = live.seeder
+        named = "ap16-named@rollup.test"
+        run = str(s.one(
+            "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via,"
+            " status, started_by) VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :m, :v,"
+            " 'awaiting', :v) RETURNING id", o=live.org, t=leaf, m=w.MEMBER, v=t.R8_VIA))
+        for body, asked in (("First?", None), ("Merge it?", named)):
+            content = {"body": body, **({"for": asked} if asked else {})}
+            s.one("INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id,"
+                  " type, content, actor, actor_via) VALUES (CAST(:o AS uuid),"
+                  " CAST(:r AS uuid), CAST(:t AS uuid), 'elicitation', CAST(:c AS jsonb),"
+                  " :m, :v) RETURNING id", o=live.org, r=run, t=leaf, m=w.MEMBER,
+                  v=t.R8_VIA, c=json.dumps(content))
+        (item,) = (await _get(live, epic))["rollup"]["waits"]["items"]
+        assert item["run_id"] == run
+        assert item["person"] == named
+        assert item["person"] != w.OWNER
+
     async def test_the_extra_time_on_a_seeded_epic(self, live):
         """Not a fence on speed. It prints the time (run with ``-s``) for the report."""
         _setup(live)
