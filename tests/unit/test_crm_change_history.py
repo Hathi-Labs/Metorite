@@ -782,12 +782,15 @@ async def _until_it_waits(p: Any, call: asyncio.Task) -> None:
 
     CIV-4e-2: the probe names this database. Under pytest-xdist another
     worker's database shares the server, and its waiter must not end the wait.
+    It reads pg_stat_activity, not pg_locks: a row-lock wait is a
+    `transactionid` lock, and pg_locks gives that lock no database.
     """
     for _ in range(150):
         with p.admin_engine.begin() as c:
             if c.execute(text(
-                "SELECT count(*) FROM pg_locks WHERE NOT granted AND database = "
-                "(SELECT oid FROM pg_database WHERE datname = current_database())",
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                "AND pid <> pg_backend_pid()",
             )).scalar():
                 return
         if call.done():

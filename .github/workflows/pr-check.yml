@@ -578,6 +578,10 @@ jobs:
           # Fence: test_ci_unit_guard.py.
           SHARD_MODE: ${{ steps.pick.outputs.mode }}
           SHARD_TARGETS: ${{ steps.pick.outputs.paths }}
+          # CIV-4e-2. Each xdist worker must collect the same test ids, so a set or
+          # dict of strings must have one order in each worker. The PC lane renders
+          # this env too. Fence: test_collection_ids_are_stable.py.
+          PYTHONHASHSEED: "0"
         run: |
           set -f
           [ "$SHARD_MODE" = "selection" ] || SHARD_TARGETS="tests/unit/"
@@ -607,6 +611,15 @@ jobs:
           # services (`acb_tenant_gw0`, `cc_platform_gw0`, ...). No `-x`, as above.
           # scripts/ci_pc/run_suite.sh swaps this literal for `-n 0` on the PC.
           # Fences: test_xdist_worker_databases.py, test_ci_unit_guard.py, test_ci_pc.py.
+          # A memory and load line each 30 s. Shard 2 of run 46475024647 stopped all
+          # four workers within 10 s, and wrote no stack dump in 50 min. This line
+          # shows whether the runner ran out of memory. It changes no test.
+          ( while sleep 30; do
+              echo "SHARD-MONITOR $(date -u +%H:%M:%S) load=$(cut -d' ' -f1 /proc/loadavg)" \
+                "$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{st=$2} /^SwapFree/{sf=$2}
+                  END{printf "mem_avail=%dMB/%dMB swap_used=%dMB", a/1024, t/1024, (st-sf)/1024}' /proc/meminfo)"
+            done ) &
+          MONITOR=$!
           uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
             -n 4 --dist loadfile \
             $(python3 scripts/fences.py pytest-ignore) \
@@ -615,6 +628,7 @@ jobs:
             -o faulthandler_timeout=900 \
             --basetemp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pytest" \
             -o junit_family=xunit1 --junitxml=junit/shard-${{ matrix.shard }}.xml || rc=$?
+          kill "$MONITOR" 2>/dev/null || true
           if [ "$rc" -eq 5 ] && [ "$SHARD_MODE" = "selection" ]; then
             echo "this shard drew no test from the selection"
             rc=0

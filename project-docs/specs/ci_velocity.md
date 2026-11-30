@@ -651,30 +651,62 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   fence is `tests/unit/test_structlog_cache_off.py`.
 - `create_worker_database` reads the SQLSTATE from psycopg 3 or psycopg2.
 
-**The first measurement (2026-11-30).** It compares the step "Run unit tests
-(this shard)" of the xdist run 46452458615 with the serial FULL run
-46448390047. Both runs use the same `.test_durations`.
+- `pytest-xdist>=3.6` joins the dev group, and `uv.lock` holds 3.8.0.
+- The probe of `test_crm_change_history.py` reads `pg_stat_activity` with
+  `datname = current_database()`. A row lock is a `transactionid` lock, and
+  `pg_locks` gives that lock no database.
+- Each worker database starts empty. Three Console files read the DSN and
+  built no schema, so they passed only after another file. They now apply the
+  ladder. `tests/unit/test_r8_files_build_their_schema.py` refuses a file that
+  reads an R8 DSN and builds no schema, unless an allowlist gives the reason.
+- pr-check sets `PYTHONHASHSEED=0` on the unit step, and the PC lane renders
+  that env too. The id check records from the import of the conftest.
+- ADVISORY (R7), not fenced: a test id made from `random`, `os.urandom` or the
+  clock. The workers then collect different ids, and the run fails at once.
+- The unit step prints a `SHARD-MONITOR` line each 30 s with the load, the free
+  memory and the used swap. It changes no test.
+
+**The measurement (2026-11-30).** The step "Run unit tests (this shard)" of the
+serial FULL run 46448390047, and of the xdist run 46475024647 (head
+`57166d7a5b`). Both runs use the same `.test_durations`.
 
 | Shard | Serial | xdist | Gain |
 |---|---|---|---|
-| 1 | 40.1 min | 17.5 min | 2.3x |
-| 3 | 31.7 min | 18.5 min | 1.7x |
-| 5 | 27.2 min | 17.7 min | 1.5x (21 failures and their reruns) |
-| 6 | 31.8 min | 12.1 min | 2.6x |
+| 1 | 40.1 min | 25.1 min | 1.6x |
+| 2 | 26.3 min | stalled | none (see below) |
+| 3 | 31.7 min | 14.0 min | 2.3x |
+| 4 | 23.2 min | 15.9 min | 1.5x |
+| 5 | 27.2 min | 12.4 min | 2.2x |
+| 6 | 31.8 min | 14.4 min | 2.2x |
+| 7 | 25.1 min | 12.7 min | 2.0x |
+| 8 | 18.0 min | 11.0 min, red | none (the schema fault above) |
 
-The four shards take 130.8 min serial and 65.8 min under xdist, a gain of
-2.0x. The setup before the step takes about 40 s in both runs. The target of
-about 3x is not met yet. The next run on this branch gives the numbers for all
-eight shards.
-- `pytest-xdist>=3.6` joins the dev group, and `uv.lock` holds 3.8.0.
+- The six shards that ended green take 179.1 min serial and 94.5 min under
+  xdist, a gain of 1.9x. The slowest shard sets the time of pr-check. It falls
+  from 40.1 min to 25.1 min, a gain of 1.6x. The target of about 3x is not met.
+- Each test runs slower under xdist. On shard 1 the sum of the test times
+  goes from 35.6 min to 69.9 min (1.96x). On shard 3 it goes from 27.8 min to
+  37.4 min (1.34x). The four workers and the two Postgres services share
+  4 vCPU, so 4 workers give about 2.8 workers of work on shard 1.
+- One file sets a floor. `test_agent_map_r8.py` takes 14.0 min on one worker
+  of shard 1 (7.2 min serial). `loadfile` cannot split a file.
+- Each worker collects the whole tree. The first test starts about 2.6 min
+  after the step starts.
+- Shard 2 stalled. All four workers stopped within 10 s, at 17:43:37, after
+  6 min of tests. No stack dump came in 50 min, although `faulthandler_timeout`
+  is 900 s. The cancel took 4 min, and the log gained no line. That points to
+  the runner and not to one test, for example a lack of memory. One collection
+  of the tree holds 1.3 GB or more on the box. It is not proven. The
+  `SHARD-MONITOR` lines of the next run give the evidence.
 
 **Fences.** `tests/unit/test_xdist_worker_databases.py` (R8, in the `must_run`
 list), `tests/unit/test_collection_ids_are_stable.py`,
+`tests/unit/test_r8_files_build_their_schema.py`,
 `tests/unit/test_structlog_cache_off.py`,
 `tests/unit/test_pytest_only_selected.py`,
 `tests/unit/test_ci_unit_guard.py`, `tests/unit/test_ci_pc.py` and
 `tests/unit/test_deploy_pipeline.py`.
-**Verify:** run each of the seven files with `uv run pytest <file> -q`, with
+**Verify:** run each of the eight files with `uv run pytest <file> -q`, with
 both R8 variables set. The live test is one FULL pr-check run of the pull
 request. Its shards must be green, and the test step of each shard must take
 about one third of its time before the change.

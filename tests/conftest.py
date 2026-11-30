@@ -18,9 +18,10 @@ import pytest
 # worker, and the shard stops with "Different tests were collected between
 # gw1 and gw0" (PR 3176, 2026-11-30). A serial run cannot see that.
 #
-# So each collection records the values that uuid.uuid1, uuid.uuid4,
-# secrets.token_hex and secrets.token_urlsafe return while pytest collects.
-# After the collection, it fails when a test id holds such a value.
+# So the run records the values that uuid.uuid1, uuid.uuid4,
+# secrets.token_hex and secrets.token_urlsafe return from the import of this
+# file to the end of the collection. After the collection, it fails when a
+# test id holds such a value.
 #
 # * A hex value matches as a whole or as a prefix of 8 or more characters
 #   (`uuid4().hex[:8]`), without case and without dashes. The match is exact
@@ -34,8 +35,13 @@ import pytest
 # catch the id before pr-check does. Repair: give the parameter fixed values,
 # or an `ids=` list that holds no random text. The wrappers stay for the whole
 # process, because `from uuid import uuid4` keeps the function it found.
-# Outside a collection they only pass the value on. random, time and
-# os.urandom are not recorded. No test id used them on 2026-11-30.
+# After the collection they only pass the value on.
+#
+# ADVISORY (R7), not fenced: an id made from `random`, `os.urandom`, the
+# clock or a set order. The workers see a different value, and this check
+# does not. pr-check sets PYTHONHASHSEED=0 in the unit step, so a set or dict
+# of strings has the same order in each worker. A value from `random` or the
+# clock still fails the run with "Different tests were collected".
 # Fence: tests/unit/test_collection_ids_are_stable.py.
 
 #: The shortest prefix of a hex value that counts as a match.
@@ -44,7 +50,8 @@ RANDOM_ID_MIN = 8
 _random_hex: set[str] = set()
 #: Each 8-character window of each token_urlsafe value, as made.
 _random_text_windows: set[str] = set()
-_recording_random = False
+#: On from the import of this file. pytest_collection turns it off at its end.
+_recording_random = True
 _HEX_RUN = re.compile(r"[0-9a-f]+(?:-[0-9a-f]+)*")
 
 
@@ -124,8 +131,6 @@ def _literal_in_source(path, text: str, cache: dict) -> bool:
 def pytest_collection(session):
     """Record the random values that the collection makes."""
     global _recording_random
-    _random_hex.clear()
-    _random_text_windows.clear()
     _recording_random = True
     try:
         return (yield)

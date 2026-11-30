@@ -158,3 +158,31 @@ def test_the_wrappers_return_the_value_and_record_nothing_after_collection() -> 
     assert isinstance(got, uuid.UUID) and got.version == 4
     assert getattr(uuid.uuid4, "_acb_records_random", False)
     assert conf._random_hex == before
+
+
+def test_both_lanes_fix_the_hash_seed() -> None:
+    """A set of strings must have one order in each xdist worker. pr-check sets
+    the seed on the unit step, and the PC lane renders that step's env."""
+    import yaml
+
+    sys.path.insert(0, str(_ROOT / "scripts" / "ci_pc"))
+    import steps
+
+    wf = yaml.safe_load((_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8"))
+    step = next(s for s in wf["jobs"]["test"]["steps"]
+                if s.get("name") == "Run unit tests (this shard)")
+    assert step["env"]["PYTHONHASHSEED"] == "0"
+    ctx = {"matrix.shard": "1", "needs.changes.result": "success",
+           "needs.changes.outputs.full": "true", "needs.changes.outputs.files": "",
+           "steps.pick.outputs.mode": "full", "steps.pick.outputs.paths": "",
+           "steps.pick.outputs.splits": "6", "github.workspace": "/w",
+           "github.event_name": "pull_request", "github.token": "",
+           "github.event.pull_request.number": "", "runner.os": "Linux"}
+    out = steps.render("test", ctx, {}, {"-n 4 --dist loadfile": "-n 0"})
+    assert "export PYTHONHASHSEED=0;" in out.split("== Run unit tests")[1]
+
+
+def test_recording_starts_at_the_import_of_the_conftest() -> None:
+    src = (_ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
+    assert "\n_recording_random = True\n" in src
+    assert src.index("\n_recording_random = True\n") < src.index("uuid.uuid4 = _recorded(")
