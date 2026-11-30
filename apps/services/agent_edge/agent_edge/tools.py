@@ -13295,6 +13295,15 @@ TEXT_BOX_HEALTH_OFF = "The box heartbeat is turned off in this organization."
 TEXT_BOX_HEALTH_REFUSED = (
     "Metorite refused a value of the heartbeat. Check each range and list.")
 TEXT_BOX_NOTE_CONTROL = "The input 'account_note' holds a control character."
+#: MCAP-1 fix round. The label and the version refuse a control character
+#: and a format character, such as a bidi override (``agent_oauth.box_text_refused``).
+TEXT_BOX_TEXT_REFUSED = "The input {name!r} holds a control character or a format character."
+#: The schema pattern of the label and the version: the characters of the
+#: Basic Multilingual Plane that ``agent_oauth.BOX_TEXT_REFUSED_BMP`` lists.
+#: :func:`_report_box_health` checks the whole rule, above U+FFFF too.
+_BOX_TEXT_PATTERN = rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
+#: The two inputs of the box that are free text.
+_BOX_TEXT_KEYS: tuple[str, ...] = ("host_label", "reporter_version")
 
 _BOX_COUNT: dict[str, Any] = {"type": "integer", "minimum": 0,
                               "maximum": agent_oauth.BOX_COUNT_MAX}
@@ -13360,12 +13369,12 @@ _BOX_HEALTH_INPUT: dict[str, Any] = {
                "description": "The operating system of the box."},
         "host_label": {"type": "string", "minLength": 1,
                        "maxLength": agent_oauth.BOX_HOST_LABEL_MAX,
-                       "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+                       "pattern": _BOX_TEXT_PATTERN,
                        "description": "The display label of the box, such as VJ PC. No"
-                                      " control character."},
+                                      " control character and no format character."},
         "reporter_version": {"type": "string", "minLength": 1,
                              "maxLength": agent_oauth.BOX_REPORTER_VERSION_MAX,
-                             "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+                             "pattern": _BOX_TEXT_PATTERN,
                              "description": "The version of the reporter script."},
     },
     "additionalProperties": False,
@@ -13389,6 +13398,10 @@ async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, An
     note = args.get("account_note")
     if isinstance(note, str) and _BOX_NOTE_CONTROL.search(note):
         raise ToolError(TEXT_BOX_NOTE_CONTROL)
+    for name in _BOX_TEXT_KEYS:
+        value = args.get(name)
+        if isinstance(value, str) and agent_oauth.box_text_refused(value):
+            raise ToolError(TEXT_BOX_TEXT_REFUSED.format(name=name))
     body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
     _, answer = await _write(
         ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,

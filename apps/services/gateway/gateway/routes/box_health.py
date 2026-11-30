@@ -181,10 +181,11 @@ class BoxHealthIn(BaseModel):
     @field_validator("host_label", "reporter_version")
     @classmethod
     def _plain_text(cls, value: str | None, info: ValidationInfo) -> str | None:
-        """The control-character rule of ``account_note``, for the label and
-        the version too."""
-        if value is not None and _NOTE_CONTROL.search(value):
-            raise ValueError(f"{info.field_name} holds a control character")
+        """The label and the version refuse a control character (Cc) and a
+        format character (Cf), such as a bidi override, which could spoof
+        a label on the map (``agent_oauth.box_text_refused``)."""
+        if value is not None and agent_oauth.box_text_refused(value):
+            raise ValueError(f"{info.field_name} holds a control or format character")
         return value
 
     @field_validator("sign_in_state")

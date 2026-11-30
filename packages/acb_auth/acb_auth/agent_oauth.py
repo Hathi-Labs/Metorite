@@ -69,6 +69,7 @@ import functools
 import hashlib
 import hmac
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
@@ -857,9 +858,33 @@ BOX_PCT_MAX = 100
 #: The closed list of ``os``.
 BOX_OS_WORDS: tuple[str, ...] = ("linux", "windows", "macos")
 #: ``host_label`` and ``reporter_version``: 1 to this many characters, and no
-#: character of :data:`BOX_NOTE_CONTROL` (the control-character rule).
+#: character of :data:`BOX_TEXT_REFUSED_CATEGORIES` (:func:`box_text_refused`).
 BOX_HOST_LABEL_MAX = 60
 BOX_REPORTER_VERSION_MAX = 20
+#: The Unicode categories that the label and the version refuse: a control
+#: character (Cc) and a format character (Cf). A format character, such as the
+#: bidi override U+202E or the zero-width space U+200B, can make a label look
+#: like another label on the map.
+BOX_TEXT_REFUSED_CATEGORIES: tuple[str, ...] = ("Cc", "Cf")
+#: The same rule as a character class of the Basic Multilingual Plane, for
+#: the JSON-Schema pattern of the edge. A ``\u`` escape reads the same in a
+#: Python and an ECMAScript pattern. The few Cf characters above U+FFFF stay
+#: out of the class, and :func:`box_text_refused` refuses them. Fence:
+#: ``tests/unit/test_agent_box_health_r8.py`` pins this class to the
+#: categories of ``unicodedata``.
+BOX_TEXT_REFUSED_BMP = (
+    r"\u0000-\u001f\u007f-\u009f­؀-؅؜۝܏"
+    r"࢐-࢑࣢᠎​-‏‪-‮⁠-⁤"
+    r"⁦-⁯﻿￹-￻")
+
+
+def box_text_refused(value: str) -> bool:
+    """True when *value* holds a character of
+    :data:`BOX_TEXT_REFUSED_CATEGORIES`. The one rule of ``host_label`` and
+    ``reporter_version``, for the route and the edge."""
+    return any(unicodedata.category(c) in BOX_TEXT_REFUSED_CATEGORIES for c in value)
+
+
 #: The keys that MCAP-1 adds to the body and to the read.
 BOX_CAPACITY_KEYS: tuple[str, ...] = (
     "mem_total_mb", "mem_free_min_15m_mb", "cpu_count", "cpu_pct", "cpu_pct_peak_15m",

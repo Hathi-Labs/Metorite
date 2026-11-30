@@ -442,7 +442,18 @@ BAD_BODIES: list[dict[str, Any]] = [
     {"host_label": 7}, {"reporter_version": ""},
     {"reporter_version": "1" * (agent_oauth.BOX_REPORTER_VERSION_MAX + 1)},
     {"reporter_version": "1.0\x1b[31m"},
+    # MCAP-1 fix round: a format character (Cf) could spoof a label on the
+    # map. These are in the Basic Multilingual Plane, so the edge pattern
+    # refuses them first.
+    {"host_label": "VJ‮PC"}, {"host_label": "​VJ PC"}, {"host_label": "VJ­PC"},
+    {"host_label": "VJ⁦PC⁩"}, {"reporter_version": "1.0﻿"},
+    {"reporter_version": "1.0‍"},
 ]
+
+#: MCAP-1 fix round. Format characters above U+FFFF. The edge schema pattern
+#: holds the Basic Multilingual Plane only, so the edge run and the route
+#: refuse these.
+ASTRAL_SPOOFS: list[str] = ["VJ\U000e0001PC", "VJ\U0001d173PC", "\U000110bdVJ"]
 
 #: MCAP-1. One report of each capacity field, with values that a float of
 #: REAL could not carry back as written.
@@ -488,6 +499,77 @@ def test_the_good_body_passes_and_idle_counts_are_counts_only() -> None:
 def test_the_edge_refuses_the_same_values_first(bad: dict[str, Any]) -> None:
     with pytest.raises(tools.ToolError):
         tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, bad)
+
+
+# ── Hermetic: the format-character rule (MCAP-1 fix round) ──────────────────
+
+
+def test_the_bmp_class_is_the_cc_and_cf_of_unicodedata() -> None:
+    """``agent_oauth.BOX_TEXT_REFUSED_BMP`` holds exactly the control and
+    format characters of the Basic Multilingual Plane, as ``unicodedata``
+    sorts them. ``box_text_refused`` holds the rule for every code point."""
+    import unicodedata
+
+    refused = re.compile(f"[{agent_oauth.BOX_TEXT_REFUSED_BMP}]")
+    wrong = [
+        hex(cp) for cp in range(0x10000)
+        if bool(refused.fullmatch(chr(cp)))
+        != (unicodedata.category(chr(cp)) in agent_oauth.BOX_TEXT_REFUSED_CATEGORIES)
+    ]
+    assert wrong == []
+    assert agent_oauth.BOX_TEXT_REFUSED_CATEGORIES == ("Cc", "Cf")
+    for spoof in ASTRAL_SPOOFS:
+        assert agent_oauth.box_text_refused(spoof)
+        assert not refused.search(spoof)
+    assert not agent_oauth.box_text_refused("VJ PC") and not agent_oauth.box_text_refused("Büro 2")
+
+
+@pytest.mark.parametrize("spoof", ASTRAL_SPOOFS)
+def test_the_route_refuses_a_format_character_above_the_bmp(spoof: str) -> None:
+    for key in ("host_label", "reporter_version"):
+        with pytest.raises(ValidationError):
+            box_health.BoxHealthIn.model_validate({key: spoof[:20]})
+
+
+def test_the_edge_pattern_reads_in_python_and_in_ecmascript() -> None:
+    """The schema pattern uses ``\\u`` escapes only, which a Python and an
+    ECMAScript pattern read the same. No ``\\U`` and no ``\\x`` escape."""
+    schema = tools.REPORT_BOX_HEALTH.input_schema["properties"]
+    for key in ("host_label", "reporter_version"):
+        pattern = schema[key]["pattern"]
+        assert pattern == f"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
+        assert "\\U" not in pattern and "\\x" not in pattern
+        assert re.fullmatch(pattern, "VJ PC") and not re.fullmatch(pattern, "VJ‮PC")
+
+
+# ── Hermetic: the SQL names each capacity column (fix round, item 9) ────────
+
+
+def _sql_list(sql: str, start: str, end: str) -> list[str]:
+    """The comma list of *sql* between *start* and *end*, trimmed."""
+    body = sql.split(start, 1)[1].split(end, 1)[0]
+    return [part.strip() for part in body.replace("\n", " ").split(",") if part.strip()]
+
+
+def test_the_sql_names_each_capacity_key() -> None:
+    """A dropped column fails here with no database: the INSERT list, the
+    VALUES list at the same place, the ``DO UPDATE SET`` and the read."""
+    import inspect
+
+    upsert = box_health._UPSERT_SQL
+    columns = _sql_list(upsert, "INSERT INTO agent_box_health", "VALUES")
+    columns = [c.strip("()") for c in columns]
+    values = _sql_list(upsert, "VALUES (", "ON CONFLICT")
+    values[-1] = values[-1].rstrip(")")
+    assert len(columns) == len(values), (columns, values)
+    source = inspect.getsource(box_health.report_box_health)
+    for key in agent_oauth.BOX_CAPACITY_KEYS:
+        assert key in columns, key
+        param = values[columns.index(key)]
+        assert param.startswith(":"), (key, param)
+        assert f'"{param[1:]}": payload.{key},' in source, (key, param)
+        assert re.search(rf"^\s+{key}\s+= EXCLUDED\.{key},?$", upsert, re.MULTILINE), key
+        assert re.search(rf"\b{key}\b", box_health._MACHINES_SQL), key
 
 
 # ── R8: the world ───────────────────────────────────────────────────────────
@@ -895,6 +977,17 @@ class TestTheTenant:
 class TestUntrustedValues:
     """Done when 6, through the real route and the real CHECKs."""
 
+    @pytest.mark.parametrize("spoof", ASTRAL_SPOOFS)
+    async def test_a_format_character_above_the_bmp_is_refused(self, live, spoof):
+        """MCAP-1 fix round: the edge run refuses it with no request, and
+        the route refuses it too. Nothing is written."""
+        for key in ("host_label", "reporter_version"):
+            assert _error(await _call(live, "box_a", **{key: spoof})) == (
+                tools.TEXT_BOX_TEXT_REFUSED.format(name=key))
+            r = await _post(live, "box_a", {key: spoof})
+            assert r.status_code == 422, r.text
+        assert _rows(live) == []
+
     @pytest.mark.parametrize("bad", BAD_BODIES)
     async def test_the_route_answers_422_and_writes_nothing(self, live, bad):
         r = await _post(live, "box_a", bad)
@@ -1243,7 +1336,7 @@ class TestTheCapacityFields:
             os_word="linux", host_name="metorite-home", mem_total_bytes=16384 * mib,
             mem_free_bytes=4096 * mib, cpu_count=8, cpu_pct_now=25.0, load_1m=1.5,
             disk_total_bytes=500_000 * mib, disk_free_bytes=200_000 * mib,
-            process_names=("claude", "claude", "/home/alice/secret.sh"))
+            processes=("claude", "claude", "/home/alice/secret.sh"))
         payload = mhr.collect(reading, {}, now=1_764_500_000.0, label="metorite-home")
         with pytest.raises(_Captured):
             mhr.send(f"{ISSUER}/mcp", live.tok["box_a"], payload, opener=capture)
