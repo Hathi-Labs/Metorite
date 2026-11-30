@@ -23,6 +23,7 @@ import { useBelowSm } from "@/components/studio/StudioFormDialog";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import { sheetCopy, subject, type ConnectLine } from "@/lib/studio/connect";
+import { productName } from "@/lib/brand";
 
 const LINE_ICON: Record<ConnectLine["kind"], { name: string; className: string }> = {
   met: { name: "CircleCheck", className: "text-success" },
@@ -49,7 +50,7 @@ export default function ConnectSheet({ line, onClose }: ConnectSheetProps) {
           <p className="text-sm text-foreground">{copy.body}</p>
           {line.href === null ? (
             <p role="alert" className="text-xs text-destructive">
-              Metorite has no connect page for {line.row.label}. Ask an admin to connect it in Integrations.
+              {productName()} has no connect page for {line.row.label}. Ask an admin to connect it in Integrations.
             </p>
           ) : null}
           <div className="flex justify-end gap-2">

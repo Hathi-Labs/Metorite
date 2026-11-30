@@ -1058,7 +1058,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D5** | 🔨 BUILT, part (2026-11-13, STU-D5 and D5-W2, task 1165) | STD | AGENT-SAFE | [row](ai_studio_rows/D5.md) |
 | **D6** | 🔨 BUILT, part (2026-11-13, STU-D6, task 1166) | STD | AGENT-SAFE | [row](ai_studio_rows/D6.md) |
 | **D7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D7.md) |
-| **D8** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D8.md) |
+| **D8** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE, with the UI gate | [row](ai_studio_rows/D8.md) |
 | **D9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D9.md) |
 | **D10** | open | STD | OWNER-GATE | [row](ai_studio_rows/D10.md) |
 | **D11a** | 🔨 BUILT (2026-11-02) | STD | AGENT-SAFE | [row](ai_studio_rows/D11a.md) |
@@ -1126,6 +1126,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-9** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-9.md) |
 | **AF-10a** | 🔨 BUILT, dark (2026-11-13, task 3158) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10a.md) |
 | **AF-10b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-10b.md) |
+| **AF-10b-3** | 🔨 BUILT, dark (2026-11-29, task 3292) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10b-3.md) |
 | **AF-11a** | open | STD | see row | [row](ai_studio_rows/AF-11a.md) |
 | **AF-11b** | 🔨 BUILT, dark (2026-11-15, AF-11b-1 and AF-11b-2, tasks 3326 and 3327) | STD | AGENT-SAFE | [row](ai_studio_rows/AF-11b.md) |
 

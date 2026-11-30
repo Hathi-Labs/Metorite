@@ -30,6 +30,7 @@ import {
 } from "../lib/connect";
 import { pushOnPlainClick } from "../lib/history";
 import { SETUP_HREF } from "../lib/setup";
+import { productName } from "@/lib/brand";
 
 /** The banner's sentence for each stalled status. */
 export function stalledSentence(status: ConnectionInfo["status"], isAdmin: boolean): string {
@@ -40,8 +41,8 @@ export function stalledSentence(status: ConnectionInfo["status"], isAdmin: boole
     return "Zoho is disconnected. Records stay here, but they are not updating.";
   }
   return isAdmin
-    ? "Zoho stopped sharing data with Metorite. Records stay here, but they are not updating."
-    : "Zoho stopped sharing data with Metorite. Records are not updating.";
+    ? `Zoho stopped sharing data with ${productName()}. Records stay here, but they are not updating.`
+    : `Zoho stopped sharing data with ${productName()}. Records are not updating.`;
 }
 
 /**

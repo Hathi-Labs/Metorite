@@ -128,6 +128,7 @@ from urllib.parse import urlsplit, urlunsplit
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, actor_via_for
 from acb_common import get_logger
+from acb_common.brand import branded, product_name
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
@@ -282,10 +283,10 @@ DISPATCH_LOOP_STEPS = 5
 #: so the answer tells nothing about another organization. The edge holds the
 #: same codes (``tools.DISPATCH_TEXTS``), and a pin test compares them.
 DISPATCH_DROPS: dict[str, str] = {
-    "unknown": "Metorite kept no dispatcher: your organization has no run with that id.",
-    "self": "Metorite kept no dispatcher: a run cannot dispatch itself.",
-    "loop": "Metorite kept no dispatcher: that run would make a loop of dispatchers.",
-    "no_run": "Metorite kept no dispatcher, because the claim opened no run.",
+    "unknown": branded("Metorite kept no dispatcher: your organization has no run with that id."),
+    "self": branded("Metorite kept no dispatcher: a run cannot dispatch itself."),
+    "loop": branded("Metorite kept no dispatcher: that run would make a loop of dispatchers."),
+    "no_run": branded("Metorite kept no dispatcher, because the claim opened no run."),
 }
 #: ``wait_s`` of the long poll, at most.
 MAX_WAIT_S = 20
@@ -490,12 +491,17 @@ class ActivityIn(BaseModel):
     agent ``thought``, ``action`` or ``response`` only. CIV-14b:
     ``attachment_ids`` goes on an agent activity only, at most
     ``agent_oauth.ACTIVITY_IMAGES_MAX`` images of the run's task.
+    AP-16 (D239): ``for`` goes on an agent ``elicitation`` only. It names
+    the person that the question is for (:func:`ask_for_of`).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["prompt", "thought", "action", "response", "elicitation", "error"]
     idempotency_key: str = Field(min_length=1, max_length=128)
+    #: AP-16. ``for`` is a Python keyword, so the field takes it as an alias.
+    ask_for: str | None = Field(default=None, alias="for", min_length=3,
+                                max_length=agent_oauth.RUN_ASK_FOR_MAX)
     body: str | None = Field(default=None, max_length=MAX_BODY)
     options: list[OptionIn] | None = Field(default=None, min_length=2, max_length=10)
     allow_multiple: bool | None = None
@@ -1320,8 +1326,12 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             ),
             "connection_id": wire(row.connection_id),
             # SW-7: the MCP session key, so `my_work` keeps this session's
-            # runs. The key alone is no credential: the edge verifies the HMAC
-            # of the session id before it signs a key in (spec §12.5).
+            # runs. The key alone is no credential: it binds only together
+            # with the member and the connection of the signed call. On
+            # 2025-11-25 the edge verifies the HMAC of the session id before
+            # it signs a key in (spec §12.5). On 2026-07-28 a bearer can name
+            # its own key through the header Metorite-Session (EA-3c-5, spec
+            # §12.5a), so the key has the trust of that bearer only.
             "session_key": getattr(row, "session_key", None),
             "client_via": row.client_via,
             # EA-13d: the curated name and the verified host of the stamp, for
@@ -1493,6 +1503,9 @@ def _validate_fields(payload: ActivityIn) -> None:
         })
     if payload.waiting is not None:
         _validate_waiting(payload)
+    if payload.ask_for is not None and kind != "elicitation":
+        # AP-16: only a question waits on a person, so only a question names one.
+        raise HTTPException(status_code=422, detail="Only an elicitation carries for.")
 
 
 def _validate_waiting(payload: ActivityIn) -> None:
@@ -1933,6 +1946,102 @@ async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str,
     return kind, target
 
 
+# ── AP-16: the person that a question is for (waiting_on_me.md §4.5, D239) ──
+
+#: AP-16. The key of ``content`` of an elicitation that holds the address of
+#: the named person, in lower case. Only :func:`ask_for_of` fills it. It goes
+#: in ``content`` and not in ``content_metadata``, because a question with
+#: ``content_metadata`` is a typed request that only the member answers
+#: (:func:`typed_question`).
+ASK_FOR_KEY = "for"
+
+#: AP-16. The code of the 422 of a ``for`` that :func:`ask_for_of` refuses.
+ASK_FOR_REFUSED = agent_oauth.RUN_ASK_FOR_REFUSED
+
+#: AP-16. The one text of each refusal. It does not say which test failed, so
+#: an agent cannot use it to learn who is a member, and it never echoes the
+#: input.
+ASK_FOR_REFUSAL = (
+    "for must be a member of your organization who can open the task. That"
+    " member must also be the creator, an assignee, a watcher or the lead of"
+    " the task, or hold the role owner, admin or manager."
+)
+
+#: AP-16. Three tests of the named person, in the BOUND organization. The org
+#: comes from the session, never from the request (R5). ``member``: an active
+#: account of the org. ``ranked``: it holds a role of
+#: :data:`ANSWER_REVIEW_ROLES`, read as ``acb_auth`` reads ``UserContext.roles``
+#: (the slug of each ``org_role`` of the account). ``leads``: it leads the
+#: project of the task or an ancestor, by the walk of ``authority.py``,
+#: embedded and not copied.
+_ASK_FOR_SQL = (
+    "SELECT"
+    " EXISTS (SELECT 1 FROM app_user fu"
+    "   WHERE lower(fu.email) = :me AND fu.status = 'active'"
+    f"    AND fu.organization_id = {BOUND_ORG_SQL}) AS member,"
+    " EXISTS (SELECT 1 FROM app_user fu"
+    "   JOIN user_role fur ON fur.user_id = fu.id"
+    "   JOIN org_role fro ON fro.id = fur.role_id"
+    "   WHERE lower(fu.email) = :me AND fu.status = 'active'"
+    f"    AND fu.organization_id = {BOUND_ORG_SQL}"
+    "    AND fro.organization_id = fu.organization_id"
+    "    AND fro.slug = ANY(:ranks)) AS ranked,"
+    " EXISTS (SELECT 1 FROM pm_tasks ft WHERE ft.id = CAST(:tid AS uuid)"
+    f"   AND ft.project_id IN ({LED_SUBTREE_SQL})) AS leads"
+)
+
+
+def _addressed(addressee: str | None) -> dict[str, str]:
+    """AP-16. The ``content`` key of the named person, or nothing."""
+    return {ASK_FOR_KEY: addressee} if addressee is not None else {}
+
+
+def _ask_for_refused() -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": ASK_FOR_REFUSED, "message": ASK_FOR_REFUSAL})
+
+
+async def ask_for_of(db: Any, run: Any, raw: str | None) -> str | None:
+    """AP-16 (D239). The address that ``for`` names, in lower case, or
+    ``None`` with no ``for``. It runs inside the caller's transaction, after
+    the replay check and before any write. So a refusal (422
+    :data:`ASK_FOR_REFUSED`) writes no question, no comment and no bell (V11).
+
+    The named person passes three tests:
+
+    * an active member of the bound organization (``_ASK_FOR_SQL``);
+    * who can open the task of *run* (:func:`_member_who_sees`, the one rule
+      of who can see a task);
+    * who is in the circle of the task, or holds the role owner, admin or
+      manager. The circle is the run's member, the creator of the task,
+      :func:`task_audience` (the assignees, the task watchers and the
+      watchers of the project chain) and the lead of the project or of an
+      ancestor. Migration 165 makes the creator a watcher, and the creator
+      is in the answer set of D-EA-14 already, so the circle names them.
+
+    The answer set then holds that person for this question
+    (:func:`answer_reason_sql`, ``asked_you``)."""
+    if raw is None:
+        return None
+    address = await _member_who_sees(db, run, raw)
+    if address is None:
+        raise _ask_for_refused()
+    task_id = str(run.task_id)
+    tests = (await db.execute(text(_ASK_FOR_SQL), {
+        "me": address, "tid": task_id, "ranks": sorted(ANSWER_REVIEW_ROLES),
+    })).one()
+    if not tests.member:
+        raise _ask_for_refused()
+    if tests.ranked or tests.leads:
+        return address
+    circle = {str(who).strip().lower() for who in await task_audience(db, task_id)}
+    circle.add(str(run.member_email or "").strip().lower())
+    circle.add(str(await _task_creator(db, task_id) or "").strip().lower())
+    if address not in circle:
+        raise _ask_for_refused()
+    return address
+
+
 async def _write_activity(
     db: Any,
     run: Any,
@@ -1957,6 +2066,7 @@ async def _write_activity(
     withdraws: str | None = None,
     waiting: WaitingIn | None = None,
     attachment_ids: list[str] | None = None,
+    ask_for: str | None = None,
 ) -> _Written:
     """Write one activity on a LOCKED run, inside the caller's transaction.
 
@@ -2002,6 +2112,12 @@ async def _write_activity(
     :func:`_task_images` refuses an id of another task or a file that is not
     an image, and ``content.attachments`` keeps the id, the name, the type and
     the size of each. The card draws each one from the cookie serve route.
+
+    AP-16 (D239). *ask_for* names the person that a question is for.
+    :func:`ask_for_of` checks it after the replay check and before any write,
+    so a refusal is a 422 that writes no row and no bell (V11). The address
+    goes into ``content.for``. With ``AGENT_QUESTIONS_ORGS`` on, the
+    question's bell reaches that person too.
     """
     run_id = str(run.id)
     task_id = str(run.task_id)
@@ -2019,6 +2135,9 @@ async def _write_activity(
     images = await _image_content(db, task_id, attachment_ids)
     # SW-117: before any write too, so a refused holder leaves the wait as it was.
     wait_ref = await wait_ref_of(db, run, waiting.ref if waiting is not None else None)
+    # AP-16: before any write too, so a refused person leaves no question.
+    # `_validate_fields` keeps `for` on an elicitation only.
+    addressee = await ask_for_of(db, run, ask_for)
 
     new_status = transition(run.status, event or _event_of(kind, signal))
     reopened_end: str | None = None
@@ -2057,6 +2176,7 @@ async def _write_activity(
         )
     if extra:
         content.update(extra)
+    content.update(_addressed(addressee))
     content.update(images)
     if waiting is not None:
         content["waiting"] = {
@@ -2115,6 +2235,7 @@ async def _write_activity(
             question=(kind == "elicitation" and new_status == "awaiting"),
             member_only=request is not None,
             quiet=quiet,
+            addressee=addressee,
         )
 
     cleared = await _move_run(
@@ -2134,6 +2255,7 @@ async def _write_activity(
 async def _comment(
     db: Any, run: Any, made: Any, *, author: str, via: str | None, text_: str,
     question: bool, member_only: bool = False, quiet: bool = False,
+    addressee: str | None = None,
 ) -> Any:
     """The timeline comment of one non-ephemeral activity, and its bell rows.
 
@@ -2154,6 +2276,12 @@ async def _comment(
     lower-cases and folds the recipients (``notifiable``), so one person gets
     one row, whatever the case of each address. It also drops the actor and
     each person who cannot open the task.
+
+    AP-16 (D239). With ``AGENT_QUESTIONS_ORGS`` on for the run's org, the
+    *addressee*, the person that the question is for, joins the audience of
+    the question. It ships dark with the read routes. :func:`ask_for_of`
+    already checked them. The run's member keeps the bell too, because the
+    answer goes back to the member's session.
     """
     task_id = str(run.task_id)
     meta: dict[str, Any] = {
@@ -2182,6 +2310,9 @@ async def _comment(
         recipients = [run.member_email, *audience]
         if not member_only and agent_questions_allowed(getattr(run, "organization_id", None)):
             recipients.append(await _task_creator(db, task_id))
+        if addressee is not None and agent_questions_allowed(
+                getattr(run, "organization_id", None)):
+            recipients.append(addressee)
         await notify(
             db, recipients=recipients, kind="agent_question",
             task_id=task_id, actor_id=run.client_via, activity_id=str(comment.id),
@@ -4226,6 +4357,7 @@ async def post_agent_activity(
             waiting=payload.waiting,
             attachment_ids=([str(a) for a in payload.attachment_ids]
                             if payload.attachment_ids is not None else None),
+            ask_for=payload.ask_for,
         )
         if not written.created:
             response.status_code = 200
@@ -4267,9 +4399,21 @@ async def _refuse_an_outside_answer(
         return
     if await may_answer_run(db, run, user):
         return
-    raise HTTPException(status_code=403, detail=ANSWER_REFUSED.format(
-        name=getattr(run, "member_name", None) or run.member_email,
-    ))
+    name = getattr(run, "member_name", None) or run.member_email
+    named = (from_jsonb(question.content) or {}).get(ASK_FOR_KEY)
+    if isinstance(named, str) and named:
+        # AP-16: the refusal names the person that the question is for.
+        shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
+        raise HTTPException(status_code=403, detail=ANSWER_REFUSED_FOR.format(
+            named=shown or named, name=name))
+    raise HTTPException(status_code=403, detail=ANSWER_REFUSED.format(name=name))
+
+
+#: AP-16. The display name of one address, as the pill row reads
+#: ``member_name`` (``filters.agent_state_sql``).
+_DISPLAY_NAME_SQL = (
+    "SELECT u.display_name FROM app_user u WHERE lower(u.email) = lower(:e) LIMIT 1"
+)
 
 
 #: The statuses that a finish leaves: ``completed``, or ``stopped`` when a
@@ -4443,19 +4587,54 @@ ANSWER_REFUSED = (
     "a comment."
 )
 
+#: AP-16 (D239). The 403 of an answer to a question that names a person
+#: (``content.for``). It names that person first. With no ``for``, the
+#: refusal is :data:`ANSWER_REFUSED`, as it was.
+ANSWER_REFUSED_FOR = (
+    "Only {named}, whom the agent asked, {name}, the creator of the task, its "
+    "assignees, or an owner, admin or manager can answer this question. Ask one "
+    "of them, or open the task and add a comment."
+)
 
-def answer_reason_sql(run: str, *, me: str = "me") -> str:
-    """Why a person sees the question of the run alias *run*: ``created``,
-    ``assigned`` or ``my_agent``, the first true test in that order, or NULL.
+
+def asked_you_sql(run_id: str, *, me: str = "me") -> str:
+    """AP-16 (D239). True when the NEWEST open elicitation of the run whose id
+    is the SQL expression *run_id* names the reader in ``content.for``. The
+    newest open elicitation is the one that :func:`answerable_question_sql`
+    reads. It binds ``:me``, or the name in *me*. ``ask_for_of`` writes the
+    address in lower case, and the test folds it again."""
+    return (
+        "EXISTS (SELECT 1 FROM (SELECT fq.content FROM pm_agent_run_activities fq"
+        f"  WHERE fq.run_id = {run_id} AND fq.type = 'elicitation'"
+        "    AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities fp"
+        "                     WHERE fp.run_id = fq.run_id AND fp.in_reply_to = fq.id)"
+        "  ORDER BY fq.seq DESC LIMIT 1) fn"
+        f" WHERE lower(fn.content ->> '{ASK_FOR_KEY}') = :{me})"
+    )
+
+
+def answer_reason_sql(run: str, *, me: str = "me", run_id: str | None = None) -> str:
+    """Why a person sees the question of the run alias *run*: ``asked_you``,
+    ``created``, ``assigned`` or ``my_agent``, the first true test in that
+    order, or NULL.
 
     ONE text with :func:`person_may_answer_sql`, so ``why`` and the answer set
     cannot disagree. It binds ``:me``, or the name in *me*, to the caller's
     address in lower case. Each address test compares with ``lower()``, because
     ``created_by`` holds the actor as written. The role test is not here, and it
     never goes into this text (:func:`holds_answer_role`).
+
+    AP-16 (D239). ``asked_you`` comes first: the agent named the reader in
+    ``for`` of the open question (:func:`asked_you_sql`). The named person is
+    the one that the decision belongs to, so that reason is the truest one,
+    also when the person created the task. *run_id* is the SQL expression of
+    the run id, ``<run>.id`` when it is not given. The pill row of
+    ``filters.agent_focus_clause`` names it ``run_id``.
     """
+    rid = run_id if run_id is not None else f"{run}.id"
     return (
         "(CASE"
+        f" WHEN {asked_you_sql(rid, me=me)} THEN 'asked_you'"
         " WHEN EXISTS (SELECT 1 FROM pm_tasks qt"
         f" WHERE qt.id = {run}.task_id AND lower(qt.created_by) = :{me}) THEN 'created'"
         " WHEN EXISTS (SELECT 1 FROM pm_task_assignees qa"
@@ -4525,9 +4704,11 @@ def question_reason_sql(run: str, *, me: str = "me") -> str:
     )
 
 
-def person_may_answer_sql(run: str, *, me: str = "me") -> str:
+def person_may_answer_sql(run: str, *, me: str = "me", run_id: str | None = None) -> str:
     """The three groups of D-EA-14: the creator of the task, an assignee, or
-    the run's member, in SQL over the run alias *run*.
+    the run's member, in SQL over the run alias *run*. AP-16 (D239) adds a
+    fourth: the person that the open question names in ``for``. *run_id* is
+    as :func:`answer_reason_sql` takes it.
 
     ONE text, as :func:`person_may_end_sql` set for Release. The list reads it
     for ``can_answer`` and for "For me" (``agent_questions.py``). The write
@@ -4535,7 +4716,7 @@ def person_may_answer_sql(run: str, *, me: str = "me") -> str:
     reads it for "Waiting on me". So the list never offers a button that the
     route refuses.
     """
-    return f"({answer_reason_sql(run, me=me)} IS NOT NULL)"
+    return f"({answer_reason_sql(run, me=me, run_id=run_id)} IS NOT NULL)"
 
 
 def holds_answer_role(user: UserContext) -> bool:
@@ -6098,7 +6279,7 @@ def outside_comment(where: str, decision: str, labels: list[str]) -> str:
     """The timeline text: "Decided outside Metorite (Claude Code chat):
     Approve. <note>". The labels lead. When the decision already starts with
     them, the decision stands alone, so the text never says a label twice."""
-    head = f"Decided outside Metorite ({where}): "
+    head = f"Decided outside {product_name()} ({where}): "
     picked = ", ".join(labels)
     if not labels or decision.casefold().startswith(picked.casefold()):
         return head + decision
@@ -6159,8 +6340,8 @@ async def record_outside_decision(
     if via is None:
         raise HTTPException(
             status_code=403,
-            detail="Only an agent records a decision made outside Metorite. "
-                   "Answer the question on the task.",
+            detail=branded("Only an agent records a decision made outside Metorite. "
+                   "Answer the question on the task."),
         )
     decision = _clean_body(payload.decision)
     where = " ".join((payload.where or "").replace("\x00", "").split())
@@ -6188,7 +6369,7 @@ async def record_outside_decision(
             raise _refusal(409, OUTSIDE_NO_QUESTION, "This agent run has no open question.")
         if typed_question(question):
             raise _refusal(409, OUTSIDE_TYPED,
-                           "Only the member answers this request, on the task in Metorite.")
+                           branded("Only the member answers this request, on the task in Metorite."))
         labels = _outside_labels(question, payload.selected)
         record: dict[str, Any] = {
             "where": where, "question_id": str(question.id), "decision": decision,

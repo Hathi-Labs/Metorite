@@ -120,6 +120,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_llm.routed import OUT_OF_CREDITS
 from gateway.db import bind_tenant, release_tenant, tenant_session
 from gateway.routes.whatsapp_channel import flags
@@ -138,23 +139,23 @@ THREAD_TITLE = "WhatsApp"
 # ── The fixed replies (§5.5, §5.6), word for word ──────────────────────────
 
 REPLY_NO_WORKSPACE = (
-    "Metorite cannot open this workspace from WhatsApp yet. Use the web app."
+    branded("Metorite cannot open this workspace from WhatsApp yet. Use the web app.")
 )
 #: The one sentence of a 402, shared with ``analyze_image`` (WS-VOX VOX-3).
 REPLY_CREDITS = OUT_OF_CREDITS
-REPLY_FAILED = "Metorite could not answer just now. Try again in a few minutes."
+REPLY_FAILED = branded("Metorite could not answer just now. Try again in a few minutes.")
 #: WAC-13 (§16.4): Metorite itself did not answer (a restart, an outage). The
 #: message waits, and the sweep answers it when the AI path is back.
-REPLY_UPDATING = ("Metorite is updating right now. I have your message, and I will "
-                  "answer it here when Metorite is back online.")
+REPLY_UPDATING = (branded("Metorite is updating right now. I have your message, and I will "
+                  "answer it here when Metorite is back online."))
 #: WAC-13: a restart cancels a run that waits on the model. The sweep runs the
 #: message again after the restart, so the answer still comes.
-REPLY_UPDATING_HOLD = ("Metorite is updating right now. Your answer comes here in "
-                       "a few minutes.")
+REPLY_UPDATING_HOLD = (branded("Metorite is updating right now. Your answer comes here in "
+                       "a few minutes."))
 #: WAC-13, for an org that the sweep does not visit (only ``*`` admits it). No
 #: sweep keeps a promise there, so the text makes none (review round 1).
-REPLY_UPDATING_PLAIN = ("Metorite is updating right now, so it could not answer. "
-                        "Send your message again in a few minutes.")
+REPLY_UPDATING_PLAIN = (branded("Metorite is updating right now, so it could not answer. "
+                        "Send your message again in a few minutes."))
 #: The early message that code sends when a run takes long and the AI did not
 #: say so itself (WAC-10e).
 REPLY_WORKING = ("Still on it. This one takes a little longer, and I will reply "
@@ -166,21 +167,21 @@ REPLY_WORKING = ("Still on it. This one takes a little longer, and I will reply 
 #: and the CRM since 2026-10-19 (WS-47 parity): a rule that named tasks,
 #: projects and the calendar only steered a billing question away from the CRM.
 SCOPE_RULE = (
-    "You are answering a member of this organization on WhatsApp. Answer only "
+    branded("You are answering a member of this organization on WhatsApp. Answer only "
     "about this member's work in Metorite: their tasks, projects, calendar, "
     "email, the CRM and the other data of their organization in Metorite. If "
     "the member asks about "
     "any other topic, refuse in one line. Keep each reply short. Write plain "
     "text, with no tables and no headings. This chat cannot show a "
     "confirmation card, so you cannot change data from WhatsApp. When the "
-    "member asks for a change, tell them to make it in the Metorite web app."
+    "member asks for a change, tell them to make it in the Metorite web app.")
 )
 
 #: The scope rule of a run with the WhatsApp profile (WAC-10a, §12). The same
 #: scope and the same "no change from WhatsApp", plus how to write for a phone
 #: and when to call ``whatsapp_ui``. Advisory, like ``SCOPE_RULE``.
 SCOPE_RULE_NATIVE = (
-    "You are answering a member of this organization on WhatsApp. Answer only "
+    branded("You are answering a member of this organization on WhatsApp. Answer only "
     "about this member's work in Metorite: their tasks, projects, calendar, "
     "email, the CRM and the other data of their organization in Metorite. If "
     "the member asks about "
@@ -217,13 +218,13 @@ SCOPE_RULE_NATIVE = (
     "the member too, so after the call add only what is new.\n"
     "When a job takes more than about 15 seconds (an image, a calculation, "
     "code, a page, a long search), FIRST call whatsapp_ui kind \"working\" with "
-    "one line: what you are doing and about how long it takes. Then do the job."
+    "one line: what you are doing and about how long it takes. Then do the job.")
 )
 
 #: The one sentence of :data:`SCOPE_RULE_NATIVE` that WAC-4 changes.
 _NO_CHANGE = (
-    "You cannot change data from WhatsApp. When the member asks for a change, "
-    "tell them to make it in the Metorite web app, and add a link button.\n"
+    branded("You cannot change data from WhatsApp. When the member asks for a change, "
+    "tell them to make it in the Metorite web app, and add a link button.\n")
 )
 #: The scope rule of a run with writes on (WAC-4, §14; WAC-4b). Adding a task
 #: and blocking time on the member's calendar are the changes allowed. Every
@@ -231,7 +232,7 @@ _NO_CHANGE = (
 #: with a link. Advisory, like ``SCOPE_RULE``: the card gate, not this text,
 #: is what keeps every other write out.
 SCOPE_RULE_WRITES = SCOPE_RULE_NATIVE.replace(_NO_CHANGE, (
-    "You can make two kinds of change from WhatsApp: add a task, and block "
+    branded("You can make two kinds of change from WhatsApp: add a task, and block "
     "time on the member's calendar. A calendar block is the scheduled time of "
     "a task. To block time for something new (a meeting, a call, a visit), "
     "ask the Projects assistant to create a private task with block_start and "
@@ -252,7 +253,7 @@ SCOPE_RULE_WRITES = SCOPE_RULE_NATIVE.replace(_NO_CHANGE, (
     "line that it waits for their code, never write a code or the summary "
     "yourself, and never say that it is done. "
     "For any other change, tell the member to make it in the Metorite web "
-    "app, and add a link button.\n"
+    "app, and add a link button.\n")
 ))
 
 #: What a run with the profile tools adds to its scope rule (WS-63 PZ-8). It
@@ -260,10 +261,10 @@ SCOPE_RULE_WRITES = SCOPE_RULE_NATIVE.replace(_NO_CHANGE, (
 #: profile. Advisory, like ``SCOPE_RULE``: the profile write gate, not this
 #: text, keeps every other write out. The flag-off rule stays byte-for-byte.
 PROFILE_EXCEPTION_RULE = (
-    "One change needs no web app: the member's own profile. Save what they "
+    branded("One change needs no web app: the member's own profile. Save what they "
     "say about themselves, how to address or answer them, an alias, or an "
     "undo, with the profile tools. For a sensitive or address-like fact, "
-    "Metorite sends the Confirm buttons itself. No other change is allowed."
+    "Metorite sends the Confirm buttons itself. No other change is allowed.")
 )
 #: The channel limits win over the member's Answer length line. Advisory
 #: (R7): no test can read the model's choice, and the 4096-character split
@@ -275,13 +276,13 @@ PROFILE_CHANNEL_RULE = (
 #: What a run with documents on adds to its scope rule (WAC-12, §15).
 #: Advisory, like ``SCOPE_RULE``: ``whatsapp_ui`` checks every spec.
 DOCUMENTS_RULE = (
-    "You can send a PDF file that the member can forward: a sales deck, a pitch "
+    branded("You can send a PDF file that the member can forward: a sales deck, a pitch "
     "deck, a report or an analysis. When the member asks for one, first collect "
     "the facts from Metorite (the CRM, email, projects, through the assistants "
     "that hold them). Never invent a number. Then call whatsapp_ui kind "
     "\"document\" once, with a deck of slides or a report of sections, and "
     "charts, tiles and tables as visuals. Tell the member in one line what the "
-    "file holds."
+    "file holds.")
 )
 
 # ── The limits ──────────────────────────────────────────────────────────────
@@ -1981,7 +1982,12 @@ async def _offer_act(req: RunRequest, act: Any) -> list[Any] | str:
         # H-391: the whole card as text, the reply code last, and no buttons.
         # The LAST part names the act, so the code counts only once Meta took
         # the part that holds it.
-        parked = await acts.park_code(req, act)
+        try:
+            parked = await acts.park_code(req, act)
+        except acts.CodeKeyUnusable:
+            # Task 3854: the server secret is empty or public. The reply
+            # names the cause, and park_code logged it.
+            return acts.REPLY_CODE_NOT_MADE
         if parked is None:
             return acts.REPLY_NOT_HELD
         act_id, code = parked

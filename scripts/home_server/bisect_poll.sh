@@ -10,10 +10,13 @@
 #
 # The batch run (CIV-4) is a `push` run of .github/workflows/deploy.yml on
 # main. The job "Unit tests (a signal on a push, a gate on a release)" is its
-# suite.
+# suite. Since CIV-4d it calls unit-batch.yml, which runs the suite in 8
+# shards. The jobs API names them "<that name> / Unit batch (shard N/8)".
 #
-# The JUnit report: the batch job runs pytest with --junitxml=junit/test.xml
-# and uploads it as `unit-junit`, also on a red run (CIV-5b, deploy.yml).
+# The JUnit report: each shard writes junit/shard-N.xml. The job "Unit batch
+# (every shard)" uploads the 8 reports as ONE artifact `unit-junit`, also on
+# a red run (CIV-5b, CIV-4d, unit-batch.yml). junit_failed_ids.py reads each
+# report in the folder.
 # This script downloads the artifact named in BISECT_ARTIFACT (default
 # `unit-junit`). When a run has no such artifact, or the report names no
 # failed test, the run is recorded with the message "no failed test id".

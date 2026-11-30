@@ -11,6 +11,7 @@
 // Pure: the words and the sums are here and have tests. The card draws them.
 
 import { call } from "./api";
+import { productName } from "@/lib/brand";
 
 export type Split = { from_zoho: number; native: number };
 
@@ -80,7 +81,7 @@ export const SWITCH_OFF =
 
 /** The line over the two switches of the card, when the switch is on (D133, amended 2026-10-29). */
 export const SWITCH_READY =
-  "When the counts look right, choose how to switch. Both make Metorite your CRM, and Zoho stops syncing.";
+  `When the counts look right, choose how to switch. Both make ${productName()} your CRM, and Zoho stops syncing.`;
 
 export const SHOW_COUNTS = "Show the counts";
 
@@ -95,13 +96,13 @@ export function formatNumber(n: number): string {
 /** The reason a module is not complete, in a member's words. */
 export const STATE_WORDS: Record<Exclude<ModuleState, "complete">, string> = {
   held: "Held back from the sync",
-  unavailable: "Zoho does not let Metorite read it",
+  unavailable: `Zoho does not let ${productName()} read it`,
   importing: "Still importing from Zoho",
   failed: "Some records did not save",
-  short: "Metorite could not read every record",
+  short: `${productName()} could not read every record`,
   refused: "Zoho refused some records",
   walk_short:
-    "Zoho sent fewer records than it holds, so Metorite cannot confirm it read them all",
+    `Zoho sent fewer records than it holds, so ${productName()} cannot confirm it read them all`,
   not_read:
     "The final sync did not read it, often because Zoho's daily API limit is almost used. Try again tomorrow, or leave it out",
   roles_waiting:
@@ -156,7 +157,7 @@ export function leadSentence(preview: CutoverPreview): string {
   if (preview.sync.last_good_at === null) {
     return "Zoho has not finished a sync yet, so there is nothing to compare. Finish a sync first.";
   }
-  const moving = `${formatNumber(movingTotal(preview))} records from Zoho are in Metorite.`;
+  const moving = `${formatNumber(movingTotal(preview))} records from Zoho are in ${productName()}.`;
   const incomplete = preview.not_complete.length > 0
     ? ` Not complete: ${preview.not_complete.join(", ")}.`
     : "";
@@ -202,13 +203,13 @@ export function attention(preview: CutoverPreview): string[] {
   if (reordered > 0) {
     lines.push(
       `${formatNumber(reordered)} pipeline${reordered === 1 ? " lists" : "s list"} stages in another order. ` +
-        "Metorite uses one order.",
+        `${productName()} uses one order.`,
     );
   }
   if (preview.unmatched_owners.length > 0) {
     lines.push(
       `${formatNumber(preview.unmatched_owner_names)} Zoho owner${preview.unmatched_owner_names === 1 ? "" : "s"} ` +
-        "with no Metorite member, on your companies, contacts, leads and deals. " +
+        `with no ${productName()} member, on your companies, contacts, leads and deals. ` +
         "Their records keep the name and stay without an owner.",
     );
   }

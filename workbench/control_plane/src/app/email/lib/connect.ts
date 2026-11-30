@@ -14,6 +14,7 @@
  */
 
 import type { EmailAccount, EmailFolder } from "./types";
+import { productName } from "@/lib/brand";
 
 // ── The providers a member may connect ──────────────────────────────────────
 
@@ -133,7 +134,7 @@ export const PROVIDER_NAME: Readonly<Record<ConnectProviderId, string>> = {
  */
 export function signInLine(live: ReadonlySet<ConnectProviderId>): string {
   const names = CONNECT_PROVIDERS.filter((p) => live.has(p.id)).map((p) => PROVIDER_NAME[p.id]);
-  const privacy = "Metorite never sees your password.";
+  const privacy = `${productName()} never sees your password.`;
   return names.length ? `You sign in with ${names.join(" or ")}. ${privacy}` : privacy;
 }
 
@@ -196,10 +197,10 @@ export const IMPORT_RANGE_CHOICES: readonly ImportRangeChoice[] = Array.from(
 
 /** The words of the range step. */
 export const IMPORT_RANGE_COPY = {
-  title: "How much of your mail should Metorite import?",
+  title: `How much of your mail should ${productName()} import?`,
   body:
-    "Metorite imports the mail that you received in this range. After that, it gets each new message as it arrives. " +
-    `Metorite never imports mail older than ${MAX_IMPORT_MONTHS} months.`,
+    `${productName()} imports the mail that you received in this range. After that, it gets each new message as it arrives. ` +
+    `${productName()} never imports mail older than ${MAX_IMPORT_MONTHS} months.`,
   back: "Back",
   /** The button that starts the sign-in, for each provider. */
   continueTo: (provider: ConnectProviderId) =>
@@ -576,7 +577,7 @@ export async function firstSyncTick(deps: {
 export function firstSyncCopy(address: string): { title: string; body: string } {
   return {
     title: `Connected as ${address}`,
-    body: "Metorite is bringing in your mail. This can take a few minutes for a large mailbox, and you can keep working.",
+    body: `${productName()} is bringing in your mail. This can take a few minutes for a large mailbox, and you can keep working.`,
   };
 }
 
@@ -651,13 +652,13 @@ export function callbackView(params: {
     return {
       kind: "connected",
       title: email ? `Connected as ${email}` : "Mailbox connected",
-      body: "Metorite starts to bring in your mail now. Recent messages come first.",
+      body: `${productName()} starts to bring in your mail now. Recent messages come first.`,
     };
   }
   if (error === "admin_consent_required") {
     return {
       kind: "admin_consent_required",
-      title: "Your organization needs to approve Metorite",
+      title: `Your organization needs to approve ${productName()}`,
       body:
         "Your Microsoft 365 organization lets only an IT admin approve new apps. " +
         "Send your admin the approval link below. One approval covers everyone in your company. " +
@@ -669,8 +670,8 @@ export function callbackView(params: {
       kind: "consent_declined",
       title: "You cancelled the connection",
       body:
-        `${name} did not give Metorite access to your mailbox, so nothing was connected. ` +
-        "Try again when you are ready. Metorite reads and sends mail only as you tell it to.",
+        `${name} did not give ${productName()} access to your mailbox, so nothing was connected. ` +
+        `Try again when you are ready. ${productName()} reads and sends mail only as you tell it to.`,
     };
   }
   // EM-G7 item 2: Google lets a member clear a permission on its consent
@@ -678,9 +679,9 @@ export function callbackView(params: {
   if (error === "scope_missing") {
     return {
       kind: "scope_missing",
-      title: "Metorite needs both permissions",
+      title: `${productName()} needs both permissions`,
       body:
-        `${name} showed two permissions, and one of them was not given. Metorite needs both: ` +
+        `${name} showed two permissions, and one of them was not given. ${productName()} needs both: ` +
         "one to read, send and organize your mail, and one to manage your mail filters. " +
         "Nothing was connected. Try again, and keep both permissions selected.",
     };
@@ -690,10 +691,10 @@ export function callbackView(params: {
   if (error === "workspace_admin_blocked") {
     return {
       kind: "workspace_admin_blocked",
-      title: "Your Google Workspace admin needs to trust Metorite",
+      title: `Your Google Workspace admin needs to trust ${productName()}`,
       body:
         "Your company lets Google mail reach only the apps that its admin trusts. " +
-        "Your admin can trust Metorite once for everyone in the company. When that is done, connect again.",
+        `Your admin can trust ${productName()} once for everyone in the company. When that is done, connect again.`,
     };
   }
   // EM-G8-f1 (D-G8-f1-4): the gateway bounces a Gmail try while Gmail is not
@@ -736,7 +737,7 @@ export function callbackView(params: {
       title: "The connection did not finish",
       body:
         "Something interrupted the sign-in. This is usually temporary. " +
-        "Try again. If it happens again, tell your Metorite admin.",
+        `Try again. If it happens again, tell your ${productName()} admin.`,
       reference,
     };
   }
@@ -744,8 +745,8 @@ export function callbackView(params: {
     kind: "unknown",
     title: "We could not connect your mailbox",
     body:
-      `${name} or Metorite stopped the connection. Try again. ` +
-      "If it happens again, give your Metorite admin the reference below.",
+      `${name} or ${productName()} stopped the connection. Try again. ` +
+      `If it happens again, give your ${productName()} admin the reference below.`,
     reference,
   };
 }
@@ -756,7 +757,7 @@ export function callbackView(params: {
  */
 export function alreadyConnectedCopy(email: string | null, provider: ConnectProviderId): string {
   return (
-    `${email || "This mailbox"} was already connected. Metorite signed it in again. ` +
+    `${email || "This mailbox"} was already connected. ${productName()} signed it in again. ` +
     `To add a different mailbox, choose another account at ${PROVIDER_NAME[provider]}.`
   );
 }
@@ -782,17 +783,17 @@ export function offersConnectAgain(kind: CallbackKind): boolean {
  * too (EM-G7 item 5). The path is the one of §12.4.
  */
 export const WORKSPACE_ADMIN_HELP = {
-  line: "Company Google account? Your admin can trust Metorite once for everyone.",
+  line: `Company Google account? Your admin can trust ${productName()} once for everyone.`,
   steps: [
     "Your Google Workspace admin opens the Google Admin console, then Security → Access and data control → API controls.",
     "Then Manage third-party app access → Configure new app.",
-    "They find Metorite by the client ID below, and choose Trusted.",
+    `They find ${productName()} by the client ID below, and choose Trusted.`,
   ],
-  clientIdLabel: "Metorite client ID",
+  clientIdLabel: `${productName()} client ID`,
   copy: "Copy client ID",
   copied: "Client ID copied",
   loading: "Getting the client ID…",
-  unavailable: "Metorite could not load its client ID. Ask your Metorite admin for it.",
+  unavailable: `${productName()} could not load its client ID. Ask your ${productName()} admin for it.`,
 } as const;
 
 /** True when the callback page shows the Workspace admin help. */
@@ -802,7 +803,7 @@ export function showsWorkspaceAdminHelp(kind: CallbackKind): boolean {
 
 /** The line above the admin-approval help after a Microsoft decline. */
 export const ADMIN_APPROVAL_AFTER_DECLINE =
-  'Did Microsoft say "Need admin approval"? Your IT admin approves Metorite once for your company.';
+  `Did Microsoft say "Need admin approval"? Your IT admin approves ${productName()} once for your company.`;
 
 /**
  * Whether the callback page shows the admin-approval help, and its lead line.
@@ -864,16 +865,16 @@ export function adminConsentUrl(app: MailAppInfo): string {
 
 /** The prefilled request to an IT admin, as a `mailto:` link. */
 export function adminConsentMailto(link: string): string {
-  const subject = "Please approve Metorite for Microsoft 365 mail";
+  const subject = `Please approve ${productName()} for Microsoft 365 mail`;
   const body = [
     "Hello,",
     "",
-    "I want to connect my Microsoft 365 mailbox to Metorite. Our organization lets only an admin approve new apps.",
+    `I want to connect my Microsoft 365 mailbox to ${productName()}. Our organization lets only an admin approve new apps.`,
     "",
     "Please open this link and sign in with an admin account to approve it:",
     link,
     "",
-    "One approval covers everyone in our organization. Metorite asks for permission to read, send and organize the mail of each member who connects.",
+    `One approval covers everyone in our organization. ${productName()} asks for permission to read, send and organize the mail of each member who connects.`,
     "",
     "Thank you.",
   ].join("\n");
@@ -897,8 +898,8 @@ export function disconnectCopy(
   nextDefault: string | null = null,
 ): { title: string; body: string; note: string; confirm: string } {
   const body =
-    `Metorite stops syncing ${name} and deletes its sign-in tokens. ` +
-    "The synced mail, rules and AI settings of this mailbox are deleted from Metorite.";
+    `${productName()} stops syncing ${name} and deletes its sign-in tokens. ` +
+    `The synced mail, rules and AI settings of this mailbox are deleted from ${productName()}.`;
   return {
     title: "Disconnect this mailbox?",
     body: nextDefault
@@ -913,7 +914,7 @@ export function disconnectCopy(
 export type DisconnectOutcome = { ok: true } | { ok: false; detail: string };
 
 /** The text for a refusal that carries no reason of its own. */
-export const DISCONNECT_FALLBACK = "Metorite could not disconnect the mailbox. Try again.";
+export const DISCONNECT_FALLBACK = `${productName()} could not disconnect the mailbox. Try again.`;
 
 /**
  * The text a member reads when a disconnect fails (WS-17 EM-T4f).

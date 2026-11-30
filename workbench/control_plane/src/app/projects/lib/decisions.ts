@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The decision block of the task panel (WS-ALN ALN-2b,
  * `project_alignment.md` §3.2).
@@ -179,7 +181,7 @@ export function answerFailure(
   }
   if (status === 403) {
     return {
-      text: "A person answers a decision, not an agent connection. Answer it in Metorite.",
+      text: `A person answers a decision, not an agent connection. Answer it in ${productName()}.`,
       reload: false,
     };
   }
