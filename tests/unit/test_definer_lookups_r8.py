@@ -351,8 +351,8 @@ def _violations(c: Any) -> list[str]:
         else:
             out.append(f"{sig}: owned by {owner}, reads FORCE RLS {sorted(names)} "
                        f"with no {dl.ROLE} policy (it sees no row where no role bypasses)")
-    if owned != set(dl.LOOKUPS):
-        out.append(f"{dl.ROLE} owns {sorted(owned)}, not the 9 lookups")
+    if owned != set(dl.ALL_LOOKUPS):
+        out.append(f"{dl.ROLE} owns {sorted(owned)}, not the 9 lookups and the later ones")
     restrictive = [r[0] for r in c.execute(text(
         "SELECT c.relname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
         "WHERE NOT p.polpermissive AND c.relname = ANY (:t)"), {"t": list(dl.POLICY_TABLES)})]
@@ -523,12 +523,17 @@ def cloudsql(catalog) -> Iterator[SimpleNamespace]:
 
 
 def _apply_550_as(url: Any) -> None:
+    """550 and then each later lookup file, in the order of the ladder."""
     eng = _engine(url)
     try:
         with eng.connect() as c:
             with c.connection.dbapi_connection.cursor() as cur:
                 cur.execute(dl.definer_migration().read_text(encoding="utf-8"))
             c.connection.dbapi_connection.commit()
+            for path in dl.later_migrations():
+                with c.connection.dbapi_connection.cursor() as cur:
+                    cur.execute(path.read_text(encoding="utf-8"))
+                c.connection.dbapi_connection.commit()
     finally:
         eng.dispose()
 
