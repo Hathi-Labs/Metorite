@@ -84,4 +84,13 @@ regexes = [
     # still reads the old commit, and history is not rewritten. The entry
     # matches this exact value and no other: never widen it.
     '''test_hidden_parent_flag_r8\.py''',
+    # CIV-4e-1 (task 4495): two fake values in the ids of parametrized tests of
+    # tests/unit/test_agent_registry_read_tools.py (V and PEM). `.test_durations`
+    # lists every test id and its time, and nothing else. So a real key can
+    # never be there. The daily refresh PR 3117 went red on them: the
+    # `private-key` rule read the PEM fixture, and `generic-api-key` read V.
+    # gitleaks 8.18.4 cannot limit a default rule to one path, so each entry
+    # matches one exact value and no other: never widen them.
+    '''MIIEq7Zp2LmX9vKc4RtY8wNbAAAA''',
+    '''q7Zp2LmX9vKc4RtY8wNb''',
 ]
