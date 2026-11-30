@@ -113,7 +113,7 @@ A standard app gets no private table or hook. So each gap below becomes a part o
 | No aggregate reader for a module | None needed. The module keeps a balance cache, `stock_balance`, in the same batch as the ledger (§5.4) | OPM-1c |
 | A module writes only its own package | OPS Rungs 1 to 3 are one package (§3.4). A write across packages is a later contribution | none now |
 | A module cannot create a task | A proposed write of kind `task`, which the apply step sends through the Projects create path as the member, in the same transaction | OPM-5 |
-| `MODULES` is empty | The first first-party logic modules: `ops.post_stock`, then `ops.bom_rollup` and `ops.mrp` | OPM-1c, OPM-4, OPM-6 |
+| `MODULES` is empty | The first first-party logic modules: `ops_post_stock`, then `ops_bom_rollup` and `ops_mrp` | OPM-1c, OPM-4, OPM-6 |
 | A write batch holds 50 records at most (B4a) | The module counts writes, not lines. A receipt line writes 3 rows (entry, balance, valuation), and a transfer line writes 4 or 5. A posting whose writes pass 50 refuses with `posting_too_large`, until the B4a cap decision. That is 12 transfer lines or 16 receipt lines | OPM-1c, B4c |
 | A hot field budget of 8 for each object and 24 for each org | The objects of Rungs 1 to 3 use 16 hot fields (§5.9). An org that also runs other Studio apps can pass 24. C10c (task 3094) raises the budget after a measure | C10c |
 | One exclusive lock for each org, with a 1 s `store_busy` limit | OPM-1c measures the time of a posting of 50 writes under the lock, and records it on C10c | OPM-1c |
@@ -181,7 +181,7 @@ The stock facet `item_stock` holds what stock needs. One `item_stock` record exi
 | `reorder_point`, `reorder_qty`, `safety_stock` | number | In the base unit |
 | `lead_time_days` | number | For the reorder point and MRP |
 
-A person edits `item_stock`. The totals of an item over all own locations live in `item_valuation`, which has `writer: ops.post_stock`: `item`, `item_key` (hot, `unique`), `on_hand_qty`, `stock_value` and `avg_rate`. The moving average (§8.2) reads and writes it.
+A person edits `item_stock`. The totals of an item over all own locations live in `item_valuation`, which has `writer: ops_post_stock`: `item`, `item_key` (hot, `unique`), `on_hand_qty`, `stock_value` and `avg_rate`. The moving average (§8.2) reads and writes it.
 
 `unit_conversion` holds the other units of one item: `item_stock`, `unit`, `factor` (base units in one such unit).
 
@@ -203,7 +203,7 @@ A party is a CRM company (`crm_companies`, `infra/postgres/144_crm.sql:76`). The
 
 ### 5.4 The stock ledger and the balance cache
 
-`stock_ledger` is an object with `append_only` true and `writer: ops.post_stock` (OPM-1a).
+`stock_ledger` is an object with `append_only` true and `writer: ops_post_stock` (OPM-1a).
 
 | Field | Type | Hot | Notes |
 |---|---|---|---|
@@ -223,13 +223,13 @@ A party is a CRM company (`crm_companies`, `infra/postgres/144_crm.sql:76`). The
 
 The rule `group_sum_min` over `qty`, grouped by `item_key` and `location_key`, with `min` 0, refuses negative stock. It runs under the org lock, so two postings at once cannot pass it together.
 
-`stock_balance` is the cache that the views read. It has `writer: ops.post_stock`, and it is not append-only. One record exists for each item at each location: `item`, `location`, `item_key`, `location_key`, `balance_key` (hot, `unique`, the two ids), `qty`, `value`, `last_entry_no`. The module updates it in the same batch as the ledger entries. A test proves that each cache row equals the ledger sum after each posting kind.
+`stock_balance` is the cache that the views read. It has `writer: ops_post_stock`, and it is not append-only. One record exists for each item at each location: `item`, `location`, `item_key`, `location_key`, `balance_key` (hot, `unique`, the two ids), `qty`, `value`, `last_entry_no`. The module updates it in the same batch as the ledger entries. A test proves that each cache row equals the ledger sum after each posting kind.
 
 ### 5.5 Batch and serial
 
-`batch`: `item`, `batch_no`, `mfg_date`, `expiry_date`, `supplier_lot`. `serial`: `item`, `serial_no`, and a hot text key `item_serial` (the item id and the serial number) with the rule `unique`. `ops.post_stock` fills the key, because `unique` takes one field.
+`batch`: `item`, `batch_no`, `mfg_date`, `expiry_date`, `supplier_lot`. `serial`: `item`, `serial_no`, and a hot text key `item_serial` (the item id and the serial number) with the rule `unique`. `ops_post_stock` fills the key, because `unique` takes one field.
 
-### 5.6 The posting module `ops.post_stock`
+### 5.6 The posting module `ops_post_stock`
 
 One first-party logic module (B4a), registered in `MODULES` with `lock: "org"`. It is the only writer of `stock_ledger`, `stock_balance` and `item_valuation`. It takes one posting:
 
@@ -247,7 +247,7 @@ One first-party logic module (B4a), registered in `MODULES` with `lock: "org"`. 
 
 ### 5.7 The views of the Foundation
 
-The Foundation has three views. "Stock by location" is a table of `stock_balance` with a location filter. The others are the ledger of one item and the movement form (receipt, issue, transfer, adjustment). Each form calls the action of `ops.post_stock`. The views use only existing blocks, and need no C2b sum.
+The Foundation has three views. "Stock by location" is a table of `stock_balance` with a location filter. The others are the ledger of one item and the movement form (receipt, issue, transfer, adjustment). Each form calls the action of `ops_post_stock`. The views use only existing blocks, and need no C2b sum.
 
 ### 5.8 Opening stock
 
@@ -291,7 +291,7 @@ The pilot loads its items and its opening stock from a CSV file. Until C11 (the 
 |---|---|
 | `purchase_request` | `requested_by` (person), `needed_by`, `lines` (item, qty, note), `status` (draft, submitted, approved, rejected, ordered) |
 | `purchase_order` | `po_no` (autonumber), `party_id` (the vendor, §5.2), `lines` (item, qty, rate, GST rate, promised date), `total` (formula), `status` (draft, waiting, approved, sent, part_received, received, closed). A PO above the org's limit waits for its approver (a `state_machine` guard and the waiting seam) |
-| `goods_receipt` | `grn_no`, `purchase_order`, `location`, `received_at`, `lines` (item, qty, batch, serial, accepted, rejected), `status` (draft, posted). The post calls `ops.post_stock` with kind `receipt`. A rejected qty goes to the quarantine location |
+| `goods_receipt` | `grn_no`, `purchase_order`, `location`, `received_at`, `lines` (item, qty, batch, serial, accepted, rejected), `status` (draft, posted). The post calls `ops_post_stock` with kind `receipt`. A rejected qty goes to the quarantine location |
 | `vendor_bill` | `party_id`, `bill_no`, `bill_date`, `lines` (item, qty, rate, tax), `total`, `match_status` (§8.4), `due_date` |
 
 **Three-way match (OPM-3b).** A vendor bill matches when each line agrees with its PO line and its receipt, inside the tolerance (§8.4). A mismatch waits in "Needs you" for the buyer.
@@ -308,7 +308,7 @@ The pilot loads its items and its opening stock from a CSV file. Until C11 (the 
 |---|---|
 | `bom` | `product` (the finished or semi-finished item), `version` (number), `basis_qty`, `status` (draft, active, archived), `lines` (component item, qty, unit, scrap percent) |
 
-One active version exists for each product (a `unique` rule over a key that the module fills). An edit of an active BOM makes a new draft version. A cycle check refuses a BOM that contains its own product at any depth. The module `ops.bom_rollup` (read only) explodes the tree and returns the cost roll-up (§8.5), because C7b sums one hop only.
+One active version exists for each product (a `unique` rule over a key that the module fills). An edit of an active BOM makes a new draft version. A cycle check refuses a BOM that contains its own product at any depth. The module `ops_bom_rollup` (read only) explodes the tree and returns the cost roll-up (§8.5), because C7b sums one hop only.
 
 ### 7.2 Production (OPM-5)
 
@@ -316,7 +316,7 @@ One active version exists for each product (a `unique` rule over a key that the 
 |---|---|
 | `work_order` | `wo_no`, `product`, `qty`, `bom_snapshot` (the lines of the BOM version at release, as JSON in a long text field), `bom` (relation), `location`, `planned_start`, `planned_end`, `task` (the id of its task in `pm_tasks`), `status` (draft, released, in_progress, done, cancelled), `good_qty`, `reject_qty` |
 
-**A work order is a task.** On release, `ops.release_work_order` proposes a write of kind `task` (§3.2): title, assignee, dates and a link back. The apply step creates it through the Projects create path as the member. The task shows in Projects, My Day and Calendar (D52 to D54). The work order holds the task id. When `record.panel` lands (PKG-14b), the task shows the work order in a panel.
+**A work order is a task.** On release, `ops_release_work_order` proposes a write of kind `task` (§3.2): title, assignee, dates and a link back. The apply step creates it through the Projects create path as the member. The task shows in Projects, My Day and Calendar (D52 to D54). The work order holds the task id. When `record.panel` lands (PKG-14b), the task shows the work order in a panel.
 
 **Material issue.** An issue posts `consumption` entries for the snapshot lines, times the qty. A backflush issues them at the production receipt.
 
@@ -324,7 +324,7 @@ One active version exists for each product (a `unique` rule over a key that the 
 
 ### 7.3 The later modules, in one line each
 
-- **OPM-6 MRP-lite.** `ops.mrp` reads demand (open sales orders), supply (stock, open POs, open work orders) and the BOMs. It proposes planned purchase orders and work orders on one B4b card. It needs B4b and B4c.
+- **OPM-6 MRP-lite.** `ops_mrp` reads demand (open sales orders), supply (stock, open POs, open work orders) and the BOMs. It proposes planned purchase orders and work orders on one B4b card. It needs B4b and B4c.
 - **OPM-7 Shop floor.** Job cards on a phone with start, stop, good and reject. Labels carry a signed short id. It needs D24 and D25.
 - **OPM-8 Quality.** Inspection plans, inspections at receipt, NCR with a disposition, CAPA as tasks. A failed inspection moves the batch to quarantine through the ledger.
 - **OPM-9 Maintenance.** Assets (C18 tree), PM schedules, breakdown jobs as tasks, downtime, OEE (§8.7). A spare part is an item.
@@ -356,7 +356,7 @@ issue:    out_value = out_qty × current_rate   (rounded half-up to 1 paisa)
 transfer: no change of rate; the two entries carry the same value
 ```
 
-When `old_qty + in_qty ≤ 0`, the rate stays the last rate. When the quantity of an item reaches 0 and its value is not 0, the module posts one `rounding` entry for the rest. Home: `ops.post_stock`.
+When `old_qty + in_qty ≤ 0`, the rate stays the last rate. When the quantity of an item reaches 0 and its value is not 0, the module posts one `rounding` entry for the rest. Home: `ops_post_stock`.
 
 ### 8.3 Reorder point
 
@@ -525,13 +525,13 @@ The apps mount no palette, bell, assistant rail or ⌘K listener. **Fences:** `s
 | OPM-1a | OPS 1 | HIGH | The object options `append_only` and `writer`: the manifest keys, the column, the store refusals, and the trigger in a new migration (§3.2) | none | AGENT-SAFE. Shared seam: the owner approves the merge | An update or a delete of a record of an append-only object fails at the store and at the database, as the app role. An uninstall still purges its records, and an org removal still cascades. `drop_object` refuses an append-only object that holds records. After a purge, a direct DELETE in the same transaction still fails. `sync_objects` refuses to turn the option off. A create from a form or the chat on an object with a `writer` fails, and the same create from that module's apply step passes. Other objects keep update and delete. Company B reads no row of company A | `test_studio_append_only.py` and `test_studio_append_only_r8.py` (new), `test_tenant_coverage.py`, `test_studio_manifest.py` | 4608 |
 | OPM-1b | OPS 1 | HIGH | The catalog product: a Studio object `product` of the system package `crm` (D205.5, D205.7), with the narrow part of the CRX-1 seam that it needs: a system package that owns Studio objects (§17) | OPS-Q4 | OWNER-GATE until the owner answers OPS-Q4, then AGENT-SAFE | A product with SKU, HSN or SAC, GST rate and unit saves once, in the `crm` package. A second `product` object in any other package fails the fence. Company B reads no product of company A | `test_crm_product_r8.py` (new), `test_tenant_coverage.py` | 4609 |
 | OPM-1 | OPS 1 | HIGH | The `operations` listing, Foundation pages: `item_stock`, `item_valuation`, `unit_conversion`, `location`, `stock_ledger`, `stock_balance`, `batch`, `serial`, the party fields, the views (§5) | OPM-1a, OPM-1b | AGENT-SAFE | The listing passes `validate_manifest` and installs with `create_from_template`. The hot fields stay within §5.9. A ledger row that takes stock below zero is refused. A form cannot write a ledger or balance row. A row rule on the ledger, balance or valuation object fails the listing test | `test_studio_templates.py`, `test_ops_listings.py` (new), `test_package_field_values.py` | 2825 |
-| OPM-1c | OPS 1 | HIGH | `ops.post_stock` in `MODULES`, and the module option `lock: "org"`: the posting kinds, moving average, rounding, the balance cache, reversal (§5.6, §8.2) | OPM-1 | AGENT-SAFE. Shared seam (the apply step): the owner approves the merge | A receipt of 10 at ₹100 and 10 at ₹110 gives a rate of ₹105. An issue of 5 posts −₹525. Two postings at once give the right sum. Each balance row equals the ledger sum. A reversal returns the qty and the value to the old state. A posting of 50 writes passes, and one of 51 refuses. A module past its 2 s deadline refuses | `test_ops_stock_post.py` (pure math) and `test_ops_stock_post_r8.py` (new) | 4610 |
+| OPM-1c | OPS 1 | HIGH | `ops_post_stock` in `MODULES`, and the module option `lock: "org"`: the posting kinds, moving average, rounding, the balance cache, reversal (§5.6, §8.2) | OPM-1 | AGENT-SAFE. Shared seam (the apply step): the owner approves the merge | A receipt of 10 at ₹100 and 10 at ₹110 gives a rate of ₹105. An issue of 5 posts −₹525. Two postings at once give the right sum. Each balance row equals the ledger sum. A reversal returns the qty and the value to the old state. A posting of 50 writes passes, and one of 51 refuses. A module past its 2 s deadline refuses | `test_ops_stock_post.py` (pure math) and `test_ops_stock_post_r8.py` (new) | 4610 |
 | OPM-1d | OPS 1 | STANDARD | The CSV loader for items and opening stock, with a dry run (§5.8) | OPM-1c | AGENT-SAFE for the loader. OWNER-GATE for a load into the pilot org on production | A dry run of a test file lists each product, facet and opening entry, and writes nothing. A real run writes them once. A second run writes nothing new | `test_ops_opening_load_r8.py` (new) | 4611 |
 | OPM-2 | OPS 2 | STANDARD | The Inventory listing: transfers, adjustments with approval, stock counts, the stock views (§6.1) | OPM-1c | AGENT-SAFE | A transfer posts two entries of equal value. An adjustment waits in "Needs you" and posts after the approval. A count posts only the difference | `test_ops_inventory_r8.py` (new), `test_waiting_seam_r8.py` | 2826 |
 | OPM-2b | OPS 2 | STANDARD | The reorder workflow and the `ops_reorder` finding (§6.1, §8.3) | OPM-2 | AGENT-SAFE | An item at its reorder point gives one finding for its location. An item above it gives none | `test_finding_contract.py`, `test_ops_reorder.py` (new) | 4612 |
 | OPM-3 | OPS 2 | STANDARD | The Procurement listing: purchase requests, POs with the approval by amount, the PO views (§6.2) | OPM-1 | AGENT-SAFE | A PO above the limit waits for its approver. A PO below it goes to approved. A PR makes a PO with its lines | `test_ops_procurement_r8.py` (new) | 2827 |
-| OPM-3b | OPS 2 | HIGH | Goods receipt through `ops.post_stock`, the vendor bill, the three-way match, vendor on-time (§6.2, §8.4) | OPM-3, OPM-1c | AGENT-SAFE | A receipt posts stock and updates the PO pending qty. A bill within 2 percent matches. A bill above it waits in "Needs you". A rejected qty lands in quarantine | `test_ops_receipt_r8.py` (new), `test_ops_match.py` (new) | 4613 |
-| OPM-4 | OPS 3 | STANDARD | The BOM listing, versions, the cycle check, where-used and `ops.bom_rollup` (§7.1, §8.5) | OPM-1 | AGENT-SAFE | A three-level BOM rolls up to the expected cost. A BOM that contains itself is refused. An edit of an active version makes a new draft | `test_ops_bom.py` (new), `test_ops_bom_r8.py` (new) | 4614 |
+| OPM-3b | OPS 2 | HIGH | Goods receipt through `ops_post_stock`, the vendor bill, the three-way match, vendor on-time (§6.2, §8.4) | OPM-3, OPM-1c | AGENT-SAFE | A receipt posts stock and updates the PO pending qty. A bill within 2 percent matches. A bill above it waits in "Needs you". A rejected qty lands in quarantine | `test_ops_receipt_r8.py` (new), `test_ops_match.py` (new) | 4613 |
+| OPM-4 | OPS 3 | STANDARD | The BOM listing, versions, the cycle check, where-used and `ops_bom_rollup` (§7.1, §8.5) | OPM-1 | AGENT-SAFE | A three-level BOM rolls up to the expected cost. A BOM that contains itself is refused. An edit of an active version makes a new draft | `test_ops_bom.py` (new), `test_ops_bom_r8.py` (new) | 4614 |
 | OPM-5 | OPS 3 | HIGH | Work orders with a BOM snapshot, the proposed write of kind `task` (§3.2), material issue, backflush, production receipt (§7.2). Shared seam: the owner approves the merge | OPM-4, OPM-1c | AGENT-SAFE | A released work order has one task. An edit of its BOM changes no open work order. A production receipt posts the finished item at the consumed cost | `test_ops_work_order_r8.py` (new), `test_chat_parity.py` | 4615 |
 
 **The flags.** `OPS_APPS_ORGS` (new, `flag_registry.py`, default empty) gates the listings. The apps also need `STUDIO_ORGS`, `PACKAGE_HOST_ORGS` and `STUDIO_LOGIC_ORGS`. `OPS_GSP_ORGS` stays off (§9.5).
@@ -648,4 +648,5 @@ Two records hold the research of 2026-11-11: `project-docs/research/2026-11-epic
 ## Changelog
 
 - **2026-11-30, OPM-0 (task 2824).** First version, by the contributor lane `ishaan-ops`. It maps the folded tasks to their ids, adds the append-only ledger and the posting module as core contribution points, and asks OPS-Q4.
+- **2026-11-30, during the OPM-1a build.** The module names use `_` (`ops_post_stock`), because the manifest name grammar has no dot.
 - **2026-11-30, after the spec audit (NO-GO for OPM-1a and OPM-1).** Hot text keys for the rules, because a relation is not a key type. No negative stock in v1. The trigger lets a cascade and a purge through. New: a `writer` option, the `stock_balance` and `item_valuation` caches, and the module lock. Also one package for Rungs 1 to 3 and the `task` write kind. The install uses `create_from_template`, `spares` is decided, and OPS-Q4 asks who and when.
