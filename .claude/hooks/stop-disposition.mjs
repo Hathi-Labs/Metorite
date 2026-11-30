@@ -12,7 +12,11 @@
  * an error, so a 409 never blocks. A disposition for a claim is one of:
  *   finish_agent_run, release_task, ask_on_task, set_task_status (any call
  *   on the task, the hook has no token to read the status), or a `waiting`
- *   post on `ci` or with `wake_on` (a park, SW-60 and SW-66).
+ *   post on `ci` or with `wake_on` (a park, SW-60 and SW-66). Task 4515: a
+ *   `waiting` post on `agent`, `review` or `deploy` with `until_minutes` from
+ *   1 to 120 is a park too. That is a wait on the session's own sub-agent (an
+ *   auditor, a builder, a verifier), a merger lane, or the release freeze. A
+ *   wait on a `member` is not a park: a person gets a question (ask_on_task).
  *
  * BACKGROUND ONLY. The marker is the env var CLAUDE_JOB_DIR, which Claude
  * Code sets in a background job. STOP_DISPOSITION_ENV names another variable.
@@ -32,7 +36,7 @@ const MAX_BYTES = 40_000_000
 export const DISPOSITIONS = [
   'review or Done (set_task_status, then finish_agent_run)',
   'a question with ask_on_task',
-  'a park on CI (post_agent_activity with waiting)',
+  'a park (post_agent_activity with waiting: on ci, or on agent, review or deploy with until_minutes 1 to 120)',
   'release_task, with a handoff',
 ]
 
@@ -63,11 +67,21 @@ export function parseTranscript(text) {
   return out
 }
 
-/** True when a `waiting` post is a park: on ci, or with a wake condition. */
-function isPark(input) {
+/** The `waiting.on` values that park with a bounded wait (task 4515). */
+export const BOUNDED_PARKS = ['agent', 'review', 'deploy']
+/** The longest bounded park, in minutes. It equals the cap of `waiting.until_minutes`. */
+export const PARK_MAX_MINUTES = 120
+
+/**
+ * True when a `waiting` post is a park: on ci, with a wake condition, or a
+ * bounded wait on agent, review or deploy (1 to PARK_MAX_MINUTES minutes).
+ */
+export function isPark(input) {
   const w = input && input.waiting
   if (!w || typeof w !== 'object') return false
-  return w.on === 'ci' || (Array.isArray(input.wake_on) && input.wake_on.length > 0)
+  if (w.on === 'ci' || (Array.isArray(input.wake_on) && input.wake_on.length > 0)) return true
+  const m = w.until_minutes
+  return BOUNDED_PARKS.includes(w.on) && Number.isInteger(m) && m >= 1 && m <= PARK_MAX_MINUTES
 }
 
 /**
