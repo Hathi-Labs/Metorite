@@ -400,17 +400,16 @@ class TestTheLabel:
 
 #: The Claude desktop app on Windows (MSIX): one main process and seven
 #: Electron children. None is an agent session.
+_DESKTOP_EXE = (
+    "C:\\Program Files\\WindowsApps\\Claude_0.14.10.0_x64__pzs8sxrjxfjjc\\app\\claude.exe"
+)
 _WINDOWS_DESKTOP = [
-    mhr.Proc(
-        "claude.exe",
-        "C:\\Program Files\\WindowsApps\\Claude_0.14.10.0_x64__pzs8sxrjxfjjc\\app\\claude.exe",
-        '"C:\\Program Files\\WindowsApps\\Claude_0.14.10.0_x64__pzs8sxrjxfjjc\\app\\claude.exe"',
-    ),
+    mhr.Proc("claude.exe", _DESKTOP_EXE, (_DESKTOP_EXE,)),
     *[
         mhr.Proc(
             "claude.exe",
-            "C:\\Program Files\\WindowsApps\\Claude_0.14.10.0_x64__pzs8sxrjxfjjc\\app\\claude.exe",
-            f'"claude.exe" --type={kind} --user-data-dir=C:\\Users\\alice\\AppData',
+            _DESKTOP_EXE,
+            ("claude.exe", f"--type={kind}", "--user-data-dir=C:\\Users\\alice\\AppData"),
         )
         for kind in (
             "gpu-process",
@@ -441,10 +440,11 @@ class TestSessions:
     def test_the_desktop_app_is_not_a_session(self) -> None:
         """The fixture of a Windows PC and a Mac with the desktop app and the
         command line tool. Only the tool counts."""
+        cli_exe = "C:\\Users\\alice\\.local\\bin\\claude.exe"
         cli = [
-            mhr.Proc("claude.exe", "C:\\Users\\alice\\.local\\bin\\claude.exe", "claude --resume"),
-            mhr.Proc("claude.exe", "C:\\Users\\alice\\.local\\bin\\claude.exe", "claude"),
-            mhr.Proc("claude", "/Users/alice/.local/bin/claude", "claude -p hi"),
+            mhr.Proc("claude.exe", cli_exe, ("claude", "--resume")),
+            mhr.Proc("claude.exe", cli_exe, ("claude",)),
+            mhr.Proc("claude", "/Users/alice/.local/bin/claude", ("claude", "-p", "hi")),
         ]
         desktop = [
             *_WINDOWS_DESKTOP,
@@ -452,12 +452,12 @@ class TestSessions:
             mhr.Proc(
                 "claude.exe",
                 "C:\\Users\\alice\\AppData\\Local\\AnthropicClaude\\app-0.9.3\\claude.exe",
-                "claude.exe",
+                ("claude.exe",),
             ),
             # The macOS app: its main process is "Claude", in its bundle.
-            mhr.Proc("Claude", "/Applications/Claude.app/Contents/MacOS/Claude", ""),
-            mhr.Proc("Claude", "", ""),
-            mhr.Proc("claude", "/Applications/Claude.app/Contents/Resources/claude", ""),
+            mhr.Proc("Claude", "/Applications/Claude.app/Contents/MacOS/Claude"),
+            mhr.Proc("Claude"),
+            mhr.Proc("claude", "/Applications/Claude.app/Contents/Resources/claude"),
         ]
         assert len(_WINDOWS_DESKTOP) == 8
         assert [mhr.is_session(p) for p in cli] == [True, True, True]
@@ -496,6 +496,92 @@ class TestSessions:
         reading = mhr.read_with_psutil(fake, "windows", "C:\\", sleep=lambda s: None)
         assert asked == ["claude.exe", "claude.exe"]
         assert mhr.collect(reading, {}, now=NOW, label="x")["sessions"] == 1
+
+    def test_a_prompt_that_holds_the_flag_is_still_a_session(self, tmp_path: Path) -> None:
+        """Fix round 2: an ARGUMENT that starts with ``--type=`` marks an
+        Electron child. The same text inside a prompt does not."""
+        cli = "/Users/alice/.local/bin/claude"
+        prompt = mhr.Proc("claude", cli, ("claude", "-p", "add a --type= flag to the parser"))
+        child = mhr.Proc("claude", cli, ("claude", "--type=renderer"))
+        assert mhr.is_session(prompt) and not mhr.is_session(child)
+        assert _payload(processes=[prompt, child])["sessions"] == 1
+        # The /proc reader splits on NUL, as the kernel stores the arguments.
+        root = tmp_path / "proc"
+        (root / "7").mkdir(parents=True)
+        (root / "7" / "comm").write_text("claude\n", encoding="utf-8")
+        (root / "7" / "cmdline").write_bytes(b"claude\x00-p\x00add a --type= flag\x00")
+        assert mhr._proc_argv(root / "7") == ("claude", "-p", "add a --type= flag")
+
+
+# ── psutil: a missing one says so on Windows and macOS (fix round 2) ────────
+
+
+class TestTheMissingPsutil:
+    def _read(self, word: str) -> Any:
+        return mhr.read_machine(
+            word,
+            load_psutil=lambda: None,
+            from_proc=lambda disk_path: mhr.Reading(os_word="linux", processes=[]),
+            from_stdlib=lambda w, disk: mhr.Reading(os_word=w),
+        )
+
+    @pytest.mark.parametrize(
+        "word,command",
+        [
+            ("windows", "py -3 -m pip install --user psutil"),
+            ("macos", "python3 -m pip install --user psutil"),
+        ],
+    )
+    def test_one_warning_names_the_install(
+        self, word: str, command: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="machine_health_report")
+        reading = self._read(word)
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert warnings[0].getMessage() == (
+            "psutil is not installed, so the report holds no memory, no CPU use and"
+            f" no sessions. Install it: {command}"
+        )
+        payload = mhr.collect(reading, {}, now=NOW, label="x")
+        assert payload["mem_total_mb"] is None and payload["sessions"] is None
+
+    def test_linux_reads_proc_and_stays_silent(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.INFO, logger="machine_health_report")
+        assert self._read("linux").os_word == "linux"
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    def test_psutil_present_is_silent(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.INFO, logger="machine_health_report")
+        fake = SimpleNamespace(
+            virtual_memory=lambda: SimpleNamespace(total=8 * 1024 * MIB, available=1024 * MIB),
+            disk_usage=lambda path: SimpleNamespace(total=1000 * MIB, free=500 * MIB),
+            cpu_times=_FakeTimes(),
+            disk_io_counters=lambda perdisk: {},
+            process_iter=lambda attrs: iter([]),
+            cpu_count=lambda logical: 4,
+        )
+        reading = mhr.read_machine("macos", load_psutil=lambda: fake)
+        assert reading.mem_total_bytes == 8 * 1024 * MIB
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    def test_the_short_dry_run_flag(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The install steps run ``-n``: an XML comment cannot hold ``--``."""
+        code = mhr.main(
+            ["-n"],
+            word="linux",
+            env=tmp_path / "none.env",
+            state_file=tmp_path / "s.json",
+            clock=lambda: NOW,
+            reader=lambda word: _reading(),
+            sender=lambda *a: "",
+        )
+        assert code == mhr.EXIT_OK
+        printed = json.loads(capsys.readouterr().out)
+        for key in ("mem_total_mb", "cpu_pct", "sessions"):
+            assert key in printed, key
 
 
 # ── Token rule 1: the POSIX mode ────────────────────────────────────────────
@@ -958,6 +1044,22 @@ class TestTheErrorText:
         with pytest.raises(mhr.SendFailed) as failed:
             mhr.send(URL, TOKEN, _payload(), opener=_opener(echo))
         assert str(failed.value) == "Metorite refused the report: bad token [token]"
+        # Fix round 2: a token that crosses the cut at 200 characters. The
+        # text is redacted first and cut after, so no piece of it is left.
+        for start in range(185, 201):
+            straddle = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": "x" * start + TOKEN + " tail"}],
+                },
+            }
+            with pytest.raises(mhr.SendFailed) as failed:
+                mhr.send(URL, TOKEN, _payload(), opener=_opener(straddle))
+            text = str(failed.value)
+            pieces = [TOKEN[i : i + 6] for i in range(len(TOKEN) - 5)]
+            assert [p for p in pieces if p in text] == [], (start, text[-40:])
         rpc = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": TOKEN}}
         with pytest.raises(mhr.SendFailed) as failed:
             mhr.send(URL, TOKEN, _payload(), opener=_opener(rpc))
@@ -1308,11 +1410,23 @@ class TestTheHelpers:
             ' "%LOCALAPPDATA%\\Metorite\\machine-health.log"'
         )
         # The ACL step, word for word, before the step that writes the env file.
-        acl = 'icacls "%APPDATA%\\Metorite" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"'
+        # It names the same user as the task: the domain and the name.
+        acl = (
+            'icacls "%APPDATA%\\Metorite" /inheritance:r /grant:r'
+            ' "%USERDOMAIN%\\%USERNAME%:(OI)(CI)F"'
+        )
         assert acl in text
         assert text.index(acl) < text.index("2. Write the env file")
+        # Fix round 2: psutil, and a dry run that checks the three keys.
+        assert "set PIP_USER=1\n         py -3 -m pip install psutil" in text
+        dry = 'py -3 "%LOCALAPPDATA%\\Metorite\\machine_health_report.py" -n'
+        assert dry in text
+        assert "The output must hold mem_total_mb, cpu_pct and sessions." in text
+        assert text.index("py -3 -m pip install psutil") < text.index(dry)
+        assert text.index(dry) < text.index("Register-ScheduledTask -TaskName")
 
     def test_the_launchd_agent_runs_each_minute(self) -> None:
+        text = (_HELPERS / "com.metorite.machine-health.plist").read_text(encoding="utf-8")
         with (_HELPERS / "com.metorite.machine-health.plist").open("rb") as fh:
             plist = plistlib.load(fh)
         assert plist["StartInterval"] == 60
@@ -1320,6 +1434,23 @@ class TestTheHelpers:
         assert plist["ProgramArguments"][-1].startswith("umask 077; exec ")
         log = "METORITE_HOME/Library/Logs/Metorite/machine-health.log"
         assert plist["StandardOutPath"] == log and plist["StandardErrorPath"] == log
+        # Fix round 2: /usr/bin/python3 has no psutil, so a step installs it,
+        # and a dry run checks the three keys before launchd loads the agent.
+        assert "PIP_USER=1 python3 -m pip install psutil" in text
+        dry = "python3 ~/.local/lib/metorite/machine_health_report.py -n"
+        assert dry in text
+        assert "The output must hold mem_total_mb, cpu_pct and sessions." in text
+        assert text.index(dry) < text.index("launchctl load")
+
+    @pytest.mark.parametrize(
+        "name", ["metorite-machine-health.xml", "com.metorite.machine-health.plist"]
+    )
+    def test_an_xml_comment_holds_no_double_hyphen(self, name: str) -> None:
+        """An XML parser refuses ``--`` inside a comment, and so would Task
+        Scheduler and launchd. So the steps use PIP_USER=1 and ``-n``."""
+        text = (_HELPERS / name).read_text(encoding="utf-8")
+        for comment in re.findall(r"<!--(.*?)-->", text, re.DOTALL):
+            assert "--" not in comment, name
 
     def test_the_reporter_never_names_the_table(self) -> None:
         """The one-channel rule of SW-77a: the reporter reaches the record

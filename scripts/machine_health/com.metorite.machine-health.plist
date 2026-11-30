@@ -10,16 +10,25 @@
   whose mode is wider than 600. The lines of the script go to
   ~/Library/Logs/Metorite/machine-health.log.
 
-  Install (MCAP-5, an owner act; MCAP-1 never runs it):
+  Install (MCAP-5, an owner act; MCAP-1 never runs it). An XML comment cannot
+  hold two hyphens in a row. So these steps use PIP_USER=1 for the user
+  option of pip, and -n for the dry run.
     1. Copy scripts/machine_health_report.py to
        ~/.local/lib/metorite/machine_health_report.py.
-    2. Run `python3 machine_health_report.py -h` to see the env file. Make the
+    2. Install psutil for your user. Without it, the report holds no memory,
+       no CPU use and no sessions:
+         PIP_USER=1 python3 -m pip install psutil
+    3. Run `python3 machine_health_report.py -h` to see the env file. Make the
        folder and the empty file under umask 077, in a subshell:
          (umask 077 && mkdir -p <the folder> && touch <the file>)
        Never write the file first and chmod it later. Then fill it with an
        editor. Set MACHINE_LABEL to the name of this machine on the Agents
        map, for example "VJ MacBook".
-    3. launchd does not read a tilde, so put your home folder in place of
+    4. Check the report once, and send nothing:
+         python3 ~/.local/lib/metorite/machine_health_report.py -n
+       The output must hold mem_total_mb, cpu_pct and sessions. If one is
+       missing, psutil is not installed: do step 2 again.
+    5. launchd does not read a tilde, so put your home folder in place of
        METORITE_HOME, and make the log folder:
          mkdir -p ~/Library/Logs/Metorite
          sed "s#METORITE_HOME#$HOME#g" com.metorite.machine-health.plist \

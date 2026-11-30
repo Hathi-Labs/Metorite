@@ -225,7 +225,7 @@ def test_the_checks_hold_the_same_lists_as_the_one_copy() -> None:
 
 #: The phrase that finds the MCAP-1 migration by content (R1).
 _CAPACITY_MARK = "ADD COLUMN IF NOT EXISTS mem_total_mb"
-#: The control-character class of the CHECKs, as 539 writes it. Postgres text
+#: The control-character class of the note CHECK of 539. Postgres text
 #: cannot hold ``\x00``, so the SQL class starts at ``\x01``.
 _SQL_CONTROL = r"'[\x01-\x1f\x7f-\x9f]'"
 
@@ -292,9 +292,34 @@ def test_the_capacity_checks_hold_the_same_rules_as_the_one_copy() -> None:
     assert f"char_length(host_label) BETWEEN 1 AND {agent_oauth.BOX_HOST_LABEL_MAX}" in sql
     assert (f"char_length(reporter_version) BETWEEN 1 AND "
             f"{agent_oauth.BOX_REPORTER_VERSION_MAX}") in sql
-    assert f"host_label !~ {_SQL_CONTROL}" in sql
-    assert f"reporter_version !~ {_SQL_CONTROL}" in sql
     assert f"account_note !~ {_SQL_CONTROL}" in _migration_path().read_text(encoding="utf-8")
+
+
+def test_the_label_check_holds_the_cc_and_cf_rule_of_agent_oauth() -> None:
+    """MCAP-1 fix round 2: the CHECK of the label and the version refuses each
+    control (Cc) and format (Cf) character, as ``agent_oauth.box_text_refused``
+    does, over every code point. Postgres and Python read the escapes
+    ``\\xhh``, ``\\uhhhh`` and ``\\Uhhhhhhhh`` the same way. The class is ASCII
+    text, so the file holds no raw bidi character. NUL stays out, because a
+    text value cannot hold it."""
+
+    sql = _capacity_migration_path().read_text(encoding="utf-8")
+    found = {
+        column: re.findall(rf"{column} !~ '\[([^\]]*)\]'", sql)
+        for column in ("host_label", "reporter_version")
+    }
+    assert [len(v) for v in found.values()] == [1, 1], found
+    (cls,) = set(found["host_label"]) | set(found["reporter_version"])
+    assert cls.isascii()
+    refused = re.compile(f"[{cls}]")
+    wrong = []
+    for cp in range(1, 0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        ch = chr(cp)
+        if bool(refused.fullmatch(ch)) != agent_oauth.box_text_refused(ch):
+            wrong.append(hex(cp))
+    assert wrong == []
 
 
 # ── Hermetic: one channel (R7) ──────────────────────────────────────────────
@@ -445,9 +470,9 @@ BAD_BODIES: list[dict[str, Any]] = [
     # MCAP-1 fix round: a format character (Cf) could spoof a label on the
     # map. These are in the Basic Multilingual Plane, so the edge pattern
     # refuses them first.
-    {"host_label": "VJ‮PC"}, {"host_label": "​VJ PC"}, {"host_label": "VJ­PC"},
-    {"host_label": "VJ⁦PC⁩"}, {"reporter_version": "1.0﻿"},
-    {"reporter_version": "1.0‍"},
+    {"host_label": "VJ\u202ePC"}, {"host_label": "\u200bVJ PC"}, {"host_label": "VJ\u00adPC"},
+    {"host_label": "VJ\u2066PC\u2069"}, {"reporter_version": "1.0\ufeff"},
+    {"reporter_version": "1.0\u200d"},
 ]
 
 #: MCAP-1 fix round. Format characters above U+FFFF. The edge schema pattern
@@ -517,11 +542,46 @@ def test_the_bmp_class_is_the_cc_and_cf_of_unicodedata() -> None:
         != (unicodedata.category(chr(cp)) in agent_oauth.BOX_TEXT_REFUSED_CATEGORIES)
     ]
     assert wrong == []
+    # Trojan Source (fix round 2): the class is escapes only, never a raw
+    # bidi or zero-width character in the source.
+    assert agent_oauth.BOX_TEXT_REFUSED_BMP.isascii()
     assert agent_oauth.BOX_TEXT_REFUSED_CATEGORIES == ("Cc", "Cf")
     for spoof in ASTRAL_SPOOFS:
         assert agent_oauth.box_text_refused(spoof)
         assert not refused.search(spoof)
     assert not agent_oauth.box_text_refused("VJ PC") and not agent_oauth.box_text_refused("Büro 2")
+
+
+#: The files of MCAP-1. None may hold a raw format or control character.
+_SLICE_FILES = (
+    "packages/acb_auth/acb_auth/agent_oauth.py",
+    "apps/services/gateway/gateway/routes/box_health.py",
+    "apps/services/agent_edge/agent_edge/tools.py",
+    "scripts/machine_health_report.py",
+    "scripts/machine_health/metorite-machine-health.service",
+    "scripts/machine_health/metorite-machine-health.timer",
+    "scripts/machine_health/metorite-machine-health.xml",
+    "scripts/machine_health/com.metorite.machine-health.plist",
+    "tests/unit/test_agent_box_health_r8.py",
+    "tests/unit/test_machine_health_report.py",
+)
+
+
+@pytest.mark.parametrize("name", _SLICE_FILES)
+def test_the_slice_holds_no_raw_format_character(name: str) -> None:
+    """Trojan Source (fix round 2): a raw bidi override or zero-width
+    character in source text can make code read as other code. Each one in
+    these files and in the migration is written as an escape."""
+    import unicodedata
+
+    for path in (_REPO / name, _capacity_migration_path()):
+        text = path.read_text(encoding="utf-8")
+        raw = sorted({
+            f"U+{ord(c):04X}" for c in text
+            if unicodedata.category(c) == "Cf"
+            or (unicodedata.category(c) == "Cc" and c not in "\t\r\n")
+        })
+        assert raw == [], (path.name, raw)
 
 
 @pytest.mark.parametrize("spoof", ASTRAL_SPOOFS)
@@ -539,7 +599,7 @@ def test_the_edge_pattern_reads_in_python_and_in_ecmascript() -> None:
         pattern = schema[key]["pattern"]
         assert pattern == f"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
         assert "\\U" not in pattern and "\\x" not in pattern
-        assert re.fullmatch(pattern, "VJ PC") and not re.fullmatch(pattern, "VJ‮PC")
+        assert re.fullmatch(pattern, "VJ PC") and not re.fullmatch(pattern, "VJ\u202ePC")
 
 
 # ── Hermetic: the SQL names each capacity column (fix round, item 9) ────────
@@ -1304,6 +1364,10 @@ class TestTheCapacityFields:
         ("disk_total_mb", "-1"), ("disk_busy_pct", "101"), ("os", "'plan9'"),
         ("host_label", "''"), ("host_label", "E'VJ\\x07PC'"), ("host_label", "repeat('x', 61)"),
         ("reporter_version", "repeat('1', 21)"), ("reporter_version", "E'1\\x1b'"),
+        # MCAP-1 fix round 2: the DB itself refuses a format character,
+        # a bidi override, a zero-width space and a tag above U+FFFF.
+        ("host_label", "E'VJ\\u202ePC'"), ("host_label", "E'VJ\\u200bPC'"),
+        ("host_label", "E'VJ\\U000e0001PC'"), ("reporter_version", "E'1.0\\ufeff'"),
     ])
     async def test_the_checks_refuse_a_bad_capacity_row(self, live, column, value):
         """The CHECKs hold the rules too, for a writer that skipped the

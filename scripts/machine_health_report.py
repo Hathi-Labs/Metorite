@@ -558,11 +558,13 @@ def choose_label(setting: str | None, host_name: str, word: str) -> str:
 @dataclass(frozen=True)
 class Proc:
     """One process that may be an agent session. It stays on the machine.
-    ``exe`` and ``cmdline`` are empty when the OS does not give them."""
+    ``exe`` is empty and ``argv`` is empty when the OS does not give them.
+    ``argv`` holds the arguments one by one, so a flag is told apart from the
+    same text inside a prompt."""
 
     name: str
     exe: str = ""
-    cmdline: str = ""
+    argv: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -643,7 +645,12 @@ def is_session(proc: Proc | str) -> bool:
     path = (proc.exe or "").replace("\\", "/").lower()
     if any(part in path for part in DESKTOP_APP_PATH_PARTS):
         return False
-    return ELECTRON_CHILD_FLAG not in (proc.cmdline or "")
+    # An argument that STARTS with ``--type=``. A prompt such as
+    # ``claude -p "add a --type= flag"`` holds the text inside one argument,
+    # and it is still a session.
+    return not any(
+        isinstance(arg, str) and arg.startswith(ELECTRON_CHILD_FLAG) for arg in proc.argv
+    )
 
 
 def count_sessions(processes: Sequence[Proc | str] | None) -> int | None:
@@ -829,7 +836,7 @@ def read_with_psutil(
             continue
         # Only for a process with the name of a session: its path and its
         # command line tell the desktop app apart. They stay here.
-        processes.append(Proc(name=name, exe=_safe(proc.exe), cmdline=_safe(proc.cmdline)))
+        processes.append(Proc(name=name, exe=_safe(proc.exe), argv=_safe_argv(proc.cmdline)))
     load = None
     if word != "windows" and hasattr(os, "getloadavg"):
         load = os.getloadavg()[0]
@@ -853,19 +860,33 @@ def read_with_psutil(
 
 def _safe(read: Callable[[], Any]) -> str:
     """The value of *read* as text, or ``""`` when the OS refuses it (a
-    process of another user, or one that ended). A list is joined."""
+    process of another user, or one that ended)."""
     try:
         value = read()
     except Exception:
         return ""
-    if isinstance(value, (list, tuple)):
-        return " ".join(str(v) for v in value)
     return "" if value is None else str(value)
 
 
-def _proc_cmdline(entry: Path) -> str:
-    """The command line of a ``/proc/<pid>`` entry. It stays here."""
-    return (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+def _safe_argv(read: Callable[[], Any]) -> tuple[str, ...]:
+    """The arguments of a process one by one, as ``psutil`` gives them, or
+    ``()`` when the OS refuses them. They stay on the machine."""
+    try:
+        value = read()
+    except Exception:
+        return ()
+    if isinstance(value, (list, tuple)):
+        return tuple(str(v) for v in value)
+    return ()
+
+
+def _proc_argv(entry: Path) -> tuple[str, ...]:
+    """The arguments of a ``/proc/<pid>`` entry, split on NUL as the kernel
+    stores them. They stay on the machine."""
+    raw = (entry / "cmdline").read_bytes().rstrip(b"\x00")
+    if not raw:
+        return ()
+    return tuple(part.decode("utf-8", "replace") for part in raw.split(b"\x00"))
 
 
 def _proc_cpu(root: Path) -> tuple[float | None, float | None]:
@@ -915,7 +936,7 @@ def read_from_proc(
             Proc(
                 name=name,
                 exe=_safe(functools.partial(os.readlink, entry / "exe")),
-                cmdline=_safe(functools.partial(_proc_cmdline, entry)),
+                argv=_safe_argv(functools.partial(_proc_argv, entry)),
             )
         )
     total_disk = free_disk = None
@@ -968,15 +989,45 @@ def main_disk(word: str, environ: Mapping[str, str] = os.environ) -> str:
     return "/"
 
 
-def read_machine(word: str) -> Reading:  # pragma: no cover - reads the real machine
-    disk = main_disk(word)
+#: The install command of ``psutil`` for each OS that needs it.
+PSUTIL_INSTALL: dict[str, str] = {
+    "windows": "py -3 -m pip install --user psutil",
+    "macos": "python3 -m pip install --user psutil",
+}
+
+
+def _load_psutil() -> Any:  # pragma: no cover - the real import
+    """The ``psutil`` module, or ``None`` when it is not installed."""
     try:
         import psutil  # type: ignore[import-untyped]
     except ImportError:
-        if word == "linux":
-            return read_from_proc(disk_path=disk)
-        return read_from_stdlib(word, disk)
-    return read_with_psutil(psutil, word, disk)
+        return None
+    return psutil
+
+
+def read_machine(
+    word: str,
+    *,
+    load_psutil: Callable[[], Any] = _load_psutil,
+    from_proc: Callable[..., Reading] = read_from_proc,
+    from_stdlib: Callable[[str, str], Reading] = read_from_stdlib,
+) -> Reading:
+    """The readings of this machine. Linux reads ``/proc`` when ``psutil`` is
+    not installed. Windows and macOS then have no memory, no CPU use and no
+    sessions, so one WARNING line names the install command. The three
+    readers are for a test."""
+    disk = main_disk(word)
+    psutil = load_psutil()
+    if psutil is not None:
+        return read_with_psutil(psutil, word, disk)
+    if word == "linux":
+        return from_proc(disk_path=disk)
+    _say(
+        logging.WARNING,
+        "psutil is not installed, so the report holds no memory, no CPU use and"
+        f" no sessions. Install it: {PSUTIL_INSTALL.get(word, 'pip install psutil')}",
+    )
+    return from_stdlib(word, disk)
 
 
 # ── The state file ──────────────────────────────────────────────────────────
@@ -1103,12 +1154,14 @@ def send(
         raise SendFailed(f"Metorite refused the call (JSON-RPC error {code}).")
     result = message.get("result") or {}
     if result.get("isError"):
+        # The answer is text of the server. Redact FIRST and cut after, so a
+        # token that crosses the cut leaves no piece in the error text.
         texts = [
-            str(p.get("text", ""))[:200] for p in result.get("content") or [] if isinstance(p, dict)
+            _redact(str(p.get("text", "")))[:200]
+            for p in result.get("content") or []
+            if isinstance(p, dict)
         ]
-        # The answer is text of the server. Redact it here too, so the
-        # error text itself never holds the token.
-        raise SendFailed(_redact("Metorite refused the report: " + " ".join(texts)))
+        raise SendFailed("Metorite refused the report: " + " ".join(texts))
     content = result.get("structuredContent") or {}
     return str(content.get("reported_at") or "")
 
@@ -1223,9 +1276,11 @@ def main(
     )
     parser.add_argument("--debug", action="store_true", help="Write more lines. Never the token.")
     parser.add_argument(
+        "-n",
         "--dry-run",
         action="store_true",
-        help="Print the report and send nothing. No token is needed.",
+        help="Print the report and send nothing. No token is needed. An install"
+        " step runs -n and checks that mem_total_mb, cpu_pct and sessions show.",
     )
     parser.add_argument(
         "--log-file",

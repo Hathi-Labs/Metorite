@@ -27,7 +27,11 @@
 --
 -- Untrusted values: each column is display data of the box. The CHECKs hold
 -- the same rules as acb_auth/agent_oauth.py (`BOX_*`), which the route and the
--- edge check first (422). The percent columns are NUMERIC(5, 2), as load_1m is
+-- edge check first (422). The label and the version refuse each control
+-- character (Cc) and each format character (Cf), such as a bidi override:
+-- the class is `agent_oauth.box_text_refused` in Postgres escapes, and the
+-- file holds no raw format character. The class leaves out NUL, which a
+-- text value cannot hold. The percent columns are NUMERIC(5, 2), as load_1m is
 -- NUMERIC: a REAL column reads 12.3 back as 12.300000190734863.
 --
 -- The number (R1): the branch took 551 when main's top was 541. Main then
@@ -88,10 +92,10 @@ BEGIN
         ALTER TABLE agent_box_health ADD CONSTRAINT agent_box_health_labels CHECK (
             (host_label IS NULL
              OR (char_length(host_label) BETWEEN 1 AND 60
-                 AND host_label !~ '[\x01-\x1f\x7f-\x9f]'))
+                 AND host_label !~ '[\x01-\x1f\x7f-\x9f\xad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f]'))
             AND (reporter_version IS NULL
                  OR (char_length(reporter_version) BETWEEN 1 AND 20
-                     AND reporter_version !~ '[\x01-\x1f\x7f-\x9f]'))
+                     AND reporter_version !~ '[\x01-\x1f\x7f-\x9f\xad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f]'))
         ) NOT VALID;
     END IF;
 END

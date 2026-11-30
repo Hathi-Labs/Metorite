@@ -873,9 +873,9 @@ BOX_TEXT_REFUSED_CATEGORIES: tuple[str, ...] = ("Cc", "Cf")
 #: ``tests/unit/test_agent_box_health_r8.py`` pins this class to the
 #: categories of ``unicodedata``.
 BOX_TEXT_REFUSED_BMP = (
-    r"\u0000-\u001f\u007f-\u009f­؀-؅؜۝܏"
-    r"࢐-࢑࣢᠎​-‏‪-‮⁠-⁤"
-    r"⁦-⁯﻿￹-￻")
+    r"\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f"
+    r"\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064"
+    r"\u2066-\u206f\ufeff\ufff9-\ufffb")
 
 
 def box_text_refused(value: str) -> bool:

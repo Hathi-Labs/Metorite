@@ -52,7 +52,10 @@ disk, the busiest disk, the OS word, the display label of the machine and
 the version of the reporter (``agent_oauth.BOX_CAPACITY_KEYS``). Each is
 optional and takes null, because a box sends null for a value that its OS
 cannot give. The read returns each one. The rules live in ``agent_oauth``,
-and the CHECKs of the MCAP-1 migration hold them again.
+and the CHECKs of the MCAP-1 migration hold them again. The label and the
+version refuse each control character (Cc) and each format character (Cf),
+such as a bidi override, in the model (``agent_oauth.box_text_refused``) and
+in the CHECK ``agent_box_health_labels``.
 
 Fence: ``tests/unit/test_agent_box_health_r8.py`` (R8, two orgs).
 """
