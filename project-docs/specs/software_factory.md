@@ -2,11 +2,14 @@
 
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
-is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). SF-2 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2).
+is task 4306.
 
-SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). Nothing
-else in §3 to §8 is built.
+SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
+(task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
+of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
+
+SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
+half of SF-10 (task 4318) is BUILT (§5.3). Nothing else in §3 to §8 is built.
 
 **SF-3b (task 4384) is SPEC READY, not built (2026-11-30).** It stores the
 triage verdict in the shared findings store (§3.3b). Its build waits for PR
@@ -27,7 +30,7 @@ extends the seam that owns it:
 | Alignment and triage suggestions | `project_alignment.md` (ALN, epic 1368) | One more check: the triage verdict (SF-3) |
 | The GitHub connection | `github_integration.md` (WS-54) | Issues in, a status comment back, Dependabot alerts in (§4, SF-22) |
 | The stage of a task | `agent_coordination.md` §3.11.7 SW-71, SW-119 (`routes/projects/work_stage.py`) | Stage entry times (SF-9) |
-| Jobs of a run | SW-116 `report_job` | The verdict and the round of the kind `review`. The kind exists (`JOB_KINDS`), so SF-10 adds only those two (SF-10) |
+| Jobs of a run | SW-116 `report_job` | The verdict, the round and the PR of the kind `review`. The kind exists (`JOB_KINDS`), so SF-10 adds only those three (SF-10) |
 | The Agents map | `agent_coordination.md` §3.12.12 and the program-view brief (comment `315078ad` on epic 321) | The map slices AMR-12 to AMR-19 (tasks 4292, 4296 to 4303). metorite-78 decided them in reply `13a9cd98` |
 | The plan and its order | `project_management_app.md` §13.9 (WS-ORD), `acb_common/planning.py`, `get_plan` | Nothing new. The forecast is ORD-7 (task 4304), a proposal under WS-ORD |
 | Team suggestion and topologies | ORD-6 (task 4210), `orchestration_playbook.md` §6e (task 4138) | The capacity advisor and a paste-in per person (§6) |
@@ -373,6 +376,70 @@ The verdict suggests rung 0 for a leak, data loss or a broken live feature
 (D211). An exact-key hit skips the model. The verdict changes nothing by
 itself (D-PC-13, D237.3).
 
+**Status: the pure core is BUILT (task 4309), dark. AGENT-SAFE.** No route,
+job, chat tool or table calls it. The ALN checker is still a stub
+(`align/check.py`, ALN-7 is task 1381), so this slice adds no check kind.
+
+**The seam.** One decide feature, `projects.triage_verdict`, in
+`FEATURE_TABLE` of `gateway/decide_features.py`. It reads the flag
+`projects_decide_orgs` and bills `projects`. It adds no flag, no table and
+no job.
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The verdict: `Candidate`, `SimilarFinder`, `decide_skip`, `parse_verdict`, `rung_zero`, `settle`, `build_request`, `read_decision`, `triage_verdict` | `apps/services/gateway/gateway/align/verdict.py` |
+| The feature | `apps/services/gateway/gateway/decide_features.py` |
+| The tests | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` (R8), `tests/unit/test_decide_seam.py` |
+| The eval | `evals/triage_verdict/` |
+
+**The rules:**
+1. The verdict runs SF-2 as the member of the item, never as the payer. A
+   second read through `core.task_visibility_clause` keeps only the
+   candidates that the member can see. So the model never sees a task that
+   the member cannot see.
+   A candidate that the member opens only as its assignee can sit in a
+   project that the member cannot see. It stays, with no project name.
+2. An `exact` candidate skips the model. The verdict is `duplicate_of`, with
+   the score 1.0 and the reason "same source reference".
+3. Else the module reads the visible runnable projects and the visible open
+   epics. Then it closes the session and makes ONE decide call. No session is
+   open during the call.
+4. The item, each candidate, each project name and each epic title go into
+   the state inside one untrusted frame.
+5. The decide tier gives typed choices and no free text. So the server
+   writes the one-line reason from closed words and the task number.
+6. `parse_verdict` fails closed. A task that is not a visible candidate, a
+   bad kind or a reason over 200 characters gives no verdict.
+7. A rung is only a task tag `Rung N` in the code. The verdict takes the rung
+   from the tag of the epic that the model picks. A flag of the closed set
+   (leak, data loss, broken live feature) sets rung 0 (D211).
+8. `get_plan` suggests no project and no rung. It orders the slices under
+   one root, so the verdict does not call it.
+9. `triage_verdict` takes `default_project_id`, None today. It serves only
+   for `new`, when the model names no visible project, and only when the
+   member can see it. SF-7a (task 4380) passes the project that links to the
+   repository. SF-7a is not built here.
+10. SF-2 is not on main yet. `default_finder` imports it lazily, and with no
+    SF-2 it gives no candidate.
+
+**Done when:** a pure test covers the skip on an exact key and the rung-0
+rule. The scripted eval of 32 labelled cases has the duplicate answer right
+in 80% of the cases or more. Without a model, the live eval prints SKIP.
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_triage_verdict.py tests/unit/test_triage_verdict_r8.py tests/unit/test_decide_seam.py -rs
+    uv run python -m evals.triage_verdict.run --scripted
+
+**DEFERRED.** SF-3b (task 4384, HIGH: migration, R5) builds the shared ALN
+findings store `pm_alignment_findings`, which ALN-7 (task 1381) names. The
+verdict is its first check kind. A job computes it on capture and stores one
+row for each intake item. An edit runs it again. The rail (SF-4) and chat
+(SF-5) read that row. metorite-78 took this decision on 2026-11-29.
+
 ### 3.4 Accept on the Triage rail (SF-4, task 4310)
 
 - **Accept a duplicate:** this writes the `duplicates` link, adds the reporter
@@ -387,6 +454,44 @@ A member pastes a report or forwards an email and asks "is this a known bug?"
 The assistant captures it, runs the verdict and draws one card with Accept and
 Dismiss. These call the same act as the rail. An agent gets the same verdict
 over the MCP.
+
+The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
+name only a route that is on main. `test_projects_chat_coverage.py` and
+`test_mcp_edge_coverage.py` refuse a row for a missing route.
+
+**The similar-search doors are in SF-2 (task 4308).** SF-2 ships the route GET
+/projects/search/similar, the chat tool `find_similar_tasks` (pack
+`projects-reminders`) and the MCP tool `find_similar_tasks`. SF-5 builds none
+of them.
+
+**SF-5b: the verdict card (task 4385).** It starts when SF-3b and SF-4 merge.
+
+- The chat tool `check_known_bug` captures the text through `capture_intake`,
+  reads the stored verdict, and shows one held `_confirm` card. Accept calls the
+  Accept route of SF-4. Dismiss calls the Dismiss route of SF-4. The card is
+  "needs the member" (`projects_ai_chat.md` §24.2), never a second answer card.
+- The MCP tool `triage_verdict` reads the same stored verdict.
+- It reads the stored verdict through one route over `read_triage_finding`
+  (§3.3b). §3.3b ships the read and the flag `TRIAGE_VERDICT_ORGS`, and no
+  route. SF-4 adds the one GET route, because the Triage rail needs it first.
+  SF-5b's chat tool and MCP tool name that route, so no second route exists.
+- It needs the Accept and Dismiss routes of SF-4, with the F3 row of the new
+  `intakeApi` method in `manifest.UI_ACTIONS`
+  (`tests/unit/test_projects_ui_actions.py`).
+- Done when the scripted case passes, the vitest of the card passes, and the F3
+  row maps the SF-4 method to `check_known_bug`.
+- The owner preview of the card gates the flip of its flag (D218). The captures
+  show the duplicate verdict and the new verdict. Each is in `/chat` and in the
+  Projects rail chat, in dark and light, at 1440 and 390 px.
+
+**Fences.** Run them for SF-5b:
+
+    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py -q
+    cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts src/lib/chatCardConformance.test.ts src/lib/cardFields.test.ts
+
+**Gates.** The build is AGENT-SAFE. Each flag flip is OWNER-GATE after the owner
+preview. A live model sweep on the production Router spends credits, so it is an
+OWNER-GATE too.
 
 ### 3.3b The stored verdict in the shared findings store (SF-3b, task 4384)
 
@@ -757,9 +862,54 @@ There is one stage order. It is the one in `routes/projects/work_stage.py`.
 ### 5.3 The review-round record (SF-10, task 4318)
 
 `report_job` takes the kind `review`, with a verdict (approve, changes or block),
-the round number and the PR reference. A reviewer agent or a person sends one
-record per verdict. With no record, there is no figure. Nothing guesses a
-round from comment text.
+the round number and the PR reference. A reviewer agent sends one record for
+each verdict. With no record, there is no figure. Nothing guesses a round from
+comment text.
+
+SF-10 builds the write half only. It is HIGH, because it adds a migration.
+
+**The record.** `pm_agent_runs` gets three nullable columns: `review_verdict`,
+`review_round` and `review_pr` (migration `agent_run_review_record`).
+
+- The three fields come together, only with kind `review` and a final state.
+- `approve` goes with state `passed`. `changes` and `block` go with `failed`.
+  So a `changes` round reads "claimed failed" on the review stage of the map.
+- A part of the record, another kind or an open state gets 422.
+- A review report with none of the three fields still works (R6).
+- The gateway stores `pr` as `owner/repo#N` in lower case. It is the key of
+  `pm_task_refs.ref`.
+- One job holds one verdict. A job that ended never gains or changes a record.
+- A record on a job of another kind gets 422.
+- The record grants nothing. No gate and no visibility rule reads it.
+
+**Not dark.** `AGENT_MAP_ORGS` guards the route, and production holds `*` (§1).
+So the new fields are live at release. metorite-78 accepted this on
+2026-11-29, because nothing reads them yet.
+
+**Who sends it.** The session that dispatches a reviewer sends one record for
+each verdict under its own run (`next-ticket.md` step 6b). A review can end
+before the PR exists. Then the session holds the verdict and sends it later, in
+round order. A verifier verdict is not a review record, because the map reads a
+`review` job as the review stage. SF-10b decides if a verify round counts.
+
+**Other tasks.**
+
+- SF-10b (task 4386): the rounds of a PR, and the first-pass share of a lane or
+  a run over a window. That task defines "first pass". It gates AMR-19.
+- SF-10c (task 4387): a record from a person. The route refuses a person today.
+
+**Fences.** `test_agent_review_record_r8.py` (R8),
+`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`) and
+`test_mcp_edge_report_job.py`.
+
+**Verify.**
+
+```bash
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_agent_review_record_r8.py \
+  tests/unit/test_agent_run_jobs_r8.py tests/unit/test_agent_label_fence.py \
+  tests/unit/test_mcp_edge_report_job.py tests/unit/test_mcp_edge_coverage.py
+```
 
 ### 5.4 The factory protocol in the kit (SF-11, task 4319)
 
@@ -1113,12 +1263,15 @@ the gaps as "not found", not "does not exist".
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-3b | F1 | The ALN findings store, with the stored verdict | HIGH | 4384 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
-| SF-5 | F1 | "Is this a known bug?" in chat and over the MCP | STANDARD | 4311 |
+| SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
+| SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-8 | F2 | Write-back to the issue | HIGH | 4315 |
 | SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
-| SF-10 | F3 | The review-round record | STANDARD | 4318 |
+| SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
+| SF-10b | F3 | The read: the rounds of a PR and the first-pass share | STANDARD | 4386 |
+| SF-10c | F3 | A review record from a person | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
@@ -1161,6 +1314,9 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
+| A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
+| The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
+| The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds at SF-3b |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds at SF-3b |

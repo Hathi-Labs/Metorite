@@ -27,7 +27,9 @@ Three properties carry this slice, and each has failed in this repo before:
    ``{"GET", "POST", "PATCH"}`` — and the check survived the widening, which is
    the part worth testing. Task 3994 (owner answer 47891971, "Allow DELETE and
    PUT on listed paths only") lets a ``DELETE`` or a ``PUT`` through on the
-   six pairs of ``_LISTED_WRITES`` only (three of P-3e). Every other ``DELETE`` or ``PUT``
+   ten entries of ``_LISTED_WRITES`` only: three of task 3994, four of the
+   Field studio and the lead conversion map of task 3952, and three of P-3e
+   (task 3955). Every other ``DELETE`` or ``PUT``
    still raises inside the one round-trip helper, before any network call.
    Asserted behaviourally (each mutated path raises), structurally (each write
    helper has a tool that calls it), and by observation (every call that the
@@ -66,6 +68,7 @@ from tests.unit._crm_agent_fakes import (
     fake_gateway,
     load_agent_module,
 )
+from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 
 _M = load_agent_module()
 
@@ -180,14 +183,15 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     assert getattr(agent, "_permission_handler", None) is None
     tools = (agent.default_options or {}).get("tools")
     assert tools, "built with no tools"
-    # 33 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
+    # 44 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
     # the five of the suggestions and the AI analysis (P-3, task 3954), the
     # six of the Field map and its plan (CRM-M2f, CRM-M2i, task 3953), the
     # six of the setup questions (CRM-M2h, task 3955), the two deletes and
-    # the order of the set-up (task 3994), and the Undo of a dismissal, the
-    # clear of a pick and the change of an answer (P-3e, task 3955).
-    # 11 + 2 + 5 + 6 + 6 + 3 + 3 = 36.
-    assert len(tools) == len(_M._TOOLS) == 36 + len(_T.CRM_TOOLS)
+    # the order of the set-up (task 3994), the Undo of a dismissal, the clear
+    # of a pick and the change of an answer (P-3e, task 3955), and the eight of
+    # the Field studio and the lead conversion map (task 3952).
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 = 44.
+    assert len(tools) == len(_M._TOOLS) == 44 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -229,6 +233,10 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
         # P-3e (task 3955): the Undo of a dismissal, a pick and an answer in use.
         "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+        # Task 3952: the Field studio and the lead conversion map.
+        "crm_field_layout", "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+        "crm_delete_field_section", "crm_order_fields", "crm_conversion_mapping",
+        "crm_map_conversion_field",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -344,6 +352,10 @@ def _question_routes(call: dict) -> Any:
 def _responder(call: dict) -> Any:
     """Minimal well-shaped payload per route, so formatting runs for real."""
     path = call["path"]
+    # Task 3952: the Field studio and the lead conversion map.
+    studio = studio_answer(call)
+    if studio is not NOT_STUDIO:
+        return studio
     if path.startswith("/crm/questions"):
         return _question_routes(call)
     # CRM-M2f and CRM-M2i (task 3953): the Field map and the plan.
@@ -423,6 +435,15 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_delete_status": lambda: _M.crm_delete_status("deal", "Negotiation"),
     "crm_delete_lost_reason": lambda: _M.crm_delete_lost_reason("Price"),
     "crm_order_statuses": lambda: _M.crm_order_statuses("deal", ["Proposal", "Negotiation"]),
+    # Task 3952: the Field studio and the lead conversion map.
+    "crm_field_layout": lambda: _M.crm_field_layout("deals"),
+    "crm_edit_field": lambda: _M.crm_edit_field("deals", "change", "Region", required=True),
+    "crm_retire_field": lambda: _M.crm_retire_field("deals", "Next note"),
+    "crm_edit_field_section": lambda: _M.crm_edit_field_section("deals", "add", "Billing"),
+    "crm_delete_field_section": lambda: _M.crm_delete_field_section("deals", "More"),
+    "crm_order_fields": lambda: _M.crm_order_fields("deals", _NEW_FORM_ORDER),
+    "crm_conversion_mapping": lambda: _M.crm_conversion_mapping(),
+    "crm_map_conversion_field": lambda: _M.crm_map_conversion_field("Region", "deal", "Zone"),
     # P-3e (task 3955): the Undo of a dismissal, a pick and an answer in use.
     "crm_undo_dismissal": lambda: _M.crm_undo_dismissal("slot:deal"),
     "crm_clear_my_question_pick": lambda: _M.crm_clear_my_question_pick("purpose:Invoices"),
@@ -452,6 +473,14 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_analysis_status": lambda: _M.crm_analysis_status(),
     "crm_rerun_analysis": lambda: _M.crm_rerun_analysis(),
 }
+
+
+#: Task 3952: the deal form of ``_crm_studio_fakes`` with More first.
+_NEW_FORM_ORDER = [
+    {"section": "More", "fields": ["Region"]},
+    {"section": "Main", "fields": ["Deal name", "Amount"]},
+    {"section": "none", "fields": ["Next note"]},
+]
 
 
 def test_the_invocation_table_covers_every_registered_tool() -> None:
@@ -516,16 +545,25 @@ def test_the_method_allowlist_is_the_three_verbs_the_tools_use() -> None:
     assert frozenset({"DELETE", "PUT"}) == _M._LISTED_METHODS
 
 
-#: Task 3994: the three pairs that the owner answer opened. P-3e (task 3955,
-#: the same owner answer) adds the last three rows of the setup questions.
+#: Task 3994: the three pairs that the owner answer opened. Task 3952 adds
+#: four, each with its own entry. P-3e (task 3955, the same owner answer) adds
+#: the last three rows of the setup questions. No other pair passes.
 _LISTED_PAIRS = (
     ("DELETE", "/crm/statuses/{kind}/{status_id}"),
     ("DELETE", "/crm/lost-reasons/{reason_id}"),
     ("PUT", "/crm/statuses/{kind}/order"),
+    ("DELETE", "/crm/fields/{entity}/{key}"),
+    ("DELETE", "/crm/field-sections/{entity}/{section_id}"),
+    ("PUT", "/crm/field-layout/{entity}"),
+    ("PUT", "/crm/conversion-mapping"),
     ("DELETE", "/crm/questions/{question_id}/dismiss"),
     ("DELETE", "/crm/questions/{question_id}/mine"),
     ("PUT", "/crm/catalogue/{module}"),
 )
+
+#: The four record types of the studio routes, as the pattern spells them.
+_FORMS = r"(?:leads|contacts|organizations|deals)"
+
 
 #: The real id shapes of ``crm_sync/questions.py`` and ``terms.term_id``.
 _DISMISSED_IDS = ("purpose:Invoices", "key:Fee_Receipts:amount", "key:Deals:date",
@@ -536,31 +574,52 @@ _PICKED_IDS = ("revenue", "purpose:Invoices", "key:Fee_Receipts:amount",
                "term:Invoices:net-amount")
 
 
-def test_the_listed_writes_are_exactly_the_six_pairs() -> None:
-    """(a) The list holds six entries, each anchored. Mutation: add a seventh
-    entry, widen an alphabet, or drop the UUID shape from one -> red."""
+def test_the_listed_writes_are_exactly_the_ten_entries() -> None:
+    """(a) The list holds ten entries, each anchored, each with its body
+    keys. Mutation: add an eleventh entry, widen an alphabet, drop the UUID
+    shape from one, or widen a body -> red."""
     listed = _M._LISTED_WRITES
-    assert len(listed) == 6
-    assert [verb for verb, _ in listed] == ["DELETE", "DELETE", "PUT", "DELETE", "DELETE", "PUT"]
+    assert len(listed) == 10
+    assert [verb for verb, _, _ in listed] == [
+        "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "PUT", "PUT",
+        "DELETE", "DELETE", "PUT"]
     uuid = _M._UUID_SEGMENT
-    assert [p.pattern for _, p in listed] == [
+    assert [p.pattern for _, p, _ in listed] == [
         rf"/crm/statuses/(?:deal|lead)/{uuid}",
         rf"/crm/lost-reasons/{uuid}",
         r"/crm/statuses/(?:deal|lead)/order",
+        rf"/crm/fields/{_FORMS}/(?!(?:order|layout|restore)\Z)[A-Za-z][A-Za-z0-9_]{{0,99}}",
+        rf"/crm/field-sections/{_FORMS}/{uuid}",
+        rf"/crm/field-layout/{_FORMS}",
+        r"/crm/conversion-mapping",
         rf"/crm/questions/{_M._QUESTION_DISMISSED}/dismiss",
         rf"/crm/questions/{_M._QUESTION_PICKED}/mine",
         rf"/crm/catalogue/{_M._CATALOGUE_MODULE}",
     ]
+    assert [sorted(keys) for _, _, keys in listed] == [
+        [], [], ["ids"], [], [], ["fields", "sections"], ["rows"], [], [],
+        ["amount", "date", "parent", "purpose", "revenue", "status"]]
     for kind in ("deal", "lead"):
         assert _M._is_listed_write("DELETE", f"/crm/statuses/{kind}/{_ID}", {})
         assert _M._is_listed_write("PUT", f"/crm/statuses/{kind}/order", {"json": {}})
     assert _M._is_listed_write("DELETE", f"/crm/lost-reasons/{_ID}", {})
+    for form in ("leads", "contacts", "organizations", "deals"):
+        assert _M._is_listed_write("DELETE", f"/crm/fields/{form}/region", {})
+        assert _M._is_listed_write("DELETE", f"/crm/fields/{form}/Industry_Code2", {})
+        assert _M._is_listed_write("DELETE", f"/crm/field-sections/{form}/{_ID}", {})
+        assert _M._is_listed_write(
+            "PUT", f"/crm/field-layout/{form}", {"json": {"sections": [], "fields": []}})
+    assert _M._is_listed_write("PUT", "/crm/conversion-mapping", {"json": {"rows": []}})
     for qid in _DISMISSED_IDS:
         assert _M._is_listed_write("DELETE", f"/crm/questions/{qid}/dismiss", {}), qid
     for qid in _PICKED_IDS:
         assert _M._is_listed_write("DELETE", f"/crm/questions/{qid}/mine", {}), qid
     for module in ("@org", "Invoices", "Fee_Receipts", "Deals", "CustomModule1"):
         assert _M._is_listed_write("PUT", f"/crm/catalogue/{module}", {"json": {}}), module
+        # Task 3952: the one part that crm_change_setup_answer sends.
+        for part in ("purpose", "amount", "date", "status", "parent", "revenue"):
+            assert _M._is_listed_write(
+                "PUT", f"/crm/catalogue/{module}", {"json": {part: None}}), (module, part)
 
 
 def test_the_question_alphabets_admit_no_path_mark() -> None:
@@ -573,19 +632,63 @@ def test_the_question_alphabets_admit_no_path_mark() -> None:
 
 
 def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
-    """The six pairs are the six rows of the manifest that the new tools
+    """The ten pairs are the ten rows of the manifest that the tools
     name. Mutation: list a pair with no row -> red."""
     from acb_common.app_manifests.crm import CRM
 
     rows = {(row.method, row.path): row.tool for row in CRM.routes}
-    assert {pair: rows.get(pair) for pair in _LISTED_PAIRS} == {
-        _LISTED_PAIRS[0]: "crm_delete_status",
-        _LISTED_PAIRS[1]: "crm_delete_lost_reason",
-        _LISTED_PAIRS[2]: "crm_order_statuses",
-        _LISTED_PAIRS[3]: "crm_undo_dismissal",
-        _LISTED_PAIRS[4]: "crm_clear_my_question_pick",
-        _LISTED_PAIRS[5]: "crm_change_setup_answer",
-    }
+    assert {pair: rows.get(pair) for pair in _LISTED_PAIRS} == dict(zip(_LISTED_PAIRS, [
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+        "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
+        "crm_map_conversion_field",
+        "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+    ], strict=True))
+
+
+#: Task 3952: a request on a listed path that carries more than its entry.
+#: A body on a DELETE, a body key off the entry, a body that is no dict, a
+#: query, and any keyword but ``json``.
+_WIDE_REQUESTS: list[tuple[str, str, dict[str, Any]]] = [
+    ("DELETE", "/crm/fields/deals/region", {"json": {"key": "amount"}}),
+    ("DELETE", "/crm/fields/deals/region", {"params": {"entity": "leads"}}),
+    ("DELETE", "/crm/fields/deals/region", {"content": b"x"}),
+    ("DELETE", f"/crm/field-sections/deals/{_ID}", {"json": {}}),
+    ("DELETE", f"/crm/field-sections/deals/{_ID}", {"data": {"id": _ID}}),
+    ("DELETE", f"/crm/statuses/deal/{_ID}", {"json": {"cascade": True}}),
+    ("PUT", "/crm/field-layout/deals", {"json": {"sections": [], "fields": [], "entity": "x"}}),
+    ("PUT", "/crm/field-layout/deals", {"json": [{"key": "region"}]}),
+    ("PUT", "/crm/field-layout/deals", {"params": {"entity": "leads"}, "json": {"fields": []}}),
+    ("PUT", "/crm/field-layout/deals", {}),
+    ("PUT", "/crm/conversion-mapping", {"json": {"rows": [], "organization_id": "x"}}),
+    ("PUT", "/crm/conversion-mapping", {"params": {"org": "x"}, "json": {"rows": []}}),
+    ("PUT", "/crm/conversion-mapping", {"files": {"f": b"x"}, "json": {"rows": []}}),
+    ("PUT", "/crm/conversion-mapping", {"json": "rows"}),
+    ("PUT", "/crm/statuses/deal/order", {"json": {"ids": [], "kind": "lead"}}),
+    # P-3e (task 3955): the two DELETEs send no body, and the PUT of the
+    # catalogue sends one part of the module.
+    ("DELETE", "/crm/questions/purpose:Invoices/dismiss", {"json": {}}),
+    ("DELETE", "/crm/questions/revenue/mine", {"json": {"id": "revenue"}}),
+    ("DELETE", "/crm/questions/revenue/mine", {"params": {"all": "true"}}),
+    ("PUT", "/crm/catalogue/Invoices", {"json": {"purpose": "x", "module": "Deals"}}),
+    ("PUT", "/crm/catalogue/@org", {"json": {"revenue": "x", "organization_id": "x"}}),
+    ("PUT", "/crm/catalogue/Invoices", {"params": {"all": "1"}, "json": {"date": "x"}}),
+    ("PUT", "/crm/catalogue/Invoices", {"json": ["purpose"]}),
+    ("PUT", "/crm/catalogue/Invoices", {}),
+]
+
+
+@pytest.mark.parametrize(("verb", "path", "kwargs"), _WIDE_REQUESTS,
+                         ids=[f"{v} {p} {sorted(k)}" for v, p, k in _WIDE_REQUESTS])
+async def test_a_listed_path_with_a_wider_request_is_refused(
+    verb: str, path: str, kwargs: dict[str, Any], monkeypatch,
+) -> None:
+    """(b) Task 3952: the path binds the target, and the request may carry
+    nothing that widens it. Mutation: drop the keyword test or the body key
+    test of ``_is_listed_write`` -> red."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request(verb, path, **kwargs)
+    assert calls == []
 
 
 @pytest.mark.parametrize("verb", ["PUT", "DELETE", "HEAD", "OPTIONS"])
@@ -606,7 +709,6 @@ _REFUSED_PAIRS: list[tuple[str, str]] = [
     ("DELETE", f"/crm/leads/{_ID}"),
     ("DELETE", f"/crm/activities/{_ID}"),
     ("DELETE", f"/crm/pipelines/{_ID}"),
-    ("PUT", "/crm/field-layout/deals"),
     ("DELETE", "/crm/statuses/deal/Negotiation"),
     ("DELETE", "/crm/statuses/deal/ACME-123"),
     ("DELETE", "/crm/statuses/deal/"),
@@ -639,6 +741,54 @@ _REFUSED_PAIRS: list[tuple[str, str]] = [
     ("PUT", f"/crm/lost-reasons/{_ID}"),
     ("DELETE", "/crm/statuses/deal/order"),
     ("PUT", "/crm/lost-reasons/order"),
+    # Task 3952: the four entries of the Field studio and the map, mutated.
+    ("DELETE", "/crm/fields/deals"),
+    ("DELETE", "/crm/fields/deals/"),
+    ("DELETE", "/crm/fields/deal/region"),
+    ("DELETE", "/crm/fields/Deals/region"),
+    ("DELETE", "/crm/fields/module:Deals/region"),
+    ("DELETE", "/crm/fields/deals/region/restore"),
+    ("DELETE", "/crm/fields/deals/region/"),
+    ("DELETE", "/crm/fields/deals/../../admin/members"),
+    ("DELETE", "/crm/fields/deals/.."),
+    ("DELETE", "/crm/fields/deals/region?x=1"),
+    ("DELETE", "/crm/fields/deals/region#x"),
+    ("DELETE", "/crm/fields/deals/region\n"),
+    ("DELETE", "/crm/fields/deals/re%2Fgion"),
+    ("DELETE", "/crm/fields/deals%2Fregion"),
+    ("DELETE", "/crm/fields/deals/9region"),
+    ("DELETE", "/crm/fields/deals/_region"),
+    ("DELETE", "/crm/fields/deals/re-gion"),
+    ("DELETE", "/crm/fields/deals/re.gion"),
+    ("DELETE", "/crm/fields/deals/" + "a" * 101),
+    ("DELETE", "/crm/fields/deals/order"),
+    ("DELETE", "/crm/fields/deals/layout"),
+    ("DELETE", "/crm/fields/deals/restore"),
+    ("DELETE", "/crm/fields-search/deals/region"),
+    ("DELETE", "/api/crm/fields/deals/region"),
+    ("PUT", "/crm/fields/deals/region"),
+    ("DELETE", "/crm/field-sections/deals"),
+    ("DELETE", "/crm/field-sections/deals/Main"),
+    ("DELETE", f"/crm/field-sections/deals/{_ID.upper()}"),
+    ("DELETE", f"/crm/field-sections/deal/{_ID}"),
+    ("DELETE", f"/crm/field-sections/deals/{_ID}/x"),
+    ("DELETE", f"/crm/field-sections/deals/../leads/{_ID}"),
+    ("PUT", f"/crm/field-sections/deals/{_ID}"),
+    ("PUT", "/crm/field-layout"),
+    ("PUT", "/crm/field-layout/"),
+    ("PUT", "/crm/field-layout/deal"),
+    ("PUT", "/crm/field-layout/deals/"),
+    ("PUT", "/crm/field-layout/deals/x"),
+    ("PUT", "/crm/field-layout/deals?entity=leads"),
+    ("PUT", "/crm/field-layout/module:Deals"),
+    ("PUT", "/crm/field-layout/deals/../leads"),
+    ("DELETE", "/crm/field-layout/deals"),
+    ("PUT", "/crm/conversion-mapping/"),
+    ("PUT", "/crm/conversion-mapping?x=1"),
+    ("PUT", "/crm/conversion-mapping/deal"),
+    ("PUT", "/crm/conversion-mappings"),
+    ("PUT", "/crm/../crm/conversion-mapping"),
+    ("DELETE", "/crm/conversion-mapping"),
     # P-3e (task 3955): the question ids and the modules. Revenue takes no
     # dismissal, and a slot or a stage takes no pick of a member.
     ("DELETE", "/crm/questions/revenue/dismiss"),
@@ -696,10 +846,12 @@ async def test_every_other_delete_or_put_is_refused_before_any_call(
     verb: str, path: str, monkeypatch,
 ) -> None:
     """(b) Mutation: drop ``fullmatch`` for ``match`` or ``search``, or widen a
-    pattern -> red. No header and no client exist before the refusal."""
+    pattern -> red. No header and no client exist before the refusal. A PUT
+    sends an empty body, which each PUT entry takes, so only the path can
+    refuse it (task 3952)."""
     calls = _fake_gateway(monkeypatch, _responder)
     with pytest.raises(RuntimeError, match="does not issue"):
-        await _M._request(verb, path)
+        await _M._request(verb, path, **({"json": {}} if verb == "PUT" else {}))
     assert calls == [], f"{verb} {path} reached the gateway"
 
 
@@ -724,11 +876,17 @@ async def test_a_path_that_is_no_string_is_refused(path: Any, monkeypatch) -> No
 
 
 async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
-    """Non-vacuity: the guard does not refuse the six pairs it opens."""
+    """Non-vacuity: the guard does not refuse the ten pairs it opens."""
     calls = _fake_gateway(monkeypatch, _responder)
     await _M._request("DELETE", f"/crm/statuses/lead/{_ID}")
     await _M._request("delete", f"/crm/lost-reasons/{_ID}")
     await _M._request("PUT", "/crm/statuses/deal/order", json={"ids": [_ID]})
+    # Task 3952: the four entries of the Field studio and the map.
+    await _M._request("DELETE", "/crm/fields/contacts/region")
+    await _M._request("DELETE", f"/crm/field-sections/leads/{_ID}")
+    await _M._request("PUT", "/crm/field-layout/organizations",
+                      json={"sections": [_ID], "fields": [{"key": "name"}]})
+    await _M._request("PUT", "/crm/conversion-mapping", json={"rows": []})
     await _M._request("DELETE", "/crm/questions/key:Invoices:amount/dismiss")
     await _M._request("DELETE", "/crm/questions/revenue/mine")
     await _M._request("PUT", "/crm/catalogue/@org", json={"revenue": "invoice"})
@@ -736,6 +894,10 @@ async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
         ("DELETE", f"/crm/statuses/lead/{_ID}"),
         ("DELETE", f"/crm/lost-reasons/{_ID}"),
         ("PUT", "/crm/statuses/deal/order"),
+        ("DELETE", "/crm/fields/contacts/region"),
+        ("DELETE", f"/crm/field-sections/leads/{_ID}"),
+        ("PUT", "/crm/field-layout/organizations"),
+        ("PUT", "/crm/conversion-mapping"),
         ("DELETE", "/crm/questions/key:Invoices:amount/dismiss"),
         ("DELETE", "/crm/questions/revenue/mine"),
         ("PUT", "/crm/catalogue/@org"),
@@ -758,7 +920,9 @@ async def test_no_tool_issues_a_verb_outside_the_allowlist(monkeypatch) -> None:
     assert {c["method"] for c in calls} == {"GET", "POST", "PATCH", "DELETE", "PUT"}
     for call in calls:
         if call["method"] in _M._LISTED_METHODS:
-            assert _M._is_listed_write(call["method"], call["path"], {}), call["path"]
+            # Task 3952: the body that went on the wire is part of the entry.
+            sent = {} if call["json"] is None else {"json": call["json"]}
+            assert _M._is_listed_write(call["method"], call["path"], sent), call["path"]
 
     reads = _fake_gateway(monkeypatch, _responder)
     for name in ("search_crm", "get_pipeline", "get_record", "get_timeline"):
@@ -833,6 +997,9 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     writers |= {"crm_decide_suggestion", "crm_rerun_analysis"}
     # Task 3994: the two deletes and the order of the set-up.
     writers |= {"crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses"}
+    # Task 3952: the six writes of the Field studio and the lead conversion map.
+    writers |= {"crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+                "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field"}
     # P-3e (task 3955): the Undo of a dismissal, a pick and an answer in use.
     writers |= {"crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer"}
     seen: set[str] = set()

@@ -346,6 +346,11 @@ NEVER_ON_THE_EDGE = (
     # WS-39 LP-1a (project_management_app.md §14.2a): the delete of a project
     # update stays a member's act in this slice.
     ("DELETE", "/projects/nodes/{project_id}/updates/{update_id}"),
+    # WS-MCP SW-18a (agent_coordination.md SW-18a): a person accepts agent
+    # work. An agent never reaches the approve, so it cannot approve its own
+    # work. The setting is a key of `POST /agent-policies`, which refuses a
+    # signed agent (SW-94).
+    ("POST", "/projects/tasks/{task_id}/agent-review"),
 )
 
 
@@ -953,7 +958,8 @@ def test_sw116_report_job_is_the_one_write_of_the_jobs_route():
     assert tool.runs is True and not tool.edge_inputs and not tool.prior_writes
     assert not tool.alt_writes
     assert dict(tool.params) == {"run_id": "run_id", "job_id": "job_id", "kind": "kind",
-                                 "name": "name", "state": "state", "link": "link"}
+                                 "name": "name", "state": "state", "link": "link",
+                                 "verdict": "verdict", "round": "round", "pr": "pr"}
     classes = {(r.method, r.path): r.cls for r in m.MANIFEST}
     assert classes[pair] == "X"
     assert ("GET", pair[1]) not in classes
