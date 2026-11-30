@@ -91,6 +91,7 @@ const EVIDENCE: readonly string[] = [
   "list_tasks",
   "export_tasks",
   "find_tasks",
+  "find_similar_tasks",
   "task_detail",
   "task_dataset",
   "my_work",

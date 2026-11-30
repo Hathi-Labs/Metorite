@@ -119,6 +119,8 @@ const ARTIFACT_WRITES: ReadonlySet<string> = new Set([
  * The four workflow writes of PAR-8a (run, save, build, module) do the same.
  * The five Custom Apps writes of PAR-9 (the `studio-apps` pack) change an app
  * of the Apps view of the library, so the library re-reads.
+ * The view tool (STU-AF10b-3, the `studio-views` pack) saves, shares and deletes a
+ * saved view of an app. One tool has one name, so its list op fires the refresh too.
  * The read tools (draft, validate, patch, outline, plan, describe, list_actions,
  * package_get, record_list, skill_list, interview, workflow_read,
  * list_approvals) change nothing stored.
@@ -134,6 +136,8 @@ const STUDIO_WRITES: ReadonlySet<string> = new Set([
   // PAR-9 (task 3950): a rename, a copy, a pin, a file, a publish, a share and a stored
   // value change what the Apps view of the library shows.
   "custom_app_save", "custom_app_files", "custom_app_publish", "custom_app_share", "custom_app_data",
+  // STU-AF10b-3: studio_view_manage saves, shares and deletes a saved view (the `studio-views` pack).
+  "studio_view_manage",
 ]);
 
 /**
