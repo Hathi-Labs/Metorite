@@ -632,6 +632,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
     try:
+        # The write-back kind of GitHub issues registers at import (WS-SF
+        # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
+        # (SF-8b), and GITHUB_WRITEBACK_ORGS ships empty. Its own try, as above.
+        from gateway import github_writeback as _github_writeback  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.github_writeback_jobs_skipped", error=type(exc).__name__)
+    try:
         from gateway.jobs.worker import start_job_worker
         _log.info("gateway.job_worker", started=await start_job_worker())
     except Exception as exc:

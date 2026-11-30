@@ -626,6 +626,14 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GITHUB_WRITEBACK_ORGS` lets Metorite post one comment at each step of a
+GitHub issue, and close the issue at Live (`software_factory.md` §4.3, SF-8a).
+Empty is off, the default. Its one reader is
+`gateway.github_writeback.writeback_org_listed`. The org must also pass
+`GITHUB_APP_ORGS`, and the repo must opt in. Off, nothing queues a job, and the
+handler of `github.writeback` sends nothing. A reload applies a change. The
+flip is owner-only (`enforcement-flip`), because it writes to a third party.
+
 `GRAPH_CONNECTION_ORGS` turns the Zoho Books customers of each listed org
 into graph nodes (`knowledge_graph.md` §9, KG-20). Each night one job reads the
 customers through `org_read`, and writes `books_customer` edges that hold ids

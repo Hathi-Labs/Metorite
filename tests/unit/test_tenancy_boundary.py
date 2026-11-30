@@ -190,6 +190,9 @@ EXPECTED_SCOPED = {
     # WS-MCP SW-72 (2026-11-29, task 4251): migration 538, the release record,
     # keyed at CREATE time, FORCE RLS.
     "pm_release_events",
+    # WS-SF SF-8a (2026-11-30, task 4315): migration 547, the write-back
+    # ledger of GitHub issues, keyed at CREATE time, FORCE RLS.
+    "pm_github_writeback",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`

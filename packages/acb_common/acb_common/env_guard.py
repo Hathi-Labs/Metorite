@@ -420,6 +420,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # deliveries write the org's pull requests and a merge can move its tasks,
     # so only the owner writes it. The GITHUB_APP_ prefix covers it too.
     "GITHUB_APP_ORGS",
+    # WS-SF SF-8a: GITHUB_WRITEBACK_ORGS lets Metorite post comments on the
+    # GitHub issues of an org and close them. A tenant must not open it for
+    # another org, so only the owner writes it.
+    "GITHUB_WRITEBACK_ORGS",
     # WS-AP AP-1a: WAITING_ORGS opens the list of what waits on a member for
     # an org. The list reads held writes, chat questions, app requests and
     # decisions, so only the owner writes it.

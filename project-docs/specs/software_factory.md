@@ -310,8 +310,10 @@ The rules:
 - The comment holds the stage words, the public release name and a link,
   never the task text or a private field (D237.2).
 
-**Status (2026-11-30).** Not built. The audit of 2026-11-30 (Opus) split the
-row into SF-8a and SF-8b (§12).
+**Status (2026-11-30).** SF-8a BUILT, dark. SF-8b is not built. The audit of
+2026-11-30 (Opus) split the row into SF-8a and SF-8b (§12). SF-8a is
+`gateway/github_writeback.py`, the job kind `github.writeback`, the table
+`pm_github_writeback` and the flag `GITHUB_WRITEBACK_ORGS` (empty, off).
 
 SF-7 (task 4314) owns the table `pm_github_repos`. Its migration 546 adds the
 opt-in column `writeback_enabled` (nullable, default false). Read it as
