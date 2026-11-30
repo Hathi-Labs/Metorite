@@ -17,6 +17,7 @@ import json
 import types
 
 import pytest
+from gateway.routes.projects import similar
 from gateway.routes.tasks import capture_email as ce
 
 
@@ -53,7 +54,7 @@ async def test_preview_gives_the_address_of_the_same_mail(
     monkeypatch.setattr(ce, "_uid", lambda _user: "member@x.test")
     monkeypatch.setattr(ce, "_load_email", load)
     monkeypatch.setattr(ce, "_find_existing_capture", none)
-    monkeypatch.setattr(ce, "_find_similar_tasks", empty)
+    monkeypatch.setattr(similar, "find_my_similar_tasks", empty)
     got = await ce.preview_capture_from_email(
         ce.CaptureFromEmailRequest(account_id="a1", email_id="e1"), user=object())
     assert (got.from_name, got.from_email, got.subject) == (name, address, "Quote")

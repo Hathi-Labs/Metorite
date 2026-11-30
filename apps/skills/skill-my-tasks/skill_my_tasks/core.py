@@ -1097,8 +1097,8 @@ def _task_ref(task: Any, head: str) -> list[str]:
 
 
 def _similar_lines(similar: Any) -> list[str]:
-    """The similar tasks. The route sends at most four (`_SIMILAR_MAX`), so no
-    row is cut here."""
+    """The similar tasks. The route sends at most four of each reason
+    (`similar.MINE_MAX`, SF-2b), so no row is cut here."""
     rows = [s for s in (similar or []) if isinstance(s, dict)]
     return [line for s in rows
             for line in _task_ref(s, f"Similar task ({_mail_text(s.get('reason'), 20)})")]

@@ -77,6 +77,14 @@ task in triage is a 404. A member keeps triage.
 come from the caller's ``Visibility``, never from a request (R5). The function
 opens no session: the caller passes its own.
 
+**The member's own lens (SF-2b, task 4381).** :func:`find_my_similar_tasks`
+is the second read of this module. The email capture of
+``routes/tasks/capture_email.py`` calls it for its "you may already have
+this" list. It reads the member's own open tasks through ``item_source()``:
+the same email thread first, then a title overlap (:func:`title_overlap`).
+It has no flag, no layer of :func:`find_similar_tasks` and no embed call.
+Fence: ``tests/unit/test_capture_email_similar_parity.py``.
+
 Fences: ``tests/unit/test_similar_tasks.py`` and, R8 on a real database,
 ``tests/unit/test_similar_tasks_r8.py``.
 """
@@ -100,6 +108,11 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import MAX_QUERY_WORDS, MIN_QUERY, text_match_clause
 from gateway.routes.projects.flags import task_vectors_allowed
+
+# The direction of ``item_lens.py``: projects imports tasks at module scope.
+# The tasks package imports this module only inside a function.
+from gateway.routes.tasks.core import _row_to_item
+from gateway.routes.tasks.item_source import item_source
 from sqlalchemy import text as sql
 
 _log = get_logger("projects.similar")
@@ -523,6 +536,106 @@ async def _answer(db: Any, vis: Any, hits: Sequence[tuple[str, str, float]],
     return out
 
 
+# ── The member's own lens: the email capture (SF-2b, task 4381) ─────────────
+#
+# The capture preview and the reply-commitment detect route of
+# ``routes/tasks/capture_email.py`` show "you may already have this". That
+# list reads the member's OWN lens through the one task seam
+# (``item_source()``), never the company. It is live with no flag: the flag
+# ``SIMILAR_TASKS_ORGS`` gates the route of :func:`find_similar_tasks`, and
+# not this list. It makes no embed call and sends no SQL of its own.
+#
+# The title score is a word overlap of two titles (Jaccard), in Python. It
+# is no match of a name, so ``acb_common.name_match`` does not own it, and
+# this module calls no ``pg_trgm``.
+
+#: The most rows of each part of the list: the thread hits, then the title hits.
+MINE_MAX = 4
+
+#: The open tasks of the member that the title part reads, newest first.
+MINE_OPEN_SCAN = 400
+
+#: The least word overlap of a title hit.
+MINE_TITLE_THRESHOLD = 0.5
+
+#: The two reasons of a row, in the order of the list. The UI reads them.
+MINE_REASONS: tuple[str, ...] = ("same-thread", "similar-title")
+
+#: The keys of one row: the fields of ``capture_email.SimilarTaskModel``.
+MINE_KEYS: tuple[str, ...] = ("id", "title", "disposition", "reason", "score")
+
+#: The filler words that a title of a capture holds, such as "Email from X:".
+_TITLE_STOPWORDS = frozenset({
+    "the", "a", "an", "to", "for", "of", "and", "or", "on", "in", "with",
+    "re", "fwd", "fw", "please", "pls", "email", "from", "about", "your",
+    "our", "my", "this", "that", "is", "are", "be", "get", "need", "needs",
+})
+
+
+def title_words(raw: str | None) -> set[str]:
+    """The words of a title for :func:`title_overlap`: lower case, 3 letters
+    or more, with no filler word."""
+    words = re.findall(r"[a-z0-9]+", (raw or "").lower())
+    return {w for w in words if len(w) > 2 and w not in _TITLE_STOPWORDS}
+
+
+def title_overlap(a: str | None, b: str | None) -> float:
+    """The Jaccard overlap of the words of two titles, from 0 to 1. A title
+    with no word gives 0. So "Approve vendor quote" and "Review the vendor
+    quote" are near, and two "Email from X:" titles are not."""
+    left, right = title_words(a), title_words(b)
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+async def find_my_similar_tasks(
+    db: Any, uid: str, *, thread_id: str, exclude_email_id: str, title: str,
+) -> list[dict[str, Any]]:
+    """The member's OPEN tasks that the email capture may already hold.
+
+    First the tasks captured from the same email thread (``pm_tasks.origin``),
+    other than the task of *exclude_email_id*, at most :data:`MINE_MAX`, in
+    the order of the seam, score 1.0. An empty *thread_id* skips that part.
+    Then the other open tasks whose title overlaps *title* by
+    :data:`MINE_TITLE_THRESHOLD` or more, the best first, at most
+    :data:`MINE_MAX`, score rounded to 2 places. A task of the thread shows
+    once, as a thread hit. Each row holds :data:`MINE_KEYS`.
+
+    The rows come from ``item_source()`` only, as the member *uid* sees them.
+    The caller holds the session."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    src = item_source()
+    if thread_id:
+        rows = await src.items_by_origin(
+            db, uid, "thread_id", str(thread_id),
+            exclude_email_id=str(exclude_email_id), limit=MINE_MAX)
+        for r in rows:
+            item = _row_to_item(r)
+            seen.add(item.id)
+            out.append({"id": item.id, "title": item.title,
+                        "disposition": item.disposition,
+                        "reason": MINE_REASONS[0], "score": 1.0})
+
+    # Capture is a rare act, so a scan of the open titles in Python is cheap.
+    rows = await src.open_items(db, uid, MINE_OPEN_SCAN)
+    scored: list[tuple[float, Any]] = []
+    for r in rows:
+        if str(r.id) in seen:
+            continue
+        score = title_overlap(title, r.title or "")
+        if score >= MINE_TITLE_THRESHOLD:
+            scored.append((score, r))
+    scored.sort(key=lambda s: s[0], reverse=True)
+    for score, r in scored[:MINE_MAX]:
+        out.append({"id": str(r.id), "title": r.title or "",
+                    "disposition": r.disposition,
+                    "reason": MINE_REASONS[1], "score": round(score, 2)})
+    return out
+
+
 __all__ = [
     "DEFAULT_LIMIT",
     "EMBED_TIMEOUT_S",
@@ -530,6 +643,11 @@ __all__ = [
     "MAX_HOPS",
     "MAX_LIMIT",
     "MAX_WORDS",
+    "MINE_KEYS",
+    "MINE_MAX",
+    "MINE_OPEN_SCAN",
+    "MINE_REASONS",
+    "MINE_TITLE_THRESHOLD",
     "MIN_WORD",
     "OVERFETCH",
     "QUERY_CHARS",
@@ -537,6 +655,7 @@ __all__ = [
     "SOURCE_CHARS",
     "SOURCE_REF_CHARS",
     "exact_sql",
+    "find_my_similar_tasks",
     "find_similar_tasks",
     "hydrate_sql",
     "interleave",
@@ -544,5 +663,7 @@ __all__ = [
     "lexical_words",
     "min_held",
     "query_vector",
+    "title_overlap",
+    "title_words",
     "vector_score",
 ]
