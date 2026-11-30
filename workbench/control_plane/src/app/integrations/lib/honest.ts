@@ -60,7 +60,8 @@ export function replacedServer(name: string, existing: readonly string[]): strin
 export function replaceWarning(name: string): string {
   return (
     `A server named ${name} exists. Adding it again replaces its address, ` +
-    "its saved header, its label, its description and its agent scope."
+    "its saved header, its label, its description and its agent scope. It also " +
+    "sets the read-only switch as in this form, and turns a disabled server on."
   );
 }
 
@@ -84,8 +85,8 @@ export function addServerBlocked(opts: {
   return replaces !== null && opts.agreed !== replaces;
 }
 
-/** The permission check of the gateway names roles and permissions. Not for a screen. */
-const ROLE_REFUSAL = /\brole '[^']*' is not allowed|Required: \[/;
+/** The permission checks of the gateway name roles and permissions. Not for a screen. */
+const ROLE_REFUSAL = /\brole '[^']*' is not allowed|Required: \[|missing permission/i;
 
 const CHECK_THE_FIELDS = "Some fields are missing or wrong. Check them and try again.";
 

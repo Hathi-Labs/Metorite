@@ -76,6 +76,12 @@ describe("writeFailureText", () => {
     const detail = "These are platform settings of the deployment. An operator sets them on the box.";
     expect(writeFailureText(403, JSON.stringify({ detail }))).toBe(detail);
   });
+  it("never shows the permission check of the gateway", () => {
+    const detail = "Forbidden: missing permission(s) ['integrations:manage'].";
+    expect(writeFailureText(403, JSON.stringify({ detail }))).toBe(
+      "You do not have access to this. Sign in again if you just did.",
+    );
+  });
   it("never names a plugin id from a 404", () => {
     const out = writeFailureText(404, JSON.stringify({ detail: "Plugin 'e6d892b6-1' not found." }));
     expect(out).toBe("That is not here, or is not yours.");
