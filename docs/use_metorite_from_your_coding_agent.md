@@ -155,5 +155,5 @@ Use the **Copy setup for your agent** button on the same Integrations view. Or c
 ## Next steps
 
 - For a team of people, read `docs/external_agents_team_setup.md`.
-- For the prompts, run `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet` or `run_retro`.
+- For the prompts, run `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology` or `factory_protocol`.
 - For the full playbook text, call `read_playbook`.
