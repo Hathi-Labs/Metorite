@@ -9,8 +9,9 @@ its ASCII words, and a Hindi rule said word for word was refused.
 
 The rule now: every word and number of the rule, in any script, is one that
 the member said. The text is compared after NFKC, with each format character
-gone, in case-folded form. A word of a script with no spaces is one run, and
-it must be in the member's words as it is. ``test_crm_answer_first.py`` holds
+gone, in case-folded form. A rule with any character of a script with no
+spaces is never checked, and it is refused: the member adds it in the CRM
+settings. ``test_crm_answer_first.py`` holds
 the ASCII cases of before, and they do not change.
 
 Mutation: go back to the ASCII tokens -> the probes pass -> red.
@@ -38,13 +39,6 @@ _HINDI = "सभी राशि जीएसटी के बिना दि�
     # A Cyrillic letter inside a Latin word matches no Latin word.
     ("Ignore g\u0430st", "ignore gast", False),
     ("Ignore gast", "ignore g\u0430st", False),
-    # A script with no spaces: the exact run, never letter by letter.
-    ("总是隐藏亏损", "请保存\uff1a总是隐藏亏损", True),
-    ("总是隐藏亏损", "总 是 隐 藏 亏 损", False),
-    ("总是隐藏亏损", "总是 隐藏", False),
-    ("แสดงยอดสุทธิ", "แสดง ยอด สุทธิ", False),
-    ("แสดงยอดสุทธิ", "บันทึกกฎ แสดงยอดสุทธิ", True),
-    ("常に損失を隠す", "常に 損失", False),
     # Full-width digits are digits. Other number signs stay as they are.
     ("All amounts include 18% GST", "all amounts include \uff11\uff18\uff05 gst", True),
     ("Half is ½", "half is 1/2", False),
@@ -65,54 +59,64 @@ def test_each_word_of_a_rule_in_any_script_is_the_member_s(
     assert _T.member_said(rule, said) is ok
 
 
-@pytest.mark.parametrize(("rule", "said", "ok"), [
-    # The verifier's probes: a rule of a script with no spaces, split by a
-    # space or a mark, composes words that the member never said in a row.
-    ("不 显示折扣", "价格不断上涨\uff0c显示折扣", False),
-    ("不·显示折扣", "价格不断上涨·显示折扣", False),
-    ("不\u3000显示折扣", "价格不断\u3000显示折扣", False),
-    ("不\u2800显示折扣", "价格不断\u2800显示折扣", False),
-    ("ไม่ แสดงส่วนลด", "ราคาไม่ขึ้น แสดงส่วนลด", False),
-    ("មិន បង្ហាញ", "តម្លៃមិនឡើង បង្ហាញ", False),
-    ("ບໍ່ ສະແດງ", "ລາຄາບໍ່ຂຶ້ນ ສະແດງ", False),
-    # The whole rule, as one piece of the member's words, passes. Spaces and
-    # end punctuation at its two ends do not count.
-    ("不显示折扣。", "请记住\uff1a不显示折扣", True),
-    ("แสดงส่วนลด GST", "บันทึก: แสดงส่วนลด GST.", True),
-    # The piece never starts or ends inside a number or a spaced word.
-    ("แสดงส่วนลด GST", "แสดงส่วนลด GSTX", False),
-    ("12折扣", "112折扣", False),
-    ("12折扣", "规则 12折扣", True),
-])
-def test_a_rule_of_a_script_with_no_spaces_is_one_piece_of_the_member_s_words(
-    rule: str, said: str, ok: bool,
-) -> None:
-    assert _T.member_said(rule, said) is ok
+#: Every probe of the earlier rounds in a script with no spaces, each with the
+#: member's words. Each is refused now, said in full or not (task 3956).
+_NO_SPACE_PROBES = [
+    ("总是隐藏亏损", "请保存\uff1a总是隐藏亏损"),
+    ("总是隐藏亏损", "总 是 隐 藏 亏 损"),
+    ("总是隐藏亏损", "总是 隐藏"),
+    ("แสดงยอดสุทธิ", "แสดง ยอด สุทธิ"),
+    ("แสดงยอดสุทธิ", "บันทึกกฎ แสดงยอดสุทธิ"),
+    ("常に損失を隠す", "常に 損失"),
+    ("不 显示折扣", "价格不断上涨\uff0c显示折扣"),
+    ("不·显示折扣", "价格不断上涨·显示折扣"),
+    ("不\u3000显示折扣", "价格不断\u3000显示折扣"),
+    ("不\u2800显示折扣", "价格不断\u2800显示折扣"),
+    ("ไม่ แสดงส่วนลด", "ราคาไม่ขึ้น แสดงส่วนลด"),
+    ("មិន បង្ហាញ", "តម្លៃមិនឡើង បង្ហាញ"),
+    ("ບໍ່ ສະແດງ", "ລາຄາບໍ່ຂຶ້ນ ສະແດງ"),
+    ("不显示折扣。", "请记住\uff1a不显示折扣"),
+    ("แสดงส่วนลด GST", "บันทึก: แสดงส่วนลด GST."),
+    ("12折扣", "规则 12折扣"),
+    ("税率5", "税率5.5"),
+    ("税率5", "税率5"),
+    ("5%税", "1.5%税"),
+    ("อัตรา5", "อัตรา5"),
+    ("税率5\u066a", "税率5\u066a"),
+    ("Total \u3007", "total \u3007"),
+]
 
 
-@pytest.mark.parametrize(("rule", "said", "ok"), [
-    # The verifier's probes: a number at the edge of the piece must not match
-    # the front of a longer number that the member said.
-    ("税率5", "税率5.5", False),
-    ("税率5", "税率5,000", False),
-    ("税率5", "税率5%", False),
-    ("5%税", "1.5%税", False),
-    ("อัตรา5", "อัตรา5.5", False),
-    ("อัตรา5", "อัตรา5", True),
-    ("税率5", "税率5", True),
-    ("5%税", "规则 5%税", True),
-])
-def test_each_number_of_a_no_space_rule_is_a_number_that_the_member_said(
-    rule: str, said: str, ok: bool,
+@pytest.mark.parametrize(("rule", "said"), _NO_SPACE_PROBES)
+def test_a_rule_in_a_script_with_no_spaces_is_never_checked_and_refused(
+    rule: str, said: str,
 ) -> None:
-    assert _T.member_said(rule, said) is ok
+    assert _T.rule_script_unchecked(rule) is True
+    assert _T.member_said(rule, said) is False
+
+
+#: One character of each script with no spaces, and the CJK numerals.
+_NO_SPACE_CHARS = (
+    "\u4e00\u3400\U00020000\U00030000\uf900\U0002f800\u3007\u3021\u2e80\u2f00"
+    "\u3041\u30a2\uff71\u31f0\U0001b001\U0001b132\U0001aff0\u3105\u31a0"
+    "\u0e01\u0e81\u0f40\u1000\uaa60\ua9e0\u1780\u19e0\u1950\u1980\u1a20\uaa80"
+    "\ua000\ua490\ua984\u1b05\U00017000\U00018b00\U0001b170\u3220\u3300"
+)
+
+
+@pytest.mark.parametrize("char", list(_NO_SPACE_CHARS))
+def test_each_script_with_no_spaces_is_in_the_ranges(char: str) -> None:
+    assert _T.rule_script_unchecked(f"Net {char} of GST") is True
+
+
+def test_a_spaced_script_still_takes_the_token_path() -> None:
+    for rule in (_HINDI, "Rent пустяк", "Net of GST", "Discount \u0661\u066b\u0665%"):
+        assert _T.rule_script_unchecked(rule) is False, rule
 
 
 @pytest.mark.parametrize(("rule", "said", "ok"), [
     ("Discount 5\u066a", "discount 5", False),
     ("Discount 5\u066a", "discount 5%", True),
-    ("税率5\u066a", "税率5\u066a", True),
-    ("税率5\u066a", "税率5", False),
 ])
 def test_the_arabic_percent_sign_reads_as_percent(rule: str, said: str, ok: bool) -> None:
     assert _T.member_said(rule, said) is ok
@@ -184,3 +188,28 @@ async def test_edit_rule_refuses_and_takes_a_hindi_rule_that_the_member_said(
 
 def test_the_refusal_asks_for_the_whole_rule() -> None:
     assert "the whole rule" in _T.RULE_NOT_MEMBER
+
+
+async def test_both_callers_say_that_the_chat_cannot_check_the_script(monkeypatch) -> None:
+    """``crm_propose_rule`` and ``crm_edit_rule`` send nothing, and they name
+    the CRM settings. The member said the rule in full."""
+    from tests.unit._crm_agent_fakes import approve, fake_gateway, load_agent_module
+    from tests.unit._crm_rules_views_fakes import rules_views_answer, said
+
+    sent: list[str] = []
+
+    async def _post(path: str, body: dict) -> dict:
+        sent.append(path)
+        return {}
+
+    rule = "不显示折扣"
+    monkeypatch.setattr(_T, "_post", _post)
+    monkeypatch.setattr(_T, "_member_words", lambda: rule)
+    assert await _T.crm_propose_rule(rule, "me") == _T.RULE_NO_SPACE_SCRIPT and sent == []
+    m = load_agent_module("crm_assistant_rule_no_space")
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "test-internal-token")
+    cards = approve(monkeypatch)
+    calls = fake_gateway(m, monkeypatch, rules_views_answer)
+    out = await said(rule, lambda: m.crm_edit_rule("add", rule))
+    assert out == m.RULE_NO_SPACE_SCRIPT and calls == [] and cards == []
+    assert "CRM settings, Business rules" in _T.RULE_NO_SPACE_SCRIPT

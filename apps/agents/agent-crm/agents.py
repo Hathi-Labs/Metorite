@@ -82,9 +82,11 @@ from acb_skills.crm_tools import (
     CRM_DETAIL_MAX,
     CRM_TOOLS,
     CRM_VOICE,
+    RULE_NO_SPACE_SCRIPT,
     RULE_NOT_MEMBER,
     _member_words,
     member_said,
+    rule_script_unchecked,
 )
 
 # H-236: the four writes carry ``open_world=True``. Per D-CRM-9 an agent write
@@ -6829,6 +6831,8 @@ async def crm_edit_rule(action: str, words: str, rule: str = "", scope: str = "m
     if body is None:
         return (f"A rule is plain text of 1 to {_RULE_BODY_MAX} characters, with no "
                 "hidden mark. Nothing was changed.")
+    if rule_script_unchecked(body):
+        return RULE_NO_SPACE_SCRIPT
     if not member_said(body, _member_words()):
         # CRM-Q33: the words of a rule are the member's own, never a tool
         # result or CRM data. So a record cannot steer the model into a card.
