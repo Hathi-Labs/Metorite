@@ -5,8 +5,9 @@ Spec: ``project-docs/specs/software_factory.md`` §4.2.
 **This module is the one writer of ``pm_github_repos`` and
 ``pm_github_issues``** (migration 555). The webhook
 (``routes/github/webhook.py``), the reconcile poll
-(``github_reconcile_loop.run_org``) and the opt-in routes
-(``routes/github/connect.py``) call it.
+(``github_reconcile_loop.run_org``), the opt-in routes
+(``routes/github/connect.py``) and the project link routes
+(``routes/projects/github_repo.py``) call it.
 
 **One apply function.** :func:`apply_issue` takes one issue, as GitHub sends
 it in a webhook or in a list read, and applies it in the caller's tenant
@@ -40,6 +41,13 @@ session. It calls GitHub never, and it opens no session.
 * A reopen moves a done task to the default open status. Any other task gets a
   note. A close writes one note and changes no status.
 
+**The project link** (§4.2.1). A project links to one repository at most, and
+a repository to one project at most. A link counts only while its row names the
+live installation of the org (:func:`current_installation`). So a row of an old
+installation never blocks a new link. A link never turns the issues of a
+repository on. :func:`default_project_for_task` and :func:`issue_filter` read
+the link, and they write nothing.
+
 **No issue text in a note or in a log.** A note holds fixed words and a link
 that this module builds from the repo name and the number. A log line holds
 ids, a reason and counts.
@@ -53,13 +61,15 @@ session. It never comes from a payload (R5). Each statement names it.
 ``pm.intake.captured``. A reopen that moves a task emits the two events of a
 status move, as the merge rule does.
 
-Fence: ``tests/unit/test_github_issues_r8.py`` (R8).
+Fence: ``tests/unit/test_github_issues_r8.py`` and
+``tests/unit/test_github_repo_link_r8.py`` (R8).
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -70,7 +80,9 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from gateway import github_sync
+from gateway.connections import github as github_connection
 from gateway.connections import github_app
+from gateway.connections import store as connection_store
 from gateway.db import bind_tenant, release_tenant, tenant_session
 from gateway.routes.projects.core import (
     ACTOR_VIA,
@@ -79,6 +91,7 @@ from gateway.routes.projects.core import (
     apply_status_transition,
     assert_holds_tasks,
     load_default_status,
+    load_visible_project,
     record_activity,
     root_project_id,
     status_owner_id,
@@ -249,6 +262,24 @@ def intake_refusal(project: Any) -> str | None:
     except HTTPException:
         return "no_tasks"
     return None
+
+
+#: Why a project cannot take an issue, or a link, in the words of the 422.
+REFUSAL_WORDS: dict[str, str] = {
+    "personal": "A personal project cannot take GitHub issues.",
+    "archived": "That project is archived. Pick an active project.",
+    "sealed": "That project is sealed. Pick another project.",
+    "no_tasks": "That node holds no tasks. Pick a project inside it.",
+}
+
+
+async def open_project(db: Any, vis: Any, project_id: str, *, lock_share: bool = True) -> Any:
+    """The project that the caller named, or 404. Never 403 (R5)."""
+    try:
+        uuid.UUID(project_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Project not found") from None
+    return await load_visible_project(db, vis, project_id, lock_share=lock_share)
 
 
 #: FOR SHARE, as ``core.load_visible_project(lock_share=True)``: a move of the
@@ -811,11 +842,14 @@ _REPOS_SQL = "SELECT * FROM pm_github_repos WHERE organization_id = CAST(:o AS u
 
 _REPO_FOR_WRITE_SQL = _REPOS_SQL + " AND repo_id = :r FOR UPDATE"
 
+#: The row names another installation than the write does.
+_MOVED = "pm_github_repos.installation_id <> EXCLUDED.installation_id"
+
 #: A turn from off to on, or a new installation, starts a new opt-in: a new
 #: time, a new admin and a new cursor.
 _NEW_OPT_IN = (
     "EXCLUDED.issues_enabled AND (NOT pm_github_repos.issues_enabled "
-    "OR pm_github_repos.installation_id <> EXCLUDED.installation_id)"
+    f"OR {_MOVED})"
 )
 
 _UPSERT_SQL = (
@@ -831,6 +865,9 @@ _UPSERT_SQL = (
     f"enabled_by = CASE WHEN {_NEW_OPT_IN} THEN EXCLUDED.enabled_by "
     "  ELSE pm_github_repos.enabled_by END, "
     f"cursor_at = CASE WHEN {_NEW_OPT_IN} THEN NULL ELSE pm_github_repos.cursor_at END, "
+    # §4.2.1: a link of an old installation is no link, so it does not come back.
+    f"linked_project_id = CASE WHEN {_MOVED} THEN NULL "
+    "  ELSE pm_github_repos.linked_project_id END, "
     "intake_project_id = EXCLUDED.intake_project_id, updated_at = now() "
     "RETURNING *"
 )
@@ -877,8 +914,8 @@ _TICKET_PROJECTS_SQL = (
 )
 
 
-async def intake_projects(db: Any, vis: Any) -> list[Any]:
-    """The projects that the caller can open and that can take an issue."""
+async def open_projects(db: Any, vis: Any) -> list[Any]:
+    """The projects that the caller can open. An archived one is in too."""
     rows: Sequence[Any] = (await db.execute(
         text(
             "SELECT * FROM pm_projects WHERE organization_id = CAST(:vis_org AS uuid) "
@@ -886,7 +923,7 @@ async def intake_projects(db: Any, vis: Any) -> list[Any]:
         ),
         vis.params,
     )).fetchall()
-    return [r for r in rows if intake_refusal(r) is None]
+    return list(rows)
 
 
 async def with_ticket_type(db: Any, vis: Any, projects: Iterable[Any]) -> list[str]:
@@ -902,28 +939,183 @@ async def with_ticket_type(db: Any, vis: Any, projects: Iterable[Any]) -> list[s
     return [i for i in ids if i in have][:MAX_SUGGESTIONS]
 
 
+# ── A project and its repository (§4.2.1) ───────────────────────────────────
+
+#: The unique index of migration 555: one project links to one repo at most.
+LINK_INDEX = "pm_github_repos_linked_project_idx"
+
+_PROJECT_LINK_SQL = (
+    "SELECT * FROM pm_github_repos WHERE organization_id = CAST(:o AS uuid) "
+    "AND linked_project_id = CAST(:p AS uuid) AND installation_id = :i"
+)
+
+#: A link of this project on a row of another installation. It is no link, and
+#: the unique index must not let it block the new one.
+_DROP_OLD_LINK_SQL = (
+    "UPDATE pm_github_repos SET linked_project_id = NULL, updated_at = now() "
+    "WHERE organization_id = CAST(:o AS uuid) "
+    "AND linked_project_id = CAST(:p AS uuid) AND installation_id <> :i"
+)
+
+#: The link of one repo. It writes the link when the repo has none, has this
+#: one, or has one of another installation. Zero rows means that the repo has
+#: another link. It never turns issues on: a new row is off, and a row of
+#: another installation loses its opt-in. A row with no intake project takes
+#: the linked one.
+_LINK_SQL = (
+    "INSERT INTO pm_github_repos (organization_id, repo_id, installation_id, full_name, "
+    "linked_project_id, intake_project_id) "
+    "VALUES (CAST(:o AS uuid), :r, :i, :name, CAST(:p AS uuid), CAST(:p AS uuid)) "
+    "ON CONFLICT (organization_id, repo_id) DO UPDATE SET "
+    "installation_id = EXCLUDED.installation_id, full_name = EXCLUDED.full_name, "
+    "linked_project_id = EXCLUDED.linked_project_id, "
+    "intake_project_id = COALESCE(pm_github_repos.intake_project_id, "
+    "  EXCLUDED.intake_project_id), "
+    f"issues_enabled = pm_github_repos.issues_enabled AND NOT ({_MOVED}), "
+    f"enabled_at = CASE WHEN {_MOVED} THEN NULL ELSE pm_github_repos.enabled_at END, "
+    f"enabled_by = CASE WHEN {_MOVED} THEN NULL ELSE pm_github_repos.enabled_by END, "
+    f"cursor_at = CASE WHEN {_MOVED} THEN NULL ELSE pm_github_repos.cursor_at END, "
+    "updated_at = now() "
+    "WHERE pm_github_repos.linked_project_id IS NULL "
+    "OR pm_github_repos.linked_project_id = EXCLUDED.linked_project_id "
+    f"OR {_MOVED} "
+    "RETURNING *"
+)
+
+#: The unlink of one project, on a row of any installation.
+_UNLINK_SQL = (
+    "UPDATE pm_github_repos SET linked_project_id = NULL, updated_at = now() "
+    "WHERE organization_id = CAST(:o AS uuid) AND linked_project_id = CAST(:p AS uuid) "
+    "RETURNING repo_id, full_name"
+)
+
+_DEFAULT_PROJECT_SQL = (
+    "SELECT p.* FROM pm_github_issues i "
+    "JOIN pm_github_repos r ON r.organization_id = i.organization_id "
+    "  AND r.repo_id = i.repo_id "
+    "JOIN pm_projects p ON p.id = r.linked_project_id "
+    "  AND p.organization_id = i.organization_id "
+    "WHERE i.organization_id = CAST(:o AS uuid) AND i.task_id = CAST(:task AS uuid) "
+    "AND r.installation_id = :i"
+)
+
+#: §4.2.1 "The Issues filter", over the task alias ``t``: the tasks that came
+#: from the linked repo of one project. A project with no link matches none.
+ISSUE_FILTER_SQL = (
+    "EXISTS (SELECT 1 FROM pm_github_issues gi "
+    "JOIN pm_github_repos gr ON gr.organization_id = gi.organization_id "
+    "  AND gr.repo_id = gi.repo_id "
+    "WHERE gi.task_id = t.id AND gi.organization_id = CAST(:gh_org AS uuid) "
+    "AND gr.linked_project_id = CAST(:gh_project AS uuid) "
+    "AND gr.installation_id = :gh_installation)"
+)
+
+
+async def current_installation(db: Any, org: str) -> int | None:
+    """The installation id of the org's live ``app`` row, read in *db*.
+
+    ``None`` with the App off, with the org off ``GITHUB_APP_ORGS``, or with no
+    installation. ``connections/github.installation_of`` decides."""
+    row = await connection_store.get(
+        db, org, github_connection.PROVIDER, github_connection.OWNING_APP)
+    return github_connection.installation_of(row)
+
+
+async def project_link(db: Any, org: str, project_id: str, installation_id: int) -> Any:
+    """The repo row that links *project_id* under this installation, or ``None``.
+    The caller has checked that the member can open the project."""
+    return (await db.execute(text(_PROJECT_LINK_SQL), {
+        "o": org, "p": project_id, "i": installation_id,
+    })).fetchone()
+
+
+async def link_project(
+    db: Any, org: str, *, project_id: str, repo_id: int, installation_id: int,
+    full_name: str,
+) -> Any:
+    """Link one repo to one project, and answer the repo row.
+
+    ``None`` means that the repo links to another project. A project that links
+    to another repo raises ``IntegrityError`` on :data:`LINK_INDEX`. The caller
+    locks the repo row, then the project, and checks the repo, the project and
+    the permission."""
+    params = {"o": org, "p": project_id, "i": installation_id}
+    await db.execute(text(_DROP_OLD_LINK_SQL), params)
+    return (await db.execute(text(_LINK_SQL), {
+        **params, "r": repo_id, "name": full_name,
+    })).fetchone()
+
+
+async def unlink_project(db: Any, org: str, project_id: str) -> list[Any]:
+    """Clear the link of one project. Each task and the intake project stay. It
+    calls GitHub never."""
+    return list((await db.execute(
+        text(_UNLINK_SQL), {"o": org, "p": project_id},
+    )).fetchall())
+
+
+async def default_project_for_task(db: Any, org: str, task_id: str) -> str | None:
+    """The DEFAULT place of the verdict for one task (§4.2.1).
+
+    The linked project of the repo of the task's GitHub issue, when that project
+    can still take a task. Else ``None``: also for a task with no issue. *db* is
+    a session bound to *org*. The caller of the verdict (SF-3b) passes the
+    answer as ``default_project_id``. The verdict shows it only to a member who
+    can open the project (``align/verdict.settle``)."""
+    installation = await current_installation(db, org)
+    if installation is None:
+        return None
+    project = (await db.execute(text(_DEFAULT_PROJECT_SQL), {
+        "o": org, "task": task_id, "i": installation,
+    })).fetchone()
+    return str(project.id) if intake_refusal(project) is None else None
+
+
+async def issue_filter(
+    db: Any, org: str, project_id: str,
+) -> tuple[list[str], dict[str, Any]]:
+    """The WHERE clause and the bind values of the Issues filter of one project.
+
+    With no installation it matches no task. The caller keeps its visibility
+    and triage clauses, so this only narrows."""
+    installation = await current_installation(db, org)
+    return [ISSUE_FILTER_SQL], {
+        "gh_org": org, "gh_project": project_id, "gh_installation": installation or 0,
+    }
+
+
 __all__ = [
     "ACTOR",
     "BODY_CLIP",
     "DAILY_CAP",
     "ISSUE_ACTIONS",
+    "ISSUE_FILTER_SQL",
+    "LINK_INDEX",
+    "REFUSAL_WORDS",
     "SOURCE",
     "TITLE_CLIP",
     "Issue",
     "IssueOutcome",
     "ReconcileResult",
     "apply_issue",
+    "current_installation",
+    "default_project_for_task",
     "full_name_of",
-    "intake_projects",
     "intake_refusal",
+    "issue_filter",
     "issue_url",
+    "link_project",
     "list_installation_repositories",
+    "open_project",
+    "open_projects",
     "parse_issue",
     "positive_id",
+    "project_link",
     "reconcile_org",
     "save_repo",
     "stored_repo_for_write",
     "stored_repos",
     "text_hash",
+    "unlink_project",
     "with_ticket_type",
 ]

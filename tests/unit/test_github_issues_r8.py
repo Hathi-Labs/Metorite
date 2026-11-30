@@ -45,7 +45,7 @@ removed, the claim still holds and the test stays green.
 * M8 ``_REPO_LOCK_SQL`` loses ``FOR UPDATE`` and ``_CLAIM_SQL`` loses
   ``ON CONFLICT … DO NOTHING`` ->
   ``test_f2_a_second_writer_waits_and_makes_no_second_task``.
-* M9 the route skips ``_open_project`` for a named project ->
+* M9 the route skips ``open_project`` for a named project ->
   ``test_f7_a_project_the_caller_cannot_open_is_404``.
 * M10 ``capture_intake`` accepts the source ``github`` ->
   ``test_f2_a_request_cannot_send_the_github_source``.

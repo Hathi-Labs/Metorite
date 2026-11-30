@@ -758,6 +758,10 @@ R8 test needs it. It returns the open `triage_verdict` row of the task, or
 
 SF-4 and SF-5 call this read. They make no model call of their own.
 
+**The default project (§4.2.1).** Before it closes its session, the job calls
+`github_issues.default_project_for_task(db, org, task_id)`. It passes the
+answer to `triage_verdict` as `default_project_id` (`align/verdict.py`).
+
 **Choices of this spec.** The audit did not record these four, so this spec
 takes them. None of them changes who may see a row.
 - The read takes an `include_shadow` argument, and no change to who may see
