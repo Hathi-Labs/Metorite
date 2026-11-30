@@ -5,7 +5,7 @@ code on 2026-08-24 · §2's `/calendar` GATE CORRECTED 2026-08-25** (anchors bel
 were read from the tree that day; re-verify every path at dispatch, R4/§1.4).
 
 **2026-11-30, task 4535 (QW-4): My WhatsApp is `preview` again.** The live set of
-§2 holds fourteen panes. Owner decision D241.14.
+§2 holds fourteen panes. Owner decision D241.18.
 
 ⚠️ **Correction, 2026-08-25 (WS-39 PR #91 repair round 1).** §2's `/calendar` row
 claimed the gate `feature:calendar`. **It is `feature:tasks`** — D54.1, and the
@@ -125,11 +125,11 @@ People, Email, WhatsApp, the CRM, Integrations, Artifacts and Knowledge. `nav.te
 count fence moved 8 → 9 → 10 → 11 → 10 → 11 → 12 → 13 → 14 → 15 → 14 → 15 → 14 in the same
 pull request as each pane. That is what the fence is for.
 
-**My WhatsApp left the sidebar on 2026-11-30** (owner decision D241.14, and QW-4
-of the front office plan of task 4414). The owner decided that no app connects the
-WhatsApp of a person. The WhatsApp numbers of the organization stay. The pane is
+**My WhatsApp left the sidebar on 2026-11-30** (D241.18, which answers QW-4 of the
+front office plan of task 4414). By D241.14, no app connects the WhatsApp of a
+person, and the WhatsApp numbers of the organization stay. The pane is
 `preview` in `nav.ts`, so its routes, its API, its tests and the `whatsapp`
-feature stay (§3). It was live from 2026-10-08 (WA-C6). Four things moved with it:
+feature stay (§3). It was live from 2026-10-08 (WA-C6). Five things moved with it:
 
 - The chat opens no `/whatsapp` page (`in_app_path.PANES`, `chat_parity.APP_PAGE`).
 - The command bar draws no "Reply on WhatsApp" row, from its own list or from the
@@ -137,6 +137,9 @@ feature stay (§3). It was live from 2026-10-08 (WA-C6). Four things moved with 
 - The WhatsApp tile of Integrations, API keys, offers no new connection. It draws
   only while a number is connected, and its panel disconnects (`tileDrawn`).
 - The catalog text of the tile holds no connect steps and no setup link.
+- Integrations, Connections, sends no member into the app. The owner of a number
+  gets "Disconnect in API keys". Another member sees who manages the number, with
+  no link (`connections.test.ts`, `test_integrations_connections_r8.py`).
 
 The WhatsApp bot channel and its setup (`whatsapp_assistant_channel.md`) did not
 change. The ingest of a connected number did not change.
@@ -174,7 +177,7 @@ answer rather than a diff:
 | Personal Center | Dashboard | `/dashboard` | Company-view-only today; the personal view is WS-15 |
 | Personal Center | Notes | `/notes` | WS-19 incomplete |
 | Personal Center | Memories | `/memory` | WS-9 — operator-grade surface, not customer-grade |
-| Personal Center | My WhatsApp | `/whatsapp` | **Withdrawn by D241.14 (QW-4), 2026-11-30.** No app connects the WhatsApp of a person. The numbers of the organization stay |
+| Personal Center | My WhatsApp | `/whatsapp` | **Withdrawn by D241.18 (QW-4), 2026-11-30.** No app connects the WhatsApp of a person. The numbers of the organization stay |
 | Apps | Centers (six panes) | `/centers/<slug>` | **Withdrawn by D49**, not merely incomplete (§5) |
 | AI Studio | Workflows | `/workflows` | WS-11 incomplete |
 | AI Studio | App Workshop | `/build/apps` | Incomplete |

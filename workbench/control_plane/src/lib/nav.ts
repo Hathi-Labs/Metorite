@@ -305,9 +305,9 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/whatsapp",
         team: "personal",
         blurb: "Your WhatsApp Business chats, with AI help",
-        // `preview` since 2026-11-30, by owner decision (D241.14, QW-4): no
-        // app connects the WhatsApp of a person. The organization's numbers
-        // stay. The routes, the API, the tests and the `whatsapp` feature
+        // `preview` since 2026-11-30, by owner decision (D241.18, QW-4). By
+        // D241.14, no app connects the WhatsApp of a person, and the
+        // organization's numbers stay. The routes, the API, the tests and the `whatsapp` feature
         // stay too. `launch_surface.md` §2 moved in the same change.
         label: "My WhatsApp",
         icon: "MessageSquare",
