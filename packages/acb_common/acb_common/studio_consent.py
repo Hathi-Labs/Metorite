@@ -84,6 +84,9 @@ NO_REACH: dict[str, str] = {
     "Manifest.pages": "places views, and each view is counted under views",
     "Manifest.nav": "places pages, and a row count shows the rows of a counted view",
     "ObjectDef.label": "display text",
+    "ObjectDef.append_only": "only refuses an update and a delete of a record, so it takes reach away",
+    "ObjectDef.writer": ("only refuses the writes of each path but one logic module, and "
+                         "consent counts the module and the writes of each action"),
     "FieldDef.label": "display text",
     "FieldDef.required": "a check on a value that a member types, inside the app",
     "FieldDef.options": "the values of a select, inside the app",
@@ -156,6 +159,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
     "ObjectDef": {
         "name": "viewers", "label": "none", "fields": "fields links sensitive_fields",
         "rules": "rules", "access": "viewers", "record": "records",
+        # OPM-1a: both options only refuse writes, so they give no reach.
+        "append_only": "none", "writer": "none",
     },
     "FieldDef": {
         "key": "fields", "type": "fields", "label": "none", "required": "none",
