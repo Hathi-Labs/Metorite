@@ -138,8 +138,8 @@ not a second route, and it writes nothing.
   run only: the run of the earliest round-1 record.
 * **The counts** cover the whole group in SQL, so no cap changes the share.
   Below ``capacity_advice.FLOOR_ITEMS`` the two figures are null.
-* **Dark** behind the flags of the map. One statement,
-  :data:`_REVIEW_ROUNDS_SQL`, is the one reader of the record.
+* **Behind the flags of the map**, so it is live where the map is live. One
+  statement, :data:`_REVIEW_ROUNDS_SQL`, is the one reader of the record.
 
     GET /projects/agents/{agent_key}/runs
 
@@ -2573,7 +2573,11 @@ _REVIEW_WORST: dict[int, str] = {1: "approve", 2: "changes", 3: "block"}
 #: ``{node}`` picks the groups: the owner filters and the window of the list,
 #: or ``true`` for one ``pr``. It runs AFTER the group, so it never changes a
 #: verdict. The two counts cover each group that ``{node}`` keeps, before the
-#: ``LIMIT``. The rounds are read only with ``:pr``. No index serves this read.
+#: ``LIMIT``. The rounds are read only with ``:pr``, at most ``:rounds`` of
+#: them. With no ``:pr``, ``rec`` takes only a pull request that holds a round-1
+#: record in the window. That pick reads no ``seen`` column and drops no record
+#: of a kept pull request. No index serves this read, so its cost still grows
+#: with the records of the organization.
 _REVIEW_ROUNDS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
     SELECT seen.id, seen.task_id, """ + _NODE_SQL + """ AS node_id FROM seen
 ), rec AS (
@@ -2584,6 +2588,12 @@ _REVIEW_ROUNDS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
       LEFT JOIN node_of ON node_of.id = c.parent_run_id
      WHERE c.kind = 'child' AND c.review_verdict IS NOT NULL
        AND (CAST(:pr AS text) IS NULL OR c.review_pr = CAST(:pr AS text))
+       AND (CAST(:pr AS text) IS NOT NULL OR c.review_pr IN (
+               SELECT n.review_pr FROM pm_agent_runs n
+                WHERE n.kind = 'child' AND n.review_verdict IS NOT NULL
+                  AND n.review_round = 1
+                  AND n.ended_at > now() - make_interval(days => CAST(:days AS integer))
+                  AND n.organization_id = """ + BOUND_ORG_SQL + """))
        AND c.organization_id = """ + BOUND_ORG_SQL + """
 ), grp AS (
     SELECT pr,
@@ -2594,14 +2604,18 @@ _REVIEW_ROUNDS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
            (array_agg(run_id ORDER BY at, id) FILTER (WHERE round_no = 1))[1] AS owner_run,
            (array_agg(node_id ORDER BY at, id) FILTER (WHERE round_no = 1))[1] AS owner_node,
            (array_agg(task_id ORDER BY at, id) FILTER (WHERE round_no = 1))[1] AS owner_task,
-           array_agg(round_no ORDER BY round_no, at, id)
-             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL) AS round_nos,
-           array_agg(verdict ORDER BY round_no, at, id)
-             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL) AS verdicts,
-           array_agg(at ORDER BY round_no, at, id)
-             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL) AS ats,
-           array_agg(run_id ORDER BY round_no, at, id)
-             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL) AS run_ids
+           (array_agg(round_no ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS round_nos,
+           (array_agg(verdict ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS verdicts,
+           (array_agg(at ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS ats,
+           (array_agg(run_id ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS run_ids
       FROM rec
      GROUP BY pr
     HAVING bool_or(run_id IS NOT NULL)
@@ -2749,11 +2763,11 @@ async def _agent_reviews(user: UserContext, query: ReviewQuery) -> dict[str, Any
         scoped = query.project_id is not None
         params: dict[str, Any] = {
             **vis.params, "me": me, "led": led, "pr": query.pr, "cap": REVIEW_PRS_MAX + 1,
+            "days": query.days, "rounds": REVIEW_ROUNDS_MAX + 1,
         }
         keep: list[str] = []
         if query.pr is None:
             keep.append(_REVIEW_IN_WINDOW)
-            params["days"] = query.days
         if query.node_id is not None:
             keep.append(_REVIEW_OF_NODE)
             params["node_id"] = query.node_id

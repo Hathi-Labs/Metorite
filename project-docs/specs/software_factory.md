@@ -1251,8 +1251,26 @@ read and not a second route.
 - Flags: `AGENTS_VIEW_ORGS` and `AGENT_MAP_ORGS`, as for the map. No new flag,
   no migration and no index. Production holds `*`, so the read is live at
   release.
-- No MCP tool and no screen. SF-14 maps each PR to `FirstReview` (§6.2), and
+- No MCP tool and no screen. An agent token that may call the map route can
+  call this shape too, with its own narrowed sight. SF-14 maps each PR to `FirstReview` (§6.2), and
   passes `None` when `truncated`.
+
+**`session=` is not a lane over a window.** It reads the node of the owner run
+as that run is now. A terminal move clears the session key, so the pull
+requests of an unnamed lane leave its node when each run ends. A new sign-in
+makes a new connection, so a named lane gets a new node. A Resume by another
+session clears the name. AMR-19 must not show this filter as the share of a
+lane over 28 days. A share by person and name needs its own decision.
+
+**Any writer can name any PR.** A record checks the shape of `pr` only. So an
+agent can write a round-1 record for a PR that it did not review. A record
+under a run that others cannot see takes that PR out of their counts (rule 7).
+The earliest record takes the owner (rule 6). The figure advises a person. No
+gate and no ranking of a person may read it.
+
+**Cost.** No index serves the read. The list groups only the pull requests with
+a round-1 record in the window, but it still scans the records of the
+organization.
 
 **Limits that the data cannot close.** A verdict that nobody sent, a second
 reviewer who reports late, and a wrong `pr` are not visible. A hard delete of a

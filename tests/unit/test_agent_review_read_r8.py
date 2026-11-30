@@ -243,9 +243,11 @@ def _run(w: Any, proj: dict[str, Any] | None = None, *, runner: str = OTHER_A,
 
 
 def _end(w: Any, run_id: str, *, days_ago: int) -> None:
+    # A terminal move of the product clears the session key too.
     with w.p.admin_engine.begin() as c:
         c.execute(text(
             "UPDATE pm_agent_runs SET status = 'completed', ended_at = :at,"
+            " session_key = NULL,"
             " last_activity_at = :at, last_agent_activity_at = :at"
             " WHERE id = CAST(:r AS uuid)"),
             {"at": NOW - timedelta(days=days_ago), "r": run_id})
@@ -635,6 +637,31 @@ class TestTheFilters:
             f"{READ}&session={node_one}&project_id={w.led['id']}") == {_pr(3)}
         assert await names(
             f"{READ}&session={node_two}&project_id={w.led['id']}") == set()
+
+    async def test_session_reads_the_node_that_the_owner_run_has_now(self, w):
+        """The limit of §5.3. ``session=`` reads the node of the owner run as it
+        is now. An unnamed run leaves its node when it ends. A new connection
+        makes a new node for the same name. The unfiltered list keeps both."""
+        bare = _run(w)
+        _job(w, bare, pr=_pr(1), hours=2)
+        before = await _node_of(w, bare)
+        assert _names(await _read(w, w.admin_a, f"{READ}&session={before}")) == [_pr(1)]
+        _end(w, bare, days_ago=1)
+        assert _names(await _read(w, w.admin_a, f"{READ}&session={before}")) == []
+        assert _names(await _read(w, w.admin_a, READ)) == [_pr(1)]
+
+        old, new = _run(w, label="lane-one"), _run(w, label="lane-one")
+        second = b._seed_connection(w.p, w.p.org_a, OTHER_A)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid)"
+                " WHERE id = CAST(:r AS uuid)"), {"c": second, "r": new})
+        _job(w, old, pr=_pr(2), hours=1)
+        _job(w, new, pr=_pr(3), hours=1)
+        node_old, node_new = await _node_of(w, old), await _node_of(w, new)
+        assert node_old != node_new
+        assert _names(await _read(w, w.admin_a, f"{READ}&session={node_old}")) == [_pr(2)]
+        assert _names(await _read(w, w.admin_a, f"{READ}&session={node_new}")) == [_pr(3)]
 
     async def test_the_window_picks_pull_requests_never_records(self, w):
         parent = _run(w)
