@@ -60,6 +60,10 @@ no role `BYPASSRLS`, so the table owner cannot see through FORCE RLS there.
   `tests/unit/_definer_lookups.py`.
 - **After a restore with `--no-owner --no-acl`,** apply 550 again by hand. It
   is idempotent.
+- **`MIGRATION_REPLAY_ALL=1` with an owner that is not a superuser** stops at
+  222 ("must be owner"), because the owner does not inherit `acb_definer`.
+  Replay as a superuser, or skip the 9 old files. A CI ladder runs as a
+  superuser, so it replays.
 - **A grant on one of the 9:** the owner keeps EXECUTE with GRANT OPTION, so
   `GRANT EXECUTE` works. `ALTER FUNCTION` on one of the 9 needs
   `SET ROLE acb_definer`, because on PG16 the owner does not inherit the role.
