@@ -299,6 +299,27 @@ export function machineLabel(m: Pick<TreeMachine, "key" | "place">): string {
   return m.key === NO_MACHINE_KEY || !m.place.host ? NO_MACHINE_WORD : m.place.host;
 }
 
+/**
+ * AMR-20 (decision of metorite-78, 2026-11-30). THE count of machines, for
+ * the scale strip and the person rollup alike (§3.12.13 rules 3 and 5).
+ * "Machine not named" is not a machine: its groups count in `unnamed`.
+ */
+export function machineCount(groups: readonly Pick<TreeMachine, "key">[]): { machines: number; unnamed: number } {
+  const unnamed = groups.filter((m) => m.key === NO_MACHINE_KEY).length;
+  return { machines: groups.length - unnamed, unnamed };
+}
+
+/** AMR-20. The words of the tip of a rollup whose person has agents with no machine named. */
+export const UNNAMED_TIP_WORDS = "and agents with no machine named";
+
+/**
+ * AMR-20. The tip of the machine part of a person rollup: "3 machines, and
+ * agents with no machine named". `undefined` when no group is unnamed.
+ */
+export function machinesTip(count: { machines: number; unnamed: number }): string | undefined {
+  return count.unnamed > 0 ? `${plural(count.machines, "machine", "machines")}, ${UNNAMED_TIP_WORDS}` : undefined;
+}
+
 /** The counts of the scale strip. */
 export interface ScaleCounts {
   people: number;
@@ -315,11 +336,11 @@ export interface ScaleCounts {
 /** The counts of the scale strip, of the tree as the member scoped it: what the canvas draws. */
 export function scaleCounts(tree: WholeTree): ScaleCounts {
   // AMR-20: the machines count by the same rule with or without "Group by machine".
-  const groups = tree.people.flatMap((p) => p.machines);
+  const { machines, unnamed } = machineCount(tree.people.flatMap((p) => p.machines));
   return {
     people: tree.people.length,
-    machines: groups.filter((m) => m.key !== NO_MACHINE_KEY).length,
-    unnamed: groups.filter((m) => m.key === NO_MACHINE_KEY).length,
+    machines,
+    unnamed,
     orchestrators: tree.people.reduce((k, p) => k + p.units.filter((u) => u.kind === "group").length, 0),
     agents: tree.sessions.length,
     subagents: tree.sessions.reduce((n, s) => n + s.subs.total, 0),
@@ -515,8 +536,11 @@ export type OutlineRow = {
   /** `quiet` for an idle or done agent, `miss` for a row that a find dims. */
   fade?: "quiet" | "miss";
 } & (
-  /** `machines`: the machines of the person, so its rollup reads as on the canvas. */
-  | { kind: "person"; person: string; sessions: LensSession[]; machines: number; folded: boolean }
+  /**
+   * `machines`: the named machines of the person, and `unnamed` its groups of
+   * "Machine not named" (`machineCount`), so its rollup reads as on the canvas.
+   */
+  | { kind: "person"; person: string; sessions: LensSession[]; machines: number; unnamed: number; folded: boolean }
   | { kind: "machine"; label: string; place: Place; sessions: LensSession[]; folded: boolean }
   /**
    * The chevron folds its lanes. Its own sub-agents are a count on the row; its sheet lists them.
@@ -593,7 +617,7 @@ export function outlineRows(
   for (const p of tree.people) {
     const pFolded = folded(p.id);
     out.push(
-      withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, machines: p.machines.length, folded: pFolded }, miss(p.id)),
+      withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, ...machineCount(p.machines), folded: pFolded }, miss(p.id)),
     );
     if (pFolded) continue;
     for (const m of branchesOf(tree, p)) {

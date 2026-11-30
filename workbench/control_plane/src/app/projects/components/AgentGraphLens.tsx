@@ -112,7 +112,7 @@ import {
 } from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
-import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
+import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
@@ -201,8 +201,9 @@ export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 
  * The other parts wrap and clamp to `lines` lines. The title holds the full
  * text.
  */
-export function Rollup({ parts, large, lines = 2 }: { parts: readonly string[]; large: boolean; lines?: 1 | 2 }) {
-  const full = parts.join(" · ");
+export function Rollup({ parts, large, lines = 2, tip }: { parts: readonly string[]; large: boolean; lines?: 1 | 2; tip?: string }) {
+  // AMR-20: a tip adds what the parts leave out, such as the agents with no machine named.
+  const full = tip ? `${parts.join(" · ")} (${tip})` : parts.join(" · ");
   if (!large) {
     return (
       <span data-agent-rollup="" title={full} className="truncate text-[11px] text-muted-foreground">
@@ -419,6 +420,7 @@ export function GraphCard({ data }: { data: NodeData }) {
     const name = nameOf(node.person);
     /** AMR-7: the person card of the whole map. */
     const whole = node.machines !== undefined;
+    const personTip = machinesTip({ machines: node.machines ?? 0, unnamed: node.unnamed ?? 0 });
     const counts = countStates(node.sessions);
     const subs = subTotals(node.sessions).total;
     return (
@@ -444,14 +446,14 @@ export function GraphCard({ data }: { data: NodeData }) {
           </span>
           {whole && node.folded ? (
             namesOnly ? (
-              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large lines={ROLLUP_FIT.person} />
+              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large lines={ROLLUP_FIT.person} tip={personTip} />
             ) : (
               <>
                 <TileCounts counts={counts} />
                 <span className="min-w-0 overflow-hidden">
                   <Squares sessions={node.sessions} nowMs={nowMs} max={CARD_SQUARES} onPick={data.onPickSession} />
                 </span>
-                <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large={false} />
+                <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large={false} tip={personTip} />
               </>
             )
           ) : namesOnly ? null : node.folded ? (

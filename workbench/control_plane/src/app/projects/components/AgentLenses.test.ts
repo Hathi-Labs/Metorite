@@ -22,6 +22,9 @@ import { type AgentMapQuery, agentMapQuery, mapDetail } from "../lib/api";
 import { Legend, panToShow, startViewport } from "./AgentGraphLens";
 import { refreshMap } from "./AgentsAtWork";
 import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
+import { AgentProgramStrip } from "./AgentProgramStrip";
+import { batonBoard } from "../lib/agentBaton";
+import { programStrip } from "../lib/agentProgram";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const lenses = (over: Partial<AgentLensesProps> = {}) =>
@@ -260,6 +263,23 @@ describe("the view of the graph", () => {
   it("pans a selected node past the right edge into view, and leaves a visible one", () => {
     expect(panToShow({ x: 500, w: 300 }, { x: 0, zoom: 1 }, 600)).toBe(-224);
     expect(panToShow({ x: 100, w: 300 }, { x: 0, zoom: 1 }, 600)).toBeNull();
+  });
+});
+
+describe("a long machine name in the Health line (AMR-20)", () => {
+  it("cuts the name, keeps the whole name in the tip, and never wraps the fact", () => {
+    const long = "build-farm-eu-west-2-node-17.internal.example.company.com";
+    const m = buildLensModel(fleet(), new Map(), BEN);
+    const sessions = m.sessions.map((s, i) => ({ ...s, host: i === 0 ? long : "metorite-home", state: "working" as const, lastAt: "2026-11-26T11:59:00Z" }));
+    const groups = programStrip(sessions, batonBoard(sessions, NOW), { nowMs: NOW });
+    const out = renderToStaticMarkup(createElement(AgentProgramStrip, { groups }));
+    const tag = out.match(new RegExp(`<span[^>]*data-agent-program-fact="machine:${long.replace(/\./g, "\\.")}"[^>]*>`))![0];
+    expect(tag).toContain(`title="${long}"`);
+    expect(tag).toContain("whitespace-nowrap");
+    expect(out).toContain(`${long.slice(0, 24)}…`);
+    expect(out).not.toContain(`>${long} `);
+    // A short name is whole, with no tip.
+    expect(out).toMatch(/data-agent-program-fact="machine:metorite-home"(?![^>]*title=)[^>]*>metorite-home /);
   });
 });
 

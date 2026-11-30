@@ -35,7 +35,7 @@ import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
 import { type LensSession, lensWord } from "../lib/agentLenses";
 import { GROUP_BY_MACHINE_LABEL } from "../lib/agentMap";
 import { hostKindIcon } from "../lib/agentPlace";
-import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, outlineRows, rollupText } from "../lib/agentTree";
+import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, machinesTip, outlineRows, rollupText } from "../lib/agentTree";
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
@@ -129,7 +129,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <PersonAvatar email={row.person} displayName={name} size={20} />
         <OverflowTip text={name} className="min-w-0 font-semibold text-foreground" />
-        <span className={COUNT_CLASS}>{rollupText(row.sessions, { machines: row.machines })}</span>
+        <span className={COUNT_CLASS} title={machinesTip(row)}>
+          {rollupText(row.sessions, { machines: row.machines })}
+        </span>
       </>
     );
   }
