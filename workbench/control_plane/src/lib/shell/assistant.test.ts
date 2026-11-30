@@ -1171,19 +1171,23 @@ describe("the starter pills come from the feed (WS-62 CF-4, chat_first_surface.m
       /const starterFeedWanted =\s*chatFirst && isOrchestrator && !loadingHistory && \(messages\.length === 0 \|\| briefOnly\);/,
     );
     expect(src).toMatch(/starterPills\(\{\s*chatFirst: starterFeedWanted,\s*cards: starterFeedCards,/);
-    // The empty state draws the rule's answer. The follow-up pills stay as they were.
+    // The empty state draws the rule's answer. Task 4419 removed the "Follow up" pills,
+    // so two starter blocks remain: the empty chat and the day's brief.
     expect(src).toMatch(/<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleChoice\}\s*\/>/);
-    expect(src).toMatch(/<SuggestionPills\s+suggestions=\{smartSuggestions\.length > 0/);
-    expect((src.match(/<SuggestionPills\b/g) ?? []).length).toBe(3);
+    expect(src).not.toMatch(/smartSuggestions/);
+    expect((src.match(/<SuggestionPills\b/g) ?? []).length).toBe(2);
   });
 
-  it("the pills show under a phone chat that holds only the brief, and the follow-ups give way (CF-4b)", () => {
+  it("the pills show under a phone chat that holds only the brief, and the gray line gives way (CF-4b)", () => {
     const src = chat();
     // A tap goes through the SAME call as the old starter pills: `handleChoice`, with the message.
     expect(src).toMatch(
       /\{briefOnly && starterFeedWanted && !isLoading && \(\s*<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleChoice\}/,
     );
-    expect(src).toContain("!(briefOnly && starterFeedWanted)");
+    // Task 4419: the "Follow up" pills are gone. The suggestion request skips the brief-only chat,
+    // and the gray line shows the first starter there (`starting`).
+    expect(src).toContain("if (isHelloRow(last.id) || (briefOnly && starterFeedWanted)) return;");
+    expect(src).toContain("starting: messages.length === 0 || (briefOnly && starterFeedWanted),");
     // Only the brief's own row counts (id `brief-<date>`), never a reminder's first row.
     expect(src).toContain('import { holdsOnlyBrief } from "@/lib/shell/briefTurn";');
     // The icon is the one My Day draws for the card's app. No second icon map.

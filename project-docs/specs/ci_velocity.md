@@ -61,6 +61,10 @@ never a fix. On the parent and the revert tree, it makes the case vacuous, and
 a vacuous revert PR gets no `VERIFY: PASS` and no hand-over. The helper judges
 each file, so a module-level skip is no longer absent. CIV-5 and §8.8 hold it.
 
+**CIV-31g is BUILT on 2026-11-30** (task 3056, branch `civ31g-mt-7191b0bd`).
+HIGH tier. The probe runs in a private loopback with Python 3.12, as CI does.
+Before it, the bisect read a good commit as bad on the box. §8.8 holds it.
+
 **CIV-RN is BUILT on 2026-11-26** (task 4055, branch `devx-migration-at-merge`).
 HIGH tier. lane-merge sets the migration number at merge with
 `merge_bot.sh --renumber <pr> <sha>`. §8.10 holds the rule and the fence.
@@ -1162,7 +1166,7 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 | CIV-37 | 3062 | 0 | LOW | Model routing by job |
 | CIV-38 | 3063 | 0 | LOW | The quality numbers and the rollback rule |
 | CIV-30 | 3055 | 1 | HIGH | The green pointer. A release ships green. CIV-30c BUILT 2026-11-14 (task 3121): the status `green/main` marks a batch when GitHub refuses the ref, and a slot run picks at its slot (§8.7) |
-| CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on` |
+| CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on`. CIV-31g (task 3056, 2026-11-30): the probe runs in a private loopback with Python 3.12, as CI does (§8.8) |
 | CIV-32 | 3057 | 2 | STANDARD | **BUILT 2026-11-13.** A repair round tests what failed and what the fix reaches (`ci_unit_guard.py repair`) |
 | CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
 | CIV-34 | 3059 | 2 | STANDARD | Conflict rules in the merge bot, tested on the merged tree. CIV-34a BUILT 2026-11-14 (§8.9): the rules, the checks on the merged tree, and the trailer. The fix round of the PR 2266 review (same day) removed `rerere`, `rebuild` and the markdown `union`, and added the ref checks and the `ls-remote` check. CIV-34b (a model proposal) is open |
@@ -1582,6 +1586,65 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
 - **Go `on`.** After the week of `dry`, read the log and the reports. CIV-38
   lands first (§8.5), CIV-31f lands too, and the supervised reopen passes.
   Then set the mode to `on` with the steps of `docs/home_box.md` §3.8.
+
+#### The probe runs in a private loopback, as CI does (CIV-31g)
+
+**The cause.** On 2026-11-30 the bisect stopped 5 times with "ASSUMPTION
+FAILED: the good commit ... does not pass". The probe ran pytest on the box
+host. On the box, a connect to a CLOSED loopback port hangs. The kernel does
+not refuse it. A test fell back to `localhost:5432`, and each connect waited the
+10 s of `db_connect_timeout`.
+
+The pytest timeout of 600 s then failed the test, and the bisect read the good
+commit as `bad`. On a GitHub runner, the kernel refuses the same connect at
+once. The probe also used Python 3.13, and CI
+uses 3.12. `scripts/ci_pc/run_suite.sh` names the same hazard.
+
+**The change.** `scripts/probe_present_tests.sh` does five things:
+
+- It sets `UV_PYTHON=3.12`. With the default pytest command, it runs
+  `uv sync` once on the host, because the namespace has no network.
+- It runs the collection and the test run in a private network namespace
+  with `lo` up (`PROBE_NETNS_CMD`, default `unshare -rn`). The pytest
+  command is `uv run --no-sync python -m pytest`.
+- It runs the tests as the real user, not as root. `unshare -r` makes the
+  caller root, so a nested `unshare --user` maps the real uid and gid back.
+  CI runs as a normal user. As root, a test reads a mode-000 file, and a
+  test that skips for root always passes. Then a bisect ends as "cannot judge".
+- It fails closed. It first runs `true` in the wrapper. When that fails, or
+  the sync fails, it exits 3 ("cannot judge"). No test runs on the shared
+  network. A pytest exit inside the namespace stands: 0 is good, 1 is bad.
+- It writes a marker. Each call starts a new namespace, and a later
+  `unshare` can fail under load with exit 1. So the wrapper writes a marker
+  file right before it starts the command. When the marker is not there
+  after a call, the helper exits 3, and it never reads the exit as `bad`.
+
+**Acceptance.**
+
+- The good commit `8967e85d7ff5` passes the probe of
+  `test_every_studio_turn_passes_on_the_pack_arm`.
+- A probe cannot reach a port of the host.
+- A probe that cannot start its namespace is `skip`, and never `bad`.
+- The tests in the probe run as the real user, not as root.
+
+**The fences.** `tests/unit/test_probe_present_tests.py` and
+`tests/unit/test_bisect_main.py` hold them:
+
+- F1: a wrapper that fails gives exit 3, and pytest does not run.
+- A wrapper that fails on the collection call or the run call gives exit 3,
+  not 1. The marker shows that pytest did not start.
+- F2: the collection and the run both go through the wrapper, with
+  `UV_PYTHON=3.12`. A test that fails still gives exit 1, and a pass gives 0.
+- F3 is advisory (R7). It skips where `unshare -rn` fails, as on GitHub
+  runners and in Docker. Through the real wrapper, the kernel refuses a
+  connect to a listening host port in less than one second. The test runs as the
+  real uid and gid, and it cannot read a mode-000 file. F3 also skips when
+  the test process runs as root.
+- F4: the bisect reads a probe with no namespace as `(skip)`, not `(bad)`.
+
+**The box step after the merge.** The coordinator moves
+`~/lanes/auto-revert-src` to the merge commit. That is a `deploy`-gate act.
+Until then, the pass on the box runs the old probe.
 
 ### 8.9 CIV-34a as built: conflict rules in the merge bot (2026-11-14)
 

@@ -59,6 +59,7 @@ Each block has one seam and one owner spec. A second implementation of a block i
 | **Files** | Every stored file | `artifacts` and its one writer (V `268_artifacts.sql`, `acb_memory/artifacts.py`). `artifact_management.md` (D162) | Chat, Knowledge (P 2718), email bodies (P 2646), WhatsApp media, Studio file fields | An app table holds a join, never bytes |
 | **Knowledge and retrieval** | Company facts that people and agents read | `gateway/retrieval/` (V `company.py`, `sources.py`). `visible_pages_clause` (V `routes/knowledge/core.py`). `knowledge_base.md` §20 (D105) | Chat, email, CRM, bots, MCP, Studio | A second read path is a defect (P 2715) |
 | **Memory** | What Metorite keeps about one member, and the terms and rules of the company (D235.3) | Member: `user_settings.assistant_profile` and its one writer (V `acb_common/assistant_profile.py`). `personalization.md` §4 and §20. Org: the boundary table of `memory_architecture.md` §11 | Chat, My Day, Reach, the MCP | One home for each kind of memory (§10). Mem0 is not a store (D132). Fence `test_memory_isolation_r8.py` (V, MEM-14), `test_no_second_memory_store.py` (P, KG-11) |
+| **Data meaning** | What the data of each source means: fields, joins, measures, words and verified queries (D226.1) | `org_facts`, one provider for each source (V `gateway/org_facts.py`), and `connection_semantic_models` with its one writer. `semantic_model.md` | CRM, connections, the chat, the MCP | One meaning model for each source (§10.1). Fence `test_connection_semantic_model_r8.py` (V) |
 | **Channels and conversations** | A message in or out of email, WhatsApp, Slack or a phone | The shared transport per provider (V `routes/whatsapp/transport/*`, `routes/email/transport/*`). `whatsapp_message_manager.md` | Email, My WhatsApp, team channels (P 2442), bots | One adapter per provider. See D205.8 |
 | **Workflows and automation** | A trigger, steps and approvals | The workflow engine (V `routes/workflows/scheduler.py`, `engine/*`). The capped headless turn (V `jobs/unattended.py`). `workflows_app.md` (D6), `proactive_agent.md` | CRM rules (P 2744), nudges (P 2763), Studio apps, bots | No second scheduler. A watch is a template |
 | **Actions and the door** | One typed capability of an app, with a class A, B, C or X | App manifests (V `acb_common/app_manifests/base.py`). The Studio action catalog (V `routes/studio/actions.py`). `external_agent_access.md` §19 (D136) | Mira, the MCP, Studio views, workflows, bots | Four MCP tools serve every app. See D205.9 |
@@ -90,7 +91,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 | `actions` | Its door ops, each with a class | Actions and the door | V `app_manifests/knowledge.py`, `crm.py` |
 | `views` | Its screens, as blocks | The Studio renderer | V (Studio blocks D2, D3) |
 | `workflows` | Its triggers and steps | The workflow engine | V engine, P Studio E3 |
-| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V |
+| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V for a skill that stands alone (F3). P for the skill of an app: on `main` the manifest `skill` reaches no chat turn (F10b, task 3762) |
 | `contributes.nav`, `jobs`, `search`, `needs`, `cards`, `agent` | Its place in the shell | The shell (D89) | V `app_manifests/shell/*.json` |
 | `contributes.fields`, `slots` | Fields and panels on another app's record | The package host | V `package_host/field_values.py` |
 | `consumes` (new point) | What it reads from Knowledge, with an audience and a staleness limit | Retrieval | P 2715 |
@@ -143,7 +144,7 @@ A preset is a set of packages, settings, templates and setup items. It is data, 
 
 | Preset | What it turns on | State |
 |---|---|---|
-| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM. Not an EMR | P 2754, 2669, 2684, 2683 |
+| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM, and the patient record of K9: restricted fields and files, signed notes and a patient copy (D241, D202.8). `front_office_apps.md` (WS-FO) plans it | P 2676, 2651, 1417. P 2754, 2669, 2684, 2683 (not verified, `front_office_apps.md` §11 item 7) |
 | **Manufacturer** | Inventory, procurement and MRP-lite apps, a deliveries project for won deals, AMC renewals | P Studio K3, K4. P 2783, 2754 |
 | **Agency** | Projects with phases, time as a typed field (D197.3), deal to project, client knowledge spaces | P 2755, 2716 |
 | **Installer** | Field visits app, site photos, a job hand-off from a won deal, warranty fields on a deal | P Studio §3.6 example, P 2368, 2783 |
@@ -385,6 +386,7 @@ A thing has ONE home. Code that needs it reads it through the seam of that home.
 | **A frequent need**: Excel, PDF, an export | A core tool: `make_document`, `make_spreadsheet` (`chat_parity.md` §6.6). The sandbox covers only the long tail | A sandbox copy of a core tool for one org | advisory |
 | **A member's preferences and concerns** | The member profile: `user_settings.assistant_profile`, with the kind `concern` and its history (`personalization.md` §20) | Studio, the graph, org memory | `test_assistant_profile_r8.py` (V), `test_memory_isolation_r8.py` (V, MEM-14) |
 | **Company terms and rules** | Org memory. `memory_architecture.md` §11.1 gives each kind of term one home | Mem0 (retired, D132) | `test_memory_isolation_r8.py` (V, MEM-14) |
+| **What the company knows in prose**: pages, documents and files | Knowledge: `kb_pages`, `kb_documents` and the one index `kb_chunks` (`knowledge_base.md`, `knowledge_curation.md`, `company_context.md` §16). The graph points to a page | Org memory, a skill, the graph | advisory |
 | **Finding things** | `search_company` and its one registry (`gateway/retrieval/`) | A second index | `test_company_search_sources.py` (V) pins the registry. A second index is advisory: a reviewer checks it |
 | **A watch or a risk** | A kind of `finding_contract`, sent by My Day and Reach. A "watch this for me" of a member is a workflow template that emits findings (LOOP-34, which takes AUTO-5 of `proactive_agent.md`) | A second nudge engine | `test_finding_contract.py` (V), `test_shell_feed.py` (V) |
 | **Who gets a nudge** | The block "Roles and reporting lines" of §2: a resolver over the record owner, `org_role`, `group:<slug>` and the reporting line (D12) | A new subject, a score for a person | `test_grant_subject_grammar.py` (V) refuses a new subject. `test_nudge_route_r8.py` (P, LOOP-30). A second resolver is advisory: a reviewer checks it |

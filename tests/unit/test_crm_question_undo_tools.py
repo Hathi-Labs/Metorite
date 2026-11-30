@@ -10,7 +10,7 @@ and PUT on listed paths only").
 
 ``test_crm_agent_write.py`` holds the properties of each write of the agent
 for these three too: a card first, no write on a decline, no write with no
-channel. ``test_crm_agent.py`` holds the six pairs of ``_LISTED_WRITES``. This
+channel. ``test_crm_agent.py`` holds the ten entries of ``_LISTED_WRITES``. This
 file holds what each tool does: the route and the body, the refusals that send
 no request, the card that names what the server read, and the read again
 after the click.
