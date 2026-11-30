@@ -2416,6 +2416,198 @@ SEARCH_TASKS = Tool(
 )
 
 
+# ── find_similar_tasks (WS-SF SF-2) ─────────────────────────────────────────
+#
+# Spec ``software_factory.md`` §3.2 and ``external_agent_access.md`` §9.1.
+# The tasks most like a report: the same capture source, the stored vector of
+# a task, and the plain-text search, inside the member's visibility. For an
+# agent the gateway embeds nothing (AD-11), so a text search gets the exact
+# and the lexical layers, and a search by a task also gets its stored vector.
+# The gateway answers 404 with :data:`agent_oauth.SIMILAR_TASKS_OFF` while
+# ``SIMILAR_TASKS_ORGS`` leaves the org out.
+
+SIMILAR_ROUTE = "/projects/search/similar"
+
+#: The most characters of ``text``. A copy of the gateway's
+#: ``similar.QUERY_CHARS``, pinned equal by ``tests/unit/test_similar_tasks.py``.
+SIMILAR_TEXT_CHARS = 2000
+
+#: The most hits, and the default. Copies of ``similar.MAX_LIMIT`` and
+#: ``similar.DEFAULT_LIMIT``, pinned equal by the same test.
+SIMILAR_LIMIT_MAX = 20
+SIMILAR_LIMIT_DEFAULT = 5
+
+#: The matches of a hit, best first. A copy of ``similar.MATCHES``, pinned equal.
+SIMILAR_MATCHES: tuple[str, ...] = ("exact", "similar", "lexical")
+
+#: The status categories of the gateway (``core.STATUS_CATEGORIES``), pinned
+#: equal. The gateway gives an agent no task in triage (D11), so a hit never
+#: carries ``triage``. The value stays in the list only to match the gateway.
+SIMILAR_CATEGORIES: tuple[str, ...] = ("triage", *STATUS_CATEGORIES)
+
+#: The keys of one ``find_similar_tasks`` hit (§9.1).
+SIMILAR_HIT_KEYS: tuple[str, ...] = (
+    "task_id", "number", "title", "project", "status", "reporters", "match", "score",
+)
+
+TEXT_SIMILAR_OFF = (
+    "Similar tasks are not on for this organization. Nothing was read."
+    " search_tasks finds tasks by their words.")
+TEXT_SIMILAR_INPUT = (
+    "Give text or task_id, and not both. A search by task_id takes no source"
+    " or source_ref.")
+
+_SIMILAR_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": SIMILAR_TEXT_CHARS,
+                 "description": "The text of the report: a title and a description,"
+                                " or the subject and the first lines of an email."},
+        "task_id": {"type": "string", "pattern": _UUID_PATTERN,
+                    "description": "A task to compare. An id from list_tasks or"
+                                   " search_tasks. A task in triage gives the"
+                                   " not-found text."},
+        "source": {"type": "string", "minLength": 1, "maxLength": 100,
+                   "description": "With text: where the report came from, such as email."},
+        "source_ref": {"type": "string", "minLength": 1, "maxLength": 500,
+                       "description": "With text: the id of the report there, such as"
+                                      " the message id. The same source and id is an"
+                                      " exact match."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": SIMILAR_LIMIT_MAX,
+                  "default": SIMILAR_LIMIT_DEFAULT, "description": "The most hits to return."},
+    },
+    "additionalProperties": False,
+}
+
+_SIMILAR_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "hits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "number": _NULLABLE_INTEGER,
+                    "title": _UNTRUSTED_SCHEMA,
+                    "project": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL},
+                        "required": ["id", "name"],
+                        "additionalProperties": False,
+                    },
+                    "status": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL,
+                            "category": {"type": "string", "enum": [*SIMILAR_CATEGORIES, ""]},
+                        },
+                        "required": ["id", "name", "category"],
+                        "additionalProperties": False,
+                    },
+                    "reporters": {"type": "integer", "minimum": 1},
+                    "match": {"type": "string", "enum": list(SIMILAR_MATCHES)},
+                    "score": {"type": "number", "minimum": 0, "maximum": 1},
+                },
+                "required": list(SIMILAR_HIT_KEYS),
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["hits"],
+    "additionalProperties": False,
+}
+
+_SIMILAR_PARAMS: dict[str, str] = {
+    "text": "q", "task_id": "task_id", "source": "source", "source_ref": "source_ref",
+    "limit": "limit",
+}
+
+
+def _similar_hit(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The pinned keys of one hit (§9.1), or None for a row of another shape.
+    The title and the names are (U). The match, the category, the counts and
+    the score leave only in their shape."""
+    match = row.get("match")
+    if match not in SIMILAR_MATCHES:
+        return None
+    project = row.get("project") if isinstance(row.get("project"), Mapping) else {}
+    status = row.get("status") if isinstance(row.get("status"), Mapping) else {}
+    number = row.get("number")
+    reporters = row.get("reporters")
+    score = row.get("score")
+    category = status.get("category")
+    return {
+        "task_id": str(row.get("task_id")),
+        "number": number if isinstance(number, int) and not isinstance(number, bool) else None,
+        "title": untrusted(row.get("title") or ""),
+        "project": {"id": str(project.get("id") or ""), "name": untrusted(project.get("name"))},
+        "status": {
+            "id": str(status.get("id") or ""), "name": untrusted(status.get("name")),
+            "category": category if category in SIMILAR_CATEGORIES else "",
+        },
+        "reporters": reporters if isinstance(reporters, int) and not isinstance(reporters, bool)
+        and reporters >= 1 else 1,
+        "score": min(1.0, max(0.0, float(score)))
+        if isinstance(score, int | float) and not isinstance(score, bool) else 0.0,
+        "match": match,
+    }
+
+
+async def _find_similar_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    text = str(args.get("text") or "").strip()
+    task_id = str(args.get("task_id") or "").strip()
+    source = str(args.get("source") or "").strip()
+    source_ref = str(args.get("source_ref") or "").strip()
+    if bool(text) == bool(task_id) or (task_id and (source or source_ref)):
+        raise ToolError(TEXT_SIMILAR_INPUT)
+    query = [("limit", str(int(args.get("limit", SIMILAR_LIMIT_DEFAULT))))]
+    query.extend((name, value) for name, value in (
+        ("q", text), ("task_id", task_id), ("source", source), ("source_ref", source_ref),
+    ) if value)
+    try:
+        answer = await gateway_get(ctx.key, ctx.caller.lookup, SIMILAR_ROUTE, query=query,
+                                   session=ctx.session)
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_TASK_NOT_FOUND) from None
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    if answer.status == 404 and detail == agent_oauth.SIMILAR_TASKS_OFF:
+        raise ToolError(TEXT_SIMILAR_OFF)
+    if answer.status == 422:
+        raise ToolError(TEXT_SIMILAR_INPUT)
+    body = _body_of(answer, TEXT_TASK_NOT_FOUND)
+    rows = body.get("rows") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    hits = [_similar_hit(r) for r in rows if isinstance(r, Mapping)]
+    return {"hits": [h for h in hits if h is not None]}
+
+
+FIND_SIMILAR_TASKS = Tool(
+    name="find_similar_tasks",
+    title="Find similar tasks",
+    description=(
+        "Is this report a known task? Give text (the report) or task_id (an id"
+        " from list_tasks or search_tasks), not both. With text, source and"
+        " source_ref find a task made from the same message. Returns the tasks"
+        " this member can see that are most like it, best first: match is exact,"
+        " similar or lexical, score runs from 0 to 1, and reporters counts the"
+        " reports of that task. It shows no task in triage. A closed task shows"
+        " its status category. It changes nothing." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema=_SIMILAR_INPUT,
+    output_schema=_SIMILAR_OUTPUT,
+    route=SIMILAR_ROUTE,
+    params=_SIMILAR_PARAMS,
+    not_found=TEXT_TASK_NOT_FOUND,
+    run=_find_similar_tasks,
+    routes=(SIMILAR_ROUTE,),
+)
+
+
 # ── whoami ──────────────────────────────────────────────────────────────────
 
 ME_ROUTE = "/auth/me"
@@ -14014,7 +14206,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # shows only for an organization of agent_resources_orgs.
     WHOAMI, GET_COMPANY_CONTEXT, LIST_PROJECTS, GET_PROJECT, LIST_MEMBERS, LIST_TAGS, LIST_TASKS,
     BOARD_STATS, GET_PLAN, GET_TASK, GET_TASK_TIMELINE,
-    SEARCH_TASKS, GET_TASK_CONTEXT, MY_WORK, GET_ATTACHMENT, LIST_PROJECT_UPDATES,
+    # WS-SF SF-2: the tasks most like a report. A read of projects:read.
+    SEARCH_TASKS, FIND_SIMILAR_TASKS, GET_TASK_CONTEXT, MY_WORK, GET_ATTACHMENT,
+    LIST_PROJECT_UPDATES,
     LIST_TEMPLATES,
     # WS-MCP SW-113: the agent map of SW-102. A read, so it shows with the
     # writes flag off. The gateway reads AGENT_MAP_ORGS, and the edge does not.
@@ -14365,6 +14559,7 @@ __all__ = [
     "EPIC_MIN_CHECKS",
     "EPIC_RISK_TIERS",
     "FIELD_KEYS",
+    "FIND_SIMILAR_TASKS",
     "FINISH_AGENT_RUN",
     "GET_AGENT_MAP",
     "GET_AGENT_RUN",
@@ -14504,6 +14699,13 @@ __all__ = [
     "SET_ASSIGNEES_KEYS",
     "SET_STATUS_KEYS",
     "SET_TASK_STATUS",
+    "SIMILAR_CATEGORIES",
+    "SIMILAR_HIT_KEYS",
+    "SIMILAR_LIMIT_DEFAULT",
+    "SIMILAR_LIMIT_MAX",
+    "SIMILAR_MATCHES",
+    "SIMILAR_ROUTE",
+    "SIMILAR_TEXT_CHARS",
     "START_AGENT_RUN",
     "STATUS_KEYS",
     "SUBAGENT_BODY_KEYS",
@@ -14653,6 +14855,8 @@ __all__ = [
     "TEXT_RUN_NOT_FOUND",
     "TEXT_SESSIONS_OFF",
     "TEXT_SESSION_HANDLE",
+    "TEXT_SIMILAR_INPUT",
+    "TEXT_SIMILAR_OFF",
     "TEXT_SPACE_NO_PARENT",
     "TEXT_SPACE_PINNED",
     "TEXT_STALE",
