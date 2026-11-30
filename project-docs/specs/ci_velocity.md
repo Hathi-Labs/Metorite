@@ -419,6 +419,9 @@ AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review.
 **Status: BUILT (2026-11-29).** Branch `civ4d-build-mt-f93f43b2`. Task 4065.
 The live test on a test branch passed on 2026-11-29 (runs 46322013183,
 46322063059, 46322116580 and 46322416007). The merge waits for review.
+Run 46322013183 tested a small set of files. Run 46326773442 ran all of
+`tests/unit` in 8 green shards. The longest shard took 17 min 19 s, and the
+whole batch took 18 min.
 
 **Rung 0.** The batch unit job took 64 and 78 min on 2026-11-29, against a
 limit of 120 min. It grew from 37 min in 3 weeks. At the limit, `main` reads
