@@ -409,14 +409,17 @@ def run(monkeypatch: pytest.MonkeyPatch) -> _Run:
         r.calls.append(f"seen:{viewer}:{install_id}")
         return r.row
 
+    # REL-R1 fix round 1: a run with no viewer asks for no names read.
     async def object_list(db: Any, package: Any, ref: Any, raw: bytes, out: Any,
-                          viewer: Viewer) -> None:
+                          viewer: Viewer, *, names: bool = True) -> None:
+        assert names is False
         r.calls.append(f"list:{package.id}:{package.version}:{raw.decode()}")
         r.viewers.append(viewer)
         r.marks.append(no_person_present())
 
     async def object_get(db: Any, package: Any, ref: Any, raw: bytes, out: Any,
-                         viewer: Viewer) -> None:
+                         viewer: Viewer, *, names: bool = True) -> None:
+        assert names is False
         r.calls.append(f"get:{raw.decode()}")
         r.viewers.append(viewer)
 

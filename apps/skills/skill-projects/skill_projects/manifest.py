@@ -249,6 +249,12 @@ MANIFEST: tuple[Route, ...] = (
     # to done, which a member moves back. A newer run replaces the result. So
     # class B. Dark behind AGENT_TASK_CHECKS_ENABLED. The chat has no tool yet.
     Route("POST", "/projects/tasks/{task_id}/check-result", "report_check", "B"),
+    # WS-MCP SW-18a (agent_coordination.md SW-18a). A person approves the agent
+    # work that waits in review: the task moves to done and the agent run
+    # closes, so class C. A signed agent and a run with no person present get
+    # 403, and the pair is off MCP_ROUTES. Dark behind AGENT_REVIEW_ENABLED.
+    # The chat tool waits for the SW-18 follow-up, with one card.
+    Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C"),
     Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B"),
     Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B"),
     # ── epic_contract.py (SP-8a, project_management_app.md §13.3) ────────
@@ -588,6 +594,8 @@ MANIFEST: tuple[Route, ...] = (
     Route("PUT", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B"),
     Route("DELETE", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B"),
     Route("GET", "/projects/tasks/{task_id}/relations", "task_detail", "A"),
+    # SW-25: the unread affects notes of the tasks that `my_work` holds.
+    Route("GET", "/projects/affects-notes", "my_work", "A"),
     # ── refs.py — a task's URL references (WS-57 TR-1, TR-3) ─────────────
     Route("GET", "/projects/tasks/{task_id}/refs", "task_detail", "A"),
     Route("POST", "/projects/tasks/{task_id}/refs", "add_task_ref", "B"),
@@ -783,6 +791,12 @@ PLANNED: dict[str, str] = {
     # WS-MCP SW-23 (2026-11-11) added the report of a Check for an outside
     # agent. The chat moves a task through `update_task`.
     "report_check": "WS-MCP SW-23 follow-up, in-product chat parity, after EA-12e",
+    # WS-MCP SW-18a (2026-11-11) added the approve of agent work, a person's
+    # act, dark. The chat gets it in the SW-18 follow-up, with one card, and a
+    # refusal of a run with no person present before the card. The setting is
+    # a key of the policy store (`POST /agent-policies`, SW-94), not a route
+    # of this manifest.
+    "approve_agent_work": "WS-MCP SW-18 follow-up, in-product chat parity",
     # WS-55 EA-6g (2026-10-15) added the archive request and its approval.
     # The chat archives through `archive_task`.
     "request_task_archive": "WS-55, in-product chat parity, after EA-12e",
@@ -1591,6 +1605,12 @@ _CHECK_REPORT_REASON = (
     "The report of a run of a Check (SW-23). An outside agent sends it over MCP "
     "with report_check. The chat has no report tool."
 )
+#: WS-MCP SW-18a. The approve of agent work, a person's act in the app. The
+#: chat gets it in the SW-18 follow-up.
+_AGENT_REVIEW_REASON = (
+    "The review of agent work (SW-18a), a person's act that ships dark. The chat "
+    "tool comes in the SW-18 follow-up."
+)
 _STATUS_PLACE_REASON = (
     "create_status and update_status send it when the model passes slot or after, in "
     "every organization, and the route accepts it at all times. "
@@ -1651,6 +1671,16 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     # SW-68a: `my_work` sends the ids of the rows it just listed. The member sets no id.
     ("GET", "/projects/plan/order"): {
         "task_ids": "The ids of the rows that `my_work` just read, in their order. The tool has no argument for it (SW-68a).",
+    },
+    # SW-25: the note of an `affects` or `relates_to` link. The MCP
+    # `add_task_link` sends it. The chat `link_tasks` makes no affects link.
+    ("POST", "/projects/tasks/{task_id}/links"): {
+        "note": "Only the MCP `add_task_link` sends it, for an affects or relates_to link. The chat `link_tasks` makes no affects link (SW-25).",
+    },
+    # SW-25: the MCP `get_task_context` of the agent session that holds the
+    # task marks its affects notes read. A person who opens the panel marks nothing.
+    ("GET", "/projects/tasks/{task_id}/relations"): {
+        "mark_read": "Only the MCP `get_task_context` of the agent session that holds the task sets it. The chat never sets it (SW-25).",
     },
     ("GET", "/projects/tasks/stats"): {
         "assigned": _STATS_ROUTE_REASON,
@@ -1800,6 +1830,11 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "show_quiet": _AGENT_OVERVIEW_REASON,
         "detail": _AGENT_OVERVIEW_REASON,
         "session": _AGENT_OVERVIEW_REASON,
+    },
+    # WS-MCP SW-18a: the approve of agent work. No chat tool sends a field yet.
+    ("POST", "/projects/tasks/{task_id}/agent-review"): {
+        "decision": _AGENT_REVIEW_REASON,
+        "If-Match": _AGENT_REVIEW_REASON,
     },
     # WS-MCP SW-23: the report of a Check. An outside agent sends each field
     # over MCP (`report_check`). The chat has no report tool.
@@ -2098,6 +2133,9 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         "parameters": "G23", "signal": "G23", "waiting": "G23",
         # CIV-14b: the images of an outside agent's question, with the run tools.
         "attachment_ids": "G23",
+        # AP-16 (task 4346): the member that an outside agent's question names.
+        # The chat gets it with the run tools.
+        "for": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",
