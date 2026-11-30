@@ -4,46 +4,58 @@
 that holds a Python change. A scanner file is any file with one scan fence
 that lists Python files. A large file with one slow scan fence therefore ran
 on every pull request. The fix is to keep each scan fence in a small file
-beside the large file. This test blocks a new slow scanner.
+beside the large file.
 
 The cost of a file is the sum of its entries in ``.test_durations``.
-``OVER_BUDGET`` lists the files that exceed the budget today and that no
-slice has fixed yet. A listed file that falls under ``LEAVE_BELOW_S`` fails
-this test, so the list only shrinks. The gap between 20 s and 30 s stops a
-file near the line from turning main red at each timing refresh.
+``OVER_BUDGET`` lists the files that exceed the budget and that no slice has
+fixed yet. A listed file that falls under ``LEAVE_BELOW_S`` must leave the list,
+so the list only shrinks. ``scripts/scanner_budget.py`` holds the budget and the
+helpers. This file holds the list.
 
-CIV-4e-1 (task 4495): the budget binds only a scanner file that the diff adds
-or changes. A timing refresh changes ``.test_durations`` and no scanner file,
-so new timings alone never fail it. A file that a pull request edits, and that
-costs more than the budget, still fails. ``changed_paths`` reads the diff the
-way pr-check's ``changes`` job does. On the merge ref of a pull request it is
-``HEAD^1..HEAD``, and the unit shard checks out at depth 2 for that. Elsewhere
-it is the diff from ``origin/main``, which is empty on main itself. When git
-cannot give a diff, the set is empty, so the test checks no file. The rule
-that the list only shrinks reads the same diff. A change to this file, or to a
-listed file, must remove the stale entries that it reaches.
+CIV-4e-1 (task 4495): both rules read the diff.
+
+- A pull request fails when it edits a scanner file that costs more than the
+  budget and is not listed. A new scanner has no timing at its own pull
+  request. The next daily refresh catches it: ``refresh_test_durations.py``
+  adds it to ``OVER_BUDGET`` and names it in the refresh PR body.
+- A change to a listed file must remove that file when it is stale.
+- A change to ``AUDIT_PATHS`` (this file or the shared module) is a full audit.
+  Both rules then check every file.
+- A refresh that changes only ``.test_durations`` checks no file here.
+
+``changed_paths`` reads the diff the way pr-check's ``changes`` job does. On the
+merge ref of a pull request it is ``HEAD^1..HEAD``. The unit shard checks out
+at depth 2 for that. Elsewhere it is the diff from ``origin/main``, which is
+empty on main itself. On a pull request a git error fails the test. Elsewhere
+it warns, prints the error to stderr, and checks no file.
 """
 
 from __future__ import annotations
 
-import functools
 import json
 import os
 import subprocess
 import sys
 import warnings
-from collections import defaultdict
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import affected_tests  # noqa: E402
-
-BUDGET_S = 30.0
-#: A listed file must leave the list only below this cost. The margin
-#: absorbs the normal drift between two timing refreshes.
-LEAVE_BELOW_S = 20.0
+import scanner_budget  # noqa: E402
+from scanner_budget import (  # noqa: E402
+    AUDIT_PATHS,
+    BUDGET_S,
+    LEAVE_BELOW_S,
+    TEST_FILE,
+    file_costs,
+    over_budget,
+    scanner_files,
+    stale_entries,
+)
 
 #: Scanner files over the budget, dated 2026-11-13. Each names its task.
 #: ``test_affected_tests.py`` waits for CIV-33c-1 (PR 2205) to merge.
@@ -63,28 +75,6 @@ OVER_BUDGET: dict[str, str] = {
 }
 
 
-def file_costs(durations: dict[str, float]) -> dict[str, float]:
-    cost: dict[str, float] = defaultdict(float)
-    for key, seconds in durations.items():
-        cost[key.partition("::")[0]] += seconds
-    return cost
-
-
-@functools.cache
-def _scanner_files_cached(root: Path) -> frozenset[str]:
-    tests = affected_tests._texts(sorted((root / "tests" / "unit").glob("test_*.py")), root)
-    return frozenset(affected_tests.scanning_tests(tests))
-
-
-def scanner_files(root: Path = ROOT) -> set[str]:
-    return set(_scanner_files_cached(root))
-
-
-def over_budget(durations: dict[str, float], scanners: set[str]) -> set[str]:
-    cost = file_costs(durations)
-    return {f for f in scanners if cost[f] > BUDGET_S}
-
-
 def _durations() -> dict[str, float]:
     return json.loads((ROOT / ".test_durations").read_text(encoding="utf-8"))
 
@@ -92,10 +82,18 @@ def _durations() -> dict[str, float]:
 _GIT_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, IndexError)
 
 
+class DiffUnknown(RuntimeError):
+    """git gave no diff on the merge ref of a pull request."""
+
+
+def _on_pull_request() -> bool:
+    return os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+
+
 def diff_base(root: Path = ROOT) -> str:
     """``HEAD^1`` on the merge ref of a pull request, as pr-check's ``changes``
     job reads it. Else ``origin/main``."""
-    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+    if not _on_pull_request():
         return "origin/main"
     try:
         subprocess.run(
@@ -108,21 +106,53 @@ def diff_base(root: Path = ROOT) -> str:
 
 
 def changed_paths(root: Path = ROOT) -> set[str]:
-    """The paths that this change adds or edits. Empty when git cannot say."""
+    """The paths that this change adds or edits.
+
+    On a pull request a git error raises ``DiffUnknown``, because the checkout
+    has depth 2 and git must work. Elsewhere it warns, prints one line to
+    stderr, and gives an empty set."""
+    base = diff_base(root)
     try:
-        return set(affected_tests.changed_files(diff_base(root), root))
-    except _GIT_ERRORS:
+        return set(affected_tests.changed_files(base, root))
+    except _GIT_ERRORS as exc:
+        err = getattr(exc, "stderr", "") or ""
+        msg = f"scanner budget: git gave no diff from {base}: {exc!r} {str(err).strip()}"
+        if _on_pull_request():
+            raise DiffUnknown(msg) from exc
+        print(msg, file=sys.stderr)
+        warnings.warn(msg + ". The budget checks no file.", stacklevel=2)
         return set()
 
 
+def _judged(changed: set[str]) -> set[str]:
+    """Show the changed set in the CI log (the warnings summary)."""
+    shown = sorted(changed)
+    more = f" and {len(shown) - 20} more" if len(shown) > 20 else ""
+    warnings.warn(f"scanner budget judged {len(shown)} changed paths: {shown[:20]}{more}", stacklevel=2)
+    return changed
+
+
+def _audit(changed: set[str]) -> bool:
+    return bool(changed & AUDIT_PATHS)
+
+
 def new_over_budget(durations: dict[str, float], scanners: set[str], changed: set[str]) -> set[str]:
-    """The changed scanner files over the budget that ``OVER_BUDGET`` does not list."""
-    return (over_budget(durations, scanners) & changed) - set(OVER_BUDGET)
+    """The scanner files over the budget that this change must fix and that
+    ``OVER_BUDGET`` does not list. A full audit checks every scanner."""
+    over = over_budget(durations, scanners)
+    return (over if _audit(changed) else over & changed) - set(OVER_BUDGET)
+
+
+def stale_to_fix(durations: dict[str, float], changed: set[str]) -> set[str]:
+    """The stale entries that this change must remove. A full audit checks
+    every entry. A change to a listed file checks that file."""
+    stale = stale_entries(durations, set(OVER_BUDGET))
+    return stale if _audit(changed) else stale & changed
 
 
 def test_no_new_scanner_file_costs_more_than_the_budget() -> None:
     durations, scanners = _durations(), scanner_files()
-    over = new_over_budget(durations, scanners, changed_paths())
+    over = new_over_budget(durations, scanners, _judged(changed_paths()))
     assert not over, (
         f"Scanner files over {BUDGET_S:.0f} s. Move the scan fence into a small file "
         f"beside it, or list the file in OVER_BUDGET with a task: {sorted(over)}"
@@ -132,25 +162,9 @@ def test_no_new_scanner_file_costs_more_than_the_budget() -> None:
         warnings.warn(f"Scanner files over {BUDGET_S:.0f} s that this change does not edit: {rest}", stacklevel=1)
 
 
-def stale_entries(durations: dict[str, float], listed: set[str]) -> set[str]:
-    cost = file_costs(durations)
-    return {f for f in listed if cost[f] < LEAVE_BELOW_S}
-
-
-THIS_FILE = "tests/unit/test_scanner_budget.py"
-
-
-def stale_to_fix(durations: dict[str, float], changed: set[str]) -> set[str]:
-    """CIV-4e-1. The stale entries that this change must remove. A change to
-    this file must remove every one. A change to a listed file must remove that
-    file. A timing refresh changes neither, so it never fails here."""
-    stale = stale_entries(durations, set(OVER_BUDGET))
-    return stale if THIS_FILE in changed else stale & changed
-
-
 def test_a_listed_file_that_is_back_under_the_budget_leaves_the_list() -> None:
     durations = _durations()
-    stale = sorted(stale_to_fix(durations, changed_paths()))
+    stale = sorted(stale_to_fix(durations, _judged(changed_paths())))
     assert not stale, (
         f"Remove these files from OVER_BUDGET, they cost less than {LEAVE_BELOW_S:.0f} s: {stale}"
     )
@@ -159,12 +173,18 @@ def test_a_listed_file_that_is_back_under_the_budget_leaves_the_list() -> None:
         warnings.warn(f"OVER_BUDGET lists files under {LEAVE_BELOW_S:.0f} s: {rest}", stacklevel=1)
 
 
+def test_the_list_parses_the_way_the_refresh_reads_it() -> None:
+    text = (ROOT / TEST_FILE).read_text(encoding="utf-8")
+    assert scanner_budget.listed(text) == OVER_BUDGET
+    assert TEST_FILE == "tests/unit/test_scanner_budget.py" == Path(__file__).relative_to(ROOT).as_posix()
+
+
 def test_a_timing_refresh_alone_never_asks_to_shrink_the_list() -> None:
     listed = next(iter(OVER_BUDGET))
     durations = {f"{listed}::t": 1.0}
     assert stale_to_fix(durations, {".test_durations"}) == set()
     assert stale_to_fix(durations, {listed}) == {listed}
-    assert listed in stale_to_fix(durations, {THIS_FILE})
+    assert listed in stale_to_fix(durations, {TEST_FILE})
 
 
 def test_a_listed_file_near_the_budget_stays_listed() -> None:
@@ -183,6 +203,7 @@ def test_the_check_counts_a_file_over_the_budget() -> None:
     scanners = {"tests/unit/a.py", "tests/unit/b.py"}
     assert over_budget(durations, scanners) == {"tests/unit/a.py"}
     assert over_budget(durations, {"tests/unit/b.py"}) == set()
+    assert file_costs(durations)["tests/unit/a.py"] == 31.0
 
 
 def test_a_timing_refresh_alone_passes() -> None:
@@ -199,9 +220,25 @@ def test_a_changed_scanner_over_the_budget_fails() -> None:
     assert new_over_budget({f"{listed}::t": 99.0}, {listed}, {listed}) == set()
 
 
-def test_no_diff_checks_no_file(tmp_path: Path) -> None:
-    # Not a git checkout: git fails, so the set is empty and nothing is checked.
-    assert changed_paths(tmp_path) == set()
+def test_an_edit_of_the_budget_file_audits_every_scanner() -> None:
+    durations = {"tests/unit/a.py::t": 45.0, "tests/unit/b.py::t": 45.0}
+    scanners = {"tests/unit/a.py", "tests/unit/b.py"}
+    for path in AUDIT_PATHS:
+        assert new_over_budget(durations, scanners, {path}) == scanners
+
+
+def test_no_diff_off_a_pull_request_warns_and_checks_no_file(tmp_path: Path, monkeypatch, capsys) -> None:
+    # Not a git checkout: git fails. Off a pull request, the test warns and checks nothing.
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    with pytest.warns(UserWarning, match="git gave no diff"):
+        assert changed_paths(tmp_path) == set()
+    assert "git gave no diff" in capsys.readouterr().err
+
+
+def test_no_diff_on_a_pull_request_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    with pytest.raises(DiffUnknown, match="git gave no diff"):
+        changed_paths(tmp_path)
 
 
 def _git(root: Path, *args: str) -> None:
@@ -231,11 +268,12 @@ def test_a_pull_request_merge_ref_reads_only_its_own_change(tmp_path: Path, monk
     assert changed_paths(tmp_path) == {"pr.txt"}
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     assert diff_base(tmp_path) == "origin/main"
-    assert changed_paths(tmp_path) == set()
+    with pytest.warns(UserWarning, match="git gave no diff"):
+        assert changed_paths(tmp_path) == set()
 
 
 def test_the_unit_shard_keeps_both_parents_of_the_merge_ref() -> None:
-    # At depth 1, HEAD^1 does not resolve. changed_paths is then empty, and the budget checks no file.
+    # At depth 1, HEAD^1 does not resolve, and the budget would fail on every pull request.
     import yaml
 
     jobs = yaml.safe_load((ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8"))["jobs"]

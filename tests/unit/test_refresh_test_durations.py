@@ -58,3 +58,61 @@ def test_the_body_states_the_recorded_and_measured_totals() -> None:
 
 def test_the_ratio_of_an_empty_file_is_not_a_number() -> None:
     assert mod.totals_line({}, {"tests/a.py::t": 60.0}).endswith("measured / recorded = n/a")
+
+
+#: A small copy of the shape of tests/unit/test_scanner_budget.py.
+_BUDGET_TEXT = '''X = 1
+OVER_BUDGET: dict[str, str] = {
+    "tests/unit/listed.py": "task 1, listed",
+    "tests/unit/cooled.py": "task 2, listed",
+}
+
+
+def test_x() -> None:
+    pass
+'''
+_SCANNERS = {
+    "tests/unit/new.py", "tests/unit/old_over.py", "tests/unit/listed.py",
+    "tests/unit/cooled.py", "tests/unit/small.py",
+}
+_OLD = {
+    "tests/unit/new.py::t": 10.0, "tests/unit/old_over.py::t": 35.0,
+    "tests/unit/listed.py::t": 50.0, "tests/unit/cooled.py::t": 40.0,
+}
+_NEW = {
+    "tests/unit/new.py::t1": 20.0, "tests/unit/new.py::t2": 22.5,
+    "tests/unit/old_over.py::t": 36.0, "tests/unit/listed.py::t": 55.0,
+    "tests/unit/cooled.py::t": 5.0, "tests/unit/small.py::t": 3.0,
+    "tests/unit/not_a_scanner.py::t": 99.0,
+}
+
+
+def test_a_scanner_that_crosses_the_budget_lands_in_the_body_and_the_list() -> None:
+    sb = mod.scanner_budget
+    text, block = mod.update_budget_list(_BUDGET_TEXT, _OLD, _NEW, _SCANNERS, "2026-12-01")
+    listed = sb.listed(text)
+    # It crosses 30 s in this refresh, so it is recorded with a task and named in the body.
+    assert "tests/unit/new.py" in listed and "task " in listed["tests/unit/new.py"]
+    assert "New over budget" in block and "- tests/unit/new.py: 42.5 s" in block
+    # Already listed, already over in the old file, or not a scanner: not new.
+    for name in ("tests/unit/old_over.py", "tests/unit/not_a_scanner.py"):
+        assert name not in listed and name not in block
+    assert "tests/unit/listed.py" in listed and "tests/unit/listed.py:" not in block
+    # A listed file under 20 s leaves the list, so the full audit of the PR stays green.
+    assert "tests/unit/cooled.py" not in listed
+    assert "Left OVER_BUDGET" in block and "- tests/unit/cooled.py" in block
+    assert text.endswith("def test_x() -> None:\n    pass\n")
+
+
+def test_a_refresh_with_no_crossing_leaves_the_list_alone() -> None:
+    old = {"tests/unit/listed.py::t": 50.0, "tests/unit/cooled.py::t": 40.0}
+    new = {"tests/unit/listed.py::t": 51.0, "tests/unit/cooled.py::t": 25.0, "tests/unit/small.py::t": 3.0}
+    text, block = mod.update_budget_list(_BUDGET_TEXT, old, new, _SCANNERS, "2026-12-01")
+    assert text == _BUDGET_TEXT
+    assert block.splitlines()[1] == "- none"
+
+
+def test_the_refresh_commits_the_budget_list_with_the_timings() -> None:
+    src = Path(mod.__file__).read_text(encoding="utf-8")
+    assert 'git("add", ".test_durations", scanner_budget.TEST_FILE)' in src
+    assert mod.scanner_budget.TEST_FILE == "tests/unit/test_scanner_budget.py"

@@ -6,6 +6,13 @@ nothing there, except with ``--pr``, which opens a pull request when the file
 changed. It never pushes to main. A box timer runs it nightly. The unit files
 are in scripts/home_server/systemd/.
 
+CIV-4e-1 (task 4495): a new scanner has no timing at its own pull request.
+So the refresh finds each scanner file that crosses the budget in this
+refresh. It adds the file to ``OVER_BUDGET`` in the same PR and names it in the
+PR body. It also drops each listed file under ``LEAVE_BELOW_S``. The PR then
+edits ``tests/unit/test_scanner_budget.py``, and the fence audits every file.
+``scripts/scanner_budget.py`` holds the rules.
+
 Fence: tests/unit/test_refresh_test_durations.py.
 """
 
@@ -21,6 +28,11 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+import scanner_budget  # noqa: E402
+
 DURATIONS = ROOT / ".test_durations"
 ARTIFACT = "test-durations"
 
@@ -54,6 +66,14 @@ def totals_line(old: dict[str, float], new: dict[str, float]) -> str:
         f"recorded total {recorded / 60:.1f} min, measured total {measured / 60:.1f} min, "
         f"measured / recorded = {ratio}"
     )
+
+
+def update_budget_list(
+    text: str, old: dict[str, float], new: dict[str, float], scanners: set[str], stamp: str
+) -> tuple[str, str]:
+    """The new text of the budget test file, and the block for the PR body."""
+    out, added, dropped = scanner_budget.refresh_list(text, old, new, scanners, stamp)
+    return out, scanner_budget.body_block(added, dropped)
 
 
 def pick_artifact(artifacts: list[dict], conclusion_of) -> dict | None:
@@ -93,7 +113,7 @@ def _open_pr(stamp: str, note: str) -> None:
         subprocess.run(["git", *a], check=True, cwd=ROOT)
 
     git("switch", "-c", branch, "origin/main")
-    git("add", ".test_durations")
+    git("add", ".test_durations", scanner_budget.TEST_FILE)
     git("commit", "-m", f"CIV-33b: refresh .test_durations ({stamp})")
     git("push", "-u", "origin", branch)
     _gh(
@@ -120,9 +140,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"unchanged. {note}")
         return 0
     DURATIONS.write_text(text, encoding="utf-8")
+    stamp = dt.date.today().isoformat()
+    budget_file = ROOT / scanner_budget.TEST_FILE
+    budget_text = budget_file.read_text(encoding="utf-8")
+    new_budget_text, block = update_budget_list(
+        budget_text, old, merged, scanner_budget.scanner_files(ROOT), stamp
+    )
+    if new_budget_text != budget_text:
+        budget_file.write_text(new_budget_text, encoding="utf-8")
+    note = f"{note}\n\n{block}"
     print(note)
     if args.pr:
-        _open_pr(dt.date.today().isoformat(), note)
+        _open_pr(stamp, note)
     return 0
 
 

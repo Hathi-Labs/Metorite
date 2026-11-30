@@ -538,7 +538,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 
 | Slice | Rung | Gate | What |
 |---|---|---|---|
-| 4e-1 | 0 | AGENT-SAFE | The timings land every day. The scanner fence reads the diff, gitleaks allows the two test ids, and the refresh PR states the stale ratio. This slice |
+| 4e-1 | 0 | AGENT-SAFE | The timings land every day. This slice. The refresh records each new slow scanner. The fence reads the diff. gitleaks allows one fake value |
 | 4e-2 | 1 | AGENT-SAFE, HIGH | pytest-xdist in each shard, with one database for each worker. R8 work |
 | 4e-3 | 1 | AGENT-SAFE | CIV-9: one template database for the R8 files (the row above) |
 | 4e-4 | 2 | AGENT-SAFE | Each FULL shard gets its own file list. Collection goes from 3.3 min to 0.5 min |
@@ -558,20 +558,34 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 
 **CIV-4e-1 as built.**
 
-- `test_scanner_budget.py` fails only for a scanner file that the diff adds or
-  changes. On the merge ref of pr-check it reads `HEAD^1..HEAD`, the range of
-  the `changes` job. Elsewhere it reads the diff from `origin/main`. When git
-  cannot give a diff, it checks no file. The unit shard checks out at depth 2,
-  so `HEAD^1` is there. A timing refresh changes no scanner file, so it passes.
-- The rule that `OVER_BUDGET` only shrinks reads the same diff. A change to
-  `test_scanner_budget.py` must remove each stale entry. A change to a listed
-  file must remove that file. PR 3117 needs this, because its timings put
-  `test_credential_tenant_threading.py` under 20 s.
-- `.gitleaks.toml` allows the two exact fake values of
-  `test_agent_registry_read_tools.py`. gitleaks 8.18.4 cannot limit a default
-  rule to one path, so each entry matches one value and no other.
+- `scripts/scanner_budget.py` holds the budget, the helpers and the list
+  editor. `test_scanner_budget.py` holds the list `OVER_BUDGET`.
+- The fence fails a pull request that edits a scanner file over 30 s that the
+  list does not hold. It does not stop a new slow scanner at its own PR. That
+  file has no timing yet, or an old one.
+- The next daily refresh catches a new slow scanner. It adds each scanner that
+  crosses 30 s to `OVER_BUDGET`, and names it under "New over budget" in the
+  PR body. It also drops each listed file under 20 s.
+- The stale rule reads the same diff. A change to a listed file must remove
+  that file when it is stale.
+- A change to `test_scanner_budget.py` or `scripts/scanner_budget.py` is a full
+  audit. Both rules then check every file. A refresh PR that edits the list
+  passes that audit, because the refresh adds and drops the files itself.
+- The fence reads the diff as the `changes` job does. On the merge ref of a
+  pull request it reads `HEAD^1..HEAD`. The unit shard checks out at depth 2
+  for that.
+- Elsewhere the fence reads the diff from `origin/main`.
+- On a pull request, a git error fails the fence. Elsewhere it warns, prints
+  the error to stderr, and checks no file. The fence also warns with the set of
+  changed paths that it judged.
+- `.gitleaks.toml` allows one fake value of
+  `test_agent_registry_read_tools.py`, with no anchor. gitleaks 8.18.4 cannot
+  limit a default rule to one path. So the entry allows a finding in any file
+  whose secret holds the value. It clears both findings of PR 3117.
 - `refresh_test_durations.py` writes the recorded total, the measured total and
   their ratio into the body of the refresh PR.
+- PR 3117 changes only `.test_durations`, so it does not record its new slow
+  scanners. Close it, and let the next refresh open a new PR.
 
 **Fences.** `tests/unit/test_scanner_budget.py`,
 `tests/unit/test_refresh_test_durations.py`.
