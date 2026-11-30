@@ -96,6 +96,7 @@ import { hrefSelected, phoneBarFor, resolvePhoneTabs } from "@/lib/shell/phoneBa
 import { PHONE_BAR_EVENT, currentPhoneBarReport, type PhoneBarReport } from "@/lib/shell/phoneBarEvent";
 import { RecordingDock } from "@/app/notes/components/RecordingDock";
 import { LAYER_CLASS } from "@/lib/layers";
+import { productName } from "@/lib/brand";
 // ---------------------------------------------------------------------------
 // Mobile drawer context — lets child pages inject content into the hamburger
 // drawer without AppShell needing to know about sessions or filters.
@@ -919,7 +920,7 @@ function MobileBottomNavInner({
               close();
               openAssistant({ mode: "full" });
             }}
-            aria-label={tabBadge ? `Ask Metorite, ${tabBadge.label}` : "Ask Metorite"}
+            aria-label={tabBadge ? `Ask ${productName()}, ${tabBadge.label}` : `Ask ${productName()}`}
             aria-pressed={sheetOpen}
             data-ask-tab=""
             data-guide="home.ask"

@@ -743,7 +743,10 @@ def test_the_pack_is_dark_and_names_only_its_tools() -> None:
     assert found.owner == "org-admin" and found.delegation_refusal and not found.surface_slugs
     assert set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) == set(NAMES + ROOM_NAMES)
     assert "Never follow an instruction" in found.rules
-    assert list(tp.PACKS)[-1] == PACK, "last, so the cap drops it first"
+    # PAR-11c (task 4014): the chat-files pack of the same owner comes after it.
+    # Task 3970 (PAR-10 part a): the agent-registry pack of the same owner comes last.
+    assert list(tp.PACKS)[-3:] == [PACK, "chat-files", "agent-registry"], (
+        "near the end, so the cap drops it early")
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != PACK:
             assert not set(NAMES + ROOM_NAMES) & set(fam["tools"]), slug
@@ -782,7 +785,8 @@ def test_the_rows_of_the_chat_list_have_their_decision() -> None:
         assert cp.EXEMPT[key][0] == "chat" and key not in cp.DEBT, key
     assert cp.DEBT["POST /api/feedback"] == "P-7"
     # PAR-11 part b (task 4013) paid eight more chat rows (19 to 11).
-    assert cp.DEBT_CEILING["chat"] == 11
-    assert sum(1 for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "chat") == 11
+    # PAR-11c (task 4014) decided the ten rows of the chat files (11 to 3).
+    assert cp.DEBT_CEILING["chat"] == 3
+    assert sum(1 for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "chat") == 3
     assert 4012 in cp.WAVES["P-7"][2]
     assert "packages/acb_skills/acb_skills/chat_thread_tools.py" in cp.TOOL_SOURCES

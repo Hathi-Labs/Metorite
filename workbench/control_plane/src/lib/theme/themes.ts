@@ -17,6 +17,8 @@
  */
 
 import type { Theme } from "./types";
+// A relative path: a browser spec imports this file, and it has no "@/" alias.
+import { productName } from "../brand";
 
 const GEIST = "var(--font-geist-sans)";
 const GEIST_MONO = "var(--font-geist-mono)";
@@ -86,7 +88,7 @@ const MONO_FALLBACK = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 const rapidtool: Theme = {
   id: "rapidtool",
   name: "RapidTool",
-  description: "The Metorite original — deep blue-gray surfaces, professional blue, soft glass.",
+  description: `The ${productName()} original — deep blue-gray surfaces, professional blue, soft glass.`,
   typography: {
     app: `${GEIST}, ${SYSTEM_FALLBACK}`,
     mono: `${GEIST_MONO}, ${MONO_FALLBACK}`,

@@ -13,6 +13,7 @@
  */
 
 import type { PushSupport } from "@/lib/push";
+import { productName } from "@/lib/brand";
 
 /** The stored state of the prompt. Each time is ISO 8601 with an offset. */
 export interface PromptState {
@@ -108,4 +109,4 @@ export const SETTINGS_PATH = "My Profile → Notifications";
 
 export const PROMPT_TITLE = "Get notified on this phone";
 export const PROMPT_BODY =
-  "Turn on notifications so reminders, your morning brief and replies that need you reach this phone, even when Metorite is closed.";
+  `Turn on notifications so reminders, your morning brief and replies that need you reach this phone, even when ${productName()} is closed.`;

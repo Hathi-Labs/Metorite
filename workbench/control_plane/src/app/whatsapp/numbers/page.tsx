@@ -16,6 +16,7 @@ import {
 } from "../lib/api";
 import { accountHistoryLine, type HistoryTone } from "../lib/historySync";
 import type { WaAccount } from "../lib/types";
+import { productName } from "@/lib/brand";
 
 /** The token class of each history tone. No new colour (WS-20 WA-C3 P12). */
 const HISTORY_TONE: Record<HistoryTone, string> = {
@@ -46,7 +47,7 @@ export default function NumbersPage() {
       if (
         !confirm(
           `Disconnect ${label}? This deletes every chat, message, contact and ` +
-            `attachment Metorite stored from this number. It can't be undone.`
+            `attachment ${productName()} stored from this number. It can't be undone.`
         )
       )
         return;

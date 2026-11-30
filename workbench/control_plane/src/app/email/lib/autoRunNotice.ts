@@ -15,6 +15,7 @@
 import { setAutoRun, type RulesStepApi } from "./onboarding";
 import { onRulesChanged } from "./rulesChanged";
 import type { EmailAccount } from "./types";
+import { productName } from "@/lib/brand";
 
 /** The calls the notice makes. They are the rules step's own calls. */
 export type AutoRunNoticeApi = Pick<RulesStepApi, "listRules" | "getAssistantSettings" | "saveAssistantSettings">;
@@ -23,7 +24,7 @@ export const AUTO_RUN_NOTICE_COPY = {
   turnOn: "Turn on",
   notNow: "Not now",
   failed:
-    "Metorite could not turn on your rules for new mail, so nothing changed. Press Turn on to try again.",
+    `${productName()} could not turn on your rules for new mail, so nothing changed. Press Turn on to try again.`,
 } as const;
 
 /** The words of the notice. One rule reads "Your rule is", not "Your 1 rules". */
