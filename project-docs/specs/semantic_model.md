@@ -353,7 +353,7 @@ This design adds two code steps, at 0 tokens:
 
 | Step | What happens | Model calls |
 |---|---|---|
-| 0. Start | A connect, a changed tool list (B1b-3, task 3280, or a list change notice), a weekly refresh, or the admin's "Read it again" | none |
+| 0. Start | A connect, an approval of a tool (B1b-3, task 3280), a weekly refresh, or the admin's "Read it again". A changed tool list waits for an approval or for the week. No list change notice starts a run (§10.10) | none |
 | 1. Discover | Read the tool names, input and output schemas, and annotations. Read the server's instructions only if the owner says yes to D-CSY-3. The step reads them through the ONE helper of CSY-6, which is keyed on the negotiated version and tested for both shapes with a fake. It does not add a second reader (review Q2) | none |
 | 2. Shape reads | Call only the tools that the catalog classes as A (`ai_studio.md` §3.2 source 3, B1b-1). Call a tool with no required argument, or fill an argument only with a key that an earlier shape read returned, never with a value. A known connector (Tally, SEM-17) uses a fixed list of reads instead. At most 20 calls, 30 seconds and 64 KB per result. Keep only keys, types, counts, and the first and last date. Each result is untrusted data | none |
 | 3. Decide | One `decide_features.ask` for each entity with an open part: its purpose, its amount, date, status and customer fields, the unit and the tax mark. Choices come from closed lists. The state names fields as objects, never values | decide tier only |
@@ -1058,9 +1058,11 @@ It also holds no count and no date, because a new record changes a count and
 does not change the shape. `save_draft` takes it, because `_HASH` allows 16 to
 128 hex characters.
 
-So an unchanged shape gives the same hash. `profile` reads
-`semantic_model.read_shape`, and it saves no draft when any saved row has
-the same `shape_hash`. SEM-13e-1 owns the repeated draft (§10.10). Fences in
+So an unchanged shape gives the same hash. Until SEM-13e-1 (task 4576)
+merges, `profile` reads `semantic_model.read_approved`, and it saves no
+draft when the approved `shape_hash` is the same. Then it reads
+`semantic_model.read_shape`, and any saved row with the same `shape_hash`
+stops the draft, except under the rule of `again` (§10.10). Fences in
 `test_connection_profiler.py`:
 `test_the_same_shape_gives_the_same_hash` (other values and counts),
 `test_a_changed_shape_gives_a_new_hash` and
@@ -1519,15 +1521,18 @@ decision below binds this slice. None of them changes §4.2.
    step asks no question a second time in one run. An admin's "Read it
    again" is a new run (§10.10). A second ask of `map_pipeline` sends
    sample values, and this step sends no value.
-9. **The join with `profile`.** The step runs only when no saved row has the
-   shape (`read_shape`), or under the rule of `again` (§10.10). The code
-   body must also pass the local checks:
+9. **The join with `profile`.** Until task 4576 merges, the code reads
+   `read_approved`. The step runs only when the shape differs from the
+   approved version. Then the code reads `read_shape`. The step runs only
+   when no saved row has the shape, or under the rule of `again` (§10.10).
+   The code body must also pass the local checks:
    `shape_only` and the size cap `BODY_BYTES_MAX`. A code body that fails
    a check asks nothing, and the writer refuses it. The `ai` items can
    make the body fail. Then the run saves the code draft with an empty
    `ai` section, and the reason is `ai_dropped`. The step runs with no
    tenant session open (R5). So `profile` uses two short
-   sessions in place of one. The first reads `read_shape`. The step runs
+   sessions in place of one. The first reads `read_approved`, and from task
+   4576 `read_shape`. The step runs
    with no session. The second session calls `save_draft`.
 10. **A stop in the run.** A cap, the day counter, a cool-down or no
     answer stops the step. The run still saves the draft, with the `ai`
@@ -1588,17 +1593,22 @@ The reason `failed` keeps the items that came back before the fault.
 (`CATALOGUE_TOKENS`). One org costs at most 40 requests (`DAILY_REQUESTS`) in
 one UTC day, on the key of the step.
 
-A shape with a saved row costs 0, except an admin's press under the rule of
-`again`. §10.10 lists the spend paths that stay.
+Until SEM-13e-1 (task 4576) merges, the code reads `read_approved`, so an
+unchanged shape costs 0 only when an approved version exists. Then the code
+reads `read_shape`, and a shape with a saved row costs 0, except an admin's
+press under the rule of `again`. §10.10 lists the spend paths that stay.
 
 **Known limits.**
 
-- One run asks about the first 12 entities of the body order only. The
-  next run asks about the same entities again.
+- One run asks about at most 12 entities, in the body order. Until
+  SEM-13e-1 (task 4576) merges, a next run of a shape that nobody approved
+  asks about the same entities again. Then a shape with a saved row asks
+  only under the rule of `again`. SEM-13e-2 skips a reused entity before
+  the count of 12 (§10.10).
 - `shadow` logs counts and request ids only, and writes no answer. So a
-  run in `shadow` gives little to judge. SEM-13e-1 asks once for each shape
-  in `shadow` (§10.10). The review of the flip judges from the `decide` log
-  lines.
+  run in `shadow` gives little to judge. From SEM-13e-1, `shadow` asks once
+  for each shape (§10.10). The review of the flip judges from the `decide`
+  log lines.
 
 **The code anchors (verified against the branch of SEM-13a at `c79cd1a33`,
 2026-11-20).** Each path is under `apps/services/gateway/gateway/` unless it
@@ -1794,6 +1804,7 @@ does what the table says. `requests` is the field of `Profile`.
 | `refused:<code>` (not `model`) | 0 | None. The next start runs again |
 | `stopped:limited`, `stopped:cache` | 0 | `try` 1 waits 90 s, `try` 2 waits 300 s, `try` 3 waits 900 s. `try` 4 queues none. 90 s is longer than `RATE_WINDOW_S` |
 | `stopped:time`, `stopped:changed` | 0 | None |
+| `stopped:calls` | 0 | None. The plan is cut to `MAX_CALLS` before the calls, so only a code fault reaches this guard (`profiler.py:500-501`). A new job would meet the same code |
 | `failed:<reason>` | 0 | At `try` 1 only, one follow-up after 900 s |
 | `refused:model:<code>` | 0 | None. `shape:*` and `too_big` give the same body on each run |
 | `refused:model:<code>` | 1 or more | None, and no retry at once. The flag or the connection changed after the decide step |
