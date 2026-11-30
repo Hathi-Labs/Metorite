@@ -228,8 +228,10 @@ export interface GraphEdge {
    *
    * `trunk` (AMR-5c): the line is one branch of a dispatch trunk. The lines of
    * one `key` leave their source at one point and share one upright run at `x`.
+   * `points` is the whole path of the branch. `draw` is the part that it draws
+   * at rest, so the lines of a trunk never stack on the shared run.
    */
-  route?: { from: Side; to: Side; points: Pt[]; trunk?: { key: string; x: number } };
+  route?: { from: Side; to: Side; points: Pt[]; trunk?: { key: string; x: number; draw?: Pt[] } };
 }
 
 /**
@@ -1379,6 +1381,7 @@ function routeCards(graph: Graph, u: number): void {
       order = [...bad, ...order.filter((l) => !bad.includes(l))];
     }
     for (const l of lines) l.edge.route = best!.routes.get(l);
+    shareTrunks(lines.filter((l) => l.trunk).map((l) => l.edge), u);
     const changed = lines.some((l) => best!.looped.has(l) && !wasLooped.has(l));
     for (const l of lines) l.looped = best!.looped.has(l);
     return changed;
@@ -1405,7 +1408,11 @@ function routeCards(graph: Graph, u: number): void {
     for (const l of ordered) {
       if (!l.trunk) continue;
       l.edge.route = { from: l.from, to: l.to, points: trunkPoints(l.start, l.trunk.x, l.end), trunk: l.trunk };
-      runs.push(...routeRuns(l.edge.route.points, groupOf(l)));
+      const own = routeRuns(l.edge.route.points, groupOf(l));
+      // A second copy of the upright run, to its left, so another line keeps clear of the trunk.
+      const berth = (TRUNK_BERTH - LANE) * u;
+      const beside = own.filter((r) => Math.abs(r.a.x - r.b.x) < 0.01).map((r) => ({ ...r, a: { x: r.a.x - berth, y: r.a.y }, b: { x: r.b.x - berth, y: r.b.y } }));
+      runs.push(...own, ...beside);
     }
     for (const l of ordered) {
       if (l.trunk) continue;
@@ -1435,6 +1442,47 @@ function routeCards(graph: Graph, u: number): void {
   if (solve()) {
     wasLooped = new Set(lines.filter((l) => l.looped));
     solve();
+  }
+}
+
+/**
+ * AMR-5c: the room that another line keeps at the left of a trunk, so its
+ * upright run never reads as part of the trunk. A full gap can still bring it
+ * closer: the room is a cost of the router, not a wall.
+ */
+export const TRUNK_BERTH = 3 * LANE;
+
+/**
+ * AMR-5c. Gives each branch of a trunk the part that it draws, so the shared
+ * runs draw once. The farthest branch above the source draws its whole path,
+ * with the run out of the source. The farthest below draws from the turn down.
+ * Each other branch draws only its turn in to its card. With no branch above,
+ * the farthest below draws the whole path.
+ */
+function shareTrunks(edges: readonly GraphEdge[], u: number): void {
+  const trunks = new Map<string, GraphEdge[]>();
+  for (const e of edges) {
+    const key = e.route!.trunk!.key;
+    trunks.set(key, [...(trunks.get(key) ?? []), e]);
+  }
+  for (const list of trunks.values()) {
+    const start = list[0].route!.points[0];
+    const { x } = list[0].route!.trunk!;
+    const end = (e: GraphEdge) => e.route!.points[e.route!.points.length - 1];
+    const sorted = [...list].sort((a, b) => end(a).y - end(b).y);
+    const up = end(sorted[0]).y < start.y - 0.01 ? sorted[0] : null;
+    const last = sorted[sorted.length - 1];
+    const down = end(last).y > start.y + 0.01 ? last : null;
+    const whole = up ?? down ?? sorted[0];
+    for (const e of list) {
+      const to = end(e);
+      let draw: Pt[];
+      if (e === whole) draw = e.route!.points;
+      // The turn down starts a little back on the run out, so its corner is round too.
+      else if (e === down) draw = cleanPoints([{ x: x - 2 * ROUTE.radius * u, y: start.y }, { x, y: start.y }, { x, y: to.y }, to]);
+      else draw = [{ x, y: to.y }, to];
+      e.route = { ...e.route!, trunk: { ...e.route!.trunk!, draw } };
+    }
   }
 }
 
@@ -1505,17 +1553,20 @@ function placeLabels(graph: Graph, u: number): void {
   for (const e of graph.edges) if (e.route) taken.push(headBox(e.route.points[e.route.points.length - 1], e.route.to));
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   // AMR-12: the routed lines of one kind into one side of one card draw ONE label, "reviews ×4".
-  // AMR-5c: the branches of one trunk draw ONE label, beside the trunk.
-  const groupOf = (e: GraphEdge) => (e.route?.trunk ? `trunk|${e.route.trunk.key}` : `${e.to}|${e.route?.to}|${kindKey(e)}`);
+  const groupOf = (e: GraphEdge) => `${e.to}|${e.route?.to}|${kindKey(e)}`;
   const members = new Map<string, GraphEdge[]>();
-  for (const e of graph.edges) if (e.route && lineLabel(e.line)) members.set(groupOf(e), [...(members.get(groupOf(e)) ?? []), e]);
+  for (const e of graph.edges) if (e.route && !e.route.trunk && lineLabel(e.line)) members.set(groupOf(e), [...(members.get(groupOf(e)) ?? []), e]);
   // A label lies on no run of another line. The pad keeps it off the stroke.
   const pad = 2 * u;
   const legsOf = (e: GraphEdge): Box[] =>
     cleanRuns(e.route!.points).map(([a, b]) => ({ x: Math.min(a.x, b.x) - pad, y: Math.min(a.y, b.y) - pad, w: Math.abs(a.x - b.x) + 2 * pad, h: Math.abs(a.y - b.y) + 2 * pad }));
   const runBoxes = graph.edges.filter((e) => e.route).map((e) => ({ edge: e, boxes: legsOf(e) }));
   const done = new Set<string>();
+  // AMR-5c: the labels of the trunks come first. No other label then lies on a trunk.
+  placeTrunkLabels(graph, byId, taken, u);
+  const trunkRuns = runBoxes.filter((r) => r.edge.route!.trunk).flatMap((r) => r.boxes);
   for (const edge of graph.edges) {
+    if (edge.route?.trunk) continue;
     const kind = lineLabel(edge.line);
     const from = byId.get(edge.from);
     const to = byId.get(edge.to);
@@ -1534,20 +1585,18 @@ function placeLabels(graph: Graph, u: number): void {
     const above = at(to.x + to.w / 2, to.y - gap - h / 2);
     const left = at(to.x - gap - w / 2, to.y + to.h / 2);
     const under = at(to.x + to.w / 2, to.y + to.h + gap + h / 2);
-    const trunk = edge.route?.trunk;
-    // AMR-5c: the label stands left of every trunk of its source, so it covers none of them.
-    const spots = trunk
-      ? trunkSpots(group, from, Math.min(...graph.edges.flatMap((e) => (e.from === edge.from && e.route?.trunk ? [e.route.trunk.x] : []))), w, h, u)
-      : edge.route ? [...groupSpots(group, w, h, u), left, above, under] : edge.down ? [above, left, under] : [left, above, under];
+    // AMR-5c: the last spot of a line beside a trunk is on its own run, left of every trunk of its source.
+    const trunkX = Math.min(...graph.edges.flatMap((e) => (e.from === edge.from && e.route?.trunk ? [e.route.trunk.x] : [])));
+    const beside = edge.route && Number.isFinite(trunkX) ? [at(trunkX - gap - w / 2, edge.route.points[edge.route.points.length - 1].y)] : [];
+    const spots = edge.route ? [...groupSpots(group, w, h, u), left, above, under, ...beside] : edge.down ? [above, left, under] : [left, above, under];
     const own = new Set(group);
-    // Only the runs of lines near this card can lie under its label. A trunk is long, so it reads them all.
-    const reach = trunk
-      ? { x: -Infinity, y: -Infinity, w: Infinity, h: Infinity }
-      : { x: to.x - 300 * u, y: to.y - 300 * u, w: to.w + 600 * u, h: to.h + 600 * u };
+    // Only the runs of lines near this card can lie under its label.
+    const reach = { x: to.x - 300 * u, y: to.y - 300 * u, w: to.w + 600 * u, h: to.h + 600 * u };
     const nearRuns = edge.route ? runBoxes.filter((r) => !own.has(r.edge) && r.boxes.some((k) => hits(reach, k))) : [];
     const onRun = (b: Box) => nearRuns.some((r) => r.boxes.some((k) => hits(b, k)));
     // A spot on no run of another line first. Else a spot on such a run: a label drawn is better than none.
-    const open = (b: Box) => !graph.nodes.some((n) => hits(b, n)) && !taken.some((t) => hits(b, t));
+    // AMR-5c: never on a trunk, where the label would name its lines.
+    const open = (b: Box) => !graph.nodes.some((n) => hits(b, n)) && !taken.some((t) => hits(b, t)) && !trunkRuns.some((r) => hits(b, r));
     const free = spots.find((b) => open(b) && !(edge.route && onRun(b))) ?? spots.find(open);
     if (!free) continue;
     taken.push(free);
@@ -1556,20 +1605,101 @@ function placeLabels(graph: Graph, u: number): void {
 }
 
 /**
- * AMR-5c. The spots of the one label of a trunk: left of the upright run at
- * `x`, where no branch runs. Between two branches first, then beside a branch,
- * each time the nearest to the source first. Then above and under the source
- * card. A spot on the run out of the source is out.
+ * AMR-5c. The path of a line as the view draws it: its route, else the curve of
+ * React Flow between the handles that `flowEdges` picks.
  */
-function trunkSpots(group: readonly GraphEdge[], source: Box, x: number, w: number, h: number, u: number): Box[] {
-  const start = group[0].route!.points[0];
-  const ys = [...new Set(group.map((e) => e.route!.points[e.route!.points.length - 1].y))].sort((a, b) => a - b);
-  const between = ys.slice(1).map((y, i) => (y + ys[i]) / 2);
-  const nearest = (list: number[]) => [...list].sort((a, b) => Math.abs(a - start.y) - Math.abs(b - start.y));
-  const beyond = [source.y - h / 2 - 4 * u, source.y + source.h + h / 2 + 4 * u];
-  return [...nearest(between), ...nearest(ys), ...beyond]
-    .filter((y) => Math.abs(y - start.y) >= h / 2 + 2 * u)
-    .map((y) => ({ x: Math.round(x - 6 * u - w), y: Math.round(y - h / 2), w, h }));
+export function linePath(edge: GraphEdge, from: Box, to: Box): Pt[] {
+  if (edge.route) return edge.route.points;
+  const left = (b: Box) => ({ x: b.x, y: b.y + b.h / 2 });
+  const right = (b: Box) => ({ x: b.x + b.w, y: b.y + b.h / 2 });
+  if (edge.down) return [{ x: from.x + (((edge.slot ?? 0) + 0.5) / DOWN_SLOTS) * from.w, y: from.y + from.h }, { x: to.x + to.w / 2, y: to.y }];
+  if (edge.loop) return curvePoints(left(from), left(to));
+  return curvePoints(right(from), edge.side ? right(to) : left(to));
+}
+
+/**
+ * AMR-5c (task 4162). The labels of the trunks. A label stands left of the
+ * upright run of its OWN trunk, beside it, on no card, no label and no line.
+ * So it never stands on or between the lines of another trunk. When one trunk
+ * of a source has no such spot, one label that is true for all of them, such as
+ * "hands off to ×5, reviews ×4", stands left of every trunk of that source. With
+ * no spot for that either, a trunk with no spot of its own draws no label.
+ */
+function placeTrunkLabels(graph: Graph, byId: ReadonlyMap<string, GraphNode>, taken: Box[], u: number): void {
+  const bySource = new Map<string, Map<string, GraphEdge[]>>();
+  for (const e of graph.edges) {
+    if (!e.route?.trunk) continue;
+    const trunks = bySource.get(e.from) ?? new Map<string, GraphEdge[]>();
+    trunks.set(e.route.trunk.key, [...(trunks.get(e.route.trunk.key) ?? []), e]);
+    bySource.set(e.from, trunks);
+  }
+  if (bySource.size === 0) return;
+  const pad = 2 * u;
+  const strokes = graph.edges.flatMap((e) => {
+    const from = byId.get(e.from);
+    const to = byId.get(e.to);
+    if (!from || !to) return [];
+    return cleanRuns(linePath(e, from, to)).map(([a, b]) => ({ edge: e, x: Math.min(a.x, b.x) - pad, y: Math.min(a.y, b.y) - pad, w: Math.abs(a.x - b.x) + 2 * pad, h: Math.abs(a.y - b.y) + 2 * pad }));
+  });
+  const h = LABEL_H * u;
+  /**
+   * The strokes that a label of `list` keeps off. A line of another trunk of the
+   * same source takes half a label of room above and below, so the label never
+   * reads as the name of that line.
+   */
+  const kept = (list: readonly GraphEdge[]): Box[] => {
+    const own = new Set(list.map((e) => e.route!.trunk!.key));
+    return strokes.map((s) =>
+      s.edge.route?.trunk && s.edge.from === list[0].from && !own.has(s.edge.route.trunk.key) ? { x: s.x, y: s.y - h / 2, w: s.w, h: s.h + h } : s,
+    );
+  };
+  const textOf = (list: readonly GraphEdge[]) => `${lineLabel(list[0].line)} ×${list.length}`;
+  /** The first free spot left of `x`, beside the runs of `list`: the nearest to the source first. */
+  const spotFor = (list: readonly GraphEdge[], x: number, text: string): Box | undefined => {
+    const w = labelWidth(text) * u;
+    const left = Math.round(x - 6 * u - w);
+    const startY = list[0].route!.points[0].y;
+    const ys = list.flatMap((e) => e.route!.points.map((p) => p.y));
+    const top = Math.min(...ys) - h;
+    const bottom = Math.max(...ys) + h;
+    // Only what shares the columns of the label can lie under it.
+    const column = (k: Box) => k.x < left + w && left < k.x + k.w && k.y < bottom + h && top - h < k.y + k.h;
+    const blocked = [...graph.nodes, ...taken, ...kept(list)].filter(column);
+    const step = h / 2;
+    const spots: number[] = [];
+    for (let y = top; y <= bottom; y += step) spots.push(y);
+    spots.sort((a, b) => Math.abs(a - startY) - Math.abs(b - startY) || a - b);
+    // The room between the label and its trunk is clear too, so no line parts them.
+    const reaches = (box: Box): Box => ({ ...box, w: x - pad - u - box.x });
+    return spots.map((y) => ({ x: left, y: Math.round(y - h / 2), w, h })).find((box) => !blocked.some((k) => hits(reaches(box), k)));
+  };
+  const put = (edge: GraphEdge, text: string, box: Box) => {
+    taken.push(box);
+    edge.label = { text, ...box };
+  };
+  for (const trunks of bySource.values()) {
+    const named = [...trunks.values()].filter((list) => lineLabel(list[0].line));
+    if (named.length === 0) continue;
+    const mark = taken.length;
+    const lost = named.filter((list) => {
+      const text = textOf(list);
+      const box = spotFor(list, list[0].route!.trunk!.x, text);
+      if (box) put(list[0], text, box);
+      return !box;
+    });
+    if (lost.length === 0 || named.length < 2) continue;
+    // One label for all of them, left of every trunk of the source. It takes the place of the single ones.
+    const every = [...trunks.values()].flat();
+    const text = named.map(textOf).join(", ");
+    const singles = taken.splice(mark);
+    const box = spotFor(every, Math.min(...every.map((e) => e.route!.trunk!.x)), text);
+    if (!box) {
+      taken.push(...singles);
+      continue;
+    }
+    for (const list of named) delete list[0].label;
+    put(named[0][0], text, box);
+  }
 }
 
 /** AMR-12: the legs of a route, as pairs of points. */

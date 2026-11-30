@@ -57,6 +57,7 @@ import { useTheme } from "next-themes";
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
+import { TOKEN_FLOW_THROUGH } from "@/app/workflows/lib/canvasLook";
 import { agentLineStroke } from "@/lib/statusAccent";
 import { TYPE } from "@/lib/typeScale";
 import { relativeTime } from "@/lib/taskCard";
@@ -116,7 +117,7 @@ import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } fr
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, StatePill, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, StatePill, WORK_LINE_CLASS, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -572,7 +573,11 @@ export function GraphCard({ data }: { data: NodeData }) {
         >
           {/* The room at the right is that of the chevron and the sub-agent button. */}
           <span className="flex min-w-0 items-center gap-1.5 pr-7">
-            <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+            {namesOnly && hasZoomCue(s.state) ? (
+              <ZoomCue state={s.state} />
+            ) : (
+              <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+            )}
             <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
             {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
           </span>
@@ -897,7 +902,15 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
       target: edge.to,
       ...handles,
       ...(custom
-        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null } }
+        ? {
+            type: "agentLine",
+            data: {
+              label: edge.label ?? null,
+              loop: !route && edge.loop === true,
+              // AMR-5c: a dim or resting branch draws only its part of the trunk. A lit one draws its whole path.
+              points: route ? ((!on && route.trunk?.draw) || route.points) : null,
+            },
+          }
         : {}),
       focusable: false,
       selectable: false,
@@ -1540,7 +1553,9 @@ export function AgentGraphLens({
           zoomOnScroll={false}
           zoomOnDoubleClick={false}
           colorMode={resolvedTheme === "light" ? "light" : "dark"}
-          style={{ "--xy-background-color": "transparent" } as React.CSSProperties}
+          // AMR-5c: in light mode xyflow adds the class `light` here, which selects the classic
+          // tokens again. So each token inherits from `<html>`: the accent and the look.
+          style={{ ...TOKEN_FLOW_THROUGH, "--xy-background-color": "transparent" } as React.CSSProperties}
           minZoom={whole ? WHOLE_MIN_ZOOM : MIN_ZOOM}
           maxZoom={MAX_ZOOM}
           // AMR-7: the whole map can hold 2000 nodes, so only the nodes on screen draw.

@@ -64,6 +64,25 @@ export function StatePill({ state }: { state: LensState }) {
   );
 }
 
+/** AMR-5c. The size of the state icon of a card that wants a person, under `NAMES_ONLY_BELOW`. */
+export const ZOOM_CUE_SIZE = 24;
+
+/** AMR-5c. True for a state that must read without colour at the zoom of names only. */
+export const hasZoomCue = (state: LensState): boolean => state === "you" || state === "failed";
+
+/**
+ * AMR-5c. The state icon of a card that needs a person or failed, large and in
+ * the text colour. At that zoom a card shows its name, so the shape and the
+ * size of the icon tell it from a working card, whatever the accent.
+ */
+export function ZoomCue({ state }: { state: LensState }) {
+  return (
+    <span aria-hidden className="inline-flex shrink-0 text-foreground" data-agent-zoom-cue={state}>
+      <Icon name={lensIcon(state)} size={ZOOM_CUE_SIZE} />
+    </span>
+  );
+}
+
 /** Enter and Space press a `role="button"` element, as they press a button. */
 export function pressKeys(act: () => void) {
   return (event: React.KeyboardEvent) => {
@@ -252,7 +271,11 @@ export function SessionCard({
       >
         {namesOnly ? (
           <span className="flex min-w-0 items-center gap-2">
-            <Icon name={lensIcon(session.state)} size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+            {hasZoomCue(session.state) ? (
+              <ZoomCue state={session.state} />
+            ) : (
+              <Icon name={lensIcon(session.state)} size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+            )}
             <span className="min-w-0 truncate text-xl font-semibold">{session.name}</span>
           </span>
         ) : onMap ? (
@@ -335,7 +358,8 @@ export function CardFact({
 /**
  * The inside of a map card (decision G2). Line 1: the name and the age. Line 2:
  * what it does now and the machine. The foot: the wait fact and the count of the
- * sub-agents.
+ * sub-agents. AMR-5c: a working card says "Working" in its foot, so its state
+ * reads without colour.
  */
 function MapBody({
   session,
@@ -367,7 +391,7 @@ function MapBody({
         <MachineChip session={session} onOpen={onMachine} />
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-        <CardFact session={session} nowMs={nowMs} inScope={inScope} />
+        {session.state === "working" ? <StatePill state="working" /> : <CardFact session={session} nowMs={nowMs} inScope={inScope} />}
         <RoleChip role={session.role} />
         {down ? (
           <span
@@ -388,8 +412,9 @@ function MapBody({
 export function RoleChip({ role }: { role: LensSession["role"] }) {
   const chip = roleChip(role);
   return chip ? (
-    <span className="inline-flex shrink-0" data-agent-role={role ?? undefined}>
-      <Badge size="md" title={chip.title}>
+    // AMR-5c: in a full foot the role gives way, never the state word. The title holds the role.
+    <span className="inline-flex min-w-0" data-agent-role={role ?? undefined}>
+      <Badge size="md" title={chip.title} className="min-w-0">
         <span className="truncate">{chip.label}</span>
       </Badge>
     </span>
