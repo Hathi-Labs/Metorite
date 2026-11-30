@@ -522,12 +522,15 @@ WAITING_RULE = (
 #: ``test_mcp_edge_prompts.py`` ``TestTheDispatchRule``.
 DISPATCH_RULE = (
     "When another session handed you this task, its hand-off names its run id."
-    " Pass that id as dispatched_by on claim_task. Write it in the header of"
-    " your notes, so that you find your dispatcher after a restart. Pass"
-    " nothing when nobody handed you the task. When you hand a task to another"
-    " agent, you are an orchestrator. Hold an open run on a coordination task"
-    " of your own, so that you show on the map. Put that run id in each"
-    " hand-off. Before a quiet stretch, post a waiting line with on agent.")
+    " Pass that id as dispatched_by on claim_task and on start_agent_run."
+    " Write it in the header of your notes, so that you find your dispatcher"
+    " after a restart. Pass nothing when nobody handed you the task. Send your"
+    " own role on your claim: builder, verifier, reviewer or merger. When you"
+    " hand a task to another agent, you are an orchestrator. Send role"
+    " orchestrator on your claim. Hold an open run on a coordination task of"
+    " your own, so that you show on the map. Put that run id in each"
+    " hand-off. Before a quiet stretch, post a waiting line with on agent."
+    " Park, do not end: do not finish your run while a lane runs.")
 
 
 def _work_steps(*, runs: bool) -> list[str]:

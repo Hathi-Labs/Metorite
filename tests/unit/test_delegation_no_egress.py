@@ -876,6 +876,8 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: gateway, behind one card, and says open_world=False.
 #: 2026-11-11 (SW-43c): change_agent_answer joined. It changes the member's own answer to
 #: an agent through the gateway, behind one card, and says open_world=False.
+#: 2026-11-29 (WS-AP AP-10a): ask_person and withdraw_ask joined. Each is one person ask
+#: through the gateway, behind one card, and says open_world=False.
 #: 2026-11-30 (WS-SF SF-2): find_similar_tasks (a read) joined. It reads one gateway route,
 #: and writes nothing. The route sends a text search only to the metered tier-embed
 #: model of the Console. The tool says open_world=False.
@@ -895,6 +897,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle", "close_cycle",
     "set_epic_contract",
     "answer_decision", "my_decisions",
+    "ask_person", "withdraw_ask",
     "report_recipients", "add_report_recipient", "remove_report_recipient", "set_report_schedule",
     "waiting_agent_requests", "needs_attention", "agent_questions", "answer_agent_question",
     "change_agent_answer",
