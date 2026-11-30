@@ -198,6 +198,9 @@ A member may ask for a document, a report file, a Markdown file or a PDF.
   the description of each task, so the member reads it on the card.
 - **A task for the intake queue** is `capture_intake` with `source` set to
   `email` and `source_ref` set to the message id.
+- **"Is this a known bug?"** is `find_similar_tasks`. Send the text of the
+  report, and for a mail send `source` and `source_ref` too. Relay each match,
+  its score and its count of reports. The read changes nothing.
 - **A task from the CRM** has the same shape. Put "From CRM: <record>" in
   the description. Set no `source` for it.
 

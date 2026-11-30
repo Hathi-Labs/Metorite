@@ -608,25 +608,11 @@ def _withhold_egress_from_agent(
     def _off(tool: Any) -> bool:
         return _is_egress(tool) or (chat_hold and _is_held_off(tool, owner))
 
-    def _filter(pool: Any) -> None:
-        if not isinstance(pool, list):
-            return
-        kept = [t for t in pool if not _off(t)]
-        removed.extend(_tool_name(t) for t in pool if _off(t))
-        pool[:] = kept
-
-    _do = getattr(agent, "default_options", None)
-    if isinstance(_do, dict):
-        _filter(_do.get("tools"))
-    for attr in _TOOL_POOLS:
-        _filter(getattr(agent, attr, None))
+    # Every slot, a tuple one too (task 3848, :func:`_filter_tool_slots`).
+    removed.extend(_filter_tool_slots(agent, _off))
     opts = getattr(agent, "_default_options", None)
-    if isinstance(opts, dict):
-        _filter(opts.get("tools"))
-        if opts.pop("mcp_servers", None):
-            removed.append("mcp_servers")
-    elif opts is not None:
-        _filter(getattr(opts, "tools", None))
+    if isinstance(opts, dict) and opts.pop("mcp_servers", None):
+        removed.append("mcp_servers")
     if getattr(agent, "mcp_tools", None):
         removed.append("mcp_tools")
     return removed
@@ -2190,15 +2176,136 @@ def _whatsapp_ui_tools(agent_name: str | None) -> list[Any]:
     return [whatsapp_ui] if gets_ui_tool(agent_name) else []
 
 
-def _drop_own_tools(agents: list[Any], names: frozenset[str]) -> None:
-    """Take the tools named *names* out of each agent's OWN tool pools.
+class ToolPoolUnwritable(RuntimeError):
+    """A tool pool held a tool that must leave, and the pool could not change.
 
-    A change in place holds for this run only: ``build_agents()`` makes the
-    agents again for each run (see :func:`_own_tool_pools`).
+    :func:`_filter_tool_slots` raises it, so the run fails closed. It never
+    keeps a tool that a rule takes away.
+    """
+
+
+def _tool_pool_slots(agent: Any) -> list[tuple[Any, str]]:
+    """Every place where ONE agent holds a tool list or tuple, as ``(owner, key)``.
+
+    *owner* is a dict, and *key* is its item, or an object, and *key* is its
+    attribute. The slots are those of :func:`_run_tool_pools`:
+    ``default_options["tools"]``, ``tools``, ``_tools`` and the legacy Copilot
+    ``_default_options["tools"]`` (an item or an attribute). Unlike those
+    readers, a slot here may hold a TUPLE. ``GitHubCopilotAgent`` keeps a
+    ``default_options={"tools": (...)}`` tuple as it is, and its session reads
+    it (task 3848). Each ``(owner, key)`` pair is listed once.
+    """
+    slots: list[tuple[Any, str]] = []
+    seen: set[tuple[int, str]] = set()
+
+    def _add(owner: Any, key: str) -> None:
+        if owner is None or (id(owner), key) in seen:
+            return
+        try:
+            pool = owner.get(key) if isinstance(owner, dict) else getattr(owner, key, None)
+        except Exception:  # an owner that cannot be read holds no pool we know
+            return
+        if isinstance(pool, (list, tuple)):
+            seen.add((id(owner), key))
+            slots.append((owner, key))
+
+    for opts_attr in ("default_options", "_default_options"):
+        try:
+            opts = getattr(agent, opts_attr, None)
+        except Exception:
+            opts = None
+        if isinstance(opts, dict) or (opts_attr == "_default_options" and opts is not None):
+            _add(opts, "tools")
+    for attr in _TOOL_POOLS:
+        _add(agent, attr)
+    return slots
+
+
+def _filter_tool_slots(agent: Any, drop: Callable[[Any], bool]) -> list[str]:
+    """Take each tool for which *drop* is true out of every slot of *agent*.
+
+    It walks :func:`_tool_pool_slots`. A list changes in place, as before. A
+    tuple is bound again on its owner, as a new tuple without the tools. A
+    slot that cannot be bound again raises :class:`ToolPoolUnwritable`, so the
+    run fails closed. Returns the names it took out, one for each tool.
+    """
+    removed: list[str] = []
+    for owner, key in _tool_pool_slots(agent):
+        pool = owner.get(key) if isinstance(owner, dict) else getattr(owner, key)
+        gone = [t for t in pool if drop(t)]
+        if not gone:
+            continue
+        kept = [t for t in pool if not drop(t)]
+        removed.extend(_tool_name(t) for t in gone)
+        if isinstance(pool, list):
+            pool[:] = kept
+            continue
+        try:
+            if isinstance(owner, dict):
+                owner[key] = tuple(kept)
+            else:
+                setattr(owner, key, tuple(kept))
+        except Exception as exc:
+            raise ToolPoolUnwritable(
+                f"cannot take {sorted(_tool_name(t) for t in gone)} out of {key}",
+            ) from exc
+    return removed
+
+
+def _drop_own_tools(agents: list[Any], names: frozenset[str]) -> None:
+    """Take the tools named *names* out of each agent's tool pools.
+
+    It walks every slot of :func:`_tool_pool_slots`, a tuple one too. A change
+    holds for this run only: ``build_agents()`` makes the agents again for
+    each run (see :func:`_own_tool_pools`).
     """
     for agent in agents:
-        for _attr, lst in _own_tool_pools(agent):
-            lst[:] = [t for t in lst if _tool_name(t) not in names]
+        _filter_tool_slots(agent, lambda t: _tool_name(t) in names)
+
+
+#: The ``SHELL_TOOLS`` members that run only in the sandbox broker. Today that
+#: is ``run_command``: app-builder's harness agent and a covered ``projects``
+#: run hold the platform's own copy, and it never runs on the host. Every other
+#: member runs on the host (``acb_skills.sandbox_tools._HOST_SHELL_TOOLS``).
+_BROKER_ONLY_SHELL_TOOLS: frozenset[str] = frozenset({"run_command"})
+
+
+def _drop_own_shell_tools(
+    agents: list[Any], agent_name: str | None, withheld: frozenset[str],
+) -> None:
+    """Take each withheld shell tool out of the agent's OWN tools (D85).
+
+    :func:`_drop_withheld` filters the INJECTED tools only. An agent repo can
+    ship its own tool named ``run_script``, ``code_task`` or
+    ``install_dependency``. In a run that withholds the shell tools, this
+    drops it whatever its identity, and logs ``executor.own_shell_tool_refused``
+    (task 3848). It walks every slot of :func:`_tool_pool_slots`, so a tuple
+    pool and the legacy Copilot ``_default_options["tools"]`` lose it too. It
+    keeps one case: a :data:`_BROKER_ONLY_SHELL_TOOLS` tool that is the
+    platform's own callable (``egress._platform_owned``), because the broker
+    runs it. So app-builder's harness keeps its ``run_command``, and an
+    agent's own ``run_command`` goes. A fault keeps nothing: it fails closed.
+    """
+    if not withheld:
+        return
+    try:
+        from acb_skills.egress import _platform_owned
+    except Exception:  # no identity check means no exemption
+        def _platform_owned(item: Any, name: str) -> bool:  # type: ignore[misc]
+            return False
+
+    def _refused(item: Any) -> bool:
+        name = _tool_name(item)
+        if name not in withheld:
+            return False
+        try:
+            return not (name in _BROKER_ONLY_SHELL_TOOLS and _platform_owned(item, name))
+        except Exception:
+            return True
+
+    for agent in agents:
+        for name in _filter_tool_slots(agent, _refused):
+            _log.warning("executor.own_shell_tool_refused", agent=agent_name, tool=name)
 
 
 def _drop_spawn_tool(agents: list[Any]) -> None:
@@ -2645,6 +2752,13 @@ def _inject_agent_tools(
     """
     _apply_voice(agents, is_sub_agent=is_sub_agent, agent_name=agent_name)
     _drop_spawn_tool(agents)
+    # D85 (the interim block) and D129: an agent gets no shell tool until the
+    # sandbox broker covers it, a personal agent too. The withheld names leave
+    # the SCOPE, so the addendum below never describes a tool this agent does
+    # not hold. They leave the agent's OWN tools too (task 3848), before any
+    # early return.
+    _withheld = _withheld_shell_tools(agent_name, agent_config)
+    _drop_own_shell_tools(agents, agent_name, _withheld)
     _all_tools = _collect_injectable_platform_tools(agent_name)
     if not _all_tools:
         if no_egress:  # H-236 holds even when nothing else is injected
@@ -2674,11 +2788,6 @@ def _inject_agent_tools(
             "executor.skill_families_disabled",
             agent=agent_name, families=sorted(_disabled_families),
         )
-    # D85 (the interim block) and D129: an agent gets no shell tool until the
-    # sandbox broker covers it, a personal agent too. The withheld names leave
-    # the SCOPE, so the addendum below never describes a tool this agent does
-    # not hold.
-    _withheld = _withheld_shell_tools(agent_name, agent_config)
     if _withheld:
         _log.info(
             "executor.shell_tools_withheld",
@@ -3862,7 +3971,8 @@ async def _pack_tools(
             tools.append(_pack_call(fn, owner, held, run_key, slug))
     prefilter = _PACK_OWNER_FILTERS.get(owner)
     if prefilter is not None and tools:
-        tools, dropped = await prefilter(tools, dropped, held=held)
+        tools, dropped = await prefilter(tools, dropped, held=held,
+                                         **_owner_filter_facts(owner, run_ctx, taken))
     _log.info("executor.pack_built", pack=slug, owner=owner, held=held,
               tools=len(tools), dropped=sorted(dropped), skipped=sorted(skipped))
     return PackBuild(slug=slug, owner=owner, held=held, tools=tuple(tools),
@@ -3969,6 +4079,23 @@ def _chat_tools_open() -> bool:
         return False
 
 
+def _app_skills_open() -> bool:
+    """True when ``STUDIO_APP_SKILLS_ORGS`` holds the org of this run (WS-STU
+    F10b-1).
+
+    The reader is ``gateway.routes.studio.flags.app_skills_allowed``. The org
+    is the run's own (:func:`_run_org_or_none`), never an argument (R5). It
+    fails closed: no org, no gateway or an error reads as closed.
+    :func:`_turn_with_skills` asks it once a turn, and with it closed the turn
+    runs no read of an app skill."""
+    try:
+        from gateway.routes.studio.flags import app_skills_allowed
+        return bool(app_skills_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.studio_app_skills_flag_unread", error_type=type(exc).__name__)
+        return False
+
+
 async def _studio_member_open() -> bool:
     """True when the org is open (:func:`_studio_open`) AND the member of the
     run holds ``feature:studio`` (STU-J1-1).
@@ -3994,17 +4121,124 @@ async def _studio_member_open() -> bool:
 
 
 async def _drop_pack_unless_studio(
-    tools: list[Any], dropped: list[str], *, held: bool = False,
+    tools: list[Any], dropped: list[str], *, held: bool = False, core: bool = True,
+    app: bool = False,
 ) -> tuple[list[Any], list[str]]:
     """Build an empty ``studio`` pack for an org that ``STUDIO_ORGS`` lacks,
     and for a member without ``feature:studio`` (STU-G1 and J1-1,
     :func:`_studio_member_open`). For an open member, the second filter
-    :func:`_drop_studio_writes_unless_requests` runs next (STU-B2c-2b), and
-    then the third, :func:`_drop_studio_repair_unless_open` (TOF-3a F12c)."""
+    :func:`_drop_studio_writes_unless_requests` runs next (STU-B2c-2b), then
+    :func:`_drop_studio_more_unless_core` (F10b-1, *core*: the turn holds the
+    ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
+    and then :func:`_drop_studio_repair_unless_open` (TOF-3a F12c)."""
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
+        tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core, app=app)
         return _drop_studio_repair_unless_open(tools, dropped)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
+
+
+#: WS-STU F10b-1. The key of the build context of layer (a) that holds the
+#: packs of the turn (``Choice.slugs``), so a build knows the whole turn and
+#: not only the packs that were built before it.
+_TURN_PACKS_KEY = "f10b_turn_packs"
+
+#: WS-STU F10b-1. The key that marks an app turn: a run whose turn holds an
+#: app skill (:func:`_turn_holds_an_app_skill`). Layer (a) puts it in its build
+#: context, and ``PackApply.context`` puts it in the run binding, so a load and
+#: a search in the middle of the turn read it too. A delegated or spawned run
+#: drops it (``executor._without_pack_keys``).
+_APP_RECORDS_KEY = "f10b_app_records"
+
+#: WS-STU F10b-1. The package ids of the apps that the words of this turn
+#: named. :func:`_apply_tool_packs` binds a fresh list around
+#: ``_turn_with_skills``, and the read adds each named app BEFORE its build.
+#: So an app that ``skill_packs.build_app`` refuses still marks the turn. None
+#: outside an apply, and then the read notes nothing.
+_APPS_NAMED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "acb_app_skills_named", default=None)
+
+
+def _turn_holds_an_app_skill(skills: Iterable[Any], named: Sequence[str]) -> bool:
+    """True when this turn holds an app skill, WS-STU F10b-1.
+
+    That is a skill of the turn with an app slug (``skill_packs.is_app_slug``),
+    or an app that the words named (*named*, :data:`_APPS_NAMED`). The test
+    needs no action and no need of ``studio-more``. So the answer is True also
+    for an app skill with no action, for one that the cap refused, and for one
+    that ``_skills_present`` refused with ``tool_absent``. It is True for an
+    app that ``build_app`` refused (``action_unserved``) or that raised too."""
+    from acb_skills import skill_packs
+
+    return bool(named) or any(
+        skill_packs.is_app_slug(str(getattr(s, "slug", "") or "")) for s in skills)
+
+
+def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[str, Any]:
+    """The facts of the turn that the filter of *owner* takes, by keyword. Only
+    the Studio filter takes them: ``core`` (:func:`_studio_core_held`) and
+    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context). Each other
+    owner filter takes none, so its call does not change."""
+    if owner != "studio-builder":
+        return {}
+    ctx = run_ctx if isinstance(run_ctx, Mapping) else {}
+    return {"core": _studio_core_held(run_ctx, taken),
+            "app": ctx.get(_APP_RECORDS_KEY) is True}
+
+
+def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
+    """True when the turn holds the core ``studio`` pack (WS-STU F10b-1).
+
+    Layer (a) passes the packs of the turn in its build context
+    (:data:`_TURN_PACKS_KEY`). A load or a search in the middle of a turn
+    reads the ``PackRun`` of the run context and the names of the live list
+    (*taken*). A core tool in the live list counts too."""
+    from acb_skills import tool_packs
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    ctx = run_ctx if isinstance(run_ctx, Mapping) else {}
+    turn = ctx.get(_TURN_PACKS_KEY)
+    if isinstance(turn, tuple | list | frozenset) and "studio" in turn:
+        return True
+    run = ctx.get(tool_packs.PACKS_KEY)
+    if isinstance(run, tool_packs.PackRun) and "studio" in run.holds():
+        return True
+    names = {str(n) for n in taken}
+    return any(str(n) in names for n in SKILL_FAMILIES["studio"]["tools"])
+
+
+def _drop_studio_more_unless_core(
+    tools: list[Any], dropped: list[str], *, core: bool, app: bool = False,
+) -> tuple[list[Any], list[str]]:
+    """Keep only the four record tools of ``studio-more`` in an app turn
+    (WS-STU F10b-1, dispatcher decisions of 2026-11-30).
+
+    It fires only when all three hold: the org is on
+    ``STUDIO_APP_SKILLS_ORGS``, the turn holds no ``studio`` core (*core*),
+    and the turn holds an app skill (*app*, :func:`_turn_holds_an_app_skill`).
+    Then the other nine tools go to the dropped list, in the build of the
+    choice, of a load and of a search.
+
+    The reason: an app turn reaches a clear chat. ``studio_record_list`` does
+    not hold the chat when it gives records, and ``studio_skill_save`` and a
+    pause of ``studio_skill_state`` write with no card there. A turn with no
+    app skill is as on main, with the flag on or off: the loader and the
+    search offer ``studio-more`` alone with its 13 tools. A builder turn holds
+    the core, so it is not touched. The record tools are
+    ``skill_packs.OBJECT_VERB_TOOLS``. Fences:
+    ``tests/unit/test_package_skill_packs_r8.py`` (cases 1, 6 and 7) and
+    ``tests/unit/test_skill_packs.py``."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+    from acb_skills.skill_packs import OBJECT_VERB_TOOLS
+
+    nine = set(SKILL_FAMILIES["studio-more"]["tools"]) - set(OBJECT_VERB_TOOLS.values())
+    if (core or not app or not any(_tool_name(t) in nine for t in tools)
+            or not _app_skills_open()):
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) not in nine]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) in nine]
+    _log.info("executor.studio_more_narrowed", tools=sorted(gone))
+    return kept, [*dropped, *gone]
 
 
 #: The pack of the two repair tools (TOF-3a F12c).
@@ -4428,16 +4662,24 @@ class PackApply:
     #: (:class:`SkillRunNotes`), or None. Only an org on
     #: ``STUDIO_SKILL_REPAIR_ORGS`` with a loaded skill gets notes.
     skill_notes: Any = None
+    #: WS-STU F10b-1: this turn holds an app skill
+    #: (:func:`_turn_holds_an_app_skill`).
+    app_records: bool = False
 
     def context(self) -> dict[str, Any]:
         """The keys that the executor derives into the run binding, after
-        ``bind_artifact_context``. A delegated run drops each of them. The
-        notes key is there only when the run has notes."""
+        ``bind_artifact_context``. A delegated or spawned run drops each of
+        them (``executor._without_pack_keys``). The notes key is there only
+        when the run has notes. F10b-1: the mark of an app turn
+        (:data:`_APP_RECORDS_KEY`) is there only for an app turn, so a load and
+        a search of that turn narrow ``studio-more`` too."""
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
         out = {PACK_RUN_KEY: self.run_key, PACKS_KEY: self.record}
         if self.skill_notes is not None:
             out[SKILL_RUN_NOTES_KEY] = self.skill_notes
+        if self.app_records:
+            out[_APP_RECORDS_KEY] = True
         return out
 
 
@@ -4678,7 +4920,11 @@ async def _apply_tool_packs(
     # of its run. ``_turn_with_skills`` fills them only for an org on the flag.
     # TOF-5a-1: *reach* holds the facts of the MCP lookahead of this run, for
     # an ``mcp:`` action of a skill. The member's grant is the run's own check.
+    # WS-STU F10b-1: the read adds each app that the words name, also one that
+    # its build refuses (:data:`_APPS_NAMED`).
     facts_token = _SKILL_FACTS.set({})
+    apps_named: list[str] = []
+    named_token = _APPS_NAMED.set(apps_named)
     try:
         turn = turn if read_only else await _turn_with_skills(turn, reach=McpReach(
             agent=agent, agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
@@ -4686,6 +4932,7 @@ async def _apply_tool_packs(
         facts = _SKILL_FACTS.get() or {}
     finally:
         _SKILL_FACTS.reset(facts_token)
+        _APPS_NAMED.reset(named_token)
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
     # attach, and the mail mark, read once before ``choose``. Dark behind
     # MCP_MAIL_PRECEDENCE_ORGS. G2: a WhatsApp turn keeps the choice of main.
@@ -4739,7 +4986,9 @@ async def _apply_tool_packs(
         if not offer_loader and not choice.skills:
             return None
     run_key = secrets.token_urlsafe(24)
-    build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key}
+    app_records = _turn_holds_an_app_skill(getattr(turn, "skills", ()) or (), apps_named)
+    build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key,
+                 _TURN_PACKS_KEY: tuple(choice.slugs), _APP_RECORDS_KEY: app_records}
     holds = {_tool_name(t) for t in pool}
     builds: list[PackBuild] = []
     for slug in choice.slugs:
@@ -4864,7 +5113,7 @@ async def _apply_tool_packs(
     _log_skills_loaded(skills, choice.skills_skipped)
     _note_dry_run_loaded(skill_slugs)  # WS-STU F4b
     applied = PackApply(builds=tuple(builds), record=record, run_key=run_key,
-                        skills=tuple(skills),
+                        skills=tuple(skills), app_records=app_records,
                         skill_notes=_skill_run_notes(
                             facts, skills, run_ctx, run_key,
                             words=str(getattr(turn, "words", "") or ""),
@@ -4939,9 +5188,21 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
 
     WS-STU F4b: in a skill test, the turn holds the forced pack of the test
     and only that pack. The words choose nothing, and no store read runs.
-    The MCP lookahead does not run either."""
+    The MCP lookahead does not run either.
+
+    WS-STU F10b-1: for an org on ``STUDIO_APP_SKILLS_ORGS``
+    (:func:`_app_skills_open`), the same session also reads the skill of the
+    live version of each app that the member owns
+    (``packages_store.list_app_skills``), in a SAVEPOINT
+    (:func:`_app_skill_rows`). The name of the app as one whole phrase names
+    it. When no name of a skill or an app matches, the description pass of
+    TOF-1c reads the app descriptions too. Each named app goes through
+    ``skill_packs.build_app`` (:func:`_build_app_skill`), at most
+    ``tool_packs.MAX_PACKS`` of them. An app pack keeps no fact of F12b. With
+    the flag off, the turn runs no more statement, and the corpus of the
+    description pass does not change."""
     from acb_common.db import current_tenant
-    from acb_skills import skill_packs, tool_packs, tool_search
+    from acb_skills import skill_packs, tool_packs
     from acb_skills.skill_dry_run import current_dry_run
 
     if (dry := current_dry_run()) is not None:
@@ -4965,15 +5226,13 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         flag: bool | None = None
         async with tenant_session() as db:
             heads = await skills_store.list_loadable(db, member)
+            # F10b-1: the app skills of the member, only for an org on the flag.
+            apps = await _app_skill_rows(db, member) if _app_skills_open() else []
             named = [h.id for h in heads if skill_packs.matches(h.name, h.slug, words)]
+            named_apps = [a for a in apps if skill_packs.matches(a.name, "", words)]
             # TOF-1c: a name wins. The pass needs a description and the flag.
-            if not named and any(h.description for h in heads):
-                flag = _chat_tools_open()
-                found = tool_search.match_skill_descriptions(
-                    words, {h.id: h.description for h in heads}) if flag else None
-                if found is not None:
-                    named = [found[0]]
-                    _log.info("executor.skill_matched", skill=found[0], hits=found[1])
+            if not named and not named_apps:
+                named, named_apps, flag = _named_by_description(words, heads, apps)
             pairs = (await skills_store.loadable_versions(
                 db, member, named[:tool_packs.MAX_PACKS]) if named else [])
             # TOF-5a-1: the flags, then the approvals in THIS session, only
@@ -5012,7 +5271,108 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         packs.append(built)
         bodies.append((built, version.body))
     _note_skill_facts(bodies)  # TOF-3a F12b
+    # F10b-1: each named app marks the turn before its build, so a refused
+    # build marks it too (``_turn_holds_an_app_skill``).
+    named_holder = _APPS_NAMED.get()
+    if named_holder is not None:
+        named_holder.extend(str(getattr(a, "package_id", "")) for a in named_apps)
+    # F10b-1: an app pack keeps no fact of F12b, so it is not in ``bodies``.
+    for app in named_apps[:tool_packs.MAX_PACKS]:
+        app_pack = _build_app_skill(app)
+        if app_pack is not None:
+            packs.append(app_pack)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
+
+
+async def _app_skill_rows(db: Any, member: str) -> list[Any]:
+    """WS-STU F10b-1. The app skills of *member* in the tenant session *db* of
+    the turn (``packages_store.list_app_skills``), or [].
+
+    The read runs in a SAVEPOINT, so a failed statement leaves the session
+    of the turn usable, and the ``studio_skills`` skills of the turn still
+    load. A fault gives [], and the log line names the class only."""
+    try:
+        from gateway.studio import packages_store
+
+        async with db.begin_nested():
+            return list(await packages_store.list_app_skills(db, member))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.app_skills_unread", error_type=type(exc).__name__)
+        return []
+
+
+def _named_by_description(
+    words: str, heads: Sequence[Any], apps: Sequence[Any],
+) -> tuple[list[str], list[Any], bool | None]:
+    """TOF-1c. The skill or the app that the description pass names, as
+    ``(skill ids, apps, flag)``. At most one of the two lists holds one entry.
+
+    The pass runs only when a head or an app (F10b-1) has a description, and
+    then it reads :func:`_chat_tools_open` once. *flag* is that answer, or
+    None when the pass did not run. An app joins the corpus by the skill id
+    of its pack (:func:`_app_descriptions`). With no app, the corpus is the
+    corpus of TOF-1c. A match writes one ``executor.skill_matched`` line with
+    the id and the hit count, and never a word of the text."""
+    from acb_skills import tool_search
+
+    app_texts = _app_descriptions(apps)
+    if not (any(h.description for h in heads) or app_texts):
+        return [], [], None
+    flag = _chat_tools_open()
+    corpus = {h.id: h.description for h in heads}
+    corpus.update({key: text for key, (_app, text) in app_texts.items()})
+    found = tool_search.match_skill_descriptions(words, corpus) if flag else None
+    if found is None:
+        return [], [], flag
+    _log.info("executor.skill_matched", skill=found[0], hits=found[1])
+    if found[0] in app_texts:
+        return [], [app_texts[found[0]][0]], flag
+    return [found[0]], [], flag
+
+
+def _app_descriptions(apps: Sequence[Any]) -> dict[str, tuple[Any, str]]:
+    """WS-STU F10b-1. The skill description of each app of *apps* for the
+    description pass of TOF-1c, by the skill id of its pack
+    (``skill_packs.app_skill_id``), with the app. An app whose skill has no
+    description text, or whose id is no UUID, gives no entry."""
+    from acb_skills import skill_packs
+
+    out: dict[str, tuple[Any, str]] = {}
+    for app in apps:
+        skill = getattr(app, "skill", None)
+        text = skill.get("description") if isinstance(skill, Mapping) else None
+        if not isinstance(text, str) or not text.strip():
+            continue
+        try:
+            out[skill_packs.app_skill_id(app.package_id)] = (app, text)
+        except ValueError:
+            continue
+    return out
+
+
+def _build_app_skill(app: Any) -> Any | None:
+    """WS-STU F10b-1. The pack of the skill of the live app *app*
+    (``skill_packs.build_app``), or None.
+
+    A refusal of the build writes one ``executor.skill_refused`` line, as for
+    a ``studio_skills`` skill. A manifest that is not in the shape of the
+    grammar writes one ``studio.app_skill.skipped`` line with the package id
+    and the class of the error only. The other packages and the turn go on."""
+    from acb_skills import skill_packs, tool_packs
+
+    try:
+        built = skill_packs.build_app(
+            app.package_id, app.name, app.version, app.content_hash, app.skill, app.objects,
+            max_tools=tool_packs.MAX_PACK_TOOLS)
+    except Exception as exc:  # the class only: the text can echo a value
+        _log.info("studio.app_skill.skipped", package=str(getattr(app, "package_id", "")),
+                  error_type=type(exc).__name__)
+        return None
+    if isinstance(built, str):
+        _log.info("executor.skill_refused", skill=skill_packs.app_skill_id(app.package_id),
+                  version=app.version, reason=built)
+        return None
+    return built
 
 
 def _skill_mcp_ids(pairs: Sequence[Any]) -> tuple[str, ...]:

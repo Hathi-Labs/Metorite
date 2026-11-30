@@ -300,7 +300,9 @@ class TestTheOneText:
             on = filters.agent_focus_clause("waiting")
         finally:
             release_tenant(scope)
-        assert agent_runs.person_may_answer_sql("s", me=filters.AGENT_FOCUS_ME) in on
+        # AP-16: the pill row names its run ``run_id``.
+        assert agent_runs.person_may_answer_sql(
+            "s", me=filters.AGENT_FOCUS_ME, run_id="s.run_id") in on
         assert ":me" not in on
 
     def test_a_connection_does_not_carry_its_members_role(self) -> None:

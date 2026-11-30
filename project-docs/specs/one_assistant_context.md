@@ -12,7 +12,9 @@ A wins when each `case:<k>` chat passes both repeats of A and the tune gain on `
 
 Task 2874 adds seven chats of the owner chat of 2026-11-11, with their checks, in `evals/one_assistant_measure`. The switch `--mirror-prod` sets the chat flags of production in the eval process only. Scripted only, no live run, no spend.
 
-§9 (task 1648, 2026-11-04) is a design for a way through a held chat: slices WT-1 to WT-6. WT-1 is BUILT, dark behind `CHAT_CONTINUE_ORGS` (2026-11-05, task 1684, migration 345). WT-2 is BUILT, dark (task 1686). WT-3 is BUILT (2026-11-07, task 1687). WT-6a is BUILT, dark behind `HELD_CLASS_C_ORGS` (2026-11-07, task 1690). WT-4 is BUILT (2026-11-07, task 1688, "WT-4 as built" in §9.4). It has no flag of its own and goes live with `TOOL_PACKS` (owner approval 2026-11-27, task 1688). WT-1b, WT-5 and WT-6b are not built.
+§9 (task 1648, 2026-11-04) is a design for a way through a held chat: slices WT-1 to WT-6. WT-1 is BUILT, dark behind `CHAT_CONTINUE_ORGS` (2026-11-05, task 1684, migration 345). WT-2 is BUILT, dark (task 1686). WT-3 is BUILT (2026-11-07, task 1687). WT-6a is BUILT, dark behind `HELD_CLASS_C_ORGS` (2026-11-07, task 1690). WT-4 is BUILT (2026-11-07, task 1688, "WT-4 as built" in §9.4). It has no flag of its own and goes live with `TOOL_PACKS` (owner approval 2026-11-27, task 1688). WT-5 and WT-6b are not built.
+
+WT-1b is BUILT, dark behind `CHAT_CONTINUE_ORGS` (2026-11-07, task 1685, PR 1920). The owner accepted its HTML gap in writing on 2026-11-08 (§9.4).
 
 OA-8a is BUILT, dark behind `TOOL_PACKS` (2026-10-27, "As built, OA-8a" in §4.3.2). The flag flip is OWNER-GATE.
 
@@ -1355,6 +1357,7 @@ OA-5 §7 named OA-4 as the home of the rule (report `:324-326`). The owner chose
 - **CAL-2: calendar settings in the `calendar-day` pack** (BUILT, 2026-11-07, task 1676). The pack holds ten tools now. The two new ones are `my_tasks_get_calendar_settings` (read only) and `my_tasks_update_calendar_settings`. They cover the calendar fields of `GET` and `PUT /tasks/settings` only: the standing instruction, the working hours, capacity, buffer, focus run, break, lunch, energy windows, auto rollover and time zone. The tools have no parameter for a model choice, a sync flag, `capture_dedup` or `day_templates`, and the strict tool refuses such an argument by name. The write has no card. It proposes first, as the planner does: `confirmed=False` writes nothing and returns the lines "Working hours: 9-17 -> 8-18", and `confirmed=True` saves only the fields given. Hour 0 stays 0. `REACH_MIN_TOOLS` is 11, so the ten tools still do not count as a way to reach the owner. In a held chat the pack holds off the write too (seven writes, two reads). The Tasks assistant does not get the tools. Fence: `tests/unit/test_calendar_settings_tools.py`.
 - **CAL-3: day rules in the `calendar-day` pack** (BUILT, 2026-11-07, task 1677). The pack holds fourteen tools now. The four new ones are `my_tasks_list_day_rules` (read only, numbered "1. Mon-Fri 8-11 focus 'Deep work'"), `my_tasks_add_day_rule`, `my_tasks_edit_day_rule` and `my_tasks_delete_day_rule`. They read and write `day_templates` of `/tasks/settings`. Each write proposes first (`confirmed=False` writes nothing and shows "Version: <token>"), applies only with that version (no version: refused, changed list: refused with nothing written, because a rule number is valid only for the list the member saw), checks the rule as the server normaliser does and refuses in text instead of dropping it, and edits by the number shown in the list. A write saves the whole list, so `PUT /tasks/settings` takes an optional `If-Match` header. The token is the sha256 hex of the canonical JSON (sorted keys) of the normalised list, and `GET` and `PUT` return it in `ETag`. With `If-Match` the server locks the member's row in the same transaction and answers 412 with nothing written when the token differs. With no header the write is as before, so the Calendar sheet is unchanged. The tool answers a 412 with "The day rules changed since I read them. Read the list again." `REACH_MIN_TOOLS` stays 11, and `tool_packs.REACH_NOT_WORK` names `calendar-day`, because a count cannot tell a pack of 14 tools from `projects-reports` with 11. In a held chat the pack holds off ten writes and keeps four reads. Fences: `tests/unit/test_day_rules_tools.py` and `tests/unit/test_day_rules_if_match_r8.py`.
 - **CAL-4: the two day flows in the `calendar-day` pack** (BUILT, 2026-11-07, task 1678). The pack holds sixteen tools now. The two new ones are `my_tasks_start_my_day(energy_note)` and `my_tasks_close_my_day()`. Each gathers the steps of the Calendar app in ONE reply and changes nothing, because it calls only `GET` routes and the `apply=False` proposals. Start my day follows `StartupRitual.tsx`: the digest of today (`GET /tasks/calendar/day-summary`), a rollover proposal (`rollover-today`), the unscheduled next actions to pick the One Thing from (`GET /projects/my/inbox`) and a rebuild proposal (`plan-today` with the energy note). Close my day follows `EndOfDayReview.tsx`: what got done and what did not (`day-summary`), the rollover proposal, and the tasks to seed tomorrow with. A step that fails shows "The rollover proposal is not available now: <reason>" and the other steps stay. Each reply ends with the next steps: the tools the model calls after the member agrees (`my_tasks_rollover`, `my_tasks_plan_day` and `my_tasks_set_one_thing`). The server keeps ONE pending proposal for the day, so the model proposes again before it applies. **Limit.** The planner tools plan TODAY only (`my_tasks_plan_day` has no date), so Close my day cannot fit tomorrow. It says so and offers the One Thing for tomorrow (`my_tasks_set_one_thing` with tomorrow's date). Both tools sit in `egress.HELD_OFF_PACK_WRITES`: the propose calls store a pending plan on the server. `REACH_MIN_TOOLS` stays 11. Fences: `tests/unit/test_day_flows_tools.py` and the rows of `test_calendar_day_pack.py`, `test_calendar_day_held.py` and `test_pack_requests.py`.
+- **CAL-6a: the saved day and the roll-over log in the `calendar-day-state` pack** (BUILT, 2026-11-08, task 1680. Own pack: owner, 2026-11-28). The two tools only read. `my_tasks_get_day_state(date)` reads `GET /tasks/calendar/day-state` (`day`, today when empty). It shows the One Thing (its title when the task is readable) and the seeded task ids, with a page line. `my_tasks_rollover_log(offset, limit)` reads `GET /tasks/calendar/rollover/log` (`limit`, 100 at most). It shows what the roll-over moved, from one day to another, newest first. The two tools have a pack of their own, and `calendar-day` keeps its twenty tools. With twenty-two tools, the turn "block two hours on my calendar for the task" lost the core `projects` pack. The pack follows `projects` (`FOLLOWS`), so `TOOL_PACKS` needs no new line. Its words are the day-state and roll-over-log phrases. Both tools are in `PACK_ONLY_TOOLS`, so the Tasks assistant does not change. `GET /api/tasks/calendar/day-state` moves from DEBT to COVERED, and the DEBT ceiling for the calendar goes from 2 to 1. Fences: `tests/unit/test_day_state_reads.py` and `tests/unit/test_my_tasks_p1b_tools.py`.
 - **The gate** is OWNER-GATE in production, and `work_plan.md` §6 D4 names it. The flag moves the guards and the spend.
 - **`TOOL_SEARCH_ORGS`** (BUILT in TS-2a PR 3, dark, D222) lists the organization ids that get `find_tools`, or `*`. Layer (a′) joins it in TS-3. It is empty by default. It acts only where `packs_on` allows packs, and it searches only those packs.
   - **One reader**, `tool_packs.tool_search_on`, in the pattern of `packs_on`. It fails closed. The name ends in `_ORGS`, so a SIGHUP reloads it with no deploy (`docs/flag_reload.md`).
@@ -3105,9 +3108,11 @@ must stay green with `test_crm_answer_check.py`,
 **Status:** WT-1 BUILT, dark (2026-11-05, task 1684). WT-2 BUILT, dark (2026-11-05, task 1686). WT-3 BUILT (2026-11-07, task 1687). The plain text is live for every org. The tap form is dark. WT-6a BUILT, dark (2026-11-07, task 1690). WT-4 BUILT (2026-11-07, task 1688). It has no flag of its own and goes live with `TOOL_PACKS` (owner approval 2026-11-27, task 1688). The rest is design
 (2026-11-04).
 
+WT-1b is BUILT, dark (2026-11-07, task 1685). The owner accepted its HTML gap on 2026-11-08 (§9.4).
+
 Task 1648. The review below is checked against
 the code on 2026-11-04 at `origin/main` `7ad8dc559`. It changes no guard. The slices
-in §9.4 build it, and the first one is dark. Owner of `chat_session.continued_from`:
+in §9.4 build it, and the first two are dark. Owner of `chat_session.continued_from`:
 this section. `chat_organization.md` §7.1 reads it and writes it never.
 
 ### 9.1 The rule
@@ -3203,7 +3208,7 @@ separate HIGH design, and it is out of scope here.
 | Slice | What | Tier | Gate |
 |---|---|---|---|
 | WT-1 | 🔨 **BUILT, dark (2026-11-05, task 1684).** Migration 345 (`345_chat_session_continued_from.sql`) adds `continued_from`, with its foreign key NOT VALID. A later release validates it. Route `continue_session`, flag reader `continue_allowed`. Fences: `test_continue_carry.py` (R8), `test_continued_from_readers.py`. Migration (next free number at build. It was 344 on 2026-11-04) for `continued_from`. Route `POST /chat/sessions/{id}/continue` in `routes/chat.py` by §9.3. Flag `CHAT_CONTINUE_ORGS` in `settings.py` and `env_guard.py`, default empty. | HIGH | AGENT-SAFE, dark |
-| WT-1b | The stranger-text frame for a typed row that matches a stored mail body: the match rule, the store, the cost, the test. Since 2026-11-17, slice HRD-14d of `chat_failure_modes.md` §4.7b owns the stored-mail match. | HIGH | AGENT-SAFE, dark |
+| WT-1b | 🔨 **BUILT, dark (2026-11-07, task 1685).** Owner decision: option A (2026-11-07). The carry gets the one frame of `frame_untrusted` when it shares a run of 80 normalized characters with a stored mail of the same member. The match reads the text part and the shown text of the HTML part of each mail. Only the HTML part goes through the shown-text step. The carry and the text part get a light step only: lower case, one space for each run of white space, and no space before a closing sign. The light step deletes no text. The match compares two forms on both sides: the light form, and a folded form with no invisible character of `is_invisible`. A match on either form is a match, so a fold only adds coverage. A browser drops a soft hyphen on copy, and the folded form finds that paste. The TAG block and zero-width codes are a smuggling channel, and the light form still finds a paste of them. The 80-character rule and the 20,000-character cap count the light form of the carry, before any fold. A carry with an angle sign also meets the HTML part in its shown form. The route reads the newest 200 mails of the last 30 days, from the private mailboxes of the caller, under the caller's tenant. The read has a statement timeout of 500 ms. The match compares 20,000 characters of each mail at most, in a budget of 50 ms. Measure that budget on the VPS before WT-5. A fault, a timeout, a spent budget or a carry over 20,000 characters gives the frame, with a note that the check did not run. A mail with more text than the caps of the read or of the match is a cut mail. When a cut mail is in the set, a carry with no match gets that unchecked note too (owner decision, 2026-11-29, below). A text under 80 characters is never framed. Code: `_guard_carry` in `routes/chat.py`. No migration. Known gaps: a shared or granted mailbox is not matched. The response has no `framed` field for WT-2. The member's own sent mail counts as a match. The owner accepted the HTML gap in writing on 2026-11-08 ("WT-1b: the accepted HTML gap" below). WT-1b frames the continue carry only. Since 2026-11-17, slice HRD-14d of `chat_failure_modes.md` §4.7b owns the stored-mail match of a chat turn. | HIGH | AGENT-SAFE, dark |
 | WT-2 | 🔨 **BUILT, dark (2026-11-05, task 1686).** The tap: a `Continue in a fresh chat` pill. The server marks a held turn with the event `chat_continue_offer`. Only an org on `CHAT_CONTINUE_ORGS` gets it. The dock opens the new chat and fills the composer, and never sends. WT-1 fix: a failed room lookup answers 503. Fences: `test_continue_offer.py`, `chatContinue.test.ts`. | STANDARD | AGENT-SAFE, dark |
 | WT-3 | 🔨 **BUILT (2026-11-07, task 1687): no hold text says "new chat".** The `_CONTINUE` form of each `NO_WRITES` text names the pill "Continue in a fresh chat". `egress.py` takes that form only after `offer_continue()` sent the event of the pill. Else the plain form names the app and offers no tap. The persona hold note is built before the run queue exists, so it always takes the plain form. The `_CONTINUE` form reaches the model through a refused held write. Fences: `test_no_new_chat_copy.py`, `test_continue_offer.py`, `test_held_card_writes.py`. ⚠️ Before the WT-5 flip: only the dock draws the pill, so a member on `/chat` or an app rail reads a tap with no pill. | HIGH | AGENT-SAFE |
 | WT-4 | The switch line (not held): when this turn loads a pack that the sticky set of the last turn did not hold, the run sends one `chat_pack_switched` event with the pack label, and the chat shows "Switched to Projects". It reads `begin_turn` and `packs_on`, and adds no second matcher. **No suggestion chip** (see WT-4 below). No flag of its own: it follows `TOOL_PACKS`, which production sets, so it is live (owner approval 2026-11-27). Needs PR 1743 for the event seam (`offer_continue` pattern). | STANDARD | AGENT-SAFE, live with `TOOL_PACKS` |
@@ -3213,6 +3218,27 @@ separate HIGH design, and it is out of scope here.
 
 **WT-1 done when:** each case of §9.5 passes on a real database, the flag-off
 answer is 404, and the verification commands of §9.6 pass.
+
+**WT-1b: the accepted HTML gap (owner decision, 2026-11-08, task 1685).**
+
+- **The gap.** A stranger who writes the HTML part of a mail can put junk in it that a mail reader does not show. The junk can come about every 35 characters. Then the text that the member sees and pastes shares no run of 80 characters with the stored part. So the carry crosses with no frame.
+- **The shapes.** The review found seven shapes that work. Four of them are a CSS class rule, a quoted `>` in an attribute, a comment and an implied end tag.
+- **Why the owner accepts it.** The frame is defence in depth, and it is not the guard. The member sees the carried text in the composer, and the member presses Send. The route never sends the text itself.
+- **The decision.** The owner wrote on task 1685 on 2026-11-08: "Accept the HTML-hiding gap in writing, merge #1920 as is."
+- **Open before the WT-5 flip of `CHAT_CONTINUE_ORGS`:**
+  1. Measure the match budget of 50 ms on the VPS.
+  2. Decide if a shared or granted mailbox counts. Today the match reads only the private mailboxes of the member.
+  3. Add a `framed` field to the answer of the route, so that the composer can show the frame.
+  4. Decide with HRD-14d (`chat_failure_modes.md` §4.7b) if the carry check moves to the store of HRD-14d. Then one stored-mail match stays.
+
+**WT-1b: the tail of a long mail (owner decision, 2026-11-29, task 1685).**
+
+- **The gap.** An Opus review found a second gap, apart from the HTML gap above. The read took the first 20,000 characters of the text part and the first 60,000 of the HTML part. The match then compared 20,000 normalized characters of both parts together. So a paste from the tail of a long mail crossed with no frame.
+- **The decision.** The owner chose option A, fail closed.
+- **How it fails closed.** The read selects one flag for each part that `left()` cut. `_mail_parts` marks a mail whose parts hold more than 20,000 characters. Each is a cut mail.
+- **The new rule.** When a cut mail is in the set, a carry of 80 or more characters with no match gets the frame, with the unchecked note. That note says that the check did not run. A carry that matches gets the match note, as before. A mail that fits under the caps changes nothing.
+- **The cost.** One long newsletter in the last 30 days puts the unchecked note on each carry of 80 or more characters that matches no mail. Measure how often that occurs before the WT-5 flip.
+- **Fence.** `tests/unit/test_continue_stranger_frame.py`: the R8 tail cases and the hermetic cut cases.
 
 **WT-6a done when:** (owner decision, 2026-11-07)
 
@@ -3274,6 +3300,15 @@ answer is 404, and the verification commands of §9.6 pass.
   - The route writes no `chat_message` row.
   - The new id is the server's.
   - The carry holds only `content`.
+- `tests/unit/test_continue_stranger_frame.py` (R8, WT-1b): a pasted run of own mail is framed.
+  A paraphrase is not framed. The mail of another member or another tenant never matches.
+  A text under 80 characters is never framed. A 201st body and a 31-day-old body do not match.
+  A paste of the HTML part of a multipart mail is framed. A tag inside a word and a link before a comma still match.
+  A fault, a slow read and a spent time budget give the frame, with the note that the check did not run.
+  `routes/chat.py` names `email_messages` in one place only.
+  A plain mail with a tag in it, such as `<div hidden>`, is framed when the member pastes it.
+- `tests/unit/test_email_owner_scope_fence.py` lists `routes/chat.py` in
+  `OUTSIDE_EMAIL_READERS`. The continue route is the only chat reader of mail.
 - `tests/unit/test_continue_carries.py` (HRD-19a): the decisions and the item in
   focus cross key to key, and the answer and `text` stay as above. Nothing else
   of the old chat crosses: no limit, no record of another member or another
@@ -3288,7 +3323,7 @@ answer is 404, and the verification commands of §9.6 pass.
 
 ```
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
-uv run pytest tests/unit/test_continue_carry.py tests/unit/test_continued_from_readers.py tests/unit/test_delegation_no_egress.py tests/unit/test_chat_summary_r8.py tests/unit/test_held_card_writes.py tests/unit/test_tenant_coverage.py -q
+uv run pytest tests/unit/test_continue_carry.py tests/unit/test_continue_stranger_frame.py tests/unit/test_email_owner_scope_fence.py tests/unit/test_continued_from_readers.py tests/unit/test_delegation_no_egress.py tests/unit/test_chat_summary_r8.py tests/unit/test_held_card_writes.py tests/unit/test_tenant_coverage.py -q
 uv run ruff check apps/services/gateway packages/acb_common
 uv run python scripts/affected_tests.py --run
 ```

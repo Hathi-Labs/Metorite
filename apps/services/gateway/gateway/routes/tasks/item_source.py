@@ -8,7 +8,8 @@ Board **WS-39**.
 
 Six ``ai.py`` routes, five ``capture_email.py`` routes, ``email_link.py``,
 ``tasks/planning.py`` and the two WhatsApp intake modules read and write
-tasks through this seam. S6d built it with two arms behind the
+tasks through this seam. ``projects/similar.find_my_similar_tasks`` reads
+it for the similar list of the email capture (SF-2b). S6d built it with two arms behind the
 ``TASKS_LENS`` flag. Production flipped the flag on 2026-09-23, and S8 PR 1
 deleted the retired arm and the flag. ``item_source()`` now returns the one
 store unconditionally. The seam function stays so the call sites do not

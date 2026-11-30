@@ -88,6 +88,8 @@ OWNER_FILES: dict[str, str] = {
 #: P-2b (task 3918, 2026-11-29) classified ``update_account`` and
 #: ``sync_account`` again. The removal and the load answer with counts, the
 #: member's own mailbox and the server's words, so each stays ``False``.
+#: Task 4406 (2026-11-30) shortened the descriptions of the two tools. No line
+#: of code changed, so each answers as before and stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -117,9 +119,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "6d3b067ec477141c904ca801d561e4c0592b46cefd0b58b4fba66cbc38454fac",
         (EA, "sync_account"):
-            "4794096b0ca9536078f4e40a3741370393ab8e1ef1c9c6da47bf097cc12b3b0d",
+            "8599cd17b380bb29feffd6671726463f429b88eba4d7546edc34e99f17410146",
         (EA, "update_account"):
-            "38753a54d69bb284f56794e02fddb4d0d6c46e76d424ab7c15a8220a654a357f",
+            "79e4541e8ab8f62ca650f7a98a505725ca0737bdebba597c9b2f1fcf354f4d3b",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -151,9 +153,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "034bbfb4d0dfcc468900d19ba44a4eb8234eaef8fa945bf4f9952d5ca48df5c4",
         (EA, "sync_account"):
-            "7dfce8a220967a3600c40e6e2c520576c314c80dbc67fd27279329cc92c27e91",
+            "69372243b38736af04983cee846806bc3ed299ac94c2e9e280cb5f4a83af2729",
         (EA, "update_account"):
-            "1e9703238c4d84137e6f5a9dc321717f21a1e3565b6cf9849f5c76b7c58c83bf",
+            "0551dffd929e3e037bf0d16fd16b703ea94d2890faa9ce92b4aab7e500768eaa",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },

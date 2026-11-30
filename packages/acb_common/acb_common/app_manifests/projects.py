@@ -88,6 +88,12 @@ DECISION = (
     "never answers for that person."
 )
 
+#: WS-MCP SW-18a: a person accepts agent work.
+AGENT_REVIEW = (
+    "SW-18a: a person accepts agent work in Projects. An agent never approves "
+    "agent work, its own or another agent's, so the door has no op for it."
+)
+
 #: WS-39 T-1: the read of the teams of a member waits for its own slice.
 TEAMS_READ = (
     "T-6 (task 2537) builds the chat and MCP read of the teams of a member. It "
@@ -380,6 +386,8 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/tasks/{task_id}/claim", "claim_task", "B", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/check-result", "report_check", "B",
               off_door=TYPED),
+        Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C",
+              off_door=AGENT_REVIEW),
         Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B", off_door=TYPED,
               sandbox_write=True),
         Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B",
@@ -516,6 +524,9 @@ PROJECTS_DOOR = App(
         # ── calendar.py · search.py · export.py · delta.py ──
         Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
+        # WS-SF SF-2: the typed tool find_similar_tasks serves it. Off the
+        # sandbox door, because a text search by a member makes an embed call.
+        Route("GET", "/projects/search/similar", "find_similar_tasks", "A", off_door=TYPED),
         Route("GET", "/projects/search/refs", "", "X", reason=_REFS),
         Route("GET", "/projects/export/tasks.csv", "export_tasks", "A", off_door=EXPORT),
         Route("GET", "/projects/export/tasks.xlsx", "", "X", reason=_SPREADSHEET),
@@ -604,6 +615,7 @@ PROJECTS_DOOR = App(
               off_door=LATER),
         Route("GET", "/projects/tasks/{task_id}/relations", "task_detail", "A", off_door=TYPED,
               sandbox=True),
+        Route("GET", "/projects/affects-notes", "my_work", "A", off_door=TYPED),
         # ── refs.py ──
         Route("GET", "/projects/tasks/{task_id}/refs", "task_detail", "A", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/refs", "add_task_ref", "B", off_door=TYPED),
