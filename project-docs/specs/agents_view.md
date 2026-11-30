@@ -2,6 +2,8 @@
 
 **Status: ACTIVE (AGA-1, 2026-11-11). AGA-6, AGA-7 and AGA-8 are built, dark (2026-11-11). AGA-9 is built, dark: the route and the Recent runs panel. The rest is not built.** Owner answers to Q1, Q2 and Q3 are open. The text marks each recommended answer "Proposed, owner to confirm". Phase 1 starts after the owner confirms Q1 and Q3.
 
+**AMR-21 (task 4379, 2026-11-30) keeps the AGA-8 lens button where the Agents tab does not show (HDR-Q1). Its notes are in §6.1.**
+
 **Verified against code on 2026-11-11 at `83e9e8b23` (`origin/main`).** Each path in §2 was read on that commit. Re-check each anchor when you dispatch a slice.
 
 **Board:** WS-AGA in `work_plan.md` §2.1 (epic task 2103, Metorite project "MCP & External Agents", under epic 321). This spec is task 2104. The slices have the task numbers of §6.
@@ -225,6 +227,7 @@ The epic plan gives no task number for AGA-3 and AGA-4. The owner or the next se
   - `last_error` holds `at`, `what` and `next_step`. It comes from a failed run, or from an open run on a revoked or expired connection.
   - A built-in or org agent has no `last_error` yet, because the live presence holds no error. AGA-9 reads `agent_run`.
 - **AGA-8, the host (built 2026-11-11).** The Agents panel of SW-8 and SW-51 does not exist yet. The slice adds a minimal section in Projects. A toggle "Agents" beside "Needs attention" swaps the board for the section "Agents at work", as that lens does. The read goes through the `/api/projects` relay, so no new relay exists. A 404, 401 or 403 answer draws no toggle and no section. The section is read only. The overview holds no task for an agent, so a row names none. The workbench route `/projects/agents` and the `agents_view` feature slug stay for a later slice. Files: `components/AgentsAtWork.tsx`, `lib/agentsAtWork.ts`.
+- **AGA-8 and AMR-21 (task 4379, 2026-11-30).** Since HDR-1, the lens button shows only where the Agents tab does not show (HDR-Q1). AMR-21 does not change that rule. Where the map is on, a built-in or an org agent has no screen in Projects. The map reads only the runs of outside agents. `agent_coordination.md` §3.12.20 lists what the lens shows and where the Agents map shows it, with the gaps and the open question for metorite-78.
   - The chat tool waits for AGA-11 (`agents_list` in `PLANNED`). The route is in no door set.
 - **AGA-9, the shape (backend built 2026-11-11).** The route is `GET /projects/agents/{agent_key}/runs` in `agent_summary.py`. It is a list of runs, not a third summary. `agent_key` is a `key` of the overview, and `parse_agent_key` checks its shape before any read.
   - The answer holds `key`, `source`, `runs_of`, `viewer`, `runs`, `count` and `truncated`. Each run holds `id`, `state`, `started_at`, `ended_at`, `run_seconds`, `task` and `error`. It holds at most 40 runs, newest first.
