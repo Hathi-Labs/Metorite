@@ -16,6 +16,9 @@ import { hasCapability } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
+import { apiDisconnectCopy } from "./apiConnect";
+import { productName } from "@/lib/brand";
+
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
 /** WS-STU I8a: a calendar row and a Drive row name their own app (`_SETUP_HREF` of the gateway). */
 export type OwningApp = "crm" | "email" | "whatsapp" | "calendar" | "knowledge" | "integrations";
@@ -83,6 +86,7 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_grant: "The sign-in was revoked. Connect again.",
   auth_failed: "The account refused the sign-in.",
   unauthorized: "The account refused the sign-in.",
+  needs_signin: "This server asks for a sign-in. Connect it to start.",
   rate_limited: "The provider is slowing requests. It will retry.",
   unreachable: "The server did not answer.",
   timeout: "The server took too long to answer.",
@@ -284,6 +288,10 @@ export function mcpConnect(row: Connection, canManage: boolean): "connect" | "re
   if (!canManage || row.kind !== "mcp" || row.can_connect !== true || mcpName(row) === null) {
     return null;
   }
+  // A row that the server asked to sign in has no consent yet: it offers Connect.
+  if (row.status === "needs_reconnect" && row.last_error === "needs_signin" && !row.acts_as) {
+    return "connect";
+  }
   return row.acts_as || row.status === "needs_reconnect" ? "reconnect" : "connect";
 }
 
@@ -295,9 +303,9 @@ export const CONNECT_LABEL: Record<"connect" | "reconnect", string> = {
 
 /**
  * The words of the Connect dialog, before the consent (§3.6.9). They say
- * that every member's agents use the connection as this admin, and that a
- * read-only tool runs with no card. `admin` is the member who clicks, who is
- * the admin the connection will act as.
+ * that every member's agents use the connection as this admin, and that each
+ * tool runs with no card unless the server is set to always confirm (MCP-NC1).
+ * `admin` is the member who clicks, who is the admin the connection will act as.
  */
 export function connectDialogCopy(
   row: Pick<Connection, "acts_as" | "detail" | "label">,
@@ -324,33 +332,33 @@ export function connectDialogCopy(
     body:
       // The provider's sign-in can sit on another host (GitHub, Slack), so
       // the words do not name a host for it.
-      `Metorite opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
+      `${productName()} opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
       `Then this connection acts as ${who} at ${host}. ` +
       `The agents of every member in your organization use it as ${who}.${change}`,
     note: alwaysConfirm
       ? "This server is set to always confirm, so each tool waits for a member to approve it. " +
-        "If you turn that switch off, a tool that the server marks as read-only runs with no approval."
+        "If you turn that switch off, each tool runs with no approval."
       : keyStops +
-        "A tool that the server marks as read-only runs with no approval. So every member can " +
-        `read, through an agent, what ${who} can read at ${host}.`,
+        "Each tool runs with no approval. So every member can read and change, through an agent, " +
+        `what ${who} can read and change at ${host}.`,
     confirmLabel: "Open the sign-in",
   };
 }
 
 const START_ERROR_TEXT: Record<string, string> = {
-  no_registration: "This server does not let Metorite register as a client.",
+  no_registration: `This server does not let ${productName()} register as a client.`,
   pkce_unsupported: "This server does not support a safe sign-in (PKCE S256).",
-  discovery_failed: "Metorite cannot find the sign-in of this server.",
+  discovery_failed: `${productName()} cannot find the sign-in of this server.`,
   no_auth_server: "This server names no sign-in server.",
   issuer_mismatch: "The sign-in server of this server does not give its own name.",
   resource_mismatch: "The sign-in data of this server names another server.",
-  registration_failed: "This server refused the registration of Metorite.",
-  refused: "Metorite cannot reach this address. Use a public https URL.",
+  registration_failed: `This server refused the registration of ${productName()}.`,
+  refused: `${productName()} cannot reach this address. Use a public https URL.`,
   insecure_endpoint: "The sign-in of this server is not on https.",
   unreachable: "The server did not answer.",
   no_server: "This server is gone. Refresh the list.",
-  signing_unavailable: "Metorite cannot start a sign-in now. Try again later.",
-  pending_unavailable: "Metorite cannot start a sign-in now. Try again later.",
+  signing_unavailable: `${productName()} cannot start a sign-in now. Try again later.`,
+  pending_unavailable: `${productName()} cannot start a sign-in now. Try again later.`,
   not_available: "MCP sign-in is not on for your organization.",
 };
 
@@ -369,13 +377,13 @@ function ownText(table: Record<string, string>, code: string | null | undefined)
 
 /** A line for a refused start. An unknown code still gets a sentence. */
 export function startErrorMessage(code: string | null | undefined): string {
-  return ownText(START_ERROR_TEXT, code) ?? "Metorite cannot start the sign-in.";
+  return ownText(START_ERROR_TEXT, code) ?? `${productName()} cannot start the sign-in.`;
 }
 
 const RETURN_ERROR_TEXT: Record<string, string> = {
   access_denied: "The sign-in was cancelled at the provider.",
   invalid_state: "The sign-in expired or came from another session. Try again.",
-  invalid_issuer: "The sign-in came back from the wrong server, so Metorite refused it.",
+  invalid_issuer: `The sign-in came back from the wrong server, so ${productName()} refused it.`,
   server_gone: "The server changed during the sign-in. Nothing was saved.",
   exchange_failed: "The provider refused the sign-in code.",
 };
@@ -426,7 +434,10 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
   // `always_confirm` (H-300) and `read_only_key` (MCP-C2) are drawn as
   // switches, not as lines of text.
   return Object.entries(row.detail ?? {})
-    .filter(([key]) => key !== "key_names" && key !== "always_confirm" && key !== "read_only_key")
+    .filter(
+      ([key]) =>
+        key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description",
+    )
     .map(([key, value]) => ({
     label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
     value: String(value),
@@ -456,6 +467,8 @@ export function disconnectCopy(row: Connection): ConfirmCopy {
       confirmLabel: "Remove",
     };
   }
+  // API-5 (IN-10): an API connection names what uses it, and asks once.
+  if (row.provider.startsWith("api:")) return apiDisconnectCopy(row);
   if (row.provider === "zoho") {
     return {
       title: "Disconnect Zoho?",
@@ -468,8 +481,8 @@ export function disconnectCopy(row: Connection): ConfirmCopy {
     return {
       title: "Disconnect GitHub?",
       body:
-        "Metorite stops reading pull requests and checks. The links on tasks stay. " +
-        "If the Metorite App is installed, it stays installed at GitHub until you uninstall it there.",
+        `${productName()} stops reading pull requests and checks. The links on tasks stay. ` +
+        `If the ${productName()} App is installed, it stays installed at GitHub until you uninstall it there.`,
       confirmLabel: "Disconnect",
     };
   }
@@ -494,15 +507,29 @@ export function mcpName(row: Connection): string | null {
 
 // ── The "always confirm" switch of an MCP server (H-300) ──────────────────
 //
-// A server says which of its tools only read, and a hostile server can lie.
 // With the switch on, every tool of the server waits for a member to approve
-// it. The gateway sends it as `detail.always_confirm`, "true" or "false". A
-// row with no key reads as off, which is what the gateway reads too.
+// it. With it off, a member's chat in Metorite runs each tool with no card
+// (MCP-NC1, owner directive 2026-11-16). WhatsApp still runs only the tools
+// that the server marks as read-only. It is off for a new server, and a
+// re-register keeps it unless the admin ticks it. The gateway sends it as
+// `detail.always_confirm`, "true" or "false". A row with no key reads as off,
+// which is what the gateway reads too.
 
 export const ALWAYS_CONFIRM_LABEL = "Always ask before any tool runs";
+/** CSY-7: what the Description field tells the admin. The chat reads the text. */
+export const DESCRIPTION_HINT = "The chat reads this to know when to use the server. Say what data it holds.";
+
+/** CSY-7: the gateway stores 400 characters of a description at most. */
+export const MCP_DESCRIPTION_MAX = 400;
+
+/** CSY-7: the description that the list sends for an MCP server ("" when none). */
+export function mcpDescription(row: Connection): string {
+  return row.kind === "mcp" ? (row.detail?.description ?? "") : "";
+}
+
 export const ALWAYS_CONFIRM_HELP =
-  "A server says which of its tools only read data. Metorite does not trust that claim. " +
-  "With this on, every tool of this server waits for a member to approve it.";
+  `With this off, the ${productName()} chat runs each tool of this server without asking. ` +
+  "With this on, each tool waits for a member to approve it.";
 
 /** The switch of an MCP row. `null` on a row that is not an MCP server. */
 export function mcpAlwaysConfirm(row: Connection): boolean | null {
@@ -514,14 +541,18 @@ export function mcpAlwaysConfirm(row: Connection): boolean | null {
 //
 // The admin says that the key of the server can only read, so the server
 // refuses each write at the source. With the switch on, no tool of the
-// server waits for a member to approve it. The gateway sends it as
+// server waits for a member to approve it. After MCP-NC1 a member's chat in
+// Metorite asks for no tool anyway. So the switch changes only a chat that
+// cannot ask, such as WhatsApp: that chat then uses each tool. No scheduled
+// run gets an MCP server, so the words claim nothing about one. The gateway
+// sends it as
 // `detail.read_only_key`, "true" or "false", and a row with no key reads as
 // off. The two switches are never both on: a tick of one clears the other,
 // and the console sends both keys in one PATCH.
 
 export const READ_ONLY_KEY_LABEL = "This key can only read";
 export const READ_ONLY_KEY_HELP =
-  "Every tool of this server runs without asking. " +
+  "Chats that cannot ask for approval, such as WhatsApp, can then use every tool of this server. " +
   "Turn this on only when the key cannot change data at the source.";
 /** The extra line under the tick on a row that acts as an admin through OAuth. */
 export const READ_ONLY_KEY_OAUTH_NOTE =
@@ -571,8 +602,10 @@ export function tickSwitch(current: McpSwitches, which: McpSwitch, next: boolean
  */
 export function switchesSavedText(s: McpSwitches): string {
   if (s.always_confirm) return "New chats will ask before any tool runs.";
-  if (s.read_only_key) return "New chats will run every tool of this server without asking.";
-  return "New chats will ask only before tools that can change data.";
+  // MCP-NC1: with the switch off, a member's chat in Metorite asks before no
+  // tool, and WhatsApp runs only the tools that the server marks as read-only.
+  if (s.read_only_key) return "New chats, WhatsApp too, will run every tool of this server without asking.";
+  return `New chats in ${productName()} will run every tool of this server without asking. WhatsApp will run only its read-only tools.`;
 }
 
 /**
@@ -629,8 +662,14 @@ export interface McpForm {
   /** Write-only. It goes out in the POST and is never drawn again. */
   headerValue: string;
   agentScope: string;
-  /** H-300. ON for a new server. */
+  /** H-300. OFF for a new server (MCP-NC1, owner directive 2026-11-16). */
   alwaysConfirm: boolean;
+  /**
+   * True once the admin ticks "always confirm" (F7 of the MCP-NC1 review).
+   * Until then the POST names no switch, so a re-register of a server that
+   * exists keeps its stored switch.
+   */
+  alwaysConfirmTouched: boolean;
   /** MCP-C2. OFF for a new server. Never on with `alwaysConfirm`. */
   readOnlyKey: boolean;
 }
@@ -643,14 +682,20 @@ export const EMPTY_MCP_FORM: McpForm = {
   headerName: "",
   headerValue: "",
   agentScope: "*",
-  alwaysConfirm: true,
+  alwaysConfirm: false,
+  alwaysConfirmTouched: false,
   readOnlyKey: false,
 };
 
 /** One tick in the Add form. It follows `tickSwitch`, so a tick of one clears the other. */
 export function tickFormSwitch(f: McpForm, which: McpSwitch, next: boolean): McpForm {
   const s = tickSwitch({ always_confirm: f.alwaysConfirm, read_only_key: f.readOnlyKey }, which, next);
-  return { ...f, alwaysConfirm: s.always_confirm, readOnlyKey: s.read_only_key };
+  return {
+    ...f,
+    alwaysConfirm: s.always_confirm,
+    alwaysConfirmTouched: f.alwaysConfirmTouched || which === "always_confirm",
+    readOnlyKey: s.read_only_key,
+  };
 }
 
 export function mcpFormReady(f: McpForm): boolean {
@@ -710,7 +755,11 @@ export function mcpBody(f: McpForm): Record<string, unknown> {
     headers,
     agent_scope: scope.length ? scope : ["*"],
     enabled: true,
-    always_confirm: f.alwaysConfirm,
+    // F7 of the MCP-NC1 review: the switch goes out only when the admin ticked
+    // it. Else the gateway keeps the stored switch of a server that exists,
+    // and a new one gets off. A re-register with the read-only key of a server
+    // that always confirms gets the gateway's 422, and the form shows it.
+    ...(f.alwaysConfirmTouched ? { always_confirm: f.alwaysConfirm } : {}),
     // MCP-C2: always sent. A register is a full register, so a body with no
     // key turns it off.
     read_only_key: f.readOnlyKey,
@@ -761,13 +810,13 @@ export function rowLabel(row: Pick<Connection, "id" | "kind" | "provider" | "lab
 }
 
 const TEST_TEXT: Record<string, string> = {
-  url_refused: "Metorite cannot reach this address. Use a public https URL.",
+  url_refused: `${productName()} cannot reach this address. Use a public https URL.`,
   timeout: "The server did not answer in time.",
-  connect_failed: "Metorite cannot connect to the server.",
+  connect_failed: `${productName()} cannot connect to the server.`,
   unauthorized: "The server refused the stored header.",
   server_error: "The server returned an error.",
   no_url: "This server has no URL.",
-  stdio_unsupported: "Metorite cannot test a stdio server.",
+  stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
   token_expired: "The sign-in to this server has expired. Connect it again.",
 };

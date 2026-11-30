@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The client of the skill routes (STU-F2b). One thin layer over
  * `/api/studio/*`, the BFF proxy of the gateway `/studio` routes of F2a.
@@ -79,6 +81,22 @@ export function listSkills(): Promise<Reply<{ skills: Skill[] }>> {
   return send(() => fetch("/api/studio/skills", { cache: "no-store" }));
 }
 
+/**
+ * True when a skill of the member matches the *words* of a turn (task 3830).
+ * The gateway runs the matcher of the turn itself. It reads the org and the
+ * member from the session.
+ */
+export function matchSkill(words: string): Promise<Reply<{ matched: boolean }>> {
+  return send(() =>
+    fetch("/api/studio/skills/match", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ words }),
+      cache: "no-store",
+    }),
+  );
+}
+
 export function getSkill(id: string): Promise<Reply<{ skill: Skill; version: SkillVersion | null }>> {
   const key = encodeURIComponent(id);
   return send(() => fetch(`/api/studio/skills/${key}`, { cache: "no-store" }));
@@ -144,7 +162,7 @@ export function listCatalogActions(): Promise<Reply<{ actions: CatalogAction[] }
  */
 export const SKILLS_OFF_COPY = {
   message: "Skills are not open for your organization yet.",
-  hint: "Metorite turns them on for your organization soon. Your apps and workflows work as before.",
+  hint: `${productName()} turns them on for your organization soon. Your apps and workflows work as before.`,
 } as const;
 
 export type SkillsView =

@@ -15,7 +15,15 @@ The order is a score. Code owns time, and ``decide`` owns judgment::
   server matrix (``acb_common.priority``), as a level from 0 to 4, times 6.
   A signal with no task level weighs 0. A card with ``promise_due`` on it
   adds 10 (MD-3d, §5.9 item 8).
-* ``affinity`` is 0 until MD-9 builds it.
+* ``affinity`` is the member's own term for the main kind of the card (MD-9,
+  LOOP-4a, ``proactive_loop.md`` §7.2 P1): ``trunc((acted - not_useful) /
+  shown * 20)``, held between -20 and +20, and 0 for a kind shown fewer than
+  5 times in 30 days. :func:`affinity` is the formula. The counts come from
+  the one count read (``feed_decide._habits``), so only the state join adds
+  the term (``state.join``), beside fatigue, and only for an org in
+  ``MY_DAY_LEARN_ORGS``. With the org off, the term is 0. The join holds the
+  term of a needs card at 0 or more (P3), because :func:`order` cuts each app
+  by score before the group.
 * ``fatigue`` is -8 for each visit of the day with no act, to -24 at most
   (MD-2a). Only the state knows the visits, so the state join subtracts it
   (``state.join``), after the fold and before the order.
@@ -33,14 +41,24 @@ every kind folded into it (``most_urgent``). Two of the four rules of §7 apply 
 Rule 2 (a ``drop`` answer never hides a needs card) has no subject until
 MD-6a, and rule 4 (the order holds while the member reads) is the client's
 (MD-1b). Fence: ``tests/unit/test_feed_rank.py``.
+
+**A concern moves a card up** (PZ-57, ``personalization.md`` §20.1 item 3).
+:func:`by_concern` runs after :func:`order`, so the cut is already made and
+the set of cards stays the same. Inside its group and its seen band, a card
+whose title or why line holds a word of one of the member's concerns comes
+first. The rest keep their order. Code matches the words, and no model runs.
+The concerns come from ``assistant_profile.member_concerns``, the one reader.
+With no concern, the list is the list of :func:`order`. Fence:
+``tests/unit/test_concern_reads_no_access.py``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from acb_common.name_match import same_word, words
 from acb_common.priority import CELL_META
 from gateway.routes.shell.needs import (
     ASKING_NOTIFICATIONS,
@@ -57,6 +75,10 @@ GROUPS: tuple[str, ...] = ("now", "needs_you", "ready", "fyi", "later", "handled
 #: change here changes the order, and the seed must change with it.
 BASE: dict[str, int] = {
     # The needs kinds, in the needs feed's own order (KIND_ORDER).
+    # AO-2: the AI vendor alert of the operator org's admins. It gives no feed
+    # signal, so no card holds it today. The row keeps the needs order of
+    # KIND_ORDER, where it sits before `overdue`.
+    "provider_alert": 66,
     "overdue": 63,
     "approval": 59,
     "due_today": 55,
@@ -125,6 +147,13 @@ LATE_MAX = 20
 FATIGUE_PER_VISIT = 8
 FATIGUE_MAX = 24
 
+#: The affinity terms (§7, ``proactive_loop.md`` §7.2 P1): the share of acts
+#: less "Not useful", times 20, from -20 to +20. A kind shown fewer than 5
+#: times gets 0, because the prior is 0 until LOOP-7 (§7.4 there).
+AFFINITY_SCALE = 20
+AFFINITY_MAX = 20
+AFFINITY_MIN_SHOWN = 5
+
 #: The weight of one level (§7: "the level from 0 to 4, times 6").
 WEIGHT_STEP = 6
 #: The old path adds this for a promise on the card (§7, §5.9 item 8, MD-3d).
@@ -180,9 +209,30 @@ def weight(facts: dict[str, Any], kinds: Iterable[str] = ()) -> int:
     return level + (PROMISE_WEIGHT if "promise_due" in kinds else 0)
 
 
-def affinity(_facts: dict[str, Any]) -> int:
-    """0 until MD-9 learns from the member's acts."""
-    return 0
+def _count(counts: Mapping[str, Any], name: str) -> int:
+    value = counts.get(name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
+
+
+def affinity(counts: Mapping[str, Any] | None) -> int:
+    """The member's affinity for one kind, from its counts over 30 days
+    (``{"shown", "acted", "not_useful"}``, the shape of
+    ``feed_decide._habits``). P1 of ``proactive_loop.md`` §7.2:
+
+    ``trunc((acted - not_useful) / shown * 20)``, held between -20 and +20.
+    A kind shown fewer than 5 times gives 0, and so do no counts. Integer
+    arithmetic, so 5 shown, 0 acted and 3 "Not useful" give exactly -12.
+    """
+    if not counts:
+        return 0
+    shown = _count(counts, "shown")
+    if shown < AFFINITY_MIN_SHOWN:
+        return 0
+    net = (_count(counts, "acted") - _count(counts, "not_useful")) * AFFINITY_SCALE
+    value = abs(net) // shown  # the truncation toward 0
+    return max(-AFFINITY_MAX, min(AFFINITY_MAX, -value if net < 0 else value))
 
 
 def fatigue(visits: int) -> int:
@@ -192,11 +242,11 @@ def fatigue(visits: int) -> int:
 
 def score(kind: str, facts: dict[str, Any], urgent_at: Any, now: datetime,
           kinds: Iterable[str] = ()) -> int:
-    """The score with no state: base + urgency + weight + affinity. The
-    state join subtracts ``fatigue`` (``state.join``). ``kinds`` are every
-    kind on the card, for the promise term of ``weight``."""
-    return (base(kind) + urgency(kind, facts, urgent_at, now) + weight(facts, kinds)
-            + affinity(facts))
+    """The score with no state: base + urgency + weight. The state join adds
+    the member's ``affinity`` and subtracts ``fatigue`` (``state.join``),
+    because only the state knows the member. ``kinds`` are every kind on the
+    card, for the promise term of ``weight``."""
+    return base(kind) + urgency(kind, facts, urgent_at, now) + weight(facts, kinds)
 
 
 def _is_day(value: Any, today: date) -> bool:
@@ -215,8 +265,10 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     does."""
     if kind in ("overdue", "due_today", "approval", "needs_reply", "no_plan_yet",
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
-                "deal_close_passed", "agent_asks", "decision", "agent_questions"):
+                "deal_close_passed", "agent_asks", "decision", "agent_questions",
+                "provider_alert"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
+        # AO-2: an AI vendor alert waits on an admin of the operator org.
         return "needs_you"
     if kind == "unblocked":
         return "ready"
@@ -280,3 +332,58 @@ def order(cards: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
                   key=_sort_key)[:max(0, limit - len(own))]
     return sorted(own + rest, key=_sort_key)
 
+
+
+#: A word of a concern counts for a match only with this many letters or
+#: more (PZ-57). A shorter word ("of", "the", "due") matches too many cards.
+CONCERN_MIN_LETTERS = 4
+#: Common words of four letters or more that name no topic. A concern such
+#: as "watch the invoices from Acme" matches on "invoices" and "acme" only.
+CONCERN_STOP_WORDS = frozenset({
+    "about", "after", "again", "also", "always", "been", "before", "being", "does",
+    "from", "have", "into", "just", "keep", "like", "make", "more", "much", "need",
+    "only", "over", "some", "such", "than", "that", "their", "them", "then", "there",
+    "these", "they", "this", "those", "very", "want", "watch", "what", "when", "where",
+    "which", "while", "will", "with", "worry", "would", "your",
+})
+
+
+def concern_words(concerns: Iterable[str]) -> frozenset[str]:
+    """The words of *concerns* that may match a card (PZ-57): each word of
+    ``name_match.words`` with :data:`CONCERN_MIN_LETTERS` letters or more,
+    and not in :data:`CONCERN_STOP_WORDS`."""
+    out: set[str] = set()
+    for concern in concerns:
+        out.update(w for w in words(concern)
+                   if sum(ch.isalpha() for ch in w) >= CONCERN_MIN_LETTERS
+                   and w not in CONCERN_STOP_WORDS)
+    return frozenset(out)
+
+
+def matches_concern(card: Mapping[str, Any], topics: frozenset[str]) -> bool:
+    """True when a word of the card's title or why line is one of *topics*,
+    or its plural (``name_match.same_word``). A plain code match."""
+    if not topics:
+        return False
+    found = words(card.get("title")) + words(card.get("why"))
+    return any(same_word(topic, word) for topic in topics for word in found)
+
+
+def by_concern(cards: list[dict[str, Any]], concerns: Iterable[str]) -> list[dict[str, Any]]:
+    """The cards of :func:`order`, with each card that matches a concern
+    first inside its group and its seen band (PZ-57).
+
+    The same cards in, the same cards out: no card is added or removed, and
+    no card changes. The sort is stable, so the order of :func:`order` holds
+    among the matched cards and among the rest. With no concern word, the
+    answer is *cards* itself, so the bytes of the feed do not change."""
+    topics = concern_words(concerns)
+    if not topics:
+        return cards
+
+    def _key(card: dict[str, Any]) -> tuple[int, int, int]:
+        unseen = 0 if card.get("state", "new") == "new" else 1
+        return (GROUPS.index(card["group"]), unseen,
+                0 if matches_concern(card, topics) else 1)
+
+    return sorted(cards, key=_key)

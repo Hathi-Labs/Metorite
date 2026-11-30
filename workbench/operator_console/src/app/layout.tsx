@@ -3,10 +3,12 @@ import "./globals.css";
 
 import { DEFAULT_THEME, bootScript } from "@/lib/theme";
 import ProviderAlert from "./ProviderAlert";
+import { brand } from "@/lib/brand";
 
 export const metadata = {
-  title: "Metorite Operator Console",
-  description: "Staff-only customer management for Metorite.",
+  // AROH-3: the names come from the brand (`lib/brand.ts`).
+  title: brand().console_name,
+  description: `Staff-only customer management for ${brand().product_name}.`,
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

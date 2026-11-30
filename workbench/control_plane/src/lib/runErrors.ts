@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * What a failed chat turn says to the member: one stable code, and our words.
  *
@@ -42,6 +44,9 @@ export type RunErrorCode =
   | "run_restarted_steered"
   | "answer_in_other_account"
   | "too_many_runs"
+  | "ai_unavailable"
+  | "answered_once"
+  | "answered_by_you"
   | "unknown";
 
 export interface RunErrorWords {
@@ -61,7 +66,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   connection: {
     title: "Connection lost",
     body:
-      "Metorite lost its connection while answering. This usually happens when the app updates. " +
+      `${productName()} lost its connection while answering. This usually happens when the app updates. ` +
       "Your message is saved. Press Retry.",
     retry: true,
   },
@@ -94,7 +99,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   permission: {
     title: "Not allowed",
     body:
-      "Metorite refused this request. You may not have access to it, or your organization " +
+      `${productName()} refused this request. You may not have access to it, or your organization ` +
       "reached a spending limit. Ask an admin of your organization.",
     retry: false,
   },
@@ -118,7 +123,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   // A restart (incident 2026-10-09, `lib/chatRecovery.ts`). Three notices,
   // not errors: nothing is lost, and each one says what happens next.
   updating: {
-    title: "Metorite is updating",
+    title: `${productName()} is updating`,
     body: "Your message will send when it is back. You can also press Retry.",
     retry: true,
     tone: "notice",
@@ -131,9 +136,10 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
     action: "Continue",
   },
   // The chat sends the answer when it draws this notice, so the words say
-  // what HAS happened (owner report, 2026-10-13).
+  // what HAS happened (owner report, 2026-10-13). RESUME-3a (§4.12.4 item 5):
+  // only a card that cannot resume comes here now, and nothing restarted.
   run_restarted: {
-    title: "The assistant restarted",
+    title: "The chat had stopped waiting",
     body: "Your answer went to it as a new message.",
     retry: false,
     tone: "notice",
@@ -141,7 +147,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   // The resend met a live run, so it steered that run (#920, review of
   // #942). The server folded it into the reply that runs now.
   run_restarted_steered: {
-    title: "The assistant restarted",
+    title: "The chat had stopped waiting",
     body: "Your answer went into the current reply.",
     retry: false,
     tone: "notice",
@@ -170,9 +176,42 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
     tone: "notice",
     action: "Open activity",
   },
+  // AO-3 (incident 2026-11-17): the AI could not answer at all. The server
+  // names it when the Router answers 502 or 503 (every model refused, or it
+  // was down). Nothing of the member's is lost, so it draws as a notice, with
+  // the resting elephant (`AiRestingCardView`) and one "Try again". The words
+  // name no vendor, no tier and no credits: the member cannot act on those.
+  ai_unavailable: {
+    title: "The AI is taking a breather",
+    body:
+      "It cannot answer right now. This is on our side, not yours. " +
+      "Your message is saved, so try again in a few minutes.",
+    retry: true,
+    tone: "notice",
+    action: "Try again",
+  },
+  // HRD-16: a run already took an answer for this card, from another device
+  // or a double tap. The gateway refused the repeat with 409
+  // `answered_once`, and the chat sent nothing again. Nothing is lost, so the
+  // notice only informs (owner decision, 2026-11-23).
+  answered_once: {
+    title: "Someone already answered this",
+    body: "Your answer was not sent, because the question was already answered.",
+    retry: false,
+    tone: "notice",
+  },
+  // Task 4036: the run already took THIS member's answer, and the response
+  // to the first tap was lost. The words stay out of the composer, because a
+  // send of them would act twice. Nothing is lost, so the notice only informs.
+  answered_by_you: {
+    title: "You already answered this",
+    body: "Your answer was not sent again, because the assistant already has it.",
+    retry: false,
+    tone: "notice",
+  },
   unknown: {
     title: "Something went wrong",
-    body: "Metorite could not finish this answer. Press Retry. If it happens again, tell your admin.",
+    body: `${productName()} could not finish this answer. Press Retry. If it happens again, tell your admin.`,
     retry: true,
   },
 };
@@ -284,9 +323,11 @@ export function isRunErrorCode(v: unknown): v is RunErrorCode {
  * reached the executor (the gateway refused the request, or the route could
  * not reach it). `runErrors.test.ts` pins the same table.
  *
- * Two statuses differ on purpose, because here they come from the GATEWAY,
+ * Three statuses differ on purpose, because here they come from the GATEWAY,
  * not from the model. A 401 is the member's session (`signed_out`). A 404 is
- * a missing session or route, not a model that refused (`unknown`).
+ * a missing session or route, not a model that refused (`unknown`). A 502 or
+ * a 503 is the app itself, which is updating (`connection`). On the server
+ * the same statuses come from the AI Router (`ai_unavailable`, AO-3).
  */
 export function codeForStatus(status: number): RunErrorCode {
   if (status === 402) return "credits";

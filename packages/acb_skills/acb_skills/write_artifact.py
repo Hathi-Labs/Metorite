@@ -432,7 +432,7 @@ def announce_file(
         workspace_root=workspace_root,
         artifact=artifact,
         gateway_url=ctx.get("gateway_url", "http://127.0.0.1:8000"),
-        gateway_token=ctx.get("gateway_token", "sk-local-dev-change-me"),
+        gateway_token=ctx.get("gateway_token") or "",
     ))
     return workspace_file_url(session_id, rel)
 
@@ -710,7 +710,7 @@ async def _deliver(
             "modified_at": datetime.now(tz=UTC).isoformat(), "is_dir": False,
         },
         gateway_url=ctx.get("gateway_url", "http://127.0.0.1:8000"),
-        gateway_token=ctx.get("gateway_token", "sk-local-dev-change-me"),
+        gateway_token=ctx.get("gateway_token") or "",
     ))
     return {
         "path": rel, "size": len(data), "sha256": _sha256(data), "mime_type": mime,
@@ -778,38 +778,29 @@ async def write_artifact(
 ) -> dict:
     """Write a file to the agent's workspace and surface it in the UI file browser.
 
-    Call this any time you generate a document, report, script, spreadsheet,
-    PDF, image, or any other file that the operator should be able to view or
-    download from the Control Plane.
+    Call this for any file you make (a document, report, script, sheet, PDF
+    or image) that the operator can view or download.
 
-    Files are automatically placed in ``outputs/`` unless you specify
-    ``inputs/`` (user-provided files) or ``agent-data/`` (reference data).
-    In a chat of a shared agent, ``outputs/`` and ``inputs/`` are that chat's
-    own folders, so the returned ``path`` shows where the file went.
+    Files go in ``outputs/`` unless you specify ``inputs/`` (user-provided
+    files) or ``agent-data/`` (reference data). In a chat of a shared agent,
+    ``outputs/`` and ``inputs/`` are that chat's own folders, so the returned
+    ``path`` shows where the file went.
 
     The chat shows a card that opens and downloads the file. Name the file in
     your reply, and do not paste ``download_url``.
 
     Args:
-        path:     Relative file path, e.g. ``"summary.md"`` or
-                  ``"reports/q2_summary.md"``.  If the path does not start
-                  with ``inputs/``, ``outputs/``, or ``agent-data/``, it is
-                  automatically placed in ``outputs/``.
-                  Parent directories are created automatically.
-        content:  File content — either a ``str`` (written with *encoding*)
-                  or ``bytes`` (written as-is; set *encoding* to ``None``).
-        encoding: Text encoding for ``str`` content.  Default ``"utf-8"``.
-                  Pass ``None`` when *content* is already ``bytes``.
-        overwrite: By default (``False``) an existing file is **never**
-                  clobbered — the new file is written to a uniquified name
-                  (``report (1).md``) so originals/user uploads are preserved.
-                  Set ``True`` to deliberately replace the file in place.
+        path: Relative file path, e.g. ``"reports/q2.md"``. Parent folders
+              are created.
+        content: A ``str`` (written with *encoding*) or ``bytes`` (set
+              *encoding* to ``None``).
+        encoding: Text encoding for ``str`` content. Default ``"utf-8"``.
+        overwrite: ``False`` (the default) never replaces a file: the new
+              file takes a new name (``report (1).md``). ``True`` replaces it.
 
     Returns:
-        ``{"path": str, "size": int, "sha256": str, "download_url": str}``
-
-        ``path`` is the file *actually* written (which may be a uniquified
-        name if a file already existed and ``overwrite`` is off).
+        ``{"path", "size", "sha256", "download_url"}``. ``path`` is the file
+        actually written.
     """
     import asyncio
 
@@ -817,7 +808,7 @@ async def write_artifact(
     workspace_root = ctx.get("workspace_root")
     session_id = ctx.get("session_id")
     gateway_url = ctx.get("gateway_url", "http://127.0.0.1:8000")
-    gateway_token = ctx.get("gateway_token", "sk-local-dev-change-me")
+    gateway_token = ctx.get("gateway_token") or ""
 
     if not workspace_root:
         # H-201: fail closed. A frame with no run context writes nothing and
@@ -1095,7 +1086,7 @@ async def share_artifact(path: str) -> dict:
     workspace_root = ctx.get("workspace_root")
     session_id = ctx.get("session_id")
     gateway_url = ctx.get("gateway_url", "http://127.0.0.1:8000")
-    gateway_token = ctx.get("gateway_token", "sk-local-dev-change-me")
+    gateway_token = ctx.get("gateway_token") or ""
 
     if not workspace_root:
         return {"error": "No workspace is configured for this run.", "artifacts": []}
@@ -1258,6 +1249,11 @@ async def _notify(
     (``lib/artifactCards.ts``). A report file has its own ``report`` card
     (``reports.make_report``), so its files get no second card
     (``projects_ai_chat.md`` §14.10). Code passes it, never a tool argument.
+
+    *gateway_token* is the service token that the executor binds as ctx
+    ``gateway_token``. A caller with no such key passes ``""``, and the call
+    then goes with no ``Authorization`` header. No caller falls back to a
+    literal key, because the dev LLM key is not an identity (task 3847).
     """
     artifact_id = None
     if mirror_task is not None and _registry_on():
@@ -1302,8 +1298,10 @@ async def _notify(
     try:
         import httpx
 
+        # An empty token sends no Authorization header: ``Bearer `` is an
+        # illegal header value, and the gateway answers 401 (WS-24c).
         headers = {
-            "Authorization": f"Bearer {gateway_token}",
+            **({"Authorization": f"Bearer {gateway_token}"} if gateway_token else {}),
             "Content-Type": "application/json",
         }
 

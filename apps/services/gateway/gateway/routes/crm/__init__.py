@@ -35,6 +35,12 @@ touches the live Zoho tenant not at all. Its ``export/`` segment comes FIRST for
 the shadowing reason above: ``/crm/leads/export.csv`` would sit under
 ``/crm/leads/{record_id}``.
 
+``spreadsheet.py`` is DOC-6 (``chat_parity.md`` §DOC) — ``GET
+/crm/export/workbook.xlsx``, the Excel file of one or more queries, in the
+columns, groups and totals that the caller asks. It reads through the export
+and module list reads, writes nothing, and the chat's ``make_document`` (spreadsheet)
+calls it as the member.
+
 ``fields.py`` is WS-53 CRM-Q4 — ``GET /crm/fields/{entity}``, the field
 definitions that the sync and the field studio write. Read only. Since CRM-C4a,
 ``?layout=1`` returns the sections, the system fields and the custom fields.
@@ -48,6 +54,9 @@ holds the rules of the ``custom`` write path, which ``records.py`` calls.
 ``modules.py`` is WS-53 CRM-Q6b — ``GET /crm/modules`` and the read-only
 record routes of each mirrored generic Zoho module (``crm_module_records``).
 Its paths start with the literal ``modules/`` segment, so no route shadows it.
+For an org on ``CRM_MODULE_FIND_ORGS`` (CRM-Q34-7), ``q`` on the record list
+and on a module total finds across the module, through the one predicate of
+``field_sql.find_where``.
 
 ``field_rules.py`` is WS-53 CRM-Q7a — ``GET``, ``POST`` and ``PATCH`` on
 ``/crm/field-rules``, the Field map of the mirror. Admin only, behind
@@ -167,6 +176,7 @@ from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401
+from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
@@ -174,11 +184,13 @@ from gateway.routes.crm import records as _records  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401
 from gateway.routes.crm import rules as _rules  # noqa: F401
 from gateway.routes.crm import settings as _settings  # noqa: F401
+from gateway.routes.crm import spreadsheet as _spreadsheet  # noqa: F401
 from gateway.routes.crm import stage_metadata as _stage_metadata  # noqa: F401
 from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
+from gateway.routes.crm import verified_queries as _verified_queries  # noqa: F401
 from gateway.routes.crm import views as _views  # noqa: F401
 from gateway.routes.crm.core import router
 

@@ -320,6 +320,191 @@ def test_sw7_a_call_with_no_session_signs_the_string_of_before():
     assert write.split("\n")[-2:] == ["N" * 22, "session:" + SESSION]
 
 
+# ── EA-3c-5: the key of each carrier of a 2026-07-28 request (§12.5a) ──────
+#
+# The REAL edge sends a 2026-07-28 call into the stand-in gateway above, so
+# the REAL branch 0 checks the signature and reads the key. Mutations (R7),
+# each red here: E1 and E2 of ``test_mcp_edge_session.py`` (the key of a
+# carrier is lost), and ``gateway_client.signed_request_headers``: drop
+# ``session=session`` from the signed string, so branch 0 refuses (S-G2).
+
+ISSUER_26 = "https://mcp.metorite.com"
+RESOURCE_26 = ISSUER_26 + "/mcp"
+TOKEN_26 = "ea3c5-signing-token"
+
+
+class _Recorder:
+    """The stand-in gateway, and each request and answer that passed it."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[dict[str, str], dict]] = []
+
+    async def __call__(self, scope, receive, send) -> None:
+        import json
+
+        if scope["type"] != "http":
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                   for k, v in scope["headers"]}
+        chunks: list[bytes] = []
+
+        async def _send(message) -> None:
+            if message["type"] == "http.response.body":
+                chunks.append(message.get("body", b""))
+            await send(message)
+
+        await _app()(scope, receive, _send)
+        try:
+            body = json.loads(b"".join(chunks) or b"{}")
+        except ValueError:
+            body = {}
+        self.seen.append((headers, body if isinstance(body, dict) else {}))
+
+
+@pytest.fixture
+def edge26(world, monkeypatch):
+    """The real edge app of a 2026-07-28 client of CONN, with both flags on,
+    whose gateway is the stand-in gateway with the real branch 0."""
+    from datetime import UTC, datetime, timedelta
+
+    from acb_auth.agent_tokens import TokenLookup
+    from agent_edge import gateway_client
+
+    found = TokenLookup(
+        connection_id=CONN, organization_id=ORG_A, kind="access",
+        client_id="https://client.example/meta.json", resource=RESOURCE_26,
+        scope="projects:read", expires_at=datetime.now(UTC) + timedelta(hours=1),
+        scopes=("projects:read",), client_origin=ORIGIN)
+
+    async def lookup(raw: str, *, kind: str = "access"):
+        return found if raw == TOKEN_26 else None
+
+    monkeypatch.setattr(agent_tokens, "lookup_token", lookup)
+    settings = get_settings()
+    for name, value in (("agent_access_orgs", "*"), ("agent_issuer", ISSUER_26),
+                        ("agent_resource", RESOURCE_26),
+                        ("agent_edge_gateway_url", "http://gateway"),
+                        ("agent_mcp_2026_enabled", True),
+                        ("agent_mcp_sessions_enabled", True)):
+        monkeypatch.setattr(settings, name, value)
+    recorder = _Recorder()
+    with gateway_client.use_transport(httpx.ASGITransport(app=recorder)):
+        yield recorder
+
+
+async def _edge_call26(arguments: dict, header: str | None = None) -> dict:
+    import json
+
+    from agent_edge import app as edge_app_module
+    from agent_edge import mcp
+
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "get_task" if arguments else "open_session", "arguments": arguments,
+        "_meta": {mcp.META_VERSION_KEY: mcp.STATELESS_VERSION}}}
+    headers = {"authorization": f"Bearer {TOKEN_26}", "content-type": "application/json",
+               "mcp-protocol-version": mcp.STATELESS_VERSION, "mcp-method": "tools/call",
+               "mcp-name": message["params"]["name"]}
+    if header is not None:
+        headers[mcp.CLIENT_SESSION_HEADER] = header
+
+    async def _go() -> httpx.Response:
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+                base_url=ISSUER_26) as client:
+            return await client.post("/mcp", content=json.dumps(message), headers=headers)
+
+    r = await asyncio.create_task(_go())
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+@pytest.mark.parametrize("carrier", ["header", "handle"])
+async def test_ea3c5_each_carrier_signs_session_key_as_the_last_line(edge26, carrier):
+    """The signed string of the edge ends ``session:<key>`` for the key of
+    each carrier, and the REAL branch 0 puts that key in the agent scope."""
+    task_id = TASK.rsplit("/", 1)[1]
+    if carrier == "header":
+        key = SESSION
+        await _edge_call26({"task_id": task_id}, header=key)
+    else:
+        opened = await _edge_call26({})
+        handle = opened["structuredContent"]["session"]
+        assert not edge26.seen, "open_session makes no gateway call"
+        key = str(agent_signing.read_mcp_session(handle, CONN, [KEY]))
+        await _edge_call26({"task_id": task_id, "session": handle})
+    headers, answer = next((h, b) for h, b in edge26.seen if b.get("agent"))
+    assert headers["x-agent-session"] == key
+    canonical = agent_signing.canonical_string(
+        timestamp=headers[agent_signing.HEADER_TIMESTAMP.lower()], organization_id=ORG_A,
+        connection_id=CONN, actor_via=headers[agent_signing.HEADER_ACTOR_VIA.lower()],
+        method="GET", path=TASK, session=key)
+    assert canonical.split("\n")[-1] == "session:" + key
+    assert agent_signing.verify(headers[agent_signing.HEADER_SIGNATURE.lower()],
+                                canonical, {agent_signing.key_id(KEY): KEY})
+    assert answer["agent"]["session_key"] == key
+    assert answer["email"] == MEMBER
+
+
+async def test_ea3c5_no_carrier_signs_no_session_line(edge26):
+    await _edge_call26({"task_id": TASK.rsplit("/", 1)[1]})
+    headers, answer = next((h, b) for h, b in edge26.seen if b.get("agent"))
+    assert "x-agent-session" not in headers
+    assert answer["agent"]["session_key"] is None
+
+
+# ── MCP-P1b-2: the signed approval of a door write (spec §19.12, AD-6) ──────
+
+APPROVAL = "5f2b8c1e-3d4a-4b6c-8e9f-0a1b2c3d4e5f"
+
+
+def test_p1b2_a_call_with_no_approval_signs_the_string_of_before():
+    """AD-6. No approval, no line: the string is byte for byte the one of
+    before MCP-P1b-2. With an approval, the line ``approval:<id>`` follows
+    the nonce and the session line, in that fixed order. Mutation: put the
+    approval line before the session line, and this test fails."""
+    base = dict(timestamp="1", organization_id=ORG_A, connection_id=CONN,
+                actor_via=VIA, method="POST", path=TASK, nonce="N" * 22)
+    plain = agent_signing.canonical_string(**base)
+    assert len(plain.split("\n")) == 9
+    approved = agent_signing.canonical_string(**base, approval=APPROVAL)
+    assert approved == plain + "\napproval:" + APPROVAL
+    both = agent_signing.canonical_string(**base, session=SESSION, approval=APPROVAL)
+    assert both.split("\n")[-3:] == ["N" * 22, "session:" + SESSION, "approval:" + APPROVAL]
+
+
+@pytest.mark.parametrize("bad", [
+    APPROVAL.upper(), APPROVAL.replace("-", ""), APPROVAL + "\n", "", "x" * 36,
+    "{" + APPROVAL + "}",
+])
+def test_p1b2_an_approval_of_another_shape_cannot_sign(bad):
+    """AD-6. An approval is a request id in ONE shape, the lower-case UUID,
+    so one request id has one signed line. A GET carries none."""
+    base = dict(timestamp="1", organization_id=ORG_A, connection_id=CONN,
+                actor_via=VIA, method="POST", path=TASK, nonce="N" * 22)
+    assert not agent_signing.approval_is_well_formed(bad)
+    with pytest.raises(ValueError):
+        agent_signing.canonical_string(**base, approval=bad)
+    with pytest.raises(ValueError):
+        agent_signing.canonical_string(**{**base, "method": "GET", "nonce": None},
+                                       approval=APPROVAL)
+
+
+def test_p1b2_the_edge_helper_sends_the_approval_it_signs():
+    headers = agent_signing.signed_headers(
+        "k" * 40, organization_id=ORG_A, connection_id=CONN, actor_via=VIA,
+        method="POST", path=TASK, body=b"{}", approval=APPROVAL)
+    assert headers[agent_signing.HEADER_APPROVAL] == APPROVAL
+    canonical = agent_signing.canonical_string(
+        timestamp=headers[agent_signing.HEADER_TIMESTAMP], organization_id=ORG_A,
+        connection_id=CONN, actor_via=VIA, method="POST", path=TASK, body=b"{}",
+        nonce=headers[agent_signing.HEADER_NONCE], approval=APPROVAL)
+    assert agent_signing.verify(headers[agent_signing.HEADER_SIGNATURE], canonical,
+                                {agent_signing.key_id("k" * 40): "k" * 40})
+    assert agent_signing.HEADER_APPROVAL not in agent_signing.signed_headers(
+        "k" * 40, organization_id=ORG_A, connection_id=CONN, actor_via=VIA,
+        method="POST", path=TASK, body=b"{}")
+
+
 async def test_the_query_is_signed_in_its_sorted_form(world):
     r = await _get("/projects/tasks", "q=abc&page_size=5&page=2")
     assert r.status_code == 200, r.text

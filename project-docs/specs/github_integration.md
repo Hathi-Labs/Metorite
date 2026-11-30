@@ -23,13 +23,15 @@ The owner decided G-1 to G-9 on 2026-10-18 (§3). No owner question is open (§2
 
 **Not in scope:**
 
-- **A write to GitHub.** The App asks for read permissions only (§13.2). It posts no comment, no check and no status. A later slice that needs a write names its permission and its reason first.
+- **A write to GitHub.** The App asks for read permissions, and one write: Issues (§13.2, SF-6). GH-0 to GH-8 post no comment, no check and no status. SF-8 posts the issue comment. A later slice that needs a write names its permission and its reason first.
 - **More than one installation for each organization.** One org maps to one installation in v1. The unique index of `integration_connections` already allows one `github` row for each org (§9.3). The owner confirmed this rule on 2026-10-18 (G-6).
 - **User-to-server tokens for a session.** WS-56 (`external_agent_dispatch.md` D-DX-2) proposes them. This App is the App that WS-56 would use, and its manifest already names a callback URL. This spec uses a user token only once, to check an installation (§7.3), and keeps none.
 - **GitLab and Bitbucket.** `task_references.md` reads only GitHub, and so does this spec.
 - **Issues.** The webhook reads pull requests and checks. An issue reference keeps the lazy read of TR-1.
 - **A status move other than to Done.** No move to in review on open, and never a move to cancelled. The agent routine moves to in review itself (EA3-39 item 5).
 - **A change to `link_from_text`.** The lazy text links of TR-5 stay as they are (G-3).
+
+**D237 (2026-11-29) opens two of these, for issues only.** `software_factory.md` §4 adds the Issues permission, the `issues` event and one status comment for each step (SF-6 to SF-8). It also adds Dependabot alerts, read only (SF-22). The rules of this section still hold for pull requests and checks.
 
 ## 3. The owner decisions (2026-10-18)
 
@@ -435,6 +437,8 @@ On `pull_request` `opened`, `reopened`, `edited`, `synchronize` and `ready_for_r
 
 A `pull_request` `closed` event, merged or not, or a poll read or a lazy read (§11) that writes `merged` or `closed`. A close without a merge can still finish a task whose other pull request merged earlier (§12.3 step 4). `github_merge.on_merged(db, org, ref, merged_at, merged_by)` runs in the bound tenant, in the transaction of the write. `github_sync.apply_pull_request` is the one caller (§8.6). A refused read past the bound of step 4 calls `github_merge.on_unblocked` for the tasks of that reference.
 
+**The numbers of the task (SW-27c2).** For a write INTO `merged` only, `apply_pull_request` also calls `github_sync.mark_reservations_used`, before `on_merged` and apart from it. It marks the task's project-sequence numbers used, when they are still `reserved` and were reserved at or before the merge (`agent_coordination.md` SW-27). It runs even for a task that the steps of §12.3 skip. Like §12, it covers an org on the App only: the token path of TR-1 marks no number. Fence: `test_sequence_merge_r8.py`.
+
 ### 12.2 The agent-worked rule
 
 A task is **agent-worked** at time `T` when either of these rows exists, with `created_at < T`:
@@ -449,6 +453,7 @@ A task is **agent-worked** at time `T` when either of these rows exists, with `c
 For each task with a `pull_request` reference to the merged pull request:
 
 1. **Skip a closed or held task.** Skip when the task is archived, or its status category is `completed`, `cancelled` or `triage`.
+   Also skip a task of the project `TOOL_FAILURE_PROJECT_ID` in the org `TOOL_FAILURE_ORG_ID`, while `TOOL_FAILURE_TASKS` is on. The failure sync job is the one closer of that project (`tool_failure_log.md` §7.5, TOF-2e).
 2. **Skip a task that people run.** Skip when `agent_worked.reason` is None.
 3. **Skip a task that a person took back.** Look at the newest `status_change` row of the task. Skip when all three are true:
    - its `meta.via` is absent, or does not start with `mcp:` and is not `github`. A move through the in-product chat carries `chat:projects-assistant` (`skill_projects/client.py:52`), and it is a person's move.
@@ -513,9 +518,11 @@ An open agent run on the task stays open. The agent finishes it. Nothing moves a
 | Checks | read | `check_suite` and `check_run` events and `GET …/check-runs` |
 | Commit statuses | read | `status` events and `GET …/status` |
 | Members (organization) | read | `GET /user/memberships/orgs/{org}` for the admin check of §7.3 step 7. Only a user token uses it |
+| Issues | write | SF-8 posts one status comment for each step and closes the issue on Live. Added by SF-6 (task 4313), D237 |
+| Dependabot alerts (`vulnerability_alerts`) | read | The factory reads the open security alerts of a repository. Added by SF-6 (task 4313), D237 |
 | Contents | none | Not needed (G-9). `GET …/pulls/{n}` works with Pull requests (read) (§4.2 fact 12) |
 
-No permission is `write`. GitHub lists `GET /user/memberships/orgs/{org}` under Members (read), for user tokens only (<https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps>). The App subscribes to `pull_request`, `check_suite`, `check_run` and `status`. The two installation events need no subscription.
+One permission is `write`: Issues, for the SF-8 write-back (D237). Every other permission is read. GitHub lists `GET /user/memberships/orgs/{org}` under Members (read), for user tokens only (<https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps>). The App subscribes to `pull_request`, `check_suite`, `check_run`, `status` and `issues`. The `issues` event is added by SF-6 (task 4313), D237. The two installation events need no subscription.
 
 ### 13.3 R5, item by item
 

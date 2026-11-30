@@ -11,6 +11,7 @@ import SignOutNotice from "@/components/SignOutNotice";
 import { OTP_EMAIL_STORAGE_KEY, canonicalOtpIdentifier } from "@/lib/emailOtp";
 
 import { signInErrorMessage } from "./errorCopy";
+import { productName } from "@/lib/brand";
 
 function Form({ providers }: { providers: ConfiguredProvider[] }) {
   const searchParams = useSearchParams();
@@ -24,12 +25,17 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
   // INPUT here on purpose and that is not an R11 breach — it is not trusted as
   // identity; ownership is proven by the code round-trip, and the SESSION email
   // is Auth.js's verified value (`auth.ts`'s jwt callback), never this field.
-  const [email, setEmail] = useState("");
+  // OB-0c (task 1340): the invite email links here with `?email=<address>`.
+  // It is a prefill and nothing more, as the field above is. Cut at a length no
+  // address passes, so a long value costs nothing.
+  const [email, setEmail] = useState(() =>
+    (searchParams.get("email") ?? "").trim().slice(0, 254),
+  );
 
   return (
     <div className="flex min-h-screen items-center justify-center p-10">
       <div className="w-full max-w-sm rounded-lg border border-border bg-card p-8 text-center">
-        <h1 className="text-xl font-semibold">{adding ? "Add another account" : "Metorite"}</h1>
+        <h1 className="text-xl font-semibold">{adding ? "Add another account" : productName()}</h1>
         <p className="mt-2 text-sm text-muted-foreground">
           {adding
             ? "Sign in with another work account. Your other accounts stay signed in."
@@ -139,7 +145,7 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
             their organization; anyone else lands on the explicit chooser
             (AccessGate's org-less arm), never silently in a create form. */}
         <p className="mt-6 text-xs text-muted-foreground">
-          New to Metorite? If your company already uses it, ask your admin to
+          New to {productName()}? If your company already uses it, ask your admin to
           invite your email — then just sign in. Otherwise you can create a
           new organization after signing in.
         </p>

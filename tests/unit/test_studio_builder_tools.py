@@ -529,6 +529,25 @@ async def test_list_actions_filters_by_id_and_title_and_hides_the_schema(catalog
     assert out["total"] == 2 and out["shown"] == 2
 
 
+async def test_list_actions_leaves_out_the_chat_tool_rows(monkeypatch) -> None:
+    """TOF-1e (TOF-1a, "Before the flip" item 3): a ``tool`` row is a chat tool
+    for a skill, and an app cannot use it. The page, its total and the query
+    skip it. Mutation: drop the filter of ``studio_list_actions`` → red."""
+    rows = [*ROWS, {"id": "tool:create_lead", "title": "Create lead", "class": "C",
+                    "source": "tool", "connection": None, "input_schema": None}]
+    _serve(monkeypatch, body={"actions": rows})
+    out = await st.studio_list_actions()
+    assert [r["id"] for r in out["actions"]] == ["tasks.create", "tasks.list",
+                                                 "integration:slack.post"]
+    assert out["total"] == 3
+    assert (await st.studio_list_actions("lead"))["actions"] == []
+    # P1 of the review: the skill flow keeps the rows, or a skill could not hold one.
+    both = await st.studio_list_actions(for_skill=True)
+    assert [r["id"] for r in both["actions"]][-1] == "tool:create_lead" and both["total"] == 4
+    assert [r["id"] for r in (await st.studio_list_actions("lead", for_skill=True))["actions"]] == [
+        "tool:create_lead"]
+
+
 async def test_list_actions_is_capped(monkeypatch) -> None:
     rows = [{"id": f"a.op{i}", "title": "t", "class": "A"} for i in range(80)]
     _serve(monkeypatch, body={"actions": rows})
@@ -592,6 +611,21 @@ def test_the_skill_list_is_read_only_and_the_other_two_write_and_all_are_closed_
     assert hints["studio_skill_save"]["read_only"] is False
     assert hints["studio_skill_state"]["read_only"] is False
     assert all(h["open_world"] is False for h in hints.values())
+
+
+def test_the_view_tool_takes_no_identity_and_is_a_closed_world_write() -> None:
+    """STU-AF10b-3: the one tool of the pack studio-views takes no identity
+    argument, and it is annotated as a write. Mutation: add a ``member`` or
+    ``organization_id`` parameter, or mark it read only -> red."""
+    identity = {"organization_id", "org_id", "organization", "org", "tenant", "tenant_id",
+                "member", "member_email", "user", "user_email", "email", "actor", "as_user",
+                "owner", "owner_email", "visibility", "confirm", "confirmed"}
+    assert [fn.__name__ for fn in st.STUDIO_VIEW_TOOLS] == ["studio_view_manage"]
+    for fn in st.STUDIO_VIEW_TOOLS:
+        assert not set(inspect.signature(fn).parameters) & identity, fn.__name__
+        assert inspect.iscoroutinefunction(fn)
+        hints = fn.__tool_risk__
+        assert hints["read_only"] is False and hints["open_world"] is False, fn.__name__
 
 
 # -- the fence: no studio module runs code -----------------------------------

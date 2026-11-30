@@ -59,7 +59,9 @@ refuses the rest (403). The publisher and the owner cannot approve (403,
 PKG-Q10). A version that nobody asked for (``auto``), another org and an id
 that names nothing get 404, so a holder learns nothing of a private package.
 Another state is 409 ``review_conflict``. The store writes the audit row in
-the same transaction. No chat twin yet (J2b-3).
+the same transaction. The chat twins of these four routes are J2b-3a
+(``studio_tools.studio_request_approval``, ``studio_list_approvals``,
+``studio_approve`` and ``studio_reject``). The twin of a share is J2b-3b.
 
 **The read of a member who is not the owner (WS-STU J2a).** ``GET
 /packages/{id}`` reads the owner first, and that answer does not change.
@@ -248,8 +250,9 @@ it. The answer is 200 ``{removed: bool}``, and ``false`` is no error.
 
 **The answers.** 422 holds ``{message, errors: [{path, message}]}`` with at
 most :data:`MAX_PROBLEMS` errors. 409 holds ``{code, message, ...}``:
-``package_exists`` and ``package_limit`` at create, and ``objects_out_of_sync``
-with ``problems`` at publish. 503 ``catalog_unavailable`` and ``store_busy``
+``package_exists`` and ``package_limit`` at create, ``objects_out_of_sync``
+with ``problems`` at publish, and ``sandbox_tool_publish_refused`` at a
+publish of a stored tool (SBX-5b1). 503 ``catalog_unavailable`` and ``store_busy``
 (with ``Retry-After``) are the two waits that a retry can fix.
 
 **The audit.** A publish writes its ``app_audit`` row inside the store
@@ -356,16 +359,17 @@ from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.studio import actions, flags, invoke
+from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
+from gateway.studio import catalog as studio_catalog
 from gateway.studio import objects_store
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
            "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
-           "OWNER_ACTIVE", "VERSIONS_PAGE", "router"]
+           "OWNER_ACTIVE", "SANDBOX_TOOL_PUBLISH_REFUSED", "VERSIONS_PAGE", "router"]
 
 _log = get_logger("gateway.studio.packages")
 
@@ -414,6 +418,9 @@ CATALOG_UNAVAILABLE = "catalog_unavailable"
 STORE_BUSY = "store_busy"
 BODY_TOO_LARGE = "body_too_large"
 DRAFT_CHANGED = "draft_changed"
+#: The 409 of a plain publish of a stored tool (SBX-5b1, ``agent_sandbox.md``
+#: §12.6 decision 12). The store raises ``ToolPublishRefused``.
+SANDBOX_TOOL_PUBLISH_REFUSED = "sandbox_tool_publish_refused"
 #: The origin of a publish from chat (PKG-12). The chat tool sends it.
 ORIGIN_CHAT = "chat"
 #: The origin of a publish with no ``origin`` in its body: the Studio IDE.
@@ -559,6 +566,9 @@ def _store_errors() -> Iterator[None]:
     except store.DraftChanged as exc:
         raise HTTPException(status_code=409, detail={
             "code": DRAFT_CHANGED, "message": str(exc)}) from None
+    except store.ToolPublishRefused as exc:
+        raise HTTPException(status_code=409, detail={
+            "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
     except objects_store.StoreBusy as exc:
         raise HTTPException(
             status_code=503, detail={"code": STORE_BUSY, "message": str(exc)},
@@ -621,14 +631,13 @@ async def _require_owned(member: str, pid: str) -> None:
 
 async def _catalog() -> dict[str, str]:
     """The catalog as ``{id: class}``, for the publish check. It opens its own
-    session, so the caller runs it BEFORE the store session. A failure is 503."""
+    session, so the caller runs it BEFORE the store session. A failure is 503.
+    The loader is ``gateway/studio/catalog.py`` (SBX-5b3, §12.6 decision 18)."""
     try:
-        rows = await actions.catalog_rows()
-    except Exception as exc:
-        _log.warning("studio.packages.catalog_failed", error=type(exc).__name__)
+        return await studio_catalog.load_catalog()
+    except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
-    return {str(r["id"]): str(r["class"]) for r in rows}
 
 
 def _package_out(package: store.Package, *, manifest: bool = True) -> dict[str, Any]:

@@ -27,12 +27,13 @@ import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
 import { useEffect, useState } from "react";
 
-import { MetoriteMark } from "@/components/MetoriteMark";
+import { ProductMark } from "@/components/ProductMark";
 import {
   type OrgBranding,
   lockup,
   logoBoxWidth,
   readCachedBranding,
+  safeLocalStorage,
   writeCachedBranding,
 } from "@/lib/orgBranding";
 import { useLogoMark } from "@/lib/logoMark";
@@ -66,10 +67,8 @@ export function invalidateOrgBranding(next?: OrgBranding): void {
 
 const listeners = new Set<(b: OrgBranding | null) => void>();
 
-/** `undefined` on the server — every storage helper is written to accept that. */
-function storage(): Storage | undefined {
-  return typeof window === "undefined" ? undefined : window.localStorage;
-}
+/** `undefined` on the server or when storage is blocked (H-206). */
+const storage = safeLocalStorage;
 
 export function useOrgBranding(): OrgBranding | null {
   const [branding, setBranding] = useState<OrgBranding | null>(cached);
@@ -337,7 +336,7 @@ export function BrandMark({
 function OurMark({ height, mode }: { height: number; mode?: "light" | "dark" }) {
   return (
     <span data-our-mark="" className="flex shrink-0 items-center justify-center" style={{ height, width: height }}>
-      <MetoriteMark size={Math.round(height * 0.86)} mode={mode} />
+      <ProductMark size={Math.round(height * 0.86)} mode={mode} />
     </span>
   );
 }

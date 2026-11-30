@@ -42,8 +42,9 @@ This module is the ONE owner of the rules below. Do not copy them:
   first, before any delete (G3). :func:`remove_older_chunk` then deletes the
   ``email_executed_rules`` rows of up to 1,000 messages, and then those
   messages. It returns the threads of the messages that it deleted. The
-  attachment rows and the embeddings cascade. The rules, the learned
-  patterns, the rule guidance, the senders, the contacts and the Mem0
+  attachment rows, the embeddings and the ``email_insights`` rows cascade
+  (migration 231 gives ``message_id`` ``ON DELETE CASCADE``). The rules,
+  the learned patterns, the rule guidance, the senders, the contacts and the Mem0
   memories stay. No Mem0 key names one mail. The last steps are
   :func:`delete_empty_thread_status`, :func:`delete_orphan_ai_drafts` (G5),
   the meter and :func:`end_limit_phase` (G4).
@@ -150,7 +151,9 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: count of it would grow each mailbox after the backfill, and a mailbox near
 #: its limit would lose older mail with no change by the member. The R8 fence
 #: reads this tuple too, so a new column must go in one of the two lists.
-MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts",)
+#: LOOP-19 (migration 496) added ``attachment_names``, a copy of the file names
+#: that ``email_attachments`` holds and the meter counts there already.
+MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts", "attachment_names")
 ATTACHMENT_COLUMNS: tuple[str, ...] = (
     "filename", "mime_type", "provider_attachment_id", "download_url",
     "storage_path",

@@ -28,14 +28,15 @@ Sub-agents have no Metorite tools, so you post for them.
 
 | Step | Call |
 |---|---|
-| 1 Select | `my_work`. For a waiting run, `get_agent_run` first. Then `claim_task`, then `get_task_context`, and post one `post_agent_activity` thought: the slice, the tier and the plan |
-| Every dispatch and report | A `post_agent_activity` thought on each open run: who runs, on what, and how long you expect to wait. A run with no line for 5 minutes shows idle |
+| 1 Select | `my_work`. For a waiting run, `get_agent_run` first. Then `claim_task` (send `agent_label`, `host`, `host_kind`, `model` and `role`), then `get_task_context`, and post one `post_agent_activity` thought: the slice, the tier and the plan |
+| Every dispatch and report | A `post_agent_activity` thought on each open run: who runs, on what, and how long you expect to wait. A run with no line for 5 minutes shows idle. When you dispatch a lane, hold an open run on a coordination task of your own. Put its run id in the hand-off. A lane passes that id as `dispatched_by` on its claim (SW-108). A server that does not know the input refuses the claim. Then claim again without it |
 | Before a wait of more than 2 minutes | While your own sub-agents work, post a thought at least once a minute. The run stays working, so set no wait. Only for CI, a deploy, a review or a person, or an external agent, post a `post_agent_activity` thought with `waiting: {on, until_minutes, note}`. `on` is `ci`, `review`, `deploy`, `member` or `agent`. `until_minutes` is 1 to 120. The run then shows waiting, not idle, until the time ends or your next line. A wait on a person for longer than 120 minutes is a question (`ask_on_task`) |
 | 3 Branch | Push the branch at its first commit. `add_task_reference` with the branch URL |
 | 4b Preview | `post_agent_activity` as a `response`, then `ask_on_task`. Read the answer with `get_agent_run` and `after` set to the question's seq. Do not report `AWAITING-OWNER` before that read. If the owner answers in chat and not on the task, record the answer with `record_outside_decision` before you go on |
-| 7 Land | The task URL goes in the PR body. `add_task_reference` with the PR URL. `set_task_status` to review if the project has a review status. After the merge, `set_task_status` to done, then `finish_agent_run` with what shipped and what is left. For a hand-over (LOW or STANDARD), comment the hand-over and post a `waiting: {on: ci}` thought before the wait. The bot's `DONE` line is the merge |
+| 7 Land | The task URL goes in the PR body. The hook `pr-task-url.mjs` reminds you when the PR body has none (SW-19c). `add_task_reference` with the PR URL. `set_task_status` to review if the project has a review status. After the merge, `set_task_status` to done, then `finish_agent_run` with what shipped and what is left. For a hand-over (LOW or STANDARD), comment the hand-over and post a `waiting: {on: ci}` thought before the wait. The bot's `DONE` line is the merge. A task of the project "Tool failures" goes to review after the merge, never to done. Its sync job closes it (`tool_failure_log.md` §7.5) |
 | A test run in the background | Cap it. Run `affected_tests.py --run`, which drops the known hangers and sets a 600 s timeout for each test. A wait of more than 45 minutes with no new output is a stall. Stop the wait, report it with `post_agent_activity` as an `error`, and find the hung test (CIV-15) |
 | Stop early | `release_task`, after a comment that says what is done, what is left and the next step |
+| A job outside the session (SW-116b) | Keep the run id that `claim_task` or `start_agent_run` gave you. Put `METORITE_RUN_ID=<run id>` before each run of `scripts/ci_local.sh`, `scripts/gh_checks.sh <PR>` and `scripts/hand_over.sh`. The Bash tool keeps no export from one call to the next. Each script then shows its job under your run on the Agents map. With no run id, a script reports nothing. A failed report never changes the result of the script |
 | A new spec slice | `create_task` for each new slice row, in Backlog, under the epic. Write the number in the row |
 
 ## The cycle
@@ -281,7 +282,8 @@ step, dispatch `diff-reviewer` on item 8 only (1d).
 - `RELEASE_HOLD` stops the slot releases only. Set it to `1` to hold the
   release of each slot until you clear it. `specs/staging_and_daily_release.md` owns the design.
 - Watch the job `Unit tests (a signal on a push, a gate on a release)` in that
-  same `deploy` run to its end. On a push it does not gate, so two PRs that
+  same `deploy` run to its end. It runs 8 shards, and its job `Unit batch
+  (every shard)` gives the verdict (CIV-4d). On a push it does not gate, so two PRs that
   pass alone and fail together can land on `main`. A red `main` does not hold
   the release (D218). Each slot ships `green/main`, the newest commit that
   passed the full suite (CIV-30). If the job is red, fix forward or revert at once, and
