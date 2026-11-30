@@ -98,6 +98,7 @@ def test_a_rule_in_a_script_with_no_spaces_is_never_checked_and_refused(
 #: One character of each script with no spaces, and the CJK numerals.
 _NO_SPACE_CHARS = (
     "\u4e00\u3400\U00020000\U00030000\uf900\U0002f800\u3007\u3021\u2e80\u2f00"
+    "\U00011700\u302a\U0001d372"
     "\u3041\u30a2\uff71\u31f0\U0001b001\U0001b132\U0001aff0\u3105\u31a0"
     "\u0e01\u0e81\u0f40\u1000\uaa60\ua9e0\u1780\u19e0\u1950\u1980\u1a20\uaa80"
     "\ua000\ua490\ua984\u1b05\U00017000\U00018b00\U0001b170\u3220\u3300"

@@ -4475,6 +4475,7 @@ _NO_SPACE_RANGES: tuple[tuple[int, int], ...] = (
     (0x1A20, 0x1AAF),    # Tai Tham
     (0x1B00, 0x1B7F),    # Balinese
     (0x2E80, 0x2FFF),    # CJK radicals, Kangxi radicals, description marks
+    (0x302A, 0x302D),    # the ideographic tone marks
     (0x3005, 0x3007),    # the iteration mark, the closing mark, the zero
     (0x3021, 0x3029),    # the Hangzhou numerals
     (0x3031, 0x303C),    # kana repeat marks, the Hangzhou ten to thirty
@@ -4488,8 +4489,10 @@ _NO_SPACE_RANGES: tuple[tuple[int, int], ...] = (
     (0xAA60, 0xAADF),    # Myanmar extended A, Tai Viet
     (0xF900, 0xFAFF),    # Han compatibility
     (0xFF65, 0xFF9F),    # halfwidth katakana
+    (0x11700, 0x1174F),  # Ahom
     (0x16FE0, 0x18D8F),  # ideographic symbols, Tangut, Khitan
     (0x1AFF0, 0x1B2FF),  # kana extended and supplement, Nushu
+    (0x1D372, 0x1D376),  # the ideographic tally marks
     (0x20000, 0x3FFFF),  # Han extensions B to I, compatibility supplement
 )
 
