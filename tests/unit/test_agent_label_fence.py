@@ -216,6 +216,7 @@ run read names it. :data:`_TOPOLOGY` is the word. The R8 half is
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import re
 import secrets
@@ -1048,6 +1049,126 @@ class TestTheJobGrantsNothing:
         assert not re.search(r"projects:|scope|admin|permission", got["description"])
 
 
+#: SW-108b-1. The table of the dispatch record, as code names it.
+_DISPATCHES = re.compile(r"\bpm_agent_dispatches\b")
+#: Each ``CREATE INDEX`` of ``pm_agent_dispatches`` in a migration.
+_DISPATCHES_INDEX = re.compile(
+    r"CREATE\s+(?:UNIQUE\s+)?INDEX[^;]*?\bON\s+pm_agent_dispatches\b[^;]*;",
+    re.IGNORECASE | re.DOTALL)
+#: The module of the one writer of the table.
+_DISPATCH_WRITER = "apps/services/gateway/gateway/routes/projects/agent_runs.py"
+
+
+class TestTheDispatchRecordGrantsNothing:
+    """SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch record").
+    A dispatch record is display data. Only ``agent_runs.py`` names the
+    table, and its one statement is the INSERT of the route. No visibility,
+    authorization or run-slot seam names it. No index of the table names the
+    label, and in this slice no statement reads the label after a
+    ``WHERE``. SW-108b-2 adds the pick of a claim, with its own exemption."""
+
+    def test_only_agent_runs_names_the_table(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _DISPATCHES.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == [_DISPATCH_WRITER], found
+
+    def test_no_visibility_auth_or_run_slot_seam_names_it(self) -> None:
+        whole = [_GATEWAY / "authority.py", _GATEWAY / "claim_gate.py",
+                 _GATEWAY / "claim_scope.py", _GATEWAY / "core.py", _GATEWAY / "filters.py",
+                 _GATEWAY / "agent_summary.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _DISPATCHES.search(_read(p))]
+        rel = _DISPATCH_WRITER
+        bad += [f"{rel}::{name}" for name, body in _named_sources(_REPO / rel, (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_RUN_SELECT",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_release_locked", "start_agent_run",
+            "set_run_dispatcher", "_DISPATCH_CHAIN_SQL", "_SET_DISPATCHER_SQL",
+            "_own_open_run")).items() if _DISPATCHES.search(body)]
+        assert not bad, (
+            "SW-108b-1: a dispatch record grants nothing. Remove pm_agent_dispatches"
+            f" from: {bad}")
+        rendered = (filters.unheld_clause(), filters.holder_sql(),
+                    filters.holder_free_sql("r"), filters.connection_gone_sql("r"),
+                    agent_summary._reach_sql(True), agent_summary._reach_sql(False))
+        assert not [s for s in rendered if _DISPATCHES.search(s)], rendered
+
+    def test_no_index_of_the_table_names_the_label(self) -> None:
+        seen, bad = 0, []
+        for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
+            for found in _DISPATCHES_INDEX.finditer(_read(path)):
+                seen += 1
+                if _LABEL_WORD.search(found.group(0)):
+                    bad.append(f"{path.name}: {_squash(found.group(0))[:100]}")
+        assert seen >= 4, "the fence no longer finds the indexes of the table"
+        assert not bad, f"SW-108b-1: no index of pm_agent_dispatches may name agent_label: {bad}"
+
+    def test_the_insert_of_the_route_is_the_one_write(self) -> None:
+        source = _read(_REPO / _DISPATCH_WRITER)
+        namers = []
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                name = node.targets[0].id
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = node.name
+            else:
+                continue
+            joined = " ".join(sub.value for sub in ast.walk(node)
+                              if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+            if re.search(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM|JOIN)\s+"
+                         r"pm_agent_dispatches\b", joined):
+                namers.append(name)
+        assert namers == ["_INSERT_DISPATCH_SQL"], namers
+        sql = _squash(agent_runs._INSERT_DISPATCH_SQL)
+        assert sql.startswith("INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id,"
+                              " agent_label, created_by) VALUES"), sql
+        # The org comes from the DEFAULT, the bound tenant, never a bind.
+        assert "organization_id" not in sql
+        assert "WHERE" not in sql
+        assert "_INSERT_DISPATCH_SQL" in inspect.getsource(agent_runs.dispatch_task)
+
+    def test_no_statement_reads_the_label_after_a_where_in_this_slice(self) -> None:
+        readers = _label_where_readers(_read(_REPO / _DISPATCH_WRITER))
+        assert "_INSERT_DISPATCH_SQL" not in readers and "dispatch_task" not in readers
+        assert ((_DISPATCH_WRITER, "_DISPATCH_PICK_SQL") not in _LABEL_DISPLAY)
+
+    def test_the_activity_holds_no_task_and_no_label(self) -> None:
+        """§3.12.12 rule 8. The heartbeat of a dispatch has fixed words only."""
+        source = inspect.getsource(agent_runs.dispatch_task)
+        assert "action=DISPATCH_ACTION, parameters={}" in source
+        assert agent_runs.DISPATCH_ACTION == "dispatch_task"
+
+    def test_the_label_of_the_lane_takes_the_label_rule(self) -> None:
+        """The gateway caps the input with the label bound and cleans it with
+        ``clean_agent_label``. The edge takes it with the label rule, and its
+        description says display data only."""
+        field = agent_runs.DispatchIn.model_fields["agent_label"]
+        bound = [m.max_length for m in field.metadata if hasattr(m, "max_length")]
+        assert bound == [agent_runs.AGENT_LABEL_INPUT_MAX]
+        assert "clean_agent_label(payload.agent_label)" in inspect.getsource(
+            agent_runs.dispatch_task)
+        got = tools.TOOLS["dispatch_task"].input_schema["properties"]["agent_label"]
+        assert {k: v for k, v in got.items() if k != "description"} == {
+            k: v for k, v in tools._LABEL_INPUT.items() if k != "description"}
+        assert "display data only" in got["description"]
+        assert not re.search(r"projects:|scope|admin|permission", got["description"])
+
+    def test_the_session_key_never_meets_the_table(self) -> None:
+        files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py"]
+        bad = [p.relative_to(_REPO).as_posix() for p in files
+               if _DISPATCHES.search(_read(p)) or "dispatch_task" in _read(p)]
+        assert not bad, bad
+
+
 _REVIEW = re.compile(r"\breview_(?:verdict|round|pr)\b")
 
 
@@ -1534,6 +1655,10 @@ _TAKES_LABEL = ("claim_task", "start_agent_run", "my_work", "set_assignees")
 _TAKES_PLACE = ("claim_task", "start_agent_run")
 #: SW-114. The one tool that takes a model and no host: a sub-agent's model.
 _TAKES_MODEL_ONLY = ("report_subagent",)
+#: SW-108b-1. The one tool that takes the label of ANOTHER session: the lane
+#: that an orchestrator hands a task to. It keeps the rule of the label and
+#: has a description of its own (``TestTheDispatchRecordGrantsNothing``).
+_TAKES_LANE_LABEL = ("dispatch_task",)
 
 
 class TestTheEdgeArgument:
@@ -1548,7 +1673,7 @@ class TestTheEdgeArgument:
     def test_no_other_tool_takes_it(self) -> None:
         others = sorted(name for name, tool in tools.TOOLS.items()
                         if "agent_label" in (tool.input_schema or {}).get("properties", {})
-                        and name not in _TAKES_LABEL)
+                        and name not in (*_TAKES_LABEL, *_TAKES_LANE_LABEL))
         assert not others, others
 
     def test_the_schema_caps_it_and_refuses_each_control_character(self) -> None:

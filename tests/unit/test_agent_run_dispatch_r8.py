@@ -37,10 +37,25 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
   ``test_a_later_value_replaces_it_and_none_keeps_it``.
 * D7. ``G`` ``set_run_dispatcher``: drop the savepoint.
   ``test_a_dispatcher_gone_after_the_chain_read_drops_and_the_claim_passes``.
+
+SW-108b-1 (task 4152, §3.12.10 "The dispatch record") adds the table
+``pm_agent_dispatches`` and its one writer,
+``POST /projects/agent-runs/{run_id}/dispatches``. ``TestTheDispatchRecord``
+holds A1 to A12 of the slice. ``M`` is the migration
+``559_pm_agent_dispatches.sql``. Edit it in the worktree: the ``promoted``
+fixture hashes the ladder files, so the next run builds a new template.
+
+* R1. ``M``: drop the FORCE.
+  ``test_the_table_has_its_columns_force_rls_and_its_policy``.
+* R2. ``M``: drop ``trg_pm_agent_dispatches_same_org_dispatcher_run_id``.
+  ``test_a_raw_insert_that_names_a_row_of_org_b_is_23503``.
+* R3. ``G`` ``_own_open_run``: skip the session test.
+  ``test_a_run_of_another_session_is_403_and_writes_nothing``.
 """
 
 from __future__ import annotations
 
+import json
 import secrets
 import uuid
 from types import SimpleNamespace
@@ -75,6 +90,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 ALICE = "sw107-alice@dispatch.test"   # the orchestrator and the lanes, org A
 LANE = "sw107-lane@dispatch.test"     # a lane that sees only its own task, org A
 OTHER = "sw107-bob@dispatch.test"     # a member of org B
+BOB = "sw108b-bob@dispatch.test"     # another member of org A (SW-108b-1)
 
 _UNKNOWN = "Metorite kept no dispatcher: your organization has no run with that id."
 _SELF = "Metorite kept no dispatcher: a run cannot dispatch itself."
@@ -106,6 +122,7 @@ def world(promoted):  # noqa: F811
         _member_row(c, org, ALICE, "Alice Dispatch")
         _member_row(c, org, LANE, "Lane Dispatch")
         _member_row(c, org_b, OTHER, "Bob Other")
+        _member_row(c, org, BOB, "Bob Dispatch")
     ns.conn_alice = _connection(promoted, org, ALICE, CLIENT_ID, "Claude Code")
     ns.alice = _agent(ALICE, org, ns.conn_alice, R8_VIA)
     ns.alice_person = _person(ALICE, org)
@@ -114,6 +131,8 @@ def world(promoted):  # noqa: F811
     ns.lane_person = _person(LANE, org, sees_all=False)
     ns.conn_other = _connection(promoted, org_b, OTHER, CLIENT_ID, "Claude Code")
     ns.other = _agent(OTHER, org_b, ns.conn_other, R8_VIA)
+    ns.conn_bob = _connection(promoted, org, BOB, CLIENT_ID, "Claude Code")
+    ns.bob = _agent(BOB, org, ns.conn_bob, R8_VIA)
     return ns
 
 
@@ -420,3 +439,257 @@ class TestTheDispatcherOnARealDatabase:
         assert ("pm_agent_runs.dispatched_by_run_id names no pm_agent_runs row of this"
                 " organization") in str(orig), orig
         assert _dispatcher(w, mine) is None
+
+
+# ── SW-108b-1: the dispatch record (agent_coordination.md §3.12.10) ─────────
+
+_RECORD_COLUMNS = {
+    "id": ("uuid", "NO"), "organization_id": ("uuid", "NO"), "task_id": ("uuid", "NO"),
+    "dispatcher_run_id": ("uuid", "NO"), "agent_label": ("text", "YES"),
+    "created_by": ("text", "NO"), "created_at": ("timestamp with time zone", "NO"),
+    "used_by_run_id": ("uuid", "YES"),
+}
+_RECORDS_SQL = ("SELECT id, organization_id, task_id, dispatcher_run_id, agent_label,"
+                " created_by, used_by_run_id FROM pm_agent_dispatches"
+                " WHERE dispatcher_run_id = CAST(:r AS uuid) ORDER BY created_at")
+_ALL_RECORDS_SQL = "SELECT count(*) AS n FROM pm_agent_dispatches"
+_ACTIONS_SQL = ("SELECT content FROM pm_agent_run_activities WHERE run_id = CAST(:r AS uuid)"
+                " AND type = 'action' AND content->>'action' = 'dispatch_task'")
+
+
+def _records(w: Any, run_id: str) -> list[Any]:
+    return _rows(w.p, _RECORDS_SQL, r=run_id)
+
+
+def _all_records(w: Any) -> int:
+    return int(_rows(w.p, _ALL_RECORDS_SQL)[0].n)
+
+
+async def _dispatch(call: Any, user: Any, run_id: str, task: str,
+                    label: str | None = None) -> Any:
+    body: dict[str, Any] = {"task_id": task}
+    if label is not None:
+        body["agent_label"] = label
+    return await call(user, "POST", f"/projects/agent-runs/{run_id}/dispatches", body)
+
+
+def _code(answer: Any) -> str | None:
+    detail = answer.json().get("detail")
+    return detail.get("error") if isinstance(detail, dict) else None
+
+
+@_DB_GATE
+class TestTheDispatchRecord:
+    """SW-108b-1 (task 4152). The orchestrator records a task that it gives
+    out from its own open run. A1 to A12 of the slice, on a real database,
+    through the real router, under the non-privileged role."""
+
+    @pytest.fixture
+    def m(self, w, monkeypatch):
+        """The route is dark behind ``AGENT_MAP_ORGS``, as the child writes
+        of SW-114, so each test runs with the map on for every org."""
+        monkeypatch.setattr(get_settings(), "agent_map_orgs", "*")
+        return w
+
+    async def _boss(self, call: Any, m: Any) -> tuple[str, Any]:
+        """An open run of Alice in a session of its own, and that session."""
+        session = _in_session(m.alice, _key())
+        out = await _claim(call, session, _fresh(m))
+        assert out["agent_run_id"], out
+        return str(out["agent_run_id"]), session
+
+    async def test_the_table_has_its_columns_force_rls_and_its_policy(self, m, app_engine):  # noqa: F811
+        """A1."""
+        cols = {r.column_name: (r.data_type, r.is_nullable) for r in _rows(
+            m.p, "SELECT column_name, data_type, is_nullable FROM information_schema.columns"
+                 " WHERE table_name = 'pm_agent_dispatches'")}
+        assert cols == _RECORD_COLUMNS
+        [rel] = _rows(m.p, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class"
+                           " WHERE oid = to_regclass('pm_agent_dispatches')")
+        assert (rel.relrowsecurity, rel.relforcerowsecurity) == (True, True)
+        [pol] = _rows(m.p, "SELECT polname, pg_get_expr(polqual, polrelid) AS q,"
+                           " pg_get_expr(polwithcheck, polrelid) AS c FROM pg_policy"
+                           " WHERE polrelid = to_regclass('pm_agent_dispatches')")
+        assert pol.polname == "pm_agent_dispatches_tenant_isolation"
+        for expr in (pol.q, pol.c):
+            assert "current_setting('app.tenant_id'" in expr and "organization_id" in expr
+        keys = {r.col: (r.target, r.ondel) for r in _rows(
+            m.p, "SELECT a.attname AS col, c.confrelid::regclass::text AS target,"
+                 " c.confdeltype AS ondel FROM pg_constraint c JOIN pg_attribute a"
+                 " ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]"
+                 " WHERE c.contype = 'f' AND c.conrelid = to_regclass('pm_agent_dispatches')")}
+        assert keys == {"organization_id": ("organization", "c"), "task_id": ("pm_tasks", "c"),
+                        "dispatcher_run_id": ("pm_agent_runs", "c"),
+                        "used_by_run_id": ("pm_agent_runs", "c")}
+        with app_engine.connect() as c:
+            [role] = c.execute(text(
+                "SELECT rolsuper, rolbypassrls, pg_has_role(current_user, (SELECT relowner"
+                " FROM pg_class WHERE oid = to_regclass('pm_agent_dispatches')), 'MEMBER')"
+                " AS owns FROM pg_roles WHERE rolname = current_user")).all()
+            unbound = c.execute(text(_ALL_RECORDS_SQL)).scalar()
+        assert (role.rolsuper, role.rolbypassrls, role.owns) == (False, False, False)
+        assert unbound == 0
+
+    async def test_an_agent_records_a_dispatch_from_its_own_open_run(self, m):
+        """A2."""
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            answer = await _dispatch(call, session, boss, task.upper(), "  lane\x07-3  ")
+        assert answer.status_code == 201, answer.text
+        out = answer.json()["dispatch"]
+        assert set(out) == {"id", "task_id", "run_id", "agent_label", "created_at"}
+        assert (out["task_id"], out["run_id"], out["agent_label"]) == (task, boss, "lane-3")
+        [row] = _records(m, boss)
+        assert str(row.id) == out["id"] and str(row.task_id) == task
+        assert str(row.organization_id) == m.org
+        assert (row.agent_label, row.created_by, row.used_by_run_id) == ("lane-3", ALICE, None)
+        [action] = _rows(m.p, _ACTIONS_SQL, r=boss)
+        assert action.content["parameters"] == {}
+        assert task not in json.dumps(action.content) and "lane" not in json.dumps(
+            action.content)
+
+    async def test_a_run_of_another_session_is_403_and_writes_nothing(self, m):
+        """A3. The same member and connection, another MCP session."""
+        async with _session(m.p) as call:
+            boss, _session_a = await self._boss(call, m)
+            answer = await _dispatch(call, _in_session(m.alice, _key()), boss, _fresh(m))
+        assert answer.status_code == 403, answer.text
+        assert _code(answer) == "dispatch_run_not_own"
+        assert _records(m, boss) == []
+        assert _rows(m.p, _ACTIONS_SQL, r=boss) == []
+
+    async def test_a_run_of_another_member_is_403_and_a_hidden_run_is_404(self, m):
+        """A4. Alice sees Bob's run but does not own it. The lane cannot see
+        Alice's run at all."""
+        mine = _fresh(m, grant=LANE)
+        async with _session(m.p) as call:
+            bobs = (await _claim(call, _in_session(m.bob, _key()),
+                                 _fresh(m, owner=BOB)))["agent_run_id"]
+            seen = await call(m.alice_person, "GET", f"/projects/agent-runs/{bobs}", None)
+            assert seen.status_code == 200, seen.text
+            other = await _dispatch(call, _in_session(m.alice, _key()), bobs, _fresh(m))
+            boss, _session_a = await self._boss(call, m)
+            hidden = await _dispatch(call, _in_session(m.lane, _key()), boss, mine)
+        assert other.status_code == 403 and _code(other) == "dispatch_run_not_own", other.text
+        assert hidden.status_code == 404, hidden.text
+        assert _records(m, bobs) == [] and _records(m, boss) == []
+
+    async def test_an_own_run_that_ended_is_409_and_writes_nothing(self, m):
+        """A5."""
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            with m.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = 'completed',"
+                               " ended_at = now() WHERE id = CAST(:r AS uuid)"), {"r": boss})
+            answer = await _dispatch(call, session, boss, _fresh(m))
+        assert answer.status_code == 409, answer.text
+        assert _code(answer) == "dispatch_run_not_open"
+        assert _records(m, boss) == []
+
+    async def test_a_hidden_task_or_a_task_of_org_b_is_404_and_writes_nothing(self, m):
+        """A6. The lane sees only its own task."""
+        mine, hidden = _fresh(m, grant=LANE), _fresh(m)
+        theirs = _fresh(m, m.org_b, OTHER)
+        async with _session(m.p) as call:
+            session = _in_session(m.lane, _key())
+            run = (await _claim(call, session, mine))["agent_run_id"]
+            answers = [await _dispatch(call, session, run, task)
+                       for task in (hidden, theirs, str(uuid.uuid4()))]
+        assert [a.status_code for a in answers] == [404] * 3, [a.text for a in answers]
+        assert _records(m, run) == []
+
+    async def test_a_person_is_403(self, m):
+        """A7."""
+        async with _session(m.p) as call:
+            boss, _session_a = await self._boss(call, m)
+            answer = await _dispatch(call, m.alice_person, boss, _fresh(m))
+        assert answer.status_code == 403, answer.text
+        assert answer.json()["detail"] == "Only the agent of a run records a dispatch."
+        assert _records(m, boss) == []
+
+    async def test_with_the_map_flag_off_it_is_404_and_writes_nothing(self, m, monkeypatch):
+        """A8."""
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            monkeypatch.setattr(get_settings(), "agent_map_orgs", "")
+            answer = await _dispatch(call, session, boss, _fresh(m))
+        assert answer.status_code == 404, answer.text
+        assert _records(m, boss) == []
+
+    async def test_a_session_of_org_b_counts_no_row_of_org_a(self, m, app_engine):  # noqa: F811
+        """A9."""
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            answer = await _dispatch(call, session, boss, _fresh(m))
+        assert answer.status_code == 201, answer.text
+        counts = {}
+        for org in (m.org, m.org_b):
+            with app_engine.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+                counts[org] = c.execute(text(_ALL_RECORDS_SQL)).scalar()
+        assert counts == {m.org: 1, m.org_b: 0}
+
+    @pytest.mark.parametrize("column", ["task_id", "dispatcher_run_id", "used_by_run_id"])
+    async def test_a_raw_insert_that_names_a_row_of_org_b_is_23503(
+            self, m, app_engine, column):  # noqa: F811
+        """A10. The three same-org guards, under the non-privileged role."""
+        async with _session(m.p) as call:
+            boss, _session_a = await self._boss(call, m)
+            lane = (await _claim(call, _in_session(m.alice, _key()), _fresh(m)))["agent_run_id"]
+            theirs_task = _fresh(m, m.org_b, OTHER)
+            theirs_run = (await _claim(call, _in_session(m.other, _key()),
+                                       _fresh(m, m.org_b, OTHER)))["agent_run_id"]
+        row = {"task_id": _fresh(m), "dispatcher_run_id": boss, "used_by_run_id": lane}
+        row[column] = theirs_task if column == "task_id" else theirs_run
+        with app_engine.connect() as c:
+            tx = c.begin()
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": m.org})
+            with pytest.raises(DBAPIError) as caught:
+                c.execute(text(
+                    "INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id,"
+                    " used_by_run_id, created_by) VALUES (CAST(:task_id AS uuid),"
+                    " CAST(:dispatcher_run_id AS uuid), CAST(:used_by_run_id AS uuid), :by)"),
+                    {**row, "by": ALICE})
+            tx.rollback()
+        orig = caught.value.orig
+        assert getattr(orig, "sqlstate", None) == "23503", orig
+        assert f"pm_agent_dispatches.{column} names no" in str(orig), orig
+        assert _all_records(m) == 0
+
+    @pytest.mark.parametrize("gone", ["dispatcher", "task", "used_by"])
+    async def test_a_delete_of_a_named_row_deletes_the_record(
+            self, m, app_engine, gone):  # noqa: F811
+        """A11. Each key cascades. No row comes back unused."""
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            lane = (await _claim(call, _in_session(m.alice, _key()), _fresh(m)))["agent_run_id"]
+            answer = await _dispatch(call, session, boss, task, "lane-1")
+        assert answer.status_code == 201, answer.text
+        with m.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_dispatches SET used_by_run_id = CAST(:l AS uuid)"
+                           " WHERE dispatcher_run_id = CAST(:r AS uuid)"), {"l": lane, "r": boss})
+        target = {"dispatcher": ("pm_agent_runs", boss), "task": ("pm_tasks", task),
+                  "used_by": ("pm_agent_runs", lane)}[gone]
+        with app_engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": m.org})
+            deleted = c.execute(text(f"DELETE FROM {target[0]} WHERE id = CAST(:i AS uuid)"),
+                                {"i": target[1]}).rowcount
+        assert deleted == 1
+        assert _all_records(m) == 0
+
+    @pytest.mark.parametrize(("raw", "stored"), [
+        ("\u200bLane\t\tA\x1b", "Lane A"),
+        ("   ", None),
+        ("x" * 60, "x" * 40),
+    ])
+    async def test_the_label_is_cleaned_and_a_blank_label_stores_null(self, m, raw, stored):
+        """A12."""
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            answer = await _dispatch(call, session, boss, _fresh(m), raw)
+        assert answer.status_code == 201, answer.text
+        assert answer.json()["dispatch"]["agent_label"] == stored
+        [row] = _records(m, boss)
+        assert row.agent_label == stored

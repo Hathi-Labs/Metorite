@@ -395,6 +395,14 @@ RUN_ASK_FOR_MAX = 254
 #: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
 #: maps it to one fixed text, and no text echoes the input.
 RUN_ASK_FOR_REFUSED = "ask_for_refused"
+#: WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch
+#: record"). The codes of the two coded refusals of
+#: ``POST /projects/agent-runs/{run_id}/dispatches``. The 403 is a run that
+#: is not the caller's own: another member, client, connection or session.
+#: The 409 is an own run that ended. ONE copy for both units, and the edge
+#: maps each code to one fixed text.
+RUN_DISPATCH_NOT_OWN = "dispatch_run_not_own"
+RUN_DISPATCH_NOT_OPEN = "dispatch_run_not_open"
 
 
 def answer_change_enabled() -> bool:
@@ -1438,6 +1446,11 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # open run of the same member and connection. Class X in the chat
     # manifest: only a signed agent sends it, and a person gets 422.
     ("POST", "/projects/agent-runs/{run_id}/jobs"),
+    # WS-MCP SW-108b-1: `dispatch_task`. The orchestrator records a task that
+    # it gives out from its own open run. Class X in the chat manifest: only
+    # a signed agent sends it, and a person gets 403. Dark behind
+    # AGENT_MAP_ORGS, which only the gateway reads.
+    ("POST", "/projects/agent-runs/{run_id}/dispatches"),
     # WS-MCP SW-32: `set_run_plan`. It replaces the plan of the agent's own
     # run, and it writes one `action` activity as a heartbeat.
     ("PUT", "/projects/agent-runs/{run_id}/plan"),
