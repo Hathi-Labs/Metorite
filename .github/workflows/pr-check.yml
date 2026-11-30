@@ -579,10 +579,6 @@ jobs:
           # Fence: test_ci_unit_guard.py.
           SHARD_MODE: ${{ steps.pick.outputs.mode }}
           SHARD_TARGETS: ${{ steps.pick.outputs.paths }}
-          # CIV-4e-2. Each xdist worker must collect the same test ids, so a set or
-          # dict of strings must have one order in each worker. The PC lane renders
-          # this env too. Fence: test_collection_ids_are_stable.py.
-          PYTHONHASHSEED: "0"
         run: |
           set -f
           [ "$SHARD_MODE" = "selection" ] || SHARD_TARGETS="tests/unit/"
@@ -621,7 +617,11 @@ jobs:
                   END{printf "mem_avail=%dMB/%dMB swap_used=%dMB", a/1024, t/1024, (st-sf)/1024}' /proc/meminfo)"
             done ) &
           MONITOR=$!
-          uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
+          # CIV-4e-2. PYTHONHASHSEED=0: each xdist worker must collect the same test
+          # ids, so a set or dict of strings must have one order in each worker. It
+          # sits on the command, not in `env:`, which holds SHARD_ names only. The PC
+          # lane renders this line too. Fence: test_collection_ids_are_stable.py.
+          PYTHONHASHSEED=0 uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
             -n 4 --dist loadfile \
             $(python3 scripts/fences.py pytest-ignore) \
             --splits ${{ steps.pick.outputs.splits }} --group ${{ matrix.shard }} \

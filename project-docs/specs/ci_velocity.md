@@ -662,8 +662,9 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   built no schema, so they passed only after another file. They now apply the
   ladder. `tests/unit/test_r8_files_build_their_schema.py` refuses a file that
   reads an R8 DSN and builds no schema, unless an allowlist gives the reason.
-- pr-check sets `PYTHONHASHSEED=0` on the unit step, and the PC lane renders
-  that env too. The id check records from the import of the conftest.
+- pr-check puts `PYTHONHASHSEED=0` on the pytest command of the unit step, and
+  the PC lane renders that command too. The env of the step keeps `SHARD_`
+  names only. The id check records from the import of the conftest.
 - ADVISORY (R7), not fenced: a test id made from `random`, `os.urandom` or the
   clock. The workers then collect different ids, and the run fails at once.
 - The unit step prints a `SHARD-MONITOR` line each 30 s with the load, the free

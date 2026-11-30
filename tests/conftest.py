@@ -39,8 +39,8 @@ import pytest
 #
 # ADVISORY (R7), not fenced: an id made from `random`, `os.urandom`, the
 # clock or a set order. The workers see a different value, and this check
-# does not. pr-check sets PYTHONHASHSEED=0 in the unit step, so a set or dict
-# of strings has the same order in each worker. A value from `random` or the
+# does not. pr-check puts PYTHONHASHSEED=0 on its pytest command, so a set
+# or dict of strings has the same order in each worker. A value from `random` or the
 # clock still fails the run with "Different tests were collected".
 # Fence: tests/unit/test_collection_ids_are_stable.py.
 

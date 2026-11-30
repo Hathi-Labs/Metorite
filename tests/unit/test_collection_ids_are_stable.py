@@ -162,7 +162,9 @@ def test_the_wrappers_return_the_value_and_record_nothing_after_collection() -> 
 
 def test_both_lanes_fix_the_hash_seed() -> None:
     """A set of strings must have one order in each xdist worker. pr-check sets
-    the seed on the unit step, and the PC lane renders that step's env."""
+    the seed on the pytest command of the unit step, not in its env (that env
+    holds SHARD_ names only, test_ci_unit_guard.py). The PC lane renders the
+    same command."""
     import yaml
 
     sys.path.insert(0, str(_ROOT / "scripts" / "ci_pc"))
@@ -171,7 +173,7 @@ def test_both_lanes_fix_the_hash_seed() -> None:
     wf = yaml.safe_load((_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8"))
     step = next(s for s in wf["jobs"]["test"]["steps"]
                 if s.get("name") == "Run unit tests (this shard)")
-    assert step["env"]["PYTHONHASHSEED"] == "0"
+    assert "PYTHONHASHSEED=0 uv run python -m pytest " in step["run"]
     ctx = {"matrix.shard": "1", "needs.changes.result": "success",
            "needs.changes.outputs.full": "true", "needs.changes.outputs.files": "",
            "steps.pick.outputs.mode": "full", "steps.pick.outputs.paths": "",
@@ -179,7 +181,7 @@ def test_both_lanes_fix_the_hash_seed() -> None:
            "github.event_name": "pull_request", "github.token": "",
            "github.event.pull_request.number": "", "runner.os": "Linux"}
     out = steps.render("test", ctx, {}, {"-n 4 --dist loadfile": "-n 0"})
-    assert "export PYTHONHASHSEED=0;" in out.split("== Run unit tests")[1]
+    assert "PYTHONHASHSEED=0 uv run python -m pytest " in out.split("== Run unit tests")[1]
 
 
 def test_recording_starts_at_the_import_of_the_conftest() -> None:
