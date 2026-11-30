@@ -2286,6 +2286,56 @@ def _drop_own_tools(agents: list[Any], names: frozenset[str]) -> None:
 _BROKER_ONLY_SHELL_TOOLS: frozenset[str] = frozenset({"run_command"})
 
 
+def _register_host_shell_callables() -> None:
+    """Record the platform's host shell callables by identity (task 4375).
+
+    The injection records them too, but only after
+    :func:`_drop_own_shell_tools` runs. A record made here first lets the
+    identity match of :func:`_own_shell_refusal` see them on the first run of
+    a process. The record is idempotent.
+    """
+    from acb_skills.code_tools import code_task, run_script
+    from acb_skills.dep_tools import install_dependency
+    from acb_skills.egress import _register_platform_callable
+
+    for fn in (code_task, run_script, install_dependency):
+        _register_platform_callable(fn)
+
+
+def _own_shell_refusal(withheld: frozenset[str]) -> Callable[[Any], bool]:
+    """The test of an OWN tool that a run with *withheld* must not hold (D85).
+
+    True for a tool that carries a withheld name, whatever its identity. It
+    keeps one case: a :data:`_BROKER_ONLY_SHELL_TOOLS` tool that is the
+    platform's own callable (``egress._platform_owned``), because the broker
+    runs it. True too for a tool of ANY name whose callable is a platform host
+    shell callable (task 4375). So ``tool(install_dependency, name="add_pkg")``
+    goes. With no *withheld* name, nothing is refused. A fault refuses.
+    """
+    if not withheld:
+        return lambda _item: False
+    host = withheld - _BROKER_ONLY_SHELL_TOOLS
+    try:
+        from acb_skills.egress import _platform_owned
+    except Exception:  # no identity check means no exemption
+        def _platform_owned(item: Any, name: str) -> bool:  # type: ignore[misc]
+            return False
+    # With no record, the name test still holds.
+    with contextlib.suppress(Exception):
+        _register_host_shell_callables()
+
+    def _refused(item: Any) -> bool:
+        try:
+            name = _tool_name(item)
+            if name in withheld:
+                return not (name in _BROKER_ONLY_SHELL_TOOLS and _platform_owned(item, name))
+            return any(_platform_owned(item, n) for n in host)
+        except Exception:
+            return True
+
+    return _refused
+
+
 def _drop_own_shell_tools(
     agents: list[Any], agent_name: str | None, withheld: frozenset[str],
 ) -> None:
@@ -2295,32 +2345,18 @@ def _drop_own_shell_tools(
     ship its own tool named ``run_script``, ``code_task`` or
     ``install_dependency``. In a run that withholds the shell tools, this
     drops it whatever its identity, and logs ``executor.own_shell_tool_refused``
-    (task 3848). It walks every slot of :func:`_tool_pool_slots`, so a tuple
-    pool and the legacy Copilot ``_default_options["tools"]`` lose it too. It
-    keeps one case: a :data:`_BROKER_ONLY_SHELL_TOOLS` tool that is the
-    platform's own callable (``egress._platform_owned``), because the broker
-    runs it. So app-builder's harness keeps its ``run_command``, and an
-    agent's own ``run_command`` goes. A fault keeps nothing: it fails closed.
+    (task 3848). It drops a platform host shell callable under another name
+    too (task 4375). :func:`_own_shell_refusal` is the test. It walks every
+    slot of :func:`_tool_pool_slots`, so a tuple pool and the legacy Copilot
+    ``_default_options["tools"]`` lose it too. So app-builder's harness keeps
+    its ``run_command``, and an agent's own ``run_command`` goes. A fault
+    keeps nothing: it fails closed.
     """
     if not withheld:
         return
-    try:
-        from acb_skills.egress import _platform_owned
-    except Exception:  # no identity check means no exemption
-        def _platform_owned(item: Any, name: str) -> bool:  # type: ignore[misc]
-            return False
-
-    def _refused(item: Any) -> bool:
-        name = _tool_name(item)
-        if name not in withheld:
-            return False
-        try:
-            return not (name in _BROKER_ONLY_SHELL_TOOLS and _platform_owned(item, name))
-        except Exception:
-            return True
-
+    refused = _own_shell_refusal(withheld)
     for agent in agents:
-        for name in _filter_tool_slots(agent, _refused):
+        for name in _filter_tool_slots(agent, refused):
             _log.warning("executor.own_shell_tool_refused", agent=agent_name, tool=name)
 
 
@@ -4777,10 +4813,15 @@ def _pack_base_names(
     hold brings no pack (``skill_packs.pack_needs``)."""
     from acb_skills.skill_families import SKILL_FAMILIES
 
-    names = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
+    shell = _withheld_shell_tools(agent_name, agent_config)
+    # Task 4375: `_drop_own_shell_tools` takes these out of the own pools
+    # before the run, so they cost no place in the base.
+    refused = _own_shell_refusal(shell)
+    names = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool
+             if not refused(t)}
     gone = _facts_removed()
     names -= gone  # `_add_crm_facts_block` drops an agent's own copy too
-    withheld = (_withheld_shell_tools(agent_name, agent_config)
+    withheld = (shell
                 | _floor_opt_out(agent_name, agent_config)
                 | _whatsapp_withheld() | _image_withheld() | gone
                 # SBX-19: never in the base. It takes a place only after the
