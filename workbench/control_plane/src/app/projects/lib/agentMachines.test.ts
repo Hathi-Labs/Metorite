@@ -90,8 +90,9 @@ describe("the read of the machine record", () => {
     const m = machine("c1", { mem_total_mb: 16000, cpu_pct: 42.5, disk_busy_pct: 91, host_label: "VJ PC", os: "windows", room_for: 3, room_limit: "ram" });
     expect(m).toMatchObject({ mem_total_mb: 16000, cpu_pct: 42.5, disk_busy_pct: 91, host_label: "VJ PC", os: "windows", room_for: 3, room_limit: "ram" });
     expect(ramUsedPct(m)).toBe(50);
-    expect(roomWords(m)).toBe("Room for 3 (limited by RAM)");
-    expect(roomWords({ room_for: 0, room_limit: null })).toBe("Room for 0");
+    // The limit word waits for B3: the row says only N.
+    expect(roomWords(m)).toBe("Room for 3");
+    expect(roomWords({ room_for: 0 })).toBe("Room for 0");
   });
   it("drops a row with no id and a value of the wrong type", () => {
     const out = parseAgentMachines({ machines: [raw("c1", { cpu_pct: "high", os: "beos", quota_state: "weird" }), { member_email: ANA }, null] })!;

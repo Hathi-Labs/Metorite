@@ -8,7 +8,7 @@ import { BEN, fleet, mapOf, session } from "../lib/agentLensesFixtures";
 import type { MachinesRead } from "../lib/useAgentMachines";
 import { machineSelection, selectionNodeId, selectionNodeIds } from "./AgentDetails";
 import { AgentLenses, type AgentLensesProps } from "./AgentLenses";
-import { MachinesBody } from "./MachinesPanel";
+import { MachinesAside, MachinesBody } from "./MachinesPanel";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 const row = (id: string, over: Record<string, unknown> = {}) => ({
@@ -42,7 +42,8 @@ describe("the Machines panel (MCAP-3)", () => {
     const out = body(ready(FIVE));
     const ids = [...out.matchAll(/data-machine-row="([^"]+)"/g)].map((m) => m[1]);
     expect(ids).toEqual(["free", "disk", "quota", "bare", "off"]);
-    expect(out).toContain("Room for 4 (limited by RAM)");
+    expect(out).toContain("Room for 4");
+    expect(out).not.toContain("limited by");
     expect(out).toContain("Offline 12 min");
     expect(out).toContain('data-machine-offline=""');
   });
@@ -83,6 +84,19 @@ describe("the Machines panel (MCAP-3)", () => {
   });
 });
 
+describe("the Machines dock (MCAP-3)", () => {
+  it("draws the title, the copy, a close button and the rows, with no scrim, on a screen with the dock", () => {
+    const out = renderToStaticMarkup(
+      createElement(MachinesAside, { read: ready(FIVE), nowMs: NOW, nameOf: (e: string) => e, pickedId: null, onPick: () => {}, onRetry: () => {}, onClose: () => {} }),
+    );
+    expect(out).toContain('data-agent-dock="machines"');
+    expect(out).toContain("Your machines. An admin sees every machine in the organization.");
+    expect(out).toContain("Close the machines");
+    expect(out).toContain('data-machine-row="free"');
+    expect(out).not.toContain("backdrop");
+  });
+});
+
 describe("the Machines button on the map (MCAP-3)", () => {
   const lenses = (over: Partial<AgentLensesProps> = {}) =>
     renderToStaticMarkup(
@@ -114,6 +128,20 @@ describe("a row click lights the agents of the machine (MCAP-3, rule 4)", () => 
   const selection = machineSelection(model.byId.get("a1")!);
   it("lights the cards of the agents of the machine while the panel shows it", () => {
     expect([...selectionNodeIds(model, selection, true)].sort()).toEqual(["s:a1", "s:a2"]);
+  });
+  it("lights the agents of that member on that label, also for a padded host, and not another member", () => {
+    const m2 = buildLensModel(
+      mapOf([
+        session("a1", { host: "Free box", host_kind: "computer", host_source: "reported" }),
+        session("a2", { host: " free box ", host_kind: "computer", host_source: "reported" }),
+        session("b1", { person: "ben@x.test", host: "Free box", host_kind: "computer", host_source: "reported" }),
+      ]),
+      new Map(),
+      { email: "ana@x.test" },
+    );
+    const sel = machineSelection(m2.byId.get("a1")!);
+    const picked = { member_email: "ana@x.test", host_label: "FREE BOX" };
+    expect([...selectionNodeIds(m2, sel, true, picked)].sort()).toEqual(["s:a1", "s:a2"]);
   });
   it("lights nothing once the panel is closed, and the ring of one node stays null for a machine", () => {
     expect(selectionNodeIds(model, selection, false).size).toBe(0);

@@ -170,23 +170,13 @@ export function quotaChip(state: QuotaState | null): { text: string; warn: boole
   return { text: "Quota not reported", warn: false };
 }
 
-const LIMIT_WORDS: Record<RoomLimit, string> = {
-  ram: "limited by RAM",
-  cpu: "limited by CPU",
-  disk: "limited by disk",
-  quota: "limited by quota",
-  offline: "offline",
-  not_reported: "",
-};
-
 /**
- * "Room for 3", "Room for 3 (limited by RAM)" or "Not reported". The server
- * decides N and the limit (MCAP-4). The map copies no formula.
+ * "Room for 3" or "Not reported". The server decides N (MCAP-4). The map
+ * copies no formula. ⚠️ The limit word of `room_limit` ("limited by RAM") waits
+ * for decision B3 of §3.12.19, so the row does not draw it yet.
  */
-export function roomWords(m: Pick<AgentMachine, "room_for" | "room_limit">): string {
-  if (m.room_for === null || m.room_for === undefined) return MACHINE_NOT_REPORTED;
-  const limit = m.room_limit ? LIMIT_WORDS[m.room_limit] : "";
-  return limit ? `Room for ${m.room_for} (${limit})` : `Room for ${m.room_for}`;
+export function roomWords(m: Pick<AgentMachine, "room_for">): string {
+  return m.room_for === null || m.room_for === undefined ? MACHINE_NOT_REPORTED : `Room for ${m.room_for}`;
 }
 
 /**

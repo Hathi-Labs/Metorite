@@ -62,7 +62,7 @@ import {
 import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
 import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { isActive } from "../lib/agentScale";
-import { machineChip, machineSessions } from "../lib/agentTree";
+import { type MachineRef, machineChip, machineSessions, sessionsOfMachine } from "../lib/agentTree";
 import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE, sessionNodeId } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
@@ -129,9 +129,14 @@ export function selectionNodeIds(
   model: LensModel,
   selection: LensSelection | null,
   panelShows: boolean,
+  picked?: MachineRef | null,
 ): ReadonlySet<string> {
   if (selection?.kind === "machine") {
-    return panelShows ? new Set(machineSessions(model.sessions, selection.key).map((s) => sessionNodeId(s.id))) : new Set();
+    if (!panelShows) return new Set();
+    // `picked`: the row of the panel. It lights the agents of that member on that label (B6),
+    // so a padded or upper-case host still lights. Without it, `machineSessions` finds them by key.
+    const on = picked ? sessionsOfMachine(model.sessions, picked) : machineSessions(model.sessions, selection.key);
+    return new Set(on.map((s) => sessionNodeId(s.id)));
   }
   const id = selectionNodeId(selection);
   return id ? new Set([id]) : new Set();

@@ -242,4 +242,34 @@ export function MachinesPanel({
   );
 }
 
+/**
+ * The panel in the details dock of the map, on a screen wide enough for the
+ * dock. It is not modal, so the canvas stays clear and the agents of a picked
+ * machine show lit. It takes the place of the details while it is open.
+ */
+export function MachinesAside({
+  onClose,
+  ...body
+}: Omit<MachinesPanelProps, "open" | "phone">) {
+  return (
+    <aside
+      aria-label="Machines"
+      data-agent-dock="machines"
+      className="flex min-h-0 w-[22rem] shrink-0 flex-col border-l border-border"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.defaultPrevented) onClose();
+      }}
+    >
+      <div className="flex min-h-10 items-center gap-2 border-b border-border py-1 pl-3 pr-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-sm font-semibold text-foreground">{MACHINES_TITLE}</h3>
+          <p className="text-xs text-muted-foreground">{MACHINES_COPY}</p>
+        </div>
+        <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the machines" onClick={onClose} />
+      </div>
+      <MachinesBody {...body} />
+    </aside>
+  );
+}
+
 export default MachinesPanel;

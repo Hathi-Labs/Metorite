@@ -128,7 +128,7 @@ import { NO_MATCH_COPY } from "./AgentSquares";
 import { AgentsOutline } from "./AgentsOutline";
 import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
-import { MachinesPanel } from "./MachinesPanel";
+import { MachinesAside, MachinesPanel } from "./MachinesPanel";
 import { type AgentMachine, machinesButtonText } from "../lib/agentMachines";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
@@ -818,7 +818,8 @@ export function AgentLenses({
     ) : null;
   const sheet = (
     <Modal
-      open={details !== null && (phone || !docked)}
+      // MCAP-3: while the Machines panel is open, the details wait. A second dialog would cover it.
+      open={details !== null && (phone || !docked) && !machinesOpen}
       onClose={() => setSelection(null)}
       title={title ?? ""}
       placement={phone ? "sheet" : "end"}
@@ -855,6 +856,8 @@ export function AgentLenses({
   const truncated = (shown ?? map).truncated ? <p className="px-3 py-2 text-xs text-muted-foreground">{MAP_TRUNCATED_COPY}</p> : null;
 
   // MCAP-3: the Machines panel. A 404 of the read ("off") hides the button and the panel with no error.
+  const pickedMachine =
+    machines.read.kind === "ready" ? (machines.read.data.machines.find((m) => m.connection_id === machineId) ?? null) : null;
   const machinesShown = machines.read.kind === "ready" || machines.read.kind === "error";
   const machinesCount = machines.read.kind === "ready" ? machines.read.data.machines.length : null;
   const pickMachine = (m: AgentMachine) => {
@@ -883,6 +886,18 @@ export function AgentLenses({
       onClose={() => setMachinesOpen(false)}
       read={machines.read}
       phone={phone}
+      nowMs={nowMs}
+      nameOf={nameOf}
+      pickedId={machineId}
+      onPick={pickMachine}
+      onRetry={machines.reload}
+    />
+  ) : null;
+  // On a screen with the dock, the panel takes the dock and blocks nothing, so the lit agents show on the canvas.
+  const machinesAside = machinesShown ? (
+    <MachinesAside
+      onClose={() => setMachinesOpen(false)}
+      read={machines.read}
       nowMs={nowMs}
       nameOf={nameOf}
       pickedId={machineId}
@@ -1122,7 +1137,7 @@ export function AgentLenses({
             model={model}
             options={options}
             selectedId={selectionNodeId(selection)}
-            selectedIds={selectionNodeIds(model, selection, machinesOpen)}
+            selectedIds={selectionNodeIds(model, selection, machinesOpen, pickedMachine)}
             nowMs={nowMs}
             subs={openSubs}
             actions={actions}
@@ -1133,7 +1148,9 @@ export function AgentLenses({
         )}
         {truncated}
       </div>
-      {docked && details !== null ? (
+      {docked && machinesOpen && machinesAside ? (
+        machinesAside
+      ) : docked && details !== null ? (
         <aside
           aria-label="Agent details"
           data-agent-dock=""
@@ -1151,7 +1168,7 @@ export function AgentLenses({
       ) : (
         sheet
       )}
-      {machinesPanel}
+      {docked ? null : machinesPanel}
     </div>
   );
 }
