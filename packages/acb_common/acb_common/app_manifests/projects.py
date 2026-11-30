@@ -264,6 +264,10 @@ _JOB_REPORT = (
     "signed agent reports an external job under its run, through its hook. "
     "MCP_ROUTES stays its allowlist."
 )
+_STAGE_TIMES = (
+    "The stage entry times of a project scope feed the flow figures of the Agents "
+    "map (SF-9, AMR-14). No door tool reads them yet."
+)
 _AGENT_DELETE = (
     "The typed tool delete_task of §9 serves this route, after the yes of the "
     "member (EA3-51). MCP_ROUTES stays its allowlist."
@@ -570,6 +574,8 @@ PROJECTS_DOOR = App(
               off_door=LATER, sandbox=True),
         Route("GET", "/projects/analytics/finished", "analytics_finished", "A", off_door=LATER,
               sandbox=True),
+        # WS-SF SF-9: the stage entry times of a project scope.
+        Route("GET", "/projects/analytics/stage-times", "", "X", reason=_STAGE_TIMES),
         Route("GET", "/projects/analytics/outlook", "analytics_outlook", "A", off_door=LATER),
         Route("GET", "/projects/analytics/capacity", "team_capacity", "A", off_door=LATER),
         Route("GET", "/projects/tasks/{task_id}/candidates", "fit_for_task", "A",
