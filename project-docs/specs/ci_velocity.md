@@ -72,8 +72,8 @@ HIGH tier. The probe runs in a private loopback with Python 3.12, as CI does.
 Before it, the bisect read a good commit as bad on the box. §8.8 holds it.
 
 **CIV-31h is BUILT on 2026-11-30** (task 3389, branch `arskip-mt-c91d937a`).
-HIGH tier. It is the fix round of an Opus verify (D218). A skipped test is no
-longer a pass: the probe helper reads its JUnit file. The revert commit states
+HIGH tier, the fix round of an Opus verify (D218). The probe helper reads its
+JUnit file, so a skipped test is no longer a pass. The revert commit states
 only what the checks proved. A dry report shows a comment only when `on` posts
 one. §8.8 holds it.
 
@@ -763,11 +763,11 @@ owner has not installed the timer.
   `~/.cache/metorite-bisect`. It never reruns or cancels a run.
 - `scripts/home_server/systemd/metorite-bisect-poll.{service,timer}` are unit
   files. Nobody installed them.
-- Fence: `tests/unit/test_bisect_main.py` (21 tests, a fixture repo and a
-  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (29 tests,
-  the absent rule, the rule for each file, the CR, the exact match, one
-  bisect with the default probe, the private network, and the run result of
-  CIV-31h).
+- Fence: `tests/unit/test_bisect_main.py` (22 tests, a fixture repo and a
+  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (31 tests).
+  The second file holds the absent rule, the rule for each file, the CR and
+  the exact match. It also holds one bisect with the default probe, the
+  private network, and the run result of CIV-31h.
 
 **By hand.** `bash scripts/bisect_main.sh <good> <bad> tests/unit/test_x.py::test_y`.
 The default probe is `bash <checkout>/scripts/probe_present_tests.sh "$@"`. It
@@ -1481,8 +1481,8 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
   collect it, the probe still gives `unknown`, and the pass stops.
 - **A probe with no pass of a failed test is not a pass** (CIV-31f, CIV-31h).
   The helper exits 0 when it left out a failed test and no other test failed.
-  CIV-31h: it also exits 0 when pytest exited 0 and the JUnit file shows a
-  present test with a skip, an xfail or no test case. Its stderr note then
+  CIV-31h: it also exits 0 when the JUnit file shows a present test with a
+  skip, an xfail or no test case. Its stderr note then
   makes the answer of `probe()` `absent`, not `pass`. Exit 1 stays `fail`,
   also when the helper did not run some of the ids. When pytest exits 0 and
   the helper cannot read the JUnit file, it exits 3, and the answer is
@@ -1525,10 +1525,17 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     - The bisect reads exit 0 as good, with or without a note. So a commit
       that skips the failed test is good for the bisect. The proof of the
       pass then finds the skip on the parent: the case is vacuous.
-    - The helper matches an id to the classname and the name of the JUnit
-      file, as the junitxml plugin of pytest makes them. A name that pytest
-      changes for XML does not match. That id reads as no pass, so the
-      error fails closed.
+    - The helper matches an id with `::` to the classname and the name of
+      the JUnit file, as the junitxml plugin of pytest makes them. A name
+      that pytest changes for XML does not match. That id reads as no pass,
+      so the error fails closed.
+    - The run sets `junit_family=xunit1`, so each test case has its file. A
+      file id or a directory id owns the test cases of that path. A class id
+      owns only the test cases of its own file. A classname alone cannot tell
+      `test_c.py::test_x` from the file `test_c/test_x.py`.
+    - A test that a class takes from a base class in another file has that
+      other file. A class id or a path id then does not own it. When no test
+      case is left, the id reads as no pass.
   - Fence: the `test_civ31f_*` and `test_civ31h_*` tests of
     `tests/unit/test_auto_revert.py`, and the `test_civ31h_*` tests of
     `tests/unit/test_probe_present_tests.py`. S2, a test function that a PR

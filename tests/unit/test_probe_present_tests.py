@@ -89,6 +89,7 @@ def tree(tmp_path: Path, files: dict[str, str]) -> Path:
     root = tmp_path / "tree"
     root.mkdir()
     for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text, encoding="utf-8", newline="\n")
     return root
 
@@ -332,6 +333,67 @@ def test_civ31h_a_present_id_that_did_not_run_is_no_pass(tmp_path: Path) -> None
     assert _unproven(got.stderr) == ["test_a.py::test_dropped"]
 
 
+#: A conftest that drops the test of DROP_ID from the run, not from the collection.
+DROP_AT_RUN = (
+    "import os\n\n\n"
+    "def pytest_collection_modifyitems(config, items):\n"
+    "    if not config.option.collectonly:\n"
+    "        items[:] = [i for i in items if i.nodeid != os.environ['DROP_ID']]\n"
+)
+
+
+def test_civ31h_a_function_id_does_not_own_a_file_of_its_name(tmp_path: Path) -> None:
+    """The verify of PR 3194 (F1). The classname of test_c.py::test_x is the
+    classname of each test in test_c/test_x.py. The run drops test_x, and
+    test_y passes. Before the fix the id took test_y as its own: rc 0 and no
+    note, a false pass. Now the id has no test case, so it is no pass."""
+    root = tree(
+        tmp_path,
+        {
+            "conftest.py": DROP_AT_RUN,
+            "test_c.py": "def test_x():\n    pass\n",
+            "test_c/test_x.py": "def test_y():\n    pass\n",
+        },
+    )
+    ids = ("test_c.py::test_x", "test_c/test_x.py::test_y")
+    got = probe(tmp_path, root, *ids, DROP_ID="test_c.py::test_x")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert "1 passed" in got.stdout
+    assert _unproven(got.stderr) == ["test_c.py::test_x"]
+    # The other way: test_y skips, and test_x passes. test_x is a pass.
+    (root / "test_c/test_x.py").write_text(
+        'import pytest\n\n\n@pytest.mark.skip(reason="x")\ndef test_y():\n    pass\n',
+        encoding="utf-8",
+    )
+    got = probe(tmp_path, root, *ids, DROP_ID="none")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert _unproven(got.stderr) == ["test_c/test_x.py::test_y"]
+
+
+def test_civ31h_an_id_in_a_subdirectory_gets_its_own_result(tmp_path: Path) -> None:
+    """F2: each real id is tests/unit/... The JUnit classname of
+    sub/deep/test_d.py is sub.deep.test_d. A pass in a subdirectory is a pass,
+    and a skip there is not. A directory id owns each test case under it."""
+    root = tree(
+        tmp_path,
+        {
+            "sub/deep/test_d.py": "def test_d():\n    pass\n",
+            "sub/deep/test_s.py": 'import pytest\n\n\n@pytest.mark.skip(reason="x")\n'
+            "def test_s():\n    pass\n",
+        },
+    )
+    got = probe(tmp_path, root, "sub/deep/test_d.py::test_d", "sub/deep/test_s.py::test_s")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert _unproven(got.stderr) == ["sub/deep/test_s.py::test_s"]
+    alone = probe(tmp_path, root, "sub/deep/test_d.py::test_d")
+    assert alone.returncode == 0 and NOT_PASSED not in alone.stderr, alone.stderr
+    folder = probe(tmp_path, root, "sub/deep")
+    assert folder.returncode == 0, folder.stdout + folder.stderr
+    assert _unproven(folder.stderr) == ["sub/deep"]
+    file_id = probe(tmp_path, root, "sub/deep/test_d.py")
+    assert file_id.returncode == 0 and NOT_PASSED not in file_id.stderr, file_id.stderr
+
+
 #: A pytest command that drops --junitxml, or writes text that is not XML there.
 JUNIT_STUB = (
     "args=(); out=''\n"
@@ -504,6 +566,7 @@ def test_civ31g_both_pytest_calls_go_through_the_wrapper_with_python_312(
         assert args[2].endswith(f"-x -q -p no:cacheprovider -- {test_id}"), calls
         # CIV-31h: the run writes its JUnit file in the temp dir of the helper.
         assert " --junitxml=" in args[2] and "/probe-mark." in args[2], calls
+        assert " -o junit_family=xunit1 " in args[2], calls
         assert "pytest" in args[1] and "pytest" in args[2], calls
 
 

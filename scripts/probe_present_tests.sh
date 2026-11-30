@@ -50,9 +50,17 @@
 #     as it reads the absent notes: the answer is "absent", never "pass".
 #   - Fail closed. When the file is not there or does not parse, the helper
 #     exits 3. A green run with no result is not a pass.
-#   - The match: the helper makes the classname and the name of an id as the
-#     junitxml plugin of pytest does. An id with no "::", or an id of a class,
-#     owns each test case under it.
+#   - The match. The run sets junit_family=xunit1, so each test case has the
+#     file attribute. An id with no "::" names a file or a directory. It owns
+#     each test case whose file is that path or is under it.
+#   - An id with "::" owns the test case whose classname and name are the ones
+#     that the junitxml plugin of pytest makes from the id. A class id also
+#     owns each test case of that class, but only from the file of the id. A
+#     classname alone cannot tell test_c.py::test_x from the file
+#     test_c/test_x.py (verify of PR 3194).
+#   - A test that a class takes from a base class in another file has that
+#     other file. A class id or a path id then does not own it. When no test
+#     case is left, the id reads as no pass, so this limit fails closed.
 #
 # CIV-31g: the probe runs as CI does. The box is not a GitHub runner. On the
 # box, a connect to a CLOSED loopback port hangs, and it is not refused. A test
@@ -206,7 +214,8 @@ except (OSError, ET.ParseError) as exc:
 cases = []
 for case in root.iter("testcase"):
     bad = any(child.tag in ("skipped", "failure", "error") for child in case)
-    cases.append((case.get("classname", ""), case.get("name", ""), not bad))
+    where = case.get("file", "").replace("\\", "/")
+    cases.append((where, case.get("classname", ""), case.get("name", ""), not bad))
 
 
 def mangle(node_id):
@@ -217,16 +226,22 @@ def mangle(node_id):
     return names
 
 
-for node_id in sys.argv[2:]:
+def owns(node_id, where, cls, got):
+    if "::" not in node_id:
+        # A file or a directory: the file attribute decides.
+        path = node_id.rstrip("/")
+        return where == path or where.startswith(path + "/")
     names = mangle(node_id)
     owner, name, whole = ".".join(names[:-1]), names[-1], ".".join(names)
-    oks = [
-        ok
-        for cls, got, ok in cases
-        if (cls == owner and (got == name or ("[" not in name and got.startswith(name + "["))))
-        or cls == whole
-        or cls.startswith(whole + ".")
-    ]
+    if cls == owner and (got == name or ("[" not in name and got.startswith(name + "["))):
+        return True
+    # A class id: only a test case of the same file. The classname of a
+    # function id can be the classname of a file in a directory of that name.
+    return where == node_id.split("::", 1)[0] and (cls == whole or cls.startswith(whole + "."))
+
+
+for node_id in sys.argv[2:]:
+    oks = [ok for where, cls, got, ok in cases if owns(node_id, where, cls, got)]
     if not oks or not all(oks):
         print(node_id)
 '
@@ -319,7 +334,7 @@ fi
 prepare
 rc=0
 junit="$mark_dir/junit.xml"
-in_ns "$mark_dir/run" "$PYTEST_CMD" "--junitxml=$junit" -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
+in_ns "$mark_dir/run" "$PYTEST_CMD" "--junitxml=$junit" -o junit_family=xunit1 -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
 check_mark "$mark_dir/run" "$rc"
 [ "$rc" -eq 0 ] || exit "$rc"
 
