@@ -1373,6 +1373,43 @@ class TestSarvamOnTheTranscribeDoor:
         assert b"fr-FR" not in body
         assert b'name="mode"' + bytes([13, 10, 13, 10]) + b"translit" in body
 
+    def test_an_indic_hint_overrides_a_translit_id_with_transcribe(
+            self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier):
+        """VLANG-2 P1-3 at the door: ``ta-IN`` on a ``translit`` id sends
+        ``mode=transcribe`` (the id would give Roman letters).
+
+        Mutation: keep the id mode for an Indic code -> ``translit`` -> red."""
+        crlf = bytes([13, 10])
+        tier = stt_tier(SARVAM_MODEL, WHISPER)
+        _, key = org_key
+        answer = _transcribe(client, key, model=tier, audio=WAV_3S, language="ta-IN")
+        assert answer.status_code == 200, answer.text
+        body = sarvam_vendor.requests[0].read()
+        assert b'name="mode"' + crlf + crlf + b"transcribe" + crlf in body
+        assert b'name="language_code"' + crlf + crlf + b"ta-IN" + crlf in body
+
+    def test_the_log_holds_the_checked_hint_never_the_raw_field(
+            self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier, caplog):
+        """A CR, LF or ESC in the field logs ``invalid``. A good code logs as
+        sent, and ``auto`` logs ``auto``."""
+        import logging
+
+        tier = stt_tier(SARVAM_MODEL, WHISPER)
+        _, key = org_key
+        seen = {}
+        for sent in ("hi-IN", "auto", "", "x" + chr(13) + chr(10) + "y", "a" + chr(27) + "[0m"):
+            caplog.clear()
+            with caplog.at_level(logging.INFO):
+                _transcribe(client, key, model=tier, audio=WAV_3S, language=sent)
+            seen[sent] = [r.lang_hint for r in caplog.records
+                          if r.getMessage() == "console.transcribe.language"]
+        assert seen["hi-IN"] == ["hi-IN"]
+        assert seen["auto"] == ["auto"]
+        # FastAPI reads an empty form field as no field: no extra keys, no line.
+        assert seen[""] == []
+        assert seen["x" + chr(13) + chr(10) + "y"] == ["invalid"]
+        assert seen["a" + chr(27) + "[0m"] == ["invalid"]
+
     def test_a_request_with_no_language_gets_the_text_only(
             self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier):
         """A caller that sends no ``language`` sees the old body, byte for byte."""

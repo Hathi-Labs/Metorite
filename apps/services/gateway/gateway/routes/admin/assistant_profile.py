@@ -626,6 +626,15 @@ LEARNING_OFF = "learning_off"
 #: The row of this member, locked, so a concurrent switch waits (PZ-6a).
 _READ_LOCKED_SQL = _READ_SQL + " FOR UPDATE"
 
+#: Drop ``last_change`` from the session's own row. A chat write of ``apps``
+#: lands in the row that the brief reads, which can be a case variant of the
+#: session's row. The undo reads the session's row, so it must not find an
+#: older change there (VLANG-1).
+_CLEAR_LAST_SQL = (
+    "UPDATE user_settings SET assistant_profile = assistant_profile - '" + LAST_CHANGE + "' "
+    "WHERE organization_id = {org} AND user_id = :uid AND assistant_profile -> '" + LAST_CHANGE + "' IS NOT NULL"
+)
+
 
 def _via(value: str | None) -> str | None:
     """The channel of a chat write, or ``None`` for a Settings write. The
@@ -735,6 +744,43 @@ def undo_last_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
     return _undo_change(raw, now)
 
 
+def _undo_apps_change(out: dict[str, Any], last: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """VLANG-1: undo a chat write of one app preference. It undoes only while
+    the value is still the one that the chat wrote. *out* has no
+    ``last_change`` already."""
+    app, pref = last.get("app"), last.get("pref")
+    if (app, pref) not in CHAT_APP_KEYS:
+        return None, UNDO_NOTHING
+    apps = out.get("apps") if isinstance(out.get("apps"), dict) else {}
+    chat = apps.get(app) if isinstance(apps.get(app), dict) else {}
+    if chat.get(pref) != last.get("after"):
+        return None, UNDO_CHANGED
+    chat = {k: v for k, v in chat.items() if k != pref}
+    if isinstance(last.get("prior"), str):
+        chat[pref] = last["prior"]
+    out["apps"] = {**apps, app: chat}
+    return out, ""
+
+
+def _undo_put_change(out: dict[str, Any], last: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Undo a chat ``put``: an app preference (VLANG-1), or the whole object
+    of the address, the style or the celebrations. *out* has no
+    ``last_change`` already."""
+    key = last.get("key")
+    if key == "apps":
+        return _undo_apps_change(out, last)
+    if key not in ("address", "style", "celebrations") or out.get(key) != last.get("after"):
+        return None, UNDO_CHANGED
+    prior = last.get("prior")
+    out[key] = prior if isinstance(prior, dict) else {}
+    # A chat change of the address or the style answers `name`,
+    # `language` or `detail` (fix of 2026-10-27, PZ-32). Its undo opens
+    # each area that it answered again (`put_areas`, the one rule).
+    for area in sorted(put_areas(last)):
+        _reopen(out, area)
+    return out, ""
+
+
 def _undo_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
     """The stored column with its last chat change undone, or ``(None, why)``.
 
@@ -755,33 +801,8 @@ def _undo_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(at, (int, float)) or not 0 <= now - at <= UNDO_WINDOW_S:
         return None, UNDO_TOO_OLD
     op = last.get("op")
-    if op == "put" and last.get("key") == "apps":
-        # VLANG-1: a chat write of one app preference. It is undone only while
-        # the value is still the one that the chat wrote.
-        app, pref = last.get("app"), last.get("pref")
-        if (app, pref) not in CHAT_APP_KEYS:
-            return None, UNDO_NOTHING
-        apps = out.get("apps") if isinstance(out.get("apps"), dict) else {}
-        chat = apps.get(app) if isinstance(apps.get(app), dict) else {}
-        if chat.get(pref) != last.get("after"):
-            return None, UNDO_CHANGED
-        chat = {k: v for k, v in chat.items() if k != pref}
-        if isinstance(last.get("prior"), str):
-            chat[pref] = last["prior"]
-        out["apps"] = {**apps, app: chat}
-        return out, ""
     if op == "put":
-        key = last.get("key")
-        if key not in ("address", "style", "celebrations") or out.get(key) != last.get("after"):
-            return None, UNDO_CHANGED
-        prior = last.get("prior")
-        out[key] = prior if isinstance(prior, dict) else {}
-        # A chat change of the address or the style answers `name`,
-        # `language` or `detail` (fix of 2026-10-27, PZ-32). Its undo opens
-        # each area that it answered again (`put_areas`, the one rule).
-        for area in sorted(put_areas(last)):
-            _reopen(out, area)
-        return out, ""
+        return _undo_put_change(out, last)
     lkey = last.get("list")
     if lkey not in ("facts", "aliases"):
         return None, UNDO_NOTHING
@@ -1179,6 +1200,8 @@ async def put_assistant_profile(
         stored = await _upsert(db, row_uid, new, merge, params, where)
         if stored is None:
             raise HTTPException(status_code=409, detail=LEARNING_OFF)
+        if put.key == "apps" and via is not None and row_uid != uid:
+            await db.execute(_sql(_CLEAR_LAST_SQL), {"uid": uid})
         _check_caps(stored)
         if put.key != "apps":
             return stored, None

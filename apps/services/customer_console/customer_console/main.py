@@ -11209,8 +11209,8 @@ def audio_transcriptions(
     _log.info(
         "console.transcribe.language",
         extra={
-            # The same value as the gateway line: the one that the caller sent.
-            "lang_hint": language[:32],
+            # The checked value only: never the raw field (log injection).
+            "lang_hint": hint or ("auto" if language.strip() in ("", "auto") else "invalid"),
             "lang_detected": detected,
             "vendor": vendor,
             "router_org": org_id,

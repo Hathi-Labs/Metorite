@@ -21,8 +21,8 @@ __all__ = [
     "clean_hint",
     "detected_code",
     "sarvam_params",
-    "whisper_name_code",
     "whisper_language",
+    "whisper_name_code",
 ]
 
 AUTO = "auto"

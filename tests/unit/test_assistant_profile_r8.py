@@ -651,6 +651,48 @@ async def test_undo_of_a_voice_change_alone_restores_the_old_value(db) -> None:
         assert (await _get_apps(db.org_a, user))["chat"]["voice_language"] == "te-IN"
 
 
+async def test_undo_with_two_rows_of_two_cases_never_reverts_the_name(db) -> None:
+    """VLANG-1. The member has two settings rows that differ only in case. The
+    row that holds ``apps`` is the upper one, and the session's row is the
+    lower one, with a recent name change. The chat write of the voice language
+    lands in the upper row, and it clears ``last_change`` of the session's row.
+    So "undo that" answers nothing to undo, and the name stays.
+
+    Mutation: skip the clear -> the undo reverts the name -> red."""
+    import json
+    import time
+
+    email = _address()
+    upper = email.upper()
+    db.made += [email, upper]
+    user = _member(email)
+    named = {"v": 1, "address": {"name": "VJ"},
+             "last_change": {"op": "put", "key": "address", "after": {"name": "VJ"},
+                             "prior": {}, "at": int(time.time())}}
+    with db.admin_engine.begin() as c:
+        for uid, prof in ((email, named), (upper, {"v": 1, "apps": {"chat": {"summaries": False}}})):
+            c.execute(text(
+                "INSERT INTO user_settings (user_id, organization_id, assistant_profile) "
+                "VALUES (:u, CAST(:org AS uuid), CAST(:p AS jsonb))"),
+                {"u": uid, "org": db.org_a, "p": json.dumps(prof)})
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _chat_put(db.org_a, user, "apps", {"chat": {"voice_language": "hi-IN"}})
+        with pytest.raises(HTTPException) as nothing:
+            await _undo(db.org_a, user)
+        assert nothing.value.status_code == 404
+    rows = {uid: prof for uid, prof in _rows_of(db, email)}
+    assert rows[email]["address"] == {"name": "VJ"}
+    assert "last_change" not in rows[email]
+    assert rows[upper]["apps"]["chat"]["voice_language"] == "hi-IN"
+
+
+def _rows_of(ns, email: str) -> list[tuple[str, dict]]:
+    with ns.admin_engine.connect() as c:
+        return [(r[0], r[1]) for r in c.execute(text(
+            "SELECT user_id, assistant_profile FROM user_settings "
+            "WHERE lower(user_id) = lower(:u)"), {"u": email})]
+
+
 async def test_the_route_reads_the_stored_voice_language_and_sends_it(db, monkeypatch) -> None:
     """VLANG-2 on a real database. The member's stored ``apps.chat.voice_language``
     reaches the Console as the form field ``language``. Only the HTTP call to
@@ -663,6 +705,7 @@ async def test_the_route_reads_the_stored_voice_language_and_sends_it(db, monkey
     from acb_common.settings import get_settings
     from gateway.routes import chat_transcribe as ct
     from starlette.requests import Request
+
     from tests.unit.test_chat_transcribe import FakeConsole, FakeRedis, wav_clip
 
     email = _address()
