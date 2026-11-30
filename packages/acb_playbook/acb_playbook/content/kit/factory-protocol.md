@@ -68,7 +68,7 @@ Send `waiting` with `post_agent_activity` before a wait of more than 2 minutes. 
 - `run_id` is another run of your organization. `get_agent_map` gives its id, where the agent map is on.
 - `job` is an open job of this run, so call `report_job` first.
 - `member` is the email address of a person who can see the task.
-- `question` is the id of an open question on the same task, from another run. `get_agent_run` gives that id with the open question of the run.
+- `question` is the id of an open question on the same task, from another run. Most sessions never send it. `list_agent_runs` gives your runs of a task, and `get_agent_run` gives the activities of one run. The id of an activity of type `elicitation` is the question id.
 
 `agent` means another agent. While your own sub-agents work, send no `waiting`. Post a `thought` each minute.
 
@@ -114,7 +114,7 @@ A refused taker gets 422. Then there is no release and no finish. The map draws 
 |---|---|---|
 | `role` | optional | `orchestrator`, `builder`, `verifier`, `reviewer`, `merger` |
 
-Only an agent sends a role. A new value replaces the old one, and a call with no `role` keeps it. A resume or a reopen of the run clears the role. To set it again, call `start_agent_run` with your `role` and a new `idempotency_key`. A reopen also clears `agent_label`, so send it in the same call.
+Only an agent sends a role. A new value replaces the old one, and a call with no `role` keeps it. A resume or a reopen of the run clears the role. To set it again, call `start_agent_run` with your `role` and a new `idempotency_key`. A resume or a reopen also clears `agent_label`, so send it in the same call.
 
 ## The job
 

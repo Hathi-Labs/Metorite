@@ -205,6 +205,7 @@ def _vocabulary() -> set[str]:
             words.add(name)
             words.update(field.get("enum", ()))
     words.update(tools.WAITING_TYPES)
+    words.update(_props("post_agent_activity")["type"]["enum"])
     # The id that a claim gives back: the page says where `run_id` comes from.
     words.update(tools.TOOLS["claim_task"].output_schema["properties"])
     words.update(tools.TOOLS["claim_task"].input_schema["properties"])
