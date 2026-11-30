@@ -138,12 +138,16 @@ async def chat_context(
             raise HTTPException(status_code=404, detail="Chat not found")
 
         # Contact identity (DMs map to a wa_contact by the chat's wa_id).
+        # WS-WB WB-1b: a contact may have no phone (`provider_user_id` only),
+        # and `ContextContact.phone_number` is required, so such a row never
+        # answers here.
         contact_row = (await db.execute(
             text("""SELECT wc.phone_number, wc.display_name, wc.category,
                            wc.entity_ref
                     FROM wa_contacts wc
                     JOIN wa_chats c ON c.account_id = wc.account_id
                     WHERE c.id = :cid AND wc.wa_id = c.wa_chat_id
+                      AND wc.phone_number IS NOT NULL
                     LIMIT 1"""),
             {"cid": chat_id},
         )).fetchone()

@@ -1,0 +1,710 @@
+"""WS-WB WB-1b — the account events of an org number and the verified connect (R8).
+
+Spec: ``project-docs/specs/whatsapp_bots.md`` §6.3, §9.7 and §14.3 (WB-1b).
+Task 4634.
+
+This suite runs the REAL webhook route, the REAL org connect and the REAL
+resolver against the phase-4 catalog of ``test_h3_rls_promotion_rehearsal``, as
+its NOSUPERUSER NOBYPASSRLS role ``acb_app_h3rls``. Meta is a fake: no test
+here calls an outside service.
+
+R7 fences named here:
+
+* ``wa-account-resolver``: the resolver answers only a verified org row. A
+  member row and an unverified org row never answer, also with a verified
+  time on the member row.
+* ``wa-account-event-org``: an account event reaches the org of its verified
+  account id, and no other org sees its ledger row or its state.
+* ``wa-account-one-org``: an account id that two orgs hold resolves to none,
+  and the event writes nothing.
+* ``wa-account-order``: an event that comes late changes no newer state, for
+  the account state, the quality event and the template status.
+* ``wa-account-dark``: with the flag off, an account event writes nothing, and
+  the org connect refuses with 403.
+* ``wa-org-connect``: the connect saves a verified org row after Meta lists
+  the number. A second org gets 409 ``waba_claimed``, also when two connects
+  run at once in two real transactions. Without the lock, both would win.
+* ``wa-contact-user-id``: a contact with no phone is one row for each user id.
+* the migration: the columns, the CHECKs, the UNIQUE and the grants.
+
+Run (real Postgres)::
+
+    export METORITE_SCRATCH_SLOT=5 && eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_wa_account_events_r8.py -v -rs
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+import httpx
+from acb_common import get_settings
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+
+# ``promoted`` and ``app_engine`` are fixtures used by name, so the import is
+# load-bearing even though ruff reads it as unused.
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _APP_ROLE,
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+_ROOT = Path(__file__).resolve().parents[2]
+_SECRET = "wb-1b-r8-app-secret"
+_FNS = ("public.wa_account_for_phone_number_id(text)",
+        "public.wa_org_accounts_for_waba_id(text)")
+
+
+def _migration() -> Path:
+    """The WB-1b migration, found by CONTENT and never by number (R1)."""
+    hits = [
+        p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+        if "CREATE OR REPLACE FUNCTION public.wa_org_accounts_for_waba_id"
+        in p.read_text(encoding="utf-8")
+    ]
+    assert len(hits) == 1, f"expected one WB-1b migration, found {hits}"
+    return hits[0]
+
+
+@pytest.fixture(scope="module")
+def granted(promoted):  # noqa: F811
+    """The resolvers go to ``acb_app`` only. The rehearsal role has a
+    suite-private name, so it gets the same grant here, as the superuser."""
+    with promoted.admin_engine.begin() as c:
+        for fn in _FNS:
+            c.execute(text(f"GRANT EXECUTE ON FUNCTION {fn} TO {_APP_ROLE}"))
+    return promoted
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", _SECRET)
+    monkeypatch.setattr(get_settings(), "acb_env", "prod", raising=False)
+    monkeypatch.setattr(get_settings(), "whatsapp_bots_orgs", "", raising=False)
+
+
+def _flag(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setattr(get_settings(), "whatsapp_bots_orgs", value, raising=False)
+
+
+# ── Seeds and reads, as the superuser ───────────────────────────────────────
+
+def _digits(n: int = 15) -> str:
+    return str(uuid.uuid4().int)[:n]
+
+
+def _seed(admin_engine, *, org: str, waba: str, kind: str = "org",
+          verified: bool = True, phone: str = "+91 98765 43210",
+          user: str | None = None) -> str:
+    with admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO wa_accounts (owner_kind, user_id, phone_number, "
+            "phone_number_id, waba_id, credentials_encrypted, provider, "
+            "sync_status, organization_id, waba_verified_at) VALUES (:k, :u, "
+            ":ph, :p, :w, 'enc', 'cloud_api', 'live', CAST(:o AS uuid), "
+            "CASE WHEN :v THEN now() END) RETURNING id"),
+            {"k": kind, "u": user if kind == "member" else None, "ph": phone,
+             "p": _digits(), "w": waba, "o": org, "v": verified}).scalar_one())
+
+
+def _seed_template(admin_engine, *, org: str, account: str, name: str) -> str:
+    with admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO wa_templates (account_id, name, language, body, "
+            "meta_status, organization_id) VALUES (CAST(:a AS uuid), :n, 'en_US', "
+            "'hi', 'pending', CAST(:o AS uuid)) RETURNING id"),
+            {"a": account, "n": name, "o": org}).scalar_one())
+
+
+def _one(admin_engine, sql: str, **params):
+    with admin_engine.connect() as c:
+        return c.execute(text(sql), params).first()
+
+
+def _all(admin_engine, sql: str, **params):
+    with admin_engine.connect() as c:
+        return c.execute(text(sql), params).all()
+
+
+def _state(admin_engine, account: str):
+    return _one(admin_engine,
+                "SELECT account_state, account_state_at, quality_event, "
+                "quality_event_at FROM wa_accounts WHERE id = CAST(:a AS uuid)",
+                a=account)
+
+
+def _ledger(admin_engine, org: str, kind: str | None = None):
+    sql = ("SELECT account_id::text AS a, kind, state, error_code FROM wa_event "
+           "WHERE organization_id = CAST(:o AS uuid)")
+    if kind:
+        sql += " AND kind = :k"
+    return _all(admin_engine, sql + " ORDER BY received_at, event_id", o=org, k=kind)
+
+
+def _app_rows(app_url, tenant: str | None, sql: str, **params) -> list:
+    eng = create_engine(app_url, future=True)
+    try:
+        with eng.connect() as c, c.begin():
+            if tenant is not None:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                          {"o": tenant})
+            return c.execute(text(sql), params).all()
+    finally:
+        eng.dispose()
+
+
+def _assert_non_priv(app_eng) -> None:
+    with app_eng.connect() as c:
+        role = c.execute(text(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles "
+            "WHERE rolname = current_user")).first()
+    assert role is not None and not role[0] and not role[1], (
+        "this suite connects as a SUPERUSER/BYPASSRLS role, so RLS is bypassed")
+
+
+# ── The bodies Meta sends (field names [V] in §17 of the spec) ──────────────
+
+_T0 = 1_790_000_000
+
+
+def _account_update(waba: str, at: int, event: str = "DISABLED_UPDATE",
+                    ban: str | None = "DISABLE", **extra) -> dict:
+    value = {"event": event, **extra}
+    if ban is not None:
+        value["ban_info"] = {"waba_ban_state": ban, "waba_ban_date": "May 1, 2026"}
+    return {"id": waba, "time": at,
+            "changes": [{"field": "account_update", "value": value}]}
+
+
+def _quality(waba: str, at: int, event: str, display: str = "919876543210") -> dict:
+    return {"id": waba, "time": at, "changes": [{
+        "field": "phone_number_quality_update",
+        "value": {"display_phone_number": display, "event": event,
+                  "current_limit": "TIER_UNLIMITED"}}]}
+
+
+def _template(waba: str, at: int, event: str, name: str) -> dict:
+    return {"id": waba, "time": at, "changes": [{
+        "field": "message_template_status_update",
+        "value": {"event": event, "message_template_id": 1689556908129832,
+                  "message_template_name": name,
+                  "message_template_language": "en_US", "reason": "NONE"}}]}
+
+
+def _body(*entries: dict) -> bytes:
+    return json.dumps({"object": "whatsapp_business_account",
+                       "entry": list(entries)}).encode("utf-8")
+
+
+def _sign(raw: bytes) -> str:
+    return "sha256=" + hmac.new(_SECRET.encode(), raw, hashlib.sha256).hexdigest()
+
+
+async def _post(app_url, raw: bytes) -> httpx.Response:
+    """The REAL route, as Meta reaches it, on the app role's engine."""
+    from gateway.routes.whatsapp.transport.webhook import receive_webhook
+
+    app = FastAPI()
+    app.post("/whatsapp/webhook")(receive_webhook)
+    async with tenant_engine_scope(app_url.render_as_string(hide_password=False)):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://gateway.test") as client:
+            return await client.post(
+                "/whatsapp/webhook", content=raw,
+                headers={"Content-Type": "application/json",
+                         "X-Hub-Signature-256": _sign(raw)})
+
+
+# ── wa-account-resolver ─────────────────────────────────────────────────────
+
+def test_the_resolver_answers_only_a_verified_org_row(granted, app_engine):  # noqa: F811
+    _assert_non_priv(app_engine)
+    p = granted
+    waba = _digits()
+    # A member row with the same account id, and even a verified time on it.
+    _seed(p.admin_engine, org=p.org_b, waba=waba, kind="member",
+          user="mallory@wb1b-b.test", verified=True)
+    unverified = _seed(p.admin_engine, org=p.org_a, waba=waba, verified=False)
+    sql = "SELECT account_id::text AS a, organization_id::text AS o " \
+          "FROM public.wa_org_accounts_for_waba_id(:w)"
+    assert _app_rows(p.app_url, None, sql, w=waba) == []
+
+    verified = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    for tenant in (None, "", p.org_b):
+        rows = _app_rows(p.app_url, tenant, sql, w=waba)
+        assert [(r.a, r.o) for r in rows] == [(verified, p.org_a)], tenant
+    assert unverified != verified
+    assert _app_rows(p.app_url, None, sql, w="") == []
+
+
+# ── wa-account-event-org ────────────────────────────────────────────────────
+
+async def test_an_account_event_reaches_the_org_of_its_verified_account_id(
+    granted, app_engine, monkeypatch,  # noqa: F811
+):
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+    waba_a, waba_b = _digits(), _digits()
+    acct_a = _seed(p.admin_engine, org=p.org_a, waba=waba_a)
+    acct_b = _seed(p.admin_engine, org=p.org_b, waba=waba_b)
+    before_b = len(_ledger(p.admin_engine, p.org_b))
+
+    resp = await _post(p.app_url, _body(_account_update(waba_a, _T0)))
+
+    assert resp.status_code == 200, resp.text
+    assert _state(p.admin_engine, acct_a).account_state == "disabled"
+    assert _state(p.admin_engine, acct_b).account_state is None
+    rows = [r for r in _ledger(p.admin_engine, p.org_a, "account")]
+    assert [(r.a, r.state, r.error_code) for r in rows][-1] == (None, "done", None)
+    assert len(_ledger(p.admin_engine, p.org_b)) == before_b
+    # Org B, bound, sees neither the ledger row nor the state of org A.
+    seen = _app_rows(p.app_url, p.org_b,
+                     "SELECT count(*) AS n FROM wa_event WHERE kind = 'account' "
+                     "AND organization_id = CAST(:o AS uuid)", o=p.org_a)
+    assert seen[0].n == 0
+    assert _app_rows(p.app_url, p.org_b,
+                     "SELECT id FROM wa_accounts WHERE id = CAST(:a AS uuid)",
+                     a=acct_a) == []
+    # A replay writes no second ledger row.
+    again = await _post(p.app_url, _body(_account_update(waba_a, _T0)))
+    assert again.status_code == 200
+    assert len(_ledger(p.admin_engine, p.org_a, "account")) == len(rows)
+
+
+async def test_an_event_that_names_a_number_changes_only_that_number(
+    granted, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    one = _seed(p.admin_engine, org=p.org_a, waba=waba, phone="+91 98765 43210")
+    two = _seed(p.admin_engine, org=p.org_a, waba=waba, phone="+91 91234 56789")
+
+    resp = await _post(p.app_url, _body(_quality(waba, _T0, "THROUGHPUT_UPGRADE",
+                                                 display="919123456789")))
+
+    assert resp.status_code == 200, resp.text
+    assert _state(p.admin_engine, two).quality_event == "THROUGHPUT_UPGRADE"
+    assert _state(p.admin_engine, one).quality_event is None
+    last = _ledger(p.admin_engine, p.org_a, "quality")[-1]
+    assert (last.a, last.state) == (two, "done")
+
+
+async def test_an_unverified_account_id_never_resolves(granted, monkeypatch):
+    p = granted
+    _flag(monkeypatch, "*")
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba, verified=False)
+    member = _seed(p.admin_engine, org=p.org_b, waba=waba, kind="member",
+                   user="m@wb1b-b.test")
+    before = (len(_ledger(p.admin_engine, p.org_a)), len(_ledger(p.admin_engine, p.org_b)))
+
+    resp = await _post(p.app_url, _body(_account_update(waba, _T0)))
+
+    assert resp.status_code == 200, resp.text
+    assert _state(p.admin_engine, acct).account_state is None
+    assert _state(p.admin_engine, member).account_state is None
+    assert (len(_ledger(p.admin_engine, p.org_a)),
+            len(_ledger(p.admin_engine, p.org_b))) == before
+
+
+# ── wa-account-one-org ──────────────────────────────────────────────────────
+
+async def test_an_account_id_of_two_orgs_resolves_to_none(granted, monkeypatch):
+    """Seeded past the connect, as a broken state would be. The webhook drops
+    the event and writes nothing in either org."""
+    p = granted
+    _flag(monkeypatch, "*")
+    waba = _digits()
+    acct_a = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    acct_b = _seed(p.admin_engine, org=p.org_b, waba=waba)
+    before = (len(_ledger(p.admin_engine, p.org_a)), len(_ledger(p.admin_engine, p.org_b)))
+
+    resp = await _post(p.app_url, _body(_account_update(waba, _T0)))
+
+    assert resp.status_code == 200, resp.text
+    assert _state(p.admin_engine, acct_a).account_state is None
+    assert _state(p.admin_engine, acct_b).account_state is None
+    assert (len(_ledger(p.admin_engine, p.org_a)),
+            len(_ledger(p.admin_engine, p.org_b))) == before
+
+
+# ── wa-account-order ────────────────────────────────────────────────────────
+
+async def test_a_late_event_changes_no_newer_state(granted, monkeypatch):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    name = f"t_{uuid.uuid4().hex[:8]}"
+    tpl = _seed_template(p.admin_engine, org=p.org_a, account=acct, name=name)
+
+    # The newer events first, then the older ones in a second batch.
+    newer = _body(_account_update(waba, _T0 + 100, ban="DISABLE"),
+                  _quality(waba, _T0 + 100, "THROUGHPUT_UPGRADE"),
+                  _template(waba, _T0 + 100, "REJECTED", name))
+    older = _body(_account_update(waba, _T0, ban="REINSTATE"),
+                  _quality(waba, _T0, "ONBOARDING"),
+                  _template(waba, _T0, "APPROVED", name))
+    assert (await _post(p.app_url, newer)).status_code == 200
+    assert (await _post(p.app_url, older)).status_code == 200
+
+    state = _state(p.admin_engine, acct)
+    assert (state.account_state, state.quality_event) == ("disabled", "THROUGHPUT_UPGRADE")
+    assert int(state.account_state_at.timestamp()) == _T0 + 100
+    tpl_row = _one(p.admin_engine, "SELECT meta_status, meta_status_at FROM wa_templates "
+                   "WHERE id = CAST(:t AS uuid)", t=tpl)
+    assert tpl_row.meta_status == "rejected"
+    assert int(tpl_row.meta_status_at.timestamp()) == _T0 + 100
+    late = [r for r in _ledger(p.admin_engine, p.org_a)
+            if r.error_code == "stale_or_no_row"]
+    assert {r.kind for r in late} >= {"account", "quality", "template"}
+
+    # A newer event still moves each state.
+    newest = _body(_account_update(waba, _T0 + 200, ban="REINSTATE"),
+                   _template(waba, _T0 + 200, "REINSTATED", name))
+    assert (await _post(p.app_url, newest)).status_code == 200
+    assert _state(p.admin_engine, acct).account_state == "active"
+    assert _one(p.admin_engine, "SELECT meta_status FROM wa_templates "
+                "WHERE id = CAST(:t AS uuid)", t=tpl).meta_status == "approved"
+
+
+async def test_an_unknown_shape_writes_no_state(granted, monkeypatch):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    bad = _body(
+        _account_update(waba, _T0, ban="SOMETHING_NEW"),
+        _account_update(waba, _T0 + 1, event="ACCOUNT_VIOLATION", ban=None),
+        {"id": waba, "changes": [{"field": "account_update",
+                                  "value": {"event": "ACCOUNT_DELETED"}}]},
+        _account_update(waba, _T0 + 2, event="PARTNER_REMOVED", ban=None,
+                        waba_info={"waba_id": "1", "owner_business_id": "2"}),
+    )
+
+    resp = await _post(p.app_url, bad)
+
+    assert resp.status_code == 200, resp.text
+    assert _state(p.admin_engine, acct).account_state is None
+    codes = sorted(r.error_code for r in _ledger(p.admin_engine, p.org_a, "account")
+                   if r.state == "ignored")
+    assert {"unknown_shape", "no_state", "no_event_time", "other_account"} <= set(codes)
+
+
+# ── wa-account-dark ─────────────────────────────────────────────────────────
+
+async def test_with_the_flag_off_an_account_event_writes_nothing(granted):
+    p = granted
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    before = len(_ledger(p.admin_engine, p.org_a))
+
+    resp = await _post(p.app_url, _body(_account_update(waba, _T0)))
+
+    assert resp.status_code == 200, resp.text
+    assert _state(p.admin_engine, acct).account_state is None
+    assert len(_ledger(p.admin_engine, p.org_a)) == before
+
+
+# ── wa-org-connect ──────────────────────────────────────────────────────────
+
+class _Store:
+    def encrypt(self, raw: str) -> str:
+        return f"enc:{len(raw)}"
+
+
+@pytest.fixture()
+def meta(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A fake Meta. ``numbers[waba]`` is the list of the account. No test of
+    this file reaches Meta, and the connect never starts a history sync."""
+    from acb_llm import key_store
+    from gateway.routes.whatsapp.transport import accounts, connect
+
+    state: dict = {"numbers": {}, "calls": []}
+
+    async def _verify(pnid: str, creds: dict) -> dict:
+        state["calls"].append(("verify", pnid))
+        return {"id": pnid, "display_phone_number": "+91 98765 00000",
+                "verified_name": "Hathi Labs"}
+
+    async def _list(waba: str, token: str, gv: str) -> list:
+        state["calls"].append(("list", waba))
+        return [{"id": n} for n in state["numbers"].get(waba, [])]
+
+    async def _never(*_a, **_k):
+        raise AssertionError("the org connect called a coexistence step")
+
+    monkeypatch.setattr(accounts, "verify_cloud_number", _verify)
+    monkeypatch.setattr(connect, "list_waba_phone_numbers", _list)
+    monkeypatch.setattr(connect, "start_history_sync", _never)
+    monkeypatch.setattr(connect, "request_app_data_sync", _never)
+    monkeypatch.setattr(connect, "subscribe_app_to_waba", _never)
+    monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
+    return state
+
+
+def _admin(email: str, org: str, perms: tuple[str, ...] = ("integrations:manage",)):
+    from acb_auth import UserContext, UserRole, build_access
+
+    return UserContext(email=email, role=UserRole.EMPLOYEE,
+                       access=build_access(list(perms)), organization_id=org)
+
+
+async def _bound_connect(org: str, waba: str, pnid: str):
+    """The REAL route function, bound to *org* as the request middleware binds.
+    The caller holds the engine scope."""
+    from gateway.db import bind_tenant, release_tenant
+    from gateway.routes.whatsapp.org_numbers import OrgNumberConnect, connect_org_number
+
+    token = bind_tenant(org)
+    try:
+        return await connect_org_number(
+            OrgNumberConnect(phone_number_id=pnid, waba_id=waba,
+                             access_token="test-token"),
+            user=_admin(f"admin@{org[:8]}.test", org))
+    finally:
+        release_tenant(token)
+
+
+async def _connect(app_url, org: str, waba: str, pnid: str):
+    async with tenant_engine_scope(app_url.render_as_string(hide_password=False)):
+        return await _bound_connect(org, waba, pnid)
+
+
+async def test_the_connect_saves_a_verified_org_row_and_a_second_org_gets_409(
+    granted, meta, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+    waba, pa, pb = _digits(), _digits(), _digits()
+    meta["numbers"][waba] = [pa, pb]
+
+    out = await _connect(p.app_url, p.org_a, waba, pa)
+
+    row = _one(p.admin_engine,
+               "SELECT organization_id::text AS o, owner_kind, user_id, is_default, "
+               "waba_id, waba_verified_at, history_sync_state "
+               "FROM wa_accounts WHERE id = CAST(:a AS uuid)", a=out.account_id)
+    assert (row.o, row.owner_kind, row.user_id, row.is_default, row.waba_id) == (
+        p.org_a, "org", None, False, waba)
+    assert row.waba_verified_at is not None and row.history_sync_state is None
+    assert out.waba_verified is True
+
+    with pytest.raises(HTTPException) as err:
+        await _connect(p.app_url, p.org_b, waba, pb)
+    assert err.value.status_code == 409
+    assert err.value.detail["code"] == "waba_claimed"
+    assert _all(p.admin_engine, "SELECT id FROM wa_accounts WHERE phone_number_id = :p",
+                p=pb) == []
+    # The same org may add a second number of its own account.
+    pc = _digits()
+    meta["numbers"][waba].append(pc)
+    second = await _connect(p.app_url, p.org_a, waba, pc)
+    assert second.account_id != out.account_id
+
+
+async def test_the_connect_refuses_a_number_that_meta_does_not_list(
+    granted, meta, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba, pnid = _digits(), _digits()
+    meta["numbers"][waba] = [_digits()]
+
+    with pytest.raises(HTTPException) as err:
+        await _connect(p.app_url, p.org_a, waba, pnid)
+
+    assert err.value.status_code == 400
+    assert _all(p.admin_engine, "SELECT id FROM wa_accounts WHERE phone_number_id = :p",
+                p=pnid) == []
+
+
+async def test_with_the_flag_off_the_connect_refuses(granted, meta):
+    p = granted
+    waba, pnid = _digits(), _digits()
+    meta["numbers"][waba] = [pnid]
+
+    with pytest.raises(HTTPException) as err:
+        await _connect(p.app_url, p.org_a, waba, pnid)
+
+    assert err.value.status_code == 403
+    assert meta["calls"] == [], "the dark connect called Meta"
+
+
+async def test_the_connect_needs_the_org_connection_right():
+    """The route carries ``require_permission('integrations:manage')``. A
+    member without the right gets 403 from it, and an admin passes."""
+    from gateway.routes.whatsapp.core import router
+
+    route = next(r for r in router.routes
+                 if getattr(r, "path", "") == "/whatsapp/org/numbers")
+    checks = [d.dependency for d in route.dependencies
+              if "require_permission" in getattr(d.dependency, "__qualname__", "")]
+    assert len(checks) == 1
+    org = str(uuid.uuid4())
+    with pytest.raises(HTTPException) as err:
+        await checks[0](user=_admin("m@wb1b.test", org, perms=("feature:whatsapp",)))
+    assert err.value.status_code == 403
+    assert await checks[0](user=_admin("a@wb1b.test", org)) is not None
+
+
+async def _race(p, meta, monkeypatch, *, lock: bool):
+    """Two orgs connect two numbers of one account at once, in two real
+    transactions. Each save holds its transaction open for one second, so the
+    second reads the claims while the first has not committed."""
+    from gateway.routes.whatsapp import org_numbers
+    from gateway.routes.whatsapp.transport import accounts
+
+    real = accounts.persist_account
+
+    async def _slow(*args, **kwargs):
+        row = await real(*args, **kwargs)
+        await asyncio.sleep(1.0)
+        return row
+
+    monkeypatch.setattr(accounts, "persist_account", _slow)
+    if not lock:
+        monkeypatch.setattr(org_numbers, "_LOCK_SQL", "SELECT CAST(:key AS text)")
+    waba, pa, pb = _digits(), _digits(), _digits()
+    meta["numbers"][waba] = [pa, pb]
+    async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+        results = await asyncio.gather(
+            _bound_connect(p.org_a, waba, pa), _bound_connect(p.org_b, waba, pb),
+            return_exceptions=True)
+    return waba, results
+
+
+def _verified_orgs(admin_engine, waba: str) -> int:
+    return len(_all(admin_engine, "SELECT DISTINCT organization_id FROM wa_accounts "
+                    "WHERE waba_id = :w AND waba_verified_at IS NOT NULL", w=waba))
+
+
+async def test_two_connects_at_once_give_one_org_the_account(
+    granted, meta, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+
+    waba, results = await _race(p, meta, monkeypatch, lock=True)
+
+    wins = [r for r in results if not isinstance(r, BaseException)]
+    losses = [r for r in results if isinstance(r, HTTPException)]
+    assert len(wins) == 1 and len(losses) == 1, results
+    assert losses[0].status_code == 409
+    assert _verified_orgs(p.admin_engine, waba) == 1
+
+
+async def test_without_the_lock_two_connects_at_once_would_both_win(
+    granted, meta, monkeypatch,
+):
+    """The mutation: the lock is what makes the test above pass."""
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+
+    waba, results = await _race(p, meta, monkeypatch, lock=False)
+
+    assert not any(isinstance(r, BaseException) for r in results), results
+    assert _verified_orgs(p.admin_engine, waba) == 2
+
+
+# ── wa-contact-user-id ──────────────────────────────────────────────────────
+
+async def test_a_contact_with_no_phone_is_one_row_for_each_user_id(
+    granted, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    pnid = _digits()
+    with p.admin_engine.begin() as c:
+        acct = str(c.execute(text(
+            "INSERT INTO wa_accounts (owner_kind, phone_number, phone_number_id, "
+            "credentials_encrypted, provider, sync_status, organization_id) "
+            "VALUES ('org', '+91', :p, 'enc', 'cloud_api', 'live', "
+            "CAST(:o AS uuid)) RETURNING id"), {"p": pnid, "o": p.org_a}).scalar_one())
+    bsuid = f"IN.{uuid.uuid4().int % 10**18}"
+
+    def _msg(name: str) -> dict:
+        return {"field": "messages", "value": {
+            "metadata": {"display_phone_number": "91", "phone_number_id": pnid},
+            "contacts": [{"profile": {"name": name}, "user_id": bsuid}],
+            "messages": [{"from_user_id": bsuid, "id": f"wamid.{uuid.uuid4().hex}",
+                          "timestamp": "1790000000", "type": "text",
+                          "text": {"body": "hi"}}]}}
+
+    for name in ("Sheena", "Sheena N"):
+        raw = _body({"id": "WABA", "changes": [_msg(name)]})
+        assert (await _post(p.app_url, raw)).status_code == 200
+
+    rows = _all(p.admin_engine, "SELECT phone_number, provider_user_id, display_name "
+                "FROM wa_contacts WHERE account_id = CAST(:a AS uuid)", a=acct)
+    assert [(r.phone_number, r.provider_user_id, r.display_name) for r in rows] == [
+        (None, bsuid, "Sheena N")]
+    sender = _all(p.admin_engine, "SELECT sender FROM wa_messages "
+                  "WHERE account_id = CAST(:a AS uuid)", a=acct)
+    assert len(sender) == 2
+
+
+# ── The migration ───────────────────────────────────────────────────────────
+
+def test_the_contact_checks_hold(granted):
+    p = granted
+    acct = _seed(p.admin_engine, org=p.org_a, waba=_digits())
+    with pytest.raises(IntegrityError), p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO wa_contacts (account_id, phone_number, provider_user_id, "
+            "organization_id) VALUES (CAST(:a AS uuid), NULL, NULL, CAST(:o AS uuid))"),
+            {"a": acct, "o": p.org_a})
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO wa_contacts (account_id, phone_number, provider_user_id, "
+            "organization_id) VALUES (CAST(:a AS uuid), NULL, 'IN.1', CAST(:o AS uuid))"),
+            {"a": acct, "o": p.org_a})
+    with pytest.raises(IntegrityError), p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO wa_contacts (account_id, phone_number, provider_user_id, "
+            "organization_id) VALUES (CAST(:a AS uuid), NULL, 'IN.1', CAST(:o AS uuid))"),
+            {"a": acct, "o": p.org_a})
+    with pytest.raises(IntegrityError), p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_accounts SET account_state = 'gone' "
+                       "WHERE id = CAST(:a AS uuid)"), {"a": acct})
+
+
+def test_the_resolver_is_narrow(granted):
+    with granted.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig, "
+            "has_function_privilege('public', p.oid, 'EXECUTE') AS pub "
+            "FROM pg_proc p WHERE p.oid = "
+            "'public.wa_org_accounts_for_waba_id(text)'::regprocedure")).one()
+        create = c.execute(text(
+            "SELECT has_schema_privilege('acb_definer', 'public', 'CREATE')")).scalar()
+    assert (row.owner, row.prosecdef, row.pub) == ("acb_definer", True, False)
+    assert row.proconfig == ["search_path=pg_catalog, pg_temp"]
+    assert create is False
+
+
+def test_the_migration_is_expand_only():
+    sql = _migration().read_text(encoding="utf-8")
+    code = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    assert "SET lock_timeout" in code
+    assert "DROP TABLE" not in code and "DROP COLUMN" not in code
+    assert "RENAME" not in code and "SET NOT NULL" not in code
+    assert "NOT VALID" in code and "VALIDATE CONSTRAINT" in code
+    assert "smb_app_data" not in code

@@ -33,6 +33,27 @@ The rules here:
   contact for each message. Task 4634 adds ``wa_contacts.provider_user_id``.
 * **Retention.** :func:`sweep_once` deletes rows older than 14 days in each
   organization, bound in turn. Meta sends a webhook again for up to 7 days.
+  It repeats the delete of one org until a batch deletes fewer rows than its
+  size, with a cap on the batches of one pass (WB-1b).
+
+WS-WB WB-1b (task 4634, §9.7 and §14.3) adds the account events and the
+contact with no phone:
+
+* **An account event** (``message_template_status_update``,
+  ``phone_number_quality_update``, ``account_update``) names no phone number
+  id. The webhook resolves its account id with ``wa_org_accounts_for_waba_id``,
+  binds the one org, and calls :func:`apply_account_events`. Each change
+  writes one ledger row with ``account_id`` NULL, or the one number that it
+  names, and the state applies in the same transaction.
+* **The order.** Each state keeps the time of its event (``entry.time``). An
+  UPDATE changes a state only when its event is newer, so a late event
+  changes nothing. Its ledger row ends ``ignored`` with ``stale_or_no_row``.
+* **An unknown shape** writes no state: the ledger row ends ``ignored`` with
+  a short code, and the batch goes on.
+* **A contact with no phone** (``contacts[].user_id`` only) is one
+  ``wa_contacts`` row for each user id: the upsert keys on
+  ``UNIQUE (account_id, provider_user_id)``, so a second message makes no
+  second row.
 
 The ledger holds no message text, and no log line here holds one.
 """
@@ -40,9 +61,14 @@ The ledger holds no message text, and no log line here holds one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
+import json
+import re
+from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from acb_common import get_logger, get_settings
 from gateway.db import get_db, tenant_session
@@ -56,6 +82,8 @@ PROVIDER = "cloud_api"
 RETENTION_DAYS = 14
 #: The most rows that one sweep deletes in one org.
 PRUNE_BATCH = 5000
+#: The most batches that one pass deletes in one org. The next pass goes on.
+PRUNE_MAX_BATCHES = 50
 #: The time between two sweeps, in seconds.
 SWEEP_EVERY_S = 3600
 #: The longest event id that the CHECK of the table takes.
@@ -231,12 +259,290 @@ async def ingest(
     await persist_sync_result(db, account_id, SyncResult(
         messages=messages, statuses=statuses, contacts=list(result.contacts),
         phone_number_id=phone_number_id))
+    # WB-1b: the persist path writes no contact with no phone. An org number
+    # keeps it by its business-scoped user id, one row for each id.
+    await upsert_user_id_contacts(db, account_id, result.contacts)
 
     if history or result.contact_changes or result.history_progress:
         _log.info("whatsapp.org_number.coexistence_skipped",
                   account_id=account_id, history_messages=history,
                   contact_changes=len(result.contact_changes),
                   history_progress=len(result.history_progress))
+    return counts
+
+
+# ── A contact with no phone (WB-1b) ─────────────────────────────────────────
+
+_USER_CONTACT_UPSERT = """INSERT INTO wa_contacts
+    (id, account_id, phone_number, provider_user_id, display_name)
+  VALUES (:id, :account_id, NULL, :user_id, :display_name)
+  ON CONFLICT (account_id, provider_user_id) DO UPDATE SET
+    display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''),
+                            wa_contacts.display_name),
+    updated_at = now()"""
+
+
+async def upsert_user_id_contact(db: Any, account_id: str, contact: Any) -> bool:
+    """One row for a contact that shows only a user id. True when it wrote.
+
+    A contact with a phone number takes the persist path, keyed on the phone,
+    and this writes nothing for it. So no row holds a phone and a user id in
+    WB-1b, and the two keys never meet in one INSERT.
+    """
+    if getattr(contact, "phone_number", "") or getattr(contact, "wa_id", ""):
+        return False
+    user_id = str(getattr(contact, "provider_user_id", "") or "").strip()
+    if not user_id or len(user_id) > _MAX_USER_ID:
+        return False
+    await db.execute(text(_USER_CONTACT_UPSERT), {
+        "id": str(uuid4()), "account_id": account_id, "user_id": user_id,
+        "display_name": str(getattr(contact, "name", "") or "")[:200],
+    })
+    return True
+
+
+async def upsert_user_id_contacts(db: Any, account_id: str, contacts: Any) -> int:
+    """:func:`upsert_user_id_contact` for each contact. Returns the writes."""
+    written = 0
+    for contact in contacts or ():
+        written += await upsert_user_id_contact(db, account_id, contact)
+    return written
+
+
+# ── Account events (WB-1b) ──────────────────────────────────────────────────
+
+#: Each account field of §9.7 that WB-1b applies, and its ledger kind. The
+#: names are [V] in §17 of the spec, read in Meta's webhook reference.
+ACCOUNT_FIELDS: dict[str, str] = {
+    "message_template_status_update": "template",
+    "phone_number_quality_update": "quality",
+    "account_update": "account",
+}
+
+#: Meta's template events, and the `wa_templates.meta_status` of each. Every
+#: other event, such as LOCKED or UNARCHIVED, sets no status.
+TEMPLATE_STATUS: dict[str, str] = {
+    "APPROVED": "approved", "REINSTATED": "approved",
+    "PENDING": "pending", "IN_APPEAL": "pending",
+    "REJECTED": "rejected", "PAUSED": "paused", "DISABLED": "disabled",
+    "ARCHIVED": "archived", "DELETED": "deleted", "PENDING_DELETION": "deleted",
+}
+
+#: Meta's account events, and the `wa_accounts.account_state` of each.
+#: DISABLED_UPDATE reads `ban_info.waba_ban_state` (BAN_STATE). Every other
+#: event, such as ACCOUNT_VIOLATION, sets no state.
+ACCOUNT_STATE: dict[str, str] = {
+    "ACCOUNT_DELETED": "deleted",
+    "ACCOUNT_RESTRICTION": "restricted",
+    "ACCOUNT_OFFBOARDED": "offboarded",
+    "ACCOUNT_RECONNECTED": "active",
+    "PARTNER_REMOVED": "disconnected",
+    "PARTNER_APP_UNINSTALLED": "disconnected",
+}
+BAN_STATE: dict[str, str] = {
+    "DISABLE": "disabled", "REINSTATE": "active",
+    "SCHEDULE_FOR_DISABLE": "scheduled_for_disable",
+}
+
+#: An event word of Meta: capitals and underscores, as each page shows.
+_EVENT_WORD = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+#: The oldest and the newest event time that the parser takes, in seconds.
+_MIN_EVENT_TS = 1_000_000_000
+_MAX_EVENT_TS = 4_000_000_000
+
+
+@dataclasses.dataclass(frozen=True)
+class AccountChange:
+    """One change of an account field, as the webhook split it. *time* is
+    ``entry.time``, as Meta sent it."""
+    field: str
+    value: Any
+    time: Any
+
+
+@dataclasses.dataclass(frozen=True)
+class _Plan:
+    """What one change does: a state to set, or the code of why it sets none."""
+    kind: str
+    sql: str | None = None
+    params: dict[str, Any] = dataclasses.field(default_factory=dict)
+    display_digits: str | None = None
+    error_code: str | None = None
+
+
+def account_event_id(waba_id: str, change: AccountChange) -> str:
+    """``<waba_id>:<field>:<sha256 of the time and the value>`` (§6.4). A
+    repeat of one body gives the same id."""
+    body = json.dumps({"time": change.time, "value": change.value},
+                      sort_keys=True, separators=(",", ":"), default=str)
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    return _bounded(f"{waba_id}:{change.field}:{digest}", waba_id)
+
+
+def event_time(raw: Any) -> datetime | None:
+    """``entry.time`` as a UTC time, or None for a value that is not a sane
+    Unix time in seconds. Pure."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, str) and raw.strip().isdigit():
+        raw = int(raw.strip())
+    if not isinstance(raw, int) or not _MIN_EVENT_TS <= raw <= _MAX_EVENT_TS:
+        return None
+    return datetime.fromtimestamp(raw, tz=UTC)
+
+
+def _word(value: Any) -> str | None:
+    return value if isinstance(value, str) and _EVENT_WORD.fullmatch(value) else None
+
+
+def _digits_of(value: Any) -> str | None:
+    """The digits of a display number, or None when the value names none."""
+    if not isinstance(value, str):
+        return None
+    digits = "".join(ch for ch in value if ch.isdigit())
+    return digits or None
+
+
+# The rows of the resolved account in the bound org. RLS holds the org, and
+# the id list holds the verified org rows that the resolver returned.
+_TARGET = """a.id = ANY(CAST(:ids AS uuid[]))
+             AND a.owner_kind = 'org' AND a.waba_verified_at IS NOT NULL"""
+_DIGITS = """(CAST(:digits AS text) IS NULL
+              OR regexp_replace(COALESCE(a.phone_number, ''), '[^0-9]', '', 'g')
+                 = CAST(:digits AS text))"""
+
+_QUALITY_SQL = f"""UPDATE wa_accounts a
+   SET quality_event = :word, quality_event_at = :at, updated_at = now()
+ WHERE {_TARGET} AND {_DIGITS}
+   AND (a.quality_event_at IS NULL OR a.quality_event_at < :at)"""
+
+_ACCOUNT_SQL = f"""UPDATE wa_accounts a
+   SET account_state = :state, account_state_at = :at, updated_at = now()
+ WHERE {_TARGET} AND {_DIGITS}
+   AND (a.account_state_at IS NULL OR a.account_state_at < :at)"""
+
+_TEMPLATE_SQL = f"""UPDATE wa_templates t
+   SET meta_status = :state, meta_status_at = :at, updated_at = now()
+  FROM wa_accounts a
+ WHERE t.account_id = a.id AND {_TARGET}
+   AND t.name = :name AND t.language = :language
+   AND (t.meta_status_at IS NULL OR t.meta_status_at < :at)"""
+
+
+def plan_account_change(waba_id: str, change: AccountChange) -> _Plan:
+    """What one change does, from its shape alone. Pure.
+
+    It never guesses. A field, an event or a value that Meta's pages do not
+    name gives a plan with an ``error_code`` and no SQL.
+    """
+    kind = ACCOUNT_FIELDS.get(change.field)
+    if kind is None:
+        return _Plan(kind="account", error_code="unknown_field")
+    value = change.value if isinstance(change.value, dict) else None
+    at = event_time(change.time)
+    if value is None:
+        return _Plan(kind=kind, error_code="unknown_shape")
+    if at is None:
+        return _Plan(kind=kind, error_code="no_event_time")
+    event = _word(value.get("event"))
+    if event is None:
+        return _Plan(kind=kind, error_code="unknown_shape")
+
+    if kind == "template":
+        state = TEMPLATE_STATUS.get(event)
+        name = value.get("message_template_name")
+        language = value.get("message_template_language")
+        if state is None:
+            return _Plan(kind=kind, error_code="no_state")
+        if not (isinstance(name, str) and name and isinstance(language, str)
+                and language):
+            return _Plan(kind=kind, error_code="unknown_shape")
+        return _Plan(kind=kind, sql=_TEMPLATE_SQL, params={
+            "state": state, "at": at, "name": name[:512],
+            "language": language[:32]})
+
+    digits = _digits_of(value.get(
+        "display_phone_number" if kind == "quality" else "phone_number"))
+    if kind == "quality":
+        return _Plan(kind=kind, sql=_QUALITY_SQL, display_digits=digits,
+                     params={"word": event, "at": at, "digits": digits})
+
+    # account_update. A partner event names the account in `waba_info`. One
+    # that names another account changes nothing here.
+    info = value.get("waba_info")
+    if isinstance(info, dict) and info.get("waba_id") is not None \
+            and str(info.get("waba_id")) != waba_id:
+        return _Plan(kind=kind, error_code="other_account")
+    if event == "DISABLED_UPDATE":
+        ban = value.get("ban_info")
+        state = BAN_STATE.get(_word(ban.get("waba_ban_state")) or "") \
+            if isinstance(ban, dict) else None
+        if state is None:
+            return _Plan(kind=kind, error_code="unknown_shape")
+    else:
+        state = ACCOUNT_STATE.get(event)
+        if state is None:
+            return _Plan(kind=kind, error_code="no_state")
+    return _Plan(kind=kind, sql=_ACCOUNT_SQL, display_digits=digits,
+                 params={"state": state, "at": at, "digits": digits})
+
+
+_ONE_NUMBER_SQL = f"""SELECT a.id FROM wa_accounts a
+ WHERE {_TARGET} AND {_DIGITS}"""
+
+_EVENT_STATE_SQL = """UPDATE wa_event SET state = 'ignored',
+    error_code = :error_code, updated_at = now()
+  WHERE id = :id"""
+
+
+async def _one_number(db: Any, ids: list[str], digits: str | None) -> str | None:
+    """The one number that a display number names, or None."""
+    if digits is None:
+        return None
+    rows = (await db.execute(text(_ONE_NUMBER_SQL),
+                             {"ids": ids, "digits": digits})).fetchall()
+    return str(rows[0].id) if len(rows) == 1 else None
+
+
+async def apply_account_events(
+    db: Any, *, organization_id: str, waba_id: str, account_ids: list[str],
+    changes: list[AccountChange],
+) -> dict[str, int] | None:
+    """Write the ledger rows of one account's changes, and apply each state.
+
+    *db* is the webhook's one session, bound to *organization_id*, the one org
+    that the resolver returned for *waba_id*. *account_ids* are the verified
+    org rows that it returned. Returns the counts, or None when the org is
+    not on ``WHATSAPP_BOTS_ORGS``. Then it writes nothing.
+    """
+    if not bots_enabled(organization_id):
+        _log.info("whatsapp.org_account.dark", changes=len(changes))
+        return None
+    counts = {"applied": 0, "ignored": 0, "repeats": 0}
+    for change in changes:
+        plan = plan_account_change(waba_id, change)
+        number = await _one_number(db, account_ids, plan.display_digits)
+        row = (await db.execute(text(_EVENT_INSERT_SQL), {
+            "account_id": number, "provider": PROVIDER,
+            "event_id": account_event_id(waba_id, change), "kind": plan.kind,
+            "state": "ignored" if plan.sql is None else "done",
+            "error_code": plan.error_code,
+        })).fetchone()
+        if row is None:
+            counts["repeats"] += 1
+            continue
+        if plan.sql is None:
+            counts["ignored"] += 1
+            continue
+        result = await db.execute(text(plan.sql),
+                                  {**plan.params, "ids": account_ids})
+        if int(result.rowcount or 0) == 0:
+            # A newer event set the state first, or no row matches.
+            await db.execute(text(_EVENT_STATE_SQL),
+                             {"id": row.id, "error_code": "stale_or_no_row"})
+            counts["ignored"] += 1
+        else:
+            counts["applied"] += 1
     return counts
 
 
@@ -275,13 +581,30 @@ async def _organization_ids() -> list[str]:
     return [str(r.id) for r in rows]
 
 
+async def prune_org_fully(organization_id: str) -> int:
+    """Delete the old rows of ONE org, a batch at a time, until a batch
+    deletes fewer rows than :data:`PRUNE_BATCH`. At most
+    :data:`PRUNE_MAX_BATCHES` batches, and each batch is its own short
+    transaction. A cancel stops it between two batches."""
+    deleted = 0
+    for _ in range(PRUNE_MAX_BATCHES):
+        n = await prune_org(organization_id)
+        deleted += n
+        if n < PRUNE_BATCH:
+            break
+        await asyncio.sleep(0)
+    return deleted
+
+
 async def sweep_once() -> int:
     """One pass: bind each org in turn and delete its old rows. Needs no
     SECURITY DEFINER function. One bad org does not stop the others."""
     deleted = 0
     for org in await _organization_ids():
         try:
-            deleted += await prune_org(org)
+            deleted += await prune_org_fully(org)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             _log.warning("whatsapp.org_events.prune_failed",
                          organization_id=org, error_type=type(exc).__name__)
@@ -315,8 +638,10 @@ async def start_sweep() -> None:
 
 
 async def stop_sweep() -> None:
-    """Cancel the retention loop (gateway shutdown)."""
+    """Cancel the retention loop and wait for it to end (gateway shutdown)."""
     global _sweep_task
     task, _sweep_task = _sweep_task, None
     if task and not task.done():
         task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
