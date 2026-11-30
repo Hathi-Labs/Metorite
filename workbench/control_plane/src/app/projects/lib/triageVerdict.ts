@@ -164,14 +164,18 @@ export function primaryAct(verdict: TriageVerdict): PrimaryAct {
   return { kind: "none", why: RELATED_NOTE };
 }
 
-/** The verdict word, and its tone in the shared `Badge` vocabulary. */
+/**
+ * The verdict word, and its tone in the shared `Badge` vocabulary. A verdict kind is a status, so
+ * each tone is FIXED and none is `primary`: the accent of a member never moves a status hue
+ * (`AGENTS.md` rule 4). The links and the primary button of the line may follow the accent.
+ */
 export function verdictLabel(kind: VerdictKind): {
   word: string;
-  tone: "warning" | "info" | "primary";
+  tone: "warning" | "info" | "neutral";
 } {
   if (kind === "duplicate_of") return { word: "Duplicate", tone: "warning" };
   if (kind === "related_to") return { word: "Related", tone: "info" };
-  return { word: "New bug", tone: "primary" };
+  return { word: "New bug", tone: "neutral" };
 }
 
 /** "Reported 3 times". The count is 1 + the `duplicates` links to the bug. */

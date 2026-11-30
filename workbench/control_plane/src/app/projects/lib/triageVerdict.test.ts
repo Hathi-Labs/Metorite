@@ -112,7 +112,11 @@ describe("the words", () => {
   it("names each verdict with a shared Badge tone", () => {
     expect(verdictLabel("duplicate_of")).toEqual({ word: "Duplicate", tone: "warning" });
     expect(verdictLabel("related_to")).toEqual({ word: "Related", tone: "info" });
-    expect(verdictLabel("new")).toEqual({ word: "New bug", tone: "primary" });
+    expect(verdictLabel("new")).toEqual({ word: "New bug", tone: "neutral" });
+    // A verdict kind is a status: no tone of the three follows the accent of the member.
+    for (const kind of ["duplicate_of", "related_to", "new"] as const) {
+      expect(verdictLabel(kind).tone).not.toBe("primary");
+    }
   });
 
   it("counts the reports", () => {

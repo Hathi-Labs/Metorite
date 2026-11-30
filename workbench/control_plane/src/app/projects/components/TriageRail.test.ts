@@ -41,6 +41,28 @@ function buttons(out: string): string[] {
   );
 }
 
+/** The class of the badge that holds a word, as the render wrote it. */
+function badgeClass(out: string, word: string): string {
+  const m = out.match(new RegExp(`<span class="([^"]*)"[^>]*>(?:<svg.*?</svg>)?${word}</span>`));
+  return m ? m[1] : "";
+}
+
+describe("a verdict kind is a status: its hue does not follow the accent", () => {
+  it("draws the New bug badge with a fixed tone, never primary", () => {
+    const cls = badgeClass(line(NEW0), "New bug");
+    expect(cls).not.toBe("");
+    expect(cls).not.toMatch(/\bprimary\b|text-primary|bg-primary/);
+  });
+
+  it("draws Duplicate and Related with fixed tones too", () => {
+    for (const [v, word] of [[DUP, "Duplicate"], [RELATED, "Related"]] as const) {
+      const cls = badgeClass(line(v, { candidate: { number: 7, title: "x" } }), word);
+      expect(cls).not.toBe("");
+      expect(cls).not.toMatch(/text-primary|bg-primary/);
+    }
+  });
+});
+
 describe("the rail with no verdict rows (dark)", () => {
   it("draws no verdict line", () => {
     expect(line(undefined)).toBe("");
