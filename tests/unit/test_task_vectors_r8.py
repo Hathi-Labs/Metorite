@@ -192,6 +192,11 @@ def w(world, monkeypatch):
     monkeypatch.setenv("IDENTITY_CUTOVER", "1")
     monkeypatch.setattr(worker, "_HANDLERS", {})
     monkeypatch.setattr(worker, "prune_hooks", [])
+    # An earlier test in the same process (a lifespan shutdown, a stop_job_worker
+    # call) can leave the worker stop flag set. run_org then breaks before it
+    # claims one job, so the drain writes no rows. Clear it, restore it after.
+    was_stopping = worker._stopping.is_set()
+    worker._stopping.clear()
     task_vectors.register_jobs()
     world.door = Door()
     monkeypatch.setattr(task_vectors.embed_door, "embed", world.door)
@@ -207,6 +212,8 @@ def w(world, monkeypatch):
     wipe()
     yield world
     wipe()
+    if was_stopping:
+        worker._stopping.set()
 
 
 # ── Calls ────────────────────────────────────────────────────────────────────
