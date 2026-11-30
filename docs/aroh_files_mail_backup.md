@@ -3,8 +3,9 @@
 <!-- ste-tier: strict -->
 
 **Status:** the code is built and its settings are off (AROH-6, task 4243). On
-2026-11-30 the live Cloud Storage check (§1.4) and the restore drill (§3)
-passed. Nobody sent mail through the relay.
+2026-11-30 the restore drill (§3) passed. The same day, the Cloud Storage calls
+passed with the token of a person (§1.4). **No request of a VM identity has
+succeeded yet.** Nobody sent mail through the relay.
 
 **What this page owns:** the settings of AROH-6 and the restore drill of the
 Aroh database. `docs/gcp_aroh.md` owns the facts of the Google Cloud project.
@@ -90,8 +91,10 @@ The file of 20 MB goes up in parts. Post the result on the task.
 
 ### 1.4 The result of 2026-11-30
 
-The check ran from `aroh-dev-1` against `gs://aroh-files-test`, on `main` at
-`dc600570c`. It had two runs.
+A longer script than §1.3 ran from `aroh-dev-1` against
+`gs://aroh-files-test`, on `main` at `dc600570c`. It also reads a range, reads a
+missing object, deletes twice, and compares the large file byte for byte. The
+script is not in the repo. It had two runs.
 
 | Identity | Result |
 |---|---|
@@ -250,7 +253,8 @@ exists.
      --format='table(operationType,status,startTime,endTime,error)'
    ```
 
-   Delete the copy only after the `CLONE` row shows `DONE`.
+   Wait for `DONE` before you do step 4 or a later step. The copy can show
+   `RUNNABLE` before the clone ends.
 
 4. Check that the copy has no IP of its own, and that PSC is on:
 
@@ -340,7 +344,7 @@ data.
 |---|---|
 | Point-in-time recovery | It was off. It is on now, with 7 days of logs. |
 | Restore time | `2026-11-30T06:42:00Z` |
-| Time of the clone | 12 minutes 29 seconds |
+| Time of the clone | 12 minutes 29 seconds (06:44:09 to 06:56:38 UTC) |
 | Rows of `acb_tenant.schema_migrations` | source 424, copy 424 |
 | Labels | The copy took `app=aroh,env=test` from the source, so step 5 was not needed. |
 | Clean-up | The endpoint, the address and the copy are deleted. |
