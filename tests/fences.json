@@ -385,6 +385,7 @@
       "tests/unit/test_h6_identity_shadow.py",
       "tests/unit/test_h6_rbac_rekey.py",
       "tests/unit/test_headless_turn_r8.py",
+      "tests/unit/test_hidden_parent_flag_r8.py",
       "tests/unit/test_integration_access_r8.py",
       "tests/unit/test_invite_console_mirror.py",
       "tests/unit/test_invited_member_promotion.py",

@@ -2938,8 +2938,10 @@ def _resolve_sub_agent_org() -> str | None:
     why this, like ``_current_run_org``, takes no argument).
 
     Returns ``None`` when no parent tenant is resolvable (a truly untenanted
-    background run); the sub-run then behaves like any org-less batch run
-    (operator-org audit fallback / flag-ON write skip).
+    background run); the sub-run then behaves like any org-less batch run.
+    With the flag ON, its writes skip, and ``acb_audit.record`` refuses each
+    unmarked tenant-less audit row (task 2221 slice 3). Only the refusal log
+    line keeps the action and the actor.
     """
     return _current_run_org()
 
@@ -5460,10 +5462,16 @@ async def _settle_agent_push(
             agent=agent_name, run_id=run_id, reason=why,
         )
         with contextlib.suppress(Exception):
+            # Task 2221 slice 3: a delegated sub-run passes no thread_id. So
+            # the org falls back to the run on this frame, as the gate does.
+            # With the bind on, record refuses a row with no org.
             record(AuditEvent(
                 actor=f"agent:{agent_name}", action="agent_push_request_refused",
                 target=f"agent:{agent_name}", payload={"run_id": run_id, "reason": why},
-                organization_id=_RUN_ORG.get(thread_id),
+                organization_id=(
+                    (_RUN_ORG.get(thread_id) if thread_id else None)
+                    or _current_run_org()
+                ),
             ))
         return (
             "Metorite did not push: only an admin of the first-party organization "
@@ -5892,7 +5900,11 @@ async def _detect_agent_commits(
                                 "commit_sha": commit_sha[:12],
                                 "reason": _push_gate[1],
                             },
-                            organization_id=_RUN_ORG.get(thread_id),
+                            # Task 2221 slice 3: the same org as the gate.
+                            organization_id=(
+                                (_RUN_ORG.get(thread_id) if thread_id else None)
+                                or _current_run_org()
+                            ),
                         )
                     )
 
@@ -5927,9 +5939,14 @@ async def _detect_agent_commits(
                 },
                 # WS-29 acb_graph slice 5: stamp the run's tenant ONTO the event
                 # on THIS frame (never a ContextVar inside _persist's worker
-                # thread). None ⇒ tenant-less run → _persist binds the operator
-                # org so the audit row is retained. _RUN_ORG.get(None) is None.
-                organization_id=_RUN_ORG.get(thread_id),
+                # thread). With no thread entry, use the org of the run on this
+                # frame. Task 2221 slice 3: with the bind on, record refuses a
+                # row with no org at all. Only the refusal log line keeps its
+                # action and actor. The row never goes under the operator org.
+                organization_id=(
+                    (_RUN_ORG.get(thread_id) if thread_id else None)
+                    or _current_run_org()
+                ),
             )
         )
 
@@ -6497,7 +6514,9 @@ async def run_agent(
                        sub-agent inherits its parent's tenant (see
                        ``_run_sub_agent_streaming``); the workflow / schedule
                        callers resolve their own org in slice 6c and pass
-                       ``None`` until then (operator-org fallback / skip).
+                       ``None`` until then. With the flag ON, the writes
+                       skip and ``acb_audit.record`` refuses an unmarked
+                       tenant-less audit row (task 2221 slice 3).
         solo_room:     True when the run boundary knows this run is the
                        member's own, not a shared room (WS-63 PZ-2,
                        :data:`_RUN_SOLO_ROOM`). ``None`` keeps the parent's.
@@ -6577,7 +6596,9 @@ async def _run_agent_inner(
     slice 3-5 ``acb_graph`` writes carry the tenant for org-carrying batch runs
     (sub-agent dispatch today; workflow / schedule callers pass their own org in
     slice 6c). When ``organization_id`` is ``None`` the run stays byte-identical
-    to pre-slice behaviour (operator-org audit fallback / flag-ON write skip).
+    to pre-slice behaviour (flag-ON write skip). With the flag ON,
+    ``acb_audit.record`` refuses an unmarked tenant-less audit row, and only the
+    refusal log line keeps its action and actor (task 2221 slice 3).
     """
     _disable_agent_telemetry_once()
     settings = get_settings()
@@ -6689,8 +6710,10 @@ async def _run_agent_inner(
     # When the caller passes ``None`` (the workflow cron scheduler / schedule
     # sweep until slice 6c, or the self-mutation sandbox) this stays on the
     # pre-slice behaviour: no bind, so with the flag ON the ``chat_session`` /
-    # ``pending_commit`` writes fail closed (skip) and the ``audit_event`` write
-    # falls back to the operator org (slice 5). LOG the gap for every source so it
+    # ``pending_commit`` writes fail closed (skip). ``acb_audit.record`` refuses
+    # an unmarked tenant-less ``audit_event`` row (task 2221 slice 3), and only
+    # the refusal log line keeps its action and actor. It never goes under the
+    # operator org. LOG the gap for every source so it
     # is VISIBLE (WS-29 slice 3, P1) — same signal the stream path emits.
     _batch_source = ""
     if isinstance(event_payload, dict):
@@ -6738,7 +6761,7 @@ async def _run_agent_inner(
             # Slice 6a: the batch path now sets _RUN_ORG above when its caller
             # supplies an org (sub-agent inheritance), so an org-carrying batch
             # run stamps its real tenant here instead of the operator fallback.
-            organization_id=_RUN_ORG.get(thread_id),
+            organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
         )
     )
 
@@ -7149,7 +7172,7 @@ async def _run_agent_inner(
                     "result_keys": list(final_state.keys()),
                 },
                 # WS-29 acb_graph slice 5: the run's tenant, captured here.
-                organization_id=_RUN_ORG.get(thread_id),
+                organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
             )
         )
         # Post-run: detect commits the agent made during this run (ALL agents)
@@ -7239,7 +7262,7 @@ async def _run_agent_inner(
                 target=f"agent:{agent_name}",
                 payload={"run_id": run_id, "error": str(exc)},
                 # WS-29 acb_graph slice 5: the run's tenant, captured here.
-                organization_id=_RUN_ORG.get(thread_id),
+                organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
             )
         )
         # WS-67 OA-9b hardening item 5: a worker never mutates a repo.
@@ -7260,7 +7283,7 @@ async def _run_agent_inner(
             agent_dir=_repair_dir(_git_dir, _effective_agent_dir),
             incompatibility=True,
             # Task 2221: the run's tenant, for the audit rows only.
-            audit_organization_id=_RUN_ORG.get(thread_id),
+            audit_organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
         )
         pr_url = mutation_result.pr_url if mutation_result else None
         raise AgentRunError(
@@ -7321,7 +7344,7 @@ async def _run_agent_inner(
             error=exc,
             agent_dir=_repair_dir(_git_dir, _effective_agent_dir),  # the clone, for an authenticated push
             # Task 2221: the run's tenant, for the audit rows only.
-            audit_organization_id=_RUN_ORG.get(thread_id),
+            audit_organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
         )
         pr_url = mutation_result.pr_url if mutation_result else None
 
@@ -7338,7 +7361,7 @@ async def _run_agent_inner(
                     "mutation_pr": pr_url,
                 },
                 # WS-29 acb_graph slice 5: the run's tenant, captured here.
-                organization_id=_RUN_ORG.get(thread_id),
+                organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
             )
         )
         raise AgentRunError(
