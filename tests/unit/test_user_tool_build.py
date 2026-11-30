@@ -4197,24 +4197,49 @@ def _write_result(w: Any) -> None:
 
 
 def _fake_watcher(monkeypatch: pytest.MonkeyPatch, w: Any, *,
-                  cards_stopped: bool = False) -> Any:
+                  cards_stopped: bool = False, ignore_stop: bool = False,
+                  deadline_s: float = 0.0, hold: asyncio.Event | None = None) -> Any:
     """A stand-in for ``sandbox_held.watch_held``. It records its run id and
     thread, its task, and how it ended: ``stopped`` when *stop* was set, or
-    ``cancelled``. ``revokes`` is the count of ``run`` revokes at its end."""
+    ``cancelled``, with the count of ``run`` revokes at its end.
+
+    A real watcher takes some ticks to end, so the ``finally`` waits under a
+    shield before it records: 20 ticks, or until *hold* is set. A run step
+    that does not await the watcher then revokes first, and the record shows
+    it. *ignore_stop* makes a watcher that never sees *stop*. *deadline_s*
+    sets ``last_deadline`` of the report that far ahead. ``closing`` is set
+    when the ``finally`` starts."""
+    import time as _time
+
     from acb_skills import sandbox_held
 
-    seen = SimpleNamespace(calls=[], tasks=[], ended=[])
+    seen = SimpleNamespace(calls=[], tasks=[], ended=[], closing=asyncio.Event())
+
+    async def settle() -> None:
+        if hold is not None:
+            await hold.wait()
+            return
+        for _ in range(20):
+            await asyncio.sleep(0)
 
     async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
-                         poll_s: float | None = None) -> Any:
+                         poll_s: float | None = None, report: Any = None) -> Any:
+        report = sandbox_held.WatchReport() if report is None else report
         seen.calls.append((run_id, thread_id))
         seen.tasks.append(asyncio.current_task())
+        if deadline_s:
+            report.last_deadline = _time.monotonic() + deadline_s
         how = "cancelled"
         try:
+            if ignore_stop:
+                await asyncio.sleep(3600)
             await stop.wait()
             how = "stopped"
-            return sandbox_held.WatchReport(cards_stopped=cards_stopped)
+            report.cards_stopped = cards_stopped
+            return report
         finally:
+            seen.closing.set()
+            await asyncio.shield(settle())
             runs = [r for r in w.engine.stores.revokes if r["phase"] == "run"]
             seen.ended.append((how, len(runs)))
 
@@ -4303,11 +4328,12 @@ async def test_the_watcher_ends_with_the_run(
     """SBX-5c1 done-when 38 (§12.6 decision 9). The run step starts the
     watcher beside the run command, and stops and awaits it on each path.
     When the command ends, the watcher sees ``stop`` and ends by itself. On
-    a fault or a cancel of the command, the run step cancels it. It ends
-    before the revoke of the ``run`` phase, and no task leaks.
+    a fault or a cancel of the command, the run step cancels it. The fake
+    watcher takes 20 ticks to end, and it ends before the revoke of the
+    ``run`` phase on each path. No task leaks.
 
-    Mutations: do not stop or await the watcher on a cancel, or do not
-    cancel it on a fault -> red."""
+    Mutations: do not stop or await the watcher on a cancel, cancel it and
+    return with no await, or do not cancel it on a fault -> red."""
     from orchestrator import sandbox_broker as sb
 
     w = stored_tool
@@ -4402,7 +4428,8 @@ async def test_a_failed_act_stops_the_cards_of_the_run(
     _fake_watcher(monkeypatch, w, cards_stopped=stopped)
     _store_fake(monkeypatch, w, files=_writer_files())
     told = await ute.run_tool(f"pkg:{STORED_PKG}", INPUTS)
-    line = "A write of this tool failed, so it asks for no more approvals in this run."
+    line = ("An approval of this tool could not be recorded, so it asks for no more "
+            "approvals in this run.")
     assert line == sandbox_held.ACT_FAILED_LINE
     assert told.startswith("Version 1 of the package"), told
     assert told.endswith(" " + line) is stopped, told
@@ -4536,3 +4563,83 @@ async def test_a_tool_write_goes_through_the_card(
     assert (mint["app_id"], mint["version"]) == (STORED_PKG, 1)
     assert beside == [True]
     assert seen.calls == [(CHAT_RUN, w.engine.thread)]
+
+
+async def test_a_cancel_during_the_watcher_wait_goes_on_up(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5c1, verify F2 (§12.6 decision 9). The run command fails, so the
+    run step cancels the watcher and waits for its end. A cancel of the run
+    step during that wait goes on up: ``run_tool`` raises
+    ``CancelledError`` and gives no answer. The watcher ends, and the
+    ``finally`` still revokes the ``run`` phase.
+
+    Mutation: swallow the cancel of the run step when the command did not
+    end -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = stored_tool
+    ute = w.ute
+    hold = asyncio.Event()
+    seen = _fake_watcher(monkeypatch, w, hold=hold)
+    _store_fake(monkeypatch, w, files=_writer_files())
+
+    def at_run(command: str, env: Any) -> Any:
+        async def go() -> Any:
+            await asyncio.sleep(0)
+            raise sb.SandboxError("the container went away")
+        return go()
+
+    _on_run(w, at_run)
+    task = asyncio.ensure_future(ute.run_tool(f"pkg:{STORED_PKG}", INPUTS))
+    try:
+        await asyncio.wait_for(seen.closing.wait(), 10)
+        assert not task.done(), "the run step did not wait for the watcher"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(task), 10)
+    finally:
+        hold.set()
+        await asyncio.sleep(0)
+    assert task.cancelled()
+    assert len(seen.tasks) == 1 and seen.tasks[0].done(), "the watcher task leaked"
+    run_revokes = [r for r in w.engine.stores.revokes if r["phase"] == "run"]
+    assert len(run_revokes) == 2 and w.engine.stores.live == set()
+    assert w.broker.calls[-1] == ("release",)
+
+
+@pytest.mark.parametrize("deadline_s", [0.0, 0.6])
+async def test_the_watcher_wait_has_a_hard_cap(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch, deadline_s: float) -> None:
+    """SBX-5c1, verify F3 (§12.6 decision 9). After the run command ends,
+    the run step waits for the watcher until the latest deadline of its
+    cards plus ``RESULTS_GRACE_S``, and no longer. A watcher that does not
+    end by then is cancelled, and the run still answers. The cap counts the
+    deadline that the watcher set in its report.
+
+    Mutation: wait for the watcher with no cap -> red (the test times out)."""
+    import time as _time
+
+    from acb_skills import sandbox_held
+
+    w = stored_tool
+    ute = w.ute
+    monkeypatch.setattr(sandbox_held, "RESULTS_GRACE_S", 0.3)
+    seen = _fake_watcher(monkeypatch, w, ignore_stop=True, deadline_s=deadline_s)
+    _store_fake(monkeypatch, w, files=_writer_files())
+
+    def at_run(command: str, env: Any) -> Any:
+        async def go() -> Any:
+            await asyncio.sleep(0)  # the watcher starts and sets its deadline
+            _write_result(w)
+            return None
+        return go()
+
+    _on_run(w, at_run)
+    started = _time.monotonic()
+    told = await asyncio.wait_for(ute.run_tool(f"pkg:{STORED_PKG}", INPUTS), 20)
+    took = _time.monotonic() - started
+    assert told.startswith("Version 1 of the package"), told
+    assert took >= deadline_s + 0.25, took
+    assert took < deadline_s + 10, took
+    assert len(seen.tasks) == 1 and seen.tasks[0].done(), "the watcher task leaked"
+    assert seen.ended == [("cancelled", 0)], seen.ended

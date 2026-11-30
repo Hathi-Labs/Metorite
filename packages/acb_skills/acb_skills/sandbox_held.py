@@ -17,8 +17,8 @@ so a tool call runs :func:`watch_held` beside the run command:
    chat, ``request_confirmation`` gives ``None``, so a run with no person
    writes nothing.
 3a. **A failed act** (SBX-5c1, ``agent_sandbox.md`` §12.6 decision 9). After
-   the first act that the gateway does not take (a 409, a 503, or no
-   answer), the watcher asks for no further card of the run. It still
+   the first act that the gateway does not take (any answer that is not
+   200, or no answer), the watcher asks for no further card of the run. It still
    delivers results. Each held row then gets 403 at its deadline, and the
    report sets ``cards_stopped``. The caller then gives the member
    :data:`ACT_FAILED_LINE`.
@@ -65,8 +65,11 @@ CALL_TIMEOUT_S = 30.0
 
 #: The one line of a run whose cards stopped after a failed act (§12.6
 #: decision 9, B2). ``publish_card_rows`` carries only the id, the status and
-#: the code of a row, so the answer of ``run_tool`` carries this line.
-ACT_FAILED_LINE = "A write of this tool failed, so it asks for no more approvals in this run."
+#: the code of a row, so the answer of ``run_tool`` carries this line. The act
+#: can be a refusal that came after the gateway closed the card, so the line
+#: does not say that a write failed.
+ACT_FAILED_LINE = ("An approval of this tool could not be recorded, so it asks for no more "
+                   "approvals in this run.")
 
 
 @dataclass
@@ -84,6 +87,9 @@ class WatchReport:
     #: True after the first act that the gateway did not take. The watcher
     #: then asks for no further card of the run (SBX-5c1).
     cards_stopped: bool = False
+    #: The latest deadline of a card that the watcher showed, on the clock of
+    #: ``time.monotonic()``, or 0.0. The run step caps its wait on it.
+    last_deadline: float = 0.0
 
 
 def _gateway_url() -> str:
@@ -214,7 +220,8 @@ async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:
 
 
 async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
-                     poll_s: float | None = None) -> WatchReport:
+                     poll_s: float | None = None,
+                     report: WatchReport | None = None) -> WatchReport:
     """Show each held card of the run *run_id*, until *stop* is set.
 
     *thread_id* is the chat thread of the run, which owns its cards. A
@@ -222,18 +229,22 @@ async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
     then finishes the card that it shows, asks for no new card, and reads
     results until each card that it showed has its results, or until the
     deadline of the last batch plus :data:`RESULTS_GRACE_S`. After the first
-    act that the gateway did not take (a 409 or a 503), the watcher asks for
-    no further card of the run, and sets ``cards_stopped`` (SBX-5c1). Each
-    held batch then times out with nothing run, and the watcher still
-    delivers results. With no member in the run binding it shows no card and
-    returns at once: the batch then times out with nothing run."""
-    report = WatchReport()
+    act that the gateway did not take (any answer that is not 200, or no
+    answer), the watcher asks for no further card of the run, and sets
+    ``cards_stopped`` (SBX-5c1). Each held batch then times out with nothing
+    run, and the watcher still delivers results. With no member in the run
+    binding it shows no card and returns at once: the batch then times out
+    with nothing run.
+
+    *report* is the report to fill. A caller that gives it can read
+    ``last_deadline`` and ``cards_stopped`` while the watcher runs, and also
+    after a cancel."""
+    report = WatchReport() if report is None else report
     member = _member()
     if not member or run_member_address(member) is None or not run_id or not thread_id:
         _log.warning("sandbox_held.no_member")
         return report
     step = POLL_S if poll_s is None else poll_s
-    last_deadline = 0.0
     while True:
         await _deliver_results(run_id, member, report)
         if stop.is_set():
@@ -247,12 +258,13 @@ async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
         if card is None:
             await _sleep_or_stop(stop, step)
             continue
-        last_deadline = max(last_deadline,
-                            time.monotonic() + float(card.get("seconds_left") or 0))
+        report.last_deadline = max(report.last_deadline,
+                                   time.monotonic() + float(card.get("seconds_left") or 0))
         if not await _show(card, thread_id, member, report):
             report.cards_stopped = True
             _log.warning("sandbox_held.cards_stopped")
             await _sleep_or_stop(stop, step)
+    last_deadline = report.last_deadline
     end = last_deadline + RESULTS_GRACE_S
     while (last_deadline and time.monotonic() < end
            and not set(report.cards) <= report.done):

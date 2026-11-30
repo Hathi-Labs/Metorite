@@ -1102,12 +1102,15 @@ class ToolBuild:
         from acb_auth import agent_tokens, sandbox_capabilities
         from orchestrator import sandbox_broker as sb
 
+        from acb_skills import sandbox_held
+
         broker = _broker()
         minted = False
         ran: Any = None
         counts: Any = None
         writes = copy.package.write_scopes if self.app_id is not None else ()
         stop = asyncio.Event()
+        report = sandbox_held.WatchReport()
         watcher: asyncio.Task[Any] | None = None
         try:
             async with asyncio.timeout(max(float(budget), 0.0)):
@@ -1126,7 +1129,7 @@ class ToolBuild:
                 minted = True
                 self.run_token = agent_tokens.hash_token(capability.token)
                 if writes:
-                    watcher = asyncio.create_task(self._watch(stop))
+                    watcher = asyncio.create_task(self._watch(stop, report))
                 ran = await broker.exec(
                     self.handle, RUN_COMMAND, float(RUN_COMMAND_S),
                     env_file={"METORITE_API_TOKEN": capability.token},
@@ -1146,42 +1149,67 @@ class ToolBuild:
         finally:
             try:
                 if watcher is not None:
-                    self.watch_report = await self._end_watch(watcher, stop)
+                    self.watch_report = await self._end_watch(watcher, stop, report)
             finally:
                 await asyncio.shield(self._revoke(minted, phase="run"))
         return _as_run(await self._judge(copy.package, ran, counts))
 
-    async def _watch(self, stop: asyncio.Event) -> Any:
+    async def _watch(self, stop: asyncio.Event, report: Any) -> Any:
         """The held-card watcher of this run (SBX-3b). The run id and the
         thread come from this build, which :func:`start_run` made from the
-        run binding (R5). No argument of the model reaches it."""
+        run binding (R5). No argument of the model reaches it. The watcher
+        fills *report*, so the run step can read it after a cancel too."""
         from acb_skills import sandbox_held
 
-        return await sandbox_held.watch_held(self.run_id, self.thread, stop=stop)
+        return await sandbox_held.watch_held(self.run_id, self.thread, stop=stop,
+                                             report=report)
 
     @staticmethod
-    async def _end_watch(watcher: asyncio.Task[Any], stop: asyncio.Event) -> Any:
+    async def _end_watch(watcher: asyncio.Task[Any], stop: asyncio.Event, report: Any) -> Any:
         """Stop the watcher and await it, so no task outlives the run step.
 
         When the run command ended (*stop* is set), the watcher finishes the
         card that it shows and reads the results of its cards. On a fault, a
         timeout or a cancel, the command did not end, so the watcher is
-        cancelled. A cancel of the run step while it waits goes on up. The
-        report, or None when the watcher did not finish."""
+        cancelled. The whole wait has a hard cap: the latest deadline of a
+        card that the watcher showed, plus ``sandbox_held.RESULTS_GRACE_S``.
+        At the cap the watcher is cancelled. A cancel of the run step during
+        the wait cancels the watcher, awaits it, and goes on up. Gives
+        *report*, which the watcher filled."""
+        from acb_skills import sandbox_held
+
         ended = stop.is_set()
         stop.set()
         if not ended:
             watcher.cancel()
+        cap = max(float(report.last_deadline), time.monotonic()) + sandbox_held.RESULTS_GRACE_S
         try:
-            return await watcher
+            done, _left = await asyncio.wait({watcher}, timeout=max(cap - time.monotonic(), 0.0))
+        except asyncio.CancelledError:
+            await ToolBuild._drain(watcher)
+            raise
+        if not done:
+            _log.warning("user_tool_build.watch_capped")
+            await ToolBuild._drain(watcher)
+        elif not watcher.cancelled() and watcher.exception() is not None:
+            _log.warning("user_tool_build.watch_failed",
+                         error=type(watcher.exception()).__name__)
+        return report
+
+    @staticmethod
+    async def _drain(watcher: asyncio.Task[Any]) -> None:
+        """Cancel the watcher and await its end. A cancel of the caller
+        during the wait goes on up. Any other fault of the watcher is
+        dropped, because its report holds what it did."""
+        watcher.cancel()
+        try:
+            await watcher
         except asyncio.CancelledError:
             task = asyncio.current_task()
-            if ended and task is not None and task.cancelling():
+            if task is not None and task.cancelling():
                 raise
-            return None
-        except Exception as exc:
-            _log.warning("user_tool_build.watch_failed", error=type(exc).__name__)
-            return None
+        except Exception:
+            _log.warning("user_tool_build.watch_failed", error="drain")
 
     async def package_unchanged(self) -> bool:
         """True when ``pkg/`` holds the checked copy, byte for byte in the

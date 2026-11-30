@@ -4745,8 +4745,8 @@ count a refusal (the INCR fails), it marks the capability row of the
 token. Persist refuses a run whose capability carries the mark.
 
 **9. A tool that writes (SBX-5c, audit D2).** Today `check_package` refuses
-each write scope (`user_tool_build.py:440-441`). SBX-5c lifts that refusal
-for the approved write scopes only. Two pull requests do it.
+each write scope, in `_check_tool_json` of `user_tool_build.py`. SBX-5c
+lifts that refusal for the approved write scopes only. Two pull requests do it.
 
 SBX-5c2 (task 4567), the build half:
 
@@ -4767,13 +4767,31 @@ SBX-5c1 (task 4232), the run half:
   id and the thread of the run binding, through the `ToolBuild` of
   `start_run`, never a model argument. The run step sets `stop` when the
   command ends. It stops and awaits the watcher on each path (ok, fail,
-  cancel), so no task leaks.
-- **A failed act (the P3 of §12.5).** After a 409 or a 503 on an act, the
-  watcher shows no further card for that run. It still delivers results.
-  Each held row then gets 403 at its deadline, and the chat shows one line.
-  The route does not skip a card.
-- **The line (B2).** The fixed line is "A write of this tool failed, so it
-  asks for no more approvals in this run." It is the constant
+  cancel), so no task leaks. A cancel of the run step during that wait
+  goes on up.
+- **The cap on the wait.** After the command ends, the run step waits for
+  the watcher until the latest deadline of a card that it showed, plus
+  `RESULTS_GRACE_S` (30 s). At the cap it cancels the watcher. A card
+  waits at most the approval timeout (300 s by default), so the wait is
+  at most about 330 s after the command ends.
+- **Accepted: the run stays open during that wait.** The run capability
+  and the door grant stay live until the run step revokes them, after the
+  watcher ends. So for up to
+  the cap, a process that the tool left in the container can still call
+  the door. The door still checks each scope, the capability TTL of 900 s
+  still binds, and the watcher shows no new card after `stop`. So a new
+  write of that process waits for a card that never shows, and gets 403.
+  The wait lets the results of the cards that the member answered reach
+  the chat.
+- **A failed act (the P3 of §12.5).** The gateway can refuse an act with
+  any answer that is not 200, or give no answer. After the first such act,
+  the watcher shows no further card for that run. It still delivers results. Each
+  held row then gets 403 at its deadline, and the chat shows one line. The
+  route does not skip a card.
+- **The line (B2).** The fixed line is "An approval of this tool could not
+  be recorded, so it asks for no more approvals in this run." A refusal
+  can lose the race to the gateway's expired write, and then nothing was
+  written. So the line does not say that a write failed. It is the constant
   `ACT_FAILED_LINE` of `sandbox_held.py`. `publish_card_rows` carries only
   the id, the status and the code of a row, so it cannot carry a plain
   line. So the line goes in the answer of `run_tool`, and the model reads
@@ -5160,8 +5178,8 @@ SBX-5c (tasks 4232 and 4567). Each line names its pull request.
 29. (SBX-5c1) `watch_held` runs beside the run command with the thread of
     the run binding, never a model argument.
     `::test_the_watcher_takes_the_run_binding_thread`.
-30. (SBX-5c1) After a 409 or a 503 on an act, no further card shows for
-    that run. Each held row gets 403 at its deadline, and the chat shows
+30. (SBX-5c1) After an act that the gateway does not take (a 409, a 503
+    or any other), no further card shows for that run. Each held row gets 403 at its deadline, and the chat shows
     the line of decision 9.
     `::test_a_failed_act_stops_the_cards_of_the_run` and
     `tests/unit/test_sandbox_held_card.py::test_no_card_after_a_failed_act_of_the_run`.
@@ -5176,10 +5194,18 @@ Added by the audit of 2026-11-30 (SBX-5c1):
     no write scope, and run no watcher.
     `::test_a_read_only_tool_mints_no_write_scope`.
 38. (SBX-5c1) The run step stops and awaits the watcher on each path, a
-    cancel included. No task leaks.
-    `::test_the_watcher_ends_with_the_run[ok|fail|cancel]`.
+    cancel included. The watcher ends before the revoke of the `run`
+    phase. No task leaks. A cancel during the wait goes on up, and the wait
+    has the cap of decision 9.
+    `::test_the_watcher_ends_with_the_run[ok|fail|cancel]`,
+    `::test_a_cancel_during_the_watcher_wait_goes_on_up` and
+    `::test_the_watcher_wait_has_a_hard_cap`.
 39. (SBX-5c1) Only `packages_store.persist_tool` writes `files` of a
-    version, and no path of `run_tool` reaches it.
+    version, and no path of `run_tool` reaches it. The scan counts a
+    `files=` keyword, a fifth positional argument, `*args` and `**kwargs`.
+    Raw SQL that writes `files` or `files_sha256` of `app_versions` is
+    allowed only in the named statements of the store, the rollback copy
+    `_VERSION_COPY_SQL` included.
     `tests/unit/test_studio_packages_store.py::test_only_persist_tool_writes_files`.
 
 SBX-5c2 (task 4567). The audit named these three. SBX-5c2 writes their

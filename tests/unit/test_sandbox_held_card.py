@@ -735,7 +735,7 @@ async def test_a_failed_act_shows_the_card_once(door, monkeypatch) -> None:
 
 async def test_no_card_after_a_failed_act_of_the_run(door, monkeypatch) -> None:
     """SBX-5c1 done-when 30 (``agent_sandbox.md`` §12.6 decision 9). After
-    the first act that the gateway does not take (a 409 or a 503), the
+    the first act that the gateway does not take (here as a 409 or a 503), the
     watcher asks for no further card of the run: a second batch of the same
     run shows no card. The watcher still reads results. Each held row gets
     403 at its deadline, nothing runs, and the report sets
@@ -788,7 +788,8 @@ async def test_no_card_after_a_failed_act_of_the_run(door, monkeypatch) -> None:
             (403, "sandbox_approval_timeout")], rows
     assert door.ran == []
     assert sandbox_held.ACT_FAILED_LINE == (
-        "A write of this tool failed, so it asks for no more approvals in this run.")
+        "An approval of this tool could not be recorded, so it asks for no more "
+        "approvals in this run.")
 
 
 # ── 22. A late answer runs nothing ──────────────────────────────────────────
