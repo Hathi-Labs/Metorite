@@ -228,6 +228,8 @@ const ACTION_META: Record<string, { icon: string; label: string }> = {
   answer_decision: { icon: "UserPlus", label: "Decision answered" },
   // SW-43c: the member's own answer to an agent, taken back or changed.
   change_agent_answer: { icon: "PenLine", label: "Answer to the agent changed" },
+  ask_person: { icon: "UserPlus", label: "Person asked" },
+  withdraw_ask: { icon: "UserMinus", label: "Ask withdrawn" },
   add_report_recipient: { icon: "UserPlus", label: "Recipient added" },
   remove_report_recipient: { icon: "UserMinus", label: "Recipient removed" },
   set_report_schedule: { icon: "CalendarClock", label: "Schedule changed" },
@@ -363,6 +365,9 @@ export const GUARDED_TOOLS: ReadonlySet<string> = new Set([
   "answer_decision",
   // SW-43c
   "change_agent_answer",
+  // WS-AP AP-10a
+  "ask_person",
+  "withdraw_ask",
   "add_report_recipient",
   "remove_report_recipient",
   "set_report_schedule",
