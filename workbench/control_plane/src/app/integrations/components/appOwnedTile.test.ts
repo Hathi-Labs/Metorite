@@ -20,6 +20,7 @@ import {
   appOwnedTile,
   orgKeyConfigured,
   rowsForTile,
+  tileDrawn,
 } from "../lib/connections";
 import { row } from "../lib/testRows";
 
@@ -72,6 +73,22 @@ describe("the Zoho CRM tile counts the CRM's connection", () => {
     expect(appConnection([CRM_ZOHO], "apollo")).toBeNull();
     const key = row({ id: "key:apollo", kind: "api_key", provider: "apollo", status: "configured" });
     expect(orgKeyConfigured([key, CRM_ZOHO], "apollo", false)).toBe(true);
+  });
+});
+
+describe("the WhatsApp tile offers no new connection (D241.14, QW-4)", () => {
+  it("draws only while a number is connected, and no other tile changes", () => {
+    expect(tileDrawn("whatsapp", false)).toBe(false);
+    expect(tileDrawn("whatsapp", true)).toBe(true);
+    expect(tileDrawn("apollo", false)).toBe(true);
+    expect(tileDrawn("zoho-crm", false)).toBe(true);
+  });
+
+  it("the view filters its tiles by it, and its panel has no connect link", () => {
+    const view = readFileSync(join(__dirname, "ApiKeysView.tsx"), { encoding: "utf-8" });
+    expect(view).toContain(".filter((a) => tileDrawn(a.service, a.configured))");
+    expect(view).not.toContain("/whatsapp/connect");
+    expect(view).not.toContain("Connect a number");
   });
 });
 

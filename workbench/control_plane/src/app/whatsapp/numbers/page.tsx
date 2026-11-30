@@ -90,8 +90,9 @@ export default function NumbersPage() {
         <h2 className="text-[15px] font-semibold">Connected numbers</h2>
       </div>
       <p className="mb-5 text-[12.5px] text-muted-foreground">
-        Manage the WhatsApp numbers linked to this workspace. Disconnecting keeps
-        the history you&apos;ve synced but stops new messages until you reconnect.
+        Manage the WhatsApp numbers linked to this workspace. If you disconnect a
+        number, every chat, message, contact and attachment stored from it is
+        deleted. You can&apos;t undo this.
       </p>
 
       {error && (
