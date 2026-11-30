@@ -427,13 +427,22 @@ async def test_flag_on_the_run_holds_no_retired_owner(store, monkeypatch) -> Non
     Mutation: drop the retired owners from ``replaced``, from
     ``PACK_REFUSED_ATTR`` or from the persona swap -> red."""
     from orchestrator import agents as orch_agents
-    from structlog.testing import capture_logs
 
+    # The log is read through a spy on the module logger, as
+    # ``test_exact_tool_count.py`` does: ``capture_logs`` sees nothing once
+    # another test of the process cached its loggers.
+    seen: list[dict[str, Any]] = []
+    real_info = ti._log.info
+
+    def keep(event: str, **kw: Any) -> None:
+        seen.append({"event": event, **kw})
+        real_info(event, **kw)
+
+    monkeypatch.setattr(ti._log, "info", keep)
     _flag(monkeypatch, ORG)
     agents = _agents()
     before = _delegate(agents[0])
-    with capture_logs() as seen:
-        applied = await _apply(agents)
+    applied = await _apply(agents)
     assert applied is not None and applied.record.retired == {EA, PA}
     assert applied.record.via_loader.isdisjoint({EA, PA})
     names = _names(agents[0])
