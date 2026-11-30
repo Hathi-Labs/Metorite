@@ -127,10 +127,19 @@ export function ApiConnectorRow({
   );
 }
 
-/** The words of the modal: whose Zoho rights the connection carries (D-API-3). */
+/**
+ * The words of the modal: whose rights each connection carries (D-API-3). Each
+ * line names its API, so the Zoho sign-in never reads as the Salesforce one.
+ */
 export const CONNECT_API_NOTE =
-  `${productName()} signs in to Zoho as you. The connection reads what your Zoho account can read. ` +
-  "When the chat can read it, only admins can use it there.";
+  `Zoho Books: ${productName()} signs in to Zoho as you. The connection reads what your Zoho account can read.`;
+
+/** API-11: the Salesforce line. It shows only when Salesforce is listed. */
+export const CONNECT_SALESFORCE_NOTE =
+  `Salesforce: ${productName()} signs in with the app that your org makes. The connection reads what its Run As user can read.`;
+
+/** The last line: who may use a connection in the chat. */
+export const CONNECT_ADMINS_NOTE = "When the chat can read a connection, only admins can use it there.";
 
 /** The body of "Connect an API": the T1 list, then the old custom path. */
 export function ConnectApiBody({
@@ -155,7 +164,13 @@ export function ConnectApiBody({
     id === BOOKS_PROVIDER ? apiRowState(status) : id === SALESFORCE_PROVIDER ? apiRowState(salesforce) : "not_connected";
   return (
     <div className="flex flex-col gap-4 p-4">
-      <p className="text-xs text-muted-foreground">{CONNECT_API_NOTE}</p>
+      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <p>{CONNECT_API_NOTE}</p>
+        {listedApis(apis, salesforce).some((c) => c.id === SALESFORCE_PROVIDER) ? (
+          <p>{CONNECT_SALESFORCE_NOTE}</p>
+        ) : null}
+        <p>{CONNECT_ADMINS_NOTE}</p>
+      </div>
       <ul className="flex flex-col gap-2" aria-label={`APIs that ${productName()} connects`}>
         {listedApis(apis, salesforce).map((c) => (
           <ApiConnectorRow

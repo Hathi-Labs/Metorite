@@ -202,13 +202,15 @@ def check_args(template: Template, op: Operation, args: dict[str, Any]) -> None:
 
 
 async def client_token(template: Template, origin: str, client_id: str, client_secret: str,
-                       provider_meta: Mapping[str, str]) -> SourceCredential:
+                       provider_meta: Mapping[str, str], *,
+                       spare: frozenset[str] = frozenset()) -> SourceCredential:
     """A new token of the client credentials flow at *origin*.
 
     *origin* passes the one rule of the host BEFORE the secret goes
     (``connect.token_url`` raises :class:`UntrustedHost`). An answer whose
     ``instance_url`` names another host raises :class:`UntrustedHost`, and the
-    new token is revoked at *origin* first. ``invalid_client_id``,
+    new token is revoked at *origin* first, unless it is in *spare*: the live
+    token of the stored row, which Salesforce can give again. ``invalid_client_id``,
     ``invalid_client`` and ``invalid_grant`` raise :class:`NeedsReconnect`.
     No error holds the secret or a token.
     """
@@ -234,7 +236,7 @@ async def client_token(template: Template, origin: str, client_id: str, client_s
         except call.AnswerRefused:
             data = None
         token = data.get("access_token") if isinstance(data, dict) else None
-        if isinstance(token, str) and call.token_is_plain(token):
+        if isinstance(token, str) and call.token_is_plain(token) and token not in spare:
             await _revoke_at(template, origin, token)
         raise
 
@@ -279,7 +281,8 @@ def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[Sour
             meta = credential.provider_meta
             return await client_token(
                 template, meta.get(auth.META_API_DOMAIN) or "",
-                meta.get(connect.META_CLIENT_ID) or "", credential.client_secret, meta)
+                meta.get(connect.META_CLIENT_ID) or "", credential.client_secret, meta,
+                spare=frozenset({credential.access_token}))
         return _client
     if template.sign_in.client == "zoho":
         async def _zoho(credential: SourceCredential) -> SourceCredential:

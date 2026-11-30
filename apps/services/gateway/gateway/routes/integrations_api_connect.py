@@ -78,6 +78,7 @@ Fence: ``tests/unit/test_api_connect_salesforce.py``.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import replace
@@ -818,6 +819,38 @@ async def _salesforce_revoke(credential: SourceCredential | None, why: str) -> N
         _log.info("api.connect_revoked", template=SALESFORCE.id, why=why, outcome=outcome)
 
 
+async def _stored_token(org: str) -> str:
+    """The access token of the stored row, or empty. A failed connect never
+    revokes it, because Salesforce can give the same token again (review
+    P2-2)."""
+    async with tenant_session(org) as db:
+        row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+        if row is None or row.status == store.STATUS_DISCONNECTED:
+            return ""
+        try:
+            old = await store.load_credential_locked(db, org, row.id)
+        except store.Undecryptable:
+            return ""
+    return old.access_token if old is not None else ""
+
+
+async def _revoke_new(credential: SourceCredential, stored: str, why: str) -> None:
+    """Revoke the token of a failed connect, unless it is the stored row's."""
+    if credential.access_token and credential.access_token == stored:
+        _log.info("api.connect_revoke_skipped", template=SALESFORCE.id, why=why)
+        return
+    await _salesforce_revoke(credential, why)
+
+
+async def _revoke_new_shielded(credential: SourceCredential, stored: str, why: str) -> None:
+    """:func:`_revoke_new` under ``asyncio.shield``, for a connect that a
+    cancel or a fault ends (review P2-3). Best effort: it never raises."""
+    try:
+        await asyncio.shield(_revoke_new(credential, stored, why))
+    except BaseException as exc:  # the class only: the caller raises its own error
+        _log.warning("api.connect_revoke_interrupted", error=type(exc).__name__)
+
+
 @router.post(SALESFORCE_CONNECT_ROUTE, response_model=SalesforceStatusOut,
              dependencies=[require_permission(MANAGE_PERMISSION)])
 async def connect_salesforce(
@@ -828,8 +861,10 @@ async def connect_salesforce(
     member = _member(user)
     origin, client_id, secret = await _salesforce_body(request)
     meta = connect.client_meta(SALESFORCE, origin, client_id)
+    stored = await _stored_token(org)
     try:
-        credential = await api_egress.client_token(SALESFORCE, origin, client_id, secret, meta)
+        credential = await api_egress.client_token(
+            SALESFORCE, origin, client_id, secret, meta, spare=frozenset({stored} - {""}))
     except UntrustedHost as exc:
         raise HTTPException(status_code=400, detail="untrusted_host") from exc
     except NeedsReconnect as exc:
@@ -838,10 +873,12 @@ async def connect_salesforce(
     except SourceError:
         _log.warning("api.connect_not_finished", code="token_failed")
         raise HTTPException(status_code=502, detail="token_failed") from None
-    if not await _salesforce_test_read(credential, origin):
-        await _salesforce_revoke(credential, "test_read_failed")
-        raise HTTPException(status_code=502, detail="test_read_failed")
+    # From here to the commit, each way out revokes the new token: a failed
+    # test read, a failed save, and a cancel (review P2-3).
     try:
+        if not await _salesforce_test_read(credential, origin):
+            await _revoke_new(credential, stored, "test_read_failed")
+            raise HTTPException(status_code=502, detail="test_read_failed")
         async with tenant_session(org) as db:
             await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{SALESFORCE_PROVIDER}"})
             old_row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
@@ -854,8 +891,10 @@ async def connect_salesforce(
             row = await store.save_credential(
                 db, org, SALESFORCE_PROVIDER, OWNING_APP, credential,
                 connected_by=member, scopes=())
-    except Exception:
-        await _salesforce_revoke(credential, "save_failed")
+    except HTTPException:
+        raise
+    except BaseException:
+        await _revoke_new_shielded(credential, stored, "save_failed")
         raise
     # A reconnect: revoke the older token after the commit, so a failed save
     # never kills it. It goes to the host of the OLD sealed blob.
@@ -889,7 +928,12 @@ async def disconnect_salesforce(org: str) -> store.Connection | None:
         row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
         if row is None or row.status == store.STATUS_DISCONNECTED:
             return row
-        credential = await store.load_credential(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+        # Under the row lock (review P2-1): a refresh that runs now waits, so
+        # the token read here is the live one, and it is the one revoked.
+        try:
+            credential = await store.load_credential_locked(db, org, row.id)
+        except store.Undecryptable:
+            credential = None
         await _salesforce_revoke(credential, "disconnect")
         return await store.disconnect(db, org, row.id)
 

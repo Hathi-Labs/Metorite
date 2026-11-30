@@ -277,3 +277,29 @@ describe("Salesforce in Connect an API", () => {
     expect(busy).toContain("disabled");
   });
 });
+
+describe("the intro of Connect an API (API-11 review)", () => {
+  const intro = (salesforce: ReturnType<typeof parseSalesforceStatus> | null) =>
+    html(
+      createElement(ConnectApiBody, {
+        apis: [books, connector(SALESFORCE_PROVIDER)!],
+        status: null,
+        salesforce,
+        busyId: null,
+        error: null,
+        onConnect: noop,
+        onCustom: noop,
+      }),
+    );
+
+  it("says that Zoho Books signs in as the admin, and names Salesforce only when it is listed", () => {
+    const without = intro(null);
+    expect(without).toContain("Zoho Books:");
+    expect(without).not.toContain("Run As user");
+    const withSf = intro(parseSalesforceStatus({}));
+    expect(withSf).toContain("Zoho Books:");
+    expect(withSf).toContain("Salesforce:");
+    expect(withSf).toContain("Run As user");
+    expect(withSf).not.toMatch(/signs in to Zoho as you\. The connection reads what your Zoho account can read\. When/);
+  });
+});

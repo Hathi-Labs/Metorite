@@ -584,3 +584,83 @@ async def test_sf9_the_console_disconnect_has_the_salesforce_branch(
     row = await ic._disconnect_registry(ORG_A, "api:salesforce", view.id, _user())
     assert row.status == "disconnected"
     assert world.wire.revoked() == [(HOST, S_ACCESS)]
+
+
+# ── The review of API-11 (P2-1, P2-2, P2-3, P3) ─────────────────────────────
+
+
+async def test_p2_1_the_disconnect_reads_the_credential_under_the_row_lock(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refresh that commits a new token between the read and the revoke must
+    not leave that token live: the disconnect reads the blob FOR UPDATE."""
+    assert (await _connect()).status_code == 200
+
+    async def _unlocked(*a: Any, **k: Any) -> Any:
+        pytest.fail("the disconnect read the blob with no row lock")
+
+    monkeypatch.setattr(store, "load_credential", _unlocked)
+    world.wire.sent.clear()
+    await routes.disconnect_salesforce(ORG_A)
+    assert world.wire.revoked() == [(HOST, S_ACCESS)]
+
+
+@pytest.mark.parametrize("fault", ["test_read", "instance"])
+async def test_p2_2_a_failed_connect_never_revokes_the_token_of_the_stored_row(
+    world: World, fault: str,
+) -> None:
+    """Salesforce can give the same access token again. A failed reconnect then
+    holds the live token of the row, and must not revoke it."""
+    world.wire.tokens = [S_ACCESS, S_ACCESS]
+    assert (await _connect()).status_code == 200
+    world.wire.sent.clear()
+    if fault == "test_read":
+        world.wire.recent_status = 500
+    else:
+        world.wire.instance_url = OTHER
+    assert (await _connect()).status_code in (400, 502)
+    assert world.wire.revoked() == []
+    assert world.registry.rows[ORG_A]["credential"].access_token == S_ACCESS
+
+
+async def test_p2_2_a_failed_connect_still_revokes_a_new_token(world: World) -> None:
+    assert (await _connect()).status_code == 200
+    world.wire.sent.clear()
+    world.wire.recent_status = 500
+    assert (await _connect()).status_code == 502
+    assert world.wire.revoked() == [(HOST, S_ACCESS_2)]
+
+
+class _Request:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self._body = json.dumps(body).encode()
+
+    async def body(self) -> bytes:
+        return self._body
+
+
+@pytest.mark.parametrize("where", ["test_read", "save"])
+async def test_p2_3_a_cancel_between_the_token_and_the_save_still_revokes(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str,
+) -> None:
+    import asyncio
+
+    async def _cancelled(*a: Any, **k: Any) -> Any:
+        raise asyncio.CancelledError()
+
+    if where == "test_read":
+        monkeypatch.setattr(routes, "_salesforce_test_read", _cancelled)
+    else:
+        monkeypatch.setattr(store, "save_credential", _cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await routes.connect_salesforce(_Request(_body()), _user())
+    assert world.wire.revoked() == [(HOST, S_ACCESS)]
+    assert world.registry.saves == []
+
+
+def test_p3_the_shared_stop_codes_are_the_ones_of_main() -> None:
+    """``client_token`` raises ``NeedsReconnect`` itself, so the shared helper of
+    the CRM and the MCP refresh keeps its own list (review P3)."""
+    from gateway.connections import shared_token
+
+    assert frozenset({"invalid_code", "invalid_grant", "invalid_client"}) == shared_token._STOP_CODES
