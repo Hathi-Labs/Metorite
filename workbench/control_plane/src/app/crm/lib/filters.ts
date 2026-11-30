@@ -258,6 +258,7 @@ export const SORTS: Record<EntitySlug, { key: string; label: string }[]> = {
     { key: "name", label: "Deal" },
     { key: "amount", label: "Amount" },
     { key: "expected_close_date", label: "Closing" },
+    { key: "owner_email", label: "Owner" },
     { key: "status_changed_at", label: "Stage age" },
     { key: "last_activity_at", label: "Last touched" },
   ],

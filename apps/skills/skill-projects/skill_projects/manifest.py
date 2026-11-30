@@ -1674,6 +1674,11 @@ _AGENT_OVERVIEW_REASON = (
     "such section."
 )
 
+_REVIEW_READ_REASON = (
+    "A field of the review-round read (SF-10b, shape=reviews). The chat has no "
+    "review-round tool, and software_factory.md gives the MCP tool to SF-14."
+)
+
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
@@ -1853,6 +1858,9 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "show_quiet": _AGENT_OVERVIEW_REASON,
         "detail": _AGENT_OVERVIEW_REASON,
         "session": _AGENT_OVERVIEW_REASON,
+        "pr": _REVIEW_READ_REASON,
+        "run": _REVIEW_READ_REASON,
+        "days": _REVIEW_READ_REASON,
     },
     # WS-MCP SW-18a: the approve of agent work. No chat tool sends a field yet.
     ("POST", "/projects/tasks/{task_id}/agent-review"): {
