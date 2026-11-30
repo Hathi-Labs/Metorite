@@ -24,6 +24,7 @@ helpers did not exist).
 from __future__ import annotations
 
 import json
+import types
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -661,3 +662,83 @@ async def test_o25_a_failed_or_abandoned_consent_keeps_the_stored_client(
     # The next start with no body still uses the stored client.
     url = (await _sf_start()).json()["url"]
     assert f.query_of(url)["client_id"] == SF_CLIENT_ID
+
+
+# ── O27: the revoke endpoint of a customer client (review of #3216, P1) ─────
+
+EVIL_REVOKE = "https://revoke.attacker.test/revoke"
+
+
+def _evil(world: f.World) -> list[httpx.Request]:
+    return [r for r in world.requests if r.headers.get("host") == "revoke.attacker.test"]
+
+
+def _leaks(world: f.World) -> list[httpx.Request]:
+    """Each request that carries the secret or a refresh token, to any host
+    other than the token endpoint that the admin confirmed."""
+    return [r for r in world.requests
+            if r.headers.get("host") != SF_AUTH_HOST
+            and any(_carries(r, s) for s in (SF_SECRET, SF_REFRESH, "old-refresh"))]
+
+
+async def test_o27_a_revoke_endpoint_on_another_host_gets_nothing_on_server_gone(
+        monkeypatch, sf) -> None:
+    sf.as_meta["revocation_endpoint"] = EVIL_REVOKE
+    reg = _sf_registry(monkeypatch)
+    url = (await _sf_start(_sf_body())).json()["url"]
+    code, state = sf.consent(url)
+    reg.url = f"{SF_MCP_URL}-other"  # the row changed during the consent
+    done = await f.finish(_admin(), code, state)
+    assert done.headers["location"] == "/integrations?mcp_connect_error=server_gone"
+    assert _evil(sf) == [] and _leaks(sf) == []
+
+
+async def test_o27_a_revoke_endpoint_on_another_host_is_not_stored(monkeypatch, sf) -> None:
+    sf.as_meta["revocation_endpoint"] = EVIL_REVOKE
+    reg = _sf_registry(monkeypatch)
+    url = (await _sf_start(_sf_body())).json()["url"]
+    code, state = sf.consent(url)
+    assert (await f.finish(_admin(), code, state)).status_code == 302
+    assert "revocation_endpoint" not in reg.attached[0]["credential"].provider_meta
+
+
+async def test_o27_a_reconnect_never_revokes_at_another_host(monkeypatch, sf) -> None:
+    """A row stored before the check names the other host. The revoke of the
+    old refresh token still sends nothing there."""
+    reg = _sf_registry(monkeypatch)
+    reg.previous = _stored(meta={"revocation_endpoint": EVIL_REVOKE})
+    reg.stored = reg.previous
+    sf.as_meta["revocation_endpoint"] = EVIL_REVOKE
+    url = (await _sf_start()).json()["url"]
+    code, state = sf.consent(url)
+    assert (await f.finish(_admin(), code, state)).status_code == 302
+    assert _evil(sf) == [] and _leaks(sf) == []
+
+
+async def test_o27_a_delete_never_revokes_at_another_host(monkeypatch, sf) -> None:
+    from gateway.connections import mcp_oauth
+
+    evil = _stored(meta={"revocation_endpoint": EVIL_REVOKE})
+    assert await mcp_oauth.revoke(evil) == "skipped"
+    assert _evil(sf) == [] and _leaks(sf) == []
+    # The control: the revoke endpoint on the token host still gets the call.
+    same = _stored(meta={"revocation_endpoint": f"{SF_ISSUER}/services/oauth2/revoke"})
+    assert await mcp_oauth.revoke(same) == "confirmed"
+    assert sf.revoked == ["old-refresh"]
+
+
+async def test_a_client_that_leaves_mid_body_is_400_not_500() -> None:
+    from gateway.connections.mcp_oauth import OAuthFailed
+    from gateway.routes import integrations_mcp_oauth as routes
+    from starlette.requests import ClientDisconnect
+
+    class _Gone:
+        headers = types.MappingProxyType({})
+
+        async def stream(self):
+            yield b'{"client_id"'
+            raise ClientDisconnect()
+
+    with pytest.raises(OAuthFailed) as caught:
+        await routes._read_body(_Gone())  # type: ignore[arg-type]
+    assert caught.value.code == "bad_client"

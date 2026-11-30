@@ -38,7 +38,7 @@
 > behind `MCP_OAUTH_OWN_CLIENT_ORGS`, and the flip waits for the owner. The
 > rules are `own_client` and `parse_client_ask` in `connections/mcp_oauth.py`.
 > The form route is `GET /integrations/mcp/{name}/oauth/client`. Rows O15 to
-> O26 pass, and each was red first. No migration.
+> O27 pass, and each was red first. No migration.
 
 > **The Zoho CRM tile (BUILT 2026-10-14).** The APIs view showed Zoho CRM as
 > "Not set up" while the CRM held a live Zoho connection. The gateway read
@@ -729,7 +729,7 @@ No R8 suite may skip.
 
 #### 3.6.12 The admin's own client (IN-8e, task 4595)
 
-> **Status: BUILT, dark (2026-11-30, task 4595).** Rows O15 to O26 pass. The
+> **Status: BUILT, dark (2026-11-30, task 4595).** Rows O15 to O27 pass. The
 > flip of `MCP_OAUTH_OWN_CLIENT_ORGS` waits for the owner's approval of the captures.
 
 > **Asked:** the owner, 2026-11-30 (task 4592), to connect Salesforce by MCP
@@ -814,6 +814,10 @@ secret. When the row holds a client, the ID shows and the secret field says
 - The secret goes only into the sealed pending record in Redis, the sealed
   blob of the row, and the token endpoint of the discovered issuer. It never
   reaches `provider_meta`, a log line, a response, a URL or the browser again.
+- A `customer` row keeps a revoke endpoint only on the host of its token
+  endpoint. The start drops another one, and `revoke` refuses another one for
+  a stored row. So a revoke never sends the secret or a refresh token to a
+  host that the admin did not confirm (review of #3216).
 - The client ID is public. It is in `provider_meta` and in the consent URL.
 - Each org gives its own client. Metorite shares no customer client across
   orgs. The org comes from the session (R5).
@@ -844,6 +848,7 @@ D4).
 | O24 | A client with no secret at a server with no `iss` flag answers `client_secret_required`. A `token_host` that differs answers `client_changed` | The same file |
 | O25 | A failed or abandoned consent leaves the stored client of the row unchanged | The same file |
 | O26 | `mcp_oauth_own_client_orgs` is a reloadable flag | `test_flag_reload.py` |
+| O27 | A revoke endpoint on another host than the token endpoint gets no request on a reconnect, a delete or `server_gone`, so no secret and no refresh token go there | `test_mcp_oauth_own_client.py` |
 
 **Done when** also: `docs/salesforce_connect.md` names the owner's steps. This
 slice delivers that page.

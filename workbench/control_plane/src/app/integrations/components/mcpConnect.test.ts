@@ -335,6 +335,8 @@ describe("use your own app", () => {
   it("sends a body only with a client ID, and names the host the form showed", () => {
     expect(ownClientBody(FORM, { clientId: " ", secret: "s" })).toBeNull();
     expect(ownClientBody(null, { clientId: "k", secret: "s" })).toBeNull();
+    // Review of #3216: a failed discovery sends no body, so no false client_changed.
+    expect(ownClientBody({ ...FORM, tokenHost: "", error: "discovery_failed" }, { clientId: "k", secret: "s" })).toBeNull();
     expect(ownClientBody(FORM, { clientId: " 3MVG9key ", secret: " s " })).toEqual({
       client_id: "3MVG9key",
       client_secret: "s",
@@ -348,7 +350,7 @@ describe("use your own app", () => {
     expect(copy.goesTo).toBe("The secret goes only to login.salesforce.com.");
     expect(copy.secretPlaceholder).toBe("Client secret");
     expect(ownAppCopy({ ...FORM, hasSecret: true }).secretPlaceholder).toBe("Stored. Leave empty to keep it.");
-    expect(ownAppCopy({ ...FORM, tokenHost: "", error: "discovery_failed" }).goesTo).toContain("cannot send a secret");
+    expect(ownAppCopy({ ...FORM, tokenHost: "", error: "discovery_failed" }).goesTo).toContain("does not send your app");
   });
 
   it("opens the section after a refusal of registration", () => {

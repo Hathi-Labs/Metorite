@@ -455,7 +455,10 @@ export function parseMcpOAuthClient(raw: unknown): McpOAuthClient | null {
  */
 export function ownClientBody(form: McpOAuthClient | null, input: OwnAppInput): OwnClientBody | null {
   const clientId = input.clientId.trim();
-  if (!form || !clientId) return null;
+  // Review of #3216: with no token host the form's discovery failed, and the
+  // gateway would answer `client_changed`. So send no body: the start then
+  // names the real fault of discovery.
+  if (!form || !clientId || !form.tokenHost) return null;
   return { client_id: clientId, client_secret: input.secret.trim(), token_host: form.tokenHost };
 }
 
@@ -474,7 +477,8 @@ export function ownAppCopy(form: McpOAuthClient): {
     secretPlaceholder: form.hasSecret ? "Stored. Leave empty to keep it." : "Client secret",
     goesTo: form.tokenHost
       ? `The secret goes only to ${form.tokenHost}.`
-      : `${productName()} cannot find the sign-in of this server now, so it cannot send a secret.`,
+      : `${productName()} cannot find the sign-in of this server now, so it does not send your app. ` +
+        "Check the server URL, then try again.",
   };
 }
 

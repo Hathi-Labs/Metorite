@@ -552,6 +552,19 @@ def token_host(plan: Plan) -> str:
     return _host(plan.token_endpoint).lower()
 
 
+def revocation_for(plan: Plan, client: Client) -> str | None:
+    """The revoke endpoint that a consent of *client* may keep (IN-8e, O27).
+
+    A ``customer`` client sends its secret and the refresh token to the
+    revoke endpoint. The admin confirmed only the host of the token endpoint
+    (``token_host``), so a revoke endpoint on another host is dropped, and a
+    ``customer`` row then revokes nothing."""
+    endpoint = plan.revocation_endpoint
+    if client.kind == REG_CUSTOMER and endpoint and _host(endpoint).lower() != token_host(plan):
+        return None
+    return endpoint
+
+
 def _secret_auth(plan: Plan) -> str:
     offered = set(plan.token_auth_methods)
     if AUTH_POST in offered:
@@ -824,6 +837,11 @@ async def revoke(credential: SourceCredential) -> str:
     endpoint = meta.get("revocation_endpoint")
     if not endpoint or not credential.refresh_token:
         return "skipped"
+    # IN-8e (O27): a customer row sends its secret only to the host of its
+    # token endpoint, also for a row stored before this check.
+    if (meta.get("registration") == REG_CUSTOMER
+            and _host(endpoint).lower() != _host(meta.get("token_endpoint", "")).lower()):
+        return "skipped"
     form = {"token": credential.refresh_token, "token_type_hint": "refresh_token"}
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -866,6 +884,7 @@ __all__ = [
     "redirect_uri",
     "refresh",
     "register",
+    "revocation_for",
     "revoke",
     "safe_code",
     "stored_client",

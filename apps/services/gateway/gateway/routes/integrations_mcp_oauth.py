@@ -71,6 +71,7 @@ from gateway.routes.email.transport.signing import (
     verify_state,
 )
 from pydantic import BaseModel
+from starlette.requests import ClientDisconnect
 
 _log = get_logger("gateway.integrations.mcp_oauth")
 
@@ -175,7 +176,7 @@ def _pending_record(
         "name": name, "member": member, "server_url": plan.server_url,
         "resource": plan.resource, "issuer": plan.issuer,
         "iss_required": plan.iss_required, "token_endpoint": plan.token_endpoint,
-        "revocation_endpoint": plan.revocation_endpoint,
+        "revocation_endpoint": mcp_oauth.revocation_for(plan, client),
         "client_id": client.client_id, "registration": client.kind,
         "token_auth": client.token_auth, "scope": plan.scope,
         "verifier": verifier, "client_secret_sealed": sealed,
@@ -232,10 +233,14 @@ async def _read_body(request: Request) -> bytes:
     if declared.isdigit() and int(declared) > cap:
         raise OAuthFailed("bad_client")
     body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > cap:
-            raise OAuthFailed("bad_client")
+    try:
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > cap:
+                raise OAuthFailed("bad_client")
+    except ClientDisconnect:
+        # The browser left before the body arrived. A 400, never a 500.
+        raise OAuthFailed("bad_client") from None
     return bytes(body)
 
 
