@@ -9,6 +9,7 @@
  * ⚠️ No canvas draws more than `CARDS_MAX` agent cards. Past that it folds, and
  * each fold says what it holds.
  */
+import { ENDED_LANE } from "./agentMap";
 import {
   type LensCounts,
   type LensGroup,
@@ -98,9 +99,20 @@ export function isEnded(s: Pick<LensSession, "state" | "lastAt">, nowMs: number)
   return !Number.isNaN(at) && nowMs - at > ENDED_AFTER_MS;
 }
 
-/** The ids of the sessions of the ended fold, of the sessions in scope. */
+/**
+ * SW-107d. The ids of the sessions of the ended fold, of the sessions in scope.
+ * A Done or Failed session that dispatched a lane still at work does not fold,
+ * so the owner sees the orchestrator above the working lane. A lane is at work
+ * when its own state is not in `ENDED_LANE`. With no such lane, `isEnded` decides.
+ */
 export function endedIds(sessions: readonly LensSession[], nowMs: number): ReadonlySet<string> {
-  return new Set(sessions.filter((s) => isEnded(s, nowMs)).map((s) => s.id));
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const holdsLane = (s: LensSession): boolean =>
+    s.dispatched.some((id) => {
+      const lane = byId.get(id);
+      return lane !== undefined && !ENDED_LANE.has(lane.ownState) && !isEnded(lane, nowMs);
+    });
+  return new Set(sessions.filter((s) => isEnded(s, nowMs) && !holdsLane(s)).map((s) => s.id));
 }
 
 /**

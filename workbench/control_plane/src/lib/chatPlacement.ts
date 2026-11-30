@@ -187,6 +187,9 @@ const EVIDENCE: readonly string[] = [
   // WS-CRM CRM-M2f and CRM-M2i (task 3953): the Field map and its plan.
   "crm_field_map",
   "crm_list_mapping_plans",
+  // Task 3952: the form of a record type, and the lead conversion map.
+  "crm_field_layout",
+  "crm_conversion_mapping",
   // WS-CRM CRM-M2h (task 3955): the open setup questions.
   "crm_list_questions",
   "crm_my_question_picks",
@@ -306,6 +309,9 @@ const WRITE: readonly string[] = [
   "answer_decision",
   // SW-43c: the member's own answer to an agent, taken back or changed. Class C.
   "change_agent_answer",
+  // WS-AP AP-10a: a member asks a person, and withdraws the ask. Each shows a card.
+  "ask_person",
+  "withdraw_ask",
   "add_report_recipient",
   "remove_report_recipient",
   "set_report_schedule",
@@ -404,6 +410,13 @@ const WRITE: readonly string[] = [
   "crm_delete_status",
   "crm_delete_lost_reason",
   "crm_order_statuses",
+  // Task 3952: a field, a section, the order of a form, and the lead conversion map.
+  "crm_edit_field",
+  "crm_retire_field",
+  "crm_edit_field_section",
+  "crm_delete_field_section",
+  "crm_order_fields",
+  "crm_map_conversion_field",
   // WS-CRM CRM-M2f and CRM-M2i (task 3953): a field rule and the plan.
   "crm_edit_field_rule",
   "crm_draft_mapping_plan",

@@ -657,6 +657,7 @@ def test_the_capture_wrapper_in_capture_email_is_off_by_default(monkeypatch):
 def test_detect_commitment_reads_the_contexts_only_in_the_old_call(monkeypatch):
     from contextlib import asynccontextmanager
 
+    from gateway.routes.projects import similar
     from gateway.routes.tasks import ai, people, settings
     from gateway.routes.tasks import capture_email as ce
 
@@ -692,7 +693,7 @@ def test_detect_commitment_reads_the_contexts_only_in_the_old_call(monkeypatch):
     monkeypatch.setattr(ce, "_find_existing_commitment", _none)
     monkeypatch.setattr(ce, "_account_owner", _owner)
     monkeypatch.setattr(ce, "_llm_detect_commitment", _llm)
-    monkeypatch.setattr(ce, "_find_similar_tasks", _similar)
+    monkeypatch.setattr(similar, "find_my_similar_tasks", _similar)
     monkeypatch.setattr(ai, "_user_contexts", _contexts)
     monkeypatch.setattr(people, "fetch_people_for_clarify", _people)
     monkeypatch.setattr(settings, "task_models", _models)

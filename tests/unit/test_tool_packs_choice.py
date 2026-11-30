@@ -1546,6 +1546,7 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # STU-G1: the studio pack is last of all.
     # CAL-1a: calendar-day sits after the Projects packs and before studio.
     # WS-39 SP-5a: projects-cycles follows the authority pack.
+    # AP-10a: projects-waiting follows the cycles pack.
     # STB-6b: studio-workflows, the small pack of the workflow writes, follows studio.
     # WS-67 TS-1b: studio-more, the other 13 Studio tools, sits between them.
     # STU-J2b-3a: studio-approvals sits between studio-more and studio-workflows.
@@ -1554,18 +1555,21 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # PAR-2a: org-admin, the dark member pack, comes after the Studio packs.
     # P-5b-1 (task 3114): people, the dark pack of the same owner, comes next.
     # P-1b (task 3922): mail-tasks sits after calendar-day and before studio.
+    # CAL-6a (task 1680): calendar-day-state sits after mail-tasks.
     # P-1c (task 3923): calendar-connections, the dark pack of that owner, comes next.
     # Task 3963: notes, the dark pack of that owner, comes next.
     # PAR-9 (task 3950): studio-apps, the six Custom Apps tools, comes before studio-share.
     # PAR-11 part a (task 4012): chat-threads, the dark chat list pack, comes next.
     # PAR-11c (task 4014): chat-files, the dark pack of that owner, comes next.
     # Task 3970: agent-registry, the dark pack of that owner, is last of all.
+    # AP-10a (task 4371): projects-waiting, the two ask tools, follows projects-cycles.
     # STU-AF10b-3 (task 3292): studio-views, the one view tool, sits before studio-share.
-    assert list(tp.PACKS)[-26:] == [
+    assert list(tp.PACKS)[-28:] == [
         "crm-records", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
-        "calendar-day", "mail-tasks", "studio", "studio-more", "studio-approvals",
-        "studio-workflows", "studio-repair", "studio-apps", "studio-views", "studio-share",
+        "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state", "studio",
+        "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
+        "studio-views", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "chat-threads",
         "chat-files", "agent-registry"]
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")

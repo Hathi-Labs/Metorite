@@ -520,7 +520,7 @@ function text(value: unknown): string {
 }
 
 /** A lane in one of these states does no work, so it holds no orchestrator in a wait. */
-const ENDED_LANE: ReadonlySet<MapSessionState> = new Set(["quiet", "failed", "done"]);
+export const ENDED_LANE: ReadonlySet<MapSessionState> = new Set(["quiet", "failed", "done"]);
 
 /** The sub-agent counts of a summary row, or `undefined` when the row sends none. */
 function subagentsOf(value: unknown): MapSubagents | undefined {

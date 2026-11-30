@@ -99,6 +99,11 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # P-3e (task 3955): two deletes (class C) and an org-wide PUT. No owner
         # decision keeps them.
         "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+        # Task 3952: the retire of a field and the delete of a section are
+        # class C, and the order of a form and the lead conversion map act on a
+        # whole form or on the whole map. No owner decision keeps them.
+        "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
+        "crm_map_conversion_field",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",
@@ -125,6 +130,8 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # SW-43c: a change of the member's answer to an agent is class C, so a
         # held run gets no card.
         "change_agent_answer",
+        # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
+        "ask_person", "withdraw_ask",
     }),
     "whatsapp-assistant": frozenset({
         # D129 (task 808): an open run no longer holds code_task or run_script.
