@@ -49,7 +49,7 @@ removed, the claim still holds and the test stays green.
   ``test_f7_a_project_the_caller_cannot_open_is_404``.
 * M10 ``capture_intake`` accepts the source ``github`` ->
   ``test_f2_a_request_cannot_send_the_github_source``.
-* M11 the 555 trigger of the repo table returns NEW with no check ->
+* M11 the 560 trigger of the repo table returns NEW with no check ->
   ``test_f3_the_database_refuses_a_row_of_another_org``.
 * M12 ``read_state`` drops the GitHub payer ->
   ``test_f4_the_vector_job_bills_the_admin_who_opted_in``.

@@ -45,6 +45,19 @@ default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
 The policy store does not read it until SW-46 (`agent_policies.FLAGS_NOT_YET`).
 A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
+with a process spawn whose `env=` is off the allowlist (task 691,
+`box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the
+wrappers that the auto-sync of the loader wrote. Each other function stays as
+it is, and the gate logs `loader.wrapper_would_refuse` with the path, the
+function, the line and the reason.
+
+`enforce` upgrades each known shape and turns off each other function. A
+module-level spawn that no edit fits then fails the load. It is not a
+`*_ORGS` or `*_MODES` key, so set the value in the env file of the gateway and
+restart the unit. A flip to `enforce` is the grant `enforcement-flip`, after
+the owner has read the shadow lines.
+
 `AGENT_LENSES_ORGS` opens the new Agents view of Projects
 (`agent_coordination.md` §5.12, AMR-1). For each listed org, the Agents canvas
 draws the Board, Graph and List lenses, and a phone gets one level per screen.
@@ -1029,6 +1042,17 @@ The answer tells the chat to ask the member one question.
 and the default is empty. Its one reader is
 `orchestrator.tool_turn_budget.tool_turn_budget_on`. A flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`TRIAGE_VERDICT_ORGS` turns on the stored triage verdict of each listed org
+(`software_factory.md` §3.3b, SF-3b). A capture of an intake item, and an
+edit of its text, enqueue one `align.triage` job. Then the job writes the
+verdict as one row in `pm_alignment_findings`. `*` lists every org, and the default is empty.
+
+Its one reader is
+`gateway.routes.projects.flags.triage_verdict_allowed`. A reload applies a
+change. The job also needs `JOB_QUEUE`, and the model mode comes from
+`projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
+job spends credits.
 
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is

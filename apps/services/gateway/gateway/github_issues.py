@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/software_factory.md`` §4.2.
 
 **This module is the one writer of ``pm_github_repos`` and
-``pm_github_issues``** (migration 555). The webhook
+``pm_github_issues``** (migration 560). The webhook
 (``routes/github/webhook.py``), the reconcile poll
 (``github_reconcile_loop.run_org``) and the opt-in routes
 (``routes/github/connect.py``) call it.

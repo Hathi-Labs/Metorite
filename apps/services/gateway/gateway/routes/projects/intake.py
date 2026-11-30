@@ -56,7 +56,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common.brand import product_name
 from fastapi import Depends, HTTPException
-from gateway.align.trigger import enqueue_check
+from gateway.align.trigger import enqueue_check, enqueue_triage
 from gateway.db import current_tenant
 from gateway.routes.projects.core import (
     CLIENT_TASK_SOURCES,
@@ -332,6 +332,10 @@ async def capture_task_in(
         "source_ref": source_ref,
         "created_by": created_by,
     })
+    # WS-SF SF-3b (`software_factory.md` §3.3b). The triage job of the item,
+    # in THIS transaction, after the wrapper exists. A savepoint holds it, so
+    # it never fails the capture. Off, no SQL. Fence: `test_alignment_findings.py`.
+    await enqueue_triage(db, str(task.id), org, row=task, known_intake=True)
     await record_activity(
         db, activity_type="system", created_by=created_by,
         task_id=str(task.id), body="Captured to intake",

@@ -21,6 +21,10 @@ import {
   deleteSummary,
   fetchSummaries,
   saveKeepSummaries,
+  saveVoiceLanguage,
+  voiceLanguage,
+  VOICE_LANGUAGES,
+  VOICE_LANGUAGE_LABELS,
   fetchProfileAndGate,
   summaryCount,
   summaryGate,
@@ -295,6 +299,39 @@ describe("fetchBlock", () => {
     await expect(fetchBlock()).rejects.toBeInstanceOf(ProfileError);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("not json", { status: 200 })));
     await expect(fetchBlock()).rejects.toBeInstanceOf(ProfileError);
+  });
+});
+
+describe("Voice input language (VLANG-1)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("holds the closed list, and a plain label for each value", () => {
+    expect([...VOICE_LANGUAGES]).toEqual([
+      "auto", "en-IN", "hi-IN", "hinglish", "ta-IN", "te-IN", "bn-IN", "mr-IN", "kn-IN", "ml-IN", "gu-IN", "pa-IN",
+    ]);
+    expect(Object.keys(VOICE_LANGUAGE_LABELS).sort()).toEqual([...VOICE_LANGUAGES].sort());
+    expect(VOICE_LANGUAGE_LABELS.auto).toBe("Auto: detect it for me");
+    expect(VOICE_LANGUAGE_LABELS["hi-IN"]).toBe("Hindi (हिंदी)");
+    expect(VOICE_LANGUAGE_LABELS.hinglish).toBe("Hinglish (Hindi in English letters)");
+  });
+
+  it("reads the value, and a missing or unknown value is auto", () => {
+    expect(voiceLanguage({ apps: { chat: { voice_language: "hi-IN" } } })).toBe("hi-IN");
+    expect(voiceLanguage({ apps: { chat: { voice_language: "fr-FR" } } })).toBe("auto");
+    expect(voiceLanguage({ apps: { chat: { summaries: true } } })).toBe("auto");
+    expect(voiceLanguage(null)).toBe("auto");
+  });
+
+  it("writes the value through the apps key, and nothing else", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
+    await saveVoiceLanguage("hinglish");
+    const calls = vi.mocked(fetch).mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0][0]).toBe("/api/auth/me/assistant-profile");
+    expect(calls[0][1].method).toBe("PUT");
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({
+      key: "apps",
+      value: { chat: { voice_language: "hinglish" } },
+    });
   });
 });
 
