@@ -7492,13 +7492,15 @@ async def _delete_card(slug: str, record: str) -> tuple[dict[str, Any], dict[str
         people = await _get(f"/crm/deals/{record}/contacts")
         rows = (people or {}).get("rows") if isinstance(people, dict) else None
         card["links"] = (f"{len(rows or [])} contact links of the deal go. "
-                         "Each contact stays.")
+                         "Each contact stays. A lead that was converted into this "
+                         "deal stays, and loses the link to it.")
     elif slug == "contacts":
         card["links"] = ("Its links to deals go. Each deal stays. A lead that was "
                          "converted into this contact stays, and loses the link to it.")
     elif slug == "organizations":
         card["links"] = ("Each lead, deal and contact that names it stays, and "
-                         "loses the link to it.")
+                         "loses the link to it. So does a lead that was converted "
+                         "into this organization.")
     elif row.get("converted_deal_id"):
         card["links"] = "The deal that came from this lead stays, and loses the link to it."
     if str(row.get("zoho_id") or "").strip():

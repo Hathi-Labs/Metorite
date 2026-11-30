@@ -17,8 +17,8 @@ Mutations this file catches (R7):
 
 * a record entry with an open segment, or one that matches another /crm route
   -> ``test_the_record_delete_entry_matches_the_four_record_paths_only``;
-* a delete card that hides the activities, the links or the Zoho delete ->
-  ``test_the_delete_card_names_what_goes_and_the_zoho_delete``;
+* a delete card that hides the activities or the links, or says that Zoho
+  deletes the twin -> ``test_the_delete_card_names_what_goes_and_the_zoho_twin``;
 * a delete after the record or its notes moved ->
   ``test_a_record_that_changed_after_the_card_is_not_deleted`` and
   ``test_a_new_note_after_the_card_stops_the_delete``;
@@ -189,7 +189,7 @@ def test_the_csv_export_is_class_x() -> None:
 # ── The record delete ───────────────────────────────────────────────────────
 
 
-async def test_the_delete_card_names_what_goes_and_the_zoho_delete(monkeypatch) -> None:
+async def test_the_delete_card_names_what_goes_and_the_zoho_twin(monkeypatch) -> None:
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
 
@@ -205,7 +205,9 @@ async def test_the_delete_card_names_what_goes_and_the_zoho_delete(monkeypatch) 
     # The site visit also names Priya, so it leaves her timeline too.
     assert ("1 of them also show on another lead, deal, contact or organization, and "
             "leave its timeline too.") in context
-    assert "links: 2 contact links of the deal go. Each contact stays." in context
+    assert ("links: 2 contact links of the deal go. Each contact stays. A lead that "
+            "was converted into this deal stays, and loses the link to it.") in context
+    assert "deletes the record in Zoho" not in context
     assert f"field Zoho: {_M._ZOHO_TWIN}" in context
     assert "So the record stays in Zoho." in context
     assert "There is no Undo." in context
@@ -263,6 +265,28 @@ async def test_a_zoho_record_after_the_cutover_gets_its_card(monkeypatch) -> Non
     out = await _M.crm_delete_record("deals", fx.DEAL)
     assert len(cards) == 1 and _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")], out
     assert "So the record stays in Zoho." in cards[0]["context"]
+
+
+async def test_an_organization_card_names_each_link_that_goes(monkeypatch) -> None:
+    """Postgres sets the link of each lead, deal and contact that names the
+    organization to null, also the link of a lead converted into it."""
+    org = "0a000000-0000-4000-8000-000000000001"
+
+    def responder(call: dict) -> Any:
+        if call["path"] == "/crm/mode":
+            return {"mode": "native"}
+        if call["path"] == f"/crm/organizations/{org}":
+            return {"id": org, "name": "Acme"}
+        if call["path"].endswith("/timeline"):
+            return {"entries": []}
+        raise AssertionError(call["path"])
+
+    cards = deny(monkeypatch)
+    fake_gateway(_M, monkeypatch, responder, user=_USER)
+    await _M.crm_delete_record("organizations", org)
+    assert ("links: Each lead, deal and contact that names it stays, and loses the link "
+            "to it. So does a lead that was converted into this organization.") in cards[0][
+        "context"]
 
 
 async def test_a_contact_card_names_the_lead_link_and_the_shared_activity(monkeypatch) -> None:

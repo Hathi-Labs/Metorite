@@ -5,9 +5,9 @@ Five tools of ``apps/agents/agent-crm/agents.py``, each through the tool
 transport, as the member, on the app role, with two organizations:
 
 1. ``crm_delete_record``: the card counts the activities and the contact links
-   that go, and names the Zoho delete. The delete takes the deal, its
-   activities and its links. Each contact stays. A tombstone queues the Zoho
-   delete. The deal of org B stays.
+   that go, and says that the Zoho twin stays in Zoho. The delete takes the
+   deal, its activities and its links. Each contact stays. The route keeps a
+   tombstone, which no engine sends now. The deal of org B stays.
 2. ``crm_update_module_record`` and ``crm_module_timeline``: the card shows the
    label and the old value, and the row holds the new value under its key. The
    record of org B stays. The timeline reads the activity of the record.
@@ -109,7 +109,7 @@ async def _deal_with_people(p: Any, user: Any, org: str) -> tuple[str, list[str]
     return deal, people
 
 
-async def test_a_record_delete_takes_its_activities_and_links_and_queues_zoho(
+async def test_a_record_delete_takes_its_activities_and_links_and_keeps_a_tombstone(
     rec, app_engine, monkeypatch,
 ) -> None:
     p = rec
