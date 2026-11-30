@@ -888,7 +888,10 @@ class TestTheDispatchRule:
         assert prompts.DISPATCH_RULE in flat
         for needle in ("dispatched_by on claim_task", "header of your notes",
                        "Hold an open run on a coordination task of your own",
-                       "Put that run id in each hand-off", "waiting line with on agent"):
+                       "Put that run id in each hand-off", "waiting line with on agent",
+                       "Send role orchestrator on your claim",
+                       "builder, verifier, reviewer or merger",
+                       "do not finish your run while a lane runs"):
             assert needle in flat, needle
         _runs_off(monkeypatch)
         flat = " ".join((await _prompt_text({"task": TASK})).split())
