@@ -107,6 +107,7 @@ import { chipsFor } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
 import {
+  clearFilters,
   isFiltered,
   moduleScope,
   resolveBareLink,
@@ -1197,6 +1198,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 // CRM-Q17b item 4 (and CRM-Q20-2 item 5): an empty list says
                 // why. "Nothing matches this view." is for a filter only.
                 emptyNote={emptyLineOf(listEntity)}
+                filtered={isFiltered(view)}
+                onClearFilters={() => go(clearFilters(view))}
+                onNew={mayCreate ? () => setCreating(listEntity) : undefined}
                 sort={view.sort}
                 direction={view.dir}
                 onSort={(key) => go(applySort(view, key))}
