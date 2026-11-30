@@ -124,6 +124,12 @@ describe("the wire", () => {
     expect(answerRoute(row)).toBe("activities");
   });
 
+  it("keeps asked_you, the reason of a named person (AP-16)", () => {
+    const row = questionsPage({ rows: [wire({ why: "asked_you" })] }).rows[0];
+    expect(row.why).toBe("asked_you");
+    expect(whyTag(row.why)).toBe("The agent asked you");
+  });
+
   it("reads an unknown kind and an unknown why as the safe values", () => {
     const row = questionsPage({
       rows: [wire({ why: "boss", question: { kind: "weird", body: null, options: null } })],
@@ -208,6 +214,8 @@ describe("the row words", () => {
     expect(whyTag("created")).toBe("You created this task");
     expect(whyTag("assigned")).toBe("Assigned to you");
     expect(whyTag("my_agent")).toBe("Your agent asked");
+    // AP-16 (D239): the agent named the reader in `for`.
+    expect(whyTag("asked_you")).toBe("The agent asked you");
     expect(whyTag(null)).toBeNull();
   });
 

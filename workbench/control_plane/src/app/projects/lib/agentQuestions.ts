@@ -37,7 +37,8 @@ export const QUESTIONS_LIMIT = 200;
 
 export type QuestionScope = "mine" | "everyone";
 export type QuestionSort = "oldest" | "newest";
-export type QuestionWhy = "created" | "assigned" | "my_agent";
+/** AP-16 (D239): `asked_you` is the first reason. The agent named the reader in `for`. */
+export type QuestionWhy = "asked_you" | "created" | "assigned" | "my_agent";
 export type QuestionKind = "question" | "archive_request";
 
 /** A step of the project path, from the root to the leaf. */
@@ -89,7 +90,7 @@ export interface QuestionsPage {
   capped: boolean;
 }
 
-const WHY_VALUES: readonly string[] = ["created", "assigned", "my_agent"];
+const WHY_VALUES: readonly string[] = ["asked_you", "created", "assigned", "my_agent"];
 
 function isRow(value: unknown): value is QuestionRow {
   const row = value as Partial<QuestionRow> | null;
@@ -201,6 +202,7 @@ export function badgeCount(page: Pick<QuestionsPage, "counts"> | null | undefine
 
 /** Why the reader sees a row. A reader with two reasons sees the first the server sent. */
 export const WHY_TAG: Readonly<Record<QuestionWhy, string>> = {
+  asked_you: "The agent asked you",
   created: "You created this task",
   assigned: "Assigned to you",
   my_agent: "Your agent asked",

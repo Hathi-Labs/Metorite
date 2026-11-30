@@ -2111,7 +2111,8 @@ async def _write_activity(
     AP-16 (D239). *ask_for* names the person that a question is for.
     :func:`ask_for_of` checks it after the replay check and before any write,
     so a refusal is a 422 that writes no row and no bell (V11). The address
-    goes into ``content.for``, and the question's bell reaches that person too.
+    goes into ``content.for``. With ``AGENT_QUESTIONS_ORGS`` on, the
+    question's bell reaches that person too.
     """
     run_id = str(run.id)
     task_id = str(run.task_id)
@@ -2271,10 +2272,11 @@ async def _comment(
     one row, whatever the case of each address. It also drops the actor and
     each person who cannot open the task.
 
-    AP-16 (D239). The *addressee*, the person that the question is for, joins
-    the audience of the question, with no flag: :func:`ask_for_of` already
-    checked them. The run's member keeps the bell too, because the answer
-    goes back to the member's session.
+    AP-16 (D239). With ``AGENT_QUESTIONS_ORGS`` on for the run's org, the
+    *addressee*, the person that the question is for, joins the audience of
+    the question. It ships dark with the read routes. :func:`ask_for_of`
+    already checked them. The run's member keeps the bell too, because the
+    answer goes back to the member's session.
     """
     task_id = str(run.task_id)
     meta: dict[str, Any] = {
@@ -2303,7 +2305,8 @@ async def _comment(
         recipients = [run.member_email, *audience]
         if not member_only and agent_questions_allowed(getattr(run, "organization_id", None)):
             recipients.append(await _task_creator(db, task_id))
-        if addressee is not None:
+        if addressee is not None and agent_questions_allowed(
+                getattr(run, "organization_id", None)):
             recipients.append(addressee)
         await notify(
             db, recipients=recipients, kind="agent_question",

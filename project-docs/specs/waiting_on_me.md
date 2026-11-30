@@ -1,6 +1,6 @@
 # Waiting — one list of what waits on you, and of what you wait on (WS-AP)
 
-**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-11-29 · **Owner:** vjvarada
+**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-11-27 · **Owner:** vjvarada
 
 **Status:** 🟡 **SPEC, ACCEPTED. AP-1a MERGED, dark** (task 1616, `bf0ece44b`, PR 1797): the read seam of §7.3 with four kinds, behind `WAITING_ORGS` (empty by default). **AP-8a MERGED, dark** (task 1858, `f9b7969e2`, PR 1829, migration 359): the person ask of §7.1 and §7.2, behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8b is NO-GO until the spec answers §8 B4 to B6.
 
@@ -8,7 +8,7 @@
 
 On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13). AP-Q9 has a working default.
 
-**AP-16 BUILT 2026-11-29, slice 1, not merged** (Metorite task 4346, branch `ea18e-mt-fddfa15d`). On 2026-11-29 the owner widened AP-Q10 (D239): an agent may name a person of the circle, or an owner, admin or manager. The named person may answer. AP-16 ships now on the lists of D-EA-14, before AP-15. No migration. The read routes stay dark behind `AGENT_QUESTIONS_ORGS`. Slice 2, the "Asks you" card, is not built.
+**AP-16 BUILT 2026-11-29, slice 1, not merged** (Metorite task 4346, branch `ea18e-mt-fddfa15d`). On 2026-11-29 the owner widened AP-Q10 (D239): an agent may name a person of the circle, or an owner, admin or manager. The named person may answer. AP-16 ships now on the lists of D-EA-14, before AP-15. No migration. The read routes and the bell of the named person stay dark behind `AGENT_QUESTIONS_ORGS`. Slice 2, the "Asks you" card, is not built.
 
 On 2026-11-08 the owner answered AP-Q11: "Needs attention" folds into "For you", as one "Needs you" (§5.8). AP-17 and AP-18 are not built. AP-BUG-3 is merged (task 2241, `c922445a9`).
 
@@ -663,16 +663,18 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 **AP-16: the person that a question is for (D239).** Task 4346 builds it. Task 1876 is its spec task. The id EA-18e is task 2964, so this slice keeps the id AP-16.
 
 - **The input.** `ask_on_task` takes one optional field, `for`: the email of a member. The edge sends it with the question only, and not with the start of the run. With no `for`, the body of the question is as it was.
-- **The text of the tool.** "When the decision belongs to another person, such as the owner for a merge approval, a flip or money, or a reviewer for a review, set `for` to that person's email." `lane-rules.md` rule 4 holds the same rule for the box lanes.
-- **The check (V11).** `agent_runs.ask_for_of` runs after the replay check and before any write. The named person must be an active member of the org of the session (R5), and must be able to open the task (`notifications.deliverable`). The person must also be in the circle, or hold the role owner, admin or manager. The circle is the run's member, the creator, `task_audience()` (the assignees, the task watchers and the watchers of the project chain) and the lead, with the walk of `authority.py`. Else the route answers 422 `ask_for_refused` with one fixed text. It writes no question, no comment and no bell. The edge then releases the run that it started.
+- **The text of the tool.** The description tells the agent when to set `for`. Examples are the owner for a merge approval, a flip or money, and a reviewer for a review. `lane-rules.md` rule 4 holds the same rule for the box lanes.
+- **The check (V11).** `agent_runs.ask_for_of` runs after the replay check and before any write. The named person must be an active member of the org of the session (R5), and must be able to open the task (`notifications.deliverable`). The person must also be in the circle, or hold the role owner, admin or manager. The circle is the run's member, the creator, `task_audience()` and the lead, with the walk of `authority.py`. `task_audience()` holds the assignees, the task watchers and the watchers of the project chain. Else the route answers 422 `ask_for_refused` with one fixed text. It writes no question, no comment and no bell. The edge then releases the run that it started.
 - **The storage.** The address goes in `content.for` of the elicitation, in lower case. It does not go in `content_metadata`, because a question with `content_metadata` is a typed request that only the run's member answers (`typed_question`). So the slice adds no migration.
 - **The answer set.** `answer_reason_sql` adds `asked_you` FIRST: the newest open question of the run names the reader in `for`. The named person is the one that the decision belongs to, so that reason is the truest one. `person_may_answer_sql` reads the same text, so "For me", `can_answer`, the write rule, "Waiting on me" and the My Day card all follow it. The name binds the open question only. A later question with no `for` drops it.
 - **The refusal.** A person outside the set gets 403. When the question names a person, the text names that person first: "Only <named>, whom the agent asked, <member>, the creator of the task, …". With no `for`, the text is as it was.
-- **The bell.** The named person joins the audience of the `agent_question` bell. The run's member keeps the bell too, because the answer returns to the member's session. The write and the bell read no flag. The read routes stay dark behind `AGENT_QUESTIONS_ORGS`.
-- **The fence.** `tests/unit/test_agent_ask_for_r8.py` on R8, with five named mutations (F1 to F5). The edge half is `TestTheForOfAnAsk` in `test_mcp_edge_agent_runs.py`.
+- **The bell.** With `AGENT_QUESTIONS_ORGS` on, the named person joins the audience of the `agent_question` bell. So the bell is dark with the read routes. The run's member keeps the bell too, because the answer returns to the member's session. The field `for` and its check (V11) stay live with the flag off.
+- **The epic roll-up.** `rollup._waits` reads `content.for` of the newest open question, the one that `asked_you_sql` reads. So `person` names the named person first.
+- **The reason tag.** `agentQuestions.ts` reads `asked_you` and tags the row "The agent asked you".
+- **The fence.** `tests/unit/test_agent_ask_for_r8.py` on R8, with seven named mutations (F1 to F7). The edge half is `TestTheForOfAnAsk` in `test_mcp_edge_agent_runs.py`. The roll-up case is in `test_epic_rollup_r8.py`.
 - **Verify.** `uv run pytest tests/unit/test_agent_ask_for_r8.py tests/unit/test_agent_questions_r8.py tests/unit/test_mcp_edge_agent_runs.py tests/unit/test_mcp_edge_coverage.py -rs`, with the dev database exported. No R8 test may skip.
-- **Rung and demo.** Rung 1. The demo: an agent asks the owner to approve a merge with `for`, and the question shows under "For me" for the owner, with a bell. The owner answers, and the agent goes on.
-- **Slice 2 (not built).** The "Asks you" card and the `asked_you` tag in the list (`agentQuestions.ts` reads an unknown `why` as no tag today).
+- **Rung and demo.** Rung 1. The demo: an agent sets `for` to the owner and asks for a merge approval. The question shows under "For me" for the owner, with a bell. The owner answers, and the agent goes on.
+- **Slice 2 (not built).** The "Asks you" card.
 
 **Build order.**
 
@@ -681,7 +683,7 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 3. AP-2a, AP-4 and AP-9. Then AP-2b after AP-1c and AP-8, and AP-2c after AP-1b.
 4. AP-3, AP-10 and AP-11.
 5. AP-15, then AP-12, AP-5 and AP-6.
-6. AP-13. AP-16 does not wait for AP-15 (D239): it ships on the lists of D-EA-14, and AP-15 and AP-1b read the same field later. AP-14 waits (AP-Q7).
+6. AP-13. AP-16 does not wait for AP-15 (D239). It ships on the lists of D-EA-14. AP-15 and AP-1b read the same field later. AP-14 waits (AP-Q7).
 7. AP-17 after AP-1a. AP-18 after AP-17. AP-17 can start now, because AP-1a is merged.
 
 **Task 1750 and PR 1741.** The PR fixes the bug that the owner hit on 2026-11-05. It merged as `c4c17132f`. AP-2 moves its section to `/waiting` (AP-Q8). EA-18c (§2.2 item 2b) then made that section the fallback of the Approvals tabs. So the move waits on AP-Q12.

@@ -2657,7 +2657,11 @@ A clear also needs a change to the CHECK of `cleared_reason` and a second writer
 4. **The task creator also gets the `agent_question` notification**, once. The audience is the run's member, `task_audience()` and the creator. Two roles in one person give one notification.
 5. **Each answer names who gave it.** `pm_agent_run_activities.actor` already holds the member email of a `prompt` (`267_pm_agent_runs.sql`). The answer comment in the task timeline has the same author. The list and the run panel show "Answered by <name>". EA-18b adds that name to the answered state of the card. No migration is needed.
 
-**Amendment of D-EA-14 by D239 (owner, 2026-11-29, task 4346, answer `d44d9e1d`).** The owner said: "Circle, plus the owner, admins and managers. The named person may answer." An agent may name the person that a question is for, with `for` on `ask_on_task` (AP-16 of `waiting_on_me.md`). That person is a FOURTH group of points 1 and 2. "For me" lists the open question for them, and they may answer it. `why` is `asked_you`, the first reason in the order, before `created`. The person also gets the `agent_question` bell (point 4). The person must be in the circle of the task, or hold the role owner, admin or manager, and must be able to open the task. `waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
+**Amendment of D-EA-14 by D239 (owner, 2026-11-29, task 4346, answer `d44d9e1d`).** The owner said: "Circle, plus the owner, admins and managers. The named person may answer." An agent may name the person that a question is for, with `for` on `ask_on_task` (AP-16 of `waiting_on_me.md`). That person is a FOURTH group of points 1 and 2.
+
+"For me" lists the open question for the named person, and that person may answer it. `why` is `asked_you`, the first reason in the order, before `created`. With `AGENT_QUESTIONS_ORGS` on, the person also gets the `agent_question` bell (point 4). The person must be able to open the task. The person must also be in the circle of the task, or hold the role owner, admin or manager.
+
+`waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
 
 **Amendment of D-EA-10.** Point (1) of D-EA-10 read "Any member who can see the task may answer". D-EA-14 point 2 narrows it, and the §6 row says so. The typed archive approval (§12.1) stays narrower still: only the run's member answers it. D-EA-14 does not touch it.
 

@@ -28,6 +28,10 @@ Run::
   ``test_a_named_watcher_answers_and_the_run_gets_it``.
 * F5. ``R`` ``_comment``: no bell for the addressee.
   ``test_the_bell_reaches_the_named_person``.
+* F6. ``R`` ``_comment``: the addressee bell reads no flag.
+  ``test_with_the_flag_off_the_named_person_gets_no_bell``.
+* F7. ``rollup.py`` ``_waits``: ``person`` drops ``asked``.
+  ``test_epic_rollup_r8.py::test_a_waiting_run_shows_the_named_person``.
 """
 
 from __future__ import annotations
@@ -413,12 +417,17 @@ class TestTheBell:
             assert asked.status_code == 201, asked.text
         assert _bells(w) == sorted([CREATOR, MEMBER, WATCHER])
 
-    async def test_with_the_flag_off_the_named_person_still_gets_the_bell(
+    async def test_with_the_flag_off_the_named_person_gets_no_bell(
             self, w, monkeypatch):
-        """The write and the bell read no flag. The read routes stay dark."""
+        """F6. The bell of the named person ships dark with the read routes
+        (``AGENT_QUESTIONS_ORGS``). The write and its check stay live."""
         monkeypatch.setattr(get_settings(), "agent_questions_orgs", "")
         async with _session(w.p) as call:
             _run, asked = await _ask_for(w, call, NAMED_ADMIN)
             assert asked.status_code == 201, asked.text
-        assert _bells(w) == sorted([MEMBER, NAMED_ADMIN, WATCHER])
+            assert asked.json()["activity"]["content"]["for"] == NAMED_ADMIN
+        assert _bells(w) == sorted([MEMBER, WATCHER])
+        async with _session(w.p) as call:
+            _run, refused = await _ask_for(w, call, OUTSIDER)
+            assert refused.status_code == 422, refused.text
 
