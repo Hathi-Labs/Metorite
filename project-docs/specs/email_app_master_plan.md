@@ -15889,10 +15889,10 @@ incident's own words. It reads only some wordings, so "Use Share in that chat" p
 **Findings of the text trace (2026-11-30).** A WhatsApp member cannot do these acts. The owner
 rule of 2026-10-10 says that a channel changes delivery, never function. Nothing here is fixed.
 
-- A WhatsApp turn loads only the read tools of a pack. So it cannot make a task from a mail, or
-  change who is in a chat or what its files are.
-- For the same reason it cannot set up the Note Taker, change the own People row or work schedule,
-  send the own brief, or save or build a workflow or a module.
+- A WhatsApp turn loads only the read tools of a pack. So it cannot make a task that keeps the
+  link to a mail, or change who is in a chat or what its files are.
+- For the same reason it cannot set up the Note Taker or send the own brief. It cannot change the
+  own People row or work schedule. It cannot save or build a workflow or a module.
 - A WhatsApp run denies the card of a CRM setup answer, of the sandbox network and of a Home
   layout. It also denies each Home write that must ask.
 - A WhatsApp run gets no Excel file.
