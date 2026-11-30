@@ -290,6 +290,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
     "MCP_MAIL_PRECEDENCE_ORGS",
+    # IN-8e (integrations_console.md §3.6.12): the orgs whose admin may give
+    # the org's own OAuth client for an MCP server. It opens a path for a
+    # client secret, so only the owner writes it.
+    "MCP_OAUTH_OWN_CLIENT_ORGS",
     # WS-63 PZ-34: the orgs whose chat opens with the briefing block. It puts
     # the member's other chats into a run, so only the operator writes it. The
     # `ASSISTANT_PROFILE_` prefix below does not cover it.

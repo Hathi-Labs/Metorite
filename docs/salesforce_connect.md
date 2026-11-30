@@ -85,3 +85,5 @@ connection of step 4 now.
 | "Server definition not found", or 404 on Test | Activate the server (step 3). Else use `…/v1/d/<your-domain-name>/develop/platform/sobject-reads` |
 | `invalid_grant` on the API connect | Set **Run As** on the **Policies** tab (step 5) |
 | `unsupported_grant_type` | Turn on the client credentials flow in both places (step 5) |
+| "This server needs the client secret of your app" | Paste the Consumer Secret too (step 4). Salesforce does not send the sign-in check that a client with no secret needs |
+| "The sign-in of this server changed" | The URL or the Salesforce sign-in data changed. Check the row URL. Else disconnect the row and connect it again |

@@ -5,7 +5,15 @@
 // refusals (a private address, a non-https URL) and the form shows them.
 
 import { parseBooksStatus, pickErrorText, startErrorText, type BooksStatus } from "./apiConnect";
-import { refusalText, startErrorMessage, type Connection, type McpSwitches } from "./connections";
+import {
+  parseMcpOAuthClient,
+  refusalText,
+  startErrorMessage,
+  type Connection,
+  type McpOAuthClient,
+  type McpSwitches,
+  type OwnClientBody,
+} from "./connections";
 import {
   LOAD_FAILED,
   SAVE_FAILED,
@@ -117,13 +125,15 @@ export async function setMcpDescription(name: string, description: string): Prom
 
 /**
  * WS-54 IN-8c: start the OAuth consent of one MCP server, and get the
- * provider's sign-in URL. The browser sends no body: the gateway signs the
- * state and builds the URL, and the BFF passes on an https URL only. The
- * caller sends the browser there.
+ * provider's sign-in URL. The gateway signs the state and builds the URL,
+ * and the BFF passes on an https URL only. The caller sends the browser
+ * there. IN-8e: the body names the company's own client, and only then is
+ * there a body.
  */
-export async function startMcpOAuth(name: string): Promise<string> {
+export async function startMcpOAuth(name: string, own: OwnClientBody | null = null): Promise<string> {
   const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/oauth/start`, {
     method: "POST",
+    ...(own ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(own) } : {}),
   });
   const body = (await res.json().catch(() => ({}))) as { url?: unknown; detail?: unknown };
   if (!res.ok) {
@@ -135,6 +145,20 @@ export async function startMcpOAuth(name: string): Promise<string> {
     throw new IntegrationsError(startErrorMessage("failed"), 502, "failed");
   }
   return body.url;
+}
+
+/**
+ * IN-8e: the form of the company's own client of one MCP server. `null` when
+ * the gateway does not serve it (404: the flag is off) or the member may not
+ * manage integrations (403). The answer never holds a secret.
+ */
+export async function getMcpOAuthClient(name: string): Promise<McpOAuthClient | null> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/oauth/client`, {
+    cache: "no-store",
+  });
+  if (res.status === 404 || res.status === 403) return null;
+  if (!res.ok) return fail(res);
+  return parseMcpOAuthClient(await res.json().catch(() => null));
 }
 
 // ── Zoho Books, the first API connection (API-5) ──────────────────────────

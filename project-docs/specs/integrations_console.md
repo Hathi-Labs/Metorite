@@ -33,10 +33,12 @@
 > CIMD document. Rows O1 to O6, O9 and O11 to O13 pass, and each was red
 > first. No migration.
 
-> **IN-8e (added 2026-11-30, task 4595):** the admin's own client for a server
-> that refuses registration, such as Salesforce (§3.6.12). It ships dark behind
-> `MCP_OAUTH_OWN_CLIENT_ORGS`. Verified against the code at `origin/main`
-> `c8ddca7f0`.
+> **IN-8e BUILT (2026-11-30, task 4595), dark.** The admin's own client for a
+> server that refuses registration, such as Salesforce (§3.6.12). It is dark
+> behind `MCP_OAUTH_OWN_CLIENT_ORGS`, and the flip waits for the owner. The
+> rules are `own_client` and `parse_client_ask` in `connections/mcp_oauth.py`.
+> The form route is `GET /integrations/mcp/{name}/oauth/client`. Rows O15 to
+> O26 pass, and each was red first. No migration.
 
 > **The Zoho CRM tile (BUILT 2026-10-14).** The APIs view showed Zoho CRM as
 > "Not set up" while the CRM held a live Zoho connection. The gateway read
@@ -726,6 +728,9 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 No R8 suite may skip.
 
 #### 3.6.12 The admin's own client (IN-8e, task 4595)
+
+> **Status: BUILT, dark (2026-11-30, task 4595).** Rows O15 to O26 pass. The
+> flip of `MCP_OAUTH_OWN_CLIENT_ORGS` waits for the owner's answer on task 4595.
 
 > **Asked:** the owner, 2026-11-30 (task 4592), to connect Salesforce by MCP
 > and by API. **Flag:** `MCP_OAUTH_OWN_CLIENT_ORGS`, default empty, and
