@@ -84,7 +84,8 @@ assistant, and a redraft updates the one draft of its email (§4.3 row C7).**
 `CHAT_CARD_PRECONDITION_ORGS`. Projects `update_task` sends the version of
 its read as `If-Match`. A task that changed while the card waited gets no
 write. The tool then answers "Changed since the card", with the old and new
-values (owner decision A). The other Projects write tools are not built. CRM
+values (owner decision A). A late approve or a
+stored call sees a changed task as a new card. The other Projects write tools are not built. CRM
 (HRD-10c) and the email `edit_draft` (HRD-10d-1) are built.**
 
 **HRD-10c (task 3686) is BUILT dark, 2026-11-18, behind the same flag

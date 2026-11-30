@@ -4066,6 +4066,12 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
 > stand.
 
+> **Amended for CRM, Email and Projects (owner, 2026-11-30, RSA).** The
+> specialist assistants of these three apps retire, so item 2 no longer
+> holds for them. The one assistant holds their tools as packs.
+> `specs/one_assistant_context.md` §10 holds the audit, the slices and the
+> flag. **D242** is the decision record. It also amends item 3.
+
 **The question:** does the member talk to one assistant with specialists
 behind it, or to each specialist directly?
 
@@ -4605,6 +4611,8 @@ Owner decision, 2026-10-25, in chat: take the recommendations. Board: **WS-67**.
 ### D117 — One chat for the whole app: tool packs in the one assistant, and dynamic sub-agents for parallel work (2026-10-26)
 
 > **Amendment (2026-11-14):** D223 removes "a workflow" from item 7. The owner confirmed it on task 3256.
+
+> **Amendment (2026-11-30):** D242 amends items 7 and 8 for the CRM, Email and Projects specialists. The owner retired them. Each caller of one moves to the orchestrator with packs, or stays with a reason.
 
 Owner decision, 2026-10-26, in chat. This is the OA-6 gate of D116. Board:
 **WS-67**. Owning spec: **`specs/one_assistant_context.md`**. It amends
@@ -6740,6 +6748,32 @@ This decision flips no flag. D241.18 takes the "My WhatsApp" pane off the naviga
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D241 entries exist. `tests/unit/test_doc_names_resolve.py` fails when the spec name does not resolve. `specs/front_office_apps.md` §2.7 and §9 name a planned test file for each rule. The rest is advisory until the rows of WS-FO build (R7).
 
+### D242 — The CRM, Email and Projects specialist assistants retire, and the one assistant keeps their tools as packs. It amends D99 items 2 and 3 and D117 items 7 and 8 (DECIDED for the direction, 2026-11-30. Questions RSA-Q1 to RSA-Q5 are OPEN)
+
+Owner directive, 2026-11-30, in chat. Board: **WS-67**, epic task 4547, audit task 4549 (RSA-1). Owning spec: **`specs/one_assistant_context.md`** §10.
+
+The owner wrote: "specialist assistants like CRM projects email should be removed, right? Again, we overrode that shape, and that is not needed anymore. We just load tools on the fly." Then the owner wrote: "go ahead, start building in your suggested order".
+
+1. **The three specialists retire.** `crm-assistant`, `email-assistant` and `projects-assistant` leave the chat path. Their tools stay as the tool packs of the one assistant. This amends D99 item 2 ("Specialists are tools") for these three apps only.
+2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands.
+3. **D117 item 7 changes.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each caller to the orchestrator with packs, or keeps it with a written reason.
+4. **D117 item 8 changes.** The proposed eval rule of §10.6 takes the place of the OA-8e gate, when the owner answers RSA-Q4 with yes. Until then, D117 item 8 stands.
+5. **D99 item 3 changes, when the owner answers RSA-Q2.** An old chat with a retired specialist opens on the one assistant.
+6. **It ships dark.** The flag is `SPECIALISTS_RETIRED_ORGS`, and it is empty by default. RSA-2 and RSA-2a build behind it. The flip is an owner act (§6.1, the RSA entry).
+7. **It deletes nothing before 7 days.** RSA-4 deletes the three agents after 7 days at `*` with zero runs of them.
+
+**The open questions.** All five are OPEN. The recommendation of each is in `specs/one_assistant_context.md` §10.9. No agent may take a recommendation as an answer.
+
+| # | Question | Status |
+|---|---|---|
+| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | OPEN |
+| RSA-Q2 | What does an old chat with a retired specialist do? | OPEN |
+| RSA-Q3 | May a WhatsApp turn write through the packs? | OPEN |
+| RSA-Q4 | Does the eval rule of §10.6 take the place of the OA-8e gate? | OPEN |
+| RSA-Q5 | Does a covered org keep the Projects specialist? | OPEN |
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -6982,6 +7016,20 @@ and one thing that cannot be written until a second person exists.
 > spends money (CLAUDE.md §3a rule 3). The grant `enforcement-flip` does not
 > cover it. `specs/project_management_app.md` §6.4 and §9.12.10 are the
 > authority, and H-240 is the open gap behind it.
+>
+> **WS-67 — `SPECIALISTS_RETIRED_ORGS`, the retirement of the CRM, Email and Projects specialists.**
+> *(Registered 2026-11-30 with D242. Gate id `enforcement-flip`.)* The flag removes
+> the three specialist tools from the chat of each org that it names. It changes
+> what each member of those orgs can do in chat, and it moves work that a
+> specialist did to the packs. To build RSA-2, RSA-2a and RSA-3 is AGENT-SAFE, and
+> each slice ships dark. **To set the flag on a box is an owner flip.** The grant
+> `enforcement-flip` does not cover it. The flip waits on the owner answers
+> RSA-Q1 to RSA-Q5 of D242. It also waits on the eval of
+> `specs/one_assistant_context.md` §10.6. The same applies to a `TOOL_PACKS` line that adds `crm-setup` or
+> `crm-mapping` (RSA-2a). RSA-4 deletes the agents. It starts only after 7 days
+> with the flag at `*` and zero runs of the three. `specs/one_assistant_context.md`
+> §10.8 is the authority. No plan-guard rule names this flag, so this text is the
+> only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships
