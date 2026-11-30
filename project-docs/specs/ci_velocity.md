@@ -563,6 +563,10 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
   the `changes` job. Elsewhere it reads the diff from `origin/main`. When git
   cannot give a diff, it checks no file. The unit shard checks out at depth 2,
   so `HEAD^1` is there. A timing refresh changes no scanner file, so it passes.
+- The rule that `OVER_BUDGET` only shrinks reads the same diff. A change to
+  `test_scanner_budget.py` must remove each stale entry. A change to a listed
+  file must remove that file. PR 3117 needs this, because its timings put
+  `test_credential_tenant_threading.py` under 20 s.
 - `.gitleaks.toml` allows the two exact fake values of
   `test_agent_registry_read_tools.py`. gitleaks 8.18.4 cannot limit a default
   rule to one path, so each entry matches one value and no other.

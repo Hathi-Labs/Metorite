@@ -19,7 +19,9 @@ costs more than the budget, still fails. ``changed_paths`` reads the diff the
 way pr-check's ``changes`` job does. On the merge ref of a pull request it is
 ``HEAD^1..HEAD``, and the unit shard checks out at depth 2 for that. Elsewhere
 it is the diff from ``origin/main``, which is empty on main itself. When git
-cannot give a diff, the set is empty, so the test checks no file.
+cannot give a diff, the set is empty, so the test checks no file. The rule
+that the list only shrinks reads the same diff. A change to this file, or to a
+listed file, must remove the stale entries that it reaches.
 """
 
 from __future__ import annotations
@@ -135,11 +137,34 @@ def stale_entries(durations: dict[str, float], listed: set[str]) -> set[str]:
     return {f for f in listed if cost[f] < LEAVE_BELOW_S}
 
 
+THIS_FILE = "tests/unit/test_scanner_budget.py"
+
+
+def stale_to_fix(durations: dict[str, float], changed: set[str]) -> set[str]:
+    """CIV-4e-1. The stale entries that this change must remove. A change to
+    this file must remove every one. A change to a listed file must remove that
+    file. A timing refresh changes neither, so it never fails here."""
+    stale = stale_entries(durations, set(OVER_BUDGET))
+    return stale if THIS_FILE in changed else stale & changed
+
+
 def test_a_listed_file_that_is_back_under_the_budget_leaves_the_list() -> None:
-    stale = sorted(stale_entries(_durations(), set(OVER_BUDGET)))
+    durations = _durations()
+    stale = sorted(stale_to_fix(durations, changed_paths()))
     assert not stale, (
         f"Remove these files from OVER_BUDGET, they cost less than {LEAVE_BELOW_S:.0f} s: {stale}"
     )
+    rest = sorted(stale_entries(durations, set(OVER_BUDGET)))
+    if rest:
+        warnings.warn(f"OVER_BUDGET lists files under {LEAVE_BELOW_S:.0f} s: {rest}", stacklevel=1)
+
+
+def test_a_timing_refresh_alone_never_asks_to_shrink_the_list() -> None:
+    listed = next(iter(OVER_BUDGET))
+    durations = {f"{listed}::t": 1.0}
+    assert stale_to_fix(durations, {".test_durations"}) == set()
+    assert stale_to_fix(durations, {listed}) == {listed}
+    assert listed in stale_to_fix(durations, {THIS_FILE})
 
 
 def test_a_listed_file_near_the_budget_stays_listed() -> None:
