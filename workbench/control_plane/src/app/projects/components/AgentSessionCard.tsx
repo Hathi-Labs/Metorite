@@ -127,6 +127,18 @@ export function DownShort({ session, icon }: { session: Pick<LensSession, "subs"
 export const CHIP =
   "max-w-[55%] shrink-0 overflow-hidden whitespace-nowrap rounded bg-secondary px-1 text-[11px] font-normal text-muted-foreground";
 
+/**
+ * AMR-20 review P2-1. The host chip keeps its whole text while the row has
+ * room: it takes the width of its text, up to 75 % of the row, and cuts only
+ * past that. "Machine not named" fits the narrowest card (the orchestrator).
+ */
+export const MACHINE_CHIP_CLASS = "inline-flex min-w-0 max-w-[75%] items-center gap-0.5 rounded bg-secondary px-1 text-[11px] text-muted-foreground";
+/**
+ * AMR-20 review P2-1. The work line beside the chip gives way first: it starts
+ * at no width and takes only the room that the chip leaves.
+ */
+export const WORK_LINE_CLASS = "min-w-0 flex-1 basis-0 truncate text-xs text-muted-foreground";
+
 /** AMR-20: the words of the button of a host chip. */
 export const machineChipLabel = (label: string): string => `Open the machine ${label}`;
 
@@ -147,7 +159,7 @@ export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "h
       <span className="min-w-0 truncate">{chip.label}</span>
     </>
   );
-  const look = "inline-flex max-w-[50%] shrink-0 items-center gap-0.5 rounded bg-secondary px-1 text-[11px] text-muted-foreground";
+  const look = MACHINE_CHIP_CLASS;
   if (!onOpen) {
     return (
       <span className={look} title={title} data-agent-machine={chip.key}>
@@ -345,7 +357,7 @@ function MapBody({
         {age ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{workLine(session, nowMs)}</span>
+        <span className={WORK_LINE_CLASS}>{workLine(session, nowMs)}</span>
         <MachineChip session={session} onOpen={onMachine} />
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">

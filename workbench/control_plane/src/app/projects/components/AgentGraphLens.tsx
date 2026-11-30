@@ -116,7 +116,7 @@ import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/ag
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -582,7 +582,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           {namesOnly ? null : (
             <>
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{workLine(s, nowMs)}</span>
+                <span className={WORK_LINE_CLASS}>{workLine(s, nowMs)}</span>
                 <MachineChip session={s} onOpen={data.onMachine ? () => data.onMachine?.(s) : undefined} />
               </span>
               <span className="flex min-w-0 items-baseline gap-2 text-[11px] text-muted-foreground">

@@ -111,8 +111,8 @@ export function selectedSessionId(selection: LensSelection | null): string | nul
 export function selectionNodeId(selection: LensSelection | null): string | null {
   if (!selection) return null;
   if (selection.kind === "session") return `s:${selection.id}`;
-  // AMR-20: a machine has no node by default, so the card whose chip opened it lights.
-  if (selection.kind === "machine") return `s:${selection.from}`;
+  // AMR-20 review P3: a machine has no node by default, so no node lights. The dock names the machine.
+  if (selection.kind === "machine") return null;
   if (selection.kind === "context") return `c:${selection.id}`;
   if (selection.kind === "root") return ROOT_ID;
   return `p:${selection.person}`;

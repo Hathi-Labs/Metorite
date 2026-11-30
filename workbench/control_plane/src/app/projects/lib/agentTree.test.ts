@@ -13,6 +13,7 @@ import {
   layoutGraph,
 } from "./agentGraph";
 import { parseAgentMap } from "./agentMap";
+import { curvePoints, nearBoxes } from "./agentLines";
 import { batonBoard } from "./agentBaton";
 import { type SubRow, buildLensModel } from "./agentLenses";
 import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
@@ -719,5 +720,79 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
     expect(rows.find((r) => r.id === "s:lone")!.depth).toBe(1);
     // With the switch on, the machine row comes back.
     expect(outlineRows(tree, OPEN_TREE, { subs: SUBS }).some((r) => r.kind === "machine")).toBe(true);
+  });
+});
+
+/**
+ * AMR-20 review P2-2. The points of each tree line as the view draws it: its
+ * route, or the curve of React Flow between the right edge and the left edge.
+ */
+function treeLineCrossings(g: Graph): string[] {
+  const byId = new Map(g.nodes.map((n) => [n.id, n]));
+  const out: string[] = [];
+  for (const e of g.edges) {
+    if (e.kind !== "tree" || e.side || e.down) continue;
+    const s = byId.get(e.from)!;
+    const t = byId.get(e.to)!;
+    const points = e.route?.points ?? curvePoints({ x: s.x + s.w, y: s.y + s.h / 2 }, { x: t.x, y: t.y + t.h / 2 });
+    const boxes = g.nodes.filter((n) => n.id !== s.id && n.id !== t.id).map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
+    for (const hit of nearBoxes(points, boxes, 0.01)) out.push(`${e.id} crosses ${hit}`);
+  }
+  return out;
+}
+
+describe("no tree line passes behind a card (AMR-20 review P2-2)", () => {
+  // Ana: an orchestrator with two lanes, and four lanes with no orchestrator. One of them a context dispatched.
+  const fleet = buildLensModel(
+    parseAgentMap({
+      sessions: [
+        { id: "boss", person: ANA, name: "boss", client: "C", state: "working", host: "Ingenuity", host_kind: "computer", host_source: "reported" },
+        { id: "l1", person: ANA, name: "l1", client: "C", state: "working", host: "metorite-home", host_kind: "server", host_source: "reported" },
+        { id: "l2", person: ANA, name: "l2", client: "C", state: "working" },
+        { id: "solo", person: ANA, name: "solo", client: "C", state: "working" },
+        { id: "kid", person: ANA, name: "kid", client: "C", state: "working", host: "Ingenuity", host_kind: "computer", host_source: "reported" },
+        { id: "lone", person: ANA, name: "lone", client: "C", state: "quiet" },
+        { id: "ctx-lane", person: ANA, name: "ctx-lane", client: "C", state: "working" },
+        { id: "b-orch", person: BEN, name: "b-orch", client: "C", state: "working" },
+        { id: "b-1", person: BEN, name: "b-1", client: "C", state: "working" },
+        { id: "b-solo", person: BEN, name: "b-solo", client: "C", state: "working" },
+        { id: "ctx", name: "outside-orch", person: BEN, context: true, context_project: null },
+      ],
+      runs: [],
+      lines: [
+        { from: "boss", to: "l1" },
+        { from: "boss", to: "l2" },
+        { from: "b-orch", to: "b-1" },
+        { from: "ctx", to: "ctx-lane" },
+      ],
+      count: 0,
+      truncated: false,
+      viewer: "admin",
+    })!,
+    new Map(),
+    { email: ANA },
+  );
+  for (const byMachine of [false, true]) {
+    it(`draws no tree line across a node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+      const g = layoutGraph(fleet, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine } }));
+      expect(cards(g)).toEqual(expect.arrayContaining(["boss", "solo", "kid", "lone", "ctx-lane", "b-solo"]));
+      expect(node(g, "c:ctx")).toBeDefined();
+      expect(treeLineCrossings(g)).toEqual([]);
+      expectNoOverlap(g);
+      expectWholeLines(g);
+    });
+  }
+  it("puts a lane with no orchestrator in the orchestrator column, the column after its holder", () => {
+    const g = layoutGraph(fleet, options({ whole: { folds: OPEN_TREE, subs: new Map() } }));
+    expect(node(g, "s:solo")!.x).toBe(TREE_X.orch);
+    expect(node(g, "s:l1")!.x).toBe(TREE_X.session);
+    const grouped = layoutGraph(fleet, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } }));
+    expect(node(grouped, "s:solo")!.x).toBe(TREE_X_BY_MACHINE.orch);
+  });
+  it("draws no tree line across a node on the fixtures of the whole map, both ways", () => {
+    for (const byMachine of [false, true]) {
+      const g = layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: SUBS, byMachine } }));
+      expect(treeLineCrossings(g), String(byMachine)).toEqual([]);
+    }
   });
 });

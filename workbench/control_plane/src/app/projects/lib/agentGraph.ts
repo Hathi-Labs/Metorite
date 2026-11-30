@@ -834,13 +834,18 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     return shown.length + (more > 0 ? 1 : 0);
   };
   const fadeOf = (s: LensSession) => miss(sessionNodeId(s.id), path?.matches.has(s.id) ?? false) ?? (isActive(s) ? undefined : "quiet");
-  /** One agent card, its sub-agent rows, and the line from what holds it. Returns its centre. */
-  const card = (s: LensSession, holder: string, holderSession: string | null): number => {
+  /**
+   * One agent card, its sub-agent rows, and the line from what holds it.
+   * Returns its centre. `x`: its column. AMR-20: a lane with no orchestrator
+   * stands in the orchestrator column, the next column after its holder, so
+   * its tree line passes no orchestrator card.
+   */
+  const card = (s: LensSession, holder: string, holderSession: string | null, x: number = X.session): number => {
     const id = sessionNodeId(s.id);
     const fade = fadeOf(s);
     put(
       { id, kind: "session", session: s, subsOpen: hasDown(s) && !folded(subsNodeId(s.id)), ...(fade ? { fade } : {}) },
-      X.session,
+      x,
       GRAPH_W.session,
       GRAPH_H.session,
       y,
@@ -1074,7 +1079,8 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
             const team = unitTeam(unit);
             if (unit.kind === "lane") {
               const lane = unit.session;
-              mKids.push(team ? framed(team, null, () => card(lane, holder, null)) : card(lane, holder, null));
+              // AMR-20: a lone lane is a unit of the orchestrator level, so it stands in that column.
+              mKids.push(team ? framed(team, null, () => card(lane, holder, null, X.orch)) : card(lane, holder, null, X.orch));
               continue;
             }
             const oid = sessionNodeId(unit.orch.id);
@@ -1258,17 +1264,23 @@ function routeCards(graph: Graph, u: number): void {
   for (const edge of graph.edges) {
     const s = byId.get(edge.from);
     const t = byId.get(edge.to);
-    if (!s || !isCard(t)) continue;
+    // AMR-20: a tree line into a context card routes by the same rule as a line into an agent card.
+    if (!s || !t || !(t.kind === "session" || t.kind === "orch" || (t.kind === "context" && edge.kind === "tree"))) continue;
     if (s.kind !== "session" && s.kind !== "orch") {
-      // A tree line into a card of a team: route it only when its curve runs too close to another card of that team.
       if (edge.kind !== "tree" || edge.side || edge.down) continue;
-      const frame = frameAt(t);
-      if (!frame) continue;
-      const others = graph.nodes
-        .filter((n) => isCard(n) && n.id !== t.id && frameAt(n) === frame)
-        .map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
       const curve = curvePoints({ x: s.x + s.w, y: s.y + s.h / 2 }, { x: t.x, y: t.y + t.h / 2 });
-      if (nearBoxes(curve, others, CLEAR * u).length === 0) continue;
+      // AMR-20: a tree line whose curve crosses a node that it does not join gets a route,
+      // for example the line from the root to a context card past the person cards.
+      const crossed = graph.nodes
+        .filter((n) => n.id !== s.id && n.id !== t.id)
+        .map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
+      const crosses = nearBoxes(curve, crossed, 0.01).length > 0;
+      // A tree line into a card of a team: route it also when its curve runs too close to another card of that team.
+      const frame = frameAt(t);
+      const others = frame
+        ? graph.nodes.filter((n) => isCard(n) && n.id !== t.id && frameAt(n) === frame).map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }))
+        : [];
+      if (!crosses && nearBoxes(curve, others, CLEAR * u).length === 0) continue;
     }
     const zero = { x: 0, y: 0 };
     lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false });

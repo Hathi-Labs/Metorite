@@ -11,9 +11,9 @@ import { buildLensModel } from "../lib/agentLenses";
 import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails, machineSelection, selectionNodeId, selectionTitle } from "./AgentDetails";
-import { MachineChip, machineChipLabel } from "./AgentSessionCard";
+import { MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
 import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
-import { GRAPH_H } from "../lib/agentGraph";
+import { GRAPH_H, GRAPH_W, labelWidth } from "../lib/agentGraph";
 import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
@@ -309,7 +309,8 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
     const selection = machineSelection(named);
     expect(selection).toEqual({ kind: "machine", key: "server|metorite-home|reported", from: named.id });
     expect(selectionTitle(m, selection, (e) => e)).toBe("metorite-home");
-    expect(selectionNodeId(selection)).toBe(`s:${named.id}`);
+    // The ring follows the dock: no card lights for a machine (review P3).
+    expect(selectionNodeId(selection)).toBeNull();
     const out = renderToStaticMarkup(
       createElement(AgentDetails, { model: m, selection, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW }),
     );
@@ -321,5 +322,36 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
     expect(selectionTitle(m, machineSelection(plain), (e) => e)).toBe(NO_MACHINE_WORD);
     // A machine that left the map closes its card.
     expect(selectionTitle(m, { kind: "machine", key: "cloud|gone|reported", from: "x" }, (e) => e)).toBeNull();
+  });
+});
+
+describe("the host chip shows its whole text when the row has room (AMR-20 review P2-1)", () => {
+  it("takes the width of its text up to 75 % of the row, and the work line gives way first", () => {
+    expect(MACHINE_CHIP_CLASS).toContain("max-w-[75%]");
+    expect(MACHINE_CHIP_CLASS).not.toContain("max-w-[50%]");
+    expect(MACHINE_CHIP_CLASS).not.toContain("shrink-0");
+    expect(MACHINE_CHIP_CLASS).toContain("min-w-0");
+    // The work line starts at no width, so it takes only the room the chip leaves.
+    expect(WORK_LINE_CLASS).toContain("basis-0");
+    expect(WORK_LINE_CLASS).toContain("flex-1");
+    expect(WORK_LINE_CLASS).toContain("truncate");
+  });
+  it("fits 'Machine not named' and a host of 20 letters in the narrowest card with no cut", () => {
+    // The text width (6.2 units a letter at 11 px, as the line labels), the icon, its gap and the padding.
+    const chipWidth = (label: string) => labelWidth(label) - 10 + 11 + 2 + 8;
+    // The inner width of a card: its width less the padding of the face (px-2.5 on each side).
+    for (const w of [GRAPH_W.orch, GRAPH_W.session]) {
+      const room = 0.75 * (w - 20);
+      expect(chipWidth(NO_MACHINE_WORD), String(w)).toBeLessThanOrEqual(room);
+      expect(chipWidth("metorite-home-server"), String(w)).toBeLessThanOrEqual(room);
+    }
+  });
+  it("draws the chip and the work line with these classes, title and name kept", () => {
+    const m = buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" });
+    const plain = m.sessions.find((x) => !x.host)!;
+    const out = renderToStaticMarkup(createElement(MachineChip, { session: plain, onOpen: () => {} }));
+    expect(out).toContain("max-w-[75%]");
+    expect(out).toContain(`title="${NO_MACHINE_WORD}"`);
+    expect(out).toContain(`aria-label="${machineChipLabel(NO_MACHINE_WORD)}"`);
   });
 });
