@@ -51,12 +51,13 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.settings import agent_env_gate_mode
 from acb_common import git_credentials as git_auth
 from acb_common.child_env import child_env
 
 from acb_skills import agent_site, wrapper_env
 from acb_skills.wrapper_env import WRAPPER_REFUSED_TEXT as WRAPPER_REFUSED_TEXT
-from acb_skills.wrapper_env import upgrade_old_wrappers
+from acb_skills.wrapper_env import Refusal
 
 _log = get_logger("acb_skills.loader")
 
@@ -1082,25 +1083,37 @@ def _sync_source_to_cache(source_dir: Path, cache_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 # Old auto-sync wrappers (task 691, HANDOFF H-281)
 # ---------------------------------------------------------------------------
-# ``wrapper_env`` finds each process spawn in ``agents.py`` and gives it the
-# ``child_env`` env, or refuses the function that holds it. This part is the
-# import gate. It changes the text in memory only. The clone on disk is never
-# rewritten (owner decision, 2026-11-29), so an old wrapper stays there until a
-# person edits it, and the gate protects each load.
+# ``wrapper_env`` finds each process spawn in ``agents.py`` and puts it on the
+# env allowlist. This part is the import gate. It changes the text in memory
+# only. The clone on disk is never rewritten (owner decision, 2026-11-29), so
+# an old wrapper stays there until a person edits it. ``AGENT_ENV_GATE`` picks
+# the mode (``settings.agent_env_gate_mode``). Both modes upgrade the old
+# template shapes. ``shadow``, the default, leaves every other function as it
+# is and logs it. ``enforce`` turns the function off.
 
 
 def _log_wrappers(
-    agent: str, upgraded: list[tuple[str, str]], refused: list[tuple[str, str]], *, where: str
+    agent: str, path: Path, upgraded: list[tuple[str, str]], refused: list[Refusal], *, mode: str
 ) -> None:
-    """Write one line for each upgraded or refused wrapper. No env value."""
+    """Write one line for each upgraded or refused function. No env value."""
     for tool, skill in upgraded:
-        _log.info("loader.wrapper_env_upgraded", agent=agent, skill=skill, tool=tool, where=where)
-    for tool, skill in refused:
-        _log.warning(
-            "loader.wrapper_refused", agent=agent, skill=skill, tool=tool, where=where,
-            hint="A spawn in agents.py passes the whole env, and no edit gives it "
-                 "child_env. The function raises until a person edits it.",
-        )
+        _log.info("loader.wrapper_env_upgraded", agent=agent, path=str(path), skill=skill,
+                  tool=tool, where="import")
+    for r in refused:
+        if mode == "enforce":
+            _log.warning(
+                "loader.wrapper_refused", agent=agent, path=str(path), skill=r.skill,
+                tool=r.tool, line=r.line, reason=r.reason,
+                hint="The function raises until a person puts its spawn on the env "
+                     "allowlist: env=child_env(...) at the spawn.",
+            )
+        else:
+            _log.warning(
+                "loader.wrapper_would_refuse", agent=agent, path=str(path), skill=r.skill,
+                tool=r.tool, line=r.line, reason=r.reason,
+                hint="AGENT_ENV_GATE=shadow: the function runs as it is. In enforce "
+                     "mode it would raise.",
+            )
 
 
 #: The text that the gate checked, by the SHA-256 of the bytes and the path
@@ -1133,14 +1146,16 @@ def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
 
     It reads the file once, with the importer's own decode, and the import
     runs this text. So a change on disk after the check cannot reach the
-    import. ``wrapper_env`` gives each spawn the ``child_env`` env in memory,
-    or it turns off the function that holds the spawn. Nothing writes the
-    clone, so this gate is the one protection, on each load of each path. The
-    checked text is kept by the SHA-256 of the bytes, so a load of the same
-    bytes does not check them again.
+    import. ``wrapper_env`` upgrades each old template shape in memory. In
+    ``enforce`` mode it turns off each other function whose spawn is off the
+    env allowlist. In ``shadow`` mode (the default) it leaves that function
+    as it is and logs it. Nothing writes the clone, so this gate is the one
+    protection, on each load of each path. The checked text is kept by the
+    SHA-256 of the bytes and the mode, so a load of the same bytes in the
+    same mode does not check them again.
 
-    Raises :class:`AgentLoadError` when the file does not read, or when a
-    spawn that passes the whole env is still in the text.
+    Raises :class:`AgentLoadError` when the file does not read, or, in
+    ``enforce`` mode only, when a spawn off the allowlist is still in the text.
     """
     import hashlib
 
@@ -1151,13 +1166,15 @@ def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
         text = importlib.util.decode_source(raw)
     except (OSError, SyntaxError, UnicodeDecodeError, LookupError) as exc:
         raise AgentLoadError(f"Agent {agent_name!r}: agents.py does not read: {exc}") from exc
-    key = (hashlib.sha256(raw).hexdigest(), str(agents_file))
+    mode = agent_env_gate_mode()
+    key = (hashlib.sha256(raw).hexdigest(), f"{mode}:{agents_file}")
     hit = _cache_get(_CHECKED_SOURCES, key)
     if hit is not None:
         return hit
-    new_text, upgraded, refused = upgrade_old_wrappers(text, refuse=True)
-    _log_wrappers(agent_name, upgraded, refused, where="import")
-    if upgraded or refused:
+    result = wrapper_env.check(text, refuse=mode == "enforce")
+    new_text = result.text
+    _log_wrappers(agent_name, agents_file, result.upgraded, result.refused, mode=mode)
+    if mode == "enforce" and (result.upgraded or result.refused):
         unsafe = [tool for tool, _reason in wrapper_env.unsafe_spawns(new_text)]
         if unsafe or (new_text != text and _parse_fails(new_text)):
             raise AgentLoadError(

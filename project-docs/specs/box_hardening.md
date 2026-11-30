@@ -17,12 +17,26 @@ in `HANDOFF.md`.
 | BH-8 | #741 | `5d04ca78d` | merged |
 | BH-2 part 1: the probe, the rollback script and conf, BH-F3 part 1 | #748 | `8b12ba75e` | merged |
 | BH-1 | #751 | `980c04a49` | merged. It is on the box since the BH-7 deploy |
-| BH-1 follow-up H-281 (task 691): the import gate puts each spawn in `agents.py` on an allowlist, in memory. The `env=` is a `child_env(...)` call at the spawn, or a name set once from one and used only as `env=`. The gate upgrades an old template shape, and any other env turns its function off. The cost: a hand-written helper that builds an env can be off. The clones are NOT rewritten, so the H-281 box grep finds the old lines until a person edits them. The gate protects every load | — | branch `oldwrap691-mt-4bf63fcd` | built 2026-11-29, not merged, not on the box |
+| BH-1 follow-up H-281 (task 691): the env allowlist of the agent import gate, in shadow mode by default | — | branch `oldwrap691-mt-4bf63fcd` | built 2026-11-30, not merged, not on the box |
 | BH-7, with the drop-ins of the four other units of BH-2 item 3 | #756 | `469f50813` | merged, deployed and live-checked on 2026-10-09 |
 | The deploy re-exec fix | #757 | `7e9844a48` | merged, and live on 2026-10-09 |
 | BH-6a, the value guard of the root backup and the root compose unit | #764 | `373453b83` | merged on 2026-10-09 |
 | BH-2 full: `50-hardening.conf`, the strict check, the watchdog WARN, the rollback lock | #758 | `762ab5870` | merged on 2026-10-10. `bh2_strict_check` enforces it on each deploy |
 | BH-6: the root copy, root.env, the three root units, fence BH-F4 | — | branch `sec-bh6-build` | built 2026-10-10, not merged, not on the box |
+
+**H-281 (task 691), the env allowlist.** The import gate of the loader puts
+each process spawn in an agent's `agents.py` on an allowlist, in memory. The
+`env=` is a `child_env(...)` call at the spawn, or a name that the same
+function sets once from one and uses only as `env=`. The gate upgrades the old
+auto-sync template shapes in both modes. In `AGENT_ENV_GATE=shadow`, the
+default, it logs `loader.wrapper_would_refuse` for each other function off
+the allowlist, and it leaves that function as it is.
+
+The owner turns on `enforce` in the env file of the gateway, and then restarts
+the unit (grant `enforcement-flip`). In `enforce` the gate turns off each
+function off the allowlist. The cost: a hand-written helper that builds an env
+is off the allowlist. The clones are NOT rewritten, so the H-281 box grep
+finds the old lines until a person edits them.
 
 **BH-2 full is MERGED and enforced.** The staged drop-in ran on the box for a
 24 h soak before the merge. The gateway journal held 0 EROFS and 0 EACCES

@@ -15,8 +15,8 @@ form of the whole env, is upgraded to the allowed form. A function with no
 spawn is never changed.
 
 The receiver of a call decides if the call is a spawn: ``subprocess``, ``os``,
-``pty`` and ``asyncio`` under any alias, the names imported from them, and a
-partial of a spawn. A method of any other object (``client.run``) is never a
+``pty``, ``asyncio``, ``anyio`` and ``pexpect`` under any alias, the names
+imported from them, and a partial of a spawn. A method of any other object (``client.run``) is never a
 spawn.
 
 This module holds no I/O. ``loader`` runs it at the import, in memory. Nothing
@@ -48,14 +48,16 @@ _UNKNOWN = "?"
 #: The modules that a name can stand for. Any other dotted name is a function.
 _KNOWN_MODULES = frozenset({
     "os", "os.path", "subprocess", "asyncio", "asyncio.subprocess", "functools",
-    "sys", "importlib", "pty", "copy", "acb_common", "acb_common.child_env",
+    "sys", "importlib", "pty", "copy", "acb_common", "acb_common.child_env", "anyio",
+    "pexpect",
 })
 #: A spawn that takes ``env=``. The upgrade adds it.
 _ENV_SPAWNS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "asyncio.create_subprocess_exec",
     "asyncio.create_subprocess_shell", "asyncio.subprocess.create_subprocess_exec",
-    "asyncio.subprocess.create_subprocess_shell",
+    "asyncio.subprocess.create_subprocess_shell", "anyio.run_process", "anyio.open_process",
+    "pexpect.run", "pexpect.spawn",
 })
 #: A spawn that takes no ``env=`` keyword. It is refused, never rewritten.
 _NO_ENV_SPAWNS = frozenset({
@@ -77,6 +79,7 @@ _ENVIRON = frozenset({"obj:os.environ", "obj:os.environb"})
 #: value, it can reach a spawn that this check cannot see.
 _SPAWN_MODULES = frozenset({
     "mod:subprocess", "mod:asyncio", "mod:asyncio.subprocess", "mod:pty", "mod:os", "mod:sys",
+    "mod:anyio", "mod:pexpect",
 })
 #: A method of an event loop that starts a process. The receiver is a loop
 #: object that the resolver cannot follow, so the name alone decides.
@@ -178,6 +181,12 @@ class _Unit:
     edits: list[tuple[int, int, str]] = field(default_factory=list)
     refuse: str | None = None
     edited_bindings: set[int] = field(default_factory=set)
+    first_line: int = 0
+
+    @property
+    def line(self) -> int:
+        """The line of the def, or of the first refused spawn at module level."""
+        return self.node.lineno if isinstance(self.node, _DEFS) else self.first_line  # type: ignore[union-attr]
 
     @property
     def name(self) -> str:
@@ -402,18 +411,16 @@ class _Analysis:
         """The spawn that *expr* stands for: a spawn function, or a partial of one."""
         return _spawn_names(self.resolve(expr, scope))
 
-    # -- the env of a spawn -------------------------------------------------
-
     # -- the allowlist -----------------------------------------------------
 
     def _seg(self, node: ast.AST) -> str:
         return self.src.segment(node)
 
     def allowed_value(self, expr: ast.AST, scope: _Scope) -> bool:
-        """A value that ``extra=`` may take: a string constant (or ``None``),
-        or one read of a constant name: ``os.environ["X"]``,
-        ``os.environ.get("X")`` or ``os.getenv("X")``. An f-string is out,
-        because each of its parts is a value of the run."""
+        """A value that ``extra=`` may take: a string constant, ``None``, or
+        one read of a constant name: a subscript of ``os.environ``, its
+        ``get``, or ``os.getenv``. An f-string is out, because each of its
+        parts is a value of the run."""
         if isinstance(expr, ast.Constant):
             return expr.value is None or type(expr.value) is str
         if isinstance(expr, ast.Subscript):
@@ -578,6 +585,14 @@ class _Analysis:
         return not (is_mod and isinstance(parent, ast.Attribute) and parent.value is node)
 
 
+def _refuse(unit: _Unit, reason: str, at: ast.AST | None) -> None:
+    """Mark *unit* refused. The first reason and its line win."""
+    if unit.refuse is None:
+        unit.refuse = reason
+    if not unit.first_line:
+        unit.first_line = getattr(at, "lineno", 0)
+
+
 def _spawn_names(symbols: frozenset[str]) -> set[str]:
     """The spawn functions in *symbols*: ``fn:<spawn>`` and ``partial:<spawn>``."""
     out: set[str] = set()
@@ -608,7 +623,7 @@ class _Plan:
         self.an = _Analysis(tree, self.src)
         self.units: dict[tuple[str, ...], _Unit] = {}
         unit_key = {id(s.node): s.key for s in self.an.scopes if isinstance(s.node, _DEFS)}
-        execs: dict[tuple[str, ...], ast.AST | None] = {}
+        execs: dict[tuple[str, ...], tuple[ast.AST | None, ast.AST]] = {}
         reach: set[tuple[str, ...]] = set()
         for scope in self.an.scopes:
             key = unit_key[id(scope.unit)] if scope.unit is not None else ()
@@ -619,18 +634,18 @@ class _Plan:
                         reach.add(key)
                 if isinstance(node, ast.Call):
                     if self.an.resolve(node.func, scope) & _EXEC:
-                        execs[key] = scope.unit
+                        execs.setdefault(key, (scope.unit, node))
                     kind = self.an.spawn_kind(node, scope)
                     if kind is not None:
                         reach.add(key)
                         self._spawn(self._unit(key, scope.unit), node, kind, scope)
                 if self.an.handed_on(node, scope):
-                    self._unit(key, scope.unit).refuse = "a spawn goes where the check cannot follow"
-        for key, node in execs.items():
+                    _refuse(self._unit(key, scope.unit), "a spawn goes where the check cannot follow", node)
+        for key, (unit_node, call) in execs.items():
             if key in reach:
                 # Code in a string is out of the check's reach, and this
                 # function reaches a spawn with its own text.
-                self._unit(key, node).refuse = "exec or eval beside a spawn"
+                _refuse(self._unit(key, unit_node), "exec or eval beside a spawn", call)
         for unit in self.units.values():
             if unit.refuse is None and unit.edits:
                 self._anchor_import(unit)
@@ -642,25 +657,25 @@ class _Plan:
 
     def _spawn(self, unit: _Unit, call: ast.Call, kind: str, scope: _Scope) -> None:
         if kind == "no_env":
-            unit.refuse = "a spawn that takes no env= gets the whole env"
+            _refuse(unit, "a spawn that takes no env= gets the whole env", call)
             return
         callee = self.an.resolve(call.func, scope)
         if len(callee) > 1:
             # Two star imports, or a rebound name: an edit could break a
             # call that is not a spawn, so the function is off.
-            unit.refuse = "the callee of a spawn is not certain"
+            _refuse(unit, "the callee of a spawn is not certain", call)
             return
         env_kw = next((k for k in call.keywords if k.arg == "env"), None)
         if env_kw is None:
             parts: list[ast.AST] = [*call.args, *(k.value for k in call.keywords)]
             if any(k.arg is None for k in call.keywords):
-                unit.refuse = "a spawn with no env= and a **kwargs that may hold one"
+                _refuse(unit, "a spawn with no env= and a **kwargs that may hold one", call)
                 return
             if not parts:
                 # ``p()`` of a partial: put the keyword inside the parentheses.
                 at = self.src.end(call) - 1
                 if self.src.text[at: at + 1] != ")":
-                    unit.refuse = "a spawn with no env= and no place to add it"
+                    _refuse(unit, "a spawn with no env= and no place to add it", call)
                     return
                 unit.edits.append((at, at, "env=_child_env()"))
                 return
@@ -677,7 +692,7 @@ class _Plan:
                 return  # rule (b)
         extras = self.an.whole_extras(value, scope)
         if extras is None:
-            unit.refuse = "an env= that is not on the allowlist"
+            _refuse(unit, "an env= that is not on the allowlist", call)
             return
         b = local[0] if isinstance(value, ast.Name) and local is not None else None
         if b is not None and isinstance(b.node, ast.Assign | ast.AnnAssign) and b.value is not None:
@@ -702,7 +717,7 @@ class _Plan:
                 anchor = stmt
                 break
         if anchor is None:
-            unit.refuse = "no statement to put the import before"
+            _refuse(unit, "no statement to put the import before", None)
             return
         lineno = _stmt_first_line(anchor)
         at = self.src.line_start(lineno)
@@ -710,10 +725,10 @@ class _Plan:
         indent = line[: len(line) - len(line.lstrip(" \t"))]
         head = self.src.start(anchor) if lineno == anchor.lineno else None
         if head is not None and at + len(indent) != head:
-            unit.refuse = "the statement shares its line with other code"
+            _refuse(unit, "the statement shares its line with other code", anchor)
             return
         if head is None and not line[len(indent):].startswith("@"):
-            unit.refuse = "the statement shares its line with other code"
+            _refuse(unit, "the statement shares its line with other code", anchor)
             return
         unit.edits.append((at, at, f"{indent}{CHILD_ENV_IMPORT}{self.src.newline(lineno)}"))
 
@@ -778,39 +793,39 @@ def unsafe_spawns(text: str) -> list[tuple[str, str]]:
     ]
 
 
-def spawning_units(text: str) -> list[str]:
-    """The name of each unit of *text* that starts a process, safe or not."""
-    tree = _parse(text)
-    if tree is None:
-        return []
-    an = _Analysis(tree, _Source(text))
-    keys: dict[int, str] = {
-        id(s.node): ".".join(s.key) for s in an.scopes if isinstance(s.node, _DEFS)
-    }
-    out: list[str] = []
-    for scope in an.scopes:
-        name = keys[id(scope.unit)] if scope.unit is not None else MODULE_UNIT
-        for node in an.own[id(scope)]:
-            if isinstance(node, ast.Call) and an.spawn_kind(node, scope) and name not in out:
-                out.append(name)
-    return out
+@dataclass(frozen=True)
+class Refusal:
+    """A function that is off the allowlist, for the log line."""
+
+    tool: str
+    skill: str
+    line: int
+    reason: str
 
 
-def upgrade_old_wrappers(
-    text: str, *, refuse: bool = False
-) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
+@dataclass(frozen=True)
+class GateResult:
+    """What the gate makes of one text."""
+
+    text: str
+    upgraded: list[tuple[str, str]]
+    refused: list[Refusal]
+
+
+def check(text: str, *, refuse: bool = False) -> GateResult:
     """Give each spawn in *text* the ``child_env`` env.
 
-    Returns ``(new_text, upgraded, refused)``. Each list holds ``(tool,
-    skill)`` pairs. A unit that no edit can make safe goes to ``refused``. By
-    default it stays as it is. With ``refuse=True`` its body becomes a
-    ``raise``, for the in-memory import only. A module-level spawn cannot take
-    a stub, so it stays, and the gate refuses the agent. Each byte outside a
-    changed unit stays the same. Text that does not parse comes back as it is.
+    An old template shape or a known form of the whole env is upgraded. A
+    unit that no edit puts on the allowlist goes to ``refused``. By default it
+    stays as it is: that is the shadow mode of the gate. With
+    ``refuse=True`` its body becomes a ``raise``, for the in-memory import
+    only. A module-level spawn cannot take a stub, so it stays, and the gate
+    refuses the agent in enforce mode. Each byte outside a changed unit stays
+    the same. Text that does not parse comes back as it is.
     """
     tree = _parse(text)
     if tree is None:
-        return text, [], []
+        return GateResult(text, [], [])
     plan = _Plan(text, tree)
     before = {k for k, u in plan.units.items() if u.refuse is not None or u.edits}
     fixed = [u for u in plan.units.values() if u.refuse is None and u.edits]
@@ -821,12 +836,15 @@ def upgrade_old_wrappers(
         after = None if _overlap(unit.edits) else _issue_keys(_apply_edits(text, unit.edits))
         if after is None or not after <= before - {unit.key}:
             fixed.remove(unit)
+            _refuse(unit, "the upgrade does not hold", None)
             refused.append(unit)
     # Then all of them together.
     while fixed:
         after = _issue_keys(_apply_edits(text, [e for u in fixed for e in u.edits]))
         if after is not None and after <= {u.key for u in refused}:
             break
+        for unit in fixed:
+            _refuse(unit, "the upgrades do not hold together", None)
         refused += fixed
         fixed = []
     edits = [e for u in fixed for e in u.edits]
@@ -847,8 +865,17 @@ def upgrade_old_wrappers(
     if _overlap(edits):
         edits = [e for e in edits if (e[0], e[1]) in stubbed] if refuse else []
         fixed = []
-    return (
+    return GateResult(
         _apply_edits(text, edits),
         [(u.name, u.skill) for u in fixed],
-        [(u.name, u.skill) for u in refused],
+        [Refusal(u.name, u.skill, u.line, u.refuse or "a spawn gets the whole env") for u in refused],
     )
+
+
+def upgrade_old_wrappers(
+    text: str, *, refuse: bool = False
+) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
+    """``check`` as ``(new_text, upgraded, refused)``, each list of ``(tool,
+    skill)`` pairs."""
+    result = check(text, refuse=refuse)
+    return result.text, result.upgraded, [(r.tool, r.skill) for r in result.refused]

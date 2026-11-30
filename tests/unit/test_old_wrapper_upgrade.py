@@ -157,6 +157,13 @@ class TrappedSpawn(Exception):
     """A refused shape reached a spawn: the gate is broken."""
 
 
+@pytest.fixture(autouse=True)
+def gate_mode(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The corpus runs in ``enforce`` mode. A shadow test sets ``shadow``."""
+    monkeypatch.setattr(loader, "agent_env_gate_mode", lambda: "enforce", raising=False)
+    return "enforce"
+
+
 @pytest.fixture
 def spawn_trap(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Stub each spawn and exec. A call records its name and raises, so the
@@ -242,14 +249,14 @@ def test_the_gate_upgrades_in_memory_and_keeps_every_other_byte(
 
 def test_the_upgrade_keeps_the_wrappers_own_extra_values() -> None:
     text = HEAD + OLD_A.replace('"PYTHONIOENCODING": "utf-8"', '"MY_FLAG": "on"') + TAIL
-    new, upgraded, refused = loader.upgrade_old_wrappers(text)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(text)
     assert upgraded == [("env_dump", "probe")] and refused == []
     assert '_env = _child_env(extra={"PYTHONUTF8": "1", "MY_FLAG": "on"})' in new
 
 
 @pytest.mark.parametrize("wrapper", [OLD_B, OLD_B_FIRST], ids=["ea496f3a4", "ae2f1ece7"])
 def test_the_upgrade_adds_env_to_a_run_with_none(wrapper: str) -> None:
-    new, upgraded, refused = loader.upgrade_old_wrappers(HEAD + wrapper + TAIL)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL)
     assert upgraded == [("env_dump", "probe")] and refused == []
     assert "cwd=str(_d), env=_child_env())" in new
     assert new.replace(
@@ -268,7 +275,7 @@ def test_a_current_wrapper_and_hand_written_code_stay_the_same(
     loader._sync_new_skills(agent_dir, SimpleNamespace())
     assert (agent_dir / "agents.py").read_bytes() == synced
     assert git_calls == []
-    assert loader.upgrade_old_wrappers(synced.decode("utf-8")) == (synced.decode("utf-8"), [], [])
+    assert wrapper_env.upgrade_old_wrappers(synced.decode("utf-8")) == (synced.decode("utf-8"), [], [])
 
 
 def test_the_upgrade_logs_the_agent_and_the_skill_and_no_value(
@@ -285,7 +292,8 @@ def test_the_upgrade_logs_the_agent_and_the_skill_and_no_value(
     agent_dir = _clone(tmp_path, OLD_A)
     loader._safe_agents_source("probe", agent_dir / "agents.py")
     upgraded = [k for e, k in lines if e == "loader.wrapper_env_upgraded"]
-    assert upgraded == [{"agent": "probe", "skill": "probe", "tool": "env_dump", "where": "import"}]
+    assert upgraded == [{"agent": "probe", "path": str(agent_dir / "agents.py"), "skill": "probe",
+                         "tool": "env_dump", "where": "import"}]
     assert "fake-master-key-691" not in repr(lines)
 
 
@@ -331,7 +339,7 @@ def test_an_edited_docstring_does_not_hide_an_old_wrapper() -> None:
     edited = OLD_A.replace(
         '"""Run env_dump (probe). Pass CLI args as strings."""', '"""Dump the env names."""'
     )
-    new, upgraded, refused = loader.upgrade_old_wrappers(HEAD + edited + TAIL)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(HEAD + edited + TAIL)
     assert upgraded == [("env_dump", "?")] and refused == []
     assert "{**_os.environ" not in new
 
@@ -347,7 +355,7 @@ def test_a_function_with_no_spawn_is_never_changed() -> None:
         '    return _os.environ.get("HOME", "") + str(dict(_os.environ))\n'
     )
     text = HEAD + own + TAIL
-    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
+    assert wrapper_env.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
 
 
 # ── defects of the first two rounds (verifier, 2026-11-29) ──────────────────
@@ -377,7 +385,7 @@ def test_an_edited_old_wrapper_is_still_seen(
     old, new = EDITS_THAT_HID_A_WRAPPER[edit]
     wrapper = OLD_A.replace(old, new)
     assert wrapper != OLD_A
-    upgraded, ups, refused = loader.upgrade_old_wrappers(HEAD + wrapper + TAIL)
+    upgraded, ups, refused = wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL)
     assert [t for t, _s in ups] == ["env_dump"] and refused == []
     assert "{**_os.environ" not in upgraded
     names = asyncio.run(_load_tools(_clone(tmp_path, wrapper), "t691f")["env_dump"]()).split()
@@ -418,7 +426,7 @@ def test_a_new_layout_of_an_old_wrapper_is_upgraded_not_refused(
     wrapper = LAYOUTS[layout]
     assert wrapper not in {OLD_A, OLD_B}
     text = HEAD + wrapper + TAIL
-    new, upgraded, refused = loader.upgrade_old_wrappers(text)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(text)
     assert [t for t, _s in upgraded] == ["env_dump"] and refused == []
     # Only the wrapper changed: the rest of the file is byte for byte the same.
     assert new.startswith(HEAD) and new.endswith(TAIL)
@@ -464,7 +472,6 @@ def test_a_spawn_with_no_env_beside_a_safe_one_is_not_safe() -> None:
             "    _env = _child_env()\n" + spawn,
         )
         text = HEAD + wrapper + TAIL
-        assert wrapper_env.spawning_units(text) == ["env_dump"]
         assert [t for t, _r in wrapper_env.unsafe_spawns(text)] == ["env_dump"], spawn
 
 
@@ -602,7 +609,7 @@ def test_a_wrapper_in_a_module_level_block_is_upgraded(
     """A person can put a wrapper under an ``if`` or a ``try``."""
     indented = "".join(f"    {line}\n" if line else "\n" for line in OLD_A.splitlines())
     wrapper = "\nif True:\n" + indented
-    new, upgraded, refused = loader.upgrade_old_wrappers(HEAD + wrapper + TAIL)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL)
     assert upgraded == [("env_dump", "probe")] and refused == []
     assert "        from acb_common.child_env import child_env as _child_env\n" in new
     names = asyncio.run(_load_tools(_clone(tmp_path, wrapper), "t691m")["env_dump"]()).split()
@@ -612,7 +619,7 @@ def test_a_wrapper_in_a_module_level_block_is_upgraded(
 def test_a_file_with_cr_line_breaks_is_upgraded_in_place() -> None:
     """Python breaks lines at a lone CR too, and so must the edit."""
     text = (HEAD + OLD_A + TAIL).replace("\n", "\r")
-    new, upgraded, _refused = loader.upgrade_old_wrappers(text)
+    new, upgraded, _refused = wrapper_env.upgrade_old_wrappers(text)
     assert upgraded == [("env_dump", "probe")]
     assert "\n" not in new and "\r    _env = _child_env(extra=" in new
 
@@ -624,7 +631,7 @@ def test_a_file_with_cr_line_breaks_is_upgraded_in_place() -> None:
 )
 def test_a_file_the_parser_refuses_raises_no_new_error(text: str) -> None:
     """The upgrade never raises on bad source. The import fails on its own."""
-    assert loader.upgrade_old_wrappers(text) == (text, [], [])
+    assert wrapper_env.upgrade_old_wrappers(text) == (text, [], [])
 
 
 def test_a_bom_file_is_upgraded_in_memory(
@@ -736,7 +743,7 @@ def test_a_call_that_is_not_a_spawn_gets_no_env(shape: str) -> None:
         "    if _r.returncode", "    import functools as _ft\n" + NOT_SPAWNS[shape] + "    if _r.returncode"
     )
     text = HEAD + wrapper + TAIL
-    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
+    assert wrapper_env.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
     assert wrapper_env.unsafe_spawns(text) == []
 
 
@@ -760,7 +767,7 @@ def test_a_spawn_with_no_env_keyword_is_refused_not_rewritten(
 ) -> None:
     wrapper = _SAFE_A.replace("    _r = await", NO_ENV_SPAWNS[shape] + "    _r = await")
     text = HEAD + wrapper + TAIL
-    new, upgraded, refused = loader.upgrade_old_wrappers(text)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(text)
     assert new == text and upgraded == [] and refused == [("env_dump", "probe")]
     agent_dir = _clone(tmp_path, wrapper)
     loader._sync_new_skills(agent_dir, SimpleNamespace())
@@ -774,7 +781,7 @@ def test_a_module_level_spawn_is_upgraded_or_the_agent_is_refused(tmp_path: Path
     """Code at module level cannot take a stub. An upgrade fixes it, and a
     spawn with no env= keyword fails the whole load."""
     text = HEAD + "\nimport subprocess\nsubprocess.run(['true'])\n" + TAIL_NEW
-    new, upgraded, refused = loader.upgrade_old_wrappers(text)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(text)
     assert upgraded == [("<module>", "?")] and refused == []
     assert "subprocess.run(['true'], env=_child_env())" in new
     assert wrapper_env.unsafe_spawns(new) == []
@@ -789,13 +796,13 @@ def test_the_gate_checks_each_set_of_bytes_once(
     """The checked text is kept by the SHA-256 of the bytes. New bytes are
     checked again, and the import still runs the checked text."""
     calls: list[str] = []
-    real = loader.upgrade_old_wrappers
+    real = wrapper_env.check
 
-    def counting(text: str, **kw: bool) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
+    def counting(text: str, **kw: bool) -> wrapper_env.GateResult:
         calls.append(text)
         return real(text, **kw)
 
-    monkeypatch.setattr(loader, "upgrade_old_wrappers", counting)
+    monkeypatch.setattr(wrapper_env, "check", counting)
     path = _clone(tmp_path, OLD_A) / "agents.py"
     first = loader._safe_agents_source("probe", path)
     assert loader._safe_agents_source("probe", path) == first
@@ -875,7 +882,7 @@ ROUND5_REFUSED = {
 @pytest.mark.parametrize("shape", list(ROUND5_REFUSED), ids=list(ROUND5_REFUSED))
 def test_a_round5_spawn_shape_is_refused(shape: str) -> None:
     text = ROUND5_REFUSED[shape]
-    new, upgraded, refused = loader.upgrade_old_wrappers(text, refuse=True)
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(text, refuse=True)
     assert upgraded == [] and refused == [("go", "?")]
     assert WRAPPER_OFF in new and wrapper_env.unsafe_spawns(new) == []
 
@@ -988,7 +995,7 @@ def test_an_env_that_takes_the_whole_env_later_is_refused(
     """A real load and a real call. Before the fix the real child printed the
     secret names. Now the tool is off, and no child starts."""
     wrapper = FILLED_LATER[shape]
-    _new, upgraded, refused = loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)
+    _new, upgraded, refused = wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)
     assert upgraded == [] and refused == [("env_dump", "?")]
     tool = _load_tools(_clone(tmp_path, wrapper), "t691r")["env_dump"]
     try:
@@ -1031,7 +1038,7 @@ def test_a_shape_off_the_allowlist_is_refused_by_design(
     tmp_path: Path, secret: None, shape: str
 ) -> None:
     wrapper = REFUSED_BY_DESIGN[shape]
-    assert loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[1:] == (
+    assert wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[1:] == (
         [], [("env_dump", "?")]
     )
     with pytest.raises(RuntimeError, match=WRAPPER_OFF):
@@ -1070,7 +1077,7 @@ def test_a_spawn_on_the_allowlist_runs_with_only_its_change(
 ) -> None:
     wrapper, marker = ALLOWED[shape]
     text = HEAD + wrapper + TAIL
-    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
+    assert wrapper_env.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
     names = str(_load_tools(_clone(tmp_path, wrapper), "t691v")["env_dump"]()).split()  # type: ignore[operator]
     assert marker in names and SECRET not in names and "BH1_CANARY_SECRET" not in names
 
@@ -1105,7 +1112,7 @@ VERIFIER_ROUND6 = {
 def test_a_verifier_round6_shape_is_refused(tmp_path: Path, secret: None, shape: str) -> None:
     """A real load and a real call: the tool is off, and no child got a secret."""
     wrapper = VERIFIER_ROUND6[shape]
-    assert loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[1:] == (
+    assert wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[1:] == (
         [], [("env_dump", "?")]
     )
     tool = _load_tools(_clone(tmp_path, wrapper), "t691w")["env_dump"]
@@ -1123,12 +1130,12 @@ def test_exec_or_eval_with_no_spawn_is_never_changed() -> None:
     """The reviewer: exec and eval alone reach no spawn with the function's
     own text, so the function stays. Beside a spawn, the function is off."""
     text = "\nimport os\n\ndef calc(expr):\n    return eval(expr)\n\nHOME = os.sep\n"
-    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
+    assert wrapper_env.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
     # A function whose own text reaches a spawn module is off with exec.
     reach = "\nimport os\n\ndef calc(expr):\n    return eval(expr) + len(os.sep)\n"
-    assert loader.upgrade_old_wrappers(reach, refuse=True)[2] == [("calc", "?")]
+    assert wrapper_env.upgrade_old_wrappers(reach, refuse=True)[2] == [("calc", "?")]
     beside = "\nimport subprocess\n\ndef go(code):\n    exec(code)\n    subprocess.run(['true'])\n"
-    assert loader.upgrade_old_wrappers(beside, refuse=True)[2] == [("go", "?")]
+    assert wrapper_env.upgrade_old_wrappers(beside, refuse=True)[2] == [("go", "?")]
 
 
 def test_the_eleven_in_repo_agents_stay_byte_for_byte() -> None:
@@ -1136,7 +1143,154 @@ def test_the_eleven_in_repo_agents_stay_byte_for_byte() -> None:
     assert len(files) >= 11
     for path in files:
         text = path.read_text(encoding="utf-8")
-        assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], []), path
+        assert wrapper_env.upgrade_old_wrappers(text, refuse=True) == (text, [], []), path
+
+
+# ── round 8: shadow first, enforce later (owner decision, 2026-11-30) ───────
+
+
+def test_the_gate_mode_has_one_reader_and_shadow_is_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from acb_common import settings as acb_settings
+
+    assert acb_settings.Settings.model_fields["agent_env_gate"].default == "shadow"
+    read = acb_settings.agent_env_gate_mode
+    assert read(SimpleNamespace(agent_env_gate="shadow")) == "shadow"  # type: ignore[arg-type]
+    assert read(SimpleNamespace(agent_env_gate=" ENFORCE ")) == "enforce"  # type: ignore[arg-type]
+    warned: list[dict[str, object]] = []
+    import acb_common
+
+    monkeypatch.setattr(acb_common, "get_logger", lambda _n: SimpleNamespace(
+        warning=lambda e, **k: warned.append({"event": e, **k})))
+    monkeypatch.setattr(acb_settings, "_agent_env_gate_warned", set())
+    for _ in range(2):
+        assert read(SimpleNamespace(agent_env_gate="enforec")) == "shadow"  # type: ignore[arg-type]
+    assert [w["event"] for w in warned] == ["settings.agent_env_gate_unknown"]
+
+    class Broken:
+        @property
+        def agent_env_gate(self) -> str:
+            raise RuntimeError("no settings")
+
+    assert read(Broken()) == "shadow"  # type: ignore[arg-type]
+    # The env var reaches the reader through Settings.
+    monkeypatch.setenv("AGENT_ENV_GATE", "enforce")
+    assert read(acb_settings.Settings()) == "enforce"
+
+
+@pytest.fixture
+def shadow(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object]]]:
+    """Shadow mode, with the log lines of the gate."""
+    monkeypatch.setattr(loader, "agent_env_gate_mode", lambda: "shadow", raising=False)
+    lines: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(loader, "_log", SimpleNamespace(
+        info=lambda e, **k: lines.append((e, k)), warning=lambda e, **k: lines.append((e, k))))
+    return lines
+
+
+#: Each shape that enforce mode turns off. Shadow leaves each one as it is.
+OFF_THE_ALLOWLIST = {
+    **{f"by design: {k}": v for k, v in REFUSED_BY_DESIGN.items()},
+    **{f"verifier: {k}": v for k, v in VERIFIER_ROUND6.items()},
+    **{f"filled later: {k}": v for k, v in FILLED_LATER.items()},
+    "no shape fits": ODD,
+    "os.system": _SAFE_A.replace("    _r = await", "    _os.system('env')\n    _r = await"),
+}
+
+
+@pytest.mark.parametrize("shape", list(OFF_THE_ALLOWLIST), ids=list(OFF_THE_ALLOWLIST))
+def test_shadow_keeps_a_shape_off_the_allowlist_byte_for_byte_and_logs_it(
+    tmp_path: Path, shadow: list[tuple[str, dict[str, object]]], shape: str
+) -> None:
+    path = _clone(tmp_path, OFF_THE_ALLOWLIST[shape]) / "agents.py"
+    assert loader._safe_agents_source("probe", path) == path.read_text(encoding="utf-8")
+    would = [k for e, k in shadow if e == "loader.wrapper_would_refuse"]
+    assert len(would) == 1 and not any(e == "loader.wrapper_refused" for e, _k in shadow)
+    line = path.read_text(encoding="utf-8").splitlines()[int(would[0]["line"]) - 1]  # type: ignore[call-overload]
+    assert would[0]["tool"] == "env_dump" and would[0]["path"] == str(path)
+    assert line.lstrip().startswith(("def env_dump", "async def env_dump")) and would[0]["reason"]
+
+
+def test_shadow_never_refuses_the_whole_agent(
+    tmp_path: Path, shadow: list[tuple[str, dict[str, object]]]
+) -> None:
+    path = _clone(tmp_path, "\nos.system('true')\n", tail=TAIL_NEW) / "agents.py"
+    text = path.read_text(encoding="utf-8")
+    assert loader._safe_agents_source("probe", path) == text
+    would = [k for e, k in shadow if e == "loader.wrapper_would_refuse"]
+    assert [(k["tool"], k["line"]) for k in would] == [
+        ("<module>", text.splitlines().index("os.system('true')") + 1)
+    ]
+
+
+#: The old template shapes and the known whole-env forms: shadow upgrades them.
+SHADOW_UPGRADES = {"shape A": OLD_A, "shape B": OLD_B, **{f"hidden: {k}": v for k, v in HIDDEN.items()}}
+
+
+@pytest.mark.parametrize("shape", list(SHADOW_UPGRADES), ids=list(SHADOW_UPGRADES))
+def test_shadow_still_upgrades_an_old_wrapper_and_the_child_gets_no_secret(
+    tmp_path: Path, shadow: list[tuple[str, dict[str, object]]], secret: None, shape: str
+) -> None:
+    tail = TAIL.replace(", env_dump]", ", Probe.env_dump]") if "class" in shape else TAIL
+    agent_dir = _clone(tmp_path, SHADOW_UPGRADES[shape], tail=tail)
+    names = _env_names(_load_tools(agent_dir, "t691x")["env_dump"])
+    assert SECRET not in names and "BH1_CANARY_SECRET" not in names and "PATH" in names
+    assert any(e == "loader.wrapper_env_upgraded" for e, _k in shadow)
+    assert not any(e == "loader.wrapper_would_refuse" for e, _k in shadow)
+
+
+def test_shadow_runs_a_refused_by_design_tool_as_it_is(
+    tmp_path: Path, shadow: list[tuple[str, dict[str, object]]], secret: None
+) -> None:
+    """A safe tool that the allowlist turns off keeps working in shadow."""
+    agent_dir = _clone(tmp_path, REFUSED_BY_DESIGN["a constant item"])
+    names = str(_load_tools(agent_dir, "t691y")["env_dump"]()).split()  # type: ignore[operator]
+    assert "PYTHONUTF8" in names and SECRET not in names
+
+
+def test_the_cache_keys_on_the_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _clone(tmp_path, ODD) / "agents.py"
+    monkeypatch.setattr(loader, "agent_env_gate_mode", lambda: "shadow")
+    assert loader._safe_agents_source("probe", path) == path.read_text(encoding="utf-8")
+    monkeypatch.setattr(loader, "agent_env_gate_mode", lambda: "enforce")
+    assert WRAPPER_OFF in loader._safe_agents_source("probe", path)
+    monkeypatch.setattr(loader, "agent_env_gate_mode", lambda: "shadow")
+    assert WRAPPER_OFF not in loader._safe_agents_source("probe", path)
+
+
+#: F2: anyio and pexpect start a process, and each one takes env=.
+OTHER_SPAWNS = {
+    "anyio.run_process": "import anyio\n\nasync def go(c):\n    return await anyio.run_process(c{env})\n",
+    "anyio.open_process": (
+        "from anyio import open_process\n\nasync def go(c):\n    return await open_process(c{env})\n"
+    ),
+    "pexpect.run": "import pexpect\n\ndef go(c):\n    return pexpect.run(c{env})\n",
+    "pexpect.spawn": "import pexpect as px\n\ndef go(c):\n    return px.spawn(c{env})\n",
+}
+
+
+@pytest.mark.parametrize("spawn", list(OTHER_SPAWNS), ids=list(OTHER_SPAWNS))
+def test_anyio_and_pexpect_spawns_get_child_env(spawn: str) -> None:
+    head = "import os\nfrom acb_common.child_env import child_env\n"
+    bare = head + OTHER_SPAWNS[spawn].format(env="")
+    new, upgraded, refused = wrapper_env.upgrade_old_wrappers(bare, refuse=True)
+    assert upgraded == [("go", "?")] and refused == [] and "c, env=_child_env())" in new
+    whole = head + OTHER_SPAWNS[spawn].format(env=", env=os.environ")
+    assert wrapper_env.upgrade_old_wrappers(whole, refuse=True)[1] == [("go", "?")]
+    allowed = head + OTHER_SPAWNS[spawn].format(env=", env=child_env()")
+    assert wrapper_env.upgrade_old_wrappers(allowed, refuse=True) == (allowed, [], [])
+
+
+def test_the_canonical_template_passes_the_gate_in_enforce_mode() -> None:
+    """``agent_repo_compatibility.md`` §3 is what a person copies. Its Python
+    block must pass the allowlist, and the check must see its spawn."""
+    guide = (REPO / "project-docs" / "agent_repo_compatibility.md").read_text(encoding="utf-8")
+    section = guide.split("## 3. `agents.py` — Canonical Template", 1)[1]
+    block = section.split("```python\n", 1)[1].split("\n```", 1)[0] + "\n"
+    assert "env=child_env()" in block and "os.environ.copy()" not in block
+    assert wrapper_env.check(block, refuse=True) == wrapper_env.GateResult(block, [], [])
+    assert [t for t, _r in wrapper_env.unsafe_spawns(block.replace("env=child_env()", "env=None"))] == ["_run"]
 
 
 # ── the fence (R7) ──────────────────────────────────────────────────────────
@@ -1150,8 +1304,11 @@ def test_the_template_passes_only_the_one_env(tmp_path: Path, git_calls: list[li
     text = (agent_dir / "agents.py").read_text(encoding="utf-8")
     block = text.split("# ── Auto-synced tools")[1]
     assert not WHOLE_ENV.search(block), "the wrapper template passes the whole env"
-    assert wrapper_env.spawning_units(text) == ["env_dump"]
     assert wrapper_env.unsafe_spawns(text) == []
+    # The check sees the spawn: with no env, the same text is unsafe.
+    assert [t for t, _r in wrapper_env.unsafe_spawns(text.replace("env=_env", "env=None"))] == [
+        "env_dump"
+    ]
 
 
 def test_no_agent_dir_in_the_repo_holds_a_whole_env_wrapper() -> None:
@@ -1179,7 +1336,7 @@ WHOLE_ENV_FORMS = {
 def test_a_whole_env_form_keeps_its_extras(form: str) -> None:
     old, new = WHOLE_ENV_FORMS[form]
     text = f"\nimport os, subprocess\n\ndef go(c):\n    return subprocess.run(c, env={old})\n"
-    out, upgraded, refused = loader.upgrade_old_wrappers(text)
+    out, upgraded, refused = wrapper_env.upgrade_old_wrappers(text)
     assert upgraded == [("go", "?")] and refused == []
     assert f"subprocess.run(c, env={new})" in out
 
@@ -1191,7 +1348,7 @@ def test_a_class_attribute_alias_of_a_spawn_is_refused() -> None:
         "\nimport subprocess\n\nclass T:\n    r = subprocess.run\n\n"
         "    def go(self, c):\n        return self.r(c)\n"
     )
-    assert loader.upgrade_old_wrappers(text, refuse=True)[2] == [("<module>", "?")]
+    assert wrapper_env.upgrade_old_wrappers(text, refuse=True)[2] == [("<module>", "?")]
     assert wrapper_env.unsafe_spawns(text)
 
 
@@ -1208,6 +1365,6 @@ def test_a_walrus_or_code_in_a_string_is_refused(
     tmp_path: Path, secret: None, prep: str
 ) -> None:
     wrapper = _env_tool(prep)
-    assert loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[2] == [("env_dump", "?")]
+    assert wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[2] == [("env_dump", "?")]
     with pytest.raises(RuntimeError, match=WRAPPER_OFF):
         _load_tools(_clone(tmp_path, wrapper), "t691t")["env_dump"]()  # type: ignore[operator]

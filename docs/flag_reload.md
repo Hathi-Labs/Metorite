@@ -780,6 +780,17 @@ that file, then restart the unit. A flip to `enforce` is the grant
 `enforcement-flip`, and only after the shadow line of the unit reads
 `unusable=0`.
 
+`AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
+with a process spawn whose `env=` is off the allowlist (task 691,
+`box_hardening.md` §5 BH-1). `shadow` is the default. It leaves the function
+as it is, and it logs `loader.wrapper_would_refuse` with the path, the
+function, the line and the reason. `enforce` turns the function off, and a
+module-level spawn fails the load. Both modes upgrade the old auto-sync
+wrappers. It is not a `*_ORGS` or `*_MODES` key. The gateway reads it through
+its cached settings, so set the value in the env file and restart the unit.
+A flip to `enforce` is the grant `enforcement-flip`, and only after the owner
+has read the shadow lines.
+
 `SEMANTIC_MODEL_ORGS` turns on the semantic kinds of the CRM plan
 (`semantic_model.md` §3.4, SEM-7). For each listed org, the plan checks the
 kinds `measure`, `join` and `query`, and `org_facts` serves the approved
