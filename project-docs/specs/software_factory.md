@@ -340,7 +340,9 @@ opt-in column `writeback_enabled` (nullable, default false). Read it as
 5. **Live serves one org.** The release record serves the org of
    `release_record_org` (`acb_common/settings.py`). An issue of another org
    gets no Live comment, and its issue stays open. This holds until that org
-   has its own release record.
+   has its own release signal. **Non-goal of SF-8a and SF-8b** (metorite-78,
+   2026-11-30): an open issue of a customer org after its fix ships is not a
+   bug. SF-8c (task 4392) gives a customer org its own release signal.
 6. **The crash window.** Each body ends with a hidden marker
    `<!-- metorite:sf8:<step> -->`. The handler writes the ledger row after the
    POST. A retry with no ledger row first reads the App's comments on the
@@ -718,6 +720,7 @@ the gaps as "not found", not "does not exist".
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-8a | F2 | Write-back: the renderer, the ledger and the sender, dark (§4.3.3) | HIGH, AGENT-SAFE | 4315 |
 | SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
+| SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
 | SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
 | SF-10 | F3 | The review-round record | STANDARD | 4318 |
 | SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
