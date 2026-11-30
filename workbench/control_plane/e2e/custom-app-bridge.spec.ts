@@ -81,7 +81,8 @@ test.beforeAll(async () => {
     platform: "browser",
     jsx: "automatic",
     alias: { "@": path.join(ROOT, "src") },
-    define: { "process.env.NODE_ENV": '"development"' },
+    // NEXT_PUBLIC_BRAND: Next inlines it. A plain esbuild bundle has no `process`.
+    define: { "process.env.NODE_ENV": '"development"', "process.env.NEXT_PUBLIC_BRAND": '""' },
     logLevel: "silent",
   });
   bundle = out.outputFiles[0].text;

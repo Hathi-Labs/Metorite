@@ -642,6 +642,15 @@ one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
 
+`GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
+(`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
+reads the candidate sets of the AMBIGUOUS links, confirms one candidate, and
+removes or restores a link. `*` lists every org, and the default is empty.
+Empty answers 404 on each route. Its one reader is
+`gateway.kb_entities.graph.review_allowed`. A reload applies a change at the
+next request. The flip is AGENT-SAFE under the `enforcement-flip` grant. The
+screen of KG-23b needs owner preview first.
+
 `GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
 of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
 the related step reads the edges of the best hits, and each app opens a

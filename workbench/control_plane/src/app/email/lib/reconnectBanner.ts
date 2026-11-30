@@ -9,6 +9,7 @@
  * Any other sync error keeps the old two lines of the banner.
  */
 import type { EmailAccount } from "./types";
+import { productName } from "@/lib/brand";
 
 /** Who stopped the access, for each provider. */
 const STOPPED_BY: Readonly<Record<EmailAccount["provider"], string>> = {
@@ -48,7 +49,7 @@ export function reconnectSentence(
   const who = STOPPED_BY[account.provider] ?? STOPPED_BY.imap;
   const since = bannerDate(account.lastSyncedAt, opts.now);
   const cause = since
-    ? `${who} stopped Metorite's access to ${account.emailAddress}, so no new mail has come in since ${since}.`
-    : `${who} stopped Metorite's access to ${account.emailAddress}, so no new mail comes in.`;
+    ? `${who} stopped ${productName()}'s access to ${account.emailAddress}, so no new mail has come in since ${since}.`
+    : `${who} stopped ${productName()}'s access to ${account.emailAddress}, so no new mail comes in.`;
   return opts.canReconnect ? `${cause} Reconnect to sign in again.` : cause;
 }

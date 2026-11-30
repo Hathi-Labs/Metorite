@@ -61,7 +61,7 @@ from acb_auth.access import invalidate as invalidate_access
 from acb_auth.agent_tokens import TokenLookup
 from acb_common import get_settings
 from agent_edge import app as edge_app_module
-from agent_edge import bearer, cursor, gateway_client, mcp, tools
+from agent_edge import bearer, cursor, gateway_client, mcp, prompts, tools
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -1185,18 +1185,33 @@ class TestThe2026RevisionOn:
         bare = await _post(_rpc("ping"), version=None)
         assert bare.json()["result"] == {}
 
+    @pytest.mark.parametrize("sessions", [False, True], ids=["sessions-off", "sessions-on"])
     @pytest.mark.parametrize("write", [True, False], ids=["write", "read-only"])
     async def test_n6_discover_gives_the_instructions_of_initialize(
-            self, on2026, monkeypatch, write):
+            self, on2026, monkeypatch, write, sessions):
+        """EA-3c-5 (spec §12.5a): with the sessions flag on too, discover is
+        the text of ``initialize`` plus the ``open_session`` sentence right
+        after the brief rule. ``initialize`` never gets the sentence."""
         monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", sessions)
         scopes = ("projects:read", "projects:write") if write else ("projects:read",)
         on2026.store.tokens[GOOD] = _lookup(scope=" ".join(scopes), scopes=scopes)
         init = await _post(_rpc("initialize", {"protocolVersion": "2025-11-25"}),
                            version=None)
         found = await _post(_rpc26("server/discover"), version=V2026)
         text = found.json()["result"]["instructions"]
-        assert text == init.json()["result"]["instructions"]
+        before = init.json()["result"]["instructions"]
+        assert "open_session" not in before
+        if sessions:
+            at = before.index(prompts.BRIEF_RULE) + len(prompts.BRIEF_RULE)
+            assert text == before[:at] + mcp.OPEN_SESSION_RULE + before[at:]
+        else:
+            assert text == before
         assert ("claim_task" in text) is write
+        # An older revision that calls discover gets no sentence: it cannot
+        # call open_session.
+        older = await _post(_rpc("server/discover"), version="2025-11-25")
+        assert older.json()["result"]["instructions"] == before
 
     async def test_the_readonly_door_serves_discover_with_the_narrowed_scopes(
             self, on2026, monkeypatch):
@@ -1215,6 +1230,77 @@ class TestThe2026RevisionOn:
         assert text == mcp.instructions(("projects:read",))
         assert text != mcp.instructions(scopes)
         assert "claim_task" not in text
+
+
+class TestThe2026SessionListing:
+    """EA-3c-5 (task 4159, spec §12.5a P7, P8). Only a 2026-07-28
+    ``tools/list`` with both flags on lists ``open_session`` and adds the
+    optional ``session`` input to each ``inputSchema``.
+
+    Mutations (R7). T is ``agent_edge/tools.py``, M is ``mcp.py``.
+
+    * L1. T ``listed``: drop ``(handles or not t.session_handle)``.
+      ``test_l1_only_2026_with_both_flags_lists_open_session``.
+    * L2. M ``_answer``: ``handles = stateless`` with no sessions flag.
+      ``test_l1_only_2026_with_both_flags_lists_open_session``.
+    * L3. T ``listed``: no :func:`tools.with_session_input`.
+      ``test_l3_each_schema_gains_the_optional_session_input``.
+    """
+
+    @pytest.mark.parametrize("version,sessions,listed", [
+        (V2026, True, True), (V2026, False, False),
+        ("2025-11-25", True, False), ("2025-11-25", False, False),
+    ], ids=["2026-on", "2026-sessions-off", "2025-on", "2025-off"])
+    async def test_l1_only_2026_with_both_flags_lists_open_session(
+            self, on2026, monkeypatch, version, sessions, listed):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", sessions)
+        body = _rpc26("tools/list") if version == V2026 else _rpc("tools/list")
+        r = await _post(body, version=version)
+        assert r.status_code == 200, r.text
+        found = r.json()["result"]["tools"]
+        names = [t["name"] for t in found]
+        assert names == ([*ALL_TOOLS, "open_session"] if listed else ALL_TOOLS)
+        with_input = {t["name"] for t in found
+                      if "session" in t["inputSchema"].get("properties", {})}
+        assert with_input == (set(names) if listed else set())
+
+    async def test_l3_each_schema_gains_the_optional_session_input(
+            self, on2026, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        r = await _post(_rpc26("tools/list"), version=V2026)
+        found = {t["name"]: t for t in r.json()["result"]["tools"]}
+        before = {t["name"]: t for t in (await _post(_rpc("tools/list"))).json()[
+            "result"]["tools"]}
+        for name, entry in found.items():
+            schema = entry["inputSchema"]
+            assert schema["properties"]["session"] == tools.SESSION_INPUT_SCHEMA, name
+            assert "session" not in schema.get("required", []), name
+            if name != "open_session":
+                stripped = {k: v for k, v in schema["properties"].items() if k != "session"}
+                assert stripped == before[name]["inputSchema"].get("properties", {}), name
+        opened = found["open_session"]
+        assert opened["annotations"]["readOnlyHint"] is True
+        assert "once" in opened["description"]
+        # No static schema holds the input, so the tools of older revisions
+        # and the chat never see it.
+        assert all("session" not in t.input_schema.get("properties", {})
+                   for t in tools.TOOLS.values())
+
+    async def test_open_session_on_the_readonly_door(self, on2026, monkeypatch):
+        """Its scope is None, so the read-only door serves it too."""
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        body = _call26("open_session", {})
+        async with _edge() as client:
+            r = await client.post(
+                mcp.readonly_path(), content=json.dumps(body),
+                headers={"authorization": f"Bearer {GOOD}",
+                         "content-type": "application/json",
+                         "mcp-method": "tools/call", "mcp-name": "open_session",
+                         "mcp-protocol-version": V2026})
+        assert r.status_code == 200, r.text
+        handle = r.json()["result"]["structuredContent"]["session"]
+        assert agent_signing.read_mcp_session(handle, CONN, [KEY]) is not None
+        assert not on2026.gateway.requests
 
 
 # ═══════════════════════════════════════════════════════════════════════════

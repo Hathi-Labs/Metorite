@@ -34,6 +34,7 @@
 
 import { agentLabel, type ActivityRow } from "@/lib/runActivity";
 import { UNREAD_EVENT, chatKey } from "@/lib/sessions";
+import { productName } from "@/lib/brand";
 
 // ── The unread map ───────────────────────────────────────────────────────────
 
@@ -582,7 +583,7 @@ export function toastPlan(runs: readonly FinishedRun[]): ToastPlan {
 // ── The hidden tab ───────────────────────────────────────────────────────────
 
 /** The product name in the tab title. */
-export const TAB_BRAND = "Metorite";
+export const TAB_BRAND = productName();
 
 /**
  * The hidden tab's title, or null for the page's own. "Needs you" wins over

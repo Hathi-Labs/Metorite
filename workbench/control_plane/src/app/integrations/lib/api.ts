@@ -17,6 +17,7 @@ import {
   type AccessPerson,
   type RuleBody,
 } from "./whoCanUse";
+import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
   status: number;
@@ -270,7 +271,7 @@ export async function setIntegrationAccess(service: string, rule: RuleBody): Pro
   if (!res.ok) throw await refusal(res, SAVE_FAILED);
   const item = parseAccessItem(await res.json().catch(() => null));
   if (!item) {
-    throw new IntegrationsError("Metorite could not read the saved rule. Open this page again.", 502);
+    throw new IntegrationsError(`${productName()} could not read the saved rule. Open this page again.`, 502);
   }
   return item;
 }

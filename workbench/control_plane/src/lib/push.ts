@@ -1,3 +1,5 @@
+import { brand, productName } from "@/lib/brand";
+
 /**
  * Web push in the browser (WS-66 PN-1).
  *
@@ -41,7 +43,7 @@
  */
 
 /** The service worker script, at the root so its scope can be `/`. */
-export const SERVICE_WORKER_URL = "/sw.js";
+export const SERVICE_WORKER_URL = brand().key === "metorite" ? "/sw.js" : `/sw.js?brand=${brand().key}`;
 
 /** The BFF of the gateway's `/push` routes (`app/api/push/[...path]`). */
 const API = "/api/push";
@@ -234,7 +236,7 @@ const NO_OTHERS: OthersStay = async () => false;
  */
 export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<EnableResult> {
   if (pushSupport() !== "supported") {
-    return { ok: false, reason: "unsupported", message: "This browser cannot show notifications from Metorite." };
+    return { ok: false, reason: "unsupported", message: `This browser cannot show notifications from ${productName()}.` };
   }
   // FIRST, while the tap still counts (see the module note). A granted
   // permission needs no prompt, and a browser shows none for it.
@@ -277,7 +279,7 @@ export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<En
       return {
         ok: false,
         reason: "refused",
-        message: typeof detail === "string" ? detail : "Metorite could not save this device. Try again.",
+        message: typeof detail === "string" ? detail : `${productName()} could not save this device. Try again.`,
       };
     }
     return { ok: true };
@@ -287,7 +289,7 @@ export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<En
 }
 
 export const BLOCKED_MESSAGE =
-  "Notifications are blocked for Metorite in this browser. Allow them in the site settings, then come back.";
+  `Notifications are blocked for ${productName()} in this browser. Allow them in the site settings, then come back.`;
 
 /**
  * Turn push off for this member on this device: delete the member's row.

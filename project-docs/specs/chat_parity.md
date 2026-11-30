@@ -16,6 +16,18 @@ each app, for an act that has no chat tool yet. `None` marks an app with no
 live pane (notes, memory, agents). PAR-1c (task 3677, Done) gave the chat and
 the sidebar one admin right for the page: `admin:members:read`.
 
+**PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no
+flag and no migration.** Three tools that exist pay the four AI Studio rows, so the
+AI Studio ceiling goes from 4 to 0. `studio_delete_package` with `act` `keep`
+or `restore` sends Keep and Restore of the end-date bar. It reads the lifetime
+first, and it offers only what the bar offers. A chat that read outside mail
+shows one card with the install row.
+
+`studio_package_get` with `version` reads one version. It shows the outline only, because the Publish dialog shows names
+only. `studio_list_actions` with `gaps` reads the tool gaps. The route gates it
+on `studio:publish`, and each need sits in the untrusted frame. Fence:
+`tests/unit/test_studio_package_tools.py`.
+
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
@@ -52,6 +64,31 @@ drops all three. Fence: `tests/unit/test_crm_question_undo_tools.py`.
 an uploaded `.xlsx` or `.docx`, converts it to PDF and attaches it to a draft.
 Spec only, and nothing is built. The owner put the converter on `aroh-sandbox-1`
 (2026-11-26).
+
+**PAR-11c (task 4014, rung 8) is BUILT, 2026-11-27, and it ships dark.** The
+new pack `chat-files` of `org-admin` holds four tools in
+`acb_skills/chat_workspace_tools.py`. `list_chat_files` reads the file list of
+this chat and the history of one file. `edit_chat_file`, `promote_chat_file`
+and `delete_chat_file` each show one card bound to the run member, and only an
+approve sends. The delete card names the file.
+
+Each PAR-11c tool sends the route of the Files panel as the verified run member,
+for the chat of the run. A shared room, WhatsApp and a run with no chat get a
+refusal and no request. The pack is in no `FOLLOWS` entry, so it stays off
+until the owner adds `chat-files` to `TOOL_PACKS`.
+
+The tools pay five chat rows, and three other rows are exempt. The two file
+uploads stay debt, as the uploads of P-5b-2 do. The chat ceiling goes from 11
+to 3. §6.4 holds the decision of each row.
+
+The save card of `edit_chat_file` shows each character that the save writes.
+Its body starts with two lines that hold no `key: value` field. So the card of
+the web app reads no field in the body, and it draws the body as one text. A
+text with a lone carriage return, U+2028 or U+2029 gets no card. The shared
+fixture `tests/fixtures/chat_file_card_cases.json` pins the body and its drawing.
+
+A promote card puts its warning and both paths in the body, so no clip cuts
+them. A card that a clip of `request_confirmation` would cut gets no card.
 
 **P-3, task 3994 (the CRM set-up deletes and the stage order) is BUILT,
 2026-11-27, in review, with no flag and no migration.** The CRM agent gets
@@ -847,7 +884,7 @@ Fences: `tests/unit/test_notes_write_tools.py` and
 **Later than this reading (2026-11-25).** The table does not change after its
 date. For the debt of today, read `DEBT_CEILING`.
 
-Thirteen ceilings changed after 2026-11-22. PAR-2a, PAR-4a, PAR-4c and PAR-4d
+Fourteen ceilings changed after 2026-11-22. PAR-2a, PAR-4a, PAR-4c and PAR-4d
 took admin to 10. PAR-6a took integrations to 4, and P-2a took email to 5.
 PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
@@ -857,11 +894,12 @@ to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
 3963 took notes to 45, and task 4117 took it to 41. P-5b-5 took people to 5.
-PAR-11 part a took chat to 19, and PAR-11 part b took it to 11. SBX-1b took
+PAR-11 part a took chat to 19, PAR-11 part b took it to 11, and PAR-11c
+took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
-paragraph).
+paragraph). PAR-12 took studio to 0.
 
-The total of `DEBT_CEILING` is 207. The "Today" column above does not show
+The total of `DEBT_CEILING` is 195. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
 3951, 3954, 3953, 3955 and 3994.
 
@@ -871,6 +909,9 @@ they do not change.
 
 ACC-2 (task 3988) raised admin from 10 to 12, because the chat tool ACC-4
 waits on the PAR-6b decision (task 3932). Task 3990 pays the two rows.
+
+AP-2a raised shell from 7 to 9, and SBX-1b raised studio from 3 to 4. PAR-11c
+(task 4014) took chat from 11 to 3.
 
 ### 6.3 Rungs 0 to 3, slice by slice
 
@@ -1233,12 +1274,38 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   `chat-threads` to `TOOL_PACKS` (§7, item 1).
 - **Rung 8, PAR-11 part b (task 4013).** It pays eight chat rows of who is in
   a chat, in the same dark pack. The block below holds it.
+- **Rung 8, PAR-11c (task 4014).** It decides the ten rows of the files of a
+  chat. Five rows go to the dark pack `chat-files`, and three rows are exempt
+  with a kind of `EXEMPT_KINDS`. The two file uploads stay debt. The table
+  below holds each row. The demo
+  needs the owner to add `chat-files` to `TOOL_PACKS` (§7, item 1).
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **Rung 7.** The two actions are a people lookup and the end of a CRM task.
   Memory holds none. The CRM rows come from the CRM manifest, and not from the
   `DEBT` table, so the build of task 3678 confirms the row of the CRM task.
   People goes first: it pays the same demand with one third of the rows.
+- **The rows of PAR-11c (task 4014, STANDARD).** No route changed, and no
+  flag or migration was added.
+
+  | Row | Decision | Reason |
+  |---|---|---|
+  | `GET /api/agent/workspace/{}` | COVERED, `list_chat_files` | The file list of the panel |
+  | `GET /api/agent/workspace/{}/history` | COVERED, `list_chat_files` | The versions of one file |
+  | `PUT /api/agent/workspace/{}/file` | COVERED, `edit_chat_file` | The Save of the viewer, text only, after one card that shows each character of the text |
+  | `POST /api/agent/workspace/{}/promote` | COVERED, `promote_chat_file` | "Promote to Agent Data", after one card. The body holds `path` only |
+  | `DELETE /api/agent/workspace/{}/file` | COVERED, `delete_chat_file` | The Delete of the panel, after one card that names the file |
+  | `POST /api/agent/workspace/{}/upload` | DEBT, P-7 | The paperclip of the composer. A file upload stays debt, as in P-5b-2 |
+  | `POST /api/agent/artifacts/upload` | DEBT, P-7 | The Upload of the email rule editor. A file upload stays debt, as in P-5b-2 |
+  | `PATCH /api/agent/workspace/{}` | EXEMPT, `chat` | The app builder binds its own chat to the app folder when the page opens |
+  | `POST /api/artifacts/compile` | EXEMPT, `download` | The preview of a React file. The workbench builds it, and no member click sends it |
+  | `POST /api/documents/pdf` | EXEMPT, `download` | The Download PDF of a saved report. The browser saves the file |
+
+  A write reads the file list first, and a path that the list does not hold
+  gets no card. After the approve, the tool reads the list again, and a file
+  that changed gets no write. A file name and a history row are in one untrusted
+  frame. A held chat holds off the three writes, because `org-admin` is in
+  `egress.HELD_WRITE_OWNERS`. No write is on `HELD_CARD_WRITE_TOOLS`.
 - **The rung of P-5b, corrected (OD6 A, 2026-11-25).** The ladder puts
   People on rung 7, after rung 6. The board put task 3114 first, and the
   board sets the order (D118). So P-5b-1 was built before rung 6 closed. The

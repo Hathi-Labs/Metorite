@@ -281,7 +281,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_save": ("save my studio app",),
     "studio_publish": ("publish my studio app",),
     # -- studio package delete (STU-A5c-2) --
-    "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left"),
+    "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left",
+                              "keep my studio app"),
     # -- studio ready apps (STU-K1d) --
     "studio_template_list": ("list my studio app templates",),
     "studio_create_from_template": ("create my studio app from a template",),
@@ -433,6 +434,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "set_chat_history": ("in the chat about the offsite, new people read only from when they join",),
     "add_chat_agent": ("add the CRM agent to the chat about the offsite",),
     "remove_chat_agent": ("remove the CRM agent from the chat about the offsite",),
+    # -- chat-files: the Files panel of this chat (PAR-11c, task 4014) --
+    "list_chat_files": ("list the files of this chat", "show the file history of the report"),
+    "edit_chat_file": ("fix the typo in the chat files report",),
+    "promote_chat_file": ("move the upload into agent data",),
+    "delete_chat_file": ("delete the old draft from the files of this chat",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),

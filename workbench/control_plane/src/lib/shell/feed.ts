@@ -58,6 +58,7 @@ import {
   readFeed,
 } from "./needs";
 import { ACT_HOLD_MS } from "./needsActs";
+import { productName } from "@/lib/brand";
 
 // ── The shape (§14.1a) ──────────────────────────────────────────────────────
 
@@ -1229,7 +1230,7 @@ export function handledBy(by: HandledBy): string {
     case "agent":
       return by.name ?? "An agent";
     case "system":
-      return "Metorite";
+      return productName();
     case "rules":
       return "Email rules";
   }
