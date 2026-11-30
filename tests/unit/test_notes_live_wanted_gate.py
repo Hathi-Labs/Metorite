@@ -225,6 +225,8 @@ def _migration_text() -> str:
     hits = [
         p for p in sorted(root.glob("*.sql"))
         if "FUNCTION public.notes_meeting_org" in p.read_text(encoding="utf-8")
+        # 550 (AROH-1c) replaces it as acb_definer. This test reads the original.
+        and "CREATE ROLE acb_definer" not in p.read_text(encoding="utf-8")
     ]
     assert len(hits) == 1, f"expected one notes_meeting_org migration, found {hits}"
     return hits[0].read_text(encoding="utf-8")
