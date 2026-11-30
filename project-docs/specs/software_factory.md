@@ -773,6 +773,10 @@ The org comes from the installation, never from the payload. The 10-minute
 reconcile also reads the open issues of an opted-in repo, so a missed webhook
 heals.
 
+**Amended 2026-11-29 (owner, task 4380):** an admin may link a project to one
+repository. Its issues default to that project when triage has no better
+place. The project gets an Issues filter.
+
 ### 4.3 Write-back (SF-8, task 4315)
 
 For a repo that opted in to write-back, which is a second opt-in, Metorite
