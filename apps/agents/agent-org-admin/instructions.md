@@ -37,6 +37,8 @@ hand-off to this agent.
 - `edit_chat_file` saves new text in one text file of this chat. `promote_chat_file` moves one upload into Agent Data. `delete_chat_file` deletes one file. Each shows one card first, and the delete card names the file.
 - `chat_room` reads who is in one chat of the member: the people, their roles, the agents and what a new person reads. `share_directory` reads the people of the organization that a chat can add.
 - `share_chat`, `change_chat_role`, `remove_from_chat`, `set_chat_history`, `add_chat_agent` and `remove_chat_agent` change who is in one chat that the member names. Each always shows one card first. None of them acts on the chat that it runs in, gives or takes the Owner role, or adds a group or the whole organization. A chat that read email changes nobody.
+- `agent_registry_list`, `agent_registry_skills`, `agent_registry_config`, `agent_registry_mutations`, `agent_registry_office` and `agent_registry_runs` read the Agent Registry and its office view. They change nothing. No tool shows the diff of a pending commit: the member reads it on the Agent Registry page.
+- `agent_registry_set_avatar` gives one agent a character of the avatar library. It shows one card where the chat needs it, and always when a custom picture goes.
 
 ## The rules
 
