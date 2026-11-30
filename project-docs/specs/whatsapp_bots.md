@@ -179,7 +179,7 @@ A number connects once on the platform (migration 230). So one number is a membe
 
 **The tenant lookup does not change.** The function of migration 230 still returns the account and the org. The webhook binds the org, and then it reads `owner_kind`.
 
-**The member routes need no change.** Each one filters by the session member, so none can list an org number.
+**The member routes filter by the session member**, as the chat, message, send, digest and label routes show. So they list no org number. The fence of WB-1 checks each member route again.
 
 **The other readers need a change.** They do not filter by owner, so an org row would reach them. WB-1 changes each one and names it in its fence:
 
@@ -370,8 +370,8 @@ Meta -> POST /whatsapp/webhook -> HMAC -> split by number
 
 ### 9.2 The hand-over to a person
 
-1. The bot sets `pending`, and it makes one task in the hand-over project of the org (WB-5). The task marks the text of the contact as untrusted. After WS-TKT ships, a support hand-over goes to its queue (`ticket_queues.md`).
-2. The contact gets a fixed reply that a person will answer. Outside the hours, the contact gets the away text of the purpose.
+1. The bot sets `pending`, and it makes one task in the hand-over project of the org (WB-5). At Rung 2 no bot exists, so the platform does both for each new thread. The task marks the text of the contact as untrusted. After WS-TKT ships, a support hand-over goes to its queue (`ticket_queues.md`).
+2. The contact gets a fixed reply that says it is automatic and that a person will answer. Outside the hours, the contact gets the away text of the purpose.
 3. A member of the purpose team takes the task. The thread is `open`.
 4. Staff reply from the console, inside the window, or with a template.
 5. "Hand back" sets the thread to bot, and the bot resumes. "Resolve" sets `resolved`.
@@ -397,7 +397,7 @@ A bot cannot sit in a group that a person made. So a member forwards messages to
 3. A task parks for the member. The card says that it comes from a forwarded message.
 4. The reply goes to the member only.
 
-WB-45 builds this flow, which is half A of CH-TEAM-4. M11 shows the part that exists.
+This flow is half A of CH-TEAM-4. WB-45 builds steps 2 and 4 first, and task 4468 builds step 3. M11 shows the part that exists.
 
 ### 9.6 A proactive template send
 
