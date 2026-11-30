@@ -675,7 +675,7 @@ contract test pins these names, so an upgrade of `mcp` fails loud.
 | **IN-8b** | Refresh at run time, the 401, and `needs_reconnect` (§3.6.7) | 🟢 AGENT-SAFE |
 | **IN-8c** | The console Connect button, the BFF route for `POST /integrations/mcp/{name}/oauth/start`, the dialog text, the acts-as label and the card line (§3.6.9) | 🟢 AGENT-SAFE. Visual review |
 | **IN-8d** | Pre-registered providers: GitHub, Slack and HubSpot | 🔴 OWNER-GATE. The owner creates each OAuth app, and its secret goes in the operator plane (D56) |
-| **IN-8e** | The admin's own client, for a server that refuses registration, such as Salesforce (§3.6.12) | 🟢 AGENT-SAFE to build dark behind `MCP_OAUTH_OWN_CLIENT_ORGS`. The flip waits for the owner's answer on task 4595 and for the owner's consent test |
+| **IN-8e** | The admin's own client, for a server that refuses registration, such as Salesforce (§3.6.12) | 🟢 AGENT-SAFE to build dark behind `MCP_OAUTH_OWN_CLIENT_ORGS`. The owner chose this path (task 4595, answer `fe08a4bf`). The flip waits for the owner's approval of the captures and for the consent test |
 
 **The order.** IN-4, then H-300, then IN-8a, IN-8b and IN-8c. IN-8d follows
 IN-8a, when the owner has made the apps.
@@ -730,12 +730,13 @@ No R8 suite may skip.
 #### 3.6.12 The admin's own client (IN-8e, task 4595)
 
 > **Status: BUILT, dark (2026-11-30, task 4595).** Rows O15 to O26 pass. The
-> flip of `MCP_OAUTH_OWN_CLIENT_ORGS` waits for the owner's answer on task 4595.
+> flip of `MCP_OAUTH_OWN_CLIENT_ORGS` waits for the owner's approval of the captures.
 
 > **Asked:** the owner, 2026-11-30 (task 4592), to connect Salesforce by MCP
 > and by API. **Flag:** `MCP_OAUTH_OWN_CLIENT_ORGS`, default empty, and
-> `MCP_OAUTH_ENABLED` must also be on. The owner's answer on task 4595 decides
-> the flip. **Rung** (`orchestration_playbook.md` §6d): the owner connects a
+> `MCP_OAUTH_ENABLED` must also be on. On 2026-11-30 the owner chose that the
+> admin pastes the company's own app key (task 4595, answer `fe08a4bf`). The
+> answer does not flip a flag. **Rung** (`orchestration_playbook.md` §6d): the owner connects a
 > Salesforce Developer Edition org on production and reads a record in the
 > chat. Verified against the code at `origin/main` `c8ddca7f0`.
 
@@ -825,7 +826,7 @@ secret. When the row holds a client, the ID shows and the secret field says
 **The flag.** `Settings.mcp_oauth_own_client_orgs`, default empty. Its one
 reader is `gateway.connections.mcp_oauth.own_client_allowed`. It is a `*_ORGS`
 key, so a SIGHUP reload applies it. A flip is owner-only (`work_plan.md` §6
-D4) until the owner answers task 4595.
+D4).
 
 **Acceptance.**
 
