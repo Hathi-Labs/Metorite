@@ -2,6 +2,8 @@
 
 > **Dated 2026-11-11, ON HOLD (D205.3).** The inbox and ingest direction waits. The transport, the webhook and Embedded Signup are the base of WS-WB. WB-0 (task 2651) writes the bots spec.
 
+> **Amended 2026-11-30 by D241.14 and D241.15 (owner).** No "My WhatsApp" connects the WhatsApp of a person, and the inbox of a person stays on hold. WhatsApp in Metorite is the channel of the organization, on org numbers. D241.15 amends the founder decision below ("official WhatsApp Business Platform only", "unofficial linked-device routes dropped") for one bounded internal trial only. The trial is for the team of Hathi Labs, on a company SIM, in a separate service. `front_office_apps.md` §2.7 holds its rules.
+
 > **Product:** Metorite · **Feature:** WhatsApp channel vertical (channel #2, after email)
 > **Created:** 2026-07-23 · **Revised:** 2026-07-23 (v3 — calm-UI pass grounded in a prior-art
 > study; v2 — official WhatsApp Business Platform only, per founder decision; unofficial

@@ -2187,7 +2187,16 @@ with no text does not park.
 
 ## 19. Amendment of 2026-11-09: Mira in team channels (CH-TEAM)
 
-> **Amended 2026-11-30 by D241.5 and D241.6 (owner).** Teams is planned beside Slack, and that supersedes the answer to Q-CHT-6. The admin's channel policy alone decides what Mira posts in a group, and that replaces the participant test of CH-TEAM-1 for posts. A write still runs with the asker's own rights, and a restricted field never posts. `front_office_apps.md` §2.7 holds the rules. FO-43 rewrites this section.
+> **Amended 2026-11-30 by D241.5, D241.6, D241.11, D241.13 and D241.15 (owner).** Teams is planned beside Slack, and that supersedes the answer to Q-CHT-6. The admin's channel policy decides what Mira posts in a group. Among mapped members, it replaces the participant test of CH-TEAM-1 for posts.
+>
+> - The policy names only what the bound `group:<slug>` can read. A part that goes 1:1 passes the asker's own read.
+> - The named tool list of CH-TEAM-1 and its rule against aggregates, snippets and search stay.
+> - A participant who maps to no member pauses the posts until an admin acts. So CH-TEAM-1 done-when 2 stays true.
+> - A write still runs with the asker's own rights, and a restricted field never posts.
+> - D241.11 amends CH-TEAM-4 item 5: the bot keeps the messages of a bound group as channel events, for a period that the admin sets.
+> - D241.15 adds one internal trial of an unofficial client, as a transport into this seam, for the team of Hathi Labs only.
+>
+> `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
 
 **Status: SPEC, nothing built.** The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
 
