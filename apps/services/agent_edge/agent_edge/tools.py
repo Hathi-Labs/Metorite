@@ -99,6 +99,7 @@ from acb_common import app_manifests, get_logger, get_settings
 # AD-10 and §9.4. The wrap rule of an answer lives in acb_common.door_values,
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
 # module (EA3-9). Fence: tests/unit/test_door_values_single_copy.py.
+from acb_common.brand import BRANDS
 from acb_common.door_values import ISO_TIME_RE as _ISO_TIME_RE
 from acb_common.door_values import KEY_RE as _KEY_RE
 from acb_common.door_values import (
@@ -8174,7 +8175,10 @@ TEXT_COMMENT_CHANGE_KEY_UNKNOWN = (
 _COMMENT_CHANGE_KEY_TEXTS = _KeyTexts(reused=TEXT_COMMENT_CHANGE_KEY_REUSED,
                                       unknown=TEXT_COMMENT_CHANGE_KEY_UNKNOWN)
 _COMMENT_CHANGE_DETAILS: Mapping[tuple[int, str], str] = {
-    (403, COMMENT_NOT_OWN_DETAIL): TEXT_COMMENT_NOT_OWN,
+    # AROH-3c: the gateway names its brand in this detail. The edge matches
+    # each brand, so it does not matter which BRAND the edge process has.
+    **{(403, COMMENT_NOT_OWN_DETAIL.replace("Metorite", b.product_name)):
+       TEXT_COMMENT_NOT_OWN for b in BRANDS.values()},
     (409, COMMENT_RACE_DETAIL): TEXT_COMMENT_RACE,
 }
 

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.email.core import router
 from gateway.routes.email.transport.send import ArtifactAttachment
@@ -49,9 +50,9 @@ from pydantic import BaseModel, ConfigDict, Field
 MAX_METORITE_FILES = 20
 #: The answer for a file that the member cannot see, or that does not exist.
 #: One answer for both, so a 404 does not tell that a file exists.
-FILE_NOT_VISIBLE = "A named Metorite file is not a file that you can see, so nothing was sent."
+FILE_NOT_VISIBLE = branded("A named Metorite file is not a file that you can see, so nothing was sent.")
 #: The answer for a file that changed after its card.
-FILE_CHANGED = "A named Metorite file changed after the card showed it, so nothing was sent."
+FILE_CHANGED = branded("A named Metorite file changed after the card showed it, so nothing was sent.")
 
 #: The source of each kind, as a card names it.
 SOURCE_TEXT = {"artifact": "Artifacts", "knowledge": "Knowledge", "task-file": "a task"}
