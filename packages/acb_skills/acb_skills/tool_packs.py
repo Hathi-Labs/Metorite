@@ -1815,7 +1815,7 @@ PACKS: dict[str, Pack] = {
     # on wherever the core pack is on (FOLLOWS).
     "projects-authority": Pack(
         slug="projects-authority",
-        when="Load for questions that agents ask the member (list or answer), a project's authority page, a project update, an epic contract, or whether a report is a known bug.",
+        when="Load for agents' questions to the member (list or answer), a project's authority page or update, an epic contract or a known bug.",
         rules=_PROJECTS_AUTHORITY_RULES,
         words=_PROJECTS_AUTHORITY_WORDS,
         replaces_core="projects",

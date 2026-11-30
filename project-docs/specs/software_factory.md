@@ -252,7 +252,7 @@ The build gate is AGENT-SAFE. The flip is OWNER-GATE, gate
 | The stored vector of one task, with the visibility clause | `task_vectors.stored_vector` |
 | The route `GET /projects/search/similar?q=&task_id=&source=&source_ref=&limit=` | `gateway/routes/projects/search.py` |
 | The flag | `routes/projects/flags.similar_tasks_allowed`, `acb_common/flag_registry.py` |
-| The chat tool `find_similar_tasks`, class A, pack `projects-reminders` | `skill_projects/reads.py` |
+| The chat tool `find_similar_tasks`, class A, pack `projects-authority` (the words "known bug", "known issue", "reported before" and "seen this bug") | `skill_projects/reads.py`, `acb_skills/tool_packs.py` |
 | The MCP tool `find_similar_tasks`, scope `projects:read` | `agent_edge/tools.py` |
 
 **The rules:**
@@ -274,36 +274,61 @@ The build gate is AGENT-SAFE. The flip is OWNER-GATE, gate
    through intake, is a hit. Score: the share of the words that it holds.
 5. Each layer and the answer AND `core.task_visibility_clause` in SQL. The
    answer puts the clause on the row that a layer found, on each step of its
-   pointer, and on the row that it returns.
-6. A task in triage is a hit. A closed task is a hit, with its status.
-7. A merged task gives its target, once. A capture that a person ruled a
-   duplicate gives its original, once. Any other archived task gives no row:
-   a declined capture, and an archive.
-8. A search by a task leaves out the task, its parents, its subtasks, each
+   pointer, on the row that it returns, and on each step back to a reporter.
+6. A task in triage is a hit for a member. A closed task is a hit, with its
+   status.
+7. An outside agent sees no task in triage (`external_agent_access.md` §9.1,
+   D11). Each layer, each step of a pointer and the row of the answer leave
+   one out for an agent, and a search by such a task is a 404 for an agent.
+8. A merged task gives its target, once. A capture that a person ruled a
+   duplicate gives its original, once. The walk follows these pointers at most
+   5 steps (`similar.MAX_HOPS`), so a duplicate of a duplicate gives the final
+   original. A hidden step ends the walk, and an archived end gives no row.
+   So a declined capture and an archive give no row.
+9. A search by a task leaves out the task, its parents, its subtasks, each
    linked task and the target of its merge.
-9. `reporters` is 1, plus each visible duplicate capture and each visible
-   merged task. A task that is both counts once.
-10. The order is exact, then similar, then lexical, then the score. A task
-    that two layers find shows once, in its best layer.
-11. A row is `task_id`, `number`, `title`, `project` (`{id, name}`),
+10. `reporters` counts the task of the answer and each visible task whose
+    pointers reach it within 5 steps, once each. So the duplicates of a task
+    that a merge folded into it count too.
+11. The order is the exact hits, then the similar and the lexical hits in
+    turns: similar 1, lexical 1, similar 2, lexical 2. No score floor applies.
+    So a task with no vector yet still shows beside the vector hits. A task
+    that two layers find shows once, at its first place.
+12. A row is `task_id`, `number`, `title`, `project` (`{id, name}`),
     `status` (`{id, name, category}`), `reporters`, `match` and `score`.
-12. The route clips `q` at 2,000 characters (`similar.QUERY_CHARS`). With the
-    flag off it answers 404 with `agent_oauth.SIMILAR_TASKS_OFF`, and it sends
-    no SQL and no embed call. The flag gates the route, not the read.
+13. The route clips `q` at 2,000 characters (`similar.QUERY_CHARS`),
+    `source` at 100 (`SOURCE_CHARS`) and `source_ref` at 500
+    (`SOURCE_REF_CHARS`). A NUL byte in any input gets 422, never 500.
+14. With the flag off, the route answers 404 with
+    `agent_oauth.SIMILAR_TASKS_OFF`, and it sends no SQL and no embed call.
+    The flag gates the route, not the read.
+
+**Known limit, before the flip.** The verifier measured the read on 100,000
+tasks before the fix round. The lexical layer took about 2.7 s, and the
+answer statement took about 0.6 s. The fix round changed the answer
+statement: it reads the pointers of the org once, and it counts the
+reporters in one pass, not once for each row. Nobody measured the new
+statement at that size. The lexical layer did not change. Measure both on a
+copy of production before the owner flips `SIMILAR_TASKS_ORGS`.
 
 **Change to the approved signature:** the read takes one more keyword,
 `vector`. No session may stay open across a call of the embed door, and the
 caller holds the session. So the caller makes the vector first with
 `similar.query_vector`, and the read never embeds a text itself.
 
-**Done when:** an R8 test on a real database shows these seven facts:
+**Done when:** an R8 test on a real database shows these facts:
 - an exact hit comes first, with score 1.0
 - a task with a vector and no shared word is a similar hit
-- a task with no vector is a lexical hit
+- a task with no vector is a lexical hit, also beside more vector hits than
+  the limit
 - a private project hides its task in each layer, and its owner and its
   assignee still see it
+- each step of a pointer and each step back to a reporter is under the
+  visibility clause
+- a duplicate of a duplicate gives the final original
 - two orgs never meet
-- an outside agent gets no embed call
+- an outside agent gets no embed call and no task in triage
+- a NUL byte gets 422
 - with the flag off, the route answers 404, with no SQL and no embed call
 
 **Verify:**

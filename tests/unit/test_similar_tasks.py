@@ -80,12 +80,32 @@ def test_each_layer_puts_the_clause_in_its_where() -> None:
 
 
 def test_the_answer_puts_the_clause_on_each_alias() -> None:
-    """The row of the layer (r), each step of its pointer (f, g), and each
-    counted reporter (dt, mt). A dropped arm is a leak (D12)."""
+    """The row of the layer (r), each step of its pointer (n), the row of the
+    answer (g), and each step back to a counted reporter (c). A dropped arm is
+    a leak (D12)."""
     sql = similar.hydrate_sql(_vis())
-    for alias in ("r", "f", "g", "dt", "mt"):
+    for alias in ("r", "n", "g", "c"):
         assert _tenant_marks(sql, alias) == 1, alias
     assert "g.archived_at IS NULL" in sql
+    assert "h.depth < :max_hops" in sql and "v.depth < :max_hops" in sql
+
+
+def test_an_agent_reads_no_task_in_triage_in_any_statement() -> None:
+    """D11: each layer and each step of the answer leave out a task in triage
+    for an outside agent, and a member keeps it. Mutation: drop one
+    ``_agent_triage`` -> red."""
+    from acb_auth import AgentScope
+
+    agent = _vis(agent=AgentScope(connection_id="c", scopes=("projects:read",),
+                                  client_origin="https://x", actor_via="mcp:x:y"))
+    member = _vis()
+    for alias, build in (("t", similar.exact_sql), ("t", lambda v: similar.lexical_sql(v, ["pump"]))):
+        assert f"s_triage.id = {alias}.status_id" in build(agent)
+        assert "s_triage" not in build(member)
+    sql = similar.hydrate_sql(agent)
+    for alias in ("r", "n", "g"):
+        assert f"s_triage.id = {alias}.status_id" in sql, alias
+    assert "s_triage" not in similar.hydrate_sql(member)
 
 
 def test_the_agent_narrowing_reaches_each_clause() -> None:
@@ -98,7 +118,7 @@ def test_the_agent_narrowing_reaches_each_clause() -> None:
     vis = _vis(agent=agent)
     assert ":vis_pins" in similar.exact_sql(vis)
     assert ":vis_pins" in similar.lexical_sql(vis, ["pump"])
-    assert similar.hydrate_sql(vis).count(":vis_pins") >= 5
+    assert similar.hydrate_sql(vis).count(":vis_pins") >= 4
 
 
 def test_the_lexical_layer_holds_the_type_rule() -> None:
@@ -118,6 +138,24 @@ def test_the_lexical_words() -> None:
     many = " ".join(f"word{n}" for n in range(20))
     assert len(similar.lexical_words(many)) == similar.MAX_WORDS
     assert similar.lexical_words("snake_case") == ["snake", "case"]
+
+
+def test_the_two_layers_take_turns() -> None:
+    assert similar.interleave([1, 2, 3], ["a"]) == [1, "a", 2, 3]
+    assert similar.interleave([], ["a", "b"]) == ["a", "b"]
+    assert similar.interleave([1], []) == [1]
+
+
+@pytest.mark.parametrize("field", ["text", "source", "source_ref"])
+def test_a_nul_byte_raises_before_any_sql(field: str) -> None:
+    class NoDb:
+        async def execute(self, *_: Any, **__: Any) -> Any:
+            raise AssertionError("no SQL for a NUL byte")
+
+    kwargs: dict[str, Any] = {"text": "pump"}
+    kwargs[field] = "pu" + chr(0) + "mp"
+    with pytest.raises(ValueError):
+        asyncio.run(similar.find_similar_tasks(NoDb(), _vis(), **kwargs))
 
 
 def test_min_held_and_similarity() -> None:
@@ -268,6 +306,62 @@ def test_the_flag_off_is_404_before_any_session(monkeypatch) -> None:
         assert caught.value.detail == agent_oauth.SIMILAR_TASKS_OFF
 
 
+def _route_on(monkeypatch) -> dict[str, Any]:
+    """The route with the flag on, a stub session, and a stub read that keeps
+    the arguments it got. No database."""
+    import contextlib
+
+    monkeypatch.setattr(get_settings(), "similar_tasks_orgs", ORG, raising=False)
+    monkeypatch.setattr(search, "current_tenant", lambda: ORG)
+    got: dict[str, Any] = {}
+
+    @contextlib.asynccontextmanager
+    async def session() -> Any:
+        yield object()
+
+    async def visibility(_db: Any, _user: Any) -> Any:
+        return _vis()
+
+    async def no_vector(*_: Any) -> None:
+        return None
+
+    async def read(_db: Any, _vis_: Any, **kwargs: Any) -> list[Any]:
+        got.update(kwargs)
+        return []
+
+    monkeypatch.setattr(search, "_tenant_session", session)
+    monkeypatch.setattr(search, "resolve_visibility", visibility)
+    monkeypatch.setattr(similar, "query_vector", no_vector)
+    monkeypatch.setattr(similar, "find_similar_tasks", read)
+    return got
+
+
+@pytest.mark.parametrize("field", ["q", "task_id", "source", "source_ref"])
+def test_a_nul_byte_is_a_422_and_never_a_500(monkeypatch, field: str) -> None:
+    """Mutation: drop the NUL check of the route -> the read gets the byte,
+    and Postgres answers 500 -> red here, because the read stub must not run."""
+    got = _route_on(monkeypatch)
+    query = {"q": "pump"}
+    query[field] = "pu" + chr(0) + "mp"
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(search.search_similar(user=SimpleNamespace(agent=None), **query))
+    assert caught.value.status_code == 422
+    assert caught.value.detail == search.SIMILAR_NUL
+    assert got == {}
+
+
+def test_the_route_clips_each_input_at_its_maximum(monkeypatch) -> None:
+    got = _route_on(monkeypatch)
+    answer = asyncio.run(search.search_similar(
+        user=SimpleNamespace(agent=None), q="p" * (similar.QUERY_CHARS + 50),
+        source="s" * 300, source_ref="r" * 900, limit=99))
+    assert answer == {"rows": []}
+    assert len(got["text"]) == similar.QUERY_CHARS
+    assert len(got["source"]) == similar.SOURCE_CHARS
+    assert len(got["source_ref"]) == similar.SOURCE_REF_CHARS
+    assert got["limit"] == similar.MAX_LIMIT
+
+
 def test_the_route_is_one_get_of_the_projects_router() -> None:
     paths = [(sorted(r.methods), r.path) for r in search.router.routes
              if getattr(r, "path", "") == "/projects/search/similar"]
@@ -313,6 +407,8 @@ def test_the_chat_tool_and_the_mcp_tool_hold_the_same_caps() -> None:
     schema = edge.FIND_SIMILAR_TASKS.input_schema["properties"]
     assert schema["text"]["maxLength"] == similar.QUERY_CHARS
     assert schema["limit"]["maximum"] == similar.MAX_LIMIT
+    assert schema["source"]["maxLength"] == similar.SOURCE_CHARS
+    assert schema["source_ref"]["maxLength"] == similar.SOURCE_REF_CHARS
 
 
 def test_the_mcp_tool_marks_each_text_untrusted() -> None:

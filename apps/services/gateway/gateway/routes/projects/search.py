@@ -618,6 +618,10 @@ SIMILAR_SOURCE_WITH_TASK = (
 #: The 422 of a task id that is not an id.
 SIMILAR_BAD_TASK = "task_id is not a task id."
 
+#: The 422 of an input that holds a NUL byte. Postgres text cannot hold one,
+#: so without this check the read would answer 500.
+SIMILAR_NUL = "An input holds a NUL byte. Send the text without it."
+
 
 @router.get("/search/similar")
 async def search_similar(
@@ -639,12 +643,17 @@ async def search_similar(
     org = current_tenant()
     if not similar_tasks_allowed(org):
         raise HTTPException(status_code=404, detail=agent_oauth.SIMILAR_TASKS_OFF)
+    if any(chr(0) in (value or "") for value in (q, task_id, source, source_ref)):
+        raise HTTPException(status_code=422, detail=SIMILAR_NUL)
     term = clean_query(q).strip()[:SIMILAR_QUERY_CHARS]
     seed = clean_query(task_id)
+    # The source and the reference are clipped at their maxima, as `q` is.
+    source = clean_query(source)[:similar.SOURCE_CHARS]
+    source_ref = clean_query(source_ref)[:similar.SOURCE_REF_CHARS]
     if bool(term) == bool(seed):
         raise HTTPException(status_code=422, detail=SIMILAR_ONE_INPUT)
     if seed:
-        if clean_query(source) or clean_query(source_ref):
+        if source or source_ref:
             raise HTTPException(status_code=422, detail=SIMILAR_SOURCE_WITH_TASK)
         try:
             seed = str(uuid.UUID(seed))
@@ -659,8 +668,7 @@ async def search_similar(
         try:
             rows = await similar.find_similar_tasks(
                 db, vis, text=term or None, task_id=seed or None,
-                source=clean_query(source) or None,
-                source_ref=clean_query(source_ref) or None,
+                source=source or None, source_ref=source_ref or None,
                 limit=cap, vector=vector,
             )
         except ValueError as exc:

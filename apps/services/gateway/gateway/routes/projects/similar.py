@@ -7,7 +7,7 @@ Spec: ``project-docs/specs/software_factory.md`` §3.2.
 tool ``find_similar_tasks`` read it, and SF-3 (the triage verdict) builds on
 it. It writes nothing.
 
-**The three layers, best first.**
+**The three layers.**
 
 1. **Exact.** A capture with the same ``source`` and ``source_ref`` in
    ``pm_intake`` (TKT-3). The source matches with no case, and the reference
@@ -30,7 +30,10 @@ it. It writes nothing.
    ``held / words``. Only a Bug or Ticket task (``task_vectors.TYPE_NAMES``,
    with no case), or a task with no type that came through intake, is a hit.
 
-A task that two layers find shows once, in its best layer.
+**The order.** The exact hits come first. Then the similar and the lexical
+hits take turns (:func:`interleave`): similar 1, lexical 1, similar 2, and so
+on. No score floor applies, so a task with no vector yet still shows beside
+the vector hits. A task that two layers find shows once, at its first place.
 
 **D12, in SQL.** Each layer ANDs ``core.task_visibility_clause`` into its
 WHERE, and so does the one statement that builds the answer
@@ -40,22 +43,31 @@ a hit that points at a hidden task gives no row, and no filter runs after the
 fetch. A search by a task loads it with ``core.load_visible_task`` first, so a
 hidden or unknown task is a 404.
 
+**An outside agent sees no task in triage** (``external_agent_access.md``
+§9.1, D11). For ``vis.agent``, each layer, each step of a pointer and the
+row of the answer AND ``core.triage_exclusion_clause``, and a search by a
+task in triage is a 404. A member keeps triage.
+
 **The rules of a row.**
 
-* A task in triage (a pending capture) is a hit.
+* A task in triage (a pending capture) is a hit for a member.
 * A closed task (done or cancelled) is a hit, with its status.
 * A merged task gives its target, once (``merged_into_task_id``). A capture
   that a person ruled a duplicate gives its original
-  (``pm_intake.duplicate_of_task_id``), once. Each pointer takes one more
-  step through a merge, because a merge points each older stub at the new
-  target.
-* Any other archived task gives no row: a declined capture, and an archive.
+  (``pm_intake.duplicate_of_task_id``), once. The walk follows these
+  pointers at most :data:`MAX_HOPS` steps, so a duplicate of a duplicate
+  gives the final original. A hidden step ends the walk.
+* A walk that ends on an archived task gives no row: a declined capture, an
+  archive, and a chain longer than :data:`MAX_HOPS`.
 * A search by a task leaves out the task, its relatives
   (``search.relative_task_ids``: its parents, its subtasks and each linked
   task) and the task that it was merged into.
-* ``reporters`` is 1, plus each visible capture that a person ruled a
-  duplicate of the task, plus each visible task merged into it. A task that is
-  both counts once.
+* ``reporters`` counts the task and each visible task whose pointers reach
+  it within :data:`MAX_HOPS` steps, once each. So the duplicates of a task
+  that a merge folded into it count too.
+* The route clips ``q``, ``source`` and ``source_ref`` at :data:`QUERY_CHARS`,
+  :data:`SOURCE_CHARS` and :data:`SOURCE_REF_CHARS`. A NUL byte raises
+  ``ValueError``, and the route answers 422.
 
 **The shape of a row:** ``task_id``, ``number``, ``title``, ``project``
 (``{id, name}``), ``status`` (``{id, name, category}``), ``reporters``,
@@ -81,7 +93,11 @@ from typing import Any
 from acb_common import get_logger
 from gateway.kb_index import embed as embed_door
 from gateway.routes.projects import task_vectors
-from gateway.routes.projects.core import load_visible_task, task_visibility_clause
+from gateway.routes.projects.core import (
+    load_visible_task,
+    task_visibility_clause,
+    triage_exclusion_clause,
+)
 from gateway.routes.projects.filters import MAX_QUERY_WORDS, MIN_QUERY, text_match_clause
 from gateway.routes.projects.flags import task_vectors_allowed
 from sqlalchemy import text as sql
@@ -102,6 +118,15 @@ OVERFETCH = 3
 #: chat tool and the MCP tool hold a copy, pinned equal by
 #: ``tests/unit/test_similar_tasks.py``.
 QUERY_CHARS = 2000
+
+#: The most characters of ``source`` and of ``source_ref``. The route clips a
+#: longer value. The MCP tool holds a copy of each in its input schema.
+SOURCE_CHARS = 100
+SOURCE_REF_CHARS = 500
+
+#: The most steps of a pointer: a merge, or a capture ruled a duplicate. A
+#: merge points each older stub at the new target, so a real chain is short.
+MAX_HOPS = 5
 
 #: Seconds the embed of a text search may take. A paste is longer than a
 #: search box query, so this is longer than ``kb_index.query``'s limit.
@@ -190,6 +215,17 @@ _SEED_INTAKE_SQL = (
 )
 
 
+def _agent_triage(vis: Any, alias: str) -> str:
+    """For an outside agent, the triage exclusion of *alias*, else nothing.
+
+    An agent sees no task parked in triage (``external_agent_access.md`` §9.1,
+    D11). Strict ``vis.agent`` on purpose, as ``core.task_visibility_clause``:
+    a stand-in without the field raises, so it never reads as a member."""
+    if vis.agent is None:
+        return ""
+    return f"AND {triage_exclusion_clause(alias)} "
+
+
 def exact_sql(vis: Any) -> str:
     """Layer 1: the captures with the same source and reference."""
     return (
@@ -200,6 +236,7 @@ def exact_sql(vis: Any) -> str:
         "AND lower(i.source) = lower(CAST(:source AS text)) "
         "AND i.source_ref = CAST(:source_ref AS text) "
         f"AND {task_visibility_clause(vis, 't')} "
+        f"{_agent_triage(vis, 't')}"
         "AND NOT (i.task_id = ANY(CAST(:excluded AS uuid[]))) "
         "ORDER BY i.created_at, i.task_id "
         "LIMIT :n"
@@ -217,6 +254,7 @@ def lexical_sql(vis: Any, words: Sequence[str]) -> str:
         "FROM pm_tasks t "
         "LEFT JOIN pm_task_types ty ON ty.id = t.type_id "
         f"WHERE {task_visibility_clause(vis, 't')} "
+        f"{_agent_triage(vis, 't')}"
         "AND t.archived_at IS NULL "
         "AND (lower(btrim(ty.name)) = ANY(CAST(:types AS text[])) "
         "OR (t.type_id IS NULL AND EXISTS "
@@ -229,37 +267,79 @@ def lexical_sql(vis: Any, words: Sequence[str]) -> str:
     )
 
 
+#: The pointers of the org, read once for each statement. A merged task points
+#: at its target. A capture that a person ruled a duplicate, and that no merge
+#: moved, points at its original. The partial index of the merge
+#: (``idx_pm_tasks_merged_into``) and ``idx_pm_intake_status`` serve the two
+#: arms, so the scan reads the pointers and not the tasks.
+_EDGES_SQL = (
+    "edges (child, parent) AS ("
+    "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
+    "WHERE t.organization_id = CAST(:vis_org AS uuid) "
+    "AND t.merged_into_task_id IS NOT NULL "
+    "UNION ALL "
+    "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
+    "JOIN pm_tasks t ON t.id = i.task_id "
+    "WHERE i.organization_id = CAST(:vis_org AS uuid) AND i.status = 'duplicate' "
+    "AND i.duplicate_of_task_id IS NOT NULL AND t.archived_at IS NOT NULL "
+    "AND t.merged_into_task_id IS NULL)"
+)
+
+
 def hydrate_sql(vis: Any) -> str:
-    """The one statement of the answer. For each id that a layer found
-    (``r``), it takes one step through a merge or a duplicate ruling (``f``)
-    and one more through a merge (``g``). The visibility clause binds each of
-    the three, and ``g`` is the row of the answer. ``reporters`` counts the
-    visible duplicate captures and the visible merged tasks of ``g``."""
+    """The one statement of the answer.
+
+    For each id that a layer found (``r``), ``hop`` follows the pointers of
+    :data:`_EDGES_SQL`, at most :data:`MAX_HOPS` steps. The visibility clause
+    binds each step (``n``), so a hidden step ends the walk there. The last
+    step is the task of the answer (``g``), and it must be live. ``rev`` walks
+    the pointers back from ``g``, under the same clause (``c``), and
+    ``reporters`` counts ``g`` and each task that it reaches, once."""
     return (
-        "SELECT r.id::text AS raw_id, g.id::text AS task_id, g.task_number, g.title, "
-        "g.project_id::text AS project_id, p.name AS project_name, "
-        "g.status_id::text AS status_id, s.name AS status_name, s.category, "
-        "1 + (SELECT count(*) FROM ("
-        "SELECT dt.id FROM pm_intake d JOIN pm_tasks dt ON dt.id = d.task_id "
-        "WHERE d.duplicate_of_task_id = g.id AND dt.id <> g.id "
-        f"AND {task_visibility_clause(vis, 'dt')} "
-        "UNION "
-        "SELECT mt.id FROM pm_tasks mt WHERE mt.merged_into_task_id = g.id "
-        f"AND {task_visibility_clause(vis, 'mt')}"
-        ") rep) AS reporters "
-        "FROM pm_tasks r "
-        "LEFT JOIN pm_intake ri ON ri.task_id = r.id AND ri.status = 'duplicate' "
-        "AND r.archived_at IS NOT NULL "
-        "JOIN pm_tasks f ON f.id = COALESCE(r.merged_into_task_id, ri.duplicate_of_task_id, r.id) "
-        "JOIN pm_tasks g ON g.id = COALESCE(f.merged_into_task_id, f.id) "
-        "JOIN pm_projects p ON p.id = g.project_id "
-        "JOIN pm_task_statuses s ON s.id = g.status_id "
+        f"WITH RECURSIVE {_EDGES_SQL}, "
+        "hop (raw_id, id, depth) AS ("
+        "SELECT r.id, r.id, 0 FROM pm_tasks r "
         "WHERE r.id = ANY(CAST(:ids AS uuid[])) "
         "AND r.organization_id = CAST(:vis_org AS uuid) "
         f"AND {task_visibility_clause(vis, 'r')} "
-        f"AND {task_visibility_clause(vis, 'f')} "
+        f"{_agent_triage(vis, 'r')}"
+        "UNION ALL "
+        "SELECT h.raw_id, n.id, h.depth + 1 FROM hop h "
+        "JOIN edges e ON e.child = h.id "
+        "JOIN pm_tasks n ON n.id = e.parent "
+        "WHERE h.depth < :max_hops "
+        f"AND {task_visibility_clause(vis, 'n')} "
+        f"{_agent_triage(vis, 'n')}"
+        "), "
+        "last (raw_id, id) AS ("
+        "SELECT DISTINCT ON (raw_id) raw_id, id FROM hop ORDER BY raw_id, depth DESC), "
+        "live (raw_id, id) AS ("
+        "SELECT l.raw_id, l.id FROM last l "
+        "JOIN pm_tasks g ON g.id = l.id "
+        "WHERE g.archived_at IS NULL "
         f"AND {task_visibility_clause(vis, 'g')} "
-        "AND g.archived_at IS NULL"
+        f"{_agent_triage(vis, 'g')}"
+        "), "
+        "rev (root, id, depth) AS ("
+        "SELECT DISTINCT id, id, 0 FROM live "
+        "UNION ALL "
+        "SELECT v.root, c.id, v.depth + 1 FROM rev v "
+        "JOIN edges e ON e.parent = v.id "
+        "JOIN pm_tasks c ON c.id = e.child "
+        "WHERE v.depth < :max_hops "
+        f"AND {task_visibility_clause(vis, 'c')}"
+        "), "
+        "rep (root, reporters) AS ("
+        "SELECT root, count(DISTINCT id) FROM rev GROUP BY root) "
+        "SELECT lv.raw_id::text AS raw_id, t.id::text AS task_id, t.task_number, t.title, "
+        "t.project_id::text AS project_id, p.name AS project_name, "
+        "t.status_id::text AS status_id, s.name AS status_name, s.category, "
+        "coalesce(rep.reporters, 1) AS reporters "
+        "FROM live lv "
+        "JOIN pm_tasks t ON t.id = lv.id "
+        "JOIN pm_projects p ON p.id = t.project_id "
+        "JOIN pm_task_statuses s ON s.id = t.status_id "
+        "LEFT JOIN rep ON rep.root = t.id"
     )
 
 
@@ -286,6 +366,27 @@ def _uuid(raw: str, name: str) -> str:
         raise ValueError(f"{name} is not an id.") from None
 
 
+def _clean(value: str | None, cap: int, name: str) -> str:
+    """*value* trimmed and cut to *cap* characters. A NUL byte raises
+    ``ValueError``, because Postgres text cannot hold it."""
+    raw = str(value or "")
+    if chr(0) in raw:
+        raise ValueError(f"{name} holds a NUL byte.")
+    return raw.strip()[:cap]
+
+
+def interleave(first: Sequence[Any], second: Sequence[Any]) -> list[Any]:
+    """``first[0], second[0], first[1], second[1], ...`` and then the rest of
+    the longer one. So neither layer can fill the answer alone."""
+    out: list[Any] = []
+    for i in range(max(len(first), len(second))):
+        if i < len(first):
+            out.append(first[i])
+        if i < len(second):
+            out.append(second[i])
+    return out
+
+
 # ── The read ────────────────────────────────────────────────────────────────
 
 
@@ -308,13 +409,16 @@ async def find_similar_tasks(
     task's own intake row gives the source and the reference, and its stored
     vector serves the similar layer. *db* is the caller's tenant session and
     *vis* its ``core.resolve_visibility`` answer. Raises ``ValueError`` for a
-    call that breaks these rules, and the 404 of ``load_visible_task`` for a
-    task that the member may not see. It never embeds a text itself."""
-    words_text = (text or "").strip()
-    seed_ref = (str(task_id).strip() if task_id is not None else "")
+    call that breaks these rules or holds a NUL byte, and the 404 of
+    ``load_visible_task`` for a task that the member may not see. It never
+    embeds a text itself."""
+    words_text = _clean(text, QUERY_CHARS, "text")
+    seed_ref = _clean(task_id, 64, "task_id")
+    src = _clean(source, SOURCE_CHARS, "source")
+    ref = _clean(source_ref, SOURCE_REF_CHARS, "source_ref")
     if bool(words_text) == bool(seed_ref):
         raise ValueError("Give text or task_id, and not both.")
-    if seed_ref and ((source or "").strip() or (source_ref or "").strip()):
+    if seed_ref and (src or ref):
         raise ValueError("A search by task_id takes the source of its own capture.")
     cap = max(1, min(int(limit), MAX_LIMIT))
     if vis is None or not getattr(vis, "organization_id", None):
@@ -322,65 +426,76 @@ async def find_similar_tasks(
 
     seed_id: str | None = None
     excluded: set[str] = set()
-    src, ref = (source or "").strip(), (source_ref or "").strip()
     if seed_ref:
         seed_id, excluded, src, ref, words_text = await _seed(db, vis, seed_ref)
     excluded_ids = sorted(excluded)
     fetch = cap * OVERFETCH
-    hits: list[tuple[str, str, float]] = []
 
+    exact: list[tuple[str, str, float]] = []
     if src and ref:
         rows = (await db.execute(sql(exact_sql(vis)), {
             **vis.params, "source": src, "source_ref": ref,
             "excluded": excluded_ids, "n": fetch,
         })).fetchall()
-        hits.extend((str(r.task_id), "exact", 1.0) for r in rows)
-    exact_count = len(hits)
+        exact = [(str(r.task_id), "exact", 1.0) for r in rows]
 
-    similar_count = 0
+    near: list[tuple[str, str, float]] = []
     if task_vectors_allowed(vis.organization_id):
         if seed_id is not None:
             vector = await task_vectors.stored_vector(db, vis, seed_id)
         if vector is not None:
-            near = await task_vectors.nearest(
+            found = await task_vectors.nearest(
                 db, vis, list(vector), limit=fetch, exclude_task_id=seed_id,
-                include_triage=True,
+                # D11: an outside agent sees no task in triage.
+                include_triage=vis.agent is None,
             )
-            hits.extend((n.task_id, "similar", similarity(n.distance)) for n in near)
-            similar_count = len(near)
+            near = [(n.task_id, "similar", similarity(n.distance)) for n in found]
 
     words = lexical_words(words_text)
-    lexical_count = 0
+    lexical: list[tuple[str, str, float]] = []
     if words:
         _clause, word_params = text_match_clause(" ".join(words))
         rows = (await db.execute(sql(lexical_sql(vis, words)), {
             **vis.params, **word_params, "types": list(task_vectors.TYPE_NAMES),
             "excluded": excluded_ids, "min_held": min_held(words), "n": fetch,
         })).fetchall()
-        hits.extend((str(r.task_id), "lexical", round(int(r.held) / len(words), 3))
-                    for r in rows)
-        lexical_count = len(rows)
+        lexical = [(str(r.task_id), "lexical", round(int(r.held) / len(words), 3))
+                   for r in rows]
 
+    # The exact hits first. Then the two other layers take turns, so a task
+    # with no vector yet still shows beside the vector hits.
+    hits = exact + interleave(near, lexical)
     out = await _answer(db, vis, hits, excluded | ({seed_id} if seed_id else set()), cap)
-    _log.info("projects.similar", exact=exact_count, similar=similar_count,
-              lexical=lexical_count, rows=len(out), by_task=seed_id is not None)
+    _log.info("projects.similar", exact=len(exact), similar=len(near),
+              lexical=len(lexical), rows=len(out), by_task=seed_id is not None)
     return out
 
 
 async def _seed(db: Any, vis: Any, raw: str) -> tuple[str, set[str], str, str, str]:
     """The seed of a search by a task: its id, the ids to leave out, the
     source and the reference of its capture, and its text. The 404 of
-    ``load_visible_task`` for a task that the member may not see."""
+    ``load_visible_task`` for a task that the member may not see, and for an
+    outside agent the same 404 for a task in triage (D11)."""
+    from fastapi import HTTPException
     from gateway.routes.projects.search import relative_task_ids
 
     seed = await load_visible_task(db, vis, _uuid(raw, "task_id"))
     seed_id = str(seed.id)
+    if vis.agent is not None:
+        parked = (await db.execute(
+            sql("SELECT 1 FROM pm_tasks t WHERE t.id = CAST(:tid AS uuid) "
+                f"AND NOT {triage_exclusion_clause('t')}"),
+            {"tid": seed_id},
+        )).fetchone()
+        if parked is not None:
+            raise HTTPException(status_code=404, detail="Task not found")
     excluded = await relative_task_ids(db, seed_id)
     if getattr(seed, "merged_into_task_id", None) is not None:
         excluded.add(str(seed.merged_into_task_id))
     intake = (await db.execute(sql(_SEED_INTAKE_SQL), {"tid": seed_id})).fetchone()
-    src = str(getattr(intake, "source", None) or "").strip() if intake else ""
-    ref = str(getattr(intake, "source_ref", None) or "").strip() if intake else ""
+    src = str(getattr(intake, "source", None) or "").strip()[:SOURCE_CHARS] if intake else ""
+    ref = (str(getattr(intake, "source_ref", None) or "").strip()[:SOURCE_REF_CHARS]
+           if intake else "")
     return seed_id, excluded, src, ref, f"{seed.title or ''}\n{seed.description or ''}"
 
 
@@ -392,7 +507,7 @@ async def _answer(db: Any, vis: Any, hits: Sequence[tuple[str, str, float]],
         return []
     found = {
         r.raw_id: r for r in (await db.execute(sql(hydrate_sql(vis)), {
-            **vis.params, "ids": sorted({h[0] for h in hits}),
+            **vis.params, "ids": sorted({h[0] for h in hits}), "max_hops": MAX_HOPS,
         })).fetchall()
     }
     out: list[dict[str, Any]] = []
@@ -412,15 +527,19 @@ __all__ = [
     "DEFAULT_LIMIT",
     "EMBED_TIMEOUT_S",
     "MATCHES",
+    "MAX_HOPS",
     "MAX_LIMIT",
     "MAX_WORDS",
     "MIN_WORD",
     "OVERFETCH",
     "QUERY_CHARS",
     "ROW_KEYS",
+    "SOURCE_CHARS",
+    "SOURCE_REF_CHARS",
     "exact_sql",
     "find_similar_tasks",
     "hydrate_sql",
+    "interleave",
     "lexical_sql",
     "lexical_words",
     "min_held",

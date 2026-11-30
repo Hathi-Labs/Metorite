@@ -34,11 +34,11 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   The answer statement still hides the row, so no test sees a leak.
 * M2. ``similar.lexical_sql``: drop the ``task_visibility_clause`` line.
   The same test goes red.
-* M3. ``similar.hydrate_sql``: drop the clause on ``g``.
-  ``test_r8_a_pointer_to_a_hidden_task_gives_no_row`` goes red, at its
-  pointer of two steps.
-* M4. ``similar.hydrate_sql``: drop the clause on ``dt``.
-  ``test_r8_reporters_count_the_visible_duplicates_and_merges`` goes red.
+* M3. ``similar.hydrate_sql``: drop the clause on a step of the walk (``n``).
+  ``test_r8_each_step_of_a_pointer_is_under_the_clause`` goes red.
+* M4. ``similar.hydrate_sql``: drop the clause on a step back (``c``). The
+  same test goes red, and so does
+  ``test_r8_reporters_count_the_visible_duplicates_and_merges``.
 * M5. ``similar.query_vector``: drop the ``user.agent`` check.
   ``test_r8_an_outside_agent_makes_no_embed_call`` goes red.
 * M6. ``search.search_similar``: drop the flag check.
@@ -47,6 +47,17 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   check. ``test_r8_the_vector_half_needs_task_vectors_orgs`` goes red.
 * M8. ``similar.lexical_sql``: drop the type rule.
   ``test_r8_a_lexical_hit_with_no_vector`` goes red.
+* M9. ``similar.interleave``: put the similar hits before the lexical hits.
+  ``test_r8_a_lexical_hit_shows_beside_the_vector_hits`` goes red.
+* M10. ``similar.find_similar_tasks``: read triage for an agent in the similar
+  layer (``include_triage=True``).
+  ``test_r8_triage_hits_never_take_the_places_of_an_agent`` goes red.
+* M11. ``similar.MAX_HOPS``: 50 steps.
+  ``test_r8_a_duplicate_of_a_duplicate_maps_to_the_final_original`` goes red.
+
+The clause on ``r`` and on ``g`` of the answer has no R8 test that turns red
+alone: each layer already filters ``r``, and ``g`` is ``r`` or a step of the
+walk. ``tests/unit/test_similar_tasks.py`` pins both clauses in the SQL.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -504,3 +515,121 @@ def test_r8_the_route_refuses_a_bad_mix_of_inputs(w: Any) -> None:
     assert _get(w, w.c, q=WORDS, task_id=seed).status_code == 422
     assert _get(w, w.c, task_id=seed, source="email", source_ref="x").status_code == 422
     assert _get(w, w.c, task_id="not-an-id").status_code == 422
+
+
+# ── 8. The fix round: the turns of two layers, triage for an agent, chains ──
+
+
+def _near(words: str) -> str:
+    """Words whose vector is near ``word_vector(words)`` and not equal to it."""
+    return words + " extra"
+
+
+def test_r8_a_lexical_hit_shows_beside_the_vector_hits(w: Any) -> None:
+    """With the vectors on, the similar and the lexical layers take turns. At
+    limit 2, more vector hits than the limit come back, and the one task with
+    no vector, which holds every word, still shows. Mutation: put the similar
+    hits before the lexical ones -> red."""
+    for n, words in enumerate(("cobalt drill", "amber valve", "copper belt")):
+        unrelated = _bug(w, w.team_a, f"Unrelated {n}")
+        _vector(w, unrelated, words)
+    lexical = _bug(w, w.team_a, TITLE)
+    rows = _rows(w, w.c, q=WORDS, limit=2)
+    assert [r["match"] for r in rows] == ["similar", "lexical"]
+    assert rows[1]["task_id"] == lexical
+
+
+def test_r8_an_agent_sees_no_task_in_triage_in_any_layer(w: Any) -> None:
+    """D11. A capture in triage is an exact, a similar and a lexical hit for a
+    member, and no hit for an outside agent. A search by it is a 404 for the
+    agent."""
+    parked = asyncio.run(_capture(w, w.a, TITLE, "<msg-parked>"))
+    _vector(w, parked, WORDS)
+    seed = _bug(w, w.team_a, "Gasket worn")
+    _vector(w, seed, WORDS)
+    exact = {"q": "nothing alike", "source": "email", "source_ref": "<msg-parked>"}
+    # With the vectors on, the member's text search also finds the two vectors.
+    member = _rows(w, w.c, **exact)
+    assert member[0]["task_id"] == parked and member[0]["match"] == "exact"
+    assert _rows(w, w.agent_c, **exact) == []
+    assert parked in _ids(_rows(w, w.c, q=WORDS))
+    assert parked not in _ids(_rows(w, w.agent_c, q=WORDS))
+    assert parked in _ids(_rows(w, w.c, task_id=seed))
+    assert parked not in _ids(_rows(w, w.agent_c, task_id=seed))
+    assert _get(w, w.agent_c, task_id=parked).status_code == 404
+    assert _get(w, w.c, task_id=parked).status_code == 200
+
+
+def test_r8_triage_hits_never_take_the_places_of_an_agent(w: Any) -> None:
+    """The similar layer leaves out triage for an agent in its own SQL. At
+    limit 1 the layer reads 3 rows. Three captures in triage sit on the seed's
+    own vector, and one visible Bug sits a little farther. Mutation: read
+    triage for an agent in the similar layer (include_triage=True) -> the
+    three fill the places, the answer drops them, and the Bug is lost -> red."""
+    seed = _bug(w, w.team_a, "Gasket worn")
+    _vector(w, seed, WORDS)
+    for n in range(similar.OVERFETCH):
+        parked = asyncio.run(_capture(w, w.a, f"Crowd {n}", f"<msg-crowd-{n}>"))
+        _vector(w, parked, WORDS)
+    shown = _bug(w, w.team_a, "Compressor fault")
+    _vector(w, shown, _near(WORDS))
+    assert _ids(_rows(w, w.agent_c, task_id=seed, limit=1)) == [shown]
+    assert _ids(_rows(w, w.c, task_id=seed, limit=1)) != [shown], "a member sees triage"
+
+
+def test_r8_a_duplicate_of_a_duplicate_maps_to_the_final_original(w: Any) -> None:
+    """A capture ruled a duplicate of a capture that a person ruled a
+    duplicate of the known bug gives the known bug. reporters counts each
+    task whose pointers reach it, also the duplicate of a task merged into
+    it. A chain longer than MAX_HOPS gives no row."""
+    known = _bug(w, w.team_a, TITLE)
+    first = _untyped(w, w.team_a, "Order 61 is late")
+    _intake(w, first, ref="<msg-61a>", status="duplicate", duplicate_of=known)
+    second = _untyped(w, w.team_a, "Order 61 is late again")
+    _intake(w, second, ref="<msg-61b>", status="duplicate", duplicate_of=first)
+    rows = _rows(w, w.c, q="nothing alike", source="email", source_ref="<msg-61b>")
+    assert _ids(rows) == [known] and rows[0]["match"] == "exact"
+    assert rows[0]["reporters"] == 3
+    merged = _untyped(w, w.team_a, "Order 61, a third mail")
+    _merge(w, merged, known)
+    later = _untyped(w, w.team_a, "Order 61, a fourth mail")
+    _intake(w, later, ref="<msg-61d>", status="duplicate", duplicate_of=merged)
+    rows = _rows(w, w.c, q="nothing alike", source="email", source_ref="<msg-61d>")
+    assert _ids(rows) == [known] and rows[0]["reporters"] == 5
+    # A chain of MAX_HOPS + 1 steps ends on an archived capture: no row.
+    head = known
+    for n in range(similar.MAX_HOPS + 1):
+        link = _untyped(w, w.team_a, f"Long chain {n}")
+        _intake(w, link, ref=f"<msg-long-{n}>", status="duplicate", duplicate_of=head)
+        head = link
+    assert _rows(w, w.c, q="nothing alike", source="email",
+                 source_ref=f"<msg-long-{similar.MAX_HOPS}>") == []
+    assert _ids(_rows(w, w.c, q="nothing alike", source="email",
+                      source_ref=f"<msg-long-{similar.MAX_HOPS - 1}>")) == [known]
+
+
+def test_r8_each_step_of_a_pointer_is_under_the_clause(w: Any) -> None:
+    """R7. A visible capture, ruled a duplicate of a private task that a merge
+    then folded into a visible task: the walk stops at the private step, so C
+    gets no row and A gets the visible task. Mutation: drop the clause on the
+    step (``n``) -> C gets it -> red. Back from the visible task, the private
+    step hides the capture behind it from the count of C. Mutation: drop the
+    clause on the step back (``c``) -> C counts 3 -> red."""
+    shown = _bug(w, w.team_a, TITLE)
+    private = _untyped(w, w.own, "My note of the leak")
+    _merge(w, private, shown)
+    capture = _untyped(w, w.team_a, "Leak report")
+    _intake(w, capture, ref="<msg-step>", status="duplicate", duplicate_of=private)
+    exact = {"q": "nothing alike", "source": "email", "source_ref": "<msg-step>"}
+    assert _rows(w, w.c, **exact) == []
+    seen_by_a = _rows(w, w.a, **exact)
+    assert _ids(seen_by_a) == [shown] and seen_by_a[0]["reporters"] == 3
+    seen_by_c = _rows(w, w.c, q=WORDS)
+    assert _ids(seen_by_c) == [shown] and seen_by_c[0]["reporters"] == 1
+
+
+def test_r8_a_nul_byte_is_a_422(w: Any) -> None:
+    for field in ("q", "source", "source_ref"):
+        query = {"q": WORDS, field: "pu" + chr(0) + "mp"}
+        answer = _get(w, w.c, **query)
+        assert answer.status_code == 422, (field, answer.text)
