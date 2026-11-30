@@ -8,7 +8,7 @@
 
 > **Board:** epic WS-MKT, task 2818, in the Package Host project. §13 holds the slices.
 
-> **Decisions:** D207 is the base. D12, D49, D87, D89, D109, D180, D187, D196, D205, D211 and D238 bind it. D241 (PR 3133) orders it inside WS-FO.
+> **Decisions:** D207 is the base. D12, D49, D87, D89, D109, D180, D187, D196, D205, D211 and D238 bind it. D241 (`front_office_apps.md`) orders it inside WS-FO.
 
 > **Gate summary:** each build slice is AGENT-SAFE and ships dark. §13 names the owner acts.
 
@@ -425,7 +425,7 @@ A need that only one app has becomes a contribution point for every app (`buildi
 
 **The rungs are the rungs of the Package Host project on the board** (D211, R10). Rung 6 is the store, stage 1, and Rung 7 is the customer overlay and standard apps. Stage 2 comes later, and its one slice needs no demo task.
 
-**WS-FO.** Rung 6 is also FO Rung 4 of the WS-FO umbrella plan (task 4425), so its demo task is 4459. WS-FO pulls this rung forward (D241.8).
+**WS-FO.** Rung 6 is also FO Rung 4 of `front_office_apps.md` (task 4425), so its demo task is 4459. WS-FO pulls this rung forward (D241.8).
 
 | Rung | The demo | Demo task | Slices |
 |---|---|---|---|
