@@ -87,13 +87,14 @@
 --         tests/unit/test_definer_lookups_r8.py (R8: a Cloud SQL owner emulated
 --         on any Postgres, and the catalog fence).
 -- Idempotent: every step checks or replaces. A second run changes nothing.
--- One transaction: the runner sends a file to psql statement by statement,
--- and between ALTER OWNER (step 6) and the new bodies (step 7) each lookup
--- would answer NULL. So no session sees a half-applied file, and a failure
--- leaves nothing behind (not the CREATE on the schema either).
+-- Steps 6 to 9 run in one transaction. The runner sends a file to psql
+-- statement by statement, and between ALTER OWNER (step 6) and the new bodies
+-- (step 7) each lookup would answer NULL. So no session sees the lookups half
+-- moved, and a failure there leaves nothing behind (not the CREATE on the
+-- schema either). Steps 1 to 5 run before it, one statement at a time: they
+-- change no answer until the owners move, and so each policy takes its
+-- ACCESS EXCLUSIVE lock on a busy table for one statement only.
 -- ============================================================================
-
-BEGIN;
 
 -- 1. The role. A parallel ladder build on the same cluster can race the
 --    check, so the CREATE catches the duplicate.
@@ -134,6 +135,7 @@ DECLARE
     v_bypass boolean := (SELECT rolsuper OR rolbypassrls
                            FROM pg_catalog.pg_roles WHERE oid = v_me);
     v_admins text;
+    v_heirs  text;
 BEGIN
     IF pg_catalog.current_setting('server_version_num')::int >= 160000 THEN
         IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
@@ -170,11 +172,15 @@ BEGIN
     -- No role without bypass may hold the privileges of acb_definer, directly
     -- or through another role. Such a role gets the USING (true) policies in
     -- its own sessions.
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
-                WHERE r.oid <> v_role
-                  AND NOT (r.rolsuper OR r.rolbypassrls)
-                  AND pg_catalog.pg_has_role(r.oid, v_role, 'USAGE')) THEN
-        RAISE EXCEPTION '550: a role without bypass inherits acb_definer. Stop.'
+    SELECT pg_catalog.string_agg(r.rolname, ', ' ORDER BY r.rolname)
+      INTO v_heirs
+      FROM pg_catalog.pg_roles r
+     WHERE r.oid <> v_role
+       AND NOT (r.rolsuper OR r.rolbypassrls)
+       AND pg_catalog.pg_has_role(r.oid, v_role, 'USAGE');
+    IF v_heirs IS NOT NULL THEN
+        RAISE EXCEPTION '550: roles without bypass inherit acb_definer: %. They would '
+                        'read every tenant of the definer tables. Stop.', v_heirs
             USING ERRCODE = '42501';
     END IF;
 END
@@ -225,6 +231,8 @@ CREATE POLICY meeting_definer_read ON public.meeting
 DROP POLICY IF EXISTS failure_org_days_definer_read ON public.failure_org_days;
 CREATE POLICY failure_org_days_definer_read ON public.failure_org_days
     AS PERMISSIVE FOR SELECT TO acb_definer USING (true);
+
+BEGIN;
 
 -- 6. Keep the owner's name, then move the 9 lookups to acb_definer. ALTER
 --    OWNER needs CREATE on the schema for the new owner. Step 9 revokes it.

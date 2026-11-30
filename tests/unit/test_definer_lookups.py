@@ -197,8 +197,17 @@ def test_550_policies_are_select_only_and_true_to_the_role() -> None:
 def test_550_gives_the_role_no_power_and_no_write() -> None:
     code = re.sub(r"--[^\n]*", "", dl.definer_migration().read_text(encoding="utf-8"))
     assert "CREATE ROLE acb_definer NOLOGIN NOINHERIT;" in code
-    assert code.lstrip().startswith("BEGIN;") and code.rstrip().endswith("COMMIT;"), \
-        "550 runs in one transaction, so no session sees the lookups half moved"
+    # Steps 6 to 9 (the move, the new bodies, the grant back, the revoke) run in
+    # one transaction, so no session sees the lookups half moved. The policies
+    # run before it, so a lock on a busy table lasts one statement.
+    begin = code.index("\nBEGIN;")
+    assert code.rstrip().endswith("COMMIT;"), "550 ends its transaction at the end"
+    assert code.count("\nBEGIN;") == 1
+    assert begin < code.index("GRANT CREATE ON SCHEMA public TO acb_definer"), \
+        "the CREATE on the schema is granted inside the transaction"
+    assert begin < code.index("ALTER FUNCTION public.chat_session_exists"), \
+        "the move and the new bodies are in one transaction"
+    assert code.rindex("CREATE POLICY") < begin, "the policies run before the transaction"
     assert not re.search(r"\bALTER\s+ROLE\b", code, re.I)
     assert not re.search(r"\bWITH\s+(SUPERUSER|BYPASSRLS|REPLICATION|LOGIN)\b", code, re.I)
     assert "WITH INHERIT FALSE, SET TRUE" in code
