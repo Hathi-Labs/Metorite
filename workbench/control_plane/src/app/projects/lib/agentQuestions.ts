@@ -37,7 +37,7 @@ export const QUESTIONS_LIMIT = 200;
 
 export type QuestionScope = "mine" | "everyone";
 export type QuestionSort = "oldest" | "newest";
-export type QuestionWhy = "created" | "assigned" | "my_agent";
+export type QuestionWhy = "asked_you" | "created" | "assigned" | "my_agent";
 export type QuestionKind = "question" | "archive_request";
 
 /** A step of the project path, from the root to the leaf. */
@@ -89,7 +89,7 @@ export interface QuestionsPage {
   capped: boolean;
 }
 
-const WHY_VALUES: readonly string[] = ["created", "assigned", "my_agent"];
+const WHY_VALUES: readonly string[] = ["asked_you", "created", "assigned", "my_agent"];
 
 function isRow(value: unknown): value is QuestionRow {
   const row = value as Partial<QuestionRow> | null;
@@ -201,6 +201,7 @@ export function badgeCount(page: Pick<QuestionsPage, "counts"> | null | undefine
 
 /** Why the reader sees a row. A reader with two reasons sees the first the server sent. */
 export const WHY_TAG: Readonly<Record<QuestionWhy, string>> = {
+  asked_you: "The agent asked you",
   created: "You created this task",
   assigned: "Assigned to you",
   my_agent: "Your agent asked",
@@ -208,6 +209,15 @@ export const WHY_TAG: Readonly<Record<QuestionWhy, string>> = {
 
 export function whyTag(why: QuestionWhy | null | undefined): string | null {
   return why ? WHY_TAG[why] : null;
+}
+
+/**
+ * AP-16 slice 2. The card line for a question that names the reader. The wire
+ * carries no display name of the addressee, so a row for anybody else has no
+ * line and its render does not change.
+ */
+export function asksLine(why: QuestionWhy | null | undefined): string | null {
+  return why === "asked_you" ? "Asks you" : null;
 }
 
 /** "Showing the oldest 200", or "the newest 200" under the other sort. */
