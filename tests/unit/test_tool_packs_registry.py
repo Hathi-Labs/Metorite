@@ -108,7 +108,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "projects-reminders", "projects-reports", "projects-authority", "calendar-day",
         "mail-tasks", "projects-cycles", "studio", "studio-more", "studio-approvals",
         "studio-workflows", "studio-repair", "studio-apps", "studio-share", "org-admin", "people",
-        "calendar-connections", "notes", "chat-threads", "chat-files",
+        "calendar-connections", "notes", "chat-threads", "chat-files", "agent-registry",
     )
     for slug in ("email", "email-setup"):
         assert sf.SKILL_FAMILIES[slug]["owner"] == EA
@@ -973,11 +973,12 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # notes pack of that owner comes next. PAR-9: the dark Custom Apps pack comes
     # before the share pack.
     # PAR-11 part a (task 4012): the dark chat-threads pack of org-admin comes next.
-    # PAR-11c (task 4014): the dark chat-files pack of that owner comes last.
+    # PAR-11c (task 4014): the dark chat-files pack of that owner comes next.
+    # Task 3970: the dark agent-registry pack of that owner comes last.
     # STU-J2b-3a: studio-approvals sits between studio-more and studio-workflows.
-    assert list(tp.PACKS)[-13:-6] == list(STUDIO_PACKS)
-    assert list(tp.PACKS)[-6:] == ["org-admin", "people", "calendar-connections", "notes",
-                                   "chat-threads", "chat-files"]
+    assert list(tp.PACKS)[-14:-7] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-7:] == ["org-admin", "people", "calendar-connections", "notes",
+                                   "chat-threads", "chat-files", "agent-registry"]
     assert "studio-share" not in tp.FOLLOWS
     assert "studio-repair" not in tp.FOLLOWS
     assert "studio-apps" not in tp.FOLLOWS
@@ -1529,6 +1530,7 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
     # PAR-11 part a (task 4012): and the three tools of the dark chat-threads pack.
     # PAR-11c (task 4014): and the four tools of the chat-files pack.
     # PAR-11 part b (task 4013): and its eight tools of who is in a chat.
+    # Task 3970: and the seven tools of the agent-registry pack.
     assert set(cfg["own_tool_scope"]) == (set(ORG_ADMIN_TOOLS) | set(PEOPLE_TOOLS)
                                           | {"my_tasks_calendar_connection"}
                                           | set(NOTES_TOOLS)
@@ -1537,9 +1539,10 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                              "change_chat_role", "remove_from_chat",
                                              "set_chat_history", "add_chat_agent",
                                              "remove_chat_agent"}
-                                          | set(CHAT_FILES_TOOLS))
+                                          | set(CHAT_FILES_TOOLS)
+                                          | set(sf.SKILL_FAMILIES["agent-registry"]["tools"]))
     assert tp.owner_packs(ORG_ADMIN) == ("org-admin", "people", "calendar-connections",
-                                         "notes", "chat-threads", "chat-files")
+                                         "notes", "chat-threads", "chat-files", "agent-registry")
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != "org-admin":
             assert not set(ORG_ADMIN_TOOLS) & set(fam["tools"]), slug

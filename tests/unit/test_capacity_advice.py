@@ -304,3 +304,18 @@ def test_the_thresholds_are_the_values_of_the_spec() -> None:
     assert capacity_advice.REVIEW_STATION == "review"
     assert capacity_advice.APPROVAL_SHARE_MAX == 0.5
     assert capacity_advice.FIRST_PASS_RATE_MIN == 0.5
+
+
+def test_the_words_say_this_project() -> None:
+    """The map shows the advice on a project page, so the words name the
+    project, never "this app" (metorite-78, AMR-18 review, 2026-11-30).
+    Mutation: put "this app" back in rule 1 or rule 3 -> red."""
+    one = advise_capacity(S(constraint=StationConstraint("review", 6)))
+    assert one is not None
+    assert one.action == "Add a reviewer lane, or name a second person who can review this project."
+    three = advise_capacity(S(person_waits=(PersonWaits("ana@x", 4), PersonWaits("bo@x", 1))))
+    assert three is not None and three.rule == 3
+    assert three.action == "Route the approvals for this project to a second person."
+    assert three.reason == "One person holds 4 of the 5 open approvals of this project."
+    source = MODULE.read_text(encoding="utf-8")
+    assert "this app" not in source
