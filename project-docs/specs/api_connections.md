@@ -21,6 +21,8 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   same seam. It spends at most a quarter of the daily budget. KG-20 (task
   4175) is its one caller, the nightly Books customer pass of the graph.
 - No chat tool calls a connection yet (API-4).
+- **API-11 (task 4596) is the Salesforce template** (§2.13), dark behind
+  `API_CONNECTIONS_ORGS`.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -118,9 +120,12 @@ holds these parts:
 - **Hosts.** The https hosts, for each region where the API has one. A call
   reaches only a host on this list. A template that uses a client Metorite
   holds points to that client's host list, and does not copy it. The Zoho
-  templates point to `ZOHO_DATA_CENTRES`, the one list of Zoho hosts.
+  templates point to `ZOHO_DATA_CENTRES`, the one list of Zoho hosts. When
+  each customer has its own host, a template names a **host suffix** of a
+  closed list in the code instead (§2.13).
 - **Sign-in.** One of: OAuth with a code grant, an API key in a header, an API
-  key in the query, or basic. The template names the header scheme, such as
+  key in the query, basic, or OAuth client credentials with the customer's own
+  app (§2.13). The template names the header scheme, such as
   `Zoho-oauthtoken`. It can name a client that Metorite already holds, such as
   the CRM's Zoho client.
 - **Context.** The values that each call needs and the connect step finds,
@@ -743,6 +748,91 @@ API-5 builds the console half of §2.11, dark behind `API_CONNECTIONS_ORGS`.
 The BFF relays are under `src/app/api/integrations/api/zoho_books/`. The words
 and the rules are in `src/app/integrations/lib/apiConnect.ts`.
 
+### 2.13 Salesforce, a host for each customer (API-11, task 4596)
+
+> **Asked:** the owner, 2026-11-30 (task 4592), to connect Salesforce by MCP
+> and by API. MCP is `integrations_console.md` §3.6.12. The flag is
+> `API_CONNECTIONS_ORGS`. The slice ships dark. The first live sign-in is an
+> owner act (§4).
+
+**Why a new shape.** A Salesforce org answers on its own host, the **My
+Domain**, such as `acme.my.salesforce.com`. No fixed host list can name it.
+An admin of the customer makes an **External Client App** in that org. So
+Metorite holds no Salesforce client and no Salesforce secret (D-API-1, the
+owner's question on task 4595).
+
+**The host rule.** A template can name `host_suffix` instead of `hosts`.
+
+| Rule | Value |
+|---|---|
+| The suffixes the code allows | `.my.salesforce.com` only. A template cannot add one without a code change in `connections/api/template.py` |
+| The host | `https://` plus one My Domain label, then an optional partition label such as `develop` or `sandbox`, then the suffix. Lower case ASCII. No port, no user, no path, no `xn--` label |
+| Where it is checked | At the connect, before any socket opens. At each call (§2.3, step 7). At each token refresh, before the secret is sent |
+| The egress | `outbound_guard.request_https`: https on 443, a public address, no redirect |
+
+Each host of the suffix is a DNS name of Salesforce, so the secret of a
+customer reaches only Salesforce servers. A host of another customer refuses
+the token and the secret.
+
+**The sign-in: client credentials.** The admin turns on "Enable Client
+Credentials Flow" in the app and picks a **Run As** user. Metorite posts
+`grant_type=client_credentials`, the client id and the client secret to
+`https://<my-domain>/services/oauth2/token`. The answer holds an access token
+and `instance_url`, with no refresh token and no `expires_in`. Metorite treats
+each token as good for 10 minutes and asks again when it is due.
+
+A refused client (`invalid_client_id`, `invalid_client`, `invalid_grant`)
+marks the row `needs_reconnect`. The connection reads what the Run As user can
+read.
+
+**The ops.** All are class A, at the API version `v62.0`.
+
+| Op | Path | Arguments |
+|---|---|---|
+| `list_recent` | `/services/data/v62.0/recent` | `limit`, 1 to 49 |
+| `search_records` | `/services/data/v62.0/parameterizedSearch` | `q`, one word. `sobject`, one object. `overallLimit`, 1 to 49 |
+| `get_record` | `/services/data/v62.0/sobjects/{object}/{record_id}` | None |
+| `list_views` | `/services/data/v62.0/sobjects/{object}/listviews` | `limit`, `offset` |
+| `view_results` | `/services/data/v62.0/sobjects/{object}/listviews/{view_id}/results` | `limit`, `offset` |
+
+- There is no free SOQL op. A free query would open every field to the model,
+  and the closed shape grammar refuses it (D-API-2).
+- The path grammar gains one segment form, the version `v62.0`. A dot stays
+  refused everywhere else.
+- The limits are 100 calls a minute and 15000 calls a day, the Developer
+  Edition cap. The daily budget is half (§2.3).
+
+**The routes.** In `routes/integrations_api_connect.py`, after the same flag
+dependency. Each needs `integrations:manage`.
+
+| Route | What it does |
+|---|---|
+| `POST /integrations/api/salesforce/connect` | Takes `domain`, `client_id` and `client_secret`. Checks the host, gets a token, runs the test read `list_recent` with `limit=1`, and saves the row. A failure writes no row, keeps an older row, and revokes the new token |
+| `GET /integrations/api/salesforce` | Gives the status and the domain. No token and no secret |
+
+The row is provider `api:salesforce`, scope `org`, `grant = admin`. The
+`client_secret` is sealed in the blob. `provider_meta` holds the API host, the
+client id, the template version, the op hash and the grant. The console
+disconnect revokes the token at the same host, then drops the blob.
+
+**The console.** "Connect an API" lists Salesforce when the status route
+answers. The form asks for the My Domain, the consumer key and the consumer
+secret, and shows the setup steps. The owner's page is
+`docs/salesforce_connect.md`.
+
+**Done when.**
+
+| # | Done when | Fence |
+|---|---|---|
+| SF1 | A template with a suffix off the allowed list, or with both `hosts` and `host_suffix`, fails the validator | `test_api_templates.py` |
+| SF2 | A host off the rule is refused at connect, at call and at refresh, with no request sent: another domain, a look-alike suffix, an IP, a port, a user, a path, `xn--` | `test_api_connect_salesforce.py` (new) |
+| SF3 | A Salesforce test double: connect, test read, one row, then a call through the read route, then a refresh | The same file, `test_api_connect_r8.py` (extended, R8) |
+| SF4 | A bad key, a failed test read and an `instance_url` off the rule write no row | The same file |
+| SF5 | No response, redirect, log line or `provider_meta` holds the secret or a token | The same file (sentinels) |
+| SF6 | With the flag off, both routes answer 404 before the permission | The same file |
+| SF7 | Org B cannot see, call or disconnect org A's row (R8) | `test_api_connect_r8.py` |
+| SF8 | The console shows the form only when the status route answers | A vitest under `src/app/integrations` |
+
 ## 3. Options not taken
 
 | Option | Why not |
@@ -780,6 +870,7 @@ until the owner answers D-API-2, D-API-4 and D-API-9.
 | API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21) | HIGH (permission) | AGENT-SAFE to build dark |
 | API-5 (task 3791) | The console: the connector list rows, the result card (IN-9) and the "used by" sheet (IN-10). Built, dark (§2.12) | STANDARD | AGENT-SAFE |
 | API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE |
+| API-11 (task 4596) | The Salesforce template, the host suffix rule, the client-credentials sign-in, the connect and the console form (§2.13) | HIGH (egress, a credential) | AGENT-SAFE to build dark. The first live sign-in is OWNER-GATE |
 
 **The OWNER-GATE acts of this spec.** An agent builds each slice dark and
 stops before these acts. The owner does them, or grants them by date in
