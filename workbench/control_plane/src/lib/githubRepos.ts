@@ -124,6 +124,27 @@ export async function saveRepoIssues(
   }
 }
 
+/** A node of the project tree: the fields that a name needs. */
+export interface NamedNode {
+  id: string;
+  name: string;
+  children?: readonly NamedNode[];
+}
+
+/** Each project id of the tree, with the words a member reads: "Space / Project". */
+export function projectNames(
+  roots: readonly NamedNode[],
+  above = "",
+  out: Map<string, string> = new Map(),
+): Map<string, string> {
+  for (const node of roots) {
+    const path = above ? `${above} / ${node.name}` : node.name;
+    out.set(node.id, path);
+    projectNames(node.children ?? [], path, out);
+  }
+  return out;
+}
+
 // ── What one row of the connection page shows ──────────────────────────────
 
 export interface IntakeOption {

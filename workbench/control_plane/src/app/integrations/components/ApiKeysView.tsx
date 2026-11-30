@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import type { AgentEntry } from "@/app/api/agent/list/route";
 import GitHubAccountBadge from "@/components/GitHubAccountBadge";
+import GitHubRepoList from "@/components/GitHubRepoList";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
 import { appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "../lib/connections";
@@ -378,6 +379,8 @@ function ApiSidePanel({ api, agents, onClose, onRefresh }: {
   const [mode, setMode]         = useState<"info" | "edit">(api.configured ? "info" : "edit");
   const [testing, setTesting]   = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
+  // SF-7a: a change of the GitHub connection reads the repositories again.
+  const [repoRead, setRepoRead] = useState(0);
 
   useEffect(() => { setMode(api.configured ? "info" : "edit"); setTestResult(null); }, [api.service, api.configured]);
 
@@ -458,7 +461,17 @@ function ApiSidePanel({ api, agents, onClose, onRefresh }: {
         )}
 
         {api.service === "github" ? (
-          <GitHubAccountBadge integration={api} onRefresh={onRefresh} />
+          <>
+            <GitHubAccountBadge
+              integration={api}
+              onRefresh={() => {
+                // A disconnect changes the repositories, so they read again.
+                setRepoRead((n) => n + 1);
+                onRefresh();
+              }}
+            />
+            <GitHubRepoList key={repoRead} />
+          </>
         ) : api.service === ZOHO_SERVICE ? (
           // Zoho connects inside the CRM app (D96). No customer OAuth app.
           <ZohoInCrm connected={api.configured} connection={api.appConnection ?? null} />
