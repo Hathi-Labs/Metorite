@@ -1978,7 +1978,9 @@ The package names three roles: `doctor`, `doctor_own` and `front_desk`. The inst
 
 **Two roles give two reaches.** A clinic with one doctor maps that doctor to `doctor`. A clinic where each doctor sees only their own patients maps each doctor to `doctor_own`. The grammar of C8a holds both (`studio_access.py`). `history`, `media_set` and `addendum` have no `doctor` field, so `doctor_own` reads all of them. A write has no row rule in v1, so the door refuses a write that the role does not hold, and nothing more.
 
-**A `clinical` object drops the owner pass (owner decision, 2026-11-30, task 4465).** C8a lets the owner of a package pass every row rule (`studio_access.py`, `scope_for`). That rule stays for every other object. For a `clinical` object, the owner reads a record only through a mapped role. The owner still edits the package. So an admin or a front desk member who installs the package reads no patient note. FO-63 adds the rule to `scope_for`, beside the `clinical` key. K9a still installs the sample package as the sample doctor.
+**A `clinical` object drops the owner pass (owner decision, 2026-11-30, task 4465).** C8a lets the owner of a package pass every row rule (`studio_access.py`, `scope_for`). That rule stays for every other object. For a `clinical` object, the owner reads a record only through a mapped role. The owner still edits the package. So an admin or a front desk member who installs the package reads no patient note.
+
+FO-63 adds the rule to `scope_for`, beside the `clinical` key. K9a still installs the sample package as the sample doctor.
 
 **The door holds the roles.** The one reader and the one writer apply the rules (C8a). The door resolves the roles of the member at each call (C8b). No role comes from a request body. `routes/studio/files.py` builds a `Viewer` with no roles today, so C8b (FO-9) also passes the roles there.
 
