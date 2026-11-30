@@ -2430,8 +2430,8 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 **Amended by D241.6 and D241.11 (2026-11-30).** `front_office_apps.md` §2.7 holds the rules.
 
 - Item 4 (D241.11): the window is the retention period that the admin sets, not 24 hours. The rows are O7 channel events that the bound `group:<slug>` reads. The audit still checks `whatsapp_bot_messages` (migration 238) first, and FO-46 adds no table.
-- Item 5 (D241.11): a task or a decision from the group is a suggestion that a member accepts (C21). Memory, Knowledge and a profile still keep no group message.
-- Item 6 (D241.6): the notice says that Metorite shares what the admin's policy for the group allows. It no longer says "It shares only what everyone here can open".
+- Item 5 (D241.11): a task or a decision from the group is a suggestion that a member accepts (C21). Memory, Knowledge, a profile and a summary still keep no group message.
+- Item 6 (D241.6, D241.11): the notice says that Metorite keeps the messages of the group for the period that the admin sets. It shares what the admin's policy for the group allows. It no longer says "the last 24 hours" or "only what everyone here can open".
 - Item 7 (D241.6): the answer stays inside the policy. A part outside it goes to the asker's own 1:1 run.
 - Done-when 4 (D241.6): a record outside the policy never reaches the group.
 - Done-when 5 (D241.11): a message older than the admin's period is gone.

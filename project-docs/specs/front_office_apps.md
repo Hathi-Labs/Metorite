@@ -249,7 +249,7 @@ The refund rows are the default values of the refund setting (FO-G7, D206.2). Ea
 | CH-TEAM-1 | Done-whens 1, 4 and 9 | D241.6 |
 | CH-TEAM-2 | Done-when 2 | D241.6 |
 | CH-TEAM-4 | Done-when 4, and the group notice of item 6 ("It shares only what everyone here can open") | D241.6 |
-| CH-TEAM-4 | Item 4 (the window), item 5 (what Mira keeps), done-whens 5, 7 and 8 | D241.11 |
+| CH-TEAM-4 | Item 4 (the window), item 5 (what Mira keeps), the "last 24 hours" of the notice of item 6, done-whens 5, 7 and 8 | D241.11 |
 | CH-TEAM-6 | Done-when 3 | D241.6 |
 
 FO-43 writes the change into the body of `whatsapp_assistant_channel.md` §19.
@@ -901,6 +901,7 @@ A hand-off slice with a migration (FO-8, FO-9 and the other hand-offs) follows t
 | FO-61 | The pinned sample data of each node, as a nullable column of the workflow version or a new table | None planned |
 | FO-72 | The purposes and route rules on the O6 claim. WB-0 decides their shape. No second number store | None planned |
 | FO-70 | None in the shared database. The trial keeps its encrypted session store in its own service. This is the R5 exception of TR6: the store holds one company device, and no tenant row | None planned |
+| FO-71 | A new transport kind on the team channel record of CH-TEAM-1. A kind CHECK widens, and no name changes | None planned |
 | FO-62 | The allow list table for each org. Behind its flag, an org with no list keeps the behaviour of today | The list becomes required when the flag is on for every org |
 | FO-67, FO-68 | Nullable references from an artifact to its original, its display copy, its video copy and its poster | None planned |
 | FO-69 | The pack rows of the PLN-1 catalog | None planned |
