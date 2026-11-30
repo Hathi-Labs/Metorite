@@ -670,11 +670,10 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 - **The refusal.** A person outside the set gets 403. When the question names a person, the text names that person first: "Only <named>, whom the agent asked, <member>, the creator of the task, …". With no `for`, the text is as it was.
 - **The bell.** With `AGENT_QUESTIONS_ORGS` on, the named person joins the audience of the `agent_question` bell. So the bell is dark with the read routes. The run's member keeps the bell too, because the answer returns to the member's session. The field `for` and its check (V11) stay live with the flag off.
 - **The epic roll-up.** `rollup._waits` reads `content.for` of the newest open question, the one that `asked_you_sql` reads. So `person` names the named person first.
-- **The reason tag.** `agentQuestions.ts` reads `asked_you` and tags the row "The agent asked you".
 - **The fence.** `tests/unit/test_agent_ask_for_r8.py` on R8, with seven named mutations (F1 to F7). The edge half is `TestTheForOfAnAsk` in `test_mcp_edge_agent_runs.py`. The roll-up case is in `test_epic_rollup_r8.py`.
 - **Verify.** `uv run pytest tests/unit/test_agent_ask_for_r8.py tests/unit/test_agent_questions_r8.py tests/unit/test_mcp_edge_agent_runs.py tests/unit/test_mcp_edge_coverage.py -rs`, with the dev database exported. No R8 test may skip.
 - **Rung and demo.** Rung 1. The demo: an agent sets `for` to the owner and asks for a merge approval. The question shows under "For me" for the owner, with a bell. The owner answers, and the agent goes on.
-- **Slice 2 (not built).** The "Asks you" card.
+- **Slice 2 (not built).** The "Asks you" card, and the reason tag: `agentQuestions.ts` reads `asked_you` and tags the row "The agent asked you". Until then, the row of a named person shows no reason tag.
 
 **Build order.**
 
