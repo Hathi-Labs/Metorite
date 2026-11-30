@@ -10482,6 +10482,13 @@ The streaming default in `src/lib/feed.ts:247` is an inline expression,
   A try does, because the operator needs them to fix a key. The Console removes
   every credential it read and any text shaped like a key, and it cuts the text
   to 300 characters. The status still goes through `_upstream_refusal`.
+  Since task 2428, `_try_provider_text` removes the key plain, URL-encoded,
+  form-encoded and JSON-escaped. It also removes a base64 run that holds the
+  key at any offset, as in a Basic header. A letters-only key under 8
+  characters stays where a letter touches both of its ends, so "tabcdef" stays
+  readable. The scrub does not find a double encoding, lowercase hex, or base64
+  of an encoded key. It also misses base64 broken across lines, and a short
+  key that a vendor joins to letters on both ends.
 - **The `MATRIX` rows are `admin`, with no elevation window.** `_PROBES` in
   `test_operator_roles.py` and `NOT_COMMERCIAL` in `test_customer_console_catalog.py`
   gained both routes. The suite is `test_customer_console_try_voice.py`.

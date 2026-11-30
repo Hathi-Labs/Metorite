@@ -12336,31 +12336,84 @@ def _try_provider_text(
     """
     cause = failed.__cause__
     raw = str(cause) if cause is not None else ""
+    secrets = [c.secret for c in credentials.values() if c is not None and c.secret]
     # A vendor can echo the key, the base URL (a token can sit in its query),
-    # or the key URL-encoded or JSON-escaped. Remove each form.
+    # or the key URL-encoded, form-encoded or JSON-escaped. Remove each form.
     needles: list[str] = []
-    for cred in credentials.values():
-        if cred is None:
-            continue
-        if cred.secret:
-            needles += [
-                cred.secret,
-                urllib.parse.quote(cred.secret, safe=""),
-                json.dumps(cred.secret)[1:-1],
-            ]
-        if cred.api_base:
-            needles.append(cred.api_base)
-    # Longest first, so a base URL that holds the key goes whole.
+    for secret in secrets:
+        needles += [
+            secret,
+            urllib.parse.quote(secret, safe=""),
+            urllib.parse.quote(secret),
+            urllib.parse.quote_plus(secret),
+            json.dumps(secret)[1:-1],
+            json.dumps(secret, ensure_ascii=False)[1:-1],
+        ]
+    needles += [c.api_base for c in credentials.values() if c is not None and c.api_base]
+    # Longest first, so a base URL that holds the key goes whole. A NUL marks
+    # each removal until the loop ends, so a short needle cannot eat a marker.
     for needle in sorted({n for n in needles if n}, key=len, reverse=True):
-        raw = raw.replace(needle, "[key]")
+        raw = _remove_needle(raw, needle)
+    raw = raw.replace("\0", "[key]")
+    # Task 2428: the key in base64, as in a Basic header with any user name.
+    raw = _scrub_base64(raw, secrets)
     # MS-2: a PARTIAL echo. A vendor can mask the middle of the key
     # ("sk-proj-****abcd") or quote a part of it. Both forms go.
     raw = _MASKED_KEY.sub("[key]", raw)
-    raw = _scrub_fragments(
-        raw, [c.secret for c in credentials.values() if c is not None and c.secret]
-    )
+    raw = _scrub_fragments(raw, secrets)
     raw = _KEY_SHAPE.sub("[key]", raw)
     return " ".join(raw.split())[:_TRY_ERROR_MAX]
+
+
+def _remove_needle(raw: str, needle: str) -> str:
+    """Replace each echo of one needle with the NUL marker (task 2428).
+
+    ⚠️ A short needle of letters only can sit inside an ordinary word
+    ("abcde" in "tabcdef"). Such a match stays when a letter touches BOTH of
+    its ends. Every other match goes, as before task 2428, so an echo glued
+    to a digit, a "_" or a "=" on one side still goes. Since CP-10 slice 1,
+    ``provider_keys.check_secret`` refuses a key shorter than 16 characters,
+    so only an older row or a hand-made row reaches this branch.
+    """
+    if len(needle) >= _FRAGMENT_MIN or not needle.isalpha():
+        return raw.replace(needle, "\0")
+    word = re.escape(needle)
+    return re.sub(rf"(?<![^\W\d_]){word}|{word}(?![^\W\d_])", "\0", raw)
+
+
+#: A run of base64 text, standard or URL-safe, with its padding.
+_B64_RUN = re.compile(r"[A-Za-z0-9+/_\-]{8,}=*")
+
+
+def _base64_cores(secret: str) -> list[str]:
+    """The base64 characters that only the key decides, at each of 3 offsets.
+
+    Base64 takes 3 bytes at a time, so text before the key ("user:" in a
+    Basic header) moves the key to one of 3 offsets. The first and last
+    characters of the key's part mix in the bytes around it. The core leaves
+    them out, so it matches whatever sits before or after the key.
+    """
+    data = secret.encode("utf-8")
+    cores: list[str] = []
+    for offset in range(3):
+        encoded = base64.b64encode(b"\0" * offset + data + b"\0\0").decode("ascii")
+        core = encoded[-(-8 * offset // 6) : (8 * (offset + len(data))) // 6]
+        if len(core) >= _FRAGMENT_MIN:
+            cores += [core, core.translate(_URLSAFE)]
+    return cores
+
+
+_URLSAFE = str.maketrans("+/", "-_")
+
+
+def _scrub_base64(raw: str, secrets: list[str]) -> str:
+    """Replace each base64 run that holds a key core, with the text around it."""
+    cores = [core for secret in secrets for core in _base64_cores(secret)]
+    if not cores:
+        return raw
+    return _B64_RUN.sub(
+        lambda m: "[key]" if any(c in m.group(0) for c in cores) else m.group(0), raw
+    )
 
 
 #: A key with its middle masked, as vendors echo it: "sk-proj-****abcd".
