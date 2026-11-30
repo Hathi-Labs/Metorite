@@ -497,6 +497,30 @@ class TestTokenRuleTwo:
         assert mhr.aces_of_sddl(f"O:{USER}") is None
         assert mhr.aces_of_sddl("D:P") == []
         assert frozenset() == mhr.WINDOWS_ACL_ALSO_ALLOWED
+        assert mhr.aces_of_sddl(f"D:(A;;FA;;;{USER})S:(AU;SA;FA;;;WD)") == [("A", "", USER)]
+
+    @pytest.mark.parametrize(
+        "sddl",
+        [
+            # A conditional ACE holds its own parentheses. The parser must not
+            # stop there and drop the Everyone ACE after it.
+            f"D:(A;;FA;;;{USER})(XA;;FA;;;WD;(Member_of {{SID(BA)}}))(A;;FA;;;WD)",
+            f"D:(A;;FA;;;{USER})(A;;FA;;;SY",
+            f"D:(A;;FA;;;{USER})junk(A;;FA;;;WD)",
+            f"D:(A;;FA;;;{USER})(A;;FA)",
+        ],
+    )
+    def test_a_dacl_the_parser_cannot_read_whole_is_refused(self, sddl: str) -> None:
+        assert mhr.aces_of_sddl(sddl) is None
+        assert not mhr.acl_names_only_the_user(mhr.aces_of_sddl(sddl), USER)
+
+    def test_the_flags_are_read_as_two_letter_tokens(self) -> None:
+        """``CIOI`` is CI and OI, not IO: the ACE gives access, so it counts."""
+        assert not mhr.acl_names_only_the_user([("A", "CIOI", "WD")], USER)
+        assert mhr.acl_names_only_the_user([("A", "OICIIO", "WD"), *ONLY_USER], USER)
+        # An object deny or any other type counts as one that gives access.
+        assert not mhr.acl_names_only_the_user([("OD", "", "WD"), *ONLY_USER], USER)
+        assert mhr.acl_names_only_the_user([("D", "", "WD"), *ONLY_USER], USER)
 
     @pytest.mark.skipif(sys.platform != "win32", reason="the advapi32 readers")
     def test_the_windows_readers_read_a_real_folder(self, tmp_path: Path) -> None:

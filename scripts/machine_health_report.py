@@ -226,34 +226,59 @@ def check_posix_mode(path: Path, mode: int | None = None) -> None:
 #: SID, as the SDDL string gives them.
 Ace = tuple[str, str, str]
 
-_ACE_RE = re.compile(r"\(([^()]*)\)")
-
 
 def aces_of_sddl(sddl: str) -> list[Ace] | None:
-    """The ACEs of the DACL of *sddl*, or ``None`` for a null DACL, which
-    gives everyone access."""
-    match = re.search(r"D:([^()]*)((?:\([^()]*\))*)", sddl)
-    if match is None or "NO_ACCESS_CONTROL" in match.group(1):
+    """The ACEs of the DACL of *sddl*, or ``None``. ``None`` means "refuse":
+    a null DACL (everyone has access), no DACL, or a DACL that this parser
+    cannot read whole, such as a conditional ACE with its own parentheses."""
+    start = sddl.find("D:")
+    if start < 0:
+        return None
+    rest = sddl[start + 2 :]
+    first = rest.find("(")
+    flags = rest if first < 0 else rest[:first]
+    if "NO_ACCESS_CONTROL" in flags or ")" in flags:
         return None
     out: list[Ace] = []
-    for body in _ACE_RE.findall(match.group(2)):
+    at = len(flags)
+    while at < len(rest) and rest[at] == "(":
+        end = rest.find(")", at)
+        if end < 0:
+            return None
+        body = rest[at + 1 : end]
+        if "(" in body:
+            return None
         parts = body.split(";")
-        if len(parts) >= 6:
-            out.append((parts[0], parts[1], parts[5]))
+        if len(parts) < 6:
+            return None
+        out.append((parts[0], parts[1], parts[5]))
+        at = end + 1
+    # The DACL must end here, or a SACL ("S:") must start. Anything else is a
+    # part that the parser did not read, so the check refuses it.
+    if at < len(rest) and not rest.startswith("S:", at):
+        return None
     return out
+
+
+def _flag_tokens(flags: str) -> set[str]:
+    """The two-letter flags of an ACE: ``"OICIIO"`` is OI, CI and IO."""
+    upper = flags.upper()
+    return {upper[i : i + 2] for i in range(0, len(upper), 2)}
 
 
 def acl_names_only_the_user(aces: Sequence[Ace] | None, user_sid: str) -> bool:
     """True when each ACE that gives access names *user_sid* (or a SID of
-    :data:`WINDOWS_ACL_ALSO_ALLOWED`). A deny ACE only narrows, and an
-    inherit-only ACE gives no access to this object. A null DACL is False."""
+    :data:`WINDOWS_ACL_ALSO_ALLOWED`). A plain deny ACE (``D``) only narrows,
+    and an inherit-only ACE (flag ``IO``) gives no access to this object.
+    Each other ACE type counts as one that gives access. A null DACL is
+    False."""
     if aces is None or not user_sid:
         return False
     allowed = {user_sid, *WINDOWS_ACL_ALSO_ALLOWED}
     for kind, flags, sid in aces:
-        if kind.upper().startswith("D"):
+        if kind.upper() == "D":
             continue
-        if "IO" in flags.upper():
+        if "IO" in _flag_tokens(flags):
             continue
         if sid not in allowed:
             return False

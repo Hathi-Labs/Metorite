@@ -1110,6 +1110,24 @@ class TestTheReadGates:
 _PCT_KEYS = ("cpu_pct", "cpu_pct_peak_15m", "disk_busy_pct")
 
 
+class _Captured(Exception):
+    """The fake opener stops the reporter here, before any network."""
+
+
+def _reporter() -> Any:
+    """``scripts/machine_health_report.py``, loaded from its path."""
+    import importlib.util
+    import sys
+
+    path = _REPO / "scripts" / "machine_health_report.py"
+    spec = importlib.util.spec_from_file_location("machine_health_report", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["machine_health_report"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _capacity_rows(world) -> list[dict[str, Any]]:
     """The capacity columns of each row, as the admin reads them."""
     with world.admin.connect() as c:
@@ -1207,6 +1225,50 @@ class TestTheCapacityFields:
                 f" VALUES (CAST(:c AS uuid), :m, {value})"),
                 {"c": live.c["box_a"], "m": OWNER_A})
         assert _rows(live) == []
+
+    async def test_the_reporter_request_lands_through_the_real_edge(self, live):
+        """The seam of the reporter: the request that
+        ``scripts/machine_health_report.py`` builds, with a real runner token,
+        replayed to the real edge and the real gateway. The answer parses
+        with the reporter's own parser, and the row holds the numbers."""
+        mhr = _reporter()
+        seen: list[Any] = []
+
+        def capture(request: Any, timeout: float) -> Any:
+            seen.append((request, timeout))
+            raise _Captured
+
+        mib = 1024 * 1024
+        reading = mhr.Reading(
+            os_word="linux", host_name="metorite-home", mem_total_bytes=16384 * mib,
+            mem_free_bytes=4096 * mib, cpu_count=8, cpu_pct_now=25.0, load_1m=1.5,
+            disk_total_bytes=500_000 * mib, disk_free_bytes=200_000 * mib,
+            process_names=("claude", "claude", "/home/alice/secret.sh"))
+        payload = mhr.collect(reading, {}, now=1_764_500_000.0, label="metorite-home")
+        with pytest.raises(_Captured):
+            mhr.send(f"{ISSUER}/mcp", live.tok["box_a"], payload, opener=capture)
+        ((request, timeout),) = seen
+        assert timeout == 10
+
+        async def go() -> httpx.Response:
+            async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+                    base_url=ISSUER) as client:
+                return await client.post(
+                    "/mcp", content=request.data, headers=dict(request.header_items()))
+        r = await _in_scope(live, go)
+        assert r.status_code == 200, r.text
+        answer = mhr._answer(r.text)
+        assert answer["result"]["isError"] is False, answer
+        assert answer["result"]["structuredContent"]["reported_at"]
+        (row,) = _capacity_rows(live)
+        assert row == {
+            "cid": live.c["box_a"], "mem_total_mb": 16384, "mem_free_min_15m_mb": 4096,
+            "cpu_count": 8, "cpu_pct": 25.0, "cpu_pct_peak_15m": 25.0,
+            "disk_total_mb": 500_000, "disk_busy_pct": None, "os": "linux",
+            "host_label": "metorite-home", "reporter_version": mhr.REPORTER_VERSION}
+        (full,) = _rows(live)
+        assert (full.sessions, full.mem_free_mb, float(full.load_1m)) == (2, 4096, 1.5)
 
     async def test_the_migration_runs_twice(self, live):
         """Idempotent: a second run of the MCAP-1 file adds nothing, and each
