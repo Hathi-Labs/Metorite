@@ -96,8 +96,12 @@ export function openClaims(entries) {
     if (!Array.isArray(c)) continue
     for (const b of c) {
       if (!b) continue
-      if (b.type === 'tool_use') uses.set(b.id, { name: b.name, input: b.input || {}, idx: idx++ })
-      else if (b.type === 'tool_result') results.set(b.tool_use_id, { isError: !!b.is_error, text: textOf(b.content), idx: idx++ })
+      // Keep the FIRST entry of an id. A compaction replays old messages with the same ids.
+      if (b.type === 'tool_use') {
+        if (!uses.has(b.id)) uses.set(b.id, { name: b.name, input: b.input || {}, idx: idx++ })
+      } else if (b.type === 'tool_result') {
+        if (!results.has(b.tool_use_id)) results.set(b.tool_use_id, { isError: !!b.is_error, text: textOf(b.content), idx: idx++ })
+      }
     }
   }
   const claims = []
