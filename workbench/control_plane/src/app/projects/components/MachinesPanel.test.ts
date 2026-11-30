@@ -167,3 +167,21 @@ describe("a picked machine dims the other cards (MCAP-3)", () => {
     expect(isDimmed("s:a3", new Set(["s:a1"]), undefined)).toBe(true);
   });
 });
+
+describe("one line for each figure (MCAP-3)", () => {
+  it("puts the value in the tone colour on the line of its own bar, and draws no caption below the bar", () => {
+    const out = body(ready(FIVE));
+    const line = (id: string, label: string) => {
+      const part = out.slice(out.indexOf(`data-machine-row="${id}"`));
+      const at = part.indexOf(`data-machine-bar="${label}"`);
+      return part.slice(at, part.indexOf("</span></span></span>", at) + 30);
+    };
+    expect(line("disk", "Disk busy")).toMatch(/text-destructive[^>]*>95%|text-destructive[^>]*>94%/);
+    expect(line("quota", "CPU")).toMatch(/text-warning[^>]*>75%/);
+    expect(line("free", "CPU")).not.toMatch(/text-warning|text-destructive/);
+    expect(line("bare", "CPU")).toContain("Not reported");
+    expect(line("disk", "Disk busy")).toContain('aria-label="Disk busy"');
+    expect(line("disk", "Disk busy")).toContain('aria-valuenow="95"');
+    expect(out).not.toContain("text-[11px] text-muted-foreground\"><span>CPU</span>");
+  });
+});

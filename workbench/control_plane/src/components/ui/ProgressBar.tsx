@@ -23,6 +23,12 @@ interface Props {
   tone?: "neutral" | "warning" | "critical";
   /** `sm` is a thin bar. Not given: the default height. */
   size?: "sm";
+  /**
+   * `false` draws the bar only, with no caption. The caller puts the words and
+   * the number on its own line. `aria-label` and `aria-valuenow` stay.
+   * Not given: the caption, as always.
+   */
+  caption?: boolean;
 }
 
 const FILL = {
@@ -31,20 +37,35 @@ const FILL = {
   critical: "bg-destructive",
 } as const;
 
-export default function ProgressBar({ percent, label, detail, tone, size }: Props) {
-  const value = percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
+export default function ProgressBar({
+  percent,
+  label,
+  detail,
+  tone,
+  size,
+  caption = true,
+}: Props) {
+  const value =
+    percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
+  const bar = (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={value ?? undefined}
+      className={`${size === "sm" ? "h-1" : "h-2"} w-full overflow-hidden rounded-full bg-muted`}
+    >
+      <div
+        className={`h-full rounded-full ${tone ? FILL[tone] : "bg-primary"} transition-[width]`}
+        style={{ width: `${value ?? 0}%` }}
+      />
+    </div>
+  );
+  if (!caption) return bar;
   return (
     <div className="flex flex-col gap-1">
-      <div
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={value ?? undefined}
-        className={`${size === "sm" ? "h-1" : "h-2"} w-full overflow-hidden rounded-full bg-muted`}
-      >
-        <div className={`h-full rounded-full ${tone ? FILL[tone] : "bg-primary"} transition-[width]`} style={{ width: `${value ?? 0}%` }} />
-      </div>
+      {bar}
       <div className="flex justify-between text-[11px] text-muted-foreground">
         <span>{detail}</span>
         <span>{value === null ? "Not reported" : `${value}%`}</span>

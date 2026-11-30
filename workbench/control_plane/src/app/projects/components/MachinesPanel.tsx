@@ -39,7 +39,10 @@ import {
 import { machineTone } from "../lib/agentTree";
 import type { MachinesRead } from "../lib/useAgentMachines";
 
-/** The bar of one figure: the shared `ProgressBar`, thin, in the tone rule of `machineTone`. */
+/**
+ * One line for one figure: the label, the shared `ProgressBar` (bar only), and
+ * the value in the tone of `machineTone`. The bar sits on its own label's line.
+ */
 function MachineBar({
   label,
   pct,
@@ -50,25 +53,43 @@ function MachineBar({
   muted?: boolean;
 }) {
   const tone = machineTone(pct);
+  const value =
+    pct === null ? null : Math.max(0, Math.min(100, Math.round(pct)));
+  const valueTone =
+    value === null
+      ? ""
+      : tone === "warning"
+        ? "text-warning"
+        : tone === "critical"
+          ? "text-destructive"
+          : "";
   return (
     <span
-      className={`block min-w-0 ${muted ? "opacity-50" : ""}`}
+      className={`flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground ${muted ? "opacity-50" : ""}`}
       data-machine-bar={label}
-      data-machine-tone={pct === null ? "none" : tone}
+      data-machine-tone={value === null ? "none" : tone}
     >
-      <ProgressBar
-        percent={pct}
-        label={label}
-        detail={label}
-        size="sm"
-        tone={
-          tone === "ok"
-            ? "neutral"
-            : tone === "warning"
-              ? "warning"
-              : "critical"
-        }
-      />
+      <span className="w-16 shrink-0 whitespace-nowrap">{label}</span>
+      <span className="min-w-0 flex-1">
+        <ProgressBar
+          percent={pct}
+          label={label}
+          size="sm"
+          caption={false}
+          tone={
+            tone === "ok"
+              ? "neutral"
+              : tone === "warning"
+                ? "warning"
+                : "critical"
+          }
+        />
+      </span>
+      <span
+        className={`w-20 shrink-0 whitespace-nowrap text-right ${valueTone}`}
+      >
+        {value === null ? MACHINE_NOT_REPORTED : `${value}%`}
+      </span>
     </span>
   );
 }
@@ -121,7 +142,7 @@ function MachineRow({
             {ownerName}
           </span>
         </span>
-        <span className={`flex flex-col gap-1 ${off ? "opacity-60" : ""}`}>
+        <span className={`flex flex-col gap-2 ${off ? "opacity-60" : ""}`}>
           <MachineBar label="CPU" pct={machine.cpu_pct ?? null} muted={off} />
           <MachineBar label="RAM" pct={ramUsedPct(machine)} muted={off} />
           <MachineBar
