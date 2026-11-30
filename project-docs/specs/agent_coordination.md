@@ -1305,7 +1305,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 **What waits.**
 
-- **The machine state on the chip.** The map read gives no heartbeat, quota or disk field for a machine. SW-77a writes the machine record, and its read `GET /agent-machines` is SW-77b (task 4289), merged and dark. So the chip shows no warning tone yet. When SW-77b lands, the chip shows offline, near its quota or low on disk in the warning tone of `statusAccent.ts`.
+- **The machine state on the chip.** The map read gives no heartbeat, quota or disk field for a machine. SW-77a writes the machine record, and its read `GET /agent-machines` is SW-77b (task 4289), merged and dark. No client reads it yet, so the chip shows no warning tone. When a client reads it, the chip shows offline, near its quota or low on disk in the warning tone of `statusAccent.ts`.
 - **The heartbeat card.** The machine card of SW-110 (task 3631) is not built. AMR-20 draws a small machine card from the map read in its place. SW-110 replaces its Health row with memory, load, sessions and the time of the last report.
 
 **Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level by default`), `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`.
@@ -1344,15 +1344,15 @@ reads `idle_counts: {}`. IDLE-6b adds the sender.
 4. **A click.** The item detail stays in the report on the box (the IDLE-6
    row of §7b.11.6 of `engineering_practice.md`). So the half of the pill is
    not a button. The card has one act: it opens the Agents map.
-7. **The card kind** is `idle_work`. Its reach class is `brief`, so it never
-   interrupts. `agent_questions` interrupts, because a person must answer it.
-   Idle work waits for a person and needs no answer now.
 5. **The flag.** No new flag. The pill needs `AGENT_LENSES_ORGS` and the read
    on (`AGENT_BOX_HEALTH_ORGS`). The card needs the source in
    `MY_DAY_PROVIDERS` and `box_health_allowed(org)`. Each slice merges on
    green, and the owner preview gates the flip (D218).
 6. **The PC.** A person's PC has no box token, so it sends no record. Its
    idle work stays in its own report. That is a non-goal of IDLE-6.
+7. **The card kind** is `idle_work`. Its reach class is `brief`, so it never
+   interrupts. `agent_questions` interrupts, because a person must answer it.
+   Idle work waits for a person and needs no answer now.
 
 **Non-goals.** No list of items in the UI. No second table, read or route.
 No count from a machine with no box token. No change to the fold rule of
