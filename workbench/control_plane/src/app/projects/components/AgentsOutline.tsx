@@ -5,8 +5,9 @@
  * `agent_coordination.md` §3.12.13 item 10).
  *
  * Reading this as: the whole map as an outline list, with the same levels as
- * the canvas (person, machine, orchestrator, agent, sub-agent) and the same
- * chevrons. A tap on a chevron folds or opens that row in place. Shift and a
+ * the canvas (person, orchestrator, agent, sub-agent) and the same chevrons.
+ * AMR-20 (task 4374): the machine row shows only with the switch "Group by
+ * machine", which sits at the top, off by default. A tap on a chevron folds or opens that row in place. Shift and a
  * tap (a keyboard on a tablet) folds the whole branch. "Collapse all" and
  * "Expand all" sit at the top. A tap on an agent opens it in the bottom sheet.
  * Find opens the path to each match and dims the rest.
@@ -28,11 +29,13 @@ import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { Switch } from "@/components/ui/Switch";
 
 import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
 import { type LensSession, lensWord } from "../lib/agentLenses";
+import { GROUP_BY_MACHINE_LABEL } from "../lib/agentMap";
 import { hostKindIcon } from "../lib/agentPlace";
-import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, outlineRows, rollupText } from "../lib/agentTree";
+import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, machinesTip, outlineRows, rollupText } from "../lib/agentTree";
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
@@ -85,6 +88,9 @@ export interface AgentsOutlineProps {
   onExpandAll: () => void;
   onOpenSession: (session: LensSession) => void;
   nameOf: (email: string) => string;
+  /** AMR-20: "Group by machine". Absent: the outline offers no switch. */
+  byMachine?: boolean;
+  onByMachine?: (next: boolean) => void;
 }
 
 function Chevron({ folded, name, onFold }: { folded: boolean; name: string; onFold: (deep: boolean) => void }) {
@@ -123,7 +129,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <PersonAvatar email={row.person} displayName={name} size={20} />
         <OverflowTip text={name} className="min-w-0 font-semibold text-foreground" />
-        <span className={COUNT_CLASS}>{rollupText(row.sessions, { machines: row.machines })}</span>
+        <span className={COUNT_CLASS} title={machinesTip(row)}>
+          {rollupText(row.sessions, { machines: row.machines })}
+        </span>
       </>
     );
   }
@@ -217,9 +225,17 @@ export function AgentsOutline(props: AgentsOutlineProps) {
         <Button variant="ghost" size="icon-sm" icon="ChevronsDownUp" aria-label={OUTLINE_COLLAPSE} onClick={props.onCollapseAll} />
         <Button variant="ghost" size="icon-sm" icon="ChevronsUpDown" aria-label={OUTLINE_EXPAND} onClick={props.onExpandAll} />
       </div>
-      <p className="pb-1 text-xs text-muted-foreground" data-agent-outline-total="">
-        {rollupText(tree.sessions)}
-      </p>
+      <div className="flex items-center gap-2 pb-1">
+        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-agent-outline-total="">
+          {rollupText(tree.sessions)}
+        </p>
+        {props.onByMachine ? (
+          <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-agent-outline-group-machine="">
+            <Switch checked={props.byMachine === true} onChange={props.onByMachine} label={GROUP_BY_MACHINE_LABEL} />
+            {GROUP_BY_MACHINE_LABEL}
+          </label>
+        ) : null}
+      </div>
       <ul role="tree" aria-label={OUTLINE_LABEL} className="flex flex-col">
         {rows.map((row) => {
           const foldable =
