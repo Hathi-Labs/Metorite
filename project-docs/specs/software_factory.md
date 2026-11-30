@@ -2,8 +2,9 @@
 
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
-is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). SF-7 (task 4314) is BUILT in the backend, dark behind
+is task 4306.
+
+SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-7 (task 4314) is BUILT in the backend, dark behind
 `GITHUB_APP_ENABLED`, `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2).
 Its screens are SF-7a. Nothing else in §3 to §8 is built.
 
@@ -304,6 +305,8 @@ metorite-78 took the design decisions below on 2026-11-29 (task 4314).
   its time and admin. It holds the intake project, the linked project (§4.2.1)
   and the reconcile cursor. A repo id is unique in an org. The key of a repo is
   its id, so a rename keeps the row.
+- `pm_github_repos.writeback_enabled` is the second opt-in of SF-8 (task
+  4315). SF-7 adds the column, and it does not read or write it.
 - `pm_github_issues`: one row for each issue, unique on org, repo id and issue
   number. It holds the task id, the last GitHub `updated_at`, the last state
   and the hashes of the last text. A deleted task keeps the row, so Metorite
@@ -412,8 +415,9 @@ and `routes/projects/task_vectors.py`, all in
    follows a rename, and it never reads a name that another repo now holds.
 8. The cursor never passes a capped, skipped or failed issue. The updates of
    later issues still apply.
-9. A turn from off to on, or a new installation, sets a new opt-in time and
-   admin, and clears the cursor. A save of a repo that is on keeps them.
+9. A turn from off to on, or a new installation, starts a new opt-in. It
+   sets the time and the admin again, and clears the cursor. A save of a repo
+   that is on keeps them.
 10. The opt-in list gives the suggested projects for each repo. A project that
     the caller cannot open shows nowhere.
 11. The new routes have no chat parity row, because no screen sends them yet.

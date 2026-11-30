@@ -6,7 +6,8 @@
 --       `pm_github_repos` holds the opt-in of one repository of the GitHub
 --       App installation: the repo id, the installation id, the full name,
 --       the switch with its time and admin, the intake project, the linked
---       project (SF-7a) and the cursor of the reconcile poll.
+--       project (SF-7a), the cursor of the reconcile poll and the second
+--       opt-in of SF-8 (`writeback_enabled`, which SF-7 does not use).
 --       `pm_github_issues` holds one row for each issue that became a task:
 --       the task, the last `updated_at` and state of GitHub, the hash of the
 --       last issue text seen, the hash of the text last written to the task,
@@ -48,6 +49,9 @@ CREATE TABLE IF NOT EXISTS pm_github_repos (
     enabled_at         TIMESTAMPTZ NULL,
     -- The admin who turned the repo on. The vector job can bill this member.
     enabled_by         TEXT NULL,
+    -- The second opt-in, of SF-8 (task 4315): write-back. SF-7 never reads
+    -- or writes it. A NULL reads as off.
+    writeback_enabled  BOOLEAN DEFAULT false,
     intake_project_id  UUID NULL
                        REFERENCES pm_projects (id) ON DELETE SET NULL,
     -- SF-7a (§4.2.1). One project links to one repo at most.

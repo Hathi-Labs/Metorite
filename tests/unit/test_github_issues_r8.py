@@ -24,7 +24,9 @@ The seven "Done when" facts of §4.2, and the tests that prove each:
 7. ``test_f7_*``: the opt-in route.
 
 R7, the mutations. Each one was run by hand on 2026-11-30, turned the named
-test red, and was undone:
+test red, and was undone. M4 stayed green at first, so its test got the
+assert between the two replays. M8 needs both halves: with the lock alone
+removed, the claim still holds and the test stays green.
 
 * M1 ``_REPO_LOCK_SQL`` loses ``AND issues_enabled`` ->
   ``test_f1_a_repo_with_no_opt_in_writes_nothing``.
@@ -51,6 +53,24 @@ test red, and was undone:
   ``test_f3_the_database_refuses_a_row_of_another_org``.
 * M12 ``read_state`` drops the GitHub payer ->
   ``test_f4_the_vector_job_bills_the_admin_who_opted_in``.
+* M13 the PUT loses ``_REQUIRE_MANAGE`` ->
+  ``test_f7_a_member_without_manage_is_refused``.
+* M14 ``parse_issue`` keeps a pull request ->
+  ``test_f1_a_pull_request_and_an_unhandled_action_write_nothing``.
+* M15 ``_update`` writes into an archived or sealed project ->
+  ``test_f4_an_archived_or_sealed_project_takes_no_write``.
+* M16 ``_repo_out`` shows each project id ->
+  ``test_f7_the_list_merges_the_settings_and_suggests``.
+* M17 a deferred issue does not hold the cursor ->
+  ``test_f6_the_cap_holds_both_paths_and_the_cursor``.
+* M18 ``_create`` skips ``intake_refusal`` ->
+  ``test_f2_an_intake_project_that_takes_no_task_is_skipped_not_500``.
+* M19 the task lock joins the status again (``FOR UPDATE OF t``) ->
+  ``test_f4_a_status_move_during_the_apply_is_not_a_delete``.
+* M20 the reconcile reads a repo that the installation does not list ->
+  ``test_f6_a_repo_that_the_installation_dropped_is_not_read``.
+* M21 ``_update`` makes a deleted task again ->
+  ``test_f2_a_deleted_task_never_comes_back``.
 
 Run (real Postgres)::
 
@@ -432,6 +452,12 @@ def test_the_migration_forces_rls_and_replays(world) -> None:
                         "AND relkind = 'r' ORDER BY relname")
     assert [tuple(r) for r in found] == [
         ("pm_github_issues", True, True), ("pm_github_repos", True, True)]
+    # The second opt-in of SF-8 (task 4315): nullable, and off by default.
+    (column,) = g.rows(
+        w.p, "SELECT is_nullable, column_default, data_type "
+             "FROM information_schema.columns WHERE table_name = 'pm_github_repos' "
+             "AND column_name = 'writeback_enabled'")
+    assert tuple(column) == ("YES", "false", "boolean")
 
 
 # ── 1. Off means nothing ────────────────────────────────────────────────────
@@ -837,6 +863,7 @@ def test_f4_a_replay_of_an_earlier_event_of_the_same_second_changes_nothing(
     send(w, "edited", second)
     assert the_task(w).title == "Second"
     send(w, "edited", first)
+    assert the_task(w).title == "Second", "a replay of the earlier event wrote"
     send(w, "edited", second)
     assert the_task(w).title == "Second" and notes(w, task.id) == []
 
