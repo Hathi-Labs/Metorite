@@ -963,6 +963,8 @@ _PROJECTS_AUTHORITY_WORDS = (
     # SP-8a: the contract of an epic.
     "epic contract", "contract of the epic", "contract of this epic",
     "acceptance checks",
+    # WS-SF SF-2: is a report a known task (find_similar_tasks).
+    "known bug", "known issue", "reported before", "seen this bug",
 )
 
 #: The words of the cycles pack (WS-39 SP-5a). A bare "cycle" is out: a billing
@@ -1813,7 +1815,7 @@ PACKS: dict[str, Pack] = {
     # on wherever the core pack is on (FOLLOWS).
     "projects-authority": Pack(
         slug="projects-authority",
-        when="Load for questions that agents ask the member (list or answer), a project's authority page, a project update or an epic contract.",
+        when="Load for questions that agents ask the member (list or answer), a project's authority page, a project update, an epic contract, or whether a report is a known bug.",
         rules=_PROJECTS_AUTHORITY_RULES,
         words=_PROJECTS_AUTHORITY_WORDS,
         replaces_core="projects",

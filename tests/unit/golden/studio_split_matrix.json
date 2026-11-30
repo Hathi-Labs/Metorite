@@ -1526,7 +1526,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -1576,7 +1575,7 @@
    ],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": []
   },
   "studio_with_projects_reminders_and_a_named_skill|held=on": {
@@ -1590,7 +1589,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -1652,7 +1650,7 @@
    ],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": [
     "projects-assistant"
    ]
@@ -1668,7 +1666,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -1725,7 +1722,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": [
     "projects-assistant"
    ]
@@ -1741,7 +1738,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -1801,7 +1797,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3748,7 +3744,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -3799,7 +3794,7 @@
     "skill-weekly-digest"
    ],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": []
   },
   "studio_with_projects_reminders_and_a_named_skill|held=on": {
@@ -3814,7 +3809,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -3877,7 +3871,7 @@
     "skill-weekly-digest"
    ],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3894,7 +3888,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -3943,7 +3936,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": []
   },
   "studio_with_projects_reminders|held=on": {
@@ -3958,7 +3951,6 @@
     "capture_intake",
     "create_area",
     "delete_area",
-    "find_similar_tasks",
     "intake_queue",
     "list_reminders",
     "mark_notifications_read",
@@ -4019,7 +4011,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 100,
+   "tools": 99,
    "via_loader": [
     "projects-assistant"
    ]

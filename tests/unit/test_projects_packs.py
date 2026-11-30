@@ -77,9 +77,9 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: SW-43c added change_agent_answer to plan, beside waiting_agent_requests. It takes
 #: the last room of plan in the sticky-pack case (a 27th tool fails
 #: test_the_step_aside_moves_the_sticky_pack_that_the_member_did_not_name).
-#: WS-SF SF-2 added find_similar_tasks to reminders, beside the intake tools.
+#: WS-SF SF-2 added find_similar_tasks to authority, the smallest Projects pack.
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 22,
-         "projects-reminders": 20, "projects-reports": 11, "projects-authority": 9,
+         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 10,
          "projects-cycles": 6}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
@@ -1545,8 +1545,6 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
     organising = {"capture_intake", "intake_queue", "triage_intake", "create_area",
                   "delete_area", "rename_area", "my_areas", "my_contexts",
                   "notifications", "mark_notifications_read"}  # PJP-2: moved from structure
-    # WS-SF SF-2: the read of similar tasks sits beside the intake tools.
-    organising.add("find_similar_tasks")
     # WS-39 LP-1a: the two tools of a project update sit with the authority page.
     authority = {"pin_authority", "project_authorities", "unpin_authority",
                  "list_project_updates", "post_project_update", "delete_project_update"}
@@ -1554,7 +1552,8 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
     assert not organising & set(_family("projects-structure"))
     # SP-8a: the contract of an epic joins the authority pack.
     assert set(_family("projects-authority")) == authority | {
-        "set_epic_contract", "agent_questions", "answer_agent_question"}  # WS-55 EA-18d
+        "set_epic_contract", "agent_questions", "answer_agent_question",  # WS-55 EA-18d
+        "find_similar_tasks"}  # WS-SF SF-2
     cycles = {"list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle",
               "close_cycle"}  # WS-39 SP-5a: the cycles of a project have their own pack
     assert set(_family("projects-cycles")) == cycles
