@@ -32,7 +32,7 @@ const MAX_BYTES = 40_000_000
 export const DISPOSITIONS = [
   'review or Done (set_task_status, then finish_agent_run)',
   'a question with ask_on_task',
-  'a park (post_agent_activity with waiting on ci, or with wake_on). A wait on review or agent is not a park',
+  'a park on CI (post_agent_activity with waiting)',
   'release_task, with a handoff',
 ]
 

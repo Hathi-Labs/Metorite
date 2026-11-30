@@ -220,7 +220,3 @@ test('a replayed claim that was never finished stays open', () => {
 test('a new claim of the same task after a finish has a new id and stays open', () => {
   assert.equal(openClaims([...claim(), ...call('finish_agent_run', { run_id: R }), ...claim()]).length, 1)
 })
-test('the message names the park rule', () => {
-  const m = message([{ task_id: T, run_id: R }])
-  for (const w of ['waiting on ci', 'wake_on', 'review or agent is not a park']) assert.ok(m.includes(w), w)
-})
