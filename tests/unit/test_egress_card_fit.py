@@ -372,3 +372,22 @@ async def test_f5_a_positional_argument_runs_nothing(monkeypatch: pytest.MonkeyP
         release_tenant(token)
     assert out == _refused("web_search") and HIDDEN not in out
     assert web.contexts == [] and REACHED == []
+
+
+def test_a_literal_escape_text_never_reads_as_the_hidden_character() -> None:
+    """The view escapes the backslash of a raw value. So the typed text
+    ``\\u200b`` and a real zero-width space give two different views."""
+    literal = egress.egress_call_view("fetch_page", {"url": "x\\u200by"}, 4000)
+    hidden = egress.egress_call_view("fetch_page", {"url": "x​y"}, 4000)
+    assert literal is not None and hidden is not None
+    assert literal != hidden
+
+
+def test_one_address_with_a_comma_never_reads_as_two() -> None:
+    """A list item that holds a comma shows as JSON, so the card never draws
+    one recipient as two."""
+    one = egress.egress_call_view("send_email", {"to": ["a@x.test, b@x.test"]}, 4000)
+    two = egress.egress_call_view("send_email", {"to": ["a@x.test", "b@x.test"]}, 4000)
+    assert one is not None and two is not None
+    assert one != two
+    assert '["a@x.test, b@x.test"]' in one
