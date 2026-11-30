@@ -13134,9 +13134,9 @@ project, so its slices take no `Rung N` tag.
 | Step | What a person can do after it | Slices (task) | Demo task |
 |---|---|---|---|
 | **0** Repair | The Leads board obeys its search. The phone sort works | UX-1 (4598), and the sort part of UX-2 (4599) | none |
-| **1** Find fast | Filter, save a view, see its count, move with the keys | UX-1, UX-2 (4599), UI-1a (4600), UI-3 (3707), X9 (4601) | 4604 |
+| **1** Find fast | Filter, save a view, see its count, move with the keys | UX-2 (4599), UI-1a (4600), UI-3 (3707), X9 (4601) | 4604 |
 | **2** Filter by anything | Filter by any field and operator, from a sidebar | Q34-4b (3711), UI-1 (3705), UI-2 (3706) | 3704 |
-| **3** Work the deal | Related lists, timeline filters, a shaped board, a phone | UI-4 (3708), UI-5 (3709), U17b (1318), X8b (4602), X10 (4603) | 4605 |
+| **3** Work the deal | Related lists, a shaped board, a clear save, a phone | UI-4 (3708), UI-5 (3709), U17b (1318), X8b (4602), X10 (4603) | 4605 |
 
 **Later, one line each.**
 
@@ -13156,16 +13156,18 @@ The letters point to §21.5.
 | # | Gap | What the others do | What we do today | Slice |
 |---|---|---|---|---|
 | 1 | The Leads board drops search and "Converted" | Filters apply on a board (H4) | `loadLeadBoard` sends neither | UX-1 |
-| 2 | Filters take one value and a few shapes | Text, number, date and empty operators (Z1, H1, O1) | One value, equals, and a date from and to | UI-1a, UI-1, UI-2 |
+| 2 | Filters take one value and a few shapes | Text, number, date and empty operators (Z1, H1). Operators by field type (O1) | One value, equals, and a date from and to | UI-1a, UI-1, UI-2 |
 | 3 | A saved view shows no count | Not verified | Chips with save, share and delete | UI-3 |
 | 4 | An empty list gives no way out | Not verified | One grey line | UX-2 |
-| 5 | Sort has two faults, and mail and phone are plain text | Header sort (Z1), call and mail on a phone (H7) | "Default order" does nothing on a phone | UX-2 |
+| 5 | Sort has two faults, and fixed mail and phone cells are plain text | Header sort (Z1), call and mail on a phone (H7) | "Default order" does nothing on a phone | UX-2 |
 | 6 | A list has no row cursor | Shortcut hints and a command key (O3, H5) | `j` and `k` work inside a record only | X9 |
-| 7 | A related list has no "View all" | Association cards (H8) | Counts and "Showing 5 of 12" | UI-4, UI-5 |
-| 8 | A board cannot be shaped | Card fields and folded stages (H4, O5) | Lane counts, sort and hide empty stages | X8b |
-| 9 | A phone board shows narrow lanes | Synced views and call actions (H7) | Two-line cards and a filter sheet | X10 |
+| 7 | A related list has no "View all" | Association cards (H8) | Counts and "Showing 50 of 73" | UI-4 |
+| 8 | A board cannot be shaped | Card fields (H4), folded stages (O5) | Lane counts. The Deals board also sorts cards and hides empty stages | X8b |
+| 9 | A phone board has no lane picker | Synced views and call actions (H7) | The phone list has two-line cards and a filter sheet | X10 |
 | 10 | No bulk change | Mass update and bulk edit (Z1, H3) | No row selection | Later (2735) |
 | 11 | No activities screen | Activities on a card and a list (O2) | The next activity shows on a card | Later (CRM-X5) |
+
+UI-5 and U17b close no gap of this table. They finish older slices.
 
 ### 21.3 The slices
 
@@ -13174,36 +13176,52 @@ review. A fence file below is new unless the row says so.
 
 | Slice | Task | Tier | Done when | Fence |
 |---|---|---|---|---|
-| **CRM-UX-1** Leads board | 4598 | LOW | Each lead lane request carries the search and "Converted". A lane reads past 50 leads | `crmLeadBoard.test.ts` |
-| **CRM-UX-2** List polish | 4599 | LOW | An empty list offers a way out. "Default order" clears the sort. Deals sort by owner. Mail and phone cells are links | `crmListPolish.test.ts` |
+| **CRM-UX-1** Leads board | 4598 | LOW | The Leads board draws the search box. Each lead lane request carries the search and "Converted". A lane reads past 50 leads | `crmLeadBoard.test.ts` |
+| **CRM-UX-2** List polish | 4599 | LOW | An empty list offers a way out. "Default order" clears the sort. Deals sort by owner. Fixed mail and phone cells are links, as custom ones are | `crmListPolish.test.ts` |
 | **CRM-UI-1a** Filter editors | 4600 | STANDARD | A member picks several picklist values. A date preset fills both ends | `crmUI1a.test.ts` |
 | **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
-| **CRM-X9** Keyboard | 4601 | LOW | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
-| **CRM-Q34-4b** One filter builder | 3711 | STANDARD | The task states the acceptance. UI-1 needs it for number and date operators on a core list | The task names it |
+| **CRM-X9** Keyboard | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
+| **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a core list goes through the one filter builder. It is part of SEM-1b (`semantic_model.md`) | The task names it |
 | **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
-| **CRM-UI-5** Timeline filters | 3709 | STANDARD | The slice adds only what the timeline lacks today | `crmUI5.test.ts` |
+| **CRM-UI-5** Timeline and related filters | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
-| **CRM-X10** Phone | 4603 | STANDARD | One lane with a picker, a stage move with no drag, and "Log this call" | `crmX10.test.ts` |
+| **CRM-X10** Phone | 4603 | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
-no gateway code. Then build UI-3 and X9. Build 3711 before the number and date
-operators of 3705.
+no gateway code. Then build UI-3 and X9.
+
+**The gateway limit of step 2.** A core list takes only equals, "one of" and the
+date ranges today. Each other operator needs gateway work, so build 3711 before
+3705. Task 3711 covers `custom.<key>` only. An operator on a fixed column needs
+its own gateway change, and no task holds it yet. The module lists already take
+the operator words.
+
+**What this table changes in section 19.2.**
+
+- CRM-X8: UI-1a takes several picklist values. UX-1 takes "Load more" in a lead
+  lane. The choice of lane sum stays open in section 19.2.
+- CRM-X9: the keys that compose in the sheet stay open in section 19.2.
+- CRM-X10: the phone list cards are built. X10 keeps the composer.
+- CRM-U4: UX-2 takes the empty state of the list. The skeletons stay in CRM-U4.
 
 ### 21.4 Rules for each slice
 
 1. Use the shared parts: `src/lib/savedViews/`, `ViewChips`, `filterModel`,
    `EmptyState`, `statusAccent` and the controls in `src/components/ui/`.
 2. AI Studio also imports `src/lib/filterModel.ts`. Add a function, and keep
-   `setCustom` as it is.
+   `setCustom` as it is, because the CRM and its test use it.
 3. The CRM chat tools are outside this plan (task 3957 and wave P-3,
    task 3678).
 4. Two tasks touch the same screens. Task 4593 captures and repairs them.
    Task 2045 changes the Leads board.
-5. The CRM board uses its own drag code. A slice that changes drag moves it to
-   `src/lib/boardDrop.ts`.
+5. The CRM board uses its own drag code. CRM-U3 owns the move to
+   `src/lib/boardDrop.ts`. A slice that changes drag does that move first.
+6. Projects has a shortcut sheet,
+   `src/app/projects/components/ShortcutsSheet.tsx`. X9 moves it to a shared
+   place, and it adds no second sheet.
 
 **Owner question UX-Q7.** The first click on a name column sorts Z to A today,
 on purpose, and a test pins it. Should a text column start A to Z?
@@ -13230,4 +13248,5 @@ search result only. Each was read on 2026-11-30.
 | O5 | Search | https://www.odoo.com/documentation/19.0/applications/essentials/stages.html |
 
 **Not verified.** Empty states and onboarding in all three products. Mobile in
-Zoho and Odoo. The record page of Odoo.
+Zoho and Odoo. The record page of Odoo. A second read of Z1 failed, so the Z1
+claims rest on one read.
