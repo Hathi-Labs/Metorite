@@ -228,6 +228,10 @@ TASK_TABLES_IGNORED: dict[str, str] = {
     "pm_task_vectors": "the task.embed job writes it, never a member, and it holds a vector with no text",
     # SF-3b (task 4384). The align.triage job is the one writer of the triage rows.
     "pm_alignment_findings": "the align.triage job writes it, never a member, and it holds keys and closed words with no text",
+    # SW-108b-1 (task 4152). `agent_runs.dispatch_task` is the one insert.
+    "pm_agent_dispatches": (
+        "A dispatch record is display data and holds no member work. The lane run that takes"
+        " the task is in pm_agent_runs, and rule 2 reads that table."),
 }
 
 
