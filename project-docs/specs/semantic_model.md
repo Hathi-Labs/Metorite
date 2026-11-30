@@ -53,8 +53,9 @@ So rungs 1 and 2 are ACTIVE. The
 slices of rung 3 that need no D-CSY answer are ACTIVE too. SEM-14 is ACTIVE
 since D-CSY-1 is yes. SEM-14 still waits for CSY-1 (task 3400, merged) to be used. Verified against `origin/main` at `f4c6ff08f`
 (2026-11-18). The SEM-13c anchors of §10.8 were checked at `e310a67d17`
-(2026-11-30). The design of §10.9 read its SEM-18 anchors at `f97f222228`
 (2026-11-30).
+
+The design of §10.9 read its SEM-18 anchors at `f97f222228` (2026-11-30).
 
 **Names.** The workstream is **WS-SEM**, and its slice prefix is **SEM-n**.
 Neither name occurred on `main` before this spec (R2). This spec takes no
@@ -666,11 +667,11 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-13c** | 3 | The scripted profiler eval (task 3837): **review gap 5**, with synthetic servers, split into a tune set and a sealed held-out set, with a committed baseline. No model arm and no live eval. The scope and the checks are in §10.8 | `evals/semantic/profiler/` (new), `tests/unit/test_profiler_eval_scripted.py` (new) | LOW (eval only). An edit under `apps/services/`, under `packages/` or of `splits.py` or `compare.py` makes it HIGH, and the build stops | none | `test_profiler_eval_scripted.py`. It reuses `splits.py` and `compare.py` of task 3649, which are on `main` since `8e421b4abb` (PR 2589) | SEM-13b |
 | **SEM-13d** (task 4508) | 3 | A map from a normalised key of the body back to the source field. **Not ready: it needs a design section first.** The raw name has no place in the body today (§10.4), and a raw name can hold a figure that §10.5 drops (rule 6). The design says where the map lives, what reads it (SEM-15 or the read tool) and its fence | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-13c |
 | **SEM-13e** (task 4509) | 3 | The trigger: step 0 of §4.2 (connect, a changed tool list, a week, "Read it again"). **Not ready: it needs a design section first**, because the gateway has no handler of a changed tool list. Its notes from the earlier reviews: the caller retries with a backoff after `stopped:limited`. It compares the digest with the LATEST draft too, or reuses the `ai` section of that draft, else each rerun with no approved version spends again. It does not retry at once after `refused:model:*`. A `failed:*` run spent nothing, and a retry after `stopped:*` spends nothing. Two sources can give one entity name, and their records merge (`invoices` and `list-invoices`). SEM-13e or SEM-15 owns that merged or repeated draft. The demo of task 4166 needs this slice and SEM-15 | to design | HIGH (third-party data, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design: a fence that a rerun spends nothing | SEM-13b |
-| **SEM-14** | 3 | The model's summary is one input of `server_brief`, with its own header and cap, stable for a version | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
-| **SEM-15** | 3 | An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
+| **SEM-14** | 3 | The model's summary is one input of `server_brief`, with its own header and cap, stable for a version. It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
+| **SEM-15** | 3 | An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
 | **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409), the repair of `records` (task 4573, §10.9) |
 | **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550), the repair of `records` (task 4573, §10.9) |
-| **SEM-18** (task 4184) | 3 | **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
+| **SEM-18** (task 4184) | 3 | **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
 | **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). It holds under the owner's option A and option B of task 4184, says so, and does not decide option C | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
 | **SEM-18b** | 3 | The profile of an API connection. A template row can mark itself a shape read (`api_connections.md` §2.1, "Operations"). Today the profiler refuses an API connection, because `_server_of` takes only an `mcp:` row. This row profiles the shape reads of an API template with no member, with the shape of §10.5 and the figures of §10.9. **Not ready: it needs a design section first**: the no-member entry for an API op, its caps and its approvals | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-18, and the API op read of `api_connections.md` §2.3 |
 | **SEM-19** (task 4185) | 3 | **Waits on the owner's answer on task 4184 (option A, B or C).** This row as written needs a count in SQL, and the product has no outside SQL connection (§10.9). Joins that the data confirms. The profiler proposes a join from the keys and the names, and keeps it only when a count in SQL shows that the keys overlap above a floor. A join that the data does not confirm stays a question for the admin, never a part of the model | `gateway/connections/profiler.py`, `profiler_decide.py` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join with a full overlap is kept, and a join of two unrelated columns is dropped | SEM-18, and the owner's answer on task 4184 |
@@ -730,8 +731,8 @@ in the wrong section, and refuses a key that is not in the table.
 
 | Section | Part (§3.2) | Body key | Keys of one item | Header (§3.3 point 6) |
 |---|---|---|---|---|
-| `code` | Entity | `entities` | `key`, `label`, `records`, `first_date`, `last_date` | "Metorite's notes" |
-| `code` | Field, dimension, options, value lookup, tax mark (evidence) | `fields` | `entity`, `key`, `label`, `type`, `fill`, `grain`, `options`, `lookup`, `tax` | "Metorite's notes" |
+| `code` | Entity | `entities` | `key`, `label`, `records`, `first_date`, `last_date`, and `sample` of SEM-18 (§10.9) | "Metorite's notes" |
+| `code` | Field, dimension, options, value lookup, tax mark (evidence) | `fields` | `entity`, `key`, `label`, `type`, `fill`, `grain`, `options`, `lookup`, `tax`, and `distinct`, `len_min`, `len_max` and `patterns` of SEM-18 (§10.9) | "Metorite's notes" |
 | `code` | Join | `joins` | the keys of `_JOIN_KEYS` in `crm_sync/catalogue.py` | "Metorite's notes" |
 | `ai` | Purpose of an entity, meaning and unit of a field, tax mark | `entities`, `fields` | `entity`, `key`, one closed word for each choice, and `text` that code built from those words | "Metorite's notes" |
 | `admin` | Measure | `measures` | the keys of `_MEASURE_KEYS` | the admin's header |
@@ -1749,10 +1750,20 @@ key, as it does today.
 |---|---|---|---|
 | `code.entities` | `sample` | integer. The profiler writes it only at 5 or more | The count of the distinct records of the entity that the run read. It marks each figure of the fields of that entity as a sample figure, and it keeps the size of the sample |
 | `code.fields` | `fill` | number from 0 to 1, rounded to 2 places | The share of the `sample` records in which the field is not null. The key exists in §10.4 today, and this slice gives it a value |
-| `code.fields` | `distinct` | integer from 1 to `sample` | The count of distinct values that are not null |
+| `code.fields` | `distinct` | integer from 5 to `sample` | The count of distinct values that are not null. The profiler writes it only at 5 or more |
 | `code.fields` | `len_min` | integer, 1 or more | The shortest length of a text value of a length word (below) |
 | `code.fields` | `len_max` | integer, at least `len_min` | The longest length of a text value of a length word |
 | `code.fields` | `patterns` | list of 1 to 3 objects | Each object has exactly the keys `word` (a word of `PATTERN_WORDS`) and `share` (a number from 0 to 1, rounded to 2 places). A `share` is the share of the values that are not null with that word |
+
+**The rounding.** Each share (`fill` and each `share` of `patterns`) is the
+Python `round(x, 2)` of the exact ratio, a `float` of two counts. So 7 of 8
+gives 0.88, and 1 of 8 gives 0.12, because `round` keeps the even digit at a
+tie.
+
+**One list of the figure keys.** `catalogue.py` exports `FIGURE_KEYS`, a
+frozenset of the six keys of the table above: `sample`, `fill`, `distinct`,
+`len_min`, `len_max` and `patterns`. Each reader that must leave out the
+figures (SEM-14, SEM-15) reads this one list, and keeps no copy.
 
 `len_min` and `len_max` come together, or neither comes. `patterns` holds the
 three words with the largest shares, then the first words in the order of
@@ -1783,6 +1794,22 @@ A length exists only for a text value whose pattern word is in
 `LENGTH_WORDS`. A number, a date, a boolean, a list and an object have no
 length.
 
+**The digit rule.** A text value that holds a digit gives no length, unless
+its word is `email` or `web_link`. An amount can read as `code` (`12.5k`,
+`1.2M`, `USD-5000`, `INR-50000`) or as `text` (`5 lakh`, `5,000 only`). Its
+length would tell the size of the amount, so the digit rule leaves it out.
+The value still counts for `fill`, `distinct` and `patterns`.
+
+**A field that names a secret.** A field whose key holds a word of
+`_SECRET_WORDS` (in any case, as `_key_problem` reads a key name) gets `fill`
+only. So a field such as `api_token` or `password` gets no `distinct`, no
+length and no `patterns`.
+
+`_key_problem` reads the names of the keys of a mapping only. So such a field
+key reaches the body. Without this rule, its figures would tell the length
+and the kind of characters of a secret. A field such as `website_url` gets
+`fill` only too. This is a choice of this design.
+
 **The closed pattern words.** `PATTERN_WORDS` holds ten words, in this order:
 `boolean`, `number`, `date`, `email`, `web_link`, `code`, `word`, `text`,
 `list` and `object`. `LENGTH_WORDS` holds `email`, `web_link`, `code`, `word`
@@ -1804,9 +1831,10 @@ The first test that passes wins:
 | 10 | A text that fully matches `[^\W\d_]+`: letters of any script, with no space, digit or mark | `word` |
 | 11 | Each other text, and each other value | `text` |
 
-The test of order 6 comes before `code`, so an amount in text, a phone number
-and a date in another format read as `number`. A `number` value has no length,
-so a length never tells the size of an amount. `catalogue.has_money_mark` is
+The test of order 6 comes before `code`, so a plain amount, a phone number
+and a date in another format read as `number`. An amount in other words can
+read as `code` or `text`. The digit rule above gives it no length.
+`catalogue.has_money_mark` is
 the one new public function in `catalogue.py`. It returns
 `_MONEY.search(value) is not None`. So the money rule stays in one place.
 
@@ -1817,13 +1845,18 @@ the one new public function in `catalogue.py`. It returns
 |---|---|
 | The entity has fewer than 5 distinct records | No `sample` on the entity, and no figure on any of its fields. `records`, `first_date` and `last_date` stay as today |
 | The entity has 5 or more. The field has fewer than 5 values that are not null | `sample` on the entity, and `fill` only on the field |
-| The field has 5 or more values that are not null | `fill`, `distinct` and `patterns` |
-| The field also has 5 or more text values of a length word, and 5 or more distinct values among them | `len_min` and `len_max` over those values too |
+| The field has 5 or more values that are not null | `fill` and `patterns`, and `distinct` when the count of distinct values is 5 or more |
+| The field also has 5 or more text values that give a length, and 5 or more distinct values among them | `len_min` and `len_max` over those values too |
+| The key of the field holds a word of `_SECRET_WORDS` | `fill` only, at any count |
+
+A text value "gives a length" when its word is in `LENGTH_WORDS` and the
+digit rule does not leave it out.
 
 The reason for 5 is this. With fewer records, a share or a length describes
 one or two records. An admin who knows those records can then match a figure
 to one record. With 5 distinct text values, the shortest and the longest
-length each belong to one of 5 or more values, and nobody can tell which.
+length each belong to one of 5 or more values. The figure alone does not say
+which record holds it. A reader who can open the records can still find it.
 
 5 is a common floor for a small cell in published statistics. It keeps the
 figures for a short list, since one read gives at most 50 records. The number
@@ -1837,8 +1870,13 @@ wrapper and its tool (§10.5). The figures merge over all of those records:
 - The run keeps, for each entity, a set of the SHA-256 of the canonical JSON
   of each record (sorted keys, the separators `,` and `:`). A record whose
   hash is already in the set adds nothing. So a record that two reads return
-  counts once, and `sample` counts distinct records. A table row counts as
-  the object from each column name to its cell.
+  counts once, and `sample` counts distinct records.
+- A table row counts as the object from each column name to its cell. Only
+  a column whose name is a `str` is part of that object. A column with
+  another name adds nothing to the hash. A column that `_table` leaves out
+  (a type with a figure) stays part of the hash. So two rows that differ only
+  in that column count as two records. It gets no figure, because it is no
+  field. This is a choice of this design.
 - The run keeps, for each field, a set of the SHA-256 of the canonical JSON
   of each value that is not null. A text counts after `str.strip()`, and the
   case of its letters stays. `distinct` is the size of that set.
@@ -1861,20 +1899,38 @@ length or a closed word, and code computes it. This design checks these cases:
 - **One record.** It is under the floor, so no figure exists. Only the shape
   of §10.5 stays.
 - **Two records.** The same holds: under the floor, no figure.
-- **A column with one distinct value.** It gets `fill`, `distinct` 1 and its
-  pattern word, such as `email`. It gets no length, because a length needs 5
-  distinct values. So the draft says "the same email in each filled record".
-  It does not say which email or how long it is.
+- **A column with one distinct value.** It gets `fill` and its pattern word,
+  such as `email`. It gets no `distinct`, because `distinct` needs 5 or more,
+  and so it gets no length. So the draft says "fewer than 5 distinct values",
+  never "one value". A reader who knows one value cannot learn from the draft
+  that every sampled record holds it. This suppression is a choice of this
+  design.
 - **A distinct count over personal data.** A count of 47 distinct emails in 50
   records says that some records share an email. It does not say which email or
   which records. A count tells the size of a set, never a member of it.
-- **An amount, a phone number or a date in text.** It reads as `number` or
-  `date`, so it has no length. A length would tell the size of an amount.
+- **An amount, a phone number or a date in text.** It reads as `number`,
+  `date`, `code` or `text`. It has no length in each case. The digit rule
+  leaves out each text with a digit that is not an `email` or a `web_link`. So `12.5k`, `USD-5000` and `5 lakh` give no length.
+- **A secret.** A field whose key names a secret, such as `api_token`, gets
+  `fill` only.
 - **A value such as `yes` and `no` in text.** `distinct` is 2, under 5, so no
   length exists.
 
-The figures can still change from one version to the next. A new record can
-move `len_max` between two drafts. That tells a length, never a value.
+**Who reads the figures.** The admin of the SEM-16 panel reads them: a
+holder of `integrations:manage` (D-SEM-4). That admin is not always the
+person whose account the connection reads through (D98). So the admin cannot
+always open those records in the source. §3.3 point 2 makes no promise for a
+connection that a reader never learns a value of a record that they cannot
+open. This design keeps that limit, and it keeps each figure away from a
+value.
+
+**An accepted residual.** Two drafts can differ by one new record. Their
+figures then tell the `fill`, the pattern word and the length range that
+the one record adds. The change can also tell whether its value is new, when
+`distinct` was already written. That tells shape, never a value.
+
+A suppression would need a compare with each older version, which is not
+cheap. So this design accepts this residual. This is a choice of this design.
 
 A figure can also be a lower bound. A record over `MAX_KEYS` (100) keys loses
 its last keys, and a result over `MAX_NODES` (10,000) values gets `None` in
@@ -1892,14 +1948,28 @@ item, and a body holds at most `PART_ITEMS_MAX` (1000) fields. So a body can
 pass the size cap `BODY_BYTES_MAX` (262144) without its figures, and fail with
 them.
 
-`_write` checks this after the check of the approved hash and
-before the decide step. When the body with figures fails `_fits` and the body
-without figures passes, the run saves the body without figures. It logs
-`connections.profiler.figures_dropped`, with counts only. Else the run keeps
-the body with figures, and the writer refuses it as it does today.
+`_write` runs these steps, in this order:
+
+1. After the check of the approved hash, and before the decide step, it
+   checks the code body with figures. When it fails `_fits` and the body
+   without figures passes, the run goes on with the body without figures.
+2. The decide step runs on the code body of step 1.
+3. The code body of step 1 with the `ai` items can fail `_fits`. Then the
+   run drops the figures first, and keeps the `ai` items. When that body
+   passes, the run saves it.
+4. Else the run saves the code body of step 1 with an empty `ai` section.
+   The reason is `ai_dropped`, as today. When that body fails too, the
+   writer refuses it as today.
+
+Each drop of the figures logs one event,
+`connections.profiler.figures_dropped`, with counts only and a closed
+`cause`. The cause is `shape` when `shape_only` refuses the body with
+figures. Else it is `size`, when only the cap `BODY_BYTES_MAX` refuses it.
 
 `Profile` gets one field, `figures`: the count of field items that carry a
-figure in the saved body. It is 0 when the run dropped them.
+figure in the saved body. It is 0 when the run dropped them. It is 0 for
+each outcome that saves no row too: `same`, `refused:model:*`, `stopped:*`,
+`failed:*` and `empty`.
 
 **`shape_hash`.** The figures stay out of `shape_hash`. `_Shape.reduced` keeps
 the key and the type of each field and nothing else, and SEM-18 does not
@@ -1916,12 +1986,20 @@ admin approves the draft as today (§10.4, D-SEM-4), and SEM-16 shows the
 figures on the panel. Before the approval, the chat gets nothing new
 (D-SEM-11).
 
+**A later edit of the draft.** `accept_part` runs `shape_only` on the new
+body. An edit that drops the `sample` of an entity, or puts it under 5, makes
+each figure of its fields refuse with `code.fields:floor`.
+
+So this binds SEM-16 and SEM-21. An accept or a certify can change a `code` entity. Then
+it keeps the `sample` of the entity. Else it drops each key of `FIGURE_KEYS`
+from the fields of that entity in the same change.
+
 **No figure goes to a model.** The decide step of §10.7 sends the key and the
 type of each field only (`profiler_decide.state_of`), and decision 6 forbids a
 count. SEM-18 does not change that. No figure goes into a log line, a
 `Profile` field other than the count `figures`, the decide state or a prompt.
-SEM-14 and SEM-15 leave out the keys `sample`, `fill`, `distinct`, `len_min`,
-`len_max` and `patterns` until a design admits them with its own audit. This
+SEM-14 and SEM-15 leave out each key of `catalogue.FIGURE_KEYS` until a
+design admits them with its own audit. This
 binds their audits, and it is advisory until each writes its test.
 
 The reason: a figure goes to the admin and to code (SEM-19, SEM-20). The chat
@@ -1936,11 +2014,16 @@ item. The value checks of an item run before the floor checks, so a `fill` of
 | Case | `shape_only` |
 |---|---|
 | `sample` on an entity that is not a count | Refuses with `code.entities:sample` |
-| `distinct` that is not an integer from 1 to the `sample` of the entity | Refuses with `code.fields:distinct` |
+| `distinct` that is not an integer of 5 or more. With a `sample` on the entity, a `distinct` over that `sample` | Refuses with `code.fields:distinct` |
 | `len_min` without `len_max`, or the reverse. A length that is not an integer of 1 or more. `len_min` over `len_max` | Refuses with `code.fields:length` |
 | `patterns` that is not a list of 1 to 3 objects with exactly `word` and `share`. A word outside `PATTERN_WORDS`. One word twice. A `share` outside 0 to 1 | Refuses with `code.fields:patterns` |
 | Any figure on a field whose entity has no `sample`, or a `sample` under `SAMPLE_FLOOR` | Refuses with `code.fields:floor` |
 | A length on a field with no `distinct`, or with a `distinct` under `SAMPLE_FLOOR` | Refuses with `code.fields:floor` |
+| A figure other than `fill` on a field whose key holds a word of `_SECRET_WORDS` | Refuses with `code.fields:secret` |
+
+When the entity has no `sample`, the `distinct` check has no upper bound. The
+floor row then refuses the field with `code.fields:floor`. So no figure passes
+without a `sample` of 5 or more.
 
 The test body `_good()` of `test_semantic_shape_only.py` holds `fill` 0.9 on
 an entity with no `sample`. So the slice adds `"sample": 50` to that entity,
@@ -1955,6 +2038,22 @@ and it changes nothing else in that case.
 is `CONNECTION_MODEL_ORGS`, and the slice adds none. The profiler has no caller
 until SEM-13e, so no figure reaches a stored row before an owner preview. A
 flag for the figures alone is not needed. This is a choice of this design.
+
+**The pinned fixture.** `test_a_fixture_with_known_values_gives_the_right_figures`
+reads one entity of 10 records. The expected values below follow the rules
+above and `round(x, 2)`:
+
+| Field | Values in the 10 records | Expected figures |
+|---|---|---|
+| `email` | `ana@ex.io`, `bo@ex.io`, `cara@ex.io`, `dev@ex.io`, `eli@ex.io`, `fay@ex.io`, `gus@ex.io`, `hana@ex.io`, one `null` and one text of three spaces | `fill` 0.8, `distinct` 8, `patterns` email 1.0, `len_min` 8, `len_max` 10 |
+| `ref` | `INV-0001` to `INV-0010` | `fill` 1.0, `distinct` 10, `patterns` code 1.0, no length (the digit rule) |
+| `city` | `Pune`, `Delhi`, `Goa`, `Agra`, `Surat`, `Pune`, `Delhi`, `Ravi Kumar`, and no key in two records | `fill` 0.8, `distinct` 6, `patterns` word 0.88 and text 0.12, `len_min` 3, `len_max` 10 |
+| `due` | `₹ 5,000` in each record | `fill` 1.0, `patterns` number 1.0, no `distinct` (1 is under 5), no length |
+| `qty` | the integers 1 to 10 | `fill` 1.0, `distinct` 10, `patterns` number 1.0, no length |
+| `paid` | `true` and `false`, five of each | `fill` 1.0, `patterns` boolean 1.0, no `distinct` (2 is under 5) |
+| `api_token` | ten distinct texts | `fill` 1.0 only |
+
+The entity gets `sample` 10.
 
 **Done when:** the commands of §14 for SEM-18 pass, and each fence of §14
 names its mutation.
@@ -2350,11 +2449,9 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
 - `test_connection_value_profile.py` (new, hermetic, the fake seams of
   `test_connection_profiler.py`):
   - The figures: `test_a_fixture_with_known_values_gives_the_right_figures`.
-    One entity of 10 records holds an email field with one null and one text
-    of spaces, a code field, an amount in text, an integer and a boolean. The
-    test pins `sample`, `fill`, `distinct`, `len_min`, `len_max` and
-    `patterns` of each field. **Mutation:** count a record with no key as
-    filled, and the case fails.
+    It reads the fixture of §10.9 "The pinned fixture" and pins each figure
+    of that table. **Mutation:** count a record with no key as filled, or
+    round a share in another way than `round(x, 2)`, and the case fails.
   - The null rule: `test_null_an_absent_key_and_empty_text_are_null`.
     **Mutation:** drop one of the three cases, and its row fails.
   - The words: `test_each_value_maps_to_one_pattern_word`, with one row for
@@ -2365,12 +2462,19 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
   - The unit: `test_a_length_counts_code_points_after_the_strip`. **Mutation:**
     count UTF-8 bytes, or count before the strip, and the case fails.
   - No length for a number: `test_an_amount_or_a_phone_in_text_gives_no_length`.
-    **Mutation:** add `number` to `LENGTH_WORDS`, and the case fails.
+    Its rows include `₹ 5,000`, `98765-43210`, `12.5k`, `USD-5000` and
+    `5 lakh`, each in 5 or more distinct values. **Mutations:** add `number`
+    to `LENGTH_WORDS`, and the rows of `number` fail. Drop the digit rule,
+    and the rows of `12.5k`, `USD-5000` and `5 lakh` fail.
+  - A secret: `test_a_field_that_names_a_secret_gets_fill_only`. A field
+    `api_token` of ten distinct texts gets `fill` only. **Mutation:** drop the
+    check of `_SECRET_WORDS` on the field key, and the case fails.
   - The floor: `test_an_entity_under_the_floor_has_no_figure` (4 records),
     `test_a_field_under_the_floor_has_fill_only` and
-    `test_a_length_needs_five_distinct_values` (one value, and two values).
-    **Mutation:** set `SAMPLE_FLOOR` to 4, or drop the check of the distinct
-    count for a length, and its case fails.
+    `test_a_length_needs_five_distinct_values` (one value, and two values),
+    and `test_a_distinct_count_under_five_is_not_written`. **Mutation:** set
+    `SAMPLE_FLOOR` to 4, drop the check of the distinct count for a length,
+    or write a `distinct` of 1, and its case fails.
   - The merge: `test_one_record_from_two_reads_counts_once` and
     `test_the_figures_merge_over_the_reads_of_one_entity` (a tool `invoices`
     with a keyed read of `invoices`, and `list-invoices` with
@@ -2391,22 +2495,37 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
     records each state. **Mutation:** copy the whole field item into the
     state, and the case fails.
   - The size: `test_a_body_too_big_with_figures_saves_it_without_them`.
-    `Profile.figures` is 0. **Mutation:** drop the fallback, and the writer
-    refuses the body with `too_big`, so the case fails.
+    `Profile.figures` is 0, and the event has the `cause` `size`.
+    **Mutation:** drop the fallback, and the writer refuses the body with
+    `too_big`, so the case fails.
+  - The cause: `test_a_bad_figure_drops_the_figures_with_cause_shape`. The
+    test makes `pattern_word` give a word outside `PATTERN_WORDS`. The run
+    saves the body without figures, and the event has the `cause` `shape`.
+    **Mutation:** give each drop the `cause` `size`, and the case fails.
+  - The order: `test_the_figures_go_before_the_ai_items`. The code body with
+    figures fits, and with the `ai` items of a fake decide it does not. The
+    run saves the `ai` items with no figure. **Mutation:** drop the `ai` items
+    first, as `ai_dropped` does, and the case fails.
+  - The count: `test_profile_figures_is_zero_with_no_saved_row`. A `same` run
+    and a `refused:model:*` run give `figures` 0. **Mutation:** count the
+    figures before the write, and the case fails.
   - The caps: `test_the_caps_of_section_4_2_hold_with_figures`. A result over
     64 KB gives no figure, and the plan stays cut to 20 calls. **Mutation:**
     compute the figures before the check of the size, and the case fails.
   - One copy: `test_the_gateway_defines_the_pattern_words_once`. A source scan
-    finds `PATTERN_WORDS`, `LENGTH_WORDS`, `SAMPLE_FLOOR` and `_MONEY` defined
-    in `crm_sync/catalogue.py` only. **Mutation:** copy `_MONEY` into
-    `profiler.py`, and the scan fails.
+    finds `PATTERN_WORDS`, `LENGTH_WORDS`, `SAMPLE_FLOOR`, `FIGURE_KEYS` and
+    `_MONEY` defined in `crm_sync/catalogue.py` only. The case pins
+    `FIGURE_KEYS` to the six keys of §10.9. **Mutation:** copy `_MONEY` into
+    `profiler.py`, or drop a key from `FIGURE_KEYS`, and the case fails.
 - `test_semantic_shape_only.py` (extended). `_good()` gets `"sample": 50` on
   its entity. One case for each row of the `shape_only` table of §10.9:
   `test_row_13_sample_is_a_count`, `test_row_13_distinct_is_at_most_the_sample`,
   `test_row_13_a_length_comes_as_a_pair_in_order`,
   `test_row_13_a_pattern_word_is_from_the_closed_list`,
-  `test_row_13_a_figure_needs_its_entity_at_the_floor` and
-  `test_row_13_a_length_needs_five_distinct_values`. **Mutation:** drop the
+  `test_row_13_a_figure_needs_its_entity_at_the_floor`,
+  `test_row_13_a_length_needs_five_distinct_values`,
+  `test_row_13_a_field_that_names_a_secret_holds_fill_only` and
+  `test_row_13_distinct_with_no_sample_is_refused_by_the_floor`. **Mutation:** drop the
   check of one row, and its case fails. Move the floor check before the value
   checks. Then the old case of a `fill` of 1.5 gets `floor`, and it fails.
 - `test_connection_profiler.py`, `test_decide_seam.py`,
