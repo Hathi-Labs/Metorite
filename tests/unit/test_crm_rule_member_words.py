@@ -65,6 +65,51 @@ def test_each_word_of_a_rule_in_any_script_is_the_member_s(
     assert _T.member_said(rule, said) is ok
 
 
+@pytest.mark.parametrize(("rule", "said", "ok"), [
+    # The verifier's probes: a rule of a script with no spaces, split by a
+    # space or a mark, composes words that the member never said in a row.
+    ("不 显示折扣", "价格不断上涨\uff0c显示折扣", False),
+    ("不·显示折扣", "价格不断上涨·显示折扣", False),
+    ("不\u3000显示折扣", "价格不断\u3000显示折扣", False),
+    ("不\u2800显示折扣", "价格不断\u2800显示折扣", False),
+    ("ไม่ แสดงส่วนลด", "ราคาไม่ขึ้น แสดงส่วนลด", False),
+    ("មិន បង្ហាញ", "តម្លៃមិនឡើង បង្ហាញ", False),
+    ("ບໍ່ ສະແດງ", "ລາຄາບໍ່ຂຶ້ນ ສະແດງ", False),
+    # The whole rule, as one piece of the member's words, passes. Spaces and
+    # end punctuation at its two ends do not count.
+    ("不显示折扣。", "请记住\uff1a不显示折扣", True),
+    ("แสดงส่วนลด GST", "บันทึก: แสดงส่วนลด GST.", True),
+    # The piece never starts or ends inside a number or a spaced word.
+    ("แสดงส่วนลด GST", "แสดงส่วนลด GSTX", False),
+    ("12折扣", "112折扣", False),
+    ("12折扣", "规则 12折扣", True),
+])
+def test_a_rule_of_a_script_with_no_spaces_is_one_piece_of_the_member_s_words(
+    rule: str, said: str, ok: bool,
+) -> None:
+    assert _T.member_said(rule, said) is ok
+
+
+@pytest.mark.parametrize(("rule", "said", "ok"), [
+    ("Discount \u0661\u066b\u0665%", "discount 1.5%", True),
+    ("Discount \u0661\u066b\u0665%", "discount 1 5%", False),
+    ("Total \u0661\u066c\u0660\u0660\u0660", "total 1,000", True),
+    ("Total \u0661\u066c\u0660\u0660\u0660", "total 1 000", False),
+])
+def test_the_arabic_decimal_and_thousands_marks_join_a_number(
+    rule: str, said: str, ok: bool,
+) -> None:
+    assert _T.member_said(rule, said) is ok
+
+
+@pytest.mark.parametrize("rule", ["Net of GST\U000e0041\U000e0042",
+                                  "Net of GST\ue000", "Net \U000f0001of GST"])
+def test_a_rule_with_a_tag_or_private_use_character_is_refused(rule: str) -> None:
+    """Each can carry text that the card does not show."""
+    assert _T.member_said(rule, rule) is False
+    assert _T.member_said("Net of GST", "net of GST") is True
+
+
 def test_the_ascii_tokens_are_the_tokens_of_before() -> None:
     """The ASCII rule of before: a number ``[0-9]+(?:[.,][0-9]+)*%?``, a word
     ``[a-z]+``, and "n't" as "not"."""

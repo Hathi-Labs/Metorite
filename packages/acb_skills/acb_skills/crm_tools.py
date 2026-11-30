@@ -4453,9 +4453,11 @@ _RULE_GLUE = frozenset({"a", "an", "the", "of", "to", "in", "on", "and", "or", "
 #: "n't" with a straight or a curly apostrophe (code point 2019).
 _CONTRACTION = re.compile("n['" + chr(0x2019) + "]t" + chr(92) + "b")
 
-#: The marks that join the parts of one number: a decimal point or comma, and
-#: the fraction slash that NFKC makes of "½" (code point 2044).
-_NUMBER_JOINS = frozenset({".", ",", chr(0x2044)})
+#: The marks that join the parts of one number, each with the mark that the
+#: token keeps: a decimal point or comma, the fraction slash (code point
+#: 2044), and the Arabic decimal and thousands marks (066B, 066C).
+_NUMBER_JOINS: dict[str, str] = {".": ".", ",": ",", chr(0x2044): chr(0x2044),
+                                 chr(0x066B): ".", chr(0x066C): ","}
 
 #: The scripts that write a sentence with no space between its words. A run
 #: of letters of one of them is one token that must be in the member's words
@@ -4466,25 +4468,25 @@ _NO_SPACE_SCRIPTS = ("CJK ", "HIRAGANA", "KATAKANA", "THAI ", "LAO ", "KHMER ", 
 
 def _rule_text(text_: str) -> str:
     """*text_* as the guard compares it: NFKC, with each format character
-    gone (a zero-width or bidi mark, a soft hyphen), in case-folded form,
-    with "n't" read as "not". NFKC makes a full-width letter or digit plain.
-    It maps no letter of one script to another, so a Cyrillic letter inside a
-    Latin word stays Cyrillic and the word matches nothing that the member
-    typed in Latin. A number sign that is no plain digit ("²", "½", "Ⅻ")
-    stays as it is, because NFKC would make "10²" read as "102"."""
+    gone (a zero-width or bidi mark, a soft hyphen, a tag character), in
+    case-folded form, with "n't" read as "not". NFKC makes a full-width
+    letter or digit plain. It maps no letter of one script to another, so a
+    Cyrillic letter inside a Latin word stays Cyrillic and matches no Latin
+    word. A number sign that is no plain digit ("²", "½", "Ⅻ") stays as it is,
+    because NFKC would make "10²" read as "102". One pass over the text."""
     import unicodedata
 
-    parts: list[str] = []
+    out: list[str] = []
+    run: list[str] = []
     for c in text_ or "":
         if unicodedata.category(c) in ("No", "Nl"):
-            parts.append(c)
-        elif parts and len(parts[-1]) and unicodedata.category(parts[-1][-1]) not in ("No", "Nl"):
-            parts[-1] += c
+            out.append(unicodedata.normalize("NFKC", "".join(run)))
+            run = []
+            out.append(c)
         else:
-            parts.append(c)
-    folded = "".join(p if len(p) == 1 and unicodedata.category(p) in ("No", "Nl")
-                     else unicodedata.normalize("NFKC", p) for p in parts)
-    folded = "".join(c for c in folded if unicodedata.category(c) != "Cf")
+            run.append(c)
+    out.append(unicodedata.normalize("NFKC", "".join(run)))
+    folded = "".join(c for c in "".join(out) if unicodedata.category(c) != "Cf")
     return _CONTRACTION.sub(" not", folded.casefold())
 
 
@@ -4520,7 +4522,7 @@ def _rule_tokens(text_: str) -> list[str]:
                     i += 1
                 elif (text_[i] in _NUMBER_JOINS and i + 1 < n
                       and unicodedata.category(text_[i + 1]) == "Nd"):
-                    num.append("." if text_[i] == "." else text_[i])
+                    num.append(_NUMBER_JOINS[text_[i]])
                     i += 1
                 else:
                     break
@@ -4541,22 +4543,88 @@ def _rule_tokens(text_: str) -> list[str]:
     return out
 
 
+def _hidden_text(rule: str) -> bool:
+    """True when *rule* holds a tag character (E0000 to E007F) or a private
+    use character. Each can carry text that the card does not show."""
+    import unicodedata
+
+    return any(0xE0000 <= ord(c) <= 0xE007F or unicodedata.category(c) == "Co"
+               for c in rule or "")
+
+
+def _spaced(text_: str) -> str:
+    """*text_* (:func:`_rule_text`) with each run of spaces as one space."""
+    import unicodedata
+
+    out: list[str] = []
+    for c in text_:
+        if unicodedata.category(c)[0] == "Z" or c in "\t\n\r\f\v":
+            if out and out[-1] != " ":
+                out.append(" ")
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def _word_char(c: str) -> bool:
+    """A letter, a mark or a digit of a script that writes spaces."""
+    import unicodedata
+
+    kind = unicodedata.category(c)
+    return (kind[0] in "LM" or kind == "Nd") and not _no_space(c)
+
+
+def _whole_rule_said(rule: str, said: str) -> bool:
+    """The rule of a script with no spaces: the WHOLE rule, after
+    :func:`_rule_text` and one space for each run of spaces, is one piece of
+    the member's words. Only spaces and end punctuation at its two ends do
+    not count. The piece starts and ends at no number and no word of a script
+    that writes spaces, so it is never a part of a longer word or number."""
+    import unicodedata
+
+    text_ = _spaced(_rule_text(rule)).strip(" ")
+    while text_ and unicodedata.category(text_[-1])[0] in "PZ":
+        text_ = text_[:-1].rstrip(" ")
+    while text_ and unicodedata.category(text_[0])[0] in "PZ":
+        text_ = text_[1:].lstrip(" ")
+    if not text_:
+        return False
+    hay = _spaced(_rule_text(said))
+    start = hay.find(text_)
+    while start >= 0:
+        end = start + len(text_)
+        before = hay[start - 1] if start else ""
+        after = hay[end] if end < len(hay) else ""
+        if not (before and _word_char(before) and _word_char(text_[0])) and not (
+                after and _word_char(after) and _word_char(text_[-1])):
+            return True
+        start = hay.find(text_, start + 1)
+    return False
+
+
 def member_said(rule: str, said: str) -> bool:
     """True when the member's own words *said* hold the rule (CRM-Q33 part
-    3, fix round 1): EVERY word and every number of the rule, in any script,
-    except the glue words of :data:`_RULE_GLUE`. So "18%" never passes for
-    "5%", and a rule with a "not" that the member never said never passes.
-    A negation is safe in ONE direction only: a rule that drops a "not" of
-    the member passes this test, and the card that shows the exact stored
-    words is the guard for that. A word of a script with no spaces (Chinese,
-    Japanese, Thai) must be in the member's words as one run."""
+    3, fix round 1, and task 3956).
+
+    A rule with a tag character or a private use character is refused. A
+    rule with any character of a script with no spaces (Chinese, Japanese, Thai,
+    Lao, Khmer, Myanmar, Tibetan) passes only when the whole rule is one
+    piece of the member's words (:func:`_whole_rule_said`). Any other rule
+    passes when EVERY word and number of it, in any script, is one that the
+    member said, except the glue words of :data:`_RULE_GLUE`. So "18%" never
+    passes for "5%", and a rule with a "not" that the member never said never
+    passes. A negation is safe in ONE direction only: a rule that drops a
+    "not" of the member passes this test, and the card that shows the exact
+    stored words is the guard for that."""
+    if _hidden_text(rule):
+        return False
     words = [w for w in _rule_tokens(rule) if w not in _RULE_GLUE]
     if not words:
         return False
-    tokens = _rule_tokens(said)
-    spoken = set(tokens)
-    text_ = _rule_text(said)
-    return all(w in text_ if _no_space(w) else w in spoken for w in words)
+    if _no_space(_rule_text(rule)):
+        return _whole_rule_said(rule, said)
+    spoken = set(_rule_tokens(said))
+    return all(w in spoken for w in words)
 
 
 def _member_words() -> str:
