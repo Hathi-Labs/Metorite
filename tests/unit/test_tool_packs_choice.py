@@ -1561,12 +1561,13 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # PAR-11 part a (task 4012): chat-threads, the dark chat list pack, comes next.
     # PAR-11c (task 4014): chat-files, the dark pack of that owner, comes next.
     # Task 3970: agent-registry, the dark pack of that owner, is last of all.
-    # CAL-6a (task 1680): calendar-day-state sits after mail-tasks.
-    assert list(tp.PACKS)[-26:] == [
+    # STU-AF10b-3 (task 3292): studio-views, the one view tool, sits before studio-share.
+    assert list(tp.PACKS)[-27:] == [
         "crm-records", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "calendar-day", "mail-tasks", "calendar-day-state", "studio", "studio-more",
-        "studio-approvals", "studio-workflows", "studio-repair", "studio-apps", "studio-share",
+        "studio-approvals", "studio-workflows", "studio-repair", "studio-apps", "studio-views",
+        "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "chat-threads",
         "chat-files", "agent-registry"]
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
