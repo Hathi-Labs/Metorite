@@ -126,6 +126,11 @@ _JOB_REASON = (
     "A job is an external job of an open run, such as CI or the merge queue. Only a "
     "signed agent reports one, through its hook (SW-116). The chat runs no job."
 )
+#: WS-MCP SW-108b-1.
+_DISPATCH_REASON = (
+    "A dispatch record names a task that an orchestrator gives out from its own open run. "
+    "Only a signed agent records one, through dispatch_task (SW-108b). The chat gives out no task."
+)
 #: WS-SF SF-9.
 _STAGE_TIMES_REASON = (
     "The stage entry times of a project scope feed the flow figures of the Agents map "
@@ -683,6 +688,7 @@ MANIFEST: tuple[Route, ...] = (
     # SW-116: the jobs of a run. A pair of MCP_WRITE_ROUTES, the route of
     # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
     Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", _JOB_REASON),
+    Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X", _DISPATCH_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).
@@ -1672,6 +1678,11 @@ _AGENT_OVERVIEW_REASON = (
     "such section."
 )
 
+_REVIEW_READ_REASON = (
+    "A field of the review-round read (SF-10b, shape=reviews). The chat has no "
+    "review-round tool, and software_factory.md gives the MCP tool to SF-14."
+)
+
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
@@ -1855,6 +1866,9 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "show_quiet": _AGENT_OVERVIEW_REASON,
         "detail": _AGENT_OVERVIEW_REASON,
         "session": _AGENT_OVERVIEW_REASON,
+        "pr": _REVIEW_READ_REASON,
+        "run": _REVIEW_READ_REASON,
+        "days": _REVIEW_READ_REASON,
     },
     # WS-MCP SW-18a: the approve of agent work. No chat tool sends a field yet.
     ("POST", "/projects/tasks/{task_id}/agent-review"): {

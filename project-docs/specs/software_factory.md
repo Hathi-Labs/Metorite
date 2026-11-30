@@ -32,6 +32,10 @@ client run is done.
 **SF-9 (task 4317) is BUILT, behind `AGENT_MAP_ORGS` (§5.2, 2026-11-30).** It
 derives the stage times at read time and adds no table.
 
+**SF-10b (task 4386) is BUILT, behind the map flags (§5.3, 2026-11-30).** It
+reads the review records: the rounds of a PR, and the share of PRs that passed
+the first review.
+
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
 (software factory)") and the corrections (`1b47c079`).
@@ -1336,7 +1340,7 @@ decided the additions in reply `13a9cd98` under the program-view brief
 | AMR-17 (4300) | "Blocked by quota" as its own state | SW-77 (1923) |
 | AMR-18 (4301) | One suggestion chip | SF-12 |
 | AMR-8b (4302) | Line kinds inside a recorded topology frame only | AMR-8 (4209), and the writers SW-118 and SW-59a |
-| AMR-19 (4303) | The first-pass rate in the lane dock | SF-10 |
+| AMR-19 (4303) | The share of a lane's PRs that passed the first review, in the lane dock | SF-10b, and a decision on the lane over a window (§5.3) |
 
 The forecast to a rung demo does not go on the map. It is ORD-7 (task 4304), a
 proposal under WS-ORD.
@@ -1446,18 +1450,17 @@ SF-10 builds the write half only. It is HIGH, because it adds a migration.
 
 **Not dark.** `AGENT_MAP_ORGS` guards the route, and production holds `*` (§1).
 So the new fields are live at release. metorite-78 accepted this on
-2026-11-29, because nothing reads them yet.
+2026-11-29. The read of SF-10b is the one reader (below).
 
 **Who sends it.** The session that dispatches a reviewer sends one record for
 each verdict under its own run (`next-ticket.md` step 6b). A review can end
 before the PR exists. Then the session holds the verdict and sends it later, in
 round order. A verifier verdict is not a review record, because the map reads a
-`review` job as the review stage. SF-10b decides if a verify round counts.
+`review` job as the review stage. A verify round does not count (SF-10b).
 
 **Other tasks.**
 
-- SF-10b (task 4386): the rounds of a PR, and the first-pass share of a lane or
-  a run over a window. That task defines "first pass". It gates AMR-19.
+- SF-10b (task 4386): the read, below. It gates AMR-19.
 - SF-10c (task 4387): a record from a person. The route refuses a person today.
 
 **Fences.** `test_agent_review_record_r8.py` (R8),
@@ -1471,6 +1474,102 @@ eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest -q -rs tests/unit/test_agent_review_record_r8.py \
   tests/unit/test_agent_run_jobs_r8.py tests/unit/test_agent_label_fence.py \
   tests/unit/test_mcp_edge_report_job.py tests/unit/test_mcp_edge_coverage.py
+```
+
+#### The read (SF-10b, task 4386)
+
+metorite-78 approved these definitions on 2026-11-30.
+
+**The definitions.**
+
+1. A PR **passed the first review** when every round-1 record of it is
+   `approve`. Later rounds do not count. An open PR can never prove "no later
+   round", and a hidden later round must not change the figure. So the label is
+   "passed the first review", never "passed in one round".
+2. A verifier does not count, because it has no review record.
+3. One row for each PR. The verdict of the row is the worst round-1 verdict:
+   `block`, then `changes`, then `approve`. A second record of one round can
+   only lower the result.
+4. A PR counts from its first round-1 record. The figure is live and can fall.
+   A PR with no round-1 record does not count. The read looks at no
+   `pm_task_refs` row.
+5. The date of a PR is the earliest `ended_at` of its round-1 records. It is the
+   time of the record, not of the review. `days` is 1 to 90, default 28. The
+   window picks PRs, never records.
+6. The owner of a PR is the parent run of its earliest round-1 record (order
+   `ended_at`, then id). The lane is the session node of that run. Each PR has
+   one owner.
+7. **D12.** When any round-1 record of a PR sits under a run that the viewer
+   cannot see, the PR is left out. The answer gives no count of the PRs that it
+   left out. The rule ignores the hidden verdict. This check reads every run
+   that the viewer sees, with no project, lane or run filter. Those filters
+   apply to the owner run only.
+
+**The read.** `GET /projects/agents/overview?shape=reviews`, a shape of the map
+read and not a second route.
+
+- Parameters: `pr`, or one of `session` and `run`, or none. Also `project_id`
+  and `days`. `pr` excludes all the others.
+- A flag that is off, a bad value or a hidden project gives the one 404. A run
+  or a session that the viewer cannot see gives an empty answer. With agent
+  runs off, the answer is empty.
+- The answer is `{floor, days, reviewed, approved_first, share, prs,
+  truncated, viewer}`. Each PR is `{pr, verdict, first_pass, first_at}`. It
+  holds no title and no reviewer name.
+- With `pr`, `days` is null and the one entry adds `rounds`, the visible records
+  as `{round, verdict, at, run_id}`. `verdict` and `first_pass` are null when
+  round 1 is absent or incomplete. A PR with no visible record gives an empty
+  list.
+- `floor` is `FLOOR_ITEMS` of the capacity advisor. Below it, `share` and
+  `approved_first` are null.
+- Caps: 500 PRs, the newest first, and 100 rounds. The counts cover the whole
+  group, so a cap never changes the share. `truncated` says that a cap applied.
+- Flags: `AGENTS_VIEW_ORGS` and `AGENT_MAP_ORGS`, as for the map. No new flag,
+  no migration and no index. Production holds `*`, so the read is live at
+  release.
+- No MCP tool and no screen. An agent token that may call the map route can
+  call this shape too, with its own narrowed sight. SF-14 maps each PR to `FirstReview` (§6.2), and
+  passes `None` when `truncated`.
+
+**`session=` is not a lane over a window.** It reads the node of the owner run
+as that run is now. A terminal move clears the session key, so the pull
+requests of an unnamed lane leave its node when each run ends. A new sign-in
+makes a new connection, so a named lane gets a new node. A Resume by another
+session clears the name. AMR-19 must not show this filter as the share of a
+lane over 28 days (advisory, no test holds this). A share by person and name
+needs its own decision, and AMR-19 takes it.
+
+**Any writer can name any PR.** A record checks the shape of `pr` only. So an
+agent can write a round-1 record for a PR that it did not review. A record
+under a run that others cannot see takes that PR out of their counts (rule 7).
+The earliest record takes the owner (rule 6). The figure advises a person. No
+gate and no ranking of a person may read it (advisory, no test holds this).
+
+**Cost.** No index serves the read. The list groups only the pull requests with
+a round-1 record in the window, but it still scans the records of the
+organization.
+
+**Limits that the data cannot close.** A verdict that nobody sent, a second
+reviewer who reports late, and a wrong `pr` are not visible. A hard delete of a
+task removes its records. A viewer who sees an own record and not the PR learns
+that a hidden record exists.
+
+**Not in SF-10b:** a screen (AMR-19), a chat or MCP tool (SF-14), a record from
+a person (SF-10c), the report of SF-23 and any write.
+
+**Fences.** `test_agent_review_read_r8.py` (R8),
+`test_agent_label_fence.py` (the readers of the record) and
+`test_projects_field_parity.py` (`pr`, `run` and `days` each hold a reason in
+the chat manifest).
+
+**Verify.**
+
+```bash
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_agent_review_read_r8.py \
+  tests/unit/test_agent_review_record_r8.py tests/unit/test_agent_label_fence.py \
+  tests/unit/test_agent_map_r8.py tests/unit/test_capacity_advice.py \
+  tests/unit/test_projects_field_parity.py
 ```
 
 ### 5.4 The factory protocol in the kit (SF-11, task 4319)
@@ -1589,7 +1688,8 @@ that the copies equal the `acb_auth` sets.
 - the ready count: `acb_common.planning.analyze_plan(...).ready`, less the
   tasks that have an open run
 - the open waits that name a person (SW-117)
-- the round-1 verdicts of the review record (SF-10)
+- the round-1 verdicts of the review record (SF-10), one for each PR with the
+  worst verdict (the read of SF-10b)
 
 **The input shape.** Each class is frozen. Each source is optional.
 
@@ -1891,7 +1991,7 @@ the gaps as "not found", not "does not exist".
 | SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
 | SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
-| SF-10b | F3 | The read: the rounds of a PR and the first-pass share | STANDARD | 4386 |
+| SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
 | SF-10c | F3 | A review record from a person | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
@@ -1940,6 +2040,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | A report link points from the intake item to the known bug. Search, the relations read and the attach give one count, of the reports that the reader can open (SF-4b) | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
 | A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
 | A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
+| The first-review share counts only whole, visible round-1 records, and never shows that a hidden one exists in a count | `tests/unit/test_agent_review_read_r8.py` | Binds now |
 | The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
 | The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
