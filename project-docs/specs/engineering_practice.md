@@ -1223,7 +1223,7 @@ then `block` after one day with no false block.
 
 ### 7b.5 LBB-3: the landing sweeper (task 4043)
 
-**Status: LBB-3a built (dry only).** LBB-3b is not built. The audit of 2026-11-27 found that the sweeper's
+**Status: LBB-3a and LBB-3c built (dry only).** LBB-3b is not built. The audit of 2026-11-27 found that the sweeper's
 actions are unsafe until two decisions are taken, so LBB-3 has two parts.
 - **LBB-3a (this build): a dry report.** The sweeper reads every open PR and
   writes what it WOULD do to its own file. It calls no GitHub write, writes
@@ -1258,7 +1258,8 @@ one line that says so.
 `~/lanes/landing-sweeper.tsv` (only the sweeper writes this file, and
 lane-land reads it):
 `<UTC time><TAB><N><TAB><head sha><TAB><would><TAB><reason>`.
-`would` is one of `SKIP`, `UPDATE`, `HANDOVER`, `REQUEUE`, `LAND` or `WAIT`.
+`would` is one of `SKIP`, `UPDATE`, `HANDOVER`, `REQUEUE`, `LAND`, `WAIT`, `ASK` or
+`CLOSE`.
 
 **What it reads.**
 - `gh pr list --state open --limit 300 --json number,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,title,body,createdAt`.
@@ -1266,6 +1267,16 @@ lane-land reads it):
   commit (`gh pr view N --json commits`), and its checks (`gh pr checks N`),
   read with the newest-row rule of `PY_CHECKS` in `merge_bot.sh` and its
   list of required checks.
+- For each PR that the list gives as `mergeable` `UNKNOWN` (LBB-3a2, task
+  4408): `gh pr view N --json mergeable`, at most two reads, 5 s apart
+  (`LANDING_SWEEPER_UNKNOWN_WAIT_S`). GitHub computes the state lazily, so the
+  list says `UNKNOWN` for a PR that nobody opened. A failed read counts as
+  `UNKNOWN`.
+- For a PR with an owner-wait line (rule 7, LBB-3c, task 4409): the MCP tool
+  `get_task`, one read for each such PR. The sweeper reuses `token_from_helper`,
+  `open_session`, `_rpc` and `_payload` of `answer_watcher.py`. It reads the
+  token once for each run, on the first such PR. It never logs the token and
+  calls no MCP write tool.
 - The box queues: `~/lanes/merge-bot-queue.tsv`, its result log
   `~/lanes/merge-bot.log`, and `~/lanes/merge-queue.tsv`.
 - Its clone: each run fetches `main` and `refs/pull/N/head` for each PR that
@@ -1274,11 +1285,15 @@ lane-land reads it):
 - `scripts/release_freeze.sh` (exit 75 means a freeze window).
 
 **The rules, first match wins.**
-1. `SKIP`: the author is `ishaanpilar`; the head branch starts with `ishaan-`
-   or `auto-revert/`, or matches `PROTECTED_HEAD_RE` of `merge_bot.sh`; a
-   draft; a base other than `main`; a fork; the head is the base of another
-   open PR; `mergeable` is `UNKNOWN`; or the last commit is less than 24 hours
-   old ("pushed" in rule 3 means the `committedDate` of the last commit).
+1. `SKIP`, when one of these is true:
+   - The author is `ishaanpilar`.
+   - The head branch starts with `ishaan-` or `auto-revert/`, or matches
+     `PROTECTED_HEAD_RE` of `merge_bot.sh`.
+   - The PR is a draft, has a base other than `main`, or comes from a fork.
+   - The head is the base of another open PR.
+   - `mergeable` is still `UNKNOWN` after the two reads above.
+   - The last commit is less than 24 hours old. "Pushed" in rule 3 means the
+     `committedDate` of the last commit.
 2. `WAIT`: the PR is held by a merger. That is one of these:
    - its hand-overs in `~/lanes/merge-bot-queue.tsv` outnumber its DONE and
      BACK lines in `~/lanes/merge-bot.log`, and it has no DONE (the count rule
@@ -1310,9 +1325,29 @@ lane-land reads it):
      HIGH is always `REQUEUE`.
 6. `LAND` with reason `no verify sha`: green, older than 48 hours, and no
    `VERIFY: PASS` line.
-7. Else `SKIP` with reason `nothing to do`.
+7. `ASK` (LBB-3c): rules 1 to 6 did not decide, and the body has an owner-wait
+   line. The match ignores case. The lines are `Owner preview first`,
+   `owner must approve`, `owner answers` and `Hold the merge until the owner`.
+   - The task is the `task=<uuid>` of the `Task:` URL in the body. With no
+     such URL the reason is `owner wait, no Task line`, so a person finds the task.
+   - The task has an open question when `work_stage.waiting_on_person` (or
+     `task.waiting_on_person`) is true, or an entry of `agent_runs` has an
+     `open_question`. Then the PR is not `ASK`. It goes on to rule 8.
+   - With no token or a failed read, the PR gets `SKIP` with reason
+     `owner wait, question unknown`. The sweeper never asks on a guess.
+   - In `dry`, the report names the task. In `on` (LBB-3b, not built), the
+     sweeper would append a `NOTE` line to `~/lanes/merge-queue.tsv`. It never
+     posts on a task.
+8. `CLOSE` (LBB-3c): the head branch matches `durations-refresh-YYYY-MM-DD`,
+   and an open PR has the same prefix and a later date. The reason is
+   `replaced by PR M`, with M the newest twin. The sweeper decides from the PR
+   list it already has. In `on` (LBB-3b), it would run
+   `gh pr close N --comment "replaced by PR M"`.
+9. Else `SKIP` with reason `nothing to do`.
 
-**Test seams.** `LANDING_SWEEPER_GH` (the `gh` command), `LANDING_SWEEPER_FREEZE_CMD`
+**Test seams.** `LANDING_SWEEPER_MCP_DISABLE=1` (no MCP read) and
+`LANDING_SWEEPER_QUESTIONS` (a JSON file of task id to bool, for the `get_task`
+read). Also `LANDING_SWEEPER_GH` (the `gh` command), `LANDING_SWEEPER_FREEZE_CMD`
 (the freeze check), `LANDING_SWEEPER_LANES` (the folder of the queue files and
 the report) and `LANDING_SWEEPER_SRC` (the clone).
 
@@ -2065,7 +2100,7 @@ independent verifier, an Opus diff-review and R8 tests on a real database.
 
 **Status: ACTIVE (metorite-78 approved IDLE-0 on 2026-11-28). IDLE-1 to IDLE-5
 are built and dark (PRs 2975, 2999, 2981, 3014, 3018, 3030), with
-`IDLE_WORK_MODE=off`. IDLE-6 is open: its spec is §3.12.19 of
+`IDLE_WORK_MODE=off`. IDLE-6 is open: its spec is §3.12.21 of
 `agent_coordination.md`.** Each slice below ships
 dark, and its actions start in dry mode. Tier HIGH: the loop can stop sessions
 and write branches. Each slice gets an Opus builder, an independent verifier
@@ -2222,7 +2257,7 @@ S4 limit on a person's machine and the retention rule. Each rule has a fence (R7
 | IDLE-3 (task 4218) | S3: the draft PR | HIGH | A draft PR with `Task:` and `Rescue: no review` lines. Rule 3 of 7b.11.4 skips a person's branch |
 | IDLE-4 (task 4219) | S4 and S5: stop a session, release its runs | HIGH | Rules 2, 4 and 7 of 7b.11.4 each have a test. A test holds a keep-listed session and a PC host, and nothing stops. A run is released only with a handoff |
 | IDLE-5 (task 4220) | S6 and S7: a question to the person, or a NOTE to the landing lane | STANDARD | One question per task, never a second while one is open |
-| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner, and the pill "Idle work (M)" beside "Ended (N)" on the Agents map. The spec, the decisions and the split into IDLE-6a to IDLE-6d are §3.12.19 of `agent_coordination.md` | STANDARD, UI (IDLE-6b is HIGH) | It reads the idle counts from the machine record of SW-77 (task 1923), the one channel for box health, and adds no second store. The report on the box keeps the item detail |
+| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner, and the pill "Idle work (M)" beside "Ended (N)" on the Agents map. The spec, the decisions and the split into IDLE-6a to IDLE-6d are §3.12.21 of `agent_coordination.md` | STANDARD, UI (IDLE-6b is HIGH) | It reads the idle counts from the machine record of SW-77 (task 1923), the one channel for box health, and adds no second store. The report on the box keeps the item detail |
 
 **First real inputs.** The 8 rescue refs of the laptop (the comment on task
 4204) and the 12 box rescue refs of 2026-11-28. IDLE-1 reports them as S6 or

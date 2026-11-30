@@ -44,7 +44,7 @@ This spec does not add a second app model. It grows the AI Studio package (`ai_s
 5. **No app-local look.** A package names no colour, font or pixel size (`ai_studio.md` §1.2).
 6. **No move without consent.** The AI never moves a stable region (§9.2).
 7. **No schema change for each tenant.** A field extension is a row, never a column (§8.3).
-8. **No cross-company marketplace.** That needs its own spec. A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8).
+8. **No cross-company marketplace.** That needs its own spec. A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8). **Amended by D207 (2026-11-11) for stages 1 and 2.** `app_marketplace.md` owns the App Store. Each install runs in its own company.
 
 ---
 
@@ -537,6 +537,8 @@ An overlay may:
 4. Add rules to the target's skill.
 
 An overlay may not change an action's class, remove a permission check, or reach data that the target's actions do not serve. An admin sees each layer of a package and who installed it, in the J4 admin view. A system package update keeps every overlay, or names the conflict (`ai_studio.md` K2).
+
+**An installed store app changes in another way.** `app_marketplace.md` §9.3 owns its overlay of operations that publish a version (MKT-2), and its §9.4 owns the three-way merge of an update.
 
 ### 8.5 A sub-app feels native in its host (D238.7, 2026-11-29)
 

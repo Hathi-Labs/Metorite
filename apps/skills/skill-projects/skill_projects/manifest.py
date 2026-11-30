@@ -204,10 +204,10 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/decisions/{decision_id}/answer", "answer_decision", "C"),
     # WS-AP AP-8a (waiting_on_me.md §7.2): a member asks a member. Dark behind
     # WAITING_ORGS and DECISIONS_ORGS. The route refuses an agent connection
-    # and a run with no person present. AP-10 builds the tool `ask_person`.
+    # and a run with no person present. AP-10a built the tool `ask_person`.
     Route("POST", "/projects/tasks/{task_id}/asks", "ask_person", "C"),
     # The asker withdraws an ask on its card (AP-9). A member does it by a
-    # click, so D-OP-9 gives it a chat tool: AP-10 builds `withdraw_ask`.
+    # click, so D-OP-9 gives it a chat tool: AP-10a built `withdraw_ask`.
     Route("POST", "/projects/asks/{ask_id}/withdraw", "withdraw_ask", "C"),
     # ── cycles.py — the cycle store (WS-39 SP-1, D195) ───────────────────
     # Dark behind PROJECTS_SPRINTS_ORGS. SP-5a (Metorite task 964) built six
@@ -249,6 +249,12 @@ MANIFEST: tuple[Route, ...] = (
     # to done, which a member moves back. A newer run replaces the result. So
     # class B. Dark behind AGENT_TASK_CHECKS_ENABLED. The chat has no tool yet.
     Route("POST", "/projects/tasks/{task_id}/check-result", "report_check", "B"),
+    # WS-MCP SW-18a (agent_coordination.md SW-18a). A person approves the agent
+    # work that waits in review: the task moves to done and the agent run
+    # closes, so class C. A signed agent and a run with no person present get
+    # 403, and the pair is off MCP_ROUTES. Dark behind AGENT_REVIEW_ENABLED.
+    # The chat tool waits for the SW-18 follow-up, with one card.
+    Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C"),
     Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B"),
     Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B"),
     # ── epic_contract.py (SP-8a, project_management_app.md §13.3) ────────
@@ -588,6 +594,8 @@ MANIFEST: tuple[Route, ...] = (
     Route("PUT", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B"),
     Route("DELETE", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B"),
     Route("GET", "/projects/tasks/{task_id}/relations", "task_detail", "A"),
+    # SW-25: the unread affects notes of the tasks that `my_work` holds.
+    Route("GET", "/projects/affects-notes", "my_work", "A"),
     # ── refs.py — a task's URL references (WS-57 TR-1, TR-3) ─────────────
     Route("GET", "/projects/tasks/{task_id}/refs", "task_detail", "A"),
     Route("POST", "/projects/tasks/{task_id}/refs", "add_task_ref", "B"),
@@ -763,9 +771,6 @@ PLANNED: dict[str, str] = {
     # tools in the chat. These two wait for a later slice.
     "update_cycle": "Metorite task 964, a later SP-5 slice: edit a cycle in the chat",
     "delete_cycle": "Metorite task 964, a later SP-5 slice: delete a planned cycle in the chat",
-    # WS-AP AP-8a built the person ask route. AP-10 builds its chat tool.
-    "ask_person": "WS-AP AP-10, the chat tools of Waiting",
-    "withdraw_ask": "WS-AP AP-10, the chat tools of Waiting",
     # WS-55 SW-11a. A person resumes a stalled run from Needs attention. The
     # chat gets the tool with the other run tools in EA-12e.
     "resume_agent_run": "WS-55 EA-12e, in-product chat parity",
@@ -783,6 +788,12 @@ PLANNED: dict[str, str] = {
     # WS-MCP SW-23 (2026-11-11) added the report of a Check for an outside
     # agent. The chat moves a task through `update_task`.
     "report_check": "WS-MCP SW-23 follow-up, in-product chat parity, after EA-12e",
+    # WS-MCP SW-18a (2026-11-11) added the approve of agent work, a person's
+    # act, dark. The chat gets it in the SW-18 follow-up, with one card, and a
+    # refusal of a run with no person present before the card. The setting is
+    # a key of the policy store (`POST /agent-policies`, SW-94), not a route
+    # of this manifest.
+    "approve_agent_work": "WS-MCP SW-18 follow-up, in-product chat parity",
     # WS-55 EA-6g (2026-10-15) added the archive request and its approval.
     # The chat archives through `archive_task`.
     "request_task_archive": "WS-55, in-product chat parity, after EA-12e",
@@ -825,6 +836,10 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "task_detail": frozenset({"recurrence"}),
     # D-OP-10 (OP-7): the card lists the subtasks it offers before it asks.
     "delete_task": frozenset({"task_detail"}),
+    # WS-AP AP-10a: each ask tool reads the asks of the member on the task
+    # (`GET /projects/decisions?task_id=`) before its one card.
+    "ask_person": frozenset({"my_decisions"}),
+    "withdraw_ask": frozenset({"my_decisions"}),
     "add_subtasks": frozenset({"create_task"}),
     # WS-55 EA-18d (spec §12.8): the member answers one agent question under
     # one card. The write is ONE `prompt` on `POST …/agent-runs/{id}/activities`,
@@ -1307,9 +1322,21 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     ("POST", "/projects/cycles/{cycle_id}/tasks"): {"task_id": "plan_cycle.add_task_ids"},
     ("POST", "/projects/cycles/{cycle_id}/start"): {"goal": "start_cycle.goal"},
     ("POST", "/projects/cycles/{cycle_id}/close"): {"choices": "close_cycle.carry_over"},
+    # WS-AP AP-10a: the two ask tools read the asks of the member on ONE task.
+    # my_decisions lists the decisions that name the member, across tasks.
+    ("GET", "/projects/decisions"): {
+        "task_id": ("ask_person.task_id", "withdraw_ask.task_id"),
+    },
     # WS-ALN ALN-2a: the one field of an answer.
     ("POST", "/projects/decisions/{decision_id}/answer"): {
         "answer_key": "answer_decision.answer_key"
+    },
+    # WS-AP AP-10a: the person ask. The body holds no author (R5).
+    ("POST", "/projects/tasks/{task_id}/asks"): {
+        "addressee": "ask_person.addressee",
+        "question": "ask_person.question",
+        "choices": "ask_person.choices",
+        "due_at": "ask_person.due_at",
     },
     # WS-64 OP-6d: one address, and the on/off of the schedule.
     ("POST", "/projects/reports/{report_id}/recipients"): {
@@ -1591,6 +1618,12 @@ _CHECK_REPORT_REASON = (
     "The report of a run of a Check (SW-23). An outside agent sends it over MCP "
     "with report_check. The chat has no report tool."
 )
+#: WS-MCP SW-18a. The approve of agent work, a person's act in the app. The
+#: chat gets it in the SW-18 follow-up.
+_AGENT_REVIEW_REASON = (
+    "The review of agent work (SW-18a), a person's act that ships dark. The chat "
+    "tool comes in the SW-18 follow-up."
+)
 _STATUS_PLACE_REASON = (
     "create_status and update_status send it when the model passes slot or after, in "
     "every organization, and the route accepts it at all times. "
@@ -1652,6 +1685,16 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/plan/order"): {
         "task_ids": "The ids of the rows that `my_work` just read, in their order. The tool has no argument for it (SW-68a).",
     },
+    # SW-25: the note of an `affects` or `relates_to` link. The MCP
+    # `add_task_link` sends it. The chat `link_tasks` makes no affects link.
+    ("POST", "/projects/tasks/{task_id}/links"): {
+        "note": "Only the MCP `add_task_link` sends it, for an affects or relates_to link. The chat `link_tasks` makes no affects link (SW-25).",
+    },
+    # SW-25: the MCP `get_task_context` of the agent session that holds the
+    # task marks its affects notes read. A person who opens the panel marks nothing.
+    ("GET", "/projects/tasks/{task_id}/relations"): {
+        "mark_read": "Only the MCP `get_task_context` of the agent session that holds the task sets it. The chat never sets it (SW-25).",
+    },
     ("GET", "/projects/tasks/stats"): {
         "assigned": _STATS_ROUTE_REASON,
         "assignee": _STATS_ROUTE_REASON,
@@ -1683,10 +1726,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("PATCH", "/projects/statuses/{status_id}"): {
         "slot": _STATUS_PLACE_REASON,
         "after": _STATUS_PLACE_REASON,
-    },
-    # WS-ALN ALN-2a: the list is the member's own, and the chat reads only that.
-    ("GET", "/projects/decisions"): {
-        "task_id": "my_decisions lists the decisions that name the member, across tasks."
     },
     ("POST", "/projects/decisions/{decision_id}/answer"): {
         "reason": "The chat answer carries no reason. The card shows the option only."
@@ -1800,6 +1839,11 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "show_quiet": _AGENT_OVERVIEW_REASON,
         "detail": _AGENT_OVERVIEW_REASON,
         "session": _AGENT_OVERVIEW_REASON,
+    },
+    # WS-MCP SW-18a: the approve of agent work. No chat tool sends a field yet.
+    ("POST", "/projects/tasks/{task_id}/agent-review"): {
+        "decision": _AGENT_REVIEW_REASON,
+        "If-Match": _AGENT_REVIEW_REASON,
     },
     # WS-MCP SW-23: the report of a Check. An outside agent sends each field
     # over MCP (`report_check`). The chat has no report tool.
@@ -2037,8 +2081,8 @@ FIELD_GAPS: dict[str, str] = {
     "G23": "EA-12e",
     # G24 (the reminder routes of WS-66 RM-1) closed in RM-3 (2026-10-25).
     # Its rows are in SENDS.
-    # WS-AP AP-8a: the person ask. The chat gets `ask_person` in AP-10.
-    "G25": "AP-10",
+    # G25 (the person ask of WS-AP AP-8a) closed in AP-10a (2026-11-29).
+    # Its rows are in SENDS.
     # WS-39 SP-1: the cycle routes. SP-5a sent the fields of the plan, the
     # start and the close. The edit fields and the capacity wait.
     "G26": "SP-5",
@@ -2073,10 +2117,6 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
     # canvas. SP-5 sends each field.
     ("PATCH", "/projects/nodes/{project_id}"): {"work_style": "G26"},
     ("GET", "/projects/tasks"): {"cycle": "G26"},
-    # G25 (WS-AP AP-8a): the person ask. AP-10 sends each field.
-    ("POST", "/projects/tasks/{task_id}/asks"): {
-        "addressee": "G25", "question": "G25", "choices": "G25", "due_at": "G25",
-    },
     # G23 (WS-55 EA-12a, EA12-9): the agent-run routes. The chat gets them in
     # EA-12e. Today an outside agent reaches them over MCP.
     # `status` and `limit` are sent by `waiting_agent_requests` (OP-6e, SENDS).
@@ -2098,6 +2138,9 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         "parameters": "G23", "signal": "G23", "waiting": "G23",
         # CIV-14b: the images of an outside agent's question, with the run tools.
         "attachment_ids": "G23",
+        # AP-16 (task 4346): the member that an outside agent's question names.
+        # The chat gets it with the run tools.
+        "for": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",
@@ -2269,6 +2312,11 @@ UI_ACTIONS: dict[str, str] = {
     # The decisions of one task and the answer of one decision (D173).
     "decisionsApi.forTask": "my_decisions",
     "decisionsApi.answer": "answer_decision",
+    # WS-AP AP-9a: the task card asks and withdraws. The route is class C with
+    # the planned tools, so the fence wants UI_ACTIONS (UI_PLANNED takes class
+    # X routes only). AP-10a built both tools and closed gap G25.
+    "decisionsApi.askPerson": "ask_person",
+    "decisionsApi.withdrawAsk": "withdraw_ask",
     # EA-6g: the run's member approves or declines an archive request. It is in
     # UI_EXEMPT: the chat never answers one (D-OP-13).
     # ── notificationsApi ─────────────────────────────────────────────────
