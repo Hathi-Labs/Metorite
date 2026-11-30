@@ -974,29 +974,74 @@ Optionally, we can connect a particular project with the associated GitHub
 repository."
 ```
 
+**Gate:** AGENT-SAFE to build. It is dark behind `GITHUB_APP_ENABLED` and
+`GITHUB_APP_ORGS`. With either one off, each route answers 404 and the screens
+show nothing new. No new flag and no new migration exist.
+
+**The link** (`pm_github_repos.linked_project_id`):
+
 - An admin with `integrations:manage` links a project that the admin can open to
-  one repo of the installation. A sub-project is a project too. A repo links to
-  one project at most, and a project to one repo at most.
-- The linked project is the DEFAULT place of the verdict (SF-3). A person still
-  accepts (D237.3). A repo with no intake project takes the linked one.
-- The project gets an **Issues** filter: the tasks of its repo. It is a filter
-  of the one task list, so a task in triage stays on the Triage rail.
-- A member who cannot open the project sees nothing of the link. A refusal for
-  a taken repo names no project.
+  one repo of the installation. A sub-project is a project too. The project must
+  hold tasks, and it cannot be personal, archived or sealed.
+- A repo links to one project at most, and a project to one repo at most. A
+  second link answers 409, and the refusal names no project and no repo.
+- A link does not turn on the issues of the repo. A link of a repo with no
+  intake project sets the intake project to the linked one.
 - An unlink and a project delete keep the tasks. They stop only the default.
-- With no installation, the picker shows the Connect GitHub button.
-- The chat can link a project, with a card.
+- Only `github_issues.py` writes the table.
 
-This slice also builds the repo list of the connection page for the opt-in of
-§4.2. The verdict default waits for SF-3 (task 4309) on `main`.
+**The reads:**
 
-**Done when** an R8 test shows these facts:
+- A member who can open a project reads its linked repo. Any other member gets
+  404.
+- The repo list of the connection page names a linked project only to a caller
+  who can open it. Other callers see that the repo is linked, with no name.
 
-- one repo for each project
-- a refusal for the project of another org
-- a hidden link for a member with no access
+**The default.** The linked project is the DEFAULT place of the verdict (SF-3).
+A person still accepts (D237.3). `github_issues.py` gives one read,
+`default_project_for_task`, for the caller of the verdict. SF-3b builds that
+caller and passes the value as `default_project_id`.
 
-A screen capture shows the picker and the filter in dark, light and 390.
+**The Issues filter.** The task list of a project takes one more filter. It
+keeps the tasks that came from the linked repo of that project. It is a filter
+of the one task list, so the visibility and triage rules of that list stay. A
+project with no link shows no filter.
+
+**The screens:**
+
+- The connection page lists the repos of the installation. Each row turns the
+  issues on or off, picks the intake project and shows the link.
+- The project settings hold a **GitHub repository** picker. With no
+  installation, it shows the Connect GitHub button of Integrations. It never
+  says that a sign-in is needed.
+- A member with no `integrations:manage` sees the linked repo and no picker.
+
+**The chat** can link and unlink a project, with a card.
+
+**Done when** an R8 test on a real database shows these facts:
+
+1. One repo links to one project and one project to one repo, also with two
+   writers at once.
+2. Another org cannot read or write the link, and the project of another org is
+   refused.
+3. The write needs `integrations:manage` and a project that the member can open.
+4. A member who cannot open the project gets 404 on its link, and no answer
+   names the project.
+5. An unlink and a project delete keep each task.
+6. The filter returns only the tasks of the linked repo that the member can see.
+7. The default read gives the linked project of an issue task, and nothing for
+   any other task.
+8. With the flag off, each new route answers 404.
+
+A screen capture shows the repo list, the picker and the filter in dark, light
+and 390. Fences: `tests/unit/test_github_repo_link_r8.py` (new),
+`tests/unit/test_chat_parity.py` and the vitest files of each screen.
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_github_repo_link_r8.py tests/unit/test_github_issues_r8.py -rs
+    uv run python scripts/affected_tests.py --run
 
 **Amended 2026-11-29 (owner, task 4380):** an admin may link a project to one
 repository. Its issues default to that project when triage has no better
