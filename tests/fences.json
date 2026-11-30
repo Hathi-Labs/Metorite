@@ -562,6 +562,7 @@
       "tests/unit/test_workflows_author_gate_r8.py",
       "tests/unit/test_workflows_human_step_r8.py",
       "tests/unit/test_workflows_lifecycle_rls_r8.py",
+      "tests/unit/test_workflows_retired_agent_r8.py",
       "tests/unit/test_workflows_run_steps_r8.py",
       "tests/unit/test_workflows_timer_r8.py",
       "tests/unit/test_workflows_trigger_state_r8.py",
