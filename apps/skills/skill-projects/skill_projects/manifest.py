@@ -707,7 +707,8 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B"),
     Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B"),
     # WS-SF SF-4 (task 4310): the Undo of an attach on the Triage rail. The
-    # app can undo it, so class B. SF-5 (task 4311) builds the chat tool.
+    # app can undo it, so class B. The chat undoes it with the
+    # `undo_duplicate` action of `triage_intake`.
     Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),

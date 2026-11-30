@@ -2677,6 +2677,33 @@ async def test_every_manifest_tool_is_now_built() -> None:
         m.PLANNED)
 
 
+@pytest.mark.parametrize(
+    ("flags", "line"),
+    [
+        ({"link_removed": True, "link_kept": False}, "that the attach wrote is removed"),
+        ({"link_removed": False, "link_kept": True}, "from before the attach stays"),
+        ({"link_removed": False, "link_kept": False}, "No link was removed"),
+    ],
+)
+async def test_the_undo_of_a_duplicate_says_what_happens_to_the_link(
+    monkeypatch, flags: dict, line: str
+) -> None:
+    """The card promises no removal that the route may not make, and the
+    receipt reports the flags that the route returns (SF-4, task 4310)."""
+    def undone(call: dict) -> Any:
+        if call["path"].endswith("/undo-duplicate"):
+            return {**flags}
+        return responder(call)
+
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, undone)
+    receipt = await skill_projects.triage_intake(UUID, "undo_duplicate")
+    card = str(asked[0])
+    assert "goes only when an attach wrote it" in card
+    assert "Any other link stays" in card
+    assert line in receipt
+
+
 async def test_a_capture_with_no_project_lands_in_the_personal_project(monkeypatch) -> None:
     """The route refuses a capture with no project. The member's own project
     is the one default, read first; the card names it."""

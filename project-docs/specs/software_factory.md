@@ -274,6 +274,7 @@ With no rows, the rail looks and acts as it did before.
 | The verdict line, Accept, "Dismiss suggestion" and Undo | `src/app/projects/components/TriageRail.tsx` |
 | The report count on the relations read (`report_count`) | `routes/projects/relations.py` (`report_count`, `get_relations`) |
 | The verdict type, the stub read and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
+| The undo in the chat: the `undo_duplicate` action of `triage_intake`. Its card and its receipt say what happens to the link (rule 10) | `skill_projects/inbox.py` (`_undo_link_line`) |
 
 **The rules:**
 1. A report link is a `duplicates` row of `pm_task_links`. Its

@@ -807,9 +807,11 @@ async def triage_intake(
     """Decide one intake task. action is accept (onto the board, in status
     by NAME or the default lane), decline (archives it; unarchive_task
     restores), duplicate (of duplicate_of, another task id; this archives
-    it too), snooze (until YYYY-MM-DD), or undo_duplicate (puts a task that
-    was marked a duplicate back in the queue and removes its link). The card names the task and the
-    decision."""
+    it too), snooze (until YYYY-MM-DD), or undo_duplicate. undo_duplicate
+    puts a duplicate back in the queue. It removes only a link that an
+    attach on the Triage rail wrote. The chat lists no archived duplicate,
+    so take its task_id from the receipt of the ruling or from the member.
+    The card names the task and the decision."""
     verb = str(action or "").strip().lower()
     if verb not in INTAKE_ACTIONS:
         return f"action is one of {', '.join(INTAKE_ACTIONS)}."
@@ -831,7 +833,7 @@ async def triage_intake(
         oid, other = await _task(duplicate_of)
         body["duplicate_of_task_id"] = oid
         card["duplicate of"] = f"#{other.get('task_number')} {data(other.get('title'))}"
-        card["note"] = "marking a duplicate archives this task. Restore it from the archive to undo"
+        card["note"] = "marking a duplicate archives this task. undo_duplicate puts it back in the queue"
     elif verb == "snooze":
         when = str(until or "").strip()[:10]
         if len(when) != 10:
@@ -839,7 +841,10 @@ async def triage_intake(
         body["until"] = when
         card["until"] = when
     elif verb == "undo_duplicate":
-        card["note"] = "the task returns to the queue, and the duplicate link goes"
+        card["note"] = (
+            "the task returns to the queue. A duplicate link goes only when an "
+            "attach wrote it. Any other link stays"
+        )
     else:
         card["note"] = "declining archives the task. Restore it from the archive to undo"
     titles = {
@@ -862,7 +867,19 @@ async def triage_intake(
     }
     row = (await post(paths[verb], body)) or {}
     merged = {**task, **(row.get("task") if isinstance(row.get("task"), dict) else row or {})}
-    return "\n".join([f"Intake: {verb}.", *_task_line(merged)])
+    head = [f"Intake: {verb}."]
+    if verb == "undo_duplicate":
+        head.append(_undo_link_line(row))
+    return "\n".join([*head, *_task_line(merged)])
+
+
+def _undo_link_line(row: dict[str, Any]) -> str:
+    """What the undo did to the link. The route says it, so the receipt does too."""
+    if row.get("link_removed"):
+        return "The duplicate link that the attach wrote is removed."
+    if row.get("link_kept"):
+        return "A duplicate link from before the attach stays, and it still counts as a report."
+    return "No link was removed. A duplicate link between the two tasks, if there is one, stays."
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)
