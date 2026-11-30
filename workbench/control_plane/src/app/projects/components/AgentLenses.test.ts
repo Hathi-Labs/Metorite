@@ -568,3 +568,38 @@ describe("a failed or a changing read keeps the switch (AMR-7)", () => {
     expect(out).toContain(TREE_FAILED_COPY);
   });
 });
+
+describe("AMR-20c: 'N machines' agrees with the Health line of the drawn view (task 4418)", () => {
+  /** An orchestrator on one host, and its lanes on three other hosts. One lane host is quiet. */
+  const spread = () => {
+    const long = "build-farm-eu-west-2-node-17.internal.example.company.com";
+    const on = (host: string, over: Record<string, unknown> = {}) => ({ host, host_kind: "server", host_source: "reported", ...over });
+    return mapOf(
+      [
+        session("boss", on(long)),
+        session("lane-1", on("Ingenuity")),
+        session("lane-2", on("metorite-home")),
+        session("lane-3", on("aroh-dev-1", { state: "quiet" })),
+      ],
+      [run("r-boss", "boss")],
+      ["lane-1", "lane-2", "lane-3"].map((to) => ({ from: "boss", to })),
+    );
+  };
+  const draw = (initialMode: "all" | "active") => {
+    const out = lenses({ read: { kind: "ready", map: spread() }, initialMode });
+    const line = out.slice(out.indexOf('data-agent-program-line="wrap"'), out.indexOf('data-agent-program-line="scroll"'));
+    return { line, named: [...line.matchAll(/data-agent-program-fact="machine:([^"]+)"/g)].map((m) => m[1]) };
+  };
+  it("counts 4 machines and names 4 under All, the quiet one too", () => {
+    const { line, named } = draw("all");
+    expect(line).toMatch(/data-agent-scale-fact="machines"[^>]*>(?:<[^>]*>)*4 machines</);
+    expect(named).toHaveLength(4);
+    expect(line).toContain("aroh-dev-1 0 live");
+  });
+  it("keeps the Health line of Active to the machines with a live session", () => {
+    const { line, named } = draw("active");
+    expect(line).not.toContain("data-agent-scale-fact");
+    expect(named).toHaveLength(3);
+    expect(line).not.toContain("aroh-dev-1");
+  });
+});

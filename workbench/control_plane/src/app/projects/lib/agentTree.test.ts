@@ -17,7 +17,7 @@ import { CLEAR, curvePoints, nearBoxes } from "./agentLines";
 import { batonBoard } from "./agentBaton";
 import { type SubRow, buildLensModel } from "./agentLenses";
 import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
-import { scaleFacts } from "./agentProgram";
+import { type ProgramFact, MACHINES_MAX, programStrip, scaleFacts } from "./agentProgram";
 import { CARDS_MAX, NEW_VIEW } from "./agentScale";
 import {
   FOLDED_TREE,
@@ -292,7 +292,7 @@ describe("the rollups and the scale counts", () => {
   });
   it("counts the people, machines, orchestrators, agents, sub-agents and working agents", () => {
     // "Machine not named" is not a machine: it counts apart, in `unnamed`.
-    expect(scaleCounts(tree)).toEqual({ people: 2, machines: 3, unnamed: 1, orchestrators: 2, agents: 8, subagents: 5, working: 5 });
+    expect(scaleCounts(tree)).toEqual({ people: 2, machines: 3, unnamed: 2, orchestrators: 2, agents: 8, subagents: 5, working: 5 });
     const facts = scaleFacts(scaleCounts(tree));
     expect(facts.map((f) => f.text)).toEqual([
       "2 people",
@@ -303,7 +303,7 @@ describe("the rollups and the scale counts", () => {
       "5 working now",
     ]);
     expect(facts.every((f) => f.filter !== null)).toBe(true);
-    expect(facts.find((f) => f.key === "machines")!.title).toBe('Not counted: 1 group of "Machine not named"');
+    expect(facts.find((f) => f.key === "machines")!.title).toBe("3 machines, and agents with no machine named");
     const cut = scaleFacts({ people: 1, machines: 1, unnamed: 0, orchestrators: 0, agents: 1, subagents: 0, working: 0 }, { truncated: true, doneFolded: true });
     expect(cut.map((f) => f.text)).toEqual([
       "1+ person",
@@ -426,7 +426,7 @@ describe("the review repairs (AMR-7)", () => {
     const rest = outlineRows(tree, OPEN_TREE, { subs: good }).find((r) => r.kind === "subrest" && r.session.id === "b-2")!;
     expect(rest.kind === "subrest" && rest.count).toBe(3);
   });
-  it("P2: counts one machine for each (person, machine), as the canvas draws, and never 'Machine not named'", () => {
+  it("P2: counts a host of two people once, though each person has a machine node, and never 'Machine not named'", () => {
     const two = buildLensModel(
       mapOf([
         session("a1", { subagents: subs(0) }),
@@ -445,11 +445,11 @@ describe("the review repairs (AMR-7)", () => {
     expect(kind(drawn, "machine")).toHaveLength(0);
     const machineNodes = kind(grouped, "machine");
     expect(machineNodes).toHaveLength(4);
-    // Two people on one shared box are two machine nodes. The two unnamed groups count apart.
-    expect(counts.machines).toBe(machineNodes.filter((m) => m.machineKey !== "none").length);
-    expect(counts.machines).toBe(2);
+    // AMR-20c: two people on one shared box are two machine nodes and one machine.
+    expect(machineNodes.filter((m) => m.machineKey !== "none")).toHaveLength(2);
+    expect(counts.machines).toBe(1);
     expect(counts.unnamed).toBe(2);
-    expect(scaleFacts(counts).find((f) => f.key === "machines")!.text).toBe("2 machines");
+    expect(scaleFacts(counts).find((f) => f.key === "machines")!.text).toBe("1 machine");
   });
   it("P2: '+' follows the cut: the sessions or the sub-agents, each alone", () => {
     const counts = scaleCounts(tree);
@@ -562,10 +562,10 @@ describe("the rollup of each kind of folded node (AMR-7, point 5)", () => {
   it("a person: needs you, machines, agents, subagents and working", () => {
     // "Needs you" comes first, so no cut of a card ever hides it.
     // AMR-20 (metorite-78, 2026-11-30): "Machine not named" is not a machine, as on the strip (rule 3).
-    expect(machineCount(ana.machines)).toEqual({ machines: 2, unnamed: 1 });
-    expect(machinesTip(machineCount(ana.machines))).toBe("2 machines, and agents with no machine named");
-    expect(machinesTip(machineCount(ben.machines))).toBeUndefined();
-    expect(rollupParts(ana.sessions, { machines: machineCount(ana.machines).machines })).toEqual([
+    expect(machineCount(ana.sessions)).toEqual({ machines: 2, unnamed: 2 });
+    expect(machinesTip(machineCount(ana.sessions))).toBe("2 machines, and agents with no machine named");
+    expect(machinesTip(machineCount(ben.sessions))).toBeUndefined();
+    expect(rollupParts(ana.sessions, { machines: machineCount(ana.sessions).machines })).toEqual([
       "1 needs you",
       "2 machines",
       "5 agents",
@@ -593,9 +593,9 @@ describe("the rollup of each kind of folded node (AMR-7, point 5)", () => {
 describe("the phone outline reads the rollup of the canvas (AMR-7)", () => {
   it("gives a person row its machines", () => {
     const row = outlineRows(tree, FOLDED_TREE).find((r) => r.id === `p:${ANA}`)!;
-    // AMR-20: the same count as the strip. The unnamed group is in the tip only.
+    // AMR-20: the same count as the strip. The agents with no machine are in the tip only.
     expect(row.kind === "person" && row.machines).toBe(2);
-    expect(row.kind === "person" && row.unnamed).toBe(1);
+    expect(row.kind === "person" && row.unnamed).toBe(2);
     if (row.kind === "person") {
       expect(rollupText(row.sessions, { machines: row.machines })).toBe("1 needs you · 2 machines · 5 agents · 2 subagents · 2 working");
       expect(machinesTip(row)).toBe("2 machines, and agents with no machine named");
@@ -694,10 +694,10 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
     const g = layoutGraph(model, flatOptions(FOLDED_TREE));
     const people = kind(g, "person");
     const person = people.find((p) => p.person === ANA)!;
-    // Ana: the laptop and box-1. Her unnamed group is no machine, and her tip names it.
+    // Ana: the laptop and box-1. Her two agents with no machine are on no machine, and her tip names them.
     expect(rollupParts(person.sessions, { machines: person.machines })).toContain("2 machines");
-    expect(person.unnamed).toBe(1);
-    // The rollups add up to the strip.
+    expect(person.unnamed).toBe(2);
+    // No host is shared by two people here, so the rollups add up to the strip.
     expect(people.reduce((n, p) => n + (p.machines ?? 0), 0)).toBe(scaleCounts(flat).machines);
     expect(people.reduce((n, p) => n + (p.unnamed ?? 0), 0)).toBe(scaleCounts(flat).unnamed);
   });
@@ -904,4 +904,180 @@ describe("no tree, dispatch or context line passes behind a card (AMR-20 review)
       expect(lineCrossings(layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: SUBS, byMachine } })))).toEqual([]);
     });
   }
+});
+
+describe("AMR-20c: the machine count is the distinct named hosts (task 4418)", () => {
+  /** The long machine name of AMR-20. */
+  const LONG = "build-farm-eu-west-2-node-17.internal.example.company.com";
+  const on = (host: string, kind = "server", source = "reported") => ({ host, host_kind: kind, host_source: source, subagents: subs(0) });
+  const lane = (to: string) => ({ from: "boss", to });
+  /** The capture of the fault: one orchestrator, and its lanes on three other hosts. */
+  const spread = () =>
+    buildLensModel(
+      mapOf(
+        [
+          session("boss", on(LONG)),
+          session("lane-1", on("Ingenuity", "computer")),
+          session("lane-2", on("metorite-home")),
+          session("lane-3", on("aroh-dev-1", "cloud")),
+          // The same host as lane-2, in capitals: one machine.
+          session("lane-4", on("Metorite-Home")),
+        ],
+        [run("r-boss", "boss")],
+        ["lane-1", "lane-2", "lane-3", "lane-4"].map(lane),
+      ),
+      new Map(),
+      { email: ANA },
+    );
+  const strip = (m: ReturnType<typeof spread>, t: ReturnType<typeof wholeTree>, person = "") => {
+    const inScope = person ? m.sessions.filter((s) => s.person === person) : m.sessions;
+    const nowMs = Date.parse("2026-11-26T12:00:00Z");
+    const groups = programStrip(inScope, batonBoard(inScope, nowMs), { nowMs, mapSessions: t.sessions });
+    return groups.find((g) => g.key === "health")!.facts;
+  };
+  /** The number of named machines that the Health line lists: each name, and the "+N". */
+  const listed = (facts: readonly ProgramFact[]) =>
+    facts.filter((f) => f.key.startsWith("machine:")).length + Number(facts.find((f) => f.key === "machines:more")?.label.slice(1) ?? 0);
+  const machinesFact = (t: ReturnType<typeof wholeTree>) => scaleFacts(scaleCounts(t)).find((f) => f.key === "machines")!;
+
+  it("counts each named host of the lanes of an orchestrator once: the strip, the rollup and the outline row", () => {
+    const m = spread();
+    for (const byMachine of [false, true]) {
+      const t = wholeTree(m, { person: "", byMachine });
+      expect(machinesFact(t).text).toBe("4 machines");
+      expect(machinesFact(t).title).toBeUndefined();
+      const g = layoutGraph(m, options({ whole: { folds: FOLDED_TREE, subs: new Map(), byMachine } }));
+      expect(kind(g, "person")[0].machines).toBe(4);
+      const row = outlineRows(t, FOLDED_TREE).find((r) => r.kind === "person")!;
+      expect(row.kind === "person" && row.machines).toBe(4);
+    }
+    // "Group by machine" draws one node: the lanes hang from the orchestrator on its machine.
+    const grouped = layoutGraph(m, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } }));
+    expect(kind(grouped, "machine")).toHaveLength(1);
+  });
+
+  it("lists in the Health line as many named machines as the strip counts, with the long name", () => {
+    const m = spread();
+    const t = wholeTree(m, { person: "" });
+    const facts = strip(m, t);
+    expect(listed(facts)).toBe(scaleCounts(t).machines);
+    expect(facts.filter((f) => f.key.startsWith("machine:"))).toHaveLength(4);
+    expect(facts.find((f) => f.key === `machine:${LONG}`)!.title).toBe(LONG);
+    expect(facts.find((f) => f.key === "machine:metorite-home")!.value).toBe("2 live");
+  });
+
+  /** Two people, seven named hosts, two agents with no host and one ended session. */
+  const mixed = () =>
+    buildLensModel(
+      mapOf(
+        [
+          session("a1", on("box-1")),
+          session("a2", on("box-2")),
+          session("a3", on("box-3")),
+          session("a4", on("box-4")),
+          session("a5", { ...on("box-5"), state: "quiet" }),
+          session("a6", on("shared")),
+          session("a7", { subagents: subs(0) }),
+          // A kind with no host name is on no machine.
+          session("a8", { host_kind: "server", host_source: "reported", subagents: subs(0) }),
+          session("old", { ...on("old-box"), state: "done", last_at: "2026-11-20T10:00:00Z" }),
+          session("b1", { ...on("shared"), person: BEN }),
+        ],
+        [],
+      ),
+      new Map(),
+      { email: ANA },
+    );
+  const ended = (m: ReturnType<typeof spread>, open: boolean) => ({ ids: new Set(m.sessions.filter((s) => s.id === "old").map((s) => s.id)), open });
+
+  it("agrees past 4 machines, with a quiet machine, the ended fold and the People choice", () => {
+    const m = mixed();
+    const folded = wholeTree(m, { person: "", ended: ended(m, false) });
+    expect(scaleCounts(folded).machines).toBe(6);
+    const facts = strip(m, folded);
+    expect(listed(facts)).toBe(6);
+    expect(facts.filter((f) => f.key.startsWith("machine:"))).toHaveLength(MACHINES_MAX);
+    expect(facts.find((f) => f.key === "machines:more")!.label).toBe("+2");
+    // The agents with no machine stand after "+N", outside the count and its cap.
+    expect(facts.find((f) => f.key === "machines:unnamed")).toMatchObject({ label: "Not reported", value: "2 live" });
+    expect(facts.findIndex((f) => f.key === "machines:unnamed")).toBeGreaterThan(facts.findIndex((f) => f.key === "machines:more"));
+    // The open pill shows the ended session, so its host counts in both.
+    const open = wholeTree(m, { person: "", ended: ended(m, true) });
+    expect(scaleCounts(open).machines).toBe(7);
+    expect(listed(strip(m, open))).toBe(7);
+    // The People choice.
+    const ben = wholeTree(m, { person: BEN });
+    expect(scaleCounts(ben).machines).toBe(1);
+    expect(listed(strip(m, ben, BEN))).toBe(1);
+    // A station filter narrows the tree, and the Health line with it.
+    const narrowed = wholeTree(m, { person: "", only: new Set(["a5"]) });
+    expect(listed(strip(m, narrowed))).toBe(1);
+    expect(strip(m, narrowed).find((f) => f.key === "machine:box-5")!.value).toBe("0 live");
+  });
+
+  it("names only a machine with a live session when the strip has no map sessions (Active)", () => {
+    const m = mixed();
+    const nowMs = Date.parse("2026-11-26T12:00:00Z");
+    const facts = programStrip(m.sessions, batonBoard(m.sessions, nowMs), { nowMs }).find((g) => g.key === "health")!.facts;
+    // box-5 is quiet and old-box is done, so neither shows.
+    expect(listed(facts)).toBe(5);
+    expect(facts.some((f) => f.key === "machine:box-5")).toBe(false);
+  });
+
+  it("counts a host of two people once in the strip, and once in each rollup", () => {
+    const m = buildLensModel(
+      mapOf([session("a1", on("shared")), session("a2", on("shared")), session("b1", { ...on("shared"), person: BEN })]),
+      new Map(),
+      { email: ANA },
+    );
+    const t = wholeTree(m, { person: "" });
+    expect(machinesFact(t).text).toBe("1 machine");
+    const people = outlineRows(t, FOLDED_TREE).flatMap((r) => (r.kind === "person" ? [r.machines] : []));
+    // So the strip is less than the sum of the rollups.
+    expect(people).toEqual([1, 1]);
+    expect(listed(strip(m, t))).toBe(1);
+  });
+
+  it("counts one name with two sources as two machines, as machineKey does, and tells them apart", () => {
+    const m = buildLensModel(
+      mapOf([session("a1", on("box")), session("a2", on("box", "server", "checked"))]),
+      new Map(),
+      { email: ANA },
+    );
+    const t = wholeTree(m, { person: "" });
+    expect(machinesFact(t).text).toBe("2 machines");
+    const facts = strip(m, t).filter((f) => f.key.startsWith("machine:"));
+    expect(facts).toHaveLength(2);
+    expect(new Set(facts.map((f) => f.key)).size).toBe(2);
+    expect(facts.map((f) => f.title).sort()).toEqual(["box, Server, checked", "box, Server, reported"]);
+  });
+
+  it("counts the agents with no machine apart, and says so in the tip", () => {
+    const t = wholeTree(mixed(), { person: "", ended: ended(mixed(), false) });
+    expect(scaleCounts(t)).toMatchObject({ machines: 6, unnamed: 2 });
+    expect(machinesFact(t).title).toBe("6 machines, and agents with no machine named");
+    const cut = scaleFacts(scaleCounts(t), { truncated: true }).find((f) => f.key === "machines")!;
+    expect([cut.text, cut.title]).toEqual(["6+ machines", "6+ machines, and agents with no machine named"]);
+  });
+
+  it("has the right tip with zero named hosts", () => {
+    const m = buildLensModel(
+      mapOf([session("a1", { subagents: subs(0) }), session("a2", { host_kind: "cloud", host_source: "reported", subagents: subs(0) })]),
+      new Map(),
+      { email: ANA },
+    );
+    const t = wholeTree(m, { person: "" });
+    expect(machinesFact(t).text).toBe("0 machines");
+    expect(machinesFact(t).title).toBe("0 machines, and agents with no machine named");
+    const row = outlineRows(t, FOLDED_TREE).find((r) => r.kind === "person")!;
+    if (row.kind !== "person") throw new Error("no person row");
+    expect(machinesTip(row)).toBe("0 machines, and agents with no machine named");
+    // The rollup leaves out a machine count of 0.
+    expect(rollupText(row.sessions, { machines: row.machines })).toBe("2 agents · 2 working");
+    const facts = strip(m, t);
+    expect(listed(facts)).toBe(0);
+    expect(facts.find((f) => f.key === "machines:unnamed")!.value).toBe("2 live");
+    // With no session there is nothing to name, so there is no tip.
+    expect(machinesTip(machineCount([]))).toBeUndefined();
+  });
 });

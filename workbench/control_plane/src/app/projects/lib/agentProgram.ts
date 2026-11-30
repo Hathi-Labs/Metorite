@@ -29,12 +29,12 @@
  * - Plan, the current rung and its demo: the Order view of WS-ORD (ORD-1 to
  *   ORD-5, epic task 4068) and a read of the rung. Neither exists today.
  */
-import { NOT_REPORTED } from "./agentPlace";
+import { NOT_REPORTED, hostKindWord, hostSourceWord } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
 import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
 import { type JobState } from "./agentDownstream";
 import { type LensSession } from "./agentLenses";
-import { type ScaleCounts, type ScaleLevel, type TopologyCount } from "./agentTree";
+import { type ScaleCounts, type ScaleLevel, type TopologyCount, UNNAMED_TIP_WORDS, namedMachines } from "./agentTree";
 import { type Topology } from "./agentMap";
 import { TOPOLOGY_COUNT_WORDS, inferredTitle } from "./agentTeams";
 
@@ -52,7 +52,7 @@ export interface ProgramFact {
   filter: ProgramFilter | null;
   /** `warn`: the fact draws in the warning tone (a quiet orchestrator). */
   tone?: "warn";
-  /** AMR-20: the tip of a fact whose label is cut, with the whole text. */
+  /** AMR-20: the tip of a fact whose label is cut, with the whole text. AMR-20c: of two machines with one name. */
   title?: string;
 }
 
@@ -122,6 +122,12 @@ export function isLive(s: Pick<LensSession, "ownState" | "lastAt">, nowMs: numbe
 export interface ProgramRead {
   nowMs: number;
   truncated?: boolean;
+  /**
+   * AMR-20c: the sessions that the whole map shows (`WholeTree.sessions`). The
+   * Health line then names each of their machines, so it agrees with "N
+   * machines" of the scale group. Absent under Active, which has no scale group.
+   */
+  mapSessions?: readonly LensSession[] | null;
 }
 
 const blank = (key: string, label: string): ProgramFact => ({ key, label, value: null, filter: null });
@@ -159,23 +165,46 @@ function nowGroup(sessions: readonly LensSession[], board: BatonBoard, truncated
   };
 }
 
-function healthGroup(sessions: readonly LensSession[], nowMs: number): ProgramGroup {
-  const lanes = new Map<string, number>();
-  for (const s of sessions) {
-    if (!isLive(s, nowMs)) continue;
-    const host = s.host ?? NOT_REPORTED;
-    lanes.set(host, (lanes.get(host) ?? 0) + 1);
-  }
-  // Only a machine with a live session. A machine whose sessions are quiet is left out.
-  const machines = [...lanes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const facts: ProgramFact[] = [blank("main", FACT_WORDS.main)];
-  for (const [host, live] of machines.slice(0, MACHINES_MAX)) {
+/**
+ * AMR-20c (task 4418). The machine facts of the Health line, from
+ * `namedMachines`: the helper of "N machines". With `whole`, it names each
+ * named machine of the sessions of the map, "0 live" too. So the named facts
+ * and "+N" add up to the count of the scale group. Else it names only a machine
+ * with a live session (AMR-10). The machines with the most live sessions come
+ * first. Live agents with no machine named come last, outside the count.
+ */
+function machineFacts(sessions: readonly LensSession[], nowMs: number, whole: boolean): ProgramFact[] {
+  const live = (list: readonly LensSession[]): number => list.filter((s) => isLive(s, nowMs)).length;
+  const { named, unnamed } = namedMachines(sessions);
+  const machines = named
+    .map((m) => ({ ...m, live: live(m.sessions) }))
+    .filter((m) => whole || m.live > 0)
+    .sort((a, b) => b.live - a.live || a.host.localeCompare(b.host) || a.key.localeCompare(b.key));
+  const facts = machines.slice(0, MACHINES_MAX).map(({ key, host, place, live: n }): ProgramFact => {
     const label = stripMachineName(host);
-    facts.push({ key: `machine:${host}`, label, value: `${live} ${LIVE_WORD}`, filter: null, ...(label !== host ? { title: host } : {}) });
-  }
+    // One name with two kinds or sources is two machines: the tip tells them apart.
+    const twin = machines.some((o) => o.key !== key && o.host.toLowerCase() === host.toLowerCase());
+    const mark = [host, place.kind ? hostKindWord(place.kind) : "", hostSourceWord(place.source)].filter(Boolean).join(", ");
+    const title = twin ? mark : label !== host ? host : "";
+    return {
+      key: `machine:${twin ? key : host}`,
+      label,
+      value: `${n} ${LIVE_WORD}`,
+      filter: null,
+      ...(title ? { title } : {}),
+    };
+  });
   if (machines.length > MACHINES_MAX) {
     facts.push({ key: "machines:more", label: `+${machines.length - MACHINES_MAX}`, value: "", filter: null });
   }
+  const rest = live(unnamed);
+  if (rest > 0) facts.push({ key: "machines:unnamed", label: NOT_REPORTED, value: `${rest} ${LIVE_WORD}`, filter: null });
+  return facts;
+}
+
+function healthGroup(sessions: readonly LensSession[], nowMs: number, mapSessions: readonly LensSession[] | null): ProgramGroup {
+  const facts: ProgramFact[] = [blank("main", FACT_WORDS.main)];
+  facts.push(...machineFacts(mapSessions ?? sessions, nowMs, mapSessions !== null));
   facts.push(blank("quota", FACT_WORDS.quota), blank("disk", FACT_WORDS.disk));
   facts.push(orchFact(sessions, nowMs));
   return { key: "health", label: PROGRAM_WORDS.health, facts };
@@ -245,7 +274,7 @@ export const PROGRAM_ORDER: readonly ProgramGroupKey[] = ["now", "health", "flow
 export function programStrip(sessions: readonly LensSession[], board: BatonBoard, read: ProgramRead): ProgramGroup[] {
   const groups: Record<ProgramGroupKey, ProgramGroup> = {
     now: nowGroup(sessions, board, read.truncated ?? false),
-    health: healthGroup(sessions, read.nowMs),
+    health: healthGroup(sessions, read.nowMs, read.mapSessions ?? null),
     flow: {
       key: "flow",
       label: PROGRAM_WORDS.flow,
@@ -346,7 +375,8 @@ export function scaleFacts(
       text: `${n(v, level === "subagents" ? subsCut : sessionsCut)} ${v === 1 ? one : many}`,
       filter: { kind: "level", level },
     };
-    if (level === "machines" && counts.unnamed > 0) fact.title = unnamedTitle(counts.unnamed);
+    // The tip of "N machines" says that some agents name no machine. It keeps the "+" of a cut.
+    if (level === "machines" && counts.unnamed > 0) fact.title = `${fact.text}, ${UNNAMED_TIP_WORDS}`;
     return fact;
   });
   facts.push({ key: "working", text: `${n(counts.working, sessionsCut)} ${WORKING_NOW}`, filter: { kind: "working" } });
@@ -370,11 +400,6 @@ export function topologyFacts(counts: readonly TopologyCount[]): ScaleFact[] {
     if (c.inferred > 0) fact.title = inferredTitle(c.inferred);
     return fact;
   });
-}
-
-/** The title of the machine count: the groups of "Machine not named" are not machines. */
-export function unnamedTitle(groups: number): string {
-  return `Not counted: ${groups} ${groups === 1 ? "group" : "groups"} of "Machine not named"`;
 }
 
 /**
