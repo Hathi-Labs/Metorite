@@ -100,6 +100,7 @@ import {
   type DealMove,
   type RequireableField,
 } from "./lib/board";
+import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
 import { readShowEmpty, showEmptyStages, visibleLanes, writeShowEmpty } from "./lib/emptyStages";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
@@ -596,6 +597,24 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // the board sends no `pipeline_id`. CRM settings orders its list the same way.
   const dealLanes = visibleLanes(orderLanes(store.lanes, ctx.mode, places), showEmpty);
   const dealBoard = boardOn && view.tab === "deals";
+  // CRM-UX-3: on the Deals board the rail starts folded at every width, and
+  // the member's call is kept per member. Off the board `rail` rules as before.
+  const savedBoardRail = useMemo(() => readBoardRail(memberScope), [memberScope]);
+  const [pickedBoardRail, setPickedBoardRail] = useState<{
+    scope: string | null;
+    open: boolean;
+  } | null>(null);
+  const boardRailChoice =
+    pickedBoardRail && pickedBoardRail.scope === memberScope
+      ? pickedBoardRail.open
+      : savedBoardRail;
+  const railOpen = railOpenFor(dealBoard, boardRailChoice, rail.open);
+  const toggleRail = () => {
+    if (!dealBoard) return rail.toggle();
+    const next = !railOpen;
+    writeBoardRail(memberScope, next);
+    setPickedBoardRail({ scope: memberScope, open: next });
+  };
   const mayCreate = canCreate(ctx.mode);
 
   /** A board drop, or the status pill in the sheet. Same request either way. */
@@ -896,7 +915,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           bar by itself. There the title names the view on screen, and a tap
           opens the views in the shell's drawer, as the Email inbox does. */}
       <AppTopBar
-        rail={{ open: rail.open, onToggle: rail.toggle, noun: "the views" }}
+        rail={{ open: railOpen, onToggle: toggleRail, noun: "the views" }}
         title={
           isMobile ? (
             <button
@@ -922,7 +941,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         {/* The rail of views. It folds below `lg` and the toggle in the bar
             opens it (`useRailFold`, the My Tasks rule). A phone has no
             column: the views live in the drawer the title opens. */}
-        {!isMobile && rail.open ? (
+        {!isMobile && railOpen ? (
           <nav
             aria-label="CRM views"
             className={`w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2 ${railClass(rail.settled)}`}
