@@ -38,6 +38,7 @@ import type { AttachmentRow } from "./api";
 import { attachmentImageUrl } from "./inlineUploads";
 import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
+import type { RunRole } from "./agentMap";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -206,6 +207,8 @@ export interface AgentRun {
   agent_host?: string | null;
   agent_host_kind?: string | null;
   agent_model?: string | null;
+  /** SW-59a. The role that the session declared, or null. Display data only. */
+  role?: RunRole | null;
   /** EA-14a. The display name of the run's member, for "Held by <name>". */
   member_name?: string | null;
   /**
