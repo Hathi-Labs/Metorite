@@ -34,7 +34,8 @@ is BUILT, dark: a saved question matches by the words of every script. SEM-22
 text field of the companies as `tax_id`, and
 `routes/crm/questions.certified_tax_id_field` reads it. SEM-3b is BUILT and
 live. SEM-6, the scripted eval of the CRM rungs, is BUILT in
-`evals/semantic/`. Nothing else is built.**
+`evals/semantic/`. SEM-13c (task 3837), the scripted profiler eval, is BUILT in
+`evals/semantic/profiler/`. Nothing else is built.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
 owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
