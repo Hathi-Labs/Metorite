@@ -3,7 +3,8 @@
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
 is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). Nothing else in §3 to §8 is built.
+(§3.1). SF-2 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2).
+Nothing else in §3 to §8 is built.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -225,8 +226,8 @@ a task with a vector today. A member must set the type.
 ### 3.2 `find_similar_tasks` (SF-2, task 4308)
 
 One read in three layers:
-1. **An exact key.** The same `source` and `source_ref` (TKT-3, task 3520), or
-   the same failure fingerprint. A hit is an exact duplicate.
+1. **An exact key.** The same `source` and `source_ref` of a capture in
+   `pm_intake` (TKT-3, task 3520). A hit is an exact duplicate.
 2. **Similarity.** The nearest open Bug and Ticket tasks by the SF-1 vector,
    with a score.
 3. **Lexical.** The plain-text search, when no vector exists yet.
@@ -234,10 +235,124 @@ One read in three layers:
 It returns only tasks that the member can open. The same read serves the API,
 the chat and the MCP (chat parity).
 
-The email capture already has a private `_find_similar_tasks`
-(`routes/tasks/capture_email.py`). It finds the same thread and a fuzzy title
-match. SF-2 moves that logic into the one read and makes the email capture
-call it. No second similarity check stays behind.
+**The failure fingerprint is not a layer of SF-2.** SF-21 sends the
+fingerprint of an app error as the `source_ref` of its capture. Layer 1 then
+finds a repeat with no change to this read.
+
+**Status: BUILT (task 4308), dark.** `SIMILAR_TASKS_ORGS` is empty by default.
+The build gate is AGENT-SAFE. The flip is OWNER-GATE, gate
+`enforcement-flip`. The vector layer also needs `TASK_VECTORS_ORGS` (§3.1).
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The read `find_similar_tasks(db, vis, *, text, task_id, source, source_ref, limit, vector)` | `gateway/routes/projects/similar.py` |
+| The vector of a text, made before the session | `similar.query_vector` |
+| The stored vector of one task, with the visibility clause | `task_vectors.stored_vector` |
+| The route `GET /projects/search/similar?q=&task_id=&source=&source_ref=&limit=` | `gateway/routes/projects/search.py` |
+| The flag | `routes/projects/flags.similar_tasks_allowed`, `acb_common/flag_registry.py` |
+| The chat tool `find_similar_tasks`, class A, pack `projects-authority` (the words "known bug", "known issue", "reported before" and "seen this bug") | `skill_projects/reads.py`, `acb_skills/tool_packs.py` |
+| The MCP tool `find_similar_tasks`, scope `projects:read` | `agent_edge/tools.py` |
+
+**The rules:**
+1. A caller gives `text` or `task_id`, and not both. A search by a task takes
+   the source and the reference of its own capture, so the call names none.
+   A search by a task loads it with `load_visible_task` first, so a hidden
+   task is a 404.
+2. Layer 1 matches the source with no case, and the reference as it is. No
+   unique key exists, so each such capture is a hit, the oldest first, with
+   score 1.0.
+3. Layer 2 reads only `task_vectors.nearest`. It runs only while
+   `TASK_VECTORS_ORGS` names the org. A text search embeds the text once,
+   before the session opens. A search by a task reads its stored vector and
+   makes no embed call. An outside agent gets no embed call (AD-11). Score:
+   1 minus the cosine distance.
+4. Layer 3 uses the arms of `filters.text_match_clause`. The words are the
+   first 8 distinct words of 3 letters or more, and a hit holds half of them
+   at least. Only a Bug or Ticket task, or a task with no type that came
+   through intake, is a hit. Score: the share of the words that it holds.
+5. Each layer and the answer AND `core.task_visibility_clause` in SQL. The
+   answer puts the clause on the row that a layer found, on each step of its
+   pointer, on the row that it returns, and on each step back to a reporter.
+6. A task in triage is a hit for a member. A closed task is a hit, with its
+   status.
+7. An outside agent sees no task in triage (`external_agent_access.md` §9.1,
+   D11). Each layer, each step of a pointer and the row of the answer leave
+   one out for an agent, and a search by such a task is a 404 for an agent.
+8. A merged task gives its target, once. A capture that a person ruled a
+   duplicate gives its original, once. The walk follows these pointers at most
+   5 steps (`similar.MAX_HOPS`), so a duplicate of a duplicate gives the final
+   original. A hidden step ends the walk, and an archived end gives no row.
+   So a declined capture and an archive give no row.
+9. A search by a task leaves out the task, its parents, its subtasks, each
+   linked task and the target of its merge.
+10. `reporters` counts the task of the answer and each visible task whose
+    pointers reach it within 5 steps, once each. So the duplicates of a task
+    that a merge folded into it count too.
+11. The order is the exact hits, then the similar and the lexical hits in
+    turns: similar 1, lexical 1, similar 2, lexical 2. No score floor applies.
+    So a task with no vector yet still shows beside the vector hits. A task
+    that two layers find shows once, at its first place.
+12. A row is `task_id`, `number`, `title`, `project` (`{id, name}`),
+    `status` (`{id, name, category}`), `reporters`, `match` and `score`.
+13. The route clips `q` at 2,000 characters (`similar.QUERY_CHARS`),
+    `source` at 100 (`SOURCE_CHARS`) and `source_ref` at 500
+    (`SOURCE_REF_CHARS`). A NUL byte in any input gets 422, never 500.
+14. With the flag off, the route answers 404 with
+    `agent_oauth.SIMILAR_TASKS_OFF`, and it sends no SQL and no embed call.
+    The flag gates the route, not the read.
+
+**Known limit, before the flip.** The verifier measured the read on 100,000
+tasks before the fix round. The lexical layer took about 2.7 s, and the
+answer statement took about 0.6 s. The fix round changed the answer
+statement: it reads the pointers of the org once, and it counts the
+reporters in one pass, not once for each row. Nobody measured the new
+statement at that size. The lexical layer did not change. Measure both on a
+copy of production before the owner flips `SIMILAR_TASKS_ORGS`.
+
+**Known limits of the build:**
+- An outside agent gets no exact row for the original of a capture that a
+  person ruled a duplicate. The walk starts at that capture, which is still
+  in triage, and an agent cannot see a task in triage. So the read fails
+  closed. SF-3 and SF-5 decide if an agent needs that row.
+- The first step of the answer statement reads each merge pointer and each
+  duplicate ruling of the org on each call. Nobody measured it.
+- The read clips each `source_ref` at 500 characters, in both directions.
+  A search by a task clips the stored reference of its capture. So a stored
+  reference longer than 500 characters finds no exact twin. A search by text
+  clips the reference that it sends. So a reference longer than 500
+  characters matches a stored reference equal to its first 500 characters.
+
+**Change to the approved signature:** the read takes one more keyword,
+`vector`. No session may stay open across a call of the embed door, and the
+caller holds the session. So the caller makes the vector first with
+`similar.query_vector`, and the read never embeds a text itself.
+
+**Done when:** an R8 test on a real database shows these facts:
+- an exact hit comes first, with score 1.0
+- a task with a vector and no shared word is a similar hit
+- a task with no vector is a lexical hit, also beside more vector hits than
+  the limit
+- a private project hides its task in each layer, and its owner and its
+  assignee still see it
+- each step of a pointer and each step back to a reporter is under the
+  visibility clause
+- a duplicate of a duplicate gives the final original
+- two orgs never meet
+- an outside agent gets no embed call and no task in triage
+- a NUL byte gets 422
+- with the flag off, the route answers 404, with no SQL and no embed call
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_similar_tasks.py tests/unit/test_similar_tasks_r8.py -rs
+
+**SF-2b (task 4381), not built.** The email capture already has a private
+`_find_similar_tasks` (`routes/tasks/capture_email.py`). It finds the same
+thread and a fuzzy title match. SF-2b moves that logic into the one read and
+makes the email capture call it. Then no second similarity check stays.
 
 ### 3.3 The triage verdict (SF-3, task 4309)
 
@@ -582,7 +697,8 @@ the gaps as "not found", not "does not exist".
 |---|---|---|---|---|
 | SF-0 | F1 | This spec, D237, the INDEX and work-plan rows, the preset row | LOW | 4306 |
 | SF-1 | F1 | Tasks join the retrieval seam | HIGH | 4307 |
-| SF-2 | F1 | `find_similar_tasks` | HIGH | 4308 |
+| SF-2 | F1 | `find_similar_tasks` (BUILT, dark) | HIGH | 4308 |
+| SF-2b | F1 | The email capture calls `find_similar_tasks` | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
 | SF-5 | F1 | "Is this a known bug?" in chat and over the MCP | STANDARD | 4311 |
@@ -629,6 +745,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | One door: no new route writes a task outside `capture_intake` | `tests/unit/test_mcp_edge_coverage.py`, `tests/unit/test_chat_parity.py` for the doors that SF-2, SF-5 and SF-14 add | Binds per slice |
 | No second vector store: tasks use `pm_task_vectors` only, and only `task_vectors.py` names it | `test_no_second_vector_store_for_tasks` in `tests/unit/test_task_vectors.py` | Binds now |
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
+| `find_similar_tasks` filters by visibility in SQL in each layer and in its answer, embeds nothing for an agent and nothing with a session open, and its route is dark | `tests/unit/test_similar_tasks.py`, `tests/unit/test_similar_tasks_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |

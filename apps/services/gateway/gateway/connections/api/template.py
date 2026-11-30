@@ -80,6 +80,7 @@ from acb_common.app_manifests.base import (
     path_params,
     shape_is_closed,
 )
+from acb_common.brand import branded
 
 #: The shape of a template id. The connection row's ``provider`` is
 #: ``api:<id>`` (§2.2).
@@ -366,7 +367,7 @@ def _check_sign_in(where: str, sign_in: SignIn, client_hosts: ClientHosts) -> No
         raise TemplateError("sign_in", where, "basic names no header and no scheme")
     if sign_in.client:
         if sign_in.client not in client_hosts:
-            raise TemplateError("foreign_host", where, "the client is not one that Metorite holds")
+            raise TemplateError("foreign_host", where, branded("the client is not one that Metorite holds"))
         if kind != "oauth_code":
             raise TemplateError("sign_in", where, "a client signs in with oauth_code")
 
