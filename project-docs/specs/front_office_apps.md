@@ -139,7 +139,7 @@ Each table gives what the app does, the core blocks that it uses, its install se
 
 **The ask (quote 6).** The bot joins the internal groups of a company, understands what happens there, takes requests and acts as a team member. An admin approves what each group may see.
 
-**CH-TEAM specifies most of it already.** `whatsapp_assistant_channel.md` §19 (CH-TEAM, epic task 2431, tasks 2442 to 2447) owns Mira in team channels. This spec adds two rows and three owner questions. It does not copy CH-TEAM.
+**CH-TEAM specifies most of it already.** `whatsapp_assistant_channel.md` §19 (CH-TEAM, epic task 2431, tasks 2442 to 2447) owns Mira in team channels. This spec adds three gap rows (FO-G13 to FO-G15) and two open owner questions (Q-group-3, Q-group-4). It does not copy CH-TEAM.
 
 | Part | Content |
 |---|---|
@@ -149,7 +149,7 @@ Each table gives what the app does, the core blocks that it uses, its install se
 | **Shape 3: a larger team** | 1:1 fan-out on the bot, or a channel bot on Slack (CH-TEAM-6) or Microsoft Teams (new, FO-55, FO-56). Quote 7 decides Teams, and it supersedes the answer to Q-CHT-6. Google Chat is later, and not planned |
 | **Ruled out** | An unofficial WhatsApp Web reader. It can join any group, and it breaks the WhatsApp terms and risks a ban (D122.2, D206.1) |
 
-**The information boundary (decided by quote 7).** The admin's channel policy alone decides what a bot may post in a group. This replaces the participant test of CH-TEAM-1 for posts. The points marked NEW are FO rows or owner questions.
+**The information boundary (decided by quote 7).** The admin's channel policy alone decides what a bot may post in a group. This replaces the participant test of CH-TEAM-1 for posts. Rule 5, marked NEW, waits on Q-group-3.
 
 | # | Rule | Owner |
 |---|---|---|
@@ -160,7 +160,7 @@ Each table gives what the app does, the core blocks that it uses, its install se
 | 4 | **Guard kept: a restricted field (C9) never posts, whatever the policy says (D174.6).** Pay, health, bank and ID numbers are off by default. The owner may correct this line | C9, FO-G13 |
 | 5 | NEW. The messages of a bound channel become channel events with the visibility of that channel, never of the whole org. A task or a decision from them is a suggestion that a member accepts (C21) | FO-G14, Q-group-3 |
 | 6 | Group text is untrusted data. It never widens the rights of the bot (`building_blocks.md` §6.4) | CH-TEAM-4 |
-| 7 | Only a participant who maps to an active member may ask the bot. A tag from anyone else gets no answer (CH-TEAM-4 item 2). An admin approves each join, so the policy covers who reads the group | CH-TEAM-4, FO-G13 |
+| 7 | Only a participant who maps to an active member may ask the bot. A tag from anyone else gets no answer (CH-TEAM-4 item 2). The admin decides who gets the invite link, so the policy covers who reads the group | CH-TEAM-4, FO-G13 |
 | 8 | The bot posts a notice when the group starts. It tells the participants that a bot reads the group | CH-TEAM-4 item 6 |
 | 9 | Each post and each act leaves an audit row. A write parks for the asker, and money or a send to an outside person always asks (D131.7) | CH-TEAM-2, CH-TEAM-4 item 8 |
 
@@ -362,6 +362,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 - A live Razorpay account of an org, with international cards on (STU-Q18, D202.8).
 - A live WhatsApp number of an org. The owner also approves the first live send to a real person.
 - An OBA for the groups of R7.
+- The registration of the Slack app and of the Teams app, with their secrets, for R8 (CH-TEAM-6).
 - The DPDP lawyer (D174).
 - Each flag flip on production.
 
