@@ -5,7 +5,9 @@
  * child process: no port, no token, no network. It reads one JSON object
  * from stdin and writes one to stdout:
  *
- *   in:  {"charts": [<spec>, ...], "mode": "dark"}
+ *   in:  {"charts": [<spec>, ...], "mode": "dark", "mark": "Aroh"}
+ *        (`mark` is the brand word on the image. The gateway sends it only
+ *        when the brand is not Metorite.)
  *   out: {"images": [{"png": "<base64>"} | {"error": "<what to fix>"}, ...]}
  *
  * ECharts draws each chart as SVG (its server-side renderer), and resvg turns
@@ -35,11 +37,11 @@ const MAX_SCALE = 3;
 /**
  * One chart as a PNG.
  * @param {any} spec
- * @param {{ mode?: "dark" | "light", scale?: number }} [opts]
+ * @param {{ mode?: "dark" | "light", scale?: number, mark?: string }} [opts]
  * @returns {Buffer}
  */
 export function renderPng(spec, opts = {}) {
-  const { option, width, height } = chartOption(spec, { mode: opts.mode ?? "dark" });
+  const { option, width, height } = chartOption(spec, { mode: opts.mode ?? "dark", mark: opts.mark });
   const chart = echarts.init(null, null, { renderer: "svg", ssr: true, width, height: Math.min(height, MAX_HEIGHT) });
   try {
     chart.setOption(option);
@@ -81,7 +83,7 @@ export function handle(raw) {
   return {
     images: charts.map((spec) => {
       try {
-        return { png: renderPng(spec, { mode: req.mode, scale: req.scale }).toString("base64") };
+        return { png: renderPng(spec, { mode: req.mode, scale: req.scale, mark: req.mark }).toString("base64") };
       } catch (err) {
         return classify(err);
       }

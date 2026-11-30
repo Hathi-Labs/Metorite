@@ -134,8 +134,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # stays refused, so that a tenant cannot bring it back by a write.
     # GMAIL_SA_JSON_PATH is refused by the `_PATH` suffix.
     "ZOHO_REGION", "SMTP_USE_TLS", "GMAIL_DEFAULT_USER",
-    # LLM and speech provider keys. Only the BYOK-gated Models routes and the
-    # key store write them, and each passes them as ``owned``.
+    # LLM and speech provider keys. Only the operator sets them, in the env
+    # file of the box. No route writes them to the env file or ``os.environ``.
+    # A BYOK save writes the key store of its own organization only, and it
+    # passes them as ``owned`` to the value check alone (D58.2, task 625).
     "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY",
     "GROQ_API_KEY", "MISTRAL_API_KEY", "TOGETHER_API_KEY", "OPENROUTER_API_KEY",
     "GITHUB_COPILOT_TOKEN",
@@ -361,6 +363,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sweep for an org. A tenant must not open it for another org, so only the
     # operator writes it.
     "GRAPH_KEYS_ORGS",
+    # WS-KG KG-23a: GRAPH_REVIEW_ORGS opens the graph review routes, which
+    # confirm and remove the links of an org. A tenant must not open it for
+    # another org, so only the operator writes it.
+    "GRAPH_REVIEW_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
@@ -699,6 +705,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # SF-1 (task 4307): TASK_VECTORS_ORGS opens the task embeddings for an org,
     # so a tenant that set it could open them for every org on the box.
     "TASK_VECTORS_",
+    # SF-2 (task 4308): SIMILAR_TASKS_ORGS opens the similar-tasks route for
+    # an org, so a tenant that set it could open it for every org on the box.
+    "SIMILAR_TASKS_",
     # WS-OB GD-5a: GUIDE_ORGS opens the tour's entries for an org, so a
     # tenant that set it could open them for every org on the box.
     "GUIDE_",
@@ -822,10 +831,11 @@ def check_env_write(key: str, value: str, *, owned: frozenset[str] = frozenset()
 
     ``owned`` names, by exact name, the platform keys that the CALLING surface
     is the one legitimate writer of. Layer B lets them through, and layer A
-    still applies. Two callers pass a set, and a test pins each one:
-    ``routes/settings.py`` (``_MODELS_PAGE_ENV_KEYS``: the BYOK provider keys
-    and ``COPILOT_CHAT_MODEL``) and ``key_store.configure_litellm`` (the
-    provider keys that it loads). Never put a URL in it.
+    still applies. ``routes/settings.py`` passes two sets, and a test pins
+    each one. ``_MODELS_PAGE_ENV_KEYS`` is only ``COPILOT_CHAT_MODEL``, the
+    one name that it writes to the env file. ``_KEY_SAVE_ENV_VARS`` holds the
+    BYOK provider keys, which it checks and then writes to the key store
+    only, never to a file (D58.2, task 625). Never put a URL in either.
     """
     problem = control_problem(key)
     if problem:

@@ -45,6 +45,7 @@ import {
   emailOtpFrom,
   isMailTransportConfigured,
 } from "@/lib/emailOtp";
+import { productName } from "@/lib/brand";
 
 /** Where the sign-in page lives when the deployment declares no public URL. */
 export const INVITE_SIGNIN_FALLBACK_ORIGIN = "https://app.metorite.com";
@@ -130,9 +131,9 @@ export function inviteEmail(
   orgName: string,
   signInUrl: string,
 ): { subject: string; text: string; html: string } {
-  const subject = `You've been added to ${orgName} on Metorite`;
+  const subject = `You've been added to ${orgName} on ${productName()}`;
   const text =
-    `You've been added to ${orgName} on Metorite.\n\n` +
+    `You've been added to ${orgName} on ${productName()}.\n\n` +
     `Join ${orgName}: ${signInUrl}\n\n` +
     `Sign in with this email address. ` +
     `There is nothing to accept — your access is already set up. ` +
@@ -140,7 +141,7 @@ export function inviteEmail(
   const safeUrl = escapeHtml(signInUrl);
   const html =
     `<div><p>You've been added to <strong>${escapeHtml(orgName)}</strong> ` +
-    `on Metorite.</p>` +
+    `on ${productName()}.</p>` +
     `<p><a href="${safeUrl}" ` +
     `style="display:inline-block;padding:10px 20px;border:1px solid;` +
     `border-radius:6px;text-decoration:none;font-weight:600">` +

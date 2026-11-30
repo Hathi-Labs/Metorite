@@ -559,6 +559,7 @@ async def test_has_build_row_refuses_an_id_that_is_not_a_uuid() -> None:
 from tests.unit.test_user_tool_build import (  # noqa: E402
     BRIEF,
     GAP,
+    INPUTS,
     chat,  # noqa: F401  (a fixture)
     engine,  # noqa: F401  (a fixture)
     gap_row,
@@ -614,7 +615,7 @@ async def test_build_tool_refuses_each_bad_gap(chat, case) -> None:  # noqa: F81
         gap = GAP
     else:
         gap = _bad_gap(w, case)
-    told = await w.ute.build_tool(gap, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(gap, ["crm:read"], BRIEF, INPUTS)
     assert not any(c[0] == "acquire" for c in w.broker.calls), case
     assert w.sessions == []
     if case == "no_card":
@@ -628,7 +629,7 @@ async def test_build_tool_refuses_each_bad_gap(chat, case) -> None:  # noqa: F81
 @pytest.mark.parametrize("scopes", [[], ["crm:write"], ["crm:read"] * 9, "crm:read", [7]])
 async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> None:  # noqa: F811
     w = chat
-    told = await w.ute.build_tool(GAP, scopes, BRIEF)
+    told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)
     assert told.startswith("build_tool refused: read_scopes")
     assert w.reads == 0 and w.cards == []
 
@@ -637,8 +638,9 @@ async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> No
                                   "value_fault"])
 async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:  # noqa: F811
     """§12.4 done-when 33. A refused card sets ``declined``. A build that
-    started and did not pass sets ``build_failed``. A pass leaves
-    ``no_match``. A build that never started (busy) leaves the gap open,
+    started and did not pass sets ``build_failed``. A pass with a good first
+    run makes no move here: ``persist_tool`` moves the gap to ``built``
+    (SBX-5b3). A build that never started (busy) leaves the gap open,
     because no build row holds it. ``set_gap_outcome`` refuses each other
     move (the R8 half is ``test_user_tool_registry.py``).
 
@@ -675,7 +677,7 @@ async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:
         async def busy() -> Any:
             raise sb.SandboxBusy("busy")
         monkeypatch.setattr(w.broker, "acquire_tool", busy)
-    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     expect = {"declined": ["declined"], "failed": ["build_failed"],
               "rounds": ["build_failed"], "fault": ["build_failed"],
               "value_fault": ["build_failed"], "passed": [],

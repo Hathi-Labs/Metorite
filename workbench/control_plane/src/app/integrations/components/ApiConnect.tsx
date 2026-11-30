@@ -53,6 +53,7 @@ import {
   type UsedBy,
 } from "../lib/apiConnect";
 import { ConnectionState } from "./ConnectionList";
+import { productName } from "@/lib/brand";
 
 // ── The row of one T1 API ─────────────────────────────────────────────────
 
@@ -112,7 +113,7 @@ export function ApiConnectorRow({
 
 /** The words of the modal: whose Zoho rights the connection carries (D-API-3). */
 export const CONNECT_API_NOTE =
-  "Metorite signs in to Zoho as you. The connection reads what your Zoho account can read. " +
+  `${productName()} signs in to Zoho as you. The connection reads what your Zoho account can read. ` +
   "When the chat can read it, only admins can use it there.";
 
 /** The body of "Connect an API": the T1 list, then the old custom path. */
@@ -134,7 +135,7 @@ export function ConnectApiBody({
   return (
     <div className="flex flex-col gap-4 p-4">
       <p className="text-xs text-muted-foreground">{CONNECT_API_NOTE}</p>
-      <ul className="flex flex-col gap-2" aria-label="APIs that Metorite connects">
+      <ul className="flex flex-col gap-2" aria-label={`APIs that ${productName()} connects`}>
         {apis.map((c) => (
           <ApiConnectorRow
             key={c.id}
@@ -183,7 +184,7 @@ export function ConnectApiModal({
       // The URL is the gateway's, checked by the BFF: https, no user info.
       window.location.assign(url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Metorite cannot start the Zoho sign-in. Try again.");
+      setError(err instanceof Error ? err.message : `${productName()} cannot start the Zoho sign-in. Try again.`);
       setBusyId(null);
     }
   }
@@ -195,7 +196,7 @@ export function ConnectApiModal({
         if (busyId === null) onClose();
       }}
       title="Connect an API"
-      description="Connect a system that Metorite knows."
+      description={`Connect a system that ${productName()} knows.`}
       size="md"
       placement={isMobile ? "sheet" : "center"}
       closeLabel="Close Connect an API"
@@ -469,7 +470,7 @@ export function ApiConnectReturn({ onConnected }: { onConnected: () => void }) {
             clear();
           }}
           title="Pick a Zoho Books organization"
-          description="Metorite saves nothing until you pick one."
+          description={`${productName()} saves nothing until you pick one.`}
           size="md"
           placement={isMobile ? "sheet" : "center"}
           closeLabel="Close the pick"

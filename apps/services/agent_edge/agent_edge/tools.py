@@ -92,13 +92,14 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
-from acb_auth import agent_oauth
+from acb_auth import agent_oauth, agent_signing
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
 
 # AD-10 and §9.4. The wrap rule of an answer lives in acb_common.door_values,
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
 # module (EA3-9). Fence: tests/unit/test_door_values_single_copy.py.
+from acb_common.brand import BRANDS
 from acb_common.door_values import ISO_TIME_RE as _ISO_TIME_RE
 from acb_common.door_values import KEY_RE as _KEY_RE
 from acb_common.door_values import (
@@ -1177,12 +1178,20 @@ class Context:
     Only ``update_tasks`` sets it, with a fresh key for each call
     (``gateway_client.new_batch_key``). Each write of the call signs it in as
     ``X-Agent-Batch``, so branch 0 counts the call once and each row once.
-    No tool input sets it."""
+    No tool input sets it.
+
+    EA-3c-5 (spec §12.5a): on a 2026-07-28 request, *session* is the key of
+    the header ``Metorite-Session`` or of a verified ``open_session`` handle.
+    *handles* is True on a 2026-07-28 request while ``agent_mcp_2026_enabled``
+    and ``agent_mcp_sessions_enabled`` are both on. Then ``tools/list`` lists
+    :data:`OPEN_SESSION` and the :data:`SESSION_INPUT` of each tool, and
+    ``open_session`` runs. Only ``mcp.py`` sets it. No tool input sets it."""
 
     caller: Caller
     key: str
     session: str | None = None
     batch: str | None = None
+    handles: bool = False
 
 
 #: SW-7 (spec §12.5). The sentences of a tool description that follow
@@ -1367,6 +1376,10 @@ class Tool:
     #: organization of ``agent_oauth.resources_allowed`` (:func:`offered`),
     #: the flag of the resource ``metorite://company/context`` too.
     resources: bool = False
+    #: EA-3c-5 (spec §12.5a). True for ``open_session``. It reads no gateway
+    #: route, so rules 3 and 4 of ``test_mcp_edge_coverage.py`` do not read
+    #: it. It shows, and runs, only where :attr:`Context.handles` is True.
+    session_handle: bool = False
     #: SW-77a. True for ``report_box_health``, whose scope is the box scope
     #: ``box:runner``. It shows only for an organization of
     #: ``agent_oauth.box_health_allowed`` (:func:`offered`). Check 8 never
@@ -2400,6 +2413,198 @@ SEARCH_TASKS = Tool(
     not_found=TEXT_TASK_NOT_FOUND,
     run=_search_tasks,
     routes=(SEARCH_ROUTE,),
+)
+
+
+# ── find_similar_tasks (WS-SF SF-2) ─────────────────────────────────────────
+#
+# Spec ``software_factory.md`` §3.2 and ``external_agent_access.md`` §9.1.
+# The tasks most like a report: the same capture source, the stored vector of
+# a task, and the plain-text search, inside the member's visibility. For an
+# agent the gateway embeds nothing (AD-11), so a text search gets the exact
+# and the lexical layers, and a search by a task also gets its stored vector.
+# The gateway answers 404 with :data:`agent_oauth.SIMILAR_TASKS_OFF` while
+# ``SIMILAR_TASKS_ORGS`` leaves the org out.
+
+SIMILAR_ROUTE = "/projects/search/similar"
+
+#: The most characters of ``text``. A copy of the gateway's
+#: ``similar.QUERY_CHARS``, pinned equal by ``tests/unit/test_similar_tasks.py``.
+SIMILAR_TEXT_CHARS = 2000
+
+#: The most hits, and the default. Copies of ``similar.MAX_LIMIT`` and
+#: ``similar.DEFAULT_LIMIT``, pinned equal by the same test.
+SIMILAR_LIMIT_MAX = 20
+SIMILAR_LIMIT_DEFAULT = 5
+
+#: The matches of a hit, best first. A copy of ``similar.MATCHES``, pinned equal.
+SIMILAR_MATCHES: tuple[str, ...] = ("exact", "similar", "lexical")
+
+#: The status categories of the gateway (``core.STATUS_CATEGORIES``), pinned
+#: equal. The gateway gives an agent no task in triage (D11), so a hit never
+#: carries ``triage``. The value stays in the list only to match the gateway.
+SIMILAR_CATEGORIES: tuple[str, ...] = ("triage", *STATUS_CATEGORIES)
+
+#: The keys of one ``find_similar_tasks`` hit (§9.1).
+SIMILAR_HIT_KEYS: tuple[str, ...] = (
+    "task_id", "number", "title", "project", "status", "reporters", "match", "score",
+)
+
+TEXT_SIMILAR_OFF = (
+    "Similar tasks are not on for this organization. Nothing was read."
+    " search_tasks finds tasks by their words.")
+TEXT_SIMILAR_INPUT = (
+    "Give text or task_id, and not both. A search by task_id takes no source"
+    " or source_ref.")
+
+_SIMILAR_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": SIMILAR_TEXT_CHARS,
+                 "description": "The text of the report: a title and a description,"
+                                " or the subject and the first lines of an email."},
+        "task_id": {"type": "string", "pattern": _UUID_PATTERN,
+                    "description": "A task to compare. An id from list_tasks or"
+                                   " search_tasks. A task in triage gives the"
+                                   " not-found text."},
+        "source": {"type": "string", "minLength": 1, "maxLength": 100,
+                   "description": "With text: where the report came from, such as email."},
+        "source_ref": {"type": "string", "minLength": 1, "maxLength": 500,
+                       "description": "With text: the id of the report there, such as"
+                                      " the message id. The same source and id is an"
+                                      " exact match."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": SIMILAR_LIMIT_MAX,
+                  "default": SIMILAR_LIMIT_DEFAULT, "description": "The most hits to return."},
+    },
+    "additionalProperties": False,
+}
+
+_SIMILAR_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "hits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "number": _NULLABLE_INTEGER,
+                    "title": _UNTRUSTED_SCHEMA,
+                    "project": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL},
+                        "required": ["id", "name"],
+                        "additionalProperties": False,
+                    },
+                    "status": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL,
+                            "category": {"type": "string", "enum": [*SIMILAR_CATEGORIES, ""]},
+                        },
+                        "required": ["id", "name", "category"],
+                        "additionalProperties": False,
+                    },
+                    "reporters": {"type": "integer", "minimum": 1},
+                    "match": {"type": "string", "enum": list(SIMILAR_MATCHES)},
+                    "score": {"type": "number", "minimum": 0, "maximum": 1},
+                },
+                "required": list(SIMILAR_HIT_KEYS),
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["hits"],
+    "additionalProperties": False,
+}
+
+_SIMILAR_PARAMS: dict[str, str] = {
+    "text": "q", "task_id": "task_id", "source": "source", "source_ref": "source_ref",
+    "limit": "limit",
+}
+
+
+def _similar_hit(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The pinned keys of one hit (§9.1), or None for a row of another shape.
+    The title and the names are (U). The match, the category, the counts and
+    the score leave only in their shape."""
+    match = row.get("match")
+    if match not in SIMILAR_MATCHES:
+        return None
+    project = row.get("project") if isinstance(row.get("project"), Mapping) else {}
+    status = row.get("status") if isinstance(row.get("status"), Mapping) else {}
+    number = row.get("number")
+    reporters = row.get("reporters")
+    score = row.get("score")
+    category = status.get("category")
+    return {
+        "task_id": str(row.get("task_id")),
+        "number": number if isinstance(number, int) and not isinstance(number, bool) else None,
+        "title": untrusted(row.get("title") or ""),
+        "project": {"id": str(project.get("id") or ""), "name": untrusted(project.get("name"))},
+        "status": {
+            "id": str(status.get("id") or ""), "name": untrusted(status.get("name")),
+            "category": category if category in SIMILAR_CATEGORIES else "",
+        },
+        "reporters": reporters if isinstance(reporters, int) and not isinstance(reporters, bool)
+        and reporters >= 1 else 1,
+        "score": min(1.0, max(0.0, float(score)))
+        if isinstance(score, int | float) and not isinstance(score, bool) else 0.0,
+        "match": match,
+    }
+
+
+async def _find_similar_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    text = str(args.get("text") or "").strip()
+    task_id = str(args.get("task_id") or "").strip()
+    source = str(args.get("source") or "").strip()
+    source_ref = str(args.get("source_ref") or "").strip()
+    if bool(text) == bool(task_id) or (task_id and (source or source_ref)):
+        raise ToolError(TEXT_SIMILAR_INPUT)
+    query = [("limit", str(int(args.get("limit", SIMILAR_LIMIT_DEFAULT))))]
+    query.extend((name, value) for name, value in (
+        ("q", text), ("task_id", task_id), ("source", source), ("source_ref", source_ref),
+    ) if value)
+    try:
+        answer = await gateway_get(ctx.key, ctx.caller.lookup, SIMILAR_ROUTE, query=query,
+                                   session=ctx.session)
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_TASK_NOT_FOUND) from None
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    if answer.status == 404 and detail == agent_oauth.SIMILAR_TASKS_OFF:
+        raise ToolError(TEXT_SIMILAR_OFF)
+    if answer.status == 422:
+        raise ToolError(TEXT_SIMILAR_INPUT)
+    body = _body_of(answer, TEXT_TASK_NOT_FOUND)
+    rows = body.get("rows") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    hits = [_similar_hit(r) for r in rows if isinstance(r, Mapping)]
+    return {"hits": [h for h in hits if h is not None]}
+
+
+FIND_SIMILAR_TASKS = Tool(
+    name="find_similar_tasks",
+    title="Find similar tasks",
+    description=(
+        "Is this report a known task? Give text (the report) or task_id (an id"
+        " from list_tasks or search_tasks), not both. With text, source and"
+        " source_ref find a task made from the same message. Returns the tasks"
+        " this member can see that are most like it, best first: match is exact,"
+        " similar or lexical, score runs from 0 to 1, and reporters counts the"
+        " reports of that task. It shows no task in triage. A closed task shows"
+        " its status category. It changes nothing." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema=_SIMILAR_INPUT,
+    output_schema=_SIMILAR_OUTPUT,
+    route=SIMILAR_ROUTE,
+    params=_SIMILAR_PARAMS,
+    not_found=TEXT_TASK_NOT_FOUND,
+    run=_find_similar_tasks,
+    routes=(SIMILAR_ROUTE,),
 )
 
 
@@ -8162,7 +8367,10 @@ TEXT_COMMENT_CHANGE_KEY_UNKNOWN = (
 _COMMENT_CHANGE_KEY_TEXTS = _KeyTexts(reused=TEXT_COMMENT_CHANGE_KEY_REUSED,
                                       unknown=TEXT_COMMENT_CHANGE_KEY_UNKNOWN)
 _COMMENT_CHANGE_DETAILS: Mapping[tuple[int, str], str] = {
-    (403, COMMENT_NOT_OWN_DETAIL): TEXT_COMMENT_NOT_OWN,
+    # AROH-3c: the gateway names its brand in this detail. The edge matches
+    # each brand, so it does not matter which BRAND the edge process has.
+    **{(403, COMMENT_NOT_OWN_DETAIL.replace("Metorite", b.product_name)):
+       TEXT_COMMENT_NOT_OWN for b in BRANDS.values()},
     (409, COMMENT_RACE_DETAIL): TEXT_COMMENT_RACE,
 }
 
@@ -9522,6 +9730,11 @@ async def _check_parent_level(ctx: Context, parent_id: str, asked: str) -> None:
         raise ToolError(TEXT_PARENT_ARCHIVED)
     level = parent.get("level")
     if level == "folder":
+        # Task 3852. A folder whose parent the member cannot see: the gateway
+        # decides the level, as for a parent that the read below cannot find.
+        # Slice 2 sends no id for that parent, so the flag is the one fact.
+        if parent.get("parent_hidden") is True:
+            return
         above = _id(parent.get("parent_project_id"))
         if above is None:
             raise ToolError(TEXT_BUSY)
@@ -10061,7 +10274,10 @@ async def _check_destination(ctx: Context, project_id: str) -> None:
         raise ToolError(TEXT_MOVE_INTO_ARCHIVED)
     if node.get("kind") == "folder":
         raise ToolError(TEXT_MOVE_INTO_FOLDER)
-    if node.get("parent_project_id") is None and not node.get("personal"):
+    # Task 3852. A project under a parent that the member cannot see is not a
+    # space, also when the gateway sends no id for that parent.
+    if (node.get("parent_project_id") is None and node.get("parent_hidden") is not True
+            and not node.get("personal")):
         raise ToolError(TEXT_MOVE_INTO_SPACE)
 
 
@@ -13879,6 +14095,92 @@ READ_PLAYBOOK = Tool(
 )
 
 
+# ── EA-3c-5: open_session (spec §12.5a) ─────────────────────────────────────
+
+#: EA-3c-5 (spec §12.5a). The optional input of each tool on a 2026-07-28
+#: request while both flags are on (:attr:`Context.handles`). It carries a
+#: handle of :data:`OPEN_SESSION`. ``mcp.py`` reads it and removes it before
+#: :func:`call`, so no tool reads it and no static schema holds it.
+SESSION_INPUT = "session"
+
+#: EA-3c-5. The schema of :data:`SESSION_INPUT` that ``tools/list`` adds.
+SESSION_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "The handle that open_session gave. Send it on each call, so that"
+                   " Metorite keeps the runs of this session apart.",
+}
+
+#: EA-3c-5. The tool error of a handle that does not verify for this
+#: connection. The tool does not run.
+TEXT_SESSION_HANDLE = (
+    "The session handle is not valid for this connection. Call open_session"
+    " again, and send the new handle as session on each call.")
+
+#: EA-3c-5. The tool error of ``open_session`` where the sessions are off.
+TEXT_SESSIONS_OFF = "Sessions are off. Call the tools with no session input."
+
+_OPEN_SESSION_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+
+_OPEN_SESSION_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {"session": {"type": "string"}},
+    "required": ["session"],
+    "additionalProperties": False,
+}
+
+
+async def _open_session(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``open_session``: a signed handle for this connection.
+
+    No gateway request. The handle is ``s1.<key>.<hex HMAC>``, the HMAC
+    domain of ``Mcp-Session-Id``. It has no TTL, and it lives until its
+    signing key leaves ``usable_keys``.
+
+    EA-3c-5 review P1: when *ctx.session* is set, the handle binds THAT key
+    (``agent_signing.mint_mcp_session_for``). On this path only the header
+    ``Metorite-Session`` sets it, because ``mcp._handle_of`` reads no input
+    of ``open_session``. So a client whose header sends K1 and whose model
+    calls ``open_session`` gets a handle of K1, and the two carriers agree.
+    It adds no trust: that bearer already names K1 on that connection.
+    With no session, it mints a new key (``agent_signing.mint_mcp_session``)."""
+    connection = str(ctx.caller.lookup.connection_id)
+    if ctx.session is not None:
+        return {"session": agent_signing.mint_mcp_session_for(ctx.key, connection, ctx.session)}
+    return {"session": agent_signing.mint_mcp_session(ctx.key, connection)}
+
+
+OPEN_SESSION = Tool(
+    name="open_session",
+    title="Open a session",
+    description=(
+        "Open a session for this terminal. Call it once, at the start. It"
+        " returns session, a handle. Send the handle as the input session on"
+        " each later tool call. Then Metorite keeps the runs of this session"
+        " apart from the runs of another terminal on this connection. It"
+        " changes nothing."
+    ),
+    required_scope=None,
+    input_schema=_OPEN_SESSION_INPUT,
+    output_schema=_OPEN_SESSION_OUTPUT,
+    route="",
+    params={},
+    not_found=TEXT_BUSY,
+    run=_open_session,
+    session_handle=True,
+)
+
+
+def with_session_input(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """*schema* with the optional :data:`SESSION_INPUT` (EA-3c-5)."""
+    properties = schema.get("properties")
+    held = dict(properties) if isinstance(properties, Mapping) else {}
+    return {**schema, "properties": {**held, SESSION_INPUT: dict(SESSION_INPUT_SCHEMA)}}
+
+
 # ── The registry ────────────────────────────────────────────────────────────
 
 #: Every tool of the edge, by name, in the order of ``tools/list``. The two
@@ -13904,7 +14206,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # shows only for an organization of agent_resources_orgs.
     WHOAMI, GET_COMPANY_CONTEXT, LIST_PROJECTS, GET_PROJECT, LIST_MEMBERS, LIST_TAGS, LIST_TASKS,
     BOARD_STATS, GET_PLAN, GET_TASK, GET_TASK_TIMELINE,
-    SEARCH_TASKS, GET_TASK_CONTEXT, MY_WORK, GET_ATTACHMENT, LIST_PROJECT_UPDATES,
+    # WS-SF SF-2: the tasks most like a report. A read of projects:read.
+    SEARCH_TASKS, FIND_SIMILAR_TASKS, GET_TASK_CONTEXT, MY_WORK, GET_ATTACHMENT,
+    LIST_PROJECT_UPDATES,
     LIST_TEMPLATES,
     # WS-MCP SW-113: the agent map of SW-102. A read, so it shows with the
     # writes flag off. The gateway reads AGENT_MAP_ORGS, and the edge does not.
@@ -13939,6 +14243,8 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     REPORT_BOX_HEALTH,
     LIST_APPS, DESCRIBE_APP, APP_READ, APP_WRITE,
     READ_PLAYBOOK,
+    # EA-3c-5: shows only on a 2026-07-28 request with both flags on.
+    OPEN_SESSION,
 )}
 
 
@@ -13997,15 +14303,24 @@ def _covered(tool: Tool, scopes: frozenset[str], organization_id: object = None)
 
 
 def listed(scopes: frozenset[str], *, delete_on: bool = False,
-           organization_id: object = None) -> list[dict[str, Any]]:
+           organization_id: object = None, handles: bool = False) -> list[dict[str, Any]]:
     """The ``tools/list`` entries that *scopes* cover. Varies by scope, a
     write tool shows only while the writes flag is on (EA-6a), and an
     agent-run tool only while the runs flag is on (EA-12b). ``delete_task``
-    shows only with *delete_on*, the member's switch (EA-6h)."""
-    return [
+    shows only with *delete_on*, the member's switch (EA-6h).
+
+    EA-3c-5 (spec §12.5a): only with *handles* (:attr:`Context.handles`),
+    ``open_session`` shows, and each ``inputSchema`` gains the optional
+    :data:`SESSION_INPUT`. Without it, each entry stays as before."""
+    entries = [
         t.describe(organization_id) for t in TOOLS.values()
         if _covered(t, scopes, organization_id) and (delete_on or not t.switch)
+        and (handles or not t.session_handle)
     ]
+    if handles:
+        for entry in entries:
+            entry["inputSchema"] = with_session_input(entry["inputSchema"])
+    return entries
 
 
 async def delete_switch_on(ctx: Context) -> bool:
@@ -14025,12 +14340,13 @@ async def delete_switch_on(ctx: Context) -> bool:
 async def listed_for(ctx: Context) -> list[dict[str, Any]]:
     """The ``tools/list`` entries of this caller. It reads the member's
     switch only when the scopes and the flags would show ``delete_task``,
-    so a read connection sends no request."""
+    so a read connection sends no request. EA-3c-5: :attr:`Context.handles`
+    adds ``open_session`` and the session input."""
     scopes = frozenset(ctx.caller.scopes)
     org = ctx.caller.lookup.organization_id
     wants = any(t.switch and _covered(t, scopes, org) for t in TOOLS.values())
     return listed(scopes, delete_on=wants and await delete_switch_on(ctx),
-                  organization_id=org)
+                  organization_id=org, handles=ctx.handles)
 
 
 def call_timeout(tool: Tool, args: Mapping[str, Any]) -> float:
@@ -14052,7 +14368,11 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
     ``isError: true``. A write tool while the writes flag is off answers
     :data:`TEXT_WRITES_OFF`, and an agent-run tool while the runs flag is
     off answers :data:`TEXT_RUNS_OFF`. Neither makes a gateway request.
+    EA-3c-5: ``open_session`` with no :attr:`Context.handles` answers
+    :data:`TEXT_SESSIONS_OFF`.
     """
+    if tool.session_handle and not ctx.handles:
+        return error_result(TEXT_SESSIONS_OFF)
     if not offered(tool, ctx.caller.lookup.organization_id):
         if tool.playbook and not agent_oauth.playbook_allowed(ctx.caller.lookup.organization_id):
             return error_result(TEXT_PLAYBOOK_OFF)
@@ -14239,6 +14559,7 @@ __all__ = [
     "EPIC_MIN_CHECKS",
     "EPIC_RISK_TIERS",
     "FIELD_KEYS",
+    "FIND_SIMILAR_TASKS",
     "FINISH_AGENT_RUN",
     "GET_AGENT_MAP",
     "GET_AGENT_RUN",
@@ -14321,6 +14642,7 @@ __all__ = [
     "NOTE_TOO_LARGE",
     "NOT_EPIC_DETAIL",
     "OPEN_RUN_STATUSES",
+    "OPEN_SESSION",
     "OUTSIDE_BODY_KEYS",
     "OUTSIDE_DECISION_ROUTE",
     "OUTSIDE_TEXTS",
@@ -14370,11 +14692,20 @@ __all__ = [
     "SEARCH_TASKS",
     "SECRET_WORDS",
     "SEQUENCE_NAME_PATTERN",
+    "SESSION_INPUT",
+    "SESSION_INPUT_SCHEMA",
     "SESSION_TEXTS",
     "SET_ASSIGNEES",
     "SET_ASSIGNEES_KEYS",
     "SET_STATUS_KEYS",
     "SET_TASK_STATUS",
+    "SIMILAR_CATEGORIES",
+    "SIMILAR_HIT_KEYS",
+    "SIMILAR_LIMIT_DEFAULT",
+    "SIMILAR_LIMIT_MAX",
+    "SIMILAR_MATCHES",
+    "SIMILAR_ROUTE",
+    "SIMILAR_TEXT_CHARS",
     "START_AGENT_RUN",
     "STATUS_KEYS",
     "SUBAGENT_BODY_KEYS",
@@ -14522,6 +14853,10 @@ __all__ = [
     "TEXT_RUNS_OFF",
     "TEXT_RUN_CONFLICT",
     "TEXT_RUN_NOT_FOUND",
+    "TEXT_SESSIONS_OFF",
+    "TEXT_SESSION_HANDLE",
+    "TEXT_SIMILAR_INPUT",
+    "TEXT_SIMILAR_OFF",
     "TEXT_SPACE_NO_PARENT",
     "TEXT_SPACE_PINNED",
     "TEXT_STALE",
@@ -14628,5 +14963,6 @@ __all__ = [
     "untrusted",
     "updated_comment",
     "upload_type",
+    "with_session_input",
     "write_limit_line",
 ]

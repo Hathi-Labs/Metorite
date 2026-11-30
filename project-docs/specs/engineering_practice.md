@@ -895,7 +895,7 @@ opens a fix task.
 - My Day shows a "Built, not live" row in its "Needs you" list for a member
   whose lanes hold such PRs, from `pm_task_refs`. Flag:
   `BUILT_NOT_LIVE_ORGS`.
-- Fences: `tests/unit/test_delivery_review.py` (the metric and its two
+- Fences: `tests/unit/test_delivery_metrics.py` (the metric and its two
   thresholds) and `tests/unit/test_built_not_live_r8.py` (the My Day row).
 
 ### 7b.2 The claim gate (rule 2)
@@ -1459,8 +1459,9 @@ one day, metorite-78 changes lane-merge.md step f (LBB-1b).
 
 ### 7b.7 LBB-6: visibility (task 4045)
 
-**Status: LBB-6a built (the review metric). LBB-6b not built: the My Day row,
-dark behind `BUILT_NOT_LIVE_ORGS`, with a D145 owner preview before the flip.**
+**Status: LBB-6a built (the review metric). LBB-6b has a spec (below): the
+My Day row, dark behind `BUILT_NOT_LIVE_ORGS`, with a D145 owner preview
+before the flip.**
 
 **Done when** (LBB-6a):
 1. `scripts/delivery_metrics.py` gives the key `built_not_live`: `open_prs`
@@ -1482,6 +1483,136 @@ dark behind `BUILT_NOT_LIVE_ORGS`, with a D145 owner preview before the flip.**
 
 ```
 PYTEST_ADDOPTS="-o timeout_method=thread" uv run pytest -p no:cacheprovider   tests/unit/test_delivery_metrics.py
+```
+
+#### LBB-6b: the "Built, not live" row in My Day (task 4045)
+
+**Status.** Spec, 2026-11-27, after an Opus audit (NO-GO, seven doc
+blockers, answered here). Not built. Two PRs:
+- **6b-1:** the flag, the reader, its session wrapper, the provider, the kind
+  rows and the label. The card is the generic card: a why line and one act.
+- **6b-2:** a body of up to five lines in `FeedCard.tsx`, after the owner sees
+  6b-1 on the local stack. Tier STANDARD (client only). Done when: the card
+  shows one line for each PR, oldest first, at most 5, with "and N more".
+  Verify with `npx tsc --noEmit && npx vitest run` in
+  `workbench/control_plane`, and a `Visual review:` line in the PR body.
+
+Both ship dark behind `BUILT_NOT_LIVE_ORGS`. The slice merges on green, and the
+owner preview gates the flip (D145, D218). **One owner decision is open:** the
+reach class of the kind (`reach/classes.py`). The recommendation is `brief`.
+`agent_questions` and `decision` use `interrupt`.
+
+**What a member sees.** One card in the "Needs you" group, titled "Built, not
+live". Its why line says how many of the member's PRs are open and over 24
+hours old, and how old the oldest is. Its one act opens the task of the oldest
+PR. 6b-2 adds one line for each PR, oldest first, at most 5, with "and N more".
+
+**Which PRs.** A reference `f` of `pm_task_refs` counts when each of these is
+true:
+- Its kind is `pull_request`, its `state` is NULL or `open`, and its
+  `merged_at` is NULL. A draft does not count, as in the LBB-6a metric.
+- Its `landing_state` is not `gone`. A lane or a merger sets `gone` when the
+  PR is merged or closed.
+- It is older than 24 hours from `created_at` (`LIST_AGE_HOURS`).
+- Its task is visible to the member (`task_visibility_clause`). The task is
+  not archived and not in a done or cancelled status. Its project is open.
+- Its owner run (§7b.8) has the member's member, in any label. A run with no
+  label counts too.
+
+A `queued` or `parked` mark, or an `awaiting` run, does not remove the PR,
+because it is still not live. The line names the mark.
+
+**What it leaves out, said to the owner.** A PR with no owner run shows for
+nobody (§7b.8 case 4). So the row can show fewer PRs than the LBB-6a metric,
+which counts every open PR in the repo.
+
+**The seams (6b-1).** The precedent is EA-18c, the `agent_questions` card
+(commit 4b00f346da).
+- **The owner rule, extracted.** The owner-run LATERAL of `_counted_sql`
+  becomes one module constant in `claim_gate.py`, and both readers use it. So
+  the two owner rules cannot drift. The text of `_counted_sql` changes, and its
+  meaning does not: every `test_claim_gate_r8.py` test passes unchanged. That
+  makes 6b-1 HIGH for its `claim_gate.py` part, with an Opus review.
+- **The reader.** `built_not_live_prs(db, user, vis, *, limit)` in
+  `claim_gate.py`. It reads no `agent_label`, so `test_agent_label_fence.py`
+  stays green with no change. The module docstring says that the gate shows
+  nothing, and that the module also holds this read for My Day.
+- **The session wrapper.** `read_built_not_live_mine(user)` opens one session,
+  as `agent_questions.read_mine` does. `feed.py` opens none.
+- **The flag.** `built_not_live_orgs: str = ""` in `acb_common/flag_registry.py`,
+  at its sorted place. One reader, `built_not_live_on(org)`. Entries in
+  `docs/flag_reload.md` and `env_guard.py`. The flip also needs the source id
+  in `MY_DAY_PROVIDERS` and a restart (`needs.py`), and the p95 measure of
+  `my_day_feed.md` §5.9 item 7.
+- **The provider.** `_built_not_live(user)` in `routes/shell/feed.py`, as
+  `_agent_questions` is: `Provider("built_not_live", ("projects",), ...,
+  needs=False, gated=True, app="projects")`. It raises `needs.SourceAbsent`
+  while the flag does not hold the org.
+- **The card.** `signal_id` `built_not_live:mine`, one card per member. Facts:
+  `{"prs": [{"number", "task_id", "task_number", "title", "age_days",
+  "landing"}], "total": N}`. The state facts are `total` and the PR numbers.
+  `age_days` stays out of `STABLE_FACTS` (`feed.py`), so the fold fingerprint
+  does not move each day.
+- **The kind rows.** `built_not_live` in `feed_rank.BASE` at 43, as
+  `agent_questions`. It joins the `needs_you` arm of `feed_rank.group`. It gets
+  a why template in `feed.py`, because an unknown kind raises there. It gets a
+  row in `reach/classes.py` (the owner decision above). Its prefix joins the
+  `SOURCE_APPS` of the brief. `prefs.MAX_KINDS` goes from 32 to 33. The
+  pin is `test_my_day_prefs.py` (`MAX_KINDS == 32`). Search the tests for
+  `32` before the build, because a count can pin it too.
+- **The golden.** `tests/unit/fixtures/my_day_feed_golden.json` stays
+  byte-equal. EA-18c did not change it either.
+- **The UI.** "Built, not live" in `FEED_KIND_LABELS` (`lib/shell/feed.ts`).
+- **The feed spec.** `my_day_feed.md` §4.3, and items 2, 3, 4 and 6 of §5.9,
+  gain the kind in the same PR. `my_day_feed.md` owns the kinds.
+
+**Not in this slice.** A write act on the card. A row for another member. The
+bell (the card is feed-only). The flag flip.
+
+**Fences (6b-1).**
+- `tests/unit/test_built_not_live_r8.py` (R8, real database):
+  - The member's PR over 24 hours shows.
+  - These do not show: a PR under 24 hours, another member's PR, a draft, a
+    merged PR, a `gone` PR, a PR on a done task, a PR on a task the member
+    cannot see, and a PR with no owner run.
+  - A `queued` PR shows with its mark. So does a PR whose task has an
+    `awaiting` run.
+  - With the flag off, the provider gives `SourceAbsent`.
+- `tests/unit/test_claim_gate_r8.py`: unchanged, and it passes on the
+  extracted owner rule.
+- `test_shell_feed.py` (the provider list and its order), `test_feed_rank.py`
+  (the base and the group), `test_reach_plan.py` (the class),
+  `test_feed_fold_fingerprint.py` (the age is not stable),
+  `test_brief_run.py` (`SOURCE_APPS`) and `test_my_day_prefs.py`
+  (`MAX_KINDS`). `test_kb_my_day.py` reads the kinds of My Day.
+- `test_flag_reload.py` and `test_flag_registry.py`: the flag and its one
+  reader.
+- `test_agent_label_fence.py`: unchanged, and green.
+- `feed.test.ts` (vitest): the label.
+
+**Done when (6b-1).**
+1. Each fence above passes, and the golden fixture is byte-equal.
+2. Turn the flag on, on the local stack (`scripts/dev_up.sh`). The card shows
+   in My Day for a seeded member who has an old open PR. The PR body holds a
+   `Visual review:` line. It has captures in light mode, at compact density,
+   under a changed accent and at phone width (the visual-review skill). It
+   also has one sentence on what the act of the card does.
+3. With the flag off, My Day is the same as before.
+
+**Verify with (6b-1).**
+
+```
+eval "$(bash scripts/dev_db.sh --export)"
+PYTEST_ADDOPTS="-o timeout_method=thread" uv run pytest -p no:cacheprovider \
+  tests/unit/test_built_not_live_r8.py tests/unit/test_claim_gate_r8.py \
+  tests/unit/test_shell_feed.py tests/unit/test_feed_agent_questions.py \
+  tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py \
+  tests/unit/test_feed_fold_fingerprint.py tests/unit/test_brief_run.py \
+  tests/unit/test_my_day_prefs.py tests/unit/test_kb_my_day.py \
+  tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py \
+  tests/unit/test_agent_label_fence.py tests/unit/test_my_day_cache.py \
+  tests/unit/test_feed_task_kinds.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/shell
 ```
 
 ### 7b.8 LBB-2b: the owner run of a PR (task 4056)
