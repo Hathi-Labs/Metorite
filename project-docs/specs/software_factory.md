@@ -4,7 +4,8 @@
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
 is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
 (§3.1). SF-2 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2).
-SF-4 (task 4310) is BUILT and dark (§3.4). Nothing else in §3 to §8 is built.
+SF-4 (task 4310) is BUILT and dark (§3.4). SF-12 (task 4321) is BUILT as a
+pure module with no caller (§6.2). Nothing else in §3 to §8 is built.
 
 **SF-3b (task 4384) is SPEC READY, not built (2026-11-30).** It stores the
 triage verdict in the shared findings store (§3.3b). Its build waits for PR
@@ -25,7 +26,7 @@ extends the seam that owns it:
 | Alignment and triage suggestions | `project_alignment.md` (ALN, epic 1368) | One more check: the triage verdict (SF-3) |
 | The GitHub connection | `github_integration.md` (WS-54) | Issues in, a status comment back, Dependabot alerts in (§4, SF-22) |
 | The stage of a task | `agent_coordination.md` §3.11.7 SW-71, SW-119 (`routes/projects/work_stage.py`) | Stage entry times (SF-9) |
-| Jobs of a run | SW-116 `report_job` | The kind `review`, with its round (SF-10) |
+| Jobs of a run | SW-116 `report_job` | The verdict and the round of the kind `review`. The kind exists (`JOB_KINDS`), so SF-10 adds only those two (SF-10) |
 | The Agents map | `agent_coordination.md` §3.12.12 and the program-view brief (comment `315078ad` on epic 321) | The map slices AMR-12 to AMR-19 (tasks 4292, 4296 to 4303). metorite-78 decided them in reply `13a9cd98` |
 | The plan and its order | `project_management_app.md` §13.9 (WS-ORD), `acb_common/planning.py`, `get_plan` | Nothing new. The forecast is ORD-7 (task 4304), a proposal under WS-ORD |
 | Team suggestion and topologies | ORD-6 (task 4210), `orchestration_playbook.md` §6e (task 4138) | The capacity advisor and a paste-in per person (§6) |
@@ -866,22 +867,138 @@ adds no second team rule.
 
 ### 6.2 The capacity advisor (SF-12, task 4321)
 
+**Built 2026-11-29: `packages/acb_common/acb_common/capacity_advice.py`.**
+No route, tool or screen calls it yet. SF-14 and the map slices add the
+callers.
+
 `advise_capacity(scope)` is one pure function with no model call. It returns at
 most ONE suggestion, with its reason and its numbers. The first rule that
 fires wins:
 
 1. **Review is the constraint.** Add a reviewer lane, or name a second person
-   who can review this app.
+   who can review this project.
 2. **A lane is blocked by quota.** Add a machine on another account, or move
    the lane.
 3. **One person holds most of the open approvals.** Route the approvals for
-   this app to a second person (PJP-8 `find_constraint`).
+   this project to a second person.
 4. **Ready work waits, and a machine is idle.** Start a lane on that machine.
    The member's harness starts it.
 5. **The first-pass rate is low.** Improve the briefs before you add agents.
 
 A rule with no source never fires. Each rule has a floor of 5 items. The
 advisor never starts, stops or assigns anything (D-PC-13, D237.5).
+
+**The module.** It lives in `acb_common`, beside `planning.py`, because the
+gateway and the chat skill both need it. It does no I/O, reads no clock,
+calls no model and writes nothing. It imports nothing from the gateway. It
+never names the table of the machine record, so the SW-77 rule of one channel
+holds.
+
+`acb_auth` imports `acb_common`, so the module cannot import the box
+states of `acb_auth.agent_oauth`. It copies them as literals, and a test proves
+that the copies equal the `acb_auth` sets.
+
+**Reads.** The caller fetches each source and passes plain data:
+- the constraint of the map (AMR-15, task 4298), after SF-9 and AMR-14
+- the machine record (SW-77b, task 4289)
+- the ready count: `acb_common.planning.analyze_plan(...).ready`, less the
+  tasks that have an open run
+- the open waits that name a person (SW-117)
+- the round-1 verdicts of the review record (SF-10)
+
+**The input shape.** Each class is frozen. Each source is optional.
+
+```python
+FLOOR_ITEMS = 5
+@dataclass(frozen=True)
+class StationConstraint: station: str; waiting: int     # AMR-15
+@dataclass(frozen=True)
+class Machine: connection_id: str; label: str; offline: bool; sign_in_state: str; account_state: str; quota_state: str; sessions: int   # SW-77b
+@dataclass(frozen=True)
+class PersonWaits: member: str; open_waits: int           # SW-117
+@dataclass(frozen=True)
+class FirstReview: pr_ref: str; verdict: Literal["approve","changes","block"]   # SF-10
+@dataclass(frozen=True)
+class CapacityScope:
+    project_id: str; project_name: str
+    constraint: StationConstraint | None = None
+    machines: tuple[Machine, ...] | None = None
+    ready_count: int | None = None
+    person_waits: tuple[PersonWaits, ...] | None = None
+    first_reviews: tuple[FirstReview, ...] | None = None
+```
+
+- `None` means "no source". The rule of that source never fires.
+- An empty tuple means "the source exists and holds 0". The floor stops the
+  rule.
+
+**The thresholds.** Each one is a named constant in the module. Every count
+uses `FLOOR_ITEMS` (5).
+
+1. **Review is the constraint.** `constraint` is not `None`, its `station` is
+   `review`, and its `waiting` is 5 or more. Numbers: `waiting`. Subject: the
+   project. Kind: `add_reviewer`.
+2. **A lane is blocked by quota.** A machine is not offline, and its
+   `quota_state` is `limited` or its `account_state` is `rate_limited`. The
+   ready count is 5 or more. Numbers: `ready`. Subject: the machine. Kind:
+   `quota_blocked`.
+3. **One person holds most of the open approvals.** One member holds MORE than
+   50% of the named person waits, and the total is 5 or more. A wait with no
+   named member does not count. Numbers: `held`, `total` and `share`. Subject:
+   the person. Kind: `route_approvals`.
+4. **Ready work waits, and a machine is idle.** An idle machine is not
+   offline, is `signed_in`, has the quota `ok`, is not `rate_limited` and has
+   0 sessions. The ready count is 5 or more. The advisor picks the first idle
+   machine by `(label, connection_id)`. The action says that the member's
+   harness starts the lane, not Metorite. Numbers: `ready` and `sessions`.
+   Subject: the machine. Kind: `start_lane`.
+5. **The first-pass rate is low.** 5 or more PRs have a round-1 record, and
+   the share with the verdict `approve` is less than 0.5. Numbers:
+   `reviewed`, `approved_first` and `rate`. Subject: the project. Kind:
+   `improve_briefs`.
+
+**The output shape.**
+
+```python
+@dataclass(frozen=True)
+class CapacityAdvice:
+    rule: int
+    kind: Literal["add_reviewer","quota_blocked","route_approvals","start_lane","improve_briefs"]
+    subject_kind: Literal["project","machine","person"]
+    subject: str; subject_label: str
+    reason: str   # one STE sentence, 25 words at most, no semicolon
+    action: str   # one STE sentence
+    numbers: Mapping[str, int | float]
+def advise_capacity(scope: CapacityScope) -> CapacityAdvice | None
+```
+
+The function names no candidate person. It decides no visibility. The caller
+passes only the rows that the viewer can see.
+
+**Decisions (SF-12 audit, 2026-11-29):**
+- **AMR-15 owns the constraint rule.** AMR-15 names the station whose queue
+  grows fastest against its drain, never below 5 items. SF-12 reads that
+  result as `constraint` and keeps no constraint rule of its own. So rule 1
+  cannot fire until SF-9 and AMR-15 build.
+- **Rule 3 reads the SW-117 person waits.** PJP-8 `find_constraint` is related
+  reading only. It reads work against capacity, not approvals.
+- **The ready count** is `analyze_plan(...).ready`, less the tasks that have an
+  open run.
+- **Rule 1 counts the `review` station only.** The `verify` station does not
+  count.
+
+**Out of scope here:** each route, MCP tool, chat tool, flag, migration and
+screen. The SW-77b read, the AMR-15 badge and `find_constraint` stay with
+their own rows.
+
+**Verify:**
+
+```bash
+bash scripts/home_server/heavy.sh -- timeout 600 uv run pytest tests/unit/test_capacity_advice.py -q -p no:cacheprovider
+uv run ruff check packages/acb_common/acb_common/capacity_advice.py tests/unit/test_capacity_advice.py
+uv run ruff format --check packages/acb_common/acb_common/capacity_advice.py tests/unit/test_capacity_advice.py
+uv run mypy packages/acb_common/acb_common/capacity_advice.py
+```
 
 ### 6.3 A paste-in per person (SF-13, task 4322)
 
@@ -1085,7 +1202,7 @@ the gaps as "not found", not "does not exist".
 | SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
 | SF-10 | F3 | The review-round record | STANDARD | 4318 |
 | SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
-| SF-12 | F4 | The capacity advisor | STANDARD | 4321 |
+| SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
 | SF-14 | F4 | "Set up my factory" in chat and over the MCP | STANDARD | 4323 |
 | SF-15 | F5 | The report page | HIGH | 4325 |
@@ -1124,6 +1241,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | `find_similar_tasks` filters by visibility in SQL in each layer and in its answer, embeds nothing for an agent and nothing with a session open, and its route is dark | `tests/unit/test_similar_tasks.py`, `tests/unit/test_similar_tasks_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
+| The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | A report link points from the intake item to the known bug, and the count reads only those links | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
