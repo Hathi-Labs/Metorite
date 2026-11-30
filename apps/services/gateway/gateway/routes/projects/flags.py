@@ -1,5 +1,6 @@
-"""The switches of Projects: the focus-session log (WS-MDC CC-5a) and the
-task vectors (WS-SF SF-1, :func:`task_vectors_allowed`).
+"""The switches of Projects: the focus-session log (WS-MDC CC-5a), the task
+vectors (WS-SF SF-1, :func:`task_vectors_allowed`) and the similar-tasks
+route (WS-SF SF-2, :func:`similar_tasks_allowed`).
 
 Spec: ``project-docs/specs/my_day_command_centre.md`` §9.3.
 
@@ -47,4 +48,17 @@ def task_vectors_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "task_vectors_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def similar_tasks_allowed(organization_id: str | None) -> bool:
+    """True when ``SIMILAR_TASKS_ORGS`` holds the org, or holds ``*``. Default
+    OFF (WS-SF SF-2, ``software_factory.md`` §3.2). The one reader of the
+    flag. Off, ``GET /projects/search/similar`` answers 404 with no SQL and no
+    embed call. The flag gates the route, not ``similar.find_similar_tasks``.
+    The org comes from the session, never from request input (R5). A flip on a
+    box is gate ``enforcement-flip``."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "similar_tasks_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed

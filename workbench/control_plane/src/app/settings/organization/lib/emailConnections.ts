@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * Organisation → Email: the mapper and the copy (WS-17 EM-T3d).
  *
@@ -102,26 +104,26 @@ export function countTiles(counts: ConnectionCounts): CountTile[] {
 /** Fixed copy only. Nothing from a request appears in it. */
 export const EMAIL_TAB_COPY = {
   approval: {
-    title: "Approve Metorite for Microsoft 365",
+    title: `Approve ${productName()} for Microsoft 365`,
     body:
       "Some Microsoft 365 organizations let only an admin add a new app. " +
-      "If yours does, an admin of your Microsoft directory can approve Metorite one time for all members. " +
+      `If yours does, an admin of your Microsoft directory can approve ${productName()} one time for all members. ` +
       "Then each member connects a mailbox with no request to IT.",
     link: "Open the Microsoft approval page",
     note:
-      "The page opens in a new browser tab. Microsoft keeps the approval, not Metorite, " +
+      `The page opens in a new browser tab. Microsoft keeps the approval, not ${productName()}, ` +
       "so this tab cannot show if the approval is in place.",
     notAdmin: "Not an admin of your Microsoft directory? Send this link to one.",
     unavailable:
       "The approval link is not available. This deployment has no Microsoft mail app, " +
-      "or Metorite could not read it.",
+      `or ${productName()} could not read it.`,
   },
   counts: {
     title: "Connected mailboxes",
     intro:
       "Counts only. You see how many members connected a mailbox, and never their mail.",
     removed: "A member you remove counts here until you delete them permanently.",
-    failed: "Metorite could not read the mailbox counts.",
+    failed: `${productName()} could not read the mailbox counts.`,
     retry: "Try again",
   },
 } as const;

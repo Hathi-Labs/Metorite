@@ -88,6 +88,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from acb_common.connector_list import connector
 from acb_common.studio_flags import connection_gate_on
 from acb_common.studio_manifest import connection_as, connection_item, connection_scopes
@@ -127,7 +128,7 @@ TOO_MANY_ASKS = "too_many_asks"
 BAD_ASK_TEXT = 'Send {"name": "<connection>"} with one name of the draft.'
 ASK_TOO_LARGE_TEXT = "The ask is too large. Send one name only."
 NOT_IN_DRAFT_TEXT = "The draft of this app does not name this connection."
-NOT_CHECKABLE_TEXT = "Metorite cannot check this connection, so an admin cannot connect it from Studio."
+NOT_CHECKABLE_TEXT = branded("Metorite cannot check this connection, so an admin cannot connect it from Studio.")
 ALREADY_MET_TEXT = "This connection works now. You do not need to ask."
 CAN_CONNECT_TEXT = "You can connect it yourself."
 ADMIN_CANNOT_CONNECT_TEXT = (

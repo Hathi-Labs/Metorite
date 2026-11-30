@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from gateway.routes.workflows.engine.handlers import NodeExecutionError
 from gateway.routes.workflows.engine.tool_args import check_args, parse_args_schema
 
@@ -275,7 +276,7 @@ register_tool(
     WorkflowToolSpec(
         action=NOTIFY_ACTIVITY,
         label="Post notification",
-        description="Post a message to the Metorite activity feed.",
+        description=branded("Post a message to the Metorite activity feed."),
         integration=None,
         read_only=False,
         destructive=False,

@@ -79,6 +79,7 @@ import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
 import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./WhoCanUse";
 import { viewHref } from "../lib/views";
+import { productName } from "@/lib/brand";
 
 export const CONNECTIONS_KEY = "integrations:connections";
 
@@ -301,7 +302,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
       // The URL is the gateway's, checked by the BFF: https, no user info.
       window.location.assign(url);
     } catch (err) {
-      setConnectError(err instanceof Error ? err.message : "Metorite cannot start the sign-in.");
+      setConnectError(err instanceof Error ? err.message : `${productName()} cannot start the sign-in.`);
       setConnecting(false);
     }
   }

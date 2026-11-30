@@ -51,7 +51,7 @@ WHEN = {
         "Also my areas, task inbox and notifications."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
     # SP-8a and WS-39 LP-1a share the authority pack.
-    "projects-authority": "Load for questions that agents ask the member (list or answer), a project's authority page, a project update or an epic contract.",
+    "projects-authority": "Load for agents' questions to the member (list or answer), a project's authority page or update, an epic contract or a known bug.",  # SF-2: a known bug
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
     # CAL-1a: the day planner pack.
@@ -59,6 +59,8 @@ WHEN = {
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
     # P-1b (task 3922): the task from a mail.
     "mail-tasks": "Load to make a task from an email, or from a reply that the member sent.",
+    # CAL-6a (task 1680): the two reads of the saved day.
+    "calendar-day-state": "Load to read the saved day (the One Thing and the seeded tasks) or the roll-over log.",
     # STU-G1: the Studio builder pack. STU-B2c-2b adds the record write tools,
     # so the line says "read and change". STB-6a adds the workflow reads.
     # WS-67 TS-1b: the core builds an app, and studio-more holds the rest.
@@ -74,6 +76,9 @@ WHEN = {
     # PAR-8a: the pack holds each act of the Workflows app.
     "studio-workflows": (
         "Load to run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it."),
+    # STU-AF10b-3 (task 3292): the one-tool pack of the saved views, of the studio owner.
+    "studio-views": (
+        "Load to list, save, rename, share or delete the saved views of a Studio app."),
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
@@ -109,6 +114,14 @@ WHEN = {
     "chat-threads": (
         "Load to list, rename, archive, restore, delete or move a chat, make a topic, "
         "or see or change who is in a chat."),
+    # PAR-11c (task 4014): the dark chat-files pack of the same owner.
+    "chat-files": (
+        "Load to list the files of this chat, see the history of a file, or save, delete or "
+        "move a file."),
+    # Task 3970: the agent-registry pack of the same owner.
+    "agent-registry": (
+        "Load for the agents of the Agent Registry, the mutation queue, the office roster, "
+        "the AI cost, the run history or an agent avatar."),
 }
 
 

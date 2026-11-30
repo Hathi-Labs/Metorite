@@ -1363,8 +1363,15 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # 3.12 ``dacf7efb…3d976135c`` and 3.13 ``91fe1694…f6da26f1``. This test's
     # own function gave the new pins under CPython 3.12 and 3.13. This pin
     # needs the diff-reviewer review and the independent verification.
-    (3, 12): "d793cd5f21ca7f80511824aa4683c779c1eace49acebee9b0dbdc52a3bf1ae31",
-    (3, 13): "dd7c026a05812f4f4bbdc70b3d04df08f48c57e9a7fe154d8bbae44e62614941",
+    # EA-3c-5 (2026-11-29, task 4159): agent_signing gains the helper
+    # `mint_mcp_session_for` (a GIVEN key, the HMAC of `mint_mcp_session`),
+    # and `mint_mcp_session` calls it, so its output is the same. Branch 0
+    # does not change. The pins before it were 3.12 d793cd5f…3bf1ae31 and
+    # 3.13 dd7c026a…62614941. The Opus diff-reviewer (round 2) approved the
+    # change, and the ws-verifier checked the slice. Both digests come from
+    # the steps of this test under CPython 3.12.16 and 3.13.18.
+    (3, 12): "2a6509e1fd99c8708d7650fd1359ff678a00d87dcc8b9e4eef213a0f59d61701",
+    (3, 13): "db128e76eb2d95ee07f70a407a03450762630c784951a44e0e04fc347ce6f06e",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

@@ -85,6 +85,11 @@ OWNER_FILES: dict[str, str] = {
 #: Task 4053 (2026-11-27): computed by ``_source_digest.digest`` under CPython
 #: 3.12.16 and 3.13.18. Update an entry ONLY in the commit that classifies the
 #: tool again.
+#: P-2b (task 3918, 2026-11-29) classified ``update_account`` and
+#: ``sync_account`` again. The removal and the load answer with counts, the
+#: member's own mailbox and the server's words, so each stays ``False``.
+#: Task 4406 (2026-11-30) shortened the descriptions of the two tools. No line
+#: of code changed, so each answers as before and stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -114,9 +119,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "6d3b067ec477141c904ca801d561e4c0592b46cefd0b58b4fba66cbc38454fac",
         (EA, "sync_account"):
-            "4614daaa83c4049ba8bd6e0928a17892537ceed6bab1848240ff7ff14834eea1",
+            "8599cd17b380bb29feffd6671726463f429b88eba4d7546edc34e99f17410146",
         (EA, "update_account"):
-            "c9e4888874cc048007e0f5df95d17da52bbe203fa8d58aec388dd81716f8a680",
+            "79e4541e8ab8f62ca650f7a98a505725ca0737bdebba597c9b2f1fcf354f4d3b",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -148,9 +153,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "034bbfb4d0dfcc468900d19ba44a4eb8234eaef8fa945bf4f9952d5ca48df5c4",
         (EA, "sync_account"):
-            "fa229072fc390a0bccd9b9bd63c129784c01c92f8aaa5069d3c4182b8491b743",
+            "69372243b38736af04983cee846806bc3ed299ac94c2e9e280cb5f4a83af2729",
         (EA, "update_account"):
-            "82355ab15f2cf0539a7afffd894689bacc7c49e9c200073627ef76b080139d5e",
+            "0551dffd929e3e037bf0d16fd16b703ea94d2890faa9ce92b4aab7e500768eaa",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },

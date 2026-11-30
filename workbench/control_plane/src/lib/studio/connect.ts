@@ -22,6 +22,7 @@ import { safeLocalPath } from "@/lib/orgLink";
 
 import { buildHref } from "./packageDraft";
 import { RETURN_PARAM, STUDIO_PREFIX, safeStudioReturn } from "./returnPath";
+import { productName } from "@/lib/brand";
 
 export { RETURN_PARAM, STUDIO_PREFIX, safeStudioReturn };
 
@@ -72,7 +73,7 @@ export const ORG_APPROVAL_LINE = "An admin must approve this app before it can u
 
 /** The words of the read that failed. They say what happened and the next step. */
 export const CONNECTIONS_READ_FAILED =
-  "Metorite could not check the connections of this app. Try again in a moment.";
+  `${productName()} could not check the connections of this app. Try again in a moment.`;
 
 /** The header of the panel while the read failed and it holds no answer. */
 export const CONNECTIONS_NOT_CHECKED = "connections not checked";
@@ -119,7 +120,7 @@ export function connectLines(rows: readonly ConnectionRow[], pkg: string, return
     if (row.met) return { kind: "met", row, text: `${capital(what)} is connected.` };
     if (!row.checkable) {
       // The bare id `mcp` names the family. A server is `mcp:<server>`, so that is the next step.
-      const next = row.name === BARE_MCP ? "Name the server, as mcp:<server>." : "Remove the name until Metorite can check it.";
+      const next = row.name === BARE_MCP ? "Name the server, as mcp:<server>." : `Remove the name until ${productName()} can check it.`;
       return {
         kind: "blocked",
         row,
@@ -194,14 +195,14 @@ export function sheetCopy(row: ConnectionRow): { title: string; body: string; ac
     return {
       title: `Connect ${row.label}`,
       body:
-        `Metorite opens Integrations with the server name ${row.label} filled in. ` +
-        "Add the address of the server there, and Metorite brings you back to this app.",
+        `${productName()} opens Integrations with the server name ${row.label} filled in. ` +
+        `Add the address of the server there, and ${productName()} brings you back to this app.`,
       action: "Open Integrations",
     };
   }
   return {
     title: `Connect ${row.label}`,
-    body: `Metorite opens the page where ${row.label} connects. When you finish there, come back to this app.`,
+    body: `${productName()} opens the page where ${row.label} connects. When you finish there, come back to this app.`,
     action: "Open the connect page",
   };
 }

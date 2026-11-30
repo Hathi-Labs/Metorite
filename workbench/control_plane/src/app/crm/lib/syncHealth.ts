@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 // The Sync health card, apart from React (WS-53 CRM-Q9, spec section 18.3 step 4).
 //
 // `GET /crm/sync/health` carries counts, codes and times. Every decision the
@@ -355,7 +357,7 @@ export function recordsOf(
 
 /** The sentence beside a held module (spec section 18.8, "The card"). */
 export function holdSentence(label: string, count: number): string {
-  return `${label} has ${recordCount(count)} records in Zoho. Sync it on its own when Metorite is quiet, so the rest stays fast`;
+  return `${label} has ${recordCount(count)} records in Zoho. Sync it on its own when ${productName()} is quiet, so the rest stays fast`;
 }
 
 /**
@@ -373,7 +375,7 @@ export function largeUnheld(health: SyncHealth | null | undefined, entity: Healt
 
 /** The suggestion for a large row that is not held. */
 export function largeSentence(label: string, count: number): string {
-  return `${label} has ${recordCount(count)} records. Pause syncing it, and sync it on its own when Metorite is quiet`;
+  return `${label} has ${recordCount(count)} records. Pause syncing it, and sync it on its own when ${productName()} is quiet`;
 }
 
 // ── "Needs you" (CRM-Q17b item 8, spec section 18.9.6) ─────────────────────
@@ -612,7 +614,7 @@ export function activityLines(health: SyncHealth | null | undefined): ActivityLi
     lines.push({
       key: `parentless:${entity}`,
       kind: "parentless",
-      text: `${zohoActivities(n, entity)} ${verb} to no record. Metorite leaves ${them} out.`,
+      text: `${zohoActivities(n, entity)} ${verb} to no record. ${productName()} leaves ${them} out.`,
     });
   });
   each(block.dropped, (module, n) => {
@@ -622,7 +624,7 @@ export function activityLines(health: SyncHealth | null | undefined): ActivityLi
     lines.push({
       key: `dropped:${module}`,
       kind: "dropped",
-      text: `${zohoActivities(n)} ${verb} to ${moduleLabel(module, modules)}, a module that Metorite does not sync.`,
+      text: `${zohoActivities(n)} ${verb} to ${moduleLabel(module, modules)}, a module that ${productName()} does not sync.`,
     });
   });
   each(block.unkept, (module, n) => {
@@ -630,7 +632,7 @@ export function activityLines(health: SyncHealth | null | undefined): ActivityLi
     lines.push({
       key: `unkept:${module}`,
       kind: "dropped",
-      text: `${zohoActivities(n)} ${verb} to ${moduleLabel(module, modules)} records that are not in Metorite yet.`,
+      text: `${zohoActivities(n)} ${verb} to ${moduleLabel(module, modules)} records that are not in ${productName()} yet.`,
     });
   });
   each(block.waiting, (entity, n) => {
@@ -638,7 +640,7 @@ export function activityLines(health: SyncHealth | null | undefined): ActivityLi
     lines.push({
       key: `waiting:${entity}`,
       kind: "waiting",
-      text: `${zohoActivities(n, entity)} ${verb} for ${their} record. Metorite links ${them} when it reads that record.`,
+      text: `${zohoActivities(n, entity)} ${verb} for ${their} record. ${productName()} links ${them} when it reads that record.`,
     });
   });
   each(block.recovered_7d, (module, n) => {

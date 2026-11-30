@@ -59,6 +59,7 @@
     "analytics_throughput",
     "export_tasks",
     "find_tasks",
+    "find_similar_tasks",
     "list_tasks",
     "my_work",
     "people_for",

@@ -30,6 +30,7 @@ from typing import Annotated, Any, Literal, NoReturn
 from acb_auth import UserContext, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, client_label
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.priority import importance_for
 from fastapi import Depends, Header, HTTPException, Query
 from gateway.align.trigger import enqueue_check
@@ -2463,7 +2464,7 @@ def _agent_delete_via(user: UserContext) -> str:
     if agent is None:
         raise HTTPException(
             status_code=403,
-            detail="Only an agent uses this route. A member deletes a task in Metorite.",
+            detail=branded("Only an agent uses this route. A member deletes a task in Metorite."),
         )
     via = str(getattr(agent, "actor_via", "") or "")
     if not (via.startswith("mcp:") and ACTOR_VIA_PATTERN.fullmatch(via)):

@@ -91,6 +91,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.connections import store
 from gateway.routes.crm import change_log
@@ -475,8 +476,8 @@ _SAVE_LABELS_SQL = (
 _MIRROR_LABELS = {
     "code": "mirror_mode_labels",
     "message": (
-        "Zoho names these records. You can rename them after you switch to "
-        "Metorite."
+        branded("Zoho names these records. You can rename them after you switch to "
+        "Metorite.")
     ),
 }
 

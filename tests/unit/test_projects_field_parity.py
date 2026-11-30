@@ -337,6 +337,8 @@ _BASE: dict[str, dict[str, Any]] = {
     "export_tasks": {},
     "find_conflicts": {},
     "find_tasks": {"query": "extruder"},
+    # WS-SF SF-2: a text search. The task_id witness is a call of its own (_CALL).
+    "find_similar_tasks": {"text": "Pump leaks at plant 7"},
     "fit_for_task": {"title": "Weld the frame"},
     "intake_queue": {},
     "link_tasks": {"task_id": UUID, "other_task_id": OTHER},
@@ -387,6 +389,8 @@ _BASE: dict[str, dict[str, Any]] = {
     "change_agent_answer": {"task_id": UUID},
 }
 _SAMPLE: dict[str, Any] = {
+    # WS-SF SF-2: the text of a report, for `find_similar_tasks`.
+    "text": "Pump leaks at plant 7",
     # WS-55 EA-18d: the arguments of `agent_questions`.
     "scope": "everyone",
     "sort": "newest",
@@ -526,6 +530,8 @@ _SAMPLE: dict[str, Any] = {
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
+    # WS-SF SF-2: a search by a task names no text.
+    ("GET", "/projects/search/similar", "task_id"): {"task_id": UUID},
     # D-OP-10 (OP-7): the card sends the ids that the member ticked. One of
     # the three offered: since ARC-2b a full set sends the flag instead.
     ("DELETE", "/projects/tasks/{task_id}", "delete_subtask_ids"): {
