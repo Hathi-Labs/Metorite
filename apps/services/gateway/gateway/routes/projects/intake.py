@@ -54,6 +54,7 @@ from __future__ import annotations
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import product_name
 from fastapi import Depends, HTTPException
 from gateway.align.trigger import enqueue_check
 from gateway.db import current_tenant
@@ -362,7 +363,7 @@ async def capture_intake(
     if source and source.lower() in SERVER_INTAKE_SOURCES:
         raise HTTPException(
             status_code=422,
-            detail=f"The source '{source}' is set by Metorite. Use another source.",
+            detail=f"The source '{source}' is set by {product_name()}. Use another source.",
         )
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)

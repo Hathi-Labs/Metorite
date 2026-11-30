@@ -12,6 +12,10 @@ and hands nothing over.
 Mode: ``LANDING_SWEEPER_MODE`` is ``dry`` or ``off`` (the default). Any other
 value reads as ``off``.
 
+LBB-3c (task 4409) adds the verdicts ASK and CLOSE. ASK reads one MCP tool,
+``get_task``, through answer_watcher.py (reads only). Seams: ``LANDING_SWEEPER_MCP_DISABLE=1``
+and ``LANDING_SWEEPER_QUESTIONS`` (a JSON file of task id to a bool).
+
 Test seams: ``LANDING_SWEEPER_GH`` (the gh command), ``LANDING_SWEEPER_FREEZE_CMD``
 (the freeze check), ``LANDING_SWEEPER_LANES`` (the folder of the queue files and
 the report) and ``LANDING_SWEEPER_SRC`` (the clone).
@@ -39,6 +43,10 @@ PROTECTED_HEAD_RE = re.compile(r"^(main|master|release|release/.*|green/.*|HEAD)
 VERIFY_RE = re.compile(r"^VERIFY: PASS ([0-9a-f]{7,40})", re.MULTILINE)
 TIER_LINE_RE = re.compile(r"^Tier: (LOW|STANDARD|HIGH)\b", re.MULTILINE)
 TIER_TITLE_RE = re.compile(r"\((HIGH|STANDARD|LOW)")
+OWNER_WAIT_RE = re.compile(
+    r"owner preview first|owner must approve|owner answers|hold the merge until the owner", re.IGNORECASE)
+TASK_URL_RE = re.compile(r"^Task:.*?\btask=([0-9a-fA-F-]{36})", re.MULTILINE)
+REFRESH_RE = re.compile(r"^(durations-refresh-)(\d{4}-\d{2}-\d{2})$")
 HOUR = 3600
 SUBPROCESS_TIMEOUT = 120
 #: LBB-3a2 (task 4408): reads of `gh pr view N --json mergeable` for a PR that
@@ -118,6 +126,18 @@ class Sweeper:
         self.required: list[str] | None = None
         self.frozen: bool | None = None
         self.pp_cache: dict[str, str | None] = {}
+        #: LBB-3c (task 4409): the open PRs of this run, for CLOSE.
+        self.open_prs: list[dict[str, Any]] = []
+        #: LBB-3c: the read of one task. Returns True (open question), False (none) or
+        #: None (unknown). A test sets it. The default reads get_task over MCP.
+        self.question_reader = self.mcp_open_question
+        #: Test seam: a JSON file {task id: true|false} answers the read, with no MCP.
+        self.questions_file = env.get("LANDING_SWEEPER_QUESTIONS") or ""
+        if self.questions_file:
+            self.question_reader = self.file_open_question
+        self.mcp_disabled = (env.get("LANDING_SWEEPER_MCP_DISABLE") or "") == "1"
+        self._mcp: tuple[Any, str, str | None] | None = None
+        self._mcp_tried = False
         #: LBB-3a2 (task 4408): the wait between the two reads of a lazy UNKNOWN.
         try:
             self.unknown_wait_s = max(0.0, float(env.get("LANDING_SWEEPER_UNKNOWN_WAIT_S") or UNKNOWN_WAIT_S))
@@ -162,6 +182,71 @@ class Sweeper:
             except (ValueError, AttributeError):
                 state = "UNKNOWN"
         return state
+
+    def file_open_question(self, task_id: str) -> bool | None:
+        try:
+            v = json.loads(pathlib.Path(self.questions_file).read_text(encoding="utf-8")).get(task_id)
+        except (OSError, ValueError, AttributeError):
+            return None
+        return v if isinstance(v, bool) else None
+
+    def mcp_open_question(self, task_id: str) -> bool | None:
+        """True when the task has an open question for a person. Reads only (get_task).
+
+        The token comes once per run, on the first owner-wait PR, through the helper
+        of answer_watcher.py. No token or a failed read gives None. Never logs the token.
+        """
+        if not self._mcp_tried:
+            self._mcp_tried = True
+            try:
+                if self.mcp_disabled:
+                    raise RuntimeError("disabled")
+                sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+                import answer_watcher as aw  # installed beside this script
+
+                token = aw.token_from_helper()
+                if token:
+                    self._mcp = (aw, token, aw.open_session(token))
+            except Exception:
+                self._mcp = None
+        if self._mcp is None:
+            return None
+        aw, token, sid = self._mcp
+        try:
+            data = aw._payload(aw._rpc(token, sid, 2, "get_task", {"task_id": task_id}))
+        except Exception:
+            return None
+        stage = data.get("work_stage") if isinstance(data.get("work_stage"), dict) else {}
+        task = data.get("task") if isinstance(data.get("task"), dict) else {}
+        if stage.get("waiting_on_person") or task.get("waiting_on_person"):
+            return True
+        runs = data.get("agent_runs") or []
+        return any(isinstance(r, dict) and r.get("open_question") for r in runs)
+
+    def rule_ask_close(self, pr: dict[str, Any]) -> tuple[str, str]:
+        """LBB-3c: ASK, then CLOSE, else the SKIP of rule 7. Reads only."""
+        body = (pr.get("body") or "").replace("\r", "")
+        if OWNER_WAIT_RE.search(body):
+            m = TASK_URL_RE.search(body)
+            if not m:
+                return "ASK", "owner wait, no Task line"
+            q = self.question_reader(m.group(1))
+            if q is None:
+                return "SKIP", "owner wait, question unknown"
+            if not q:
+                return "ASK", f"owner wait, no open question on task {m.group(1)}"
+        head = pr.get("headRefName") or ""
+        m = REFRESH_RE.match(head)
+        if m:
+            newer = [
+                p["number"] for p in self.open_prs
+                if p is not pr and not p.get("isDraft")
+                and (m2 := REFRESH_RE.match(p.get("headRefName") or ""))
+                and m2.group(1) == m.group(1) and m2.group(2) > m.group(2)
+            ]
+            if newer:
+                return "CLOSE", f"replaced by PR {max(newer)}"
+        return "SKIP", "nothing to do"
 
     def git(self, *args: str) -> tuple[int, str]:
         return self._run(["git", *args], self.src)
@@ -372,7 +457,7 @@ class Sweeper:
             return self.rule5(pr, n, sha, verifies[-1], act)
         if all_green and old:
             return act("LAND", "no verify sha")
-        return "SKIP", "nothing to do"
+        return self.rule_ask_close(pr)
 
     def rule5(self, pr: dict[str, Any], n: int, sha: str, vsha: str, act) -> tuple[str, str]:
         if not self.commit_ok(vsha):
@@ -384,7 +469,7 @@ class Sweeper:
             return "SKIP", "error verify sha"
         head_pid = self.own_patch_id(sha)
         if head_pid is None or head_pid != self.own_patch_id(vsha):
-            return "SKIP", "nothing to do"
+            return self.rule_ask_close(pr)
         body = (pr.get("body") or "").replace("\r", "")
         m = TIER_LINE_RE.search(body) or TIER_TITLE_RE.search(pr.get("title") or "")
         tier = m.group(1) if m else "HIGH"
@@ -413,6 +498,7 @@ class Sweeper:
         except ValueError:
             log("the answer of gh pr list did not parse: no report this run")
             return 0
+        self.open_prs = prs
         stamp = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
         lines = []
         try:

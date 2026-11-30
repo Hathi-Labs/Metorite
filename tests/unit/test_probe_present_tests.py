@@ -12,12 +12,18 @@ Each case runs the REAL helper in a small tree in tmp_path, with a real pytest
 of the current interpreter (PROBE_PYTEST_CMD). The end-to-end case runs the
 REAL bisect_main.sh with its default probe on a fixture repo whose commits do
 not hold the helper.
+
+CIV-31g: the helper runs each pytest call in a private network namespace
+(PROBE_NETNS_CMD), with Python 3.12. The cases set the wrapper to `env`, a
+pass-through, because a GitHub runner refuses an unprivileged namespace. The
+CIV-31g cases at the end fence the wrapper itself.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -68,6 +74,7 @@ def env(tmp_path: Path, **extra: str) -> dict[str, str]:
         **GIT_ENV,
         "PY": PY,
         "PROBE_PYTEST_CMD": RUNNER,
+        "PROBE_NETNS_CMD": "env",
         "TMPDIR": tmp_path.as_posix(),
         **extra,
     }
@@ -304,3 +311,199 @@ def test_the_bisect_names_the_commit_that_added_a_failing_test(tmp_path: Path) -
     assert "ALL_ABSENT" in got.stderr
     assert "1 failed" in got.stderr
     assert len(git(repo, "worktree", "list").splitlines()) == 1
+
+
+# ── CIV-31g: the probe runs in a private loopback, as CI does ─────────────
+
+#: A wrapper stub. It logs its argv and UV_PYTHON, and then it runs the command.
+NETNS_STUB = (
+    'printf "%s|%s\\n" "${UV_PYTHON:-unset}" "$*" >> "$NETNS_LOG"\n'
+    'exec "$@"\n'
+)
+
+
+def test_civ31g_a_wrapper_that_fails_is_cannot_judge(tmp_path: Path) -> None:
+    """F1: the private network does not start. The helper exits 3, and pytest
+    does not run on the shared network."""
+    marker = tmp_path / "ran.txt"
+    root = tree(
+        tmp_path,
+        {
+            "test_a.py": "import os\n\n\ndef test_ok():\n"
+            "    open(os.environ['RAN'], 'w').close()\n"
+        },
+    )
+    for test_id in ("test_a.py::test_ok", "test_a.py"):
+        got = probe(tmp_path, root, test_id, PROBE_NETNS_CMD="false", RAN=marker.as_posix())
+        assert got.returncode == 3, (test_id, got.stdout + got.stderr)
+        assert "private network did not start" in got.stderr
+        assert "passed" not in got.stdout
+        assert not marker.exists(), test_id
+
+
+def test_civ31g_a_failed_sync_is_cannot_judge(tmp_path: Path) -> None:
+    """The namespace has no network, so the sync runs first on the host. When
+    it fails, the helper exits 3 and runs no test."""
+    root = tree(tmp_path, {"test_a.py": PASSING})
+    got = probe(tmp_path, root, "test_a.py::test_ok", PROBE_SYNC_CMD="false")
+    assert got.returncode == 3, got.stdout + got.stderr
+    assert "sync on the host exited" in got.stderr
+
+
+def test_civ31g_both_pytest_calls_go_through_the_wrapper_with_python_312(
+    tmp_path: Path,
+) -> None:
+    """F2: the collection and the run both go through the wrapper, and
+    UV_PYTHON is 3.12. A fail inside the wrapper is still 1, a pass 0."""
+    stub = tmp_path / "netns_stub.sh"
+    stub.write_text(NETNS_STUB, encoding="utf-8", newline="\n")
+    log = tmp_path / "netns.log"
+    root = tree(tmp_path, {"test_a.py": PASSING + "\n\ndef test_bad():\n    assert False\n"})
+    for test_id, want in (("test_a.py::test_ok", 0), ("test_a.py::test_bad", 1)):
+        log.write_text("", encoding="utf-8")
+        got = probe(
+            tmp_path,
+            root,
+            test_id,
+            PROBE_NETNS_CMD='bash "$NETNS_STUB"',
+            NETNS_STUB=stub.as_posix(),
+            NETNS_LOG=log.as_posix(),
+            UV_PYTHON="3.13",
+        )
+        assert got.returncode == want, (test_id, got.stdout + got.stderr)
+        calls = log.read_text(encoding="utf-8").splitlines()
+        assert [c.split("|")[0] for c in calls] == ["3.12"] * 3, calls
+        args = [c.split("|", 1)[1] for c in calls]
+        # CIV-31g: the marker step comes between the wrapper and the command.
+        assert args[0].startswith("sh -c ") and args[0].endswith(" true"), calls
+        assert all(" probe-mark " in a for a in args), calls
+        assert "--collect-only" in args[1] and args[1].endswith(" -- test_a.py"), calls
+        assert args[2].endswith(f"-x -q -p no:cacheprovider -- {test_id}"), calls
+        assert "pytest" in args[1] and "pytest" in args[2], calls
+
+
+#: A wrapper stub that fails before the command on call number $FAIL_AT.
+#: Call 1 is the check, 2 the collection, 3 the run.
+FLAKY_STUB = (
+    'n=$(($(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1))\n'
+    'echo "$n" > "$COUNT_FILE"\n'
+    '[ "$n" -eq "$FAIL_AT" ] && exit 1\n'
+    'exec "$@"\n'
+)
+
+
+@pytest.mark.parametrize("fail_at", [2, 3])
+def test_civ31g_a_wrapper_that_fails_later_is_cannot_judge_not_bad(
+    tmp_path: Path, fail_at: int
+) -> None:
+    """The review of PR 3145: each call starts a new namespace, and a later
+    unshare can fail under load (exit 1). The marker is then absent, so the
+    helper exits 3. Before the marker, the run call read that exit as bad."""
+    stub = tmp_path / "flaky_stub.sh"
+    stub.write_text(FLAKY_STUB, encoding="utf-8", newline="\n")
+    root = tree(tmp_path, {"test_a.py": PASSING})
+    got = probe(
+        tmp_path,
+        root,
+        "test_a.py::test_ok",
+        PROBE_NETNS_CMD='bash "$FLAKY_STUB"',
+        FLAKY_STUB=stub.as_posix(),
+        COUNT_FILE=(tmp_path / "count.txt").as_posix(),
+        FAIL_AT=str(fail_at),
+    )
+    assert got.returncode == 3, got.stdout + got.stderr
+    assert "failed before pytest started (exit 1)" in got.stderr
+    assert "passed" not in got.stdout
+
+
+def _private_network_works() -> bool:
+    if BASH is None or shutil.which("unshare") is None:
+        return False
+    try:
+        got = subprocess.run(
+            ["unshare", "-rn", "sh", "-c", "ip link set lo up"],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return got.returncode == 0
+
+
+REFUSED_TEST = (
+    "import os\nimport socket\nimport time\n\n\n"
+    "def test_the_host_port_is_refused():\n"
+    "    start = time.monotonic()\n"
+    "    s = socket.socket()\n"
+    "    s.settimeout(1)\n"
+    "    try:\n"
+    "        s.connect(('127.0.0.1', int(os.environ['HOST_PORT'])))\n"
+    "    except ConnectionRefusedError:\n"
+    "        assert time.monotonic() - start < 1\n"
+    "        return\n"
+    "    finally:\n"
+    "        s.close()\n"
+    "    raise AssertionError('the probe reached a port of the host')\n"
+    "\n\n"
+    "def test_the_probe_runs_as_the_real_user():\n"
+    "    assert os.getuid() == int(os.environ['HOST_UID']) != 0\n"
+    "    assert os.getgid() == int(os.environ['HOST_GID'])\n"
+    "    try:\n"
+    "        open(os.environ['SEALED_FILE'], encoding='utf-8').close()\n"
+    "    except PermissionError:\n"
+    "        return\n"
+    "    raise AssertionError('the probe read a mode-000 file: it runs as root')\n"
+)
+
+
+@pytest.mark.skipif(
+    not _private_network_works() or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason=(
+        "ADVISORY (R7): this host refuses an unprivileged network namespace "
+        "(unshare -rn), as GitHub runners and Docker do, or it runs as root. "
+        "The fence runs on the box."
+    ),
+)
+def test_civ31g_the_probe_cannot_reach_a_port_of_the_host(tmp_path: Path) -> None:
+    """F3 (advisory): the test listens on a host loopback port. Through the REAL
+    default wrapper, a connect to it is refused within 1 s. Before CIV-31g, the
+    probe ran on the host network, the connect worked, and the probe was bad.
+    The review of PR 3145: the tests run as the real user, not as the root of
+    `unshare -r`, so a mode-000 file stays sealed, as on CI."""
+    root = tree(tmp_path, {"test_net.py": REFUSED_TEST})
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = str(listener.getsockname()[1])
+        sealed = tmp_path / "sealed.txt"
+        sealed.write_text("x", encoding="utf-8")
+        sealed.chmod(0)
+        base = env(
+            tmp_path,
+            HOST_PORT=port,
+            HOST_UID=str(os.getuid()),
+            HOST_GID=str(os.getgid()),
+            SEALED_FILE=sealed.as_posix(),
+        )
+        del base["PROBE_NETNS_CMD"]  # the real default wrapper
+        got = subprocess.run(
+            [
+                BASH or "bash",
+                HELPER.as_posix(),
+                "test_net.py::test_the_host_port_is_refused",
+                "test_net.py::test_the_probe_runs_as_the_real_user",
+            ],
+            cwd=root,
+            env=base,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+        assert got.returncode == 0, got.stdout + got.stderr
+        assert "2 passed" in got.stdout
+        # The control: on the shared network the same test reaches the port.
+        shared = probe(
+            tmp_path, root, "test_net.py::test_the_host_port_is_refused", HOST_PORT=port
+        )
+        assert shared.returncode == 1, shared.stdout + shared.stderr

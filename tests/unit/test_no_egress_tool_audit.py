@@ -130,6 +130,8 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # SW-43c: a change of the member's answer to an agent is class C, so a
         # held run gets no card.
         "change_agent_answer",
+        # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
+        "ask_person", "withdraw_ask",
     }),
     "whatsapp-assistant": frozenset({
         # D129 (task 808): an open run no longer holds code_task or run_script.
