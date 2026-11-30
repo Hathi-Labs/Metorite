@@ -464,7 +464,6 @@ async def test_the_estimate_stays_exact_with_the_specialists_retired(
     the run sends. Mutation: ``planned_tools`` subtracts a retired specialist
     twice, or not at all -> off by one or two -> red."""
     from acb_common import get_settings
-
     from orchestrator.agents import build_orchestrator_agent
 
     keeps = frozenset({"email-setup", "projects"})
