@@ -10,6 +10,8 @@
  * to do next.
  */
 
+import { productName } from "@/lib/brand";
+
 /** The server's `QUESTION_MAX`. */
 export const QUESTION_MAX = 140;
 /** The server's `LABEL_MAX`. */
@@ -120,7 +122,7 @@ export function askFailure(status: number | undefined, detail: unknown): string 
   if (status === 422 && code === "bad_choices") {
     return `Give ${CHOICES_MIN} or ${CHOICES_LIMIT} choices, or none.`;
   }
-  if (status === 403) return "A person asks a person. Send this ask from Metorite, not from an agent.";
+  if (status === 403) return `A person asks a person. Send this ask from ${productName()}, not from an agent.`;
   if (status === 404) return "This task is not open to you now. Reload the page.";
   if (status === 422 && message) return message;
   return "Could not send the ask. Your text is still here. Try again.";
