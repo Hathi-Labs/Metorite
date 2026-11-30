@@ -85,9 +85,20 @@ def test_the_index_names_no_spec_that_is_gone() -> None:
 # ---------------------------------------------------------------------------
 
 _SLICE_STATUS = re.compile(
-    r"\bBUILT\b|\bMERGED\b|\b(?:is|are) (?:not )?built\b|\bbuilt(?:,)? dark\b|\bis merged\b"
+    # The capital words, but not a name such as BUILT-IN.
+    r"(?<![\w-])(?:BUILT|MERGED)(?![\w-])"
+    # The same words in a sentence about a slice, in any case.
+    r"|(?i:\b(?:is|are|was|were|been|has|have|partly|not yet)(?: now| not)? (?:built|merged)\b"
+    r"|\bbuilt(?:,| and)? (?:dark|so far)\b"
+    r"|\bbuilt and dark\b"
+    r"|\bbuilt:"
+    r"|\bbuilt \(task"
+    r"|\(built\b"
+    r"|\bmerged (?:dark\b|in PR\b|\(PR\b|on \d{4}|\d{4}-))"
 )
-_ROW_SPEC = re.compile(r"^\|\s*\*{0,2}`([\w./-]+\.md)`")
+#: The first cell of a row, then the first spec that the cell names.
+_ROW_CELL = re.compile(r"^\|([^|]*)\|")
+_SPEC_NAME = re.compile(r"[\w./-]+\.md")
 
 #: Rows that held slice status when this fence landed. The list only shrinks.
 #: To clean a row, move its slice status into the spec header and delete the
@@ -99,12 +110,15 @@ _ROWS_WITH_OLD_STATUS = frozenset({
     "specs/ai_studio.md",
     "specs/ai_tier_routing.md",
     "specs/artifact_management.md",
+    "specs/box_hardening.md",
     "specs/calendar_events_reminders.md",
+    "specs/chat_connected_systems.md",
     "specs/chat_first_surface.md",
     "specs/chat_organization.md",
     "specs/chat_parity.md",
     "specs/chat_run_continuity.md",
     "specs/ci_velocity.md",
+    "specs/core_brief.md",
     "specs/crm_conversational.md",
     "specs/customer_console.md",
     "specs/data_narrowing_pipeline.md",
@@ -114,6 +128,7 @@ _ROWS_WITH_OLD_STATUS = frozenset({
     "specs/front_office_apps.md",
     "specs/github_integration.md",
     "specs/glass_look.md",
+    "specs/knowledge_base.md",
     "specs/knowledge_graph.md",
     "specs/maf_coding_engine.md",
     "specs/my_day_command_centre.md",
@@ -121,6 +136,7 @@ _ROWS_WITH_OLD_STATUS = frozenset({
     "specs/number_sense.md",
     "specs/onboarding.md",
     "specs/operator_console_money.md",
+    "specs/orchestration_playbook.md",
     "specs/package_host.md",
     "specs/personalization.md",
     "specs/proactive_agent.md",
@@ -135,6 +151,7 @@ _ROWS_WITH_OLD_STATUS = frozenset({
     "specs/task_references.md",
     "specs/ticket_queues.md",
     "specs/tool_failure_log.md",
+    "specs/waiting_on_me.md",
     "specs/web_research.md",
     "specs/whatsapp_message_manager.md",
 })
@@ -143,9 +160,10 @@ _ROWS_WITH_OLD_STATUS = frozenset({
 def _rows_with_slice_status() -> set[str]:
     found = set()
     for line in _index_text().splitlines():
-        m = _ROW_SPEC.match(line)
-        if m and _SLICE_STATUS.search(line):
-            found.add(m.group(1))
+        cell = _ROW_CELL.match(line)
+        name = _SPEC_NAME.search(cell.group(1)) if cell else None
+        if name and _SLICE_STATUS.search(line):
+            found.add(name.group(0))
     return found
 
 
@@ -157,6 +175,18 @@ def _rows_with_slice_status() -> set[str]:
         "KG-4 and KG-5 are built.",
         "PZ-1 built dark behind a flag.",
         "The PR is merged.",
+        "**Built dark:** SBX-8 and SBX-15a.",
+        "SF-4 is Built, dark.",
+        "SF-4 built (task 1).",
+        "SF-4 was built",
+        "SF-4 has merged.",
+        "SF-4 merged dark (PR 5).",
+        "SF-4: merged 2026-11-30.",
+        "Two parts are now built",
+        "Built so far: PB-1.",
+        "Built and dark: BR-1a.",
+        "Built: CSY-1.",
+        "AP-BUG-1 (built, task 1896).",
     ],
 )
 def test_the_slice_status_pattern_reads_a_status(text: str) -> None:
@@ -165,6 +195,7 @@ def test_the_slice_status_pattern_reads_a_status(text: str) -> None:
 
 def test_the_slice_status_pattern_leaves_purpose_text() -> None:
     assert not _SLICE_STATUS.search("It compares a hosted service and the broker as built.")
+    assert not _SLICE_STATUS.search("It lists the BUILT-IN tools.")
 
 
 def test_no_index_row_gains_slice_status() -> None:

@@ -40,6 +40,9 @@ owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
 D-CSY-3 and D-CSY-4 stay open. The owner answered D-CSY-1 with yes on
 2026-11-21 (`chat_connected_systems.md` §9).
 
+**D235 (2026-11-28):** SEM-18 to SEM-21 and SEM-9b are the rows of company
+intelligence rung 3 (task 4166).
+
 So rungs 1 and 2 are ACTIVE. The
 slices of rung 3 that need no D-CSY answer are ACTIVE too. SEM-14 is ACTIVE
 since D-CSY-1 is yes. SEM-14 still waits for CSY-1 (task 3400, merged) to be used. Verified against `origin/main` at `f4c6ff08f`
