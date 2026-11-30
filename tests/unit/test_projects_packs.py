@@ -84,7 +84,8 @@ SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "project
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
 #: P-1b (task 3922): and the ``mail-tasks`` pack, two My Tasks tools.
-OWNER_SLUGS = (*SLUGS, "calendar-day", "mail-tasks")
+#: CAL-6a (task 1680): and the ``calendar-day-state`` pack, two My Tasks reads.
+OWNER_SLUGS = (*SLUGS, "calendar-day", "mail-tasks", "calendar-day-state")
 UUID = tc.UUID
 
 #: The nine tools that make ONE card for a batch, raised inside the tool body.
