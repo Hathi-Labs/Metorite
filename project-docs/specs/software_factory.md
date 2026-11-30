@@ -1079,7 +1079,7 @@ place. The project gets an Issues filter.
 | `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` | `gateway/routes/projects/github_repo.py` |
 | `linked` on each repo of the list | `gateway/routes/github/connect.py` |
 | The filter `from_issues=true` of `GET /projects/tasks`, with `project_id` | `gateway/routes/projects/tasks.py` |
-| `set_project_github_repo`, pack `projects-structure` | `skill_projects/writes.py` |
+| `set_project_github_repo`, pack `projects-bulk` | `skill_projects/writes.py` |
 | `read_integrations` kind `github_repos`, and `set_github_repo_issues`, pack `org-admin` | `acb_skills/integrations_admin_tools.py` |
 | Fence | `tests/unit/test_github_repo_link_r8.py` (R8) |
 
@@ -1091,10 +1091,13 @@ place. The project gets an Issues filter.
    off. An opt-in under a new installation drops the old link.
 3. `PUT` takes `repo_id` or `full_name`, not both. The chat sends the name, so
    its card shows what goes on the wire.
-4. An archived project can be unlinked. It cannot take a new link.
+4. An admin can unlink an archived project. It cannot take a new link.
 5. A sealed project opens for nobody (D63). So no person can unlink it, and its
    repository keeps the link until a new installation. This gap is open.
 6. The filter with no `project_id` answers 422.
+7. The link tool is in `projects-bulk`, not in `projects-structure`. With one
+   more tool, `projects-structure` and `projects-plan` pass the 110 tools of one
+   request. So one of them steps aside.
 
 ### 4.3 Write-back (SF-8, task 4315)
 

@@ -7795,7 +7795,7 @@ _UNLINK_LEAD = (
 )
 
 
-@_annotate(read_only=False, destructive=False, idempotent=True, open_world=False)
+@_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)
 async def set_project_github_repo(project_id: str, repository: str = "") -> str:
     """Link a project to one GitHub repository, or clear its link. repository
     is owner/name, and an empty one clears the link. Issues of a linked

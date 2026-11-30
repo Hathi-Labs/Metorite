@@ -280,7 +280,7 @@ tell the member a change happened before the tool's receipt says it did.
 - **The GitHub repository of a project.** `set_project_github_repo` links a
   project to one repository, written `owner/name`. An empty repository clears
   the link. It shows one card, and it needs the right to manage integrations.
-  A project holds one repository, and a repository one project. A link does not
+  A project holds one repository, and a repository holds one project. A link does not
   turn the issues of the repository on. Say whether they are on, as the receipt
   says it.
 - **The member's own triage** is `set_my_overlay`. It never touches the
