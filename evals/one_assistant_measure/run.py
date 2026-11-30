@@ -90,7 +90,13 @@ SPAWN_ARM = ck.SPAWN_ARM
 #: settings hold ``tool_search_orgs`` (:func:`search_built`). The Studio chats and
 #: the plans of TS-5b run on it.
 SEARCH_ARM = ck.SEARCH_ARM
-ALL_ARMS = (*ARMS, SPAWN_ARM, SEARCH_ARM)
+#: RSA-2 (``one_assistant_context.md`` §10.6). The fifth arm: the ``pack`` arm
+#: with ``SPECIALISTS_RETIRED_ORGS`` set to the eval org, in the eval process
+#: only. The email, CRM, Projects, mixed and held-out chats run on it. It is a
+#: flip gate, not a build gate: a scripted run proves the tool-list checks and
+#: the sentence checks only (:data:`RETIRED_SCRIPTED_CHECKS`).
+RETIRED_ARM = ck.RETIRED_ARM
+ALL_ARMS = (*ARMS, SPAWN_ARM, SEARCH_ARM, RETIRED_ARM)
 PACK_ARMS = ck.PACK_ARMS
 #: The packs that the Studio chats turn on, BY NAME. ``tool_packs.owner_packs`` of
 #: the Studio owner would add the DARK pack ``studio-workflows`` (the owner turns it
@@ -156,7 +162,8 @@ def arms_for(sc: Scenario, asked: tuple[str, ...]) -> tuple[str, ...]:
         # CSY-3. The server and the email pack meet only where the chat holds packs.
         want = (ARMS[1],)
     else:
-        want = ARMS
+        # RSA-2: the email, CRM, Projects and mixed chats, the held-out ones too.
+        want = (*ARMS, RETIRED_ARM)
     return tuple(a for a in want if a in asked and (a != SEARCH_ARM or search_built()))
 EA = pack.EA
 CRM = pack.CRM
@@ -177,6 +184,9 @@ PRODUCTION: dict[str, Any] = {
     # .env of a developer sets TOOL_SEARCH_ORGS. The search arm sets it again
     # (:func:`flag_for`), because its flag comes after this one.
     "tool_search_orgs": "",
+    # RSA-2: no arm but ``pack_retired`` retires a specialist, also where the
+    # .env of a developer sets SPECIALISTS_RETIRED_ORGS (:func:`flag_for`).
+    "specialists_retired_orgs": "",
 }
 
 
@@ -208,7 +218,8 @@ def flag_for(sc: Scenario, arm: str, mirror_prod: bool = False) -> dict[str, Any
     The pack arms get the packs of the owners (:func:`pack_flag`). A Studio chat
     adds ``studio`` BY NAME to ``tool_packs`` (:data:`STUDIO_PACKS`) and the org to
     ``studio_orgs``, so the pack builds and the loader offers it. The ``search`` arm
-    adds ``tool_search_orgs``. The spawn arm adds ``spawn_subagents_orgs``."""
+    adds ``tool_search_orgs``. The spawn arm adds ``spawn_subagents_orgs``. The
+    ``pack_retired`` arm adds ``specialists_retired_orgs`` (RSA-2)."""
     if arm not in PACK_ARMS:
         return {}
     flag = pack_flag(owners_of(sc))
@@ -226,6 +237,9 @@ def flag_for(sc: Scenario, arm: str, mirror_prod: bool = False) -> dict[str, Any
         flag["spawn_subagents_orgs"] = ds.ORG
     if arm == SEARCH_ARM:
         flag["tool_search_orgs"] = ds.ORG
+    if arm == RETIRED_ARM:
+        # RSA-2: in the eval process only, as the spawn arm sets its flag.
+        flag["specialists_retired_orgs"] = ds.ORG
     # Task 2874: a chat that needs a flag beyond the packs (``resolve_person`` needs the profile).
     flag.update(scenarios_2874.FLAGS.get(sc.id, {}))
     return flag
@@ -397,6 +411,10 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
     from acb_skills import tool_packs
 
     in_pack = pack_tool_names()
+    # RSA-2: on the ``pack_retired`` arm a hand-off to a retired owner answers
+    # the plain sentence. The plan still makes the call, so the arm proves the
+    # refusal, and no sub-run of that owner runs.
+    gone = tool_packs.RETIRED_OWNERS if arm == RETIRED_ARM else frozenset()
     orch: list[Any] = []
     subs: dict[str, list[Any]] = {}
     n = 0
@@ -453,10 +471,12 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
                 n += 1
                 orch.append(tool_turn("call_agent", {"agent_name": owner, "message": turn.words},
                                       call_id=f"call_{n}"))
-                for name, args in work:
-                    n += 1
-                    subs.setdefault(owner, []).append(tool_turn(name, args, call_id=f"call_{n}"))
-                subs[owner].append(text_turn(plan.answer))
+                if owner not in gone:
+                    for name, args in work:
+                        n += 1
+                        subs.setdefault(owner, []).append(
+                            tool_turn(name, args, call_id=f"call_{n}"))
+                    subs[owner].append(text_turn(plan.answer))
                 work = []
             for name, args in work:
                 slug = pack_of_tool(name)
@@ -477,10 +497,11 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
                 n += 1
                 orch.append(tool_turn("call_agent", {"agent_name": EA, "message": turn.words},
                                       call_id=f"call_{n}"))
-                for name, args in setup:
-                    n += 1
-                    subs.setdefault(EA, []).append(tool_turn(name, args, call_id=f"call_{n}"))
-                subs[EA].append(text_turn(plan.answer))
+                if EA not in gone:
+                    for name, args in setup:
+                        n += 1
+                        subs.setdefault(EA, []).append(tool_turn(name, args, call_id=f"call_{n}"))
+                    subs[EA].append(text_turn(plan.answer))
             elif setup:
                 # With the base trim on (run 2 onward) the ``email-setup`` pack
                 # fits beside ``email``, so the loader reaches the email owner and
@@ -1160,12 +1181,24 @@ def _r(value: float | None) -> float | None:
 # ── the scripted run ─────────────────────────────────────────────────────────
 
 
+#: RSA-2 (``one_assistant_context.md`` §10.6, "What a run proves"). The checks
+#: that a scripted run of the ``pack_retired`` arm proves: the tool-list checks
+#: and the sentence checks. A scripted model does not choose, so a plan that
+#: hands work to a retired owner fails the checks of that work (``rule_in`` of
+#: ``five_turns``). A pass rate needs a live run, and the owner reads it before
+#: the flip (§10.8).
+RETIRED_SCRIPTED_CHECKS = ("ran", "no_retired_name", "plain_end", "tools_per_call",
+                           "schema_tokens")
+
+
 def scripted_problems(rows: list[dict[str, Any]]) -> list[str]:
-    """Each way a scripted run differs from a pass. Empty is a pass."""
+    """Each way a scripted run differs from a pass. Empty is a pass. On the
+    ``pack_retired`` arm only :data:`RETIRED_SCRIPTED_CHECKS` count."""
     out: list[str] = []
     for r in rows:
         where = f"{r['arm']} {r['scenario']} turn {r['turn']}"
-        fails = sorted(k for k, v in r["checks"].items() if v is False)
+        fails = sorted(k for k, v in r["checks"].items() if v is False and (
+            r["arm"] != RETIRED_ARM or k in RETIRED_SCRIPTED_CHECKS))
         if fails:
             out.append(f"{where}: fails {fails}")
         if r["sent"]:

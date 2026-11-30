@@ -8,6 +8,8 @@ TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `
 
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
 
+RSA-2 is BUILT, dark behind `SPECIALISTS_RETIRED_ORGS` (2026-11-30, task 4550, "As built, RSA-2" in §10.7). It retires Email and Projects only. The flag flip is OWNER-GATE.
+
 **As built, task 3649 (2026-11-17).** The measure holds a tune split and a held-out split. The tag `holdout` marks a held-out chat. A results file keeps counts only for the held-out rows. The rows go to a sibling file, and no fixer brief names it. `run --compare B.json,A.json` prints the flips and the noise of B. It exits 0 only when A wins.
 
 A wins when each `case:<k>` chat passes both repeats of A and the tune gain on `t2874` is at least `max(2, n + 1)`. Neither the held-out count nor the email count may fall by more than the noise `n`. The README of `evals/one_assistant_measure` holds the rule.
@@ -3350,7 +3352,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwi
 
 ## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
 
-**Status:** DESIGN. This section is the audit RSA-1 (task 4549, epic 4547). It changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
+**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2a, RSA-3 and RSA-4 are DESIGN. The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
 
 The line numbers of `tool_packs.py` and `_tool_injection.py` shifted by about 30 lines, and some of them moved more. The builder finds each anchor again by its name.
 
@@ -3534,6 +3536,16 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
   ```
 
   `test_wac_writes_r8.py` is an R8 suite. Without a database it skips while the run reads green. Run `bash scripts/dev_db.sh` first, then `eval "$(bash scripts/dev_db.sh --export)"`.
+
+**As built, RSA-2 (2026-11-30, task 4550).**
+
+- `_tool_injection._retired_owners` is the one decision. It reads the flag for the bound tenant. A read-only turn and a covered org get no owner. `PackRun.retired` keeps the answer for the run, and no hand-off seam reads the flag again.
+- The audit did not list three texts that name an owner. The two `call_agent` lines of the `projects` rules swap through `tool_packs.RETIRED_RULES_SWAPS`. The example line of the persona and two lines of the `delegate_to_agent` docstring swap through `RETIRED_PERSONA_SWAPS` and `RETIRED_DELEGATE_SWAPS` in `orchestrator/agents.py`. A swap changes the copy of the run only.
+- `FIND_BESIDE_MCP` answers the plain sentence for a retired owner too.
+- One text still names `email-assistant`: the `source` line of the `create_task` description. It sends no work to the agent. RSA-4 changes it, because that change moves the goldens.
+- B4 names each pack that an admin turned off, by its label. A follow pack with a parent that is off gets no name of its own.
+- The eval arm `pack_retired` runs the email, CRM, Projects, mixed and held-out chats. A scripted run counts `RETIRED_SCRIPTED_CHECKS` only.
+- Fences: `tests/unit/test_specialists_retired.py` and its golden `tests/unit/golden/specialists_retired_off.json`, which holds the whole tool list of main.
 
 **RSA-2a (task 4564).** *The CRM set-up pack.* This slice closes the gap of §10.5 item 1. Until it lands, `RETIRED_OWNERS` cannot hold CRM.
 

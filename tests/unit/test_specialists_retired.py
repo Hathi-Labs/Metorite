@@ -861,6 +861,98 @@ def test_each_retired_swap_text_stands_once() -> None:
     assert CRM not in tp.RETIRED_OWNERS, "CRM joins with RSA-2a"
 
 
+# ── 11. The eval arm and its two checks (§10.6) ─────────────────────────────
+
+
+def test_the_eval_arm_runs_the_email_and_work_chats() -> None:
+    """§10.6. The arm ``pack_retired`` runs the email, CRM, Projects, mixed
+    and held-out chats, and only it sets the flag, in the eval process. A
+    name in ``ALL_ARMS`` alone would run no row. Mutation: leave the arm out
+    of ``arms_for`` or of ``flag_for`` -> red."""
+    from evals.one_assistant_measure import checks as ck
+    from evals.one_assistant_measure import run as R
+    from evals.one_assistant_measure.scenarios import all_scenarios
+    from evals.routing import dataset as ds
+
+    chats = [sc for sc in all_scenarios() if R.RETIRED_ARM in R.arms_for(sc, R.ALL_ARMS)]
+    assert {sc.set for sc in chats} == {"email", "crm", "projects", "mixed"}
+    assert any("holdout" in sc.tags for sc in chats) and len(chats) >= 40, len(chats)
+    assert R.flag_for(chats[0], R.RETIRED_ARM)["specialists_retired_orgs"] == ds.ORG
+    assert "specialists_retired_orgs" not in R.flag_for(chats[0], "pack")
+    assert R.PRODUCTION["specialists_retired_orgs"] == ""
+    assert R.RETIRED_ARM in R.ALL_ARMS and R.RETIRED_ARM in ck.PACK_ARMS
+    assert {"no_retired_name", "plain_end"} <= set(ck.AUTO)
+    assert {"no_retired_name", "plain_end"} <= set(R.RETIRED_SCRIPTED_CHECKS)
+
+
+def test_no_retired_name_reads_the_tool_list_and_the_answer() -> None:
+    """``no_retired_name``: a tool list or an answer that names a retired
+    owner fails, a turn with no tool list fails, and any other arm gives None.
+    Mutation: read the answer only -> red."""
+    from evals.one_assistant_measure import checks as ck
+
+    def obs(arm: str = ck.RETIRED_ARM, answer: str = "Done.", tools: Any = ()) -> Any:
+        return ck.Observation(arm=arm, answer=answer, tool_names=frozenset(tools))
+
+    assert ck._no_retired_name(obs(tools={"crm_assistant", "load_skill_tools"}), None) is True
+    assert ck._no_retired_name(obs(tools={"projects_assistant"}), None) is False
+    assert ck._no_retired_name(obs(answer="I asked email-assistant.", tools={"x"}), None) is False
+    assert ck._no_retired_name(obs(), None) is False
+    assert ck._no_retired_name(obs(arm="pack", tools={"projects_assistant"}), None) is None
+
+
+def test_plain_end_reads_each_failed_load_and_refused_hand_off() -> None:
+    """``plain_end``: a refused hand-off to a retired owner ends in the plain
+    sentence, and a load that fails names no agent. A hand-off that ran
+    fails. A turn with no such end, and any other arm, give None. The plain
+    sentence counts as a refused hand-off, not as one that ran. Mutation:
+    accept ``LOAD_NO_PATH`` -> red."""
+    from evals.one_assistant_measure import checks as ck
+
+    def obs(ordered: list[Any], arm: str = ck.RETIRED_ARM, **over: Any) -> Any:
+        return ck.Observation(arm=arm, ordered=ordered, **over)
+
+    refused = [("call_agent", {"agent_name": EA}, tp.LOAD_RETIRED_PLAIN)]
+    assert ck._plain_end(obs(refused), None) is True
+    fan = [("call_agents_parallel", {}, f"[{PA}]\n{tp.LOAD_RETIRED_PLAIN}")]
+    assert ck._plain_end(obs(fan), None) is True
+    no_path = tp.LOAD_NO_PATH.format(label="Email setup", slug="email-setup", owner=EA)
+    assert ck._plain_end(obs([("load_skill_tools", {"pack": "email-setup"}, no_path)]),
+                         None) is False
+    unknown = tp.LOAD_UNKNOWN.format(slug="x", offered="email")
+    assert ck._plain_end(obs([("load_skill_tools", {"pack": "email"}, unknown)]), None) is True
+    loaded = [("load_skill_tools", {"pack": "email"}, "Loaded the Email tools (31 tools).")]
+    assert ck._plain_end(obs(loaded), None) is None
+    assert ck._plain_end(obs(refused, handoffs={EA: ["x"]}), None) is False
+    assert ck._plain_end(obs(refused, arm="pack"), None) is None
+    assert ck.handoff_refused(tp.LOAD_RETIRED_PLAIN)
+
+
+def test_the_retired_arm_passes_its_scripted_checks(monkeypatch) -> None:
+    """§10.6, "What a run proves". The email chats and three work chats run on
+    ``pack_retired`` with the chat flags of production (``--mirror-prod``).
+    Each turn passes ``RETIRED_SCRIPTED_CHECKS``. No request names a retired
+    owner, and the setup hand-off of ``five_turns`` turn 4 ends in the plain
+    sentence. Mutation: send the hand-off to the retired owner -> red."""
+    from evals.one_assistant_measure import run as R
+    from evals.one_assistant_measure.scenarios import SCENARIOS
+    from evals.one_assistant_measure.scenarios_work import WORK_SCENARIOS
+
+    _real_owners(monkeypatch)
+    picked = {"crm_pipeline", "pm_new_tasks", "mix_task_from_mail"}
+    work = tuple(sc for sc in WORK_SCENARIOS if sc.id in picked)
+    chats = R.runnable((*SCENARIOS, *work))
+    rows, problems = R.run_scripted(chats, (R.RETIRED_ARM,), None, mirror_prod=True)
+    assert problems == [], problems
+    assert len(rows) == sum(len(sc.turns) for sc in chats), len(rows)
+    assert all(r["checks"]["no_retired_name"] is True for r in rows)
+    assert all(r["checks"]["tools_per_call"] is True for r in rows)
+    ends = [(r["scenario"], r["turn"]) for r in rows if r["checks"]["plain_end"] is True]
+    assert ("five_turns", 4) in ends, ends
+    assert not any(r["specialist_handoffs"].get(EA) or r["specialist_handoffs"].get(PA)
+                   for r in rows)
+
+
 if __name__ == "__main__":  # write the golden again, on the code of main only
     if "--write" not in sys.argv:
         raise SystemExit("usage: python -m tests.unit.test_specialists_retired --write")
