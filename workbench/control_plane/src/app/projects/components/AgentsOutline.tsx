@@ -193,13 +193,13 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
   }
   if (row.kind === "machine") {
     const icon = <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />;
-    const count = <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>;
+    const rollupCell = <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>;
     if (!machineUnnamed(row.place)) {
       return (
         <>
           {icon}
           <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
-          {count}
+          {rollupCell}
         </>
       );
     }
@@ -213,7 +213,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
             {noMachineHint(row.sessions.length)}
           </span>
         </span>
-        {count}
+        {rollupCell}
       </>
     );
   }
