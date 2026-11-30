@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type GraphNode, layoutGraph } from "../lib/agentGraph";
 import { buildLensModel } from "../lib/agentLenses";
-import { splitFleet } from "../lib/agentLensesFixtures";
+import { mapOf, session, splitFleet } from "../lib/agentLensesFixtures";
+import { batonBoard } from "../lib/agentBaton";
+import { programStrip } from "../lib/agentProgram";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails, machineSelection, selectionNodeId, selectionTitle } from "./AgentDetails";
 import { MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
@@ -353,5 +355,58 @@ describe("the host chip shows its whole text when the row has room (AMR-20 revie
     expect(out).toContain("max-w-[75%]");
     expect(out).toContain(`title="${NO_MACHINE_WORD}"`);
     expect(out).toContain(`aria-label="${machineChipLabel(NO_MACHINE_WORD)}"`);
+  });
+});
+
+describe("a merged machine reads 'checked' only when every session is checked (AMR-20c, task 4418)", () => {
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  const on = (id: string, host: string, source: string, over: Record<string, unknown> = {}) =>
+    session(id, { host, host_kind: "server", host_source: source, ...over });
+  /** What the node, the machine card and the Health fact of `metorite-home` say. */
+  const read = (rows: ReturnType<typeof session>[], lines: { from: string; to: string }[] = []) => {
+    const m = buildLensModel(mapOf(rows, [], lines), new Map(), { email: "ana@x.test" });
+    const g = layoutGraph(m, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
+    const nodes = g.nodes.filter((n) => n.kind === "machine" && n.label.toLowerCase() === "metorite-home");
+    const first = m.sessions.find((x) => x.host?.toLowerCase() === "metorite-home")!;
+    const card = renderToStaticMarkup(
+      createElement(AgentDetails, {
+        model: m, selection: machineSelection(first), onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW,
+      }),
+    );
+    const health = programStrip(m.sessions, batonBoard(m.sessions, NOW), { nowMs: NOW, mapSessions: wholeTree(m, { person: "" }).sessions })
+      .find((x) => x.key === "health")!
+      .facts.filter((f) => f.key.startsWith("machine"));
+    return {
+      nodes: nodes.map((n) => renderToStaticMarkup(createElement(GraphCard, { data: data(n) })).match(/aria-label="(Machine [^"]*?)\. /)![1]),
+      card: text(card),
+      health: JSON.stringify(health),
+    };
+  };
+  it("reads one checked and one reported session on one name as reported: the node, the card and the tip", () => {
+    const out = read([on("a", "metorite-home", "checked"), on("b", "Metorite-Home", "reported")]);
+    expect(out.nodes).toHaveLength(1);
+    expect(out.nodes[0].toLowerCase()).toBe("machine metorite-home, server, reported");
+    expect(out.card).toContain("Reported by the agent");
+    expect(out.card).not.toContain("Checked by a box token");
+    // The Health fact shows no source at all, so it can claim no check.
+    expect(out.health).toContain("2 live");
+    expect(out.health).not.toContain("checked");
+  });
+  it("reads a node as reported when the reporting session stands elsewhere on the map", () => {
+    // Ben reports the name. Ana's checked node and the one card of the name both read "reported".
+    const out = read([on("a", "metorite-home", "checked"), on("b", "metorite-home", "reported", { person: "ben@x.test" })]);
+    expect(out.nodes).toEqual(["Machine metorite-home, Server, reported", "Machine metorite-home, Server, reported"]);
+    // A reporting lane under an orchestrator on another host draws under no node of its name.
+    const lane = read(
+      [on("a", "metorite-home", "checked"), on("o", "laptop", "reported"), on("l", "metorite-home", "reported")],
+      [{ from: "o", to: "l" }],
+    );
+    expect(lane.nodes).toEqual(["Machine metorite-home, Server, reported"]);
+    expect(lane.card).not.toContain("Checked by a box token");
+  });
+  it("reads a name as checked when every session of it is checked", () => {
+    const out = read([on("a", "metorite-home", "checked"), on("b", "metorite-home", "checked")]);
+    expect(out.nodes).toEqual(["Machine metorite-home, Server, checked"]);
+    expect(out.card).toContain("Checked by a box token");
   });
 });

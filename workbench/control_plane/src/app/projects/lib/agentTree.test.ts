@@ -1076,7 +1076,8 @@ describe("AMR-20c: the machine count is the distinct named hosts (task 4418)", (
       // "Group by machine" draws one node, with the known kind, and one card lists all three.
       const nodes = kind(layoutGraph(m, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } })), "machine");
       expect(nodes).toHaveLength(1);
-      expect(nodes[0].place).toMatchObject({ kind: "server", source: name === "sources" ? "checked" : "reported" });
+      // One agent of the name only reports it, so the machine is never "checked".
+      expect(nodes[0].place).toMatchObject({ kind: "server", source: "reported" });
       const keys = new Set(m.sessions.map((s) => machineChip(s).key));
       expect([...keys]).toEqual(["host|metorite-home"]);
       expect(machineSessions(m.sessions, [...keys][0])).toHaveLength(3);

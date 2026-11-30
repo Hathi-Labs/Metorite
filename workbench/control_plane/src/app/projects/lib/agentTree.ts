@@ -147,6 +147,10 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
   const keep = (s: LensSession): boolean =>
     s.id === options.pin || ((!only || only.has(s.id)) && !(ended && !ended.open && ended.ids.has(s.id)));
   const people: TreePerson[] = [];
+  // AMR-20c: the kind and the source of a machine read every session of its name
+  // on the map, as the machine card does. So no node reads "checked" while one
+  // of them only reports the name.
+  const places = new Map(namedMachines(model.sessions).named.map((m) => [m.key, m.place]));
   for (const p of peopleOrder(model, options.me ?? "")) {
     if (options.person && p.person !== options.person) continue;
     const units: TreeUnit[] = [];
@@ -156,17 +160,14 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
       else for (const s of lanes) units.push({ kind: "lane", session: s });
     }
     if (units.length === 0) continue;
-    const machines = groupMachines(units, unitPlace, undefined, BY_HOST_NAME).map((g): TreeMachine => {
-      const sessions = g.items.flatMap(unitSessions);
-      return {
-        id: machineNodeId(p.person, g.key),
-        key: g.key,
-        // AMR-20c: each session of that name under the node tells its kind, a lane too.
-        place: machinePlace(sessions.filter((s) => hostNameKey(s.host) === g.key)),
-        units: g.items,
-        sessions,
-      };
-    });
+    const machines = groupMachines(units, unitPlace, undefined, BY_HOST_NAME).map((g): TreeMachine => ({
+      id: machineNodeId(p.person, g.key),
+      key: g.key,
+      // The unnamed group has no entry: its place says nothing.
+      place: places.get(g.key) ?? g.place,
+      units: g.items,
+      sessions: g.items.flatMap(unitSessions),
+    }));
     const byMachine = options.byMachine === true;
     const sessions = byMachine ? machines.flatMap((m) => m.sessions) : units.flatMap(unitSessions);
     people.push({ id: personNodeId(p.person), person: p.person, machines, units, sessions });

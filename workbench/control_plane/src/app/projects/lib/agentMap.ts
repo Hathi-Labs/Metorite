@@ -1140,10 +1140,11 @@ export function hostNameKey(host: string | null): string {
 
 /**
  * AMR-20c: what the places of one host name say. The name is that of the first
- * one. A known kind wins over no kind, and the kind of a "checked" place wins
- * over the others. Two known kinds take the order of `KIND_RANK`, so the order
- * of the items changes nothing. One "checked" place makes the machine
- * "checked". A machine with no name says no kind and no source.
+ * one. The machine reads "checked" only when every place is checked, as
+ * `firstPlace` does, so an agent that only reports a name never stands under a
+ * verified mark. A known kind wins over no kind. A checked kind wins over a
+ * reported one, and then the order of `KIND_RANK` decides, so the order of the
+ * items changes nothing. A machine with no name says no kind and no source.
  */
 export function namePlace(places: readonly MachinePlace[]): Place {
   const host = places[0]?.host?.trim() || null;
@@ -1151,7 +1152,7 @@ export function namePlace(places: readonly MachinePlace[]): Place {
   const checked = places.filter((p) => p.source === "checked");
   const kindOf = (list: readonly MachinePlace[]): HostKind | undefined =>
     list.flatMap((p) => (p.kind ? [p.kind] : [])).sort((a, b) => KIND_RANK[a] - KIND_RANK[b])[0];
-  const source: HostSource | null = checked.length > 0 ? "checked" : places.some((p) => p.source) ? "reported" : null;
+  const source: HostSource = checked.length === places.length ? "checked" : "reported";
   return { host, kind: kindOf(checked) ?? kindOf(places) ?? null, source, model: null };
 }
 
