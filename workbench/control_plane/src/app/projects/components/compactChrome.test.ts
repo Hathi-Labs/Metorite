@@ -398,14 +398,11 @@ describe("HDR-1: the header draws the title and the line on two lines", () => {
     expect(toggle).toContain("(attentionBadge || attentionLens)");
   });
 
-  it("draws no Agents lens button at all: the Agents tab is the one door (AMR-21)", () => {
-    // HDR-Q1 hid the button while the tab showed. AMR-21 removes it everywhere.
-    expect(page).not.toContain('data-agents-toggle=""');
-    // The page mounts no part of the old lens, and reads no overview for it.
-    expect(page).not.toContain("AgentsAtWorkView");
-    expect(page).not.toContain("useAgentsAtWork");
-    expect(page).not.toMatch(/\bagentsOpen\b|\bagentsLens\b/);
-    // The tab keeps its own rule: the modes hide it only while the map read is dark.
+  it("no Agents lens button shows while the Agents tab is offered", () => {
+    const at = page.indexOf('data-agents-toggle=""');
+    const guard = page.slice(at - 700, at);
+    expect(guard).toContain("!agentsOn &&");
+    // `agentsOn` is the same condition that offers the tab: the modes hide it only when it is false.
     expect(page).toMatch(/agentsOn \? \[\] : DARK_GATED_MODES/);
   });
 
@@ -419,11 +416,12 @@ describe("HDR-1: the header draws the title and the line on two lines", () => {
   });
 
   it("lands a member who had the Agents at work lens open on a real canvas (AMR-21)", () => {
-    // The lens was page state and never kept: no key, no URL parameter and no
-    // saved view held it. A reload draws the resolved canvas: the board on a
+    // The lens is page state and never kept: no key, no URL parameter and no
+    // saved view holds it. A reload draws the resolved canvas: the board on a
     // desktop, the list on a phone, or the Agents tab when it was chosen.
+    expect(page).toContain("const [agentsOpen, setAgentsOpen] = useState(false);");
+    expect(page).not.toMatch(/setAgentsOpen\(true\)/);
     expect(page).toContain('const defaultMode: ViewMode = isMobile ? "list" : "board";');
-    expect(page).toMatch(/const shownMode: ViewMode \| null = attentionLens \? null : mode;/);
     expect(resolveMode("agents", "dark", "board")).toBe("board");
     expect(resolveMode("board", "ready", "board")).toBe("board");
   });

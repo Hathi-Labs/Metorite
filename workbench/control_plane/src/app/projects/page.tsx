@@ -76,8 +76,9 @@ import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { MoveDialog } from "./components/MoveDialog";
 import { AgentWorkStrip } from "./components/AgentWorkStrip";
 import { useAgentLensesOn } from "@/lib/shell/shellPrefs";
-import { useAgentMap } from "./components/AgentsAtWork";
+import { AgentsAtWorkView, useAgentMap, useAgentsAtWork } from "./components/AgentsAtWork";
 import { AgentsCanvas } from "./components/AgentsCanvas";
+import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
 import { projectSummary } from "./lib/projectSummary";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -1523,9 +1524,13 @@ function ProjectsWorkspace() {
    * the last answer, and the one toggle reads its total (HDR-1).
    */
   const [attentionFor, setAttentionFor] = useState<string | null>(null);
-  // AMR-21 (task 4379): the "Agents at work" lens of AGA-8 is withdrawn from the
-  // surface. The Agents tab (SW-112) is the one door to the agents. The lens
-  // code stays (`components/AgentsAtWork.tsx`), and this page mounts none of it.
+  /**
+   * WS-AGA AGA-8 — the "Agents at work" lens. Page state like the lens above.
+   * `agentsRead` is one read of the overview. A dark read (404) draws neither
+   * the toggle nor the section.
+   */
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  const agentsRead = useAgentsAtWork();
   const [attention, setAttention] = useState<{
     projectId: string;
     page: AttentionPage;
@@ -2176,11 +2181,14 @@ function ProjectsWorkspace() {
   // lens is on for it. A new project opens on its board, never on the lens of
   // the last one. While the lens is on, the view switch selects no mode.
   const attentionProject = selected && !dashboardOnly ? selected.id : null;
-  const attentionLens = attentionFor !== null && attentionFor === attentionProject;
-  const shownMode: ViewMode | null = attentionLens ? null : mode;
+  const agentsLens = agentsOpen && agentsRead.kind !== "dark" && Boolean(selected) && !dashboardOnly;
+  const attentionLens =
+    !agentsLens && attentionFor !== null && attentionFor === attentionProject;
+  const shownMode: ViewMode | null = attentionLens || agentsLens ? null : mode;
   /** A pick of a view mode leaves the lens, from every door. */
   const pickMode = (next: ViewMode) => {
     setAttentionFor(null);
+    setAgentsOpen(false);
     setChosenMode(next);
   };
   // OP-12: the saved views of the tab row. The project's order-bearing board
@@ -5110,7 +5118,10 @@ function ProjectsWorkspace() {
                 ? "Back to the board"
                 : "Show the work that stopped and waits for a person"
             }
-            onClick={() => setAttentionFor(attentionLens ? null : selected.id)}
+            onClick={() => {
+              setAgentsOpen(false);
+              setAttentionFor(attentionLens ? null : selected.id);
+            }}
           >
             {attentionHere && attentionHere.total > 0 ? (
               <>
@@ -5124,9 +5135,27 @@ function ProjectsWorkspace() {
             )}
           </Button>
         ) : null}
-        {/* AMR-21 (task 4379) — one name opens one place. The Agents tab is
-            the one door to the agents, so the robot lens button of AGA-8 is
-            gone, also where the tab is not offered. */}
+        {/* HDR-1 (HDR-Q1, owner 2026-11-28) — one name opens one place. While
+            the Agents tab shows (`agentsOn`), this lens button leaves the
+            header. Where the tab is not offered, the button stays. */}
+        {selected && !agentsOn && (agentsRead.kind === "ready" || agentsRead.kind === "error") ? (
+          <Button
+            className="shrink-0"
+            variant="ghost"
+            size="sm"
+            icon="Bot"
+            selected={agentsLens}
+            data-agents-toggle=""
+            title={agentsLens ? "Back to the board" : "Show the agents and what they did last"}
+            onClick={() => setAgentsOpen(!agentsLens)}
+          >
+            {compactChrome ? (
+              <span className="hidden @[56rem]:inline">{AGENTS_LENS_LABEL}</span>
+            ) : (
+              AGENTS_LENS_LABEL
+            )}
+          </Button>
+        ) : null}
         <div
           className={`flex shrink-0 items-center gap-1${
             compactChrome ? "" : " ml-auto"
@@ -5353,6 +5382,17 @@ function ProjectsWorkspace() {
       ) : (
         renderState("loading", "Counting the work below…")
       )}
+    </>
+  ) : agentsLens && selected ? (
+    // WS-AGA AGA-8 — the Agents at work lens. It takes the place of the
+    // canvas, as the Needs attention lens does, and it only reads.
+    <>
+      {shownError ? renderState("error", shownError) : null}
+      <AgentsAtWorkView
+        read={agentsRead}
+        onBack={() => setAgentsOpen(false)}
+        onOpenTask={(id) => void openTaskById(id)}
+      />
     </>
   ) : attentionLens && selected ? (
     // WS-55 SW-11a — the Needs attention lens. It takes the place of the
@@ -6593,7 +6633,8 @@ function ProjectsWorkspace() {
                       // A saved view filters a list. From the Overview or the
                       // lens, it opens on the canvas it was saved from.
                       setAttentionFor(null);
-                      if (ownChrome || agentsCanvas || attentionLens) {
+                      setAgentsOpen(false);
+                      if (ownChrome || agentsCanvas || attentionLens || agentsLens) {
                         setChosenMode(view.view_type === "board" ? "board" : "list");
                       }
                       applyView(view);

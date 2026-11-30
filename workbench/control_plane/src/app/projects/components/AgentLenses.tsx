@@ -70,6 +70,7 @@ import {
 } from "../lib/agentMapPrefs";
 import { type ProgramFilter, type ScaleFilter, programStrip, scaleFacts, sessionsCut, topologyFacts } from "../lib/agentProgram";
 import {
+  type OutlineRow,
   type TreeFolds,
   FOLDED_TREE,
   OPEN_TREE,
@@ -175,8 +176,16 @@ export const MAP_MEASURE = "agents-view:first-map";
 /**
  * One row with the dock open too: in a narrow column the switch keeps its icons
  * and hides its words. A hidden word stays the name of its control.
+ * AMR-21: the column of a 1024 px window is 32 rem wide, and its words did not
+ * fit on one row. So the words hide below 36 rem.
  */
-const MODE_WORD = "@max-[32rem]:sr-only";
+export const MODE_WORD = "@max-[36rem]:sr-only";
+/**
+ * AMR-21: the words of Map and List hide below a 64 rem toolbar, so the toolbar
+ * stays one row at 1440 and 1024 with the dock closed. Each button keeps its
+ * word as its name, and its title as its tip.
+ */
+export const LAYOUT_WORD = "@max-[64rem]:sr-only";
 /** The phone view takes over at this width (the owner's mockup). */
 export const PHONE_QUERY = "(max-width: 760px)";
 /** The dock stands beside the lens from this width. Under it, the details are a `Modal`. */
@@ -661,6 +670,15 @@ export function AgentLenses({
     },
     [shape, treeFolds, keepFolds, dropSelection],
   );
+  /**
+   * AMR-21: on the desktop List, a person row and a machine row open the dock,
+   * as their nodes do on the canvas (§3.12.13 rule 4). A machine row opens the
+   * details of its person. The chevron still folds.
+   */
+  const onOutlineRow = useCallback((row: OutlineRow) => {
+    if (row.kind === "person") setSelection({ kind: "person", person: row.person });
+    else if (row.kind === "machine" && row.sessions[0]) setSelection({ kind: "person", person: row.sessions[0].person });
+  }, []);
   /** AMR-20: the host chip of a card opens the card of its machine in the dock. */
   const onMachine = useCallback((s: LensSession) => setSelection(machineSelection(s)), []);
   /** Unfolds the way to a session, selects it and centres its card. */
@@ -882,13 +900,16 @@ export function AgentLenses({
       ) : null}
     </div>
   ) : null;
-  /** The live slot of the cue: always there and empty, so it never moves a control. */
+  /**
+   * The live region of the cue. AMR-21: it takes no width while no new choice
+   * loads (`sr-only`), so it leaves no hole in the toolbar. A new choice of
+   * Active or All changes the controls beside it anyway.
+   */
   const cue = (
-    // A slot of a fixed width: the cue shows and hides, and no control beside it moves.
     <span
       aria-live="polite"
       data-agent-loading-cue={stale ? "" : undefined}
-      className="inline-block w-16 shrink-0 truncate text-xs text-muted-foreground"
+      className={stale ? "shrink-0 whitespace-nowrap text-xs text-muted-foreground" : "sr-only"}
     >
       {stale ? LOADING_CUE : null}
     </span>
@@ -990,7 +1011,7 @@ export function AgentLenses({
         }}
       >
         <div className="@container shrink-0 border-b border-border">
-          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[32rem]:gap-x-1">
+          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[36rem]:gap-x-1">
             <SelectButton
               label={PEOPLE_LABEL}
               widthClass="w-36 @max-[40rem]:w-28 @max-[24rem]:w-24"
@@ -1027,7 +1048,7 @@ export function AgentLenses({
                   mode={layout}
                   onPick={pickLayout}
                   label={LAYOUT_SWITCH_LABEL}
-                  labelClass={MODE_WORD}
+                  labelClass={LAYOUT_WORD}
                 />
               </span>
             ) : null}
@@ -1094,7 +1115,7 @@ export function AgentLenses({
                 <Button variant="ghost" size="sm" onClick={() => goQuestion(0)}>
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                     <Icon name={lensIcon("you")} size={14} className="text-warning" aria-hidden />
-                    <span className="@max-[32rem]:sr-only">{NEEDS_YOU}</span> {stops.length}
+                    <span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}
                   </span>
                 </Button>
                 <Button
@@ -1141,12 +1162,15 @@ export function AgentLenses({
             find={find}
             onFind={setFind}
             onFold={onOutlineFold}
+            onOpenRow={onOutlineRow}
+            focus={focus}
+            bounded
             onCollapseAll={() => foldTo(FOLDED_TREE)}
             onExpandAll={() => keepFolds(OPEN_TREE)}
             onOpenSession={openSession}
             nameOf={nameOf}
             tools={false}
-            selectedId={selected}
+            selectedId={selectionNodeId(selection)}
           />
         ) : (
           <AgentGraphLens
