@@ -687,3 +687,106 @@ def test_the_flag_has_one_reader():
         "packages/acb_common/acb_common/api_connections_flag.py",
         "packages/acb_common/acb_common/flag_registry.py",
     ]
+
+
+# ── API-11: Salesforce, a host for each customer (§2.13, SF1) ──────────────
+
+
+def _sf(**changes) -> object:
+    from gateway.connections.api.salesforce import SALESFORCE
+
+    return dataclasses.replace(SALESFORCE, **changes)
+
+
+def test_salesforce_names_a_suffix_of_the_code_and_no_host():
+    from gateway.connections.api.salesforce import SALESFORCE
+    from gateway.connections.api.template import HOST_SUFFIXES
+
+    assert template("salesforce") is SALESFORCE
+    assert SALESFORCE.hosts == () and SALESFORCE.host_suffix in HOST_SUFFIXES
+    assert HOST_SUFFIXES == (".my.salesforce.com",)
+    assert SALESFORCE.sign_in.kind == "client_credentials" and not SALESFORCE.sign_in.client
+    assert all(op.cls == "A" and op.paging is None for op in SALESFORCE.operations)
+    assert {op.name for op in SALESFORCE.operations} == {
+        "list_recent", "search_records", "get_record", "list_views", "view_results"}
+    assert all("/v62.0/" in op.path for op in SALESFORCE.operations)
+
+
+@pytest.mark.parametrize("suffix", [".salesforce.com", ".evil.com", "my.salesforce.com",
+                                    ".force.com", ".my.salesforce.com.evil.com"])
+def test_a_suffix_off_the_list_fails_by_name(suffix):
+    assert _rule(_sf(host_suffix=suffix)) == "foreign_host"
+
+
+def test_hosts_and_a_suffix_together_fail_by_name():
+    assert _rule(_sf(hosts=(("us", "https://acme.my.salesforce.com"),))) == "http_host"
+
+
+def test_client_credentials_with_a_host_list_fails_by_name():
+    from gateway.connections.api.salesforce import SALESFORCE
+
+    assert _rule(_with(sign_in=SALESFORCE.sign_in)) == "sign_in"
+
+
+@pytest.mark.parametrize("path", [
+    "/services/data/v62.x/recent", "/services/data/62.0/recent", "/services/data/v62.00/recent",
+    "/services/data/v62..0/recent", "/services/data/a.b/recent", "/services/data/v6200.0/recent",
+    "/services/data/.v62/recent", "/services/data/v62.0.1/recent",
+])
+def test_a_dot_other_than_the_version_form_fails_by_name(path):
+    assert _rule(_with_op(_op(path=path))) == "free_path"
+
+
+def test_the_version_form_passes():
+    validate(_with_op(_op(path="/services/data/v62.0/recent")), CLIENT_HOSTS)
+
+
+def test_a_count_of_salesforce_is_1_to_49():
+    from gateway.connections.api.salesforce import SALESFORCE
+
+    for value in ("1", "49", 7):
+        build(SALESFORCE, "list_recent", {"limit": value})
+    for value in ("0", "00", 0):
+        with pytest.raises(BadCall) as caught:
+            build(SALESFORCE, "list_recent", {"limit": value})
+        assert caught.value.why == "size"
+    with pytest.raises(BadCall):
+        build(SALESFORCE, "list_recent", {"limit": "50"})
+    with pytest.raises(BadCall):
+        build(SALESFORCE, "search_records", {"q": "acme", "overallLimit": "0"})
+
+
+def test_a_bound_that_the_shape_can_pass_fails_by_name():
+    op = _op(query=(("limit", r"[0-9]{1,3}"),), bounds=(("limit", 49),))
+    assert _rule(_with_op(op)) == "page"
+
+
+@pytest.mark.parametrize("args", [
+    {"q": "two words"}, {"q": "a"}, {"q": "acme&x=1"}, {"q": "acme.com"},
+    {"sobject": "Account/x"}, {"soql": "SELECT Id FROM Account"},
+])
+def test_search_records_takes_one_word_and_no_free_query(args):
+    from gateway.connections.api.salesforce import SALESFORCE
+
+    with pytest.raises(BadCall):
+        build(SALESFORCE, "search_records", args)
+
+
+@pytest.mark.parametrize("value", ["../x", "Account/x", "Acc.ount", "", "a" * 81, "%2e"])
+def test_get_record_keeps_the_object_in_its_place(value):
+    from gateway.connections.api.salesforce import SALESFORCE
+
+    with pytest.raises(BadCall):
+        build(SALESFORCE, "get_record", {"object": value, "record_id": "001000000000001AAA"})
+
+
+@pytest.mark.parametrize("token_path", ["", "/services/{x}/token", "services/oauth2/token",
+                                        "/services/oauth2/token/", "/a/../token"])
+def test_client_credentials_names_a_plain_token_path(token_path):
+    from gateway.connections.api.salesforce import SALESFORCE
+
+    assert _rule(_sf(sign_in=dataclasses.replace(SALESFORCE.sign_in, token_path=token_path))) == "sign_in"
+
+
+def test_only_client_credentials_names_a_token_path():
+    assert _rule(_with(sign_in=dataclasses.replace(ZOHO_BOOKS.sign_in, token_path="/oauth/token"))) == "sign_in"
