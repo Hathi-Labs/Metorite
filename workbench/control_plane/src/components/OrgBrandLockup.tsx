@@ -27,7 +27,7 @@ import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
 import { useEffect, useState } from "react";
 
-import { MetoriteMark } from "@/components/MetoriteMark";
+import { ProductMark } from "@/components/ProductMark";
 import {
   type OrgBranding,
   lockup,
@@ -336,7 +336,7 @@ export function BrandMark({
 function OurMark({ height, mode }: { height: number; mode?: "light" | "dark" }) {
   return (
     <span data-our-mark="" className="flex shrink-0 items-center justify-center" style={{ height, width: height }}>
-      <MetoriteMark size={Math.round(height * 0.86)} mode={mode} />
+      <ProductMark size={Math.round(height * 0.86)} mode={mode} />
     </span>
   );
 }

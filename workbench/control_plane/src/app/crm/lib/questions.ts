@@ -13,6 +13,7 @@
 // ("52% filled") is a fact about the data, not a confidence.
 
 import { CrmError } from "./api";
+import { productName } from "@/lib/brand";
 
 // ── The wire ───────────────────────────────────────────────────────────────
 
@@ -251,7 +252,7 @@ export function railCount(n: number): number | null {
 
 export const QUESTIONS_TITLE = "Open questions";
 export const QUESTIONS_NOTE =
-  "The AI could not decide these on its own. Each answer tells Metorite how to read your data. It applies at once in totals, reports and chat, and you can undo it.";
+  `The AI could not decide these on its own. Each answer tells ${productName()} how to read your data. It applies at once in totals, reports and chat, and you can undo it.`;
 export const NO_QUESTIONS =
   "No open questions. The AI understands your data, or you answered each question.";
 export const QUESTIONS_UNREAD = "Could not load the questions. Try again.";
@@ -270,14 +271,14 @@ export const NOT_RELEVANT_TIP = "Hide this question. It comes back only if your 
 export const WHY_HEADING = "Why we ask";
 export const CHANGES_HEADING = "What your answer changes";
 export const ANSWERS_TAB = "Your answers";
-export const LET_METORITE = "Let Metorite choose";
+export const LET_METORITE = `Let ${productName()} choose`;
 export const NONE_VALUE_LABEL = "None";
 export const UNDO_LABEL = "Undo";
 export const CANCEL_LABEL = "Cancel";
 /** The revenue badge: what applies until the admin answers. */
 export const REVENUE_DEFAULT_BADGE = "Using Billed for now";
 /** The revenue card: what applies until the admin answers. */
-export const REVENUE_DEFAULT_LINE = "Until you answer, Metorite counts what you billed.";
+export const REVENUE_DEFAULT_LINE = `Until you answer, ${productName()} counts what you billed.`;
 /** A slot choice opens the panel of the suggestion before it applies. */
 export const SLOT_PREVIEW_LINE = "You see a preview first";
 
@@ -351,7 +352,7 @@ function keyFieldCopy(q: Question): QuestionCopy {
   const m = q.label;
   const r = recordNoun();
   const several = q.choices.length >= 2;
-  const stale = q.reason === "stale" ? `The field that Metorite used is gone from ${m} in your Zoho.` : null;
+  const stale = q.reason === "stale" ? `The field that ${productName()} used is gone from ${m} in your Zoho.` : null;
   switch (q.part) {
     case "amount":
       return {
@@ -361,13 +362,13 @@ function keyFieldCopy(q: Question): QuestionCopy {
           (several
             ? `${m} has several money fields, and the AI could not tell which one is the full amount.`
             : `The AI could not tell which field of ${m} holds the full amount.`),
-        changes: `Metorite adds up this field for totals of ${m}, for example "How much did we collect this quarter?"`,
+        changes: `${productName()} adds up this field for totals of ${m}, for example "How much did we collect this quarter?"`,
       };
     case "date":
       return {
         question: `Which date tells when each ${r} in ${m} happened?`,
         why: stale ?? (several ? `${m} has several date fields.` : `The AI could not tell which date of ${m} to use.`),
-        changes: `Metorite groups ${m} by month or quarter on this date, for example "Collections by month this year".`,
+        changes: `${productName()} groups ${m} by month or quarter on this date, for example "Collections by month this year".`,
       };
     case "status":
       return {
@@ -377,7 +378,7 @@ function keyFieldCopy(q: Question): QuestionCopy {
           (several
             ? `${m} has several fields that can hold a status.`
             : `The AI could not tell which field of ${m} holds the status.`),
-        changes: `Metorite uses it to split ${m} into open, done and lost, for example "How many bills are unpaid?"`,
+        changes: `${productName()} uses it to split ${m} into open, done and lost, for example "How many bills are unpaid?"`,
       };
     default:
       return {
@@ -387,7 +388,7 @@ function keyFieldCopy(q: Question): QuestionCopy {
           (several
             ? `${m} has several fields that can link to a customer.`
             : `The AI could not tell which field of ${m} links to the customer.`),
-        changes: `Metorite uses it to answer per-customer questions, for example "Total collected from each client".`,
+        changes: `${productName()} uses it to answer per-customer questions, for example "Total collected from each client".`,
       };
   }
 }
@@ -397,7 +398,7 @@ export function questionCopy(q: Question): QuestionCopy {
   switch (q.kind) {
     case "revenue":
       return {
-        question: "When you ask about revenue, what should Metorite count?",
+        question: `When you ask about revenue, what should ${productName()} count?`,
         why: "Your CRM holds both invoices and payments, so 'revenue' can mean either.",
         changes: `Every revenue figure in chat, reports and the weekly summary uses this. ${REVENUE_DEFAULT_LINE}`,
       };
@@ -413,7 +414,7 @@ export function questionCopy(q: Question): QuestionCopy {
       const noun = q.label.toLowerCase();
       return {
         question: `Which module holds your ${noun}?`,
-        why: `${q.label} holds no records in your Zoho, so Metorite looks for another module that can take its place.`,
+        why: `${q.label} holds no records in your Zoho, so ${productName()} looks for another module that can take its place.`,
         changes: `That module then shows as ${q.label} in the CRM and in reports. Nothing changes in Zoho.`,
       };
     }
@@ -430,7 +431,7 @@ export function questionCopy(q: Question): QuestionCopy {
       const value = q.value ?? "";
       return {
         question: `What does the status '${value}' mean in ${q.label}?`,
-        why: `Metorite cannot tell if '${value}' is open, won or lost, so these records show as Unsorted.`,
+        why: `${productName()} cannot tell if '${value}' is open, won or lost, so these records show as Unsorted.`,
         changes: `${plural(n, "record with this status moves", "records with this status move")} to that group in reports.`,
       };
     }
@@ -718,14 +719,14 @@ export function savedLine(q: Question, done: AnswerDone, value: AnswerValue): st
     return `Saved. No field holds the ${partWord(q.part)} of ${q.label}.`;
   }
   if (value === null && q.kind === "slot") {
-    return `Saved. Metorite will not ask about ${q.label} again, unless your Zoho changes.`;
+    return `Saved. ${productName()} will not ask about ${q.label} again, unless your Zoho changes.`;
   }
   if (value === null && q.kind === "purpose") return `Saved. ${q.label} now has the purpose Other.`;
   return "Saved.";
 }
 
 /** The toast after "Not relevant". */
-export const DISMISSED_LINE = "Metorite will not ask this again, unless your Zoho changes.";
+export const DISMISSED_LINE = `${productName()} will not ask this again, unless your Zoho changes.`;
 
 export const UNDONE_LINE = "Undone. The choice before is back.";
 
@@ -778,7 +779,7 @@ export function byLine(q: Question, now: Date = new Date()): string {
     return when ? `Set by ${q.set_by} · ${when}` : `Set by ${q.set_by}`;
   }
   if (q.current === null) return "Not set";
-  return "Metorite chose";
+  return `${productName()} chose`;
 }
 
 // ── Answer first, clarify over time (CRM-Q33) ──────────────────────────────

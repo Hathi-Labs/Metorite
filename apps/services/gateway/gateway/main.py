@@ -193,7 +193,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:
             _log.warning("gateway.clone_scrub_failed", error=str(exc)[:200])
         try:
-            from acb_skills.loader import _install_agent_deps, load_agent
+            from acb_skills.loader import load_agent, warm_install_agent_deps
 
             from gateway.routes.agent import _AGENT_REGISTRY, _load_dynamic_agents
             from gateway.routes.workspace import _agent_workspace_dir
@@ -234,9 +234,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     # Already cloned — ensure its declared deps are installed
                     # into agent-site (WS-49 BH-7; idempotent, a no-op when
                     # unchanged), so its tools work before the next run.
+                    # Task 3850: through the first-party gate. Only a
+                    # local_path inside apps/agents installs. A refusal logs
+                    # the agent and skips it, and never stops startup.
                     try:
                         await _asyncio.to_thread(
-                            _install_agent_deps, _ws, settings
+                            warm_install_agent_deps, name, _ws, settings,
+                            local_path=local_path,
                         )
                     except Exception:
                         pass
@@ -584,6 +588,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway.align import check as _align_check  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.align_jobs_skipped", error=str(exc))
+    try:
+        # The task vector kind and its prune hook register at import (WS-SF
+        # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
+        # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.
+        from gateway.routes.projects import task_vectors as _task_vectors  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.task_vector_jobs_skipped", error=type(exc).__name__)
     try:
         # The headless turn (WS-AUTO AUTO-8a, gateway/jobs/headless_turn.py)
         # registers `auto.turn` at import, only with JOB_QUEUE on. Dark: no
@@ -1105,6 +1116,10 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
     "/notes/stt/bot-live-token",
+    # Task 4126: the worker asks if it may stream. The route checks the bot
+    # token first, then binds the tenant of the meeting through the SECURITY
+    # DEFINER `notes_meeting_org`. The body is {wanted, reason} only.
+    "/notes/meetings/{meeting_id}/live/wanted",
 
     # Workflow webhook trigger — the unguessable per-workflow hook token IS
     # the credential (+ optional HMAC); rate-limited and it only fires

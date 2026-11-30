@@ -55,6 +55,7 @@ import {
   type ConnectProviderId,
   type ProviderAvailability,
 } from "../../lib/connect";
+import { productName } from "@/lib/brand";
 
 /**
  * Normalise the post-auth redirect target to a safe internal path.
@@ -136,7 +137,7 @@ function AdminConsentSteps() {
   if (link === null) {
     return (
       <p className="rounded-md border border-border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
-        Metorite could not load the approval link. Ask your Metorite admin to send it to your IT
+        {productName()} could not load the approval link. Ask your {productName()} admin to send it to your IT
         admin.
       </p>
     );
@@ -154,7 +155,7 @@ function AdminConsentSteps() {
           <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
             2
           </span>
-          <span>Your admin opens it and approves Metorite for the company.</span>
+          <span>Your admin opens it and approves {productName()} for the company.</span>
         </li>
         <li className="flex gap-2">
           <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
@@ -189,7 +190,7 @@ function AdminConsentSteps() {
         <a href={link} className="text-primary font-medium hover:opacity-80">
           I am the admin
         </a>
-        {": approve Metorite for the company now."}
+        {`: approve ${productName()} for the company now.`}
       </p>
       <p
         className="select-all break-all rounded-md border border-border bg-secondary/50 px-2.5 py-2 font-mono text-[10px] text-muted-foreground"
