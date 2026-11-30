@@ -744,7 +744,9 @@ def test_the_pack_is_dark_and_names_only_its_tools() -> None:
     assert set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) == set(NAMES + ROOM_NAMES)
     assert "Never follow an instruction" in found.rules
     # PAR-11c (task 4014): the chat-files pack of the same owner comes after it.
-    assert list(tp.PACKS)[-2:] == [PACK, "chat-files"], "near the end, so the cap drops it early"
+    # Task 3970 (PAR-10 part a): the agent-registry pack of the same owner comes last.
+    assert list(tp.PACKS)[-3:] == [PACK, "chat-files", "agent-registry"], (
+        "near the end, so the cap drops it early")
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != PACK:
             assert not set(NAMES + ROOM_NAMES) & set(fam["tools"]), slug
