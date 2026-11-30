@@ -1014,7 +1014,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 view={view}
                 onChange={go}
                 owners={owners}
-                search={!boardOn || view.tab === "deals"}
+                search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
                 mirror={ctx.mode === "mirror"}
@@ -1104,8 +1104,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 setCameFrom({ param, lane: lane?.status.id ?? null });
                 openInCard(openRecord(view, param, id));
               }}
-              // The deals board pages a lane; the leads board reads by list.
-              onMore={view.tab === "deals" ? (id) => void store.loadLaneMore(id) : undefined}
+              onMore={(id) => void store.loadLaneMore(id)}
               moreLane={store.moreLane}
               failed={store.error !== null}
             />
