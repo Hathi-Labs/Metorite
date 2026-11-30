@@ -198,16 +198,13 @@ An unmet connection makes the install `needs_setup` (`package_host.md` §5.4). I
 
 Today an organization install needs an approved version. The publisher and the owner cannot approve it (PKG-Q10). A company with one admin would then never finish an install.
 
-**The default (MKT-Q5, recommended and open):** the review of Metorite approves a version when its `manifest_hash` is a released hash of the lock file.
+**The owner decided this on 2026-11-30 (MKT-Q5, task 2820).** The review of Metorite approves a version when its `manifest_hash` is a released hash of the lock file. This holds for the exact reviewed bytes only.
 
 1. `studio/packages_store.py` gains one review move, `bundle`, from `auto` to `approved`. It stays the one writer of `review_status`.
 2. The move computes `manifest_hash` of the stored version manifest. It must equal the lock hash of the listing and version of this origin. It takes no hash from the request. The column `bundle_sha256` of `app_versions` is not canonical, so no rule reads it here.
 3. The move writes one `app_audit` row, op `package.review`. It holds the actor, the source `bundle`, the listing, the version and the hash.
 4. A version with another hash gets no bundle approval. It needs the J2 approval of another holder of `studio:publish` (D180).
 5. MKT-6 adds the amendment line to `package_host.md` §6.2 in the same pull request.
-6. If the owner refuses MKT-Q5, rules 1 to 5 do not build. The install then asks for the J2 approval and answers 202, as path A does today.
-
-**MKT-6 does not merge** until the owner answers MKT-Q5 on task 2820.
 
 ### 6.4 The origin row
 
@@ -388,7 +385,7 @@ A company lists its own approved app so that other groups can install it.
 
 ## 11. Shell manifest
 
-The store is a page of AI Studio (MKT-Q6, recommended and open). It adds no sidebar pane, so `launch_surface.md` §2 and `nav.test.ts` do not change. D89 and `navigation_shell.md` §5 bind it.
+The store is a page of AI Studio (MKT-Q6, decided by the owner on 2026-11-30). It adds no sidebar pane, so `launch_surface.md` §2 and `nav.test.ts` do not change. D89 and `navigation_shell.md` §5 bind it.
 
 | Field | Value |
 |---|---|
@@ -443,12 +440,12 @@ A need that only one app has becomes a contribution point for every app (`buildi
 | MKT-0 | 6 | LOW | This spec, the index entry and the amended-by lines | D207 | AGENT-SAFE | The doc fences pass | the doc fences | 2820 |
 | MKT-1 | 6 | STANDARD | The bundle registry: the `store/` files, presets, the lock file, `list_listings` and the listing `field-visits` (§5) | none | AGENT-SAFE | Each listing has a version and a lock hash. A changed manifest with an old version fails the test. So does a removal with no deprecation. A dependency cycle fails | `test_studio_bundles.py` (new), `test_studio_templates.py` | 4518 |
 | MKT-15 | 6 | STANDARD | The capability parity test (§12, rules 1 to 4) | MKT-1 | AGENT-SAFE | A listing with an unknown action fails the test. So does a Studio source file that names a listing id | `test_app_capability_parity.py` (new) | 4519 |
-| MKT-6 | 6 | HIGH | The read routes, the store install, the origin table, the bundle approval, the lock of a linked draft, detach, the further install, the flag and the chat tools (§6, §9.1) | MKT-1, PKG-8b (done) | AGENT-SAFE build. MKT-Q5 before merge | A fresh company installs one listing in one step, with no private install. An install at the same scope is 409. A member with no right is 403. Company B reads no row of company A. A linked app refuses a draft write by the owner. After a detach the owner saves a draft | `test_store_install.py` and `test_store_install_r8.py` (new), `test_studio_package_routes.py`, `test_tenant_coverage.py`, `test_chat_parity.py`, `test_studio_route_gate.py`, `test_flag_registry.py` | 4520 |
+| MKT-6 | 6 | HIGH | The read routes, the store install, the origin table, the bundle approval, the lock of a linked draft, detach, the further install, the flag and the chat tools (§6, §9.1) | MKT-1, PKG-8b (done) | AGENT-SAFE | A fresh company installs one listing in one step, with no private install. An install at the same scope is 409. A member with no right is 403. Company B reads no row of company A. A linked app refuses a draft write by the owner. After a detach the owner saves a draft | `test_store_install.py` and `test_store_install_r8.py` (new), `test_studio_package_routes.py`, `test_tenant_coverage.py`, `test_chat_parity.py`, `test_studio_route_gate.py`, `test_flag_registry.py` | 4520 |
 | MKT-6b | 6 | HIGH | The setup items and the wizard page (§7) | MKT-6, task 1341 (done) | AGENT-SAFE | An install shows each setup item with its state. A met connection reads done and a broken one reads open. A saved settings record reads done. `setup_status` stays the one function | `test_setup_status_source.py`, `test_package_registry_r8.py`, `test_store_setup_r8.py` (new) | 4521 |
 | MKT-4 | 6 | HIGH | Presets and dependencies: one step installs a set (§6.6) | MKT-6 | AGENT-SAFE | One call installs a test preset of two listings. A refusal of the second one writes nothing | `test_store_install_r8.py` | 4522 |
 | MKT-7 | 6 | HIGH | The uninstall snapshot and the restore (§8.2, §8.3), and the chat tool `studio_store_uninstall` | MKT-6, PKG-8e (done) | AGENT-SAFE | An uninstall keeps the records and the values. A restore brings the values back. A deleted host record leaves no snapshot value. An expired snapshot goes with no flag | `test_studio_package_uninstall_r8.py` (widened), `test_package_field_values.py`, `test_package_field_value_host_delete.py`, `test_chat_parity.py` | 4523 |
 | MKT-7b | 6 | HIGH | The export and its keyset read (§8.4) | MKT-6, C9 (task 1417) | AGENT-SAFE | A member with no reach gets 404. An export of 20,000 records holds each one. It holds no restricted field and no formula cell. A role rule hides the same rows as in a view | `test_store_export_r8.py` (new) | 4532 |
-| MKT-5 | 6 | STANDARD | The store page, the listing page, the consent screen of J6b and the shell jobs (§5.2, §11) | MKT-1, MKT-6, J6b (task 1426). MKT-Q6 default | AGENT-SAFE. D145 preview first | A member reads a listing with its computed facts. An admin installs from the page, after the consent screen. Four captures | `seams.test.ts`, `test_shell_manifests.py`, `test_shell_intent.py` | 4524 |
+| MKT-5 | 6 | STANDARD | The store page, the listing page, the consent screen of J6b and the shell jobs (§5.2, §11) | MKT-1, MKT-6, J6b (task 1426) | AGENT-SAFE. D145 preview first | A member reads a listing with its computed facts. An admin installs from the page, after the consent screen. Four captures | `seams.test.ts`, `test_shell_manifests.py`, `test_shell_intent.py` | 4524 |
 | MKT-2 | 7 | HIGH | The component overlay of a linked app, and the label change of `sync_objects` (§9.3) | MKT-6 | AGENT-SAFE | A new field and a new label show after the J2 approval. An operation on a locked component is refused. Company B reads no operation | `test_app_overlay_r8.py` (new) | 4531 |
 | MKT-3 | 7 | HIGH | The three-way merge, the update preview, apply and undo, and the needs kind (§9.4, §9.5) | MKT-6, MKT-2 | AGENT-SAFE | A publisher change and an overlay change both show after an update. A same-property change holds that part. A removed field stays held. An undo publishes the old screens and keeps the new fields. It also meets the done-when of K2 (`ai_studio.md`) | `test_studio_merge.py` (new), `test_store_update_r8.py` (new), `test_chat_parity.py` | 4525 |
 | MKT-14 | 7 | STANDARD | "Standard apps" in All apps: turn one on with the install of §6 (D207.7) | MKT-6, MKT-15 | AGENT-SAFE. D145 preview first | A company turns on a standard app from All apps, with no store visit | `test_app_capability_parity.py`, `seams.test.ts` | 4526 |
@@ -526,8 +523,8 @@ Read on 2026-11-30 at `7cd65dff59`.
 | Id | Question | Recommendation | State |
 |---|---|---|---|
 | MKT-Q1 to MKT-Q4 | Staged store, free first-party apps, third party later, base plus overlay | Yes | **Decided 2026-11-11 (D207)** |
-| MKT-Q5 | May an admin install the exact reviewed bytes with no second approval (§6.3)? | Yes, for the reviewed bytes only. Each company change still needs J2 | **Open.** Asked on task 2820. It blocks the merge of MKT-6 |
-| MKT-Q6 | Where does the store live (§11)? | A page of AI Studio with a job in the command bar. No new pane | **Open.** Asked on task 2820. MKT-5 builds the default |
+| MKT-Q5 | May an admin install the exact reviewed bytes with no second approval (§6.3)? | Yes, for the reviewed bytes only. Each company change still needs J2 | **Decided 2026-11-30** (owner, task 2820, answer `6f4cb0c1`) |
+| MKT-Q6 | Where does the store live (§11)? | A page of AI Studio with a job in the command bar. No new pane | **Decided 2026-11-30** (owner, task 2820, answer `6f4cb0c1`) |
 
 ---
 
@@ -551,4 +548,4 @@ The research could not check most vendor pages. This spec cites no vendor rule a
 
 ## Changelog
 
-- **2026-11-30, MKT-0 (task 2820).** First version, with the fixes of the spec audit and of the verifier. MKT-2 left PKG-16, and the export became MKT-7b. The install runs in one session, and the origin holds the base manifest.
+- **2026-11-30, MKT-0 (task 2820).** First version, with the fixes of the spec audit and of the verifier. MKT-2 left PKG-16, and the export became MKT-7b. The install runs in one session, and the origin holds the base manifest. The owner approved MKT-Q5 and MKT-Q6 the same day.
