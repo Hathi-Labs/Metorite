@@ -310,10 +310,35 @@ async def test_the_candidate_recheck_uses_the_task_visibility_seam() -> None:
     class Db:
         async def execute(self, sql, params):
             seen["sql"], seen["params"] = str(sql), params
-            return SimpleNamespace(fetchall=lambda: [SimpleNamespace(id=T1)])
+            return SimpleNamespace(fetchall=lambda: [SimpleNamespace(id=T1, project_seen=True)])
 
     got = await v.visible_candidates(Db(), vis, [cand(T1), cand(HIDDEN), cand(T2)], T2)
     assert [c.task_id for c in got] == [T1]
     assert task_visibility_clause(vis) in seen["sql"]
     assert seen["params"]["ids"] == [T1, HIDDEN]
     assert seen["params"]["vis_email"] == MEMBER
+
+
+async def test_a_candidate_in_a_hidden_project_keeps_no_project_name() -> None:
+    """An assignee opens a task in a project that the member cannot see."""
+    from gateway.routes.projects.core import Visibility
+
+    vis = Visibility(unrestricted=False, email=MEMBER, groups=(), organization_id=P1)
+    seen: dict[str, Any] = {}
+
+    class Db:
+        async def execute(self, sql, params):
+            seen["sql"] = str(sql)
+            return SimpleNamespace(fetchall=lambda: [
+                SimpleNamespace(id=T1, project_seen=False),
+                SimpleNamespace(id=T2, project_seen=True)])
+
+    hidden = v.Candidate(T1, 7, "Fix the pump", "SECRET PROJECT", "todo", match="similar")
+    shown = v.Candidate(T2, 8, "Fix the fan", "Web", "todo", match="similar")
+    got = await v.visible_candidates(Db(), vis, [hidden, shown])
+    assert [(c.task_id, c.project) for c in got] == [(T1, ""), (T2, "Web")]
+    assert vis.project_clause("t.project_id") in seen["sql"]
+    req = v.build_request("x", got, {}, [])
+    text = json.dumps(req.state)
+    assert "Fix the pump" in text and "SECRET PROJECT" not in text
+    assert "project Web" in text

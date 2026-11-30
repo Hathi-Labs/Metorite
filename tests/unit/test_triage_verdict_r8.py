@@ -32,6 +32,9 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   orgs still never meet, because FORCE RLS holds the tenant below the clause.
 * M2. ``verdict.visible_candidates``: the same change. Those two tests and
   ``test_r8_an_exact_key_the_member_cannot_open_is_dropped`` go red.
+* M3. ``verdict.visible_candidates``: keep ``c`` in place of
+  ``replace(c, project="")``.
+  ``test_r8_an_assignee_only_candidate_keeps_no_project_name`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -196,6 +199,20 @@ def test_r8_a_personal_tree_stays_with_its_owner(w: Any) -> None:
     e = _reads(w, w.p.org_a, E, [w.t_own])
     assert w.own["id"] not in e.projects and w.epic_own not in e.epics
     assert e.kept == [w.t_own]  # the assignee arm still opens the task
+
+
+def test_r8_an_assignee_only_candidate_keeps_no_project_name(w: Any) -> None:
+    """E opens ``t_own`` as its assignee, but cannot see the personal project."""
+    async def fn(db: Any) -> Any:
+        vis = await core.resolve_visibility_for(db, E)
+        found = [v.Candidate(w.t_own, 1, "Assigned pump task", "SECRET PROJECT NAME", "todo",
+                             match="similar"),
+                 v.Candidate(w.t_team, 2, "Team task", "Team board", "todo", match="similar")]
+        return await v.visible_candidates(db, vis, found)
+    kept = _as(w.p, w.p.org_a, fn)
+    assert [(c.task_id, c.project) for c in kept] == [(w.t_own, ""), (w.t_team, "Team board")]
+    text_ = json.dumps(v.build_request("x", kept, {}, []).state)
+    assert "Assigned pump task" in text_ and "SECRET PROJECT NAME" not in text_
 
 
 def test_r8_the_rung_tag_gives_the_rung(w: Any) -> None:

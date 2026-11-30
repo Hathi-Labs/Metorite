@@ -304,7 +304,8 @@ def _clip(value: str, limit: int) -> str:
 
 def _candidate_line(c: Candidate) -> str:
     number = f"#{c.number} " if c.number is not None else ""
-    return _clip(f"{number}{c.title} (status {c.status}, project {c.project})", LINE_CLIP)
+    where = f", project {c.project}" if c.project else ""
+    return _clip(f"{number}{c.title} (status {c.status}{where})", LINE_CLIP)
 
 
 def build_request(item_text: str, candidates: Sequence[Candidate],
@@ -420,7 +421,9 @@ def read_decision(decision: Any, request: Request) -> dict[str, Any]:
 
 # ── The reads ──────────────────────────────────────────────────────────────
 
-_VISIBLE_TASKS_SQL = "SELECT t.id FROM pm_tasks t WHERE t.id = ANY(CAST(:ids AS uuid[])) AND {vis}"
+_VISIBLE_TASKS_SQL = (
+    "SELECT t.id, ({project}) AS project_seen FROM pm_tasks t"
+    " WHERE t.id = ANY(CAST(:ids AS uuid[])) AND {vis}")
 
 _PROJECTS_SQL = (
     "SELECT p.id, p.name FROM pm_projects p WHERE {vis} AND {runnable}"
@@ -442,7 +445,10 @@ async def visible_candidates(db: Any, vis: Any, candidates: Sequence[Candidate],
                              own_task_id: str | None = None) -> list[Candidate]:
     """The candidates that the member can see, in order, less the item itself.
 
-    A second check behind SF-2, through ``core.task_visibility_clause``."""
+    A second check behind SF-2, through ``core.task_visibility_clause``. A
+    task that the member opens only as its assignee can sit in a project that
+    the member cannot see (``Visibility.project_clause``). That candidate
+    stays, with no project name, so the model never reads the name."""
     from sqlalchemy import text
 
     from gateway.routes.projects.core import task_visibility_clause
@@ -452,10 +458,12 @@ async def visible_candidates(db: Any, vis: Any, candidates: Sequence[Candidate],
     if not wanted:
         return []
     rows = (await db.execute(
-        text(_VISIBLE_TASKS_SQL.format(vis=task_visibility_clause(vis))),
+        text(_VISIBLE_TASKS_SQL.format(vis=task_visibility_clause(vis),
+                                       project=vis.project_clause("t.project_id"))),
         {"ids": [_uuid(c.task_id) for c in wanted], **vis.params})).fetchall()
-    seen = {str(r.id) for r in rows}
-    return [c for c in wanted if _uuid(c.task_id) in seen]
+    seen = {str(r.id): bool(r.project_seen) for r in rows}
+    return [c if seen[u] else replace(c, project="")
+            for c in wanted if (u := _uuid(c.task_id)) in seen]
 
 
 async def visible_projects(db: Any, vis: Any, default_project_id: str | None = None,

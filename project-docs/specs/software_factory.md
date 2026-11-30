@@ -278,6 +278,8 @@ no job.
    second read through `core.task_visibility_clause` keeps only the
    candidates that the member can see. So the model never sees a task that
    the member cannot see.
+   A candidate that the member opens only as its assignee can sit in a
+   project that the member cannot see. It stays, with no project name.
 2. An `exact` candidate skips the model. The verdict is `duplicate_of`, with
    the score 1.0 and the reason "same source reference".
 3. Else the module reads the visible runnable projects and the visible open
