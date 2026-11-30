@@ -13135,7 +13135,7 @@ project, so its slices take no `Rung N` tag.
 |---|---|---|---|
 | **0** Repair | The Leads board obeys its search. The phone sort works | UX-1 (4598), and the sort part of UX-2 (4599) | none |
 | **1** Find fast | Filter, save a view, see its count, move with the keys | UX-2 (4599), UI-1a (4600), UI-3 (3707), X9 (4601) | 4604 |
-| **2** Filter by anything | Filter by any field and operator, from a sidebar | Q34-4b (3711), UI-1 (3705), UI-2 (3706) | 3704 |
+| **2** Filter by anything | Filter by any field and operator, from a sidebar | Q34-4b (3711), UI-1g (4622), UI-1 (3705), UI-2 (3706) | 3704 |
 | **3** Work the deal | Related lists, a shaped board, a clear save, a phone | UI-4 (3708), UI-5 (3709), U17b (1318), X8b (4602), X10 (4603) | 4605 |
 
 **Later, one line each.**
@@ -13181,7 +13181,8 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-1a** Filter editors | 4600 | STANDARD | A member picks several picklist values. A date preset fills both ends | `crmUI1a.test.ts` |
 | **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
 | **CRM-X9** Keyboard | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
-| **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a core list goes through the one filter builder. It is part of SEM-1b (`semantic_model.md`) | The task names it |
+| **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a module list goes through the one filter builder (CRM-Q34-4, §18.17). It does not change a core list | The task names it |
+| **CRM-UI-1g** Core operators | 4622 | HIGH | The core list, board, export and aggregate share one operator grammar, with a real database test | `test_crm_filter_ops_r8.py` |
 | **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
@@ -13194,10 +13195,11 @@ review. A fence file below is new unless the row says so.
 no gateway code. Then build UI-3 and X9.
 
 **The gateway limit of step 2.** A core list takes only equals, "one of" and the
-date ranges today. Each other operator needs gateway work, so build 3711 before
-3705. Task 3711 covers `custom.<key>` only. An operator on a fixed column needs
-its own gateway change, and no task holds it yet. The module lists already take
-the operator words.
+date ranges today. Each other operator needs gateway work. Build UI-1g (task
+4622) before UI-1 on a core list. Task 3711 covers `custom.<key>` of a module
+list only. A module list takes the operator words on `field.<key>` only, behind
+`CRM_MODULE_FIND_ORGS`. The CRM screen sends `custom.<key>`, which takes no
+word.
 
 **What this table changes in section 19.2.**
 
