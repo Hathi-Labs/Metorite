@@ -97,19 +97,25 @@ class _Lens:
 
 
 @pytest.fixture(params=["off", "on"])
-def flag(request, monkeypatch) -> str:
+def flag(request, monkeypatch) -> Any:
     """The answer is the same with ``SIMILAR_TASKS_ORGS`` off and on, and the
-    list makes no embed call."""
+    list makes no embed call. The stub of the door records each call and
+    returns no vector, so a caller that catches an error cannot hide a call.
+    The check runs after each test."""
     orgs = "*" if request.param == "on" else ""
     monkeypatch.setattr(pm_flags, "get_settings", lambda: SimpleNamespace(
         similar_tasks_orgs=orgs, task_vectors_orgs=orgs, focus_log_orgs=""))
     from gateway.kb_index import embed as embed_door
 
-    async def no_embed(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("the email capture made an embed call")
+    embeds: list[Any] = []
+
+    async def no_embed(*a: Any, **k: Any) -> list[Any]:
+        embeds.append((a, k))
+        return []
 
     monkeypatch.setattr(embed_door, "embed", no_embed)
-    return request.param
+    yield request.param
+    assert embeds == [], "the email capture made an embed call"
 
 
 def _lens(monkeypatch, rows: list[SimpleNamespace]) -> _Lens:
