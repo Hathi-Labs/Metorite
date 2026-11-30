@@ -223,8 +223,10 @@ evidence, `chat_run_continuity.md` §8 and `number_sense.md` state the fact of
 6. **No new card kind for a decision.** A decision uses the waiting cards that
    exist (§4.5).
 7. **No shared table of findings.** A stored finding lives in the table of its
-   app. `pm_alignment_findings` will be the first such table, when ALN-7
-   builds it (`project_alignment.md` §4.3). No migration holds it yet.
+   app. `pm_alignment_findings` will be the first such table. SF-3b (task
+   4384, `software_factory.md` §3.3b) builds it, with the triage verdict as
+   its first check kind. ALN-7 adds the rule rows (`project_alignment.md`
+   §4.3).
 8. **No push approves anything** (D-RES-5).
 
 ---
