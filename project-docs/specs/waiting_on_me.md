@@ -6,7 +6,7 @@
 
 **AP-9a and AP-10a MERGED, dark** (tasks 4370 and 4371, `547a2c2f1`, PR 1940). Task 4370 replaces task 1859. AP-9a holds the form "Wait on someone", the chip and the extended read of §7.2. Both `WAITING_ORGS` and `DECISIONS_ORGS` must hold the org. AP-9b (task 2225) is NO-GO until the spec answers §8 B7 to B9.
 
-**AP-10a BUILT, dark, not merged** (task 4371, PR 1940, beside AP-9a). PR 1944 is closed as replaced. Task 4371 replaces task 1860. AP-10a holds the chat tools `ask_person` and `withdraw_ask`. AP-10b (task 2227: `my_waits` and `answer_wait`) is not built.
+**AP-10a MERGED, dark** (task 4371, `547a2c2f1`, PR 1940, beside AP-9a). PR 1944 is closed as replaced. Task 4371 replaces task 1860. AP-10a holds the chat tools `ask_person` and `withdraw_ask`. AP-10b (task 2227: `my_waits` and `answer_wait`) is not built.
 
 **AP-2a BUILT, dark** (task 1617, branch `pro-ap2`, PR 1844): the page `/waiting` and its `preview` pane. **AP-BUG-1 and AP-BUG-2 are merged** (AP-BUG-2 is task 1896, the admin gate of `/actions`, PR 1811). The other slices are not built, except the parts that §2 names. The `/approvals` part of AP-2a is not built. It waits on AP-Q12, and the rule of its agent rows is AP-Q13 (§13).
 

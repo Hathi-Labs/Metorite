@@ -146,9 +146,11 @@ its question. The `mode` of one CRM chat is `mirror`.
 `workgateway.py` answers the `/crm` and `/projects` routes from fixtures: 4
 deals, a lead, a contact, two organizations, 8 tasks in two projects, 4
 statuses. It also answers the three person-ask routes of `ask_person` and
-`withdraw_ask`. The email chats keep `mailbox.py`. The CRM and Projects tools
-reach the gateway through `httpx`, so the fake sits at the transport. A
-request to any other URL goes to the guard that the harness installed
+`withdraw_ask`, and refuses as those routes do. A `GET /projects/decisions`
+with no `task_id` answers an empty list. The email chats keep `mailbox.py`.
+The CRM and Projects tools reach the gateway through `httpx`, so the fake
+sits at the transport. A request to any other URL goes to the guard that the
+harness installed
 first. A route with no fixture answers 404 and shows in
 `unknown_routes`. The scripted run fails on it. No real CRM, no real
 mail and no member data are in the run.

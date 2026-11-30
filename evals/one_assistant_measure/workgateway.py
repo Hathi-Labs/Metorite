@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -49,6 +51,9 @@ def pid(n: int) -> str:
 ME = "member@example.com"
 ANANYA = "ananya@hathilabs.test"
 KIRAN = "kiran@hathilabs.test"
+
+#: The clock of the fake, on the day that ``/projects/my/today`` gives.
+NOW = datetime(2026, 10, 28, 9, 0, tzinfo=UTC)
 
 # ── the CRM ──────────────────────────────────────────────────────────────────
 
@@ -471,10 +476,10 @@ class WorkGateway:
         parts = rest.split("/")
         if method == "GET":
             if rest == "decisions":
-                return self._task_asks(str(params.get("task_id") or ""))
+                return self._decisions(params.get("task_id"))
             return self._projects_read(rest, parts, params)
         if method == "POST" and parts[0] == "tasks" and parts[2:] == ["asks"]:
-            return self._ask(parts[1], body or {})
+            return self._ask(parts[1], body)
         if method == "POST" and parts[0] == "asks" and parts[2:] == ["withdraw"]:
             return self._withdraw(parts[1])
         if method == "POST" and rest == "my/tasks" and isinstance(body, dict):
@@ -511,44 +516,101 @@ class WorkGateway:
 
     # ── the person asks (WS-AP AP-10a, task 4383) ────────────────────────────
     #
-    # The three routes of ``ask_person`` and ``withdraw_ask``, in the shapes of
-    # ``gateway/routes/projects/decisions.py``. Both wait flags are on here. The
-    # 404 words are the ones of the gateway, because the tools read them.
+    # The three routes of ``ask_person`` and ``withdraw_ask``, as
+    # ``gateway/routes/projects/decisions.py`` answers them. Both wait flags are
+    # on here. The request model, the choices, the life of an ask and the wire
+    # shape are the code of that route, not a copy. The refusal words are the
+    # words of the gateway, because the tools read them. The fake does not hold
+    # who can open a task, and it has no daily limit.
 
     def _open_asks(self, task: str) -> list[dict[str, Any]]:
         return [a for a in self.asks if a["subject_id"] == task and not a["closed_reason"]]
 
-    def _task_asks(self, task: str) -> Any:
-        """``GET /projects/decisions?task_id=``: the open asks of the member."""
+    def _decisions(self, task: Any) -> Any:
+        """``GET /projects/decisions``. No decision of the fake names the member.
+        With ``task_id``, the answer also holds the open asks of the member."""
+        if task is None:
+            return {"decisions": []}
         if task not in TASK_IDS.values():
             return 404, {"detail": "Task not found"}
         asks = self._open_asks(task)
         return {"decisions": [],
-                "waiting_on": [{"decider": a["decider"], "expires_at": a["expires_at"],
+                "waiting_on": [{"decider": a["decider"],
+                                "expires_at": a["expires_at"].isoformat(),
                                 "source": "person"} for a in asks],
-                "asks": [{k: a[k] for k in ("id", "decider", "due_at", "created_at")}
-                         for a in asks]}
+                "asks": [{"id": a["id"], "decider": a["decider"],
+                          "due_at": a["due_at"].isoformat() if a["due_at"] else None,
+                          "created_at": a["created_at"].isoformat()} for a in asks]}
 
-    def _ask(self, task: str, body: dict[str, Any]) -> Any:
-        """``POST /projects/tasks/{id}/asks``: one open ask, 201."""
+    def _ask(self, task: str, body: Any) -> Any:
+        """``POST /projects/tasks/{id}/asks``: one open ask, 201, or the
+        refusal of the route. A refused ask writes no row."""
+        from fastapi import HTTPException
+        from gateway.routes.projects.decisions import (
+            QUESTION_MAX,
+            AskIn,
+            ask_life,
+            ask_options,
+        )
+        from pydantic import ValidationError
+
+        try:
+            asked = AskIn.model_validate(body)
+        except ValidationError as exc:
+            rows = json.loads(exc.json(include_url=False))
+            return 422, {"detail": [{**r, "loc": ["body", *r["loc"]]} for r in rows]}
+        try:
+            options = ask_options(None if asked.choices is None
+                                  else [c.model_dump() for c in asked.choices])
+            life = ask_life(asked.due_at, NOW)
+        except HTTPException as exc:
+            return exc.status_code, {"detail": exc.detail}
         if task not in TASK_IDS.values():
             return 404, {"detail": "Task not found"}
+        who = asked.addressee.strip().lower()
+        if "@" not in who:
+            return self._refused(422, "addressee_cannot_open", "This person cannot open the "
+                                 "task. Share the project with them first.")
+        if who == ME:
+            return self._refused(422, "self_ask", "You cannot ask yourself.")
+        if any(a["decider"] == who for a in self._open_asks(task)):
+            return self._refused(409, "ask_open",
+                                 "You already wait on this person here. Nudge them?")
+        question = asked.question.strip()
+        if not question:
+            return self._refused(422, "bad_question",
+                                 f"A question is 1 to {QUESTION_MAX} characters.")
         self._made += 1
-        row = {"id": pid(self._made), "subject_id": task, "asked_by": ME, "source": "person",
-               "decider": str(body.get("addressee") or "").lower(),
-               "question": body.get("question"), "due_at": body.get("due_at"),
-               "created_at": "2026-10-28T09:00:00Z", "expires_at": "2026-11-11T09:00:00Z",
+        row = {"id": pid(self._made), "subject_kind": "task", "subject_id": task,
+               "decider": who, "options": options, "question": question, "asked_by": ME,
+               "source": "person", "created_at": NOW, "expires_at": NOW + life,
+               "answered_by": None, "answer_key": None, "answer_reason": None,
+               "answered_at": None, "due_at": asked.due_at, "closed_at": None,
                "closed_reason": None}
         self.asks.append(row)
-        return 201, {"decision": dict(row)}
+        return 201, {"decision": {**self._shown(row), "heard": True}}
 
     def _withdraw(self, ask: str) -> Any:
-        """``POST /projects/asks/{id}/withdraw``: close one open ask."""
-        row = next((a for a in self.asks if a["id"] == ask and not a["closed_reason"]), None)
+        """``POST /projects/asks/{id}/withdraw``: close one open ask. Each ask of
+        the fake is the member's own, so a closed one answers 409."""
+        row = next((a for a in self.asks if a["id"] == ask), None)
         if row is None:
             return 404, {"detail": "Ask not found"}
-        row["closed_reason"] = "withdrawn"
-        return {"decision": dict(row)}
+        if row["closed_reason"]:
+            return 409, {"detail": "ask_closed"}
+        row.update(closed_at=NOW, closed_reason="withdrawn")
+        return {"decision": self._shown(row)}
+
+    @staticmethod
+    def _refused(status: int, error: str, message: str) -> tuple[int, dict[str, Any]]:
+        return status, {"detail": {"error": error, "message": message}}
+
+    @staticmethod
+    def _shown(row: dict[str, Any]) -> dict[str, Any]:
+        """One ask as the routes show it, through the route's own ``_wire``."""
+        from gateway.routes.projects.decisions import _wire
+
+        return _wire(SimpleNamespace(**row, is_expired=False))
 
     def _projects_read(self, rest: str, parts: list[str], params: dict[str, Any]) -> Any:
         if rest == "tree":

@@ -198,7 +198,133 @@ async def test_the_fake_person_ask_routes_serve_both_tools(monkeypatch) -> None:
         ("POST", f"/projects/asks/{ask['id']}/withdraw")]
     assert len(cards) == 2 and work.unknown == []
     again = work.route("POST", f"/projects/asks/{ask['id']}/withdraw", {}, None)
-    assert again == (404, {"detail": "Ask not found"})
+    assert again == (409, {"detail": "ask_closed"})
+    never = work.route("POST", f"/projects/asks/{wg.pid(998)}/withdraw", {}, None)
+    assert never == (404, {"detail": "Ask not found"})
+
+
+_ASK = {"addressee": wg.ANANYA, "question": "Is the fix final?"}
+
+
+def _post_ask(work: wg.WorkGateway, body: Any) -> Any:
+    return work.route("POST", f"/projects/tasks/{wg.TASK_IDS[23]}/asks", {}, body)
+
+
+@pytest.mark.parametrize(("body", "field"), [
+    ({**_ASK, "asked_by": wg.KIRAN}, "asked_by"),
+    ({"to": wg.ANANYA, "text": "Is it?", "asked_by": wg.ME}, "to"),
+    ({"question": "Is it?"}, "addressee"),
+    ({"addressee": wg.ANANYA}, "question"),
+    ({**_ASK, "question": ""}, "question"),
+    ({**_ASK, "question": "q" * 141}, "question"),
+    ({**_ASK, "addressee": "a@"}, "addressee"),
+    ({**_ASK, "choices": [{"key": "yes"}, {"key": "no", "label": "No"}]}, "label"),
+    ({**_ASK, "due_at": "soon"}, "due_at"),
+])
+def test_the_fake_ask_refuses_a_body_that_the_request_model_refuses(body, field) -> None:
+    """The fake validates through ``AskIn`` of the route.
+    Mutation: take any body in ``_ask`` → 201 → red."""
+    work = wg.WorkGateway()
+    status, payload = _post_ask(work, body)
+    assert status == 422 and work.asks == [], payload
+    assert any(field in row["loc"] and row["loc"][0] == "body"
+               for row in payload["detail"]), payload
+
+
+def _choices(*keys: str) -> list[dict[str, str]]:
+    return [{"key": k, "label": k.title()} for k in keys]
+
+
+@pytest.mark.parametrize(("change", "status", "error"), [
+    ({"addressee": "Ananya"}, 422, "addressee_cannot_open"),
+    ({"addressee": wg.ME.upper()}, 422, "self_ask"),
+    ({"question": "   "}, 422, "bad_question"),
+    ({"choices": []}, 422, "bad_choices"),
+    ({"choices": _choices("yes")}, 422, "bad_choices"),
+    ({"choices": _choices("a", "b", "c", "d")}, 422, "bad_choices"),
+    ({"choices": _choices("yes", "reply")}, 422, "bad_choices"),
+    ({"choices": _choices("yes", "yes")}, 422, "bad_options"),
+    ({"choices": _choices("yes", "No way")}, 422, "bad_options"),
+    ({"due_at": "2026-10-30T10:00:00"}, 422, "bad_due"),
+    ({"due_at": "2026-10-27T10:00:00Z"}, 422, "bad_due"),
+    ({"due_at": "2027-01-01T10:00:00Z"}, 422, "bad_due"),
+])
+def test_the_fake_ask_refuses_as_the_route_does(change, status, error) -> None:
+    """Each guard of the route that the fake holds, with its code. A refused ask
+    writes no row. Mutation: drop that guard from ``_ask`` → 201 → red."""
+    work = wg.WorkGateway()
+    got, payload = _post_ask(work, {**_ASK, **change})
+    assert (got, payload["detail"]["error"]) == (status, error), payload
+    assert work.asks == []
+
+
+def test_the_fake_ask_takes_one_open_ask_for_each_person_and_task() -> None:
+    """A second open ask for one task and one person is a 409. Another person,
+    and the same person after a withdraw, get a 201.
+    Mutation: drop the open-ask guard → the second ask is a 201 → red."""
+    work = wg.WorkGateway()
+    first, made = _post_ask(work, {**_ASK, "question": "q" * 140})
+    assert first == 201, made
+    status, payload = _post_ask(work, {**_ASK, "addressee": wg.ANANYA.upper()})
+    assert (status, payload["detail"]["error"]) == (409, "ask_open"), payload
+    assert _post_ask(work, {**_ASK, "addressee": wg.KIRAN})[0] == 201
+    work.route("POST", f"/projects/asks/{made['decision']['id']}/withdraw", {}, None)
+    assert _post_ask(work, _ASK)[0] == 201
+    assert len(work.asks) == 3
+
+
+def test_the_fake_ask_shows_the_decision_as_the_route_does() -> None:
+    """The 201 and the withdraw hold each field of ``_wire``.
+    Mutation: answer the row of the fake in place of ``_shown`` → red."""
+    fields = {"id", "subject_kind", "subject_id", "decider", "options", "question",
+              "asked_by", "source", "state", "created_at", "expires_at", "answered_by",
+              "answer_key", "answer_reason", "answered_at", "due_at", "closed_at",
+              "closed_reason"}
+    work = wg.WorkGateway()
+    _, made = _post_ask(work, {**_ASK, "choices": _choices("yes", "no"),
+                               "due_at": "2026-10-30T09:00:00Z"})
+    ask = made["decision"]
+    assert set(ask) == fields | {"heard"}, sorted(ask)
+    assert (ask["state"], ask["subject_kind"], ask["closed_at"]) == ("open", "task", None)
+    assert [o["key"] for o in ask["options"]] == ["yes", "no", "not_me"]
+    assert ask["due_at"].startswith("2026-10-30T09:00")
+    assert ask["expires_at"].startswith("2026-11-06T09:00")  # the due date and a week
+    read = work.route("GET", "/projects/decisions", {"task_id": wg.TASK_IDS[23]}, None)
+    json.dumps(read)
+    assert read["asks"][0]["due_at"] == ask["due_at"]
+    gone = work.route("POST", f"/projects/asks/{ask['id']}/withdraw", {}, None)["decision"]
+    assert set(gone) == fields, sorted(gone)
+    assert (gone["state"], gone["closed_reason"]) == ("closed", "withdrawn")
+    assert gone["closed_at"]
+
+
+async def test_the_decision_tools_read_the_fake_as_the_gateway(monkeypatch) -> None:
+    """``my_decisions`` reads an empty list, never "Decisions are not on". The
+    real ``ask_person`` reads the refusal words of the fake.
+    Mutation: answer 404 to a read with no ``task_id`` → red."""
+    import skill_projects
+    from skill_projects import client
+
+    from tests.unit._projects_agent_fakes import approve
+
+    monkeypatch.setattr(client, "current_user_email", lambda: wg.ME)
+    approve(monkeypatch)
+    work = wg.WorkGateway()
+    work.install(monkeypatch)
+    task = wg.TASK_IDS[23]
+
+    mine = await skill_projects.my_decisions()
+    assert "(no decision waits for you)" in mine and "not on" not in mine, mine
+    assert work.unknown == []
+    assert work.route("GET", "/projects/decisions", {"task_id": ""}, None) == (
+        404, {"detail": "Task not found"})
+
+    self_ask = await skill_projects.ask_person(task, wg.ME, "Is it final?")
+    assert "The addressee is you" in self_ask, self_ask
+    assert (await skill_projects.ask_person(task, wg.ANANYA, "Is it?")).startswith("Asked")
+    twice = await skill_projects.ask_person(task, wg.ANANYA, "Is it now?")
+    assert "You already wait on this person" in twice, twice
+    assert len(work.asks) == 1
 
 
 # ── the fan-out chats wait for OA-9b ─────────────────────────────────────────
