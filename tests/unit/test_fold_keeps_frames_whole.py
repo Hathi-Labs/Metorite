@@ -21,20 +21,23 @@ Mutation table, measured on 2026-11-22.
 | M1 | ``_summary_text`` keeps MAF's cut (``whole = head``, no close before the cap), measured again in repair round 2 | 24 of 47 tests fail. The 23 that stay green test a fold that needs no close, or the label rules |
 | M2 | ``open_blocks`` reads only a whole marker line (``MARKER_LINE_RE`` per line), measured in round 1 | 5 fail: the ``open-line-first`` and ``json-value`` rows, the two-results test, ``after-the-end-line`` and the two-END-lines test |
 | M3 | ``_settled`` keeps a split marker (``split = None``) | 10 fail: the 6 rows of ``test_a_split_marker_of_a_frame_label_goes``, ``in-the-open-line``, ``in-the-token`` and both sweeps |
-| M4 | ``untrusted._label`` takes the label ``NAME`` | ``test_no_frame_takes_the_label_of_the_note`` fails |
+| M4 | ``untrusted._label`` takes the label ``NAME`` | ``test_no_frame_takes_the_label_of_the_note`` fails. Since the fix round, ``NAME`` takes the generic label |
 | M5 | the old blanket strip ``<<<[A-Z ]{0,47}(?: [0-9a-f]{0,16}>{0,2})?`` at the end of every cut | 8 of the 9 rows of ``test_a_plain_tail_that_is_no_frame_marker_stays_as_maf_cut_it`` (all but ``token-too-long``) and ``in-the-note-marker`` fail |
 | M6 | ``WEB PAGE`` leaves ``FRAME_LABELS`` | ``test_each_frame_label_of_the_tree_is_known`` and the ``whole-token`` row fail |
 | M7 | ``_settled`` keeps a run of ``<`` at the end (the code of ``cd3a2e60c``, which kept ``<<<`` after a cut back) | both sweeps fail. On that code 123 of the 23,274 cuts of one sweep end in ``<`` |
 | M8 | the label scan of ``cd3a2e60c`` (positional only, in a function only, a text filter first) | it stays green with 4 plants in the tree: ``wrap(label=...)``, ``frame_untrusted(kind=...)``, a module-level ``wrap`` and a file that names no frame word. The scan of now fails on each plant alone |
-| M9 | ``untrusted._label`` takes a label that is not in ``FRAME_LABELS`` (repair round 3) | the 13 rows of ``test_the_runtime_check_refuses_a_new_label_on_every_path`` fail |
+| M9 | ``untrusted._label`` of ``main`` (it keeps a label that is not in ``FRAME_LABELS``), measured in the fix round | 15 fail: the 13 rows of ``test_a_new_label_takes_the_generic_label_on_every_path``, ``test_a_block_of_a_new_label_stays_whole_in_a_fold`` and the note test |
 | M10 | the label scan of ``d52f10b20`` (no ``as`` name, no annotated assignment) | it misses the plants ``P4a-aliased-class``, ``annassign`` and ``fu-alias``. The scan of now sees all 10 plants |
-| M11 | the label scan of ``d0486d3a1`` (it does not follow a helper that passes a label), measured on 2026-11-30 | on the tree of that day it cannot read 8 helpers, such as ``people_tools._block``. 45 labels sit behind them, such as ``PEOPLE DIRECTORY``, and the runtime check refuses each one. The plants ``helper`` and ``helper-default`` fail |
+| M11 | the label scan of ``d0486d3a1`` (it does not follow a helper that passes a label), measured on 2026-11-30 | on the tree of that day it cannot read 8 helpers, such as ``people_tools._block``. 45 labels sit behind them, such as ``PEOPLE DIRECTORY``. The plants ``helper`` and ``helper-default`` fail |
+| M12 | the scan follows a helper of its own module only (fix round) | the tree test fails ("blind to a helper of another module"), and all 9 rows of ``test_the_label_scan_follows_a_helper_of_another_module`` fail |
+| M13 | ``_DYNAMIC`` is empty | the tree test fails on ``custom_app_tools.py:_read_part``, whose label is an f-string |
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -299,20 +302,21 @@ def _params(fn: Any) -> list[str]:
     return [a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]]
 
 
-def _label_arg(call: Any, at: int, keyword: str, fn: Any = None) -> Any:
-    """The label node of *call*. When the call gives none, the default of
-    that parameter of the function node *fn*, or None."""
-    if len(call.args) > at:
-        return call.args[at]
-    given = next((k.value for k in call.keywords if k.arg == keyword), None)
-    if given is not None or fn is None:
-        return given
+def _default(fn: Any, keyword: str) -> Any:
+    """The default node of the parameter *keyword* of the function node *fn*."""
     args = fn.args
     positional = [a.arg for a in [*args.posonlyargs, *args.args]]
     defaults = dict(zip(positional[len(positional) - len(args.defaults):],
                         args.defaults, strict=True))
     defaults.update({a.arg: d for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d})
     return defaults.get(keyword)
+
+
+def _label_arg(call: Any, at: int, keyword: str) -> Any:
+    """The label node that *call* gives, or None."""
+    if len(call.args) > at:
+        return call.args[at]
+    return next((k.value for k in call.keywords if k.arg == keyword), None)
 
 
 def _literal(node: Any, consts: dict[str, str]) -> str | None:
@@ -326,130 +330,258 @@ def _literal(node: Any, consts: dict[str, str]) -> str | None:
     return None
 
 
-def _helpers(funcs: list[Any], api: Any) -> dict[str, tuple[int, str]]:
-    """``name -> (position, keyword)`` of each function of a module that
-    gives one of its own parameters to a frame API as the label.
+@dataclass
+class _Module:
+    """One parsed module of the scan."""
 
-    *api* maps a call node to its label slot, or None. It reads the slots of
-    this dict too, so a chain of such functions counts. A method, with
-    ``self`` first, does not count."""
+    name: str
+    rel: str
+    tree: Any
+    is_package: bool
+    consts: dict[str, str] = field(default_factory=dict)
+    funcs: dict[str, Any] = field(default_factory=dict)
+    binds: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    classes: set[str] = field(default_factory=set)
+    aliases: dict[str, str] = field(default_factory=dict)
+    frames: set[str] = field(default_factory=set)
+
+
+#: ``(module, function) -> (position, keyword, default label or None)`` of
+#: each helper: a function that gives its own parameter to a frame API as
+#: the label.
+_Helpers = dict[tuple[str, str], tuple[int, str, "str | None"]]
+
+
+def _absolute(mod: _Module, node: Any) -> str:
+    """The module that the ``from`` import *node* of *mod* names."""
+    if not node.level:
+        return node.module or ""
+    parts = mod.name.split(".")
+    base = parts if mod.is_package else parts[:-1]
+    base = base[:len(base) - (node.level - 1)] if node.level > 1 else base
+    return ".".join([*base, node.module] if node.module else base)
+
+
+def _bind(mod: _Module, names: set[str], apis: set[str]) -> None:
+    """Fill the constants, functions, imports and frame names of *mod*.
+
+    *names* holds the name of each module of the scan."""
     import ast
 
-    local: dict[str, tuple[int, str]] = {}
-    changed = True
-    while changed:
-        changed = False
-        for fn in funcs:
-            params = _params(fn)
-            if fn.name in local or params[:1] == ["self"]:
-                continue
-            for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
-                slot = api(call, local)
-                arg = slot and _label_arg(call, *slot)
-                if isinstance(arg, ast.Name) and arg.id in params:
-                    local[fn.name] = (params.index(arg.id), arg.id)
-                    changed = True
-                    break
-    return local
-
-
-def _scan_source(source: str, rel: str) -> tuple[set[str], set[str]]:
-    """``(labels, unread)`` of one module, the STATIC layer of the fence.
-
-    Each call node counts, in a function or at module level. The scan reads
-    a label from its position or its keyword. It follows an ``import ... as``
-    of ``UntrustedFrame`` and ``frame_untrusted``. It also follows a plain or
-    an annotated assignment of a new frame.
-
-    It follows a helper too: a function of the module that gives its own
-    parameter to a frame API as the label (:func:`_helpers`). Then it reads
-    the label at each call of that helper in the module, and the default of
-    the parameter.
-
-    ``.wrap`` counts only on a frame. That is a call that makes one, a name
-    set from such a call, or a name with ``frame`` in it. So ``cv.wrap`` of
-    ``pdf_render`` and ``textwrap.wrap`` do not count.
-
-    Its limits: a frame that comes in as a parameter with another name, an
-    attribute such as ``self.fr``, a helper that another module imports, and
-    reflection. The runtime check of ``untrusted._label`` covers them."""
-    import ast
-
-    slots = _label_slots()
-    tree = ast.parse(source)
-    classes, aliases, frames = _frame_names(tree, set(slots))
-    consts = {
+    mod.consts = {
         t.id: n.value.value
-        for n in tree.body if isinstance(n, ast.Assign)
+        for n in mod.tree.body if isinstance(n, ast.Assign)
         and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
         for t in n.targets if isinstance(t, ast.Name)
     }
+    for n in ast.walk(mod.tree):
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef):
+            mod.funcs.setdefault(n.name, n)
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                if a.asname:
+                    mod.binds[a.asname] = ("mod", a.name)
+                else:
+                    head = a.name.split(".")[0]
+                    mod.binds[head] = ("mod", head)
+        elif isinstance(n, ast.ImportFrom):
+            source = _absolute(mod, n)
+            for a in n.names:
+                full = f"{source}.{a.name}"
+                mod.binds[a.asname or a.name] = (
+                    ("mod", full) if full in names else ("ref", source, a.name))
+    mod.classes, mod.aliases, mod.frames = _frame_names(mod.tree, apis)
 
-    def _is_frame(node: Any) -> bool:
-        if _makes_a_frame(node, classes):
-            return True
-        if isinstance(node, ast.Name):
-            return node.id in frames or "frame" in node.id.lower()
-        return isinstance(node, ast.Attribute) and "frame" in node.attr.lower()
 
-    def _api(call: Any, local: dict[str, tuple[int, str]]) -> tuple[int, str] | None:
-        """The label slot of *call* when it calls a frame API, else None."""
-        f = call.func
-        if isinstance(f, ast.Name) and f.id in local:
-            return local[f.id]
-        name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-        name = aliases.get(name, name) if isinstance(f, ast.Name) else name
-        if name not in slots or (
-                name == "wrap" and not (isinstance(f, ast.Attribute) and _is_frame(f.value))):
+def _resolve(mods: dict[str, _Module], mod: _Module, name: str, depth: int = 0) -> tuple[str, str] | None:
+    """``(module, function)`` that the name *name* of *mod* calls, or None.
+
+    It follows a ``from`` import, also a re-export through a third module."""
+    bound = mod.binds.get(name)
+    if bound and bound[0] == "ref" and bound[1] in mods and depth < 8:
+        return _resolve(mods, mods[bound[1]], bound[2], depth + 1)
+    if bound is None and name in mod.funcs:
+        return mod.name, name
+    return None
+
+
+def _dotted(mod: _Module, node: Any) -> str | None:
+    """The module that the expression *node* of *mod* names, or None."""
+    import ast
+
+    if isinstance(node, ast.Name):
+        bound = mod.binds.get(node.id)
+        if bound and bound[0] == "mod":
+            return bound[1]
+        return f"{bound[1]}.{bound[2]}" if bound else None
+    if isinstance(node, ast.Attribute):
+        head = _dotted(mod, node.value)
+        return f"{head}.{node.attr}" if head else None
+    return None
+
+
+def _helper_of(mods: dict[str, _Module], mod: _Module, call: Any) -> tuple[str, str] | None:
+    """``(module, function)`` of the function that *call* calls, or None."""
+    import ast
+
+    f = call.func
+    if isinstance(f, ast.Name):
+        return _resolve(mods, mod, f.id)
+    if isinstance(f, ast.Attribute):
+        target = _dotted(mod, f.value)
+        if target in mods:
+            return _resolve(mods, mods[target], f.attr)
+    return None
+
+
+def _api_slot(mod: _Module, call: Any, slots: dict[str, tuple[int, str]]) -> tuple[int, str] | None:
+    """The label slot of *call* when it calls a frame API, else None.
+
+    ``.wrap`` counts only on a frame. That is a call that makes one, a name
+    set from such a call, or a name with ``frame`` in it."""
+    import ast
+
+    f = call.func
+    name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+    name = mod.aliases.get(name, name) if isinstance(f, ast.Name) else name
+    if name not in slots:
+        return None
+    if name == "wrap":
+        if not isinstance(f, ast.Attribute):
             return None
-        return slots[name]
+        v = f.value
+        framed = _makes_a_frame(v, mod.classes) or (
+            isinstance(v, ast.Name) and (v.id in mod.frames or "frame" in v.id.lower())) or (
+            isinstance(v, ast.Attribute) and "frame" in v.attr.lower())
+        if not framed:
+            return None
+    return slots[name]
 
-    funcs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
-    local = _helpers(funcs, _api)
-    by_name = {fn.name: fn for fn in funcs}
-    labels: set[str] = set()
+
+def _slot(mods: dict[str, _Module], mod: _Module, call: Any, slots: dict[str, tuple[int, str]],
+          helpers: _Helpers) -> tuple[int, str, str | None] | None:
+    """``(position, keyword, default label)`` of *call* when it calls a frame
+    API or a helper, else None."""
+    api = _api_slot(mod, call, slots)
+    if api is not None:
+        return (*api, None)
+    return helpers.get(_helper_of(mods, mod, call) or ("", ""))
+
+
+def _calls(fn: Any) -> list[Any]:
+    import ast
+
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
+
+
+def _find_helpers(mods: dict[str, _Module], slots: dict[str, tuple[int, str]]) -> _Helpers:
+    """Each helper of *mods*. A chain of helpers counts, also across modules.
+    A method, with ``self`` first, does not count."""
+    import ast
+
+    helpers: _Helpers = {}
+    todo = [(mod, fn, _params(fn), _calls(fn)) for mod in mods.values()
+            for fn in mod.funcs.values() if _params(fn)[:1] != ["self"]]
+    changed = True
+    while changed:
+        changed = False
+        for mod, fn, params, calls in todo:
+            if (mod.name, fn.name) in helpers:
+                continue
+            for call in calls:
+                slot = _slot(mods, mod, call, slots, helpers)
+                arg = slot and _label_arg(call, slot[0], slot[1])
+                if isinstance(arg, ast.Name) and arg.id in params:
+                    default = _literal(_default(fn, arg.id), mod.consts)
+                    helpers[(mod.name, fn.name)] = (params.index(arg.id), arg.id, default)
+                    changed = True
+                    break
+    return helpers
+
+
+def _scan_modules(sources: dict[str, tuple[str, str]]) -> tuple[set[str], set[str]]:
+    """``(labels, unread)`` of a set of modules, the STATIC layer of the fence.
+
+    *sources* maps a module name to ``(path, source)``. Each call node counts,
+    in a function or at module level. The scan reads a label from its
+    position or its keyword. It follows an ``import ... as`` of
+    ``UntrustedFrame`` and ``frame_untrusted``, and a plain or annotated
+    assignment of a new frame.
+
+    It follows a helper too: a function that gives its own parameter to a
+    frame API as the label (:func:`_find_helpers`). It reads the label at
+    each call of that helper, in its own module and in each module that
+    imports it. That covers a ``from`` import, an ``as`` name, a module
+    alias, a dotted import, a re-export and a chain of helpers. When a call
+    gives no label, the default of the parameter counts.
+
+    A label that is not a literal or a module constant, such as an f-string,
+    goes to *unread* as ``path:function``. Its limits: a frame that comes in
+    as a parameter with another name, an attribute such as ``self.fr``, and
+    reflection. ``untrusted._label`` gives such a block ``GENERIC_LABEL``."""
+    import ast
+
+    slots = _label_slots()
+    mods = {
+        name: _Module(name, rel, ast.parse(src), rel.endswith("__init__.py"))
+        for name, (rel, src) in sources.items()
+    }
+    for mod in mods.values():
+        _bind(mod, set(mods), set(slots))
+    helpers = _find_helpers(mods, slots)
+    labels = {d for (_m, _f), (_p, _k, d) in helpers.items() if d is not None}
     unread: set[str] = set()
 
-    def _visit(node: Any, where: str) -> None:
+    def _visit(mod: _Module, node: Any, where: str) -> None:
         for child in ast.iter_child_nodes(node):
             inner = child.name if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) else where
-            slot = _api(child, local) if isinstance(child, ast.Call) else None
+            slot = _slot(mods, mod, child, slots, helpers) if isinstance(child, ast.Call) else None
             if slot is not None:
-                name = getattr(child.func, "id", "")
-                arg = _label_arg(child, *slot, by_name.get(name) if name in local else None)
-                text = _literal(arg, consts)
+                arg = _label_arg(child, slot[0], slot[1])
+                text = slot[2] if arg is None else _literal(arg, mod.consts)
+                own = helpers.get((mod.name, where))
                 if text is not None:
                     labels.add(text)
-                elif not (isinstance(arg, ast.Name) and arg.id == local.get(where, (0, ""))[1]):
-                    unread.add(f"{rel}:{where}")
-            _visit(child, inner)
+                elif not (own and isinstance(arg, ast.Name) and arg.id == own[1]):
+                    unread.add(f"{mod.rel}:{where}")
+            _visit(mod, child, inner)
 
-    _visit(tree, "<module>")
-    for name, (at, keyword) in local.items():
-        call = ast.Call(func=ast.Name(id=name), args=[], keywords=[])
-        text = _literal(_label_arg(call, at, keyword, by_name[name]), consts)
-        if text is not None:
-            labels.add(text)
+    for mod in mods.values():
+        _visit(mod, mod.tree, "<module>")
     return labels, unread
+
+
+def _scan_source(source: str, rel: str) -> tuple[set[str], set[str]]:
+    """``(labels, unread)`` of one module alone (:func:`_scan_modules`)."""
+    return _scan_modules({"plant": (rel, source)})
+
+
+def _module_name(path: Any) -> str:
+    """The dotted name of the module at *path*: its parts up to the first
+    folder with no ``__init__.py``."""
+    parts = [] if path.name == "__init__.py" else [path.stem]
+    folder = path.parent
+    while (folder / "__init__.py").exists():
+        parts.insert(0, folder.name)
+        folder = folder.parent
+    return ".".join(parts)
 
 
 def _frame_labels_of_the_tree() -> tuple[set[str], set[str]]:
     """The labels and the unread calls of each ``.py`` file under ``apps/``
-    and ``packages/``, with no text filter first."""
+    and ``packages/``, scanned as one set, with no text filter first."""
     from pathlib import Path
 
     repo = Path(__file__).resolve().parents[2]
-    labels: set[str] = set()
-    unread: set[str] = set()
+    sources: dict[str, tuple[str, str]] = {}
     for root in ("apps", "packages"):
-        for path in (repo / root).rglob("*.py"):
+        for path in sorted((repo / root).rglob("*.py")):
             if {"node_modules", "tests", ".venv", "__pycache__"} & set(path.parts):
                 continue
-            got, missed = _scan_source(path.read_text(encoding="utf-8-sig", errors="replace"),
-                                       path.relative_to(repo).as_posix())
-            labels |= got
-            unread |= missed
-    return labels, unread
+            rel = path.relative_to(repo).as_posix()
+            sources.setdefault(_module_name(path) or rel, (
+                rel, path.read_text(encoding="utf-8-sig", errors="replace")))
+    return _scan_modules(sources)
 
 
 #: The calls whose label the scan cannot read, and why each is safe. The
@@ -463,23 +595,38 @@ _PASS_THROUGH = {
     "packages/acb_skills/acb_skills/untrusted.py:close_cut_blocks",
     "packages/acb_skills/acb_skills/untrusted.py:wrap",
 }
+#: Each call whose label is not a literal, with EVERY label that it can
+#: give. ``custom_app_tools._read_part`` frames ``f"APP {what.upper()}"``,
+#: and ``_part_rows`` gives rows for four parts only. Any other part answers
+#: a refusal before the frame. ``test_each_part_reads_its_own_route`` of
+#: ``test_custom_app_tools.py`` calls the real path for each part and checks
+#: its label.
+_DYNAMIC = {
+    "packages/acb_skills/acb_skills/custom_app_tools.py:_read_part": {
+        "APP CHECKPOINTS", "APP FILES", "APP GRANTS", "APP VERSIONS"},
+}
 
 
 def test_each_frame_label_of_the_tree_is_known() -> None:
     """``close_cut_blocks`` drops a split marker only for a label of
     ``FRAME_LABELS``. A new label that is not in the set would leave a half
-    marker of its own at a cut. This static fence finds it before a run. The
-    runtime check of ``untrusted._label`` refuses it at the first call."""
+    marker of its own at a cut. This static fence makes it fail in CI. At
+    run time, ``untrusted._label`` gives such a block ``GENERIC_LABEL``."""
     from acb_skills import untrusted
     from orchestrator import _maf_mcp
 
     labels, unread = _frame_labels_of_the_tree()
     labels |= {_maf_mcp.RESULT_LABEL, _maf_mcp.INDEX_LABEL}
+    for values in _DYNAMIC.values():
+        labels |= values
     assert {"MCP RESULT", "WEB PAGE", "STUDIO WORKFLOWS"} <= labels, "the scan is blind"
     assert {"PEOPLE DIRECTORY", "MCP ERROR", "HOME FEED"} <= labels, "the scan is blind to a helper"
+    assert {"CHAT ROOM", "ORGANIZATION DIRECTORY", "CUSTOM APPS", "APP REFUSAL"} <= labels, (
+        "the scan is blind to a helper of another module")
     assert {x.strip().upper() for x in labels} - untrusted.FRAME_LABELS == set(), (
         "add each new label to FRAME_LABELS")
-    assert unread <= _PASS_THROUGH, f"a label the scan cannot read: {unread - _PASS_THROUGH}"
+    known = _PASS_THROUGH | set(_DYNAMIC)
+    assert unread <= known, f"a label the scan cannot read: {unread - known}"
 
 
 #: The fixed verdict corpus of task 3849. Each shape gives a new label to a
@@ -522,6 +669,51 @@ def test_the_label_scan_sees_each_plant(plant: str) -> None:
     assert labels == {"NEW KIND"} and not unread, (labels, unread)
 
 
+#: The helper of the cross-module plants, in the module ``pkg.a``.
+_HELPER_A = ("from acb_skills.untrusted import UntrustedFrame\n"
+             "def _block(label, rows):\n    frame = UntrustedFrame.new()\n"
+             "    return frame.wrap(label, rows)\n")
+#: Each form in which a module calls a helper of ANOTHER module (task 3849,
+#: fix round). Each value maps a module name to its source.
+_CROSS_PLANTS: dict[str, dict[str, str]] = {
+    "from-import": {"pkg.b": 'from pkg.a import _block\nX = _block("NEW KIND", 1)\n'},
+    "from-import-as": {"pkg.b": 'from pkg.a import _block as blk\nX = blk("NEW KIND", 1)\n'},
+    "module-alias": {"pkg.b": 'from pkg import a as _a\nX = _a._block("NEW KIND", 1)\n'},
+    "import-as": {"pkg.b": 'import pkg.a as A\nX = A._block(label="NEW KIND", rows=1)\n'},
+    "dotted-import": {"pkg.b": 'import pkg.a\nX = pkg.a._block("NEW KIND", 1)\n'},
+    "relative": {"pkg.b": 'from .a import _block\nX = _block("NEW KIND", 1)\n'},
+    "re-export": {
+        "pkg.c": "from pkg.a import _block\n",
+        "pkg.b": 'from pkg.c import _block\nX = _block("NEW KIND", 1)\n'},
+    "chain": {
+        "pkg.c": "from pkg.a import _block\ndef shown(label, rows):\n    return _block(label, rows)\n",
+        "pkg.b": 'from pkg import c\nX = c.shown("NEW KIND", 1)\n'},
+    "in-a-function": {
+        "pkg.b": 'def f():\n    from pkg.a import _block\n    return _block("NEW KIND", 1)\n'},
+}
+
+
+def _cross(plant: dict[str, str]) -> tuple[set[str], set[str]]:
+    sources = {"pkg.a": ("pkg/a.py", _HELPER_A)}
+    sources.update({name: (name.replace(".", "/") + ".py", src) for name, src in plant.items()})
+    return _scan_modules(sources)
+
+
+@pytest.mark.parametrize("plant", sorted(_CROSS_PLANTS))
+def test_the_label_scan_follows_a_helper_of_another_module(plant: str) -> None:
+    labels, unread = _cross(_CROSS_PLANTS[plant])
+    assert labels == {"NEW KIND"} and not unread, (labels, unread)
+
+
+@pytest.mark.parametrize("label", ['f"APP {what}"', "_TABLE[what]", "what.upper()"])
+def test_a_label_the_scan_cannot_read_is_unread(label: str) -> None:
+    """A label that is not a literal or a module constant fails the scan,
+    also through a helper of another module."""
+    plant = {"pkg.b": f"from pkg.a import _block\ndef show(what):\n    return _block({label}, 1)\n"}
+    labels, unread = _cross(plant)
+    assert labels == set() and unread == {"pkg/b.py:show"}, (labels, unread)
+
+
 class _Holder:
     def __init__(self) -> None:
         self.fr = UntrustedFrame.new()
@@ -535,7 +727,7 @@ def _through_a_parameter(fr: Any) -> str:
 
 
 def _runtime_shapes() -> dict[str, Any]:
-    """The fixed verdict corpus of task 3849 for the RUNTIME check. Each
+    """The fixed verdict corpus of task 3849 for the RUNTIME layer. Each
     shape calls a frame API with the label ``NEW KIND``. P4c, the parameter
     and ``self.fr`` are limits of the static layer only."""
     from importlib import import_module
@@ -566,12 +758,45 @@ def _runtime_shapes() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("shape", sorted(_runtime_shapes()))
-def test_the_runtime_check_refuses_a_new_label_on_every_path(shape: str) -> None:
-    """``untrusted._label`` refuses a label that is not in ``FRAME_LABELS``.
-    Each frame API passes its label through it, so no alias and no
-    reflection gets past it."""
-    with pytest.raises(ValueError, match=r"add the label to untrusted\.FRAME_LABELS"):
-        _runtime_shapes()[shape]()
+def test_a_new_label_takes_the_generic_label_on_every_path(shape: str, monkeypatch) -> None:
+    """``untrusted._label`` gives a label that is not in ``FRAME_LABELS`` the
+    label ``GENERIC_LABEL``, and the call does not raise. Each frame API
+    passes its label through it, so no alias and no reflection gets past
+    it. The refused name is not in the output. The log line holds its
+    length only."""
+    from acb_skills import untrusted
+
+    said: list[tuple[str, dict[str, Any]]] = []
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            said.append((event, kw))
+
+    monkeypatch.setattr(untrusted, "_log", lambda: _Log())
+    out = _runtime_shapes()[shape]()
+    text = out if isinstance(out, str) else json.dumps(out, default=str)
+    assert "NEW KIND" not in text and f"{untrusted.GENERIC_LABEL} " in text
+    assert said and all(e == "untrusted.label_unknown" and kw == {"label_chars": 8}
+                        for e, kw in said)
+
+
+def test_a_block_of_a_new_label_stays_whole_in_a_fold() -> None:
+    """The generic label is in ``FRAME_LABELS``, so a cut fold closes it."""
+    from acb_skills.untrusted import FRAME_LABELS, GENERIC_LABEL
+
+    assert GENERIC_LABEL in FRAME_LABELS
+    frame = UntrustedFrame.new()
+    summary = _fold([frame.wrap("NEW KIND", _rows(300))])
+    assert _assert_whole(summary) == [(GENERIC_LABEL, frame.token)]
+
+
+def test_a_malformed_label_still_raises() -> None:
+    """``main`` raised for a label that is not 2 to 40 capital letters and
+    spaces before task 3849. That stays."""
+    frame = UntrustedFrame.new()
+    for bad in ("", "X", "EMAIL 1", "EMAIL>>>", "A" * 41):
+        with pytest.raises(ValueError, match="2 to 40 capital letters"):
+            frame.open_line(bad)
 
 
 def test_the_spill_preview_closes_no_block_of_an_unknown_label() -> None:
@@ -760,10 +985,13 @@ def test_a_fault_gives_the_fold_with_no_text(monkeypatch) -> None:
 
 def test_no_frame_takes_the_label_of_the_note() -> None:
     """``open_blocks`` skips the label ``NAME``, because the note names it in
-    a sentence. So the helper refuses that label for a block."""
+    a sentence. ``NAME`` is not in ``FRAME_LABELS``, so a block of it takes
+    the generic label."""
+    from acb_skills.untrusted import _NOTE_LABEL, FRAME_LABELS, GENERIC_LABEL
+
+    assert _NOTE_LABEL == "NAME" and _NOTE_LABEL not in FRAME_LABELS
     frame = UntrustedFrame.new()
-    for build in (lambda: frame.wrap("NAME", "x"), lambda: frame.open_line("name"),
-                  lambda: frame.close_line(" NAME ")):
-        with pytest.raises(ValueError, match="belongs to the note"):
-            build()
+    assert frame.wrap("NAME", "x").startswith(f"<<<{GENERIC_LABEL} {frame.token}>>>")
+    assert frame.open_line("name") == f"<<<{GENERIC_LABEL} {frame.token}>>>"
+    assert frame.close_line(" NAME ") == f"<<<END {GENERIC_LABEL} {frame.token}>>>"
     assert frame.wrap("EMAIL", "x").startswith(f"<<<EMAIL {frame.token}>>>")

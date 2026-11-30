@@ -70,9 +70,11 @@ import secrets
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = [
     "FRAME_LABELS",
+    "GENERIC_LABEL",
     "MARKER_LINE_RE",
     "TOKEN_BYTES",
     "UntrustedFrame",
@@ -412,37 +414,45 @@ _MARKER_ANYWHERE_RE = re.compile(r"<<<(END )?([A-Z][A-Z ]{0,38}[A-Z]) ([0-9a-f]{
 #: marker of one of these labels goes from the end of a cut text
 #: (:func:`close_cut_blocks`). Any other tail stays as it was. Every
 #: ``wrap``, ``open_line``, ``close_line`` and ``frame_untrusted`` passes its
-#: label through :func:`_label`, which refuses a label that is not here. So
-#: a new label raises at its first call. The static fence
-#: ``test_each_frame_label_of_the_tree_is_known`` finds most of them sooner.
+#: label through :func:`_label`. A label that is not here becomes
+#: :data:`GENERIC_LABEL`, so a live tool never fails for its label. The
+#: static fence ``test_each_frame_label_of_the_tree_is_known`` makes a new
+#: label of the tree fail in CI.
 FRAME_LABELS: frozenset[str] = frozenset({
     "AGENT ANSWER", "AGENT AVATARS", "AGENT CONFIG", "AGENT CONNECTIONS",
     "AGENT REGISTRY", "AGENT SKILLS", "AI COST", "API SETUP PROPOSAL",
-    "APP CARD", "APP REQUESTS", "ATTACHMENT TEXT", "BRIEF", "BRIEF CLAIMS",
+    "APP BUILD", "APP CARD", "APP CHECKPOINTS", "APP DATA", "APP FILE",
+    "APP FILES", "APP GRANTS", "APP PROBLEMS", "APP REFUSAL", "APP REQUESTS",
+    "APP VERSIONS", "APP WARNINGS", "ATTACHMENT TEXT", "BRIEF", "BRIEF CLAIMS",
     "CALENDAR", "CALENDAR EVENTS", "CHAT FILE", "CHAT FILES", "CHAT LIST",
-    "CHAT NAME", "CHAT TOPIC", "CHAT TOPICS", "CHECK", "COMPUTE STDERR",
-    "COMPUTE STDOUT", "COPILOT INSTRUCTIONS", "CRM NOTE", "DRAFT",
-    "EARLIER THREAD", "EMAIL", "EMAIL HEAD", "FILE HISTORY", "FILES",
-    "FOLDERS", "FORWARDED EMAIL", "GATHERED CONTEXT", "GITHUB ACCOUNT",
-    "GLOSSARY", "HOME CARD", "HOME FEED", "HOME SETTINGS", "IMAGE", "INCOMING",
-    "INSIGHTS", "INTEGRATIONS CONNECTIONS", "INTEGRATIONS PLUGINS",
+    "CHAT NAME", "CHAT ROOM", "CHAT TOPIC", "CHAT TOPICS", "CHECK",
+    "COMPUTE STDERR", "COMPUTE STDOUT", "COPILOT INSTRUCTIONS", "CRM NOTE",
+    "CUSTOM APP", "CUSTOM APPS", "DRAFT", "EARLIER THREAD", "EMAIL",
+    "EMAIL HEAD", "FILE HISTORY", "FILES", "FOLDERS", "FORWARDED EMAIL",
+    "GATHERED CONTEXT", "GITHUB ACCOUNT", "GLOSSARY", "HOME CARD", "HOME FEED",
+    "HOME SETTINGS", "IMAGE", "INCOMING", "INSIGHTS",
+    "INTEGRATIONS CONNECTIONS", "INTEGRATIONS PLUGINS",
     "INTEGRATIONS SERVICES", "KNOWLEDGE PAGE", "LABELS", "LATEST MESSAGE",
     "MAIL TASK", "MCP ERROR", "MCP RESULT", "MCP TOOL LIST", "MEETING",
     "MEETINGS", "MEMBER ACCESS", "MESSAGES", "MODULE TEST", "MUTATION QUEUE",
     "MY PEOPLE ROW", "NEEDS YOU", "NOTES SETTINGS", "OFFICE ACTIVITY",
-    "OFFICE ROSTER", "OPEN WORK", "ORGANIZATION GROUPS",
-    "ORGANIZATION MEMBERS", "PAST REPLIES", "PASTED TEXT", "PEOPLE DIRECTORY",
-    "QUICK FIND", "REACH PREVIEW", "REPLIED EMAIL", "ROLES AND RIGHTS",
-    "RUN HISTORY", "SEARCH", "SEAT HOLDERS", "SENT", "SENT EXAMPLES",
-    "SKILL DESCRIPTION", "SKILL FAMILIES", "SKILL INSTRUCTIONS", "SOURCE",
-    "STUDIO APPROVALS", "STUDIO PACKAGES", "STUDIO RECORD HISTORY",
-    "STUDIO RECORDS", "STUDIO TOOL GAPS", "STUDIO VIEW", "STUDIO VIEW CARD",
-    "STUDIO VIEWS", "STUDIO WORKFLOW", "STUDIO WORKFLOW CARD",
-    "STUDIO WORKFLOWS", "SUB AGENT ITEMS", "THREAD", "TOOL RESULT", "WEB PAGE",
+    "OFFICE ROSTER", "OPEN WORK", "ORGANIZATION DIRECTORY",
+    "ORGANIZATION GROUPS", "ORGANIZATION MEMBERS", "PAST REPLIES",
+    "PASTED TEXT", "PEOPLE DIRECTORY", "QUICK FIND", "REACH PREVIEW",
+    "REPLIED EMAIL", "ROLES AND RIGHTS", "RUN HISTORY", "SEARCH",
+    "SEAT HOLDERS", "SENT", "SENT EXAMPLES", "SKILL DESCRIPTION",
+    "SKILL FAMILIES", "SKILL INSTRUCTIONS", "SOURCE", "STUDIO APPROVALS",
+    "STUDIO PACKAGES", "STUDIO RECORD HISTORY", "STUDIO RECORDS",
+    "STUDIO TOOL GAPS", "STUDIO VIEW", "STUDIO VIEW CARD", "STUDIO VIEWS",
+    "STUDIO WORKFLOW", "STUDIO WORKFLOW CARD", "STUDIO WORKFLOWS",
+    "SUB AGENT ITEMS", "THREAD", "TOOL DATA", "TOOL RESULT", "WEB PAGE",
     "WORK SCHEDULE", "WORKFLOW CARD", "WORKFLOW HELPER", "WORKFLOW MODULE",
     "WORKFLOW PARTS", "WORKFLOW PROBLEMS", "WORKFLOW RUN", "WORKFLOW RUNS",
     "WORKFLOW STEPS",
 })
+#: The label that a block takes when its own label is not in
+#: :data:`FRAME_LABELS` (task 3849). It is in the set, so a fold closes it.
+GENERIC_LABEL = "TOOL DATA"
 #: The open and END forms of each label, which a split marker can start.
 _MARKER_HEADS: tuple[str, ...] = tuple(
     sorted({*FRAME_LABELS, *(f"END {label}" for label in FRAME_LABELS)}))
@@ -451,7 +461,8 @@ _MARKER_HEADS: tuple[str, ...] = tuple(
 _SPLIT_MAX = 3 + 4 + 40 + 1 + 2 * TOKEN_BYTES + 2
 _SPLIT_TOKEN_RE = re.compile(r"[0-9a-f]{0,16}>{0,2}")
 #: The label that :meth:`UntrustedFrame.note` and :meth:`UntrustedFrame.paste_note`
-#: name in a sentence. No block of the tree has it, so the scan skips it.
+#: name in a sentence. :data:`FRAME_LABELS` never holds it, so a block of it
+#: takes :data:`GENERIC_LABEL` and :func:`open_blocks` skips it.
 _NOTE_LABEL = "NAME"
 
 
@@ -661,18 +672,23 @@ def _label(label: str) -> str:
     if not _LABEL_RE.match(value):
         raise ValueError(
             f"a frame label is 2 to 40 capital letters and spaces: {label!r}")
-    if value == _NOTE_LABEL:
-        # Task 3849: the note names NAME, so open_blocks skips that label.
-        raise ValueError(f"the label {_NOTE_LABEL} belongs to the note")
     if value not in FRAME_LABELS:
-        # Task 3849: fail closed. The cut of a fold knows only the labels of
-        # FRAME_LABELS. It would not cut the split marker of another label,
-        # and it would not close a block of that label, so a block could
-        # stay open after a fold.
-        raise ValueError(
-            f"the frame label {value!r} is not known: add the label to "
-            "untrusted.FRAME_LABELS")
+        # Task 3849: the cut of a fold knows only the labels of FRAME_LABELS.
+        # A block of another label could stay open after a fold. So the
+        # block takes GENERIC_LABEL, and the tool still answers. NAME is not
+        # in the set, because the note names it and open_blocks skips it.
+        # The log line holds the length only, never the label.
+        _log().warning("untrusted.label_unknown", label_chars=len(value))
+        return GENERIC_LABEL
     return value
+
+
+def _log() -> Any:
+    """The logger of this module. The import is late, so the module loads
+    with no logging set up."""
+    from acb_common import get_logger
+
+    return get_logger("acb_skills.untrusted")
 
 
 def frame_untrusted(

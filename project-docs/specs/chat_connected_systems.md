@@ -464,11 +464,17 @@ then call it". The chat needs that recipe.
   Any other tail stays as MAF cut it, such as a bare `<<<`, `<<<EOF` or a git
   conflict line. A bare `<<<` opens no block. So a cut fold with no open
   block and no such split marker is MAF's fold, byte for byte. A fold that
-  differs from MAF's never ends in `<`, also after the cut moves back. A new
-  frame label joins `FRAME_LABELS`. Else `untrusted._label` refuses it at its
-  first call, and the static fence fails too. The fence follows a helper that
-  passes a label from its caller, such as `people_tools._block`. On
-  2026-11-30 the set holds 107 labels.
+  differs from MAF's never ends in `<`, also after the cut moves back.
+- **A new frame label** (task 3849, fix round). A new label joins
+  `FRAME_LABELS`, and the static fence fails in CI until it does. The fence
+  follows a helper that passes a label from its caller, also from another
+  module, such as `chat_thread_tools._block` in `chat_room_tools`. A label
+  that is not a literal fails the fence, unless one entry of `_DYNAMIC` lists
+  each value that it can take. At run time, `untrusted._label` never stops a
+  tool for its label. A label outside the set becomes `TOOL DATA`, which is in
+  the set, so a fold still closes the block. The log line holds only the
+  length of the label. A label with a bad shape still raises, as before task 3849.
+  On 2026-11-30 the set holds 122 labels.
 - **What the frame does not cover.** A Copilot agent's repo `.mcp.json`
   server and the gateway's Studio preview client (`connections/mcp_tools.py`)
   get no frame.
