@@ -227,7 +227,7 @@ An action is one typed capability: an id, a title, an input schema, an output sc
 **Sources of actions** (slice B1 lists them, and no package invents one):
 
 1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. Projects has a header only (`door = "tools"`, no routes), because its rows live in `skill_projects/manifest.py`. A later slice adds them.
-2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and the specialist agents. `catalog_rows` holds no agent row, and the catalog is not the seam for module actions (WFC-2 cleans it).
+2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and one AI step, Ask Mira (the `orchestrator` agent). It offers no specialist agent (D223, WFC-2). `catalog_rows` holds no agent row, and the catalog is not the seam for module actions.
 3. **The organization's MCP servers** (`connections/mcp.py`). Each tool becomes an action. A tool is class A when `mcp_needs_confirmation` says it needs no confirmation and its server has no `always_confirm`. Every other tool is class B, behind `McpPermissionGate` (B1b-1 holds the one rule).
 4. **Published workflows.** A workflow is one action with its trigger input as the schema.
 5. **The package's own objects:** list, get, create, update and delete for each object, plus each named action in the manifest.
@@ -1167,7 +1167,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **E13c** | 🔨 Route and Save gate BUILT (task 3119), chat tool open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E13c.md) |
 | **WFC-0** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/WFC-0.md) |
 | **WFC-1** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/WFC-1.md) |
-| **WFC-2** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-2.md) |
+| **WFC-2** | 🔨 BUILT, dark (2026-11-14). WFC-2c BUILT (2026-11-30, task 4373) | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-2.md) |
 | **WFC-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-3.md) |
 | **WFC-4a-1** | 🔨 BUILT (2026-11-14, task 3287), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-1.md) |
 | **WFC-4a-2a** | 🔨 BUILT (2026-11-15, task 3305), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2a.md) |
@@ -2222,13 +2222,14 @@ Each block reuses the seam that exists, and §14 Group O holds the rows.
 4. **Signed record links (O4).** A link to one record, or to the records of one contact, for "see your booking", "pay" or "cancel". It has one purpose and an expiry. The link holds no org name and no record id in plain text.
 5. **Outside people (O5).** `crm_contacts` is the one store for each person outside the org: a patient, a visitor, a customer. A Studio `relation` field can point at a CRM contact. Consent is the record of CRM-M11. A contact found by phone or email is reused, never copied.
 6. **Org channel numbers (O6).** An org owns a WhatsApp number that answers outside people. The member numbers of today stay. A package claims a number and an entry keyword through a new WS-PKG point, `channels`. Each pair has one owner. It reuses the webhook split and the SECURITY DEFINER lookup of migration 230.
+   - **Amended 2026-11-30 (`whatsapp_bots.md` §7.2).** A route claims the number and a purpose, and one route holds each keyword.
 7. **Channel events and conversation runs (O7).** An inbound message on an org number emits `channel.message`, with the contact found or created (O5). A conversation run on the workflow engine keeps its state for each contact and each flow. The state is the step, the values so far and a timeout. It needs H-328.
 8. **Conversation steps (O8).** These are workflow nodes:
    - **Ask:** a field type from `studio_fields`, with the same checks.
    - **Choose:** WhatsApp lists and buttons.
    - **Form:** a WhatsApp Flow.
    - **AI step:** Mira with only the flow's skill and actions. She reads free text such as "a skin doctor on Friday evening" and fills fields. She never acts outside the flow.
-   - **Call an action, wait, hand off and end.** A run can wait for a payment or a person, and a hand-off goes to a member's WhatsApp inbox.
+   - **Call an action, wait, hand off and end.** A run can wait for a payment or a person, and a hand-off becomes a task for the purpose team (amended 2026-11-30, `whatsapp_bots.md` §9.2).
    - Inside the 24-hour window a reply is free text. Outside it, a reply is an approved template.
 9. **Sends to outside people (O9).** The Action Broker gets three handlers: a WhatsApp template, a mail from an org sender, and an SMS. STU-Q13 and STU-Q20 decide the senders.
    - A send that the manifest declares is approved once, by an admin at publish (D131, STU-Q17). An example is the booking confirmation to that booking's contact.

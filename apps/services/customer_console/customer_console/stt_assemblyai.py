@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from customer_console.vendor_body import VendorBodyRefused, post_capped
+from customer_console.voice_language import assemblyai_languages
 from customer_console.wav import wav_seconds
 
 if TYPE_CHECKING:
@@ -207,6 +208,11 @@ class AssemblyAIHandler:
             )
             raise NativeProviderError(None, "model id is not an AssemblyAI id")
         vendor_model, languages = parsed
+        # VLANG-2: a hint that the model takes replaces the id's own list for
+        # this clip. A code that the model does not take leaves it unchanged.
+        hinted = assemblyai_languages(payload.language, LANGUAGES)
+        if hinted is not None:
+            languages = hinted
 
         # ``wav_seconds`` counts the frames that the bytes hold and copies
         # none of them. This handler never cuts a clip, as Sarvam must, so it
