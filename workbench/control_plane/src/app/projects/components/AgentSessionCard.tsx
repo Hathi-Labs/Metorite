@@ -85,13 +85,20 @@ export function ZoomCue({ state }: { state: LensState }) {
 
 /**
  * AMR-5c. The right end of line 1 of a map card: the age, and "Working" before
- * it on a working card ("Working · 5m ago"). It never cuts, so the name cuts
- * first. A working card says its state in words without a word in the foot.
+ * it on a working card ("Working · 5m ago"). The narrow orchestrator card has
+ * no room for both, so there "Working" stands in place of the age and its tip
+ * holds the age. The text never cuts, so the name cuts first.
  */
-export function HeadAge({ state, age }: { state: LensState; age: string }) {
-  const text = [state === "working" ? lensWord("working") : "", age].filter(Boolean).join(" · ");
+export function HeadAge({ state, age, narrow = false }: { state: LensState; age: string; narrow?: boolean }) {
+  const working = state === "working";
+  const full = [working ? lensWord("working") : "", age].filter(Boolean).join(" · ");
+  const text = working && narrow ? lensWord("working") : full;
   return text ? (
-    <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-muted-foreground" data-agent-head-age={state}>
+    <span
+      className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
+      data-agent-head-age={state}
+      title={text === full ? undefined : full}
+    >
       {text}
     </span>
   ) : null;

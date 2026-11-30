@@ -134,7 +134,7 @@ describe("a state reads without colour (verifier P1-1)", () => {
   const headOf = (html: string) => text(html.slice(0, html.indexOf("data-agent-card-foot")));
   const footOf = (html: string) => text(html.slice(html.indexOf("data-agent-card-foot")));
   /** The head word of a map card: its text, and the classes that keep it whole. */
-  const headAge = (html: string) => /<span class="([^"]*)" data-agent-head-age="(\w+)">([^<]*)<\/span>/.exec(html);
+  const headAge = (html: string) => /<span class="([^"]*)" data-agent-head-age="(\w+)"(?: title="[^"]*")?>([^<]*)<\/span>/.exec(html);
 
   it("says Working beside the age in line 1 of a working agent card, whole, and the name cuts first", () => {
     const out = cardOf(0);
@@ -143,14 +143,16 @@ describe("a state reads without colour (verifier P1-1)", () => {
     expect(at[1].split(" ")).toEqual(expect.arrayContaining(["shrink-0", "whitespace-nowrap", "ml-auto"]));
     expect(out).toContain('<span class="min-w-0 truncate text-sm font-semibold">l00</span>');
     expect(out.indexOf("l00</span>")).toBeLessThan(out.indexOf("data-agent-head-age"));
-    // The word shows once, and not in the foot.
+    // The word shows once as text, and not in the foot.
     expect(text(out).match(/Working/g)).toHaveLength(1);
     expect(footOf(out)).not.toContain("Working");
   });
 
   it("says Working in line 1 of a working orchestrator card too", () => {
     const orch = card(byId(draw(fleetOf(lanes(2))), "s:o"));
-    expect(headAge(orch)![3]).toMatch(/^Working · \S/);
+    // The narrow card: the word only, so the name keeps the width that it has beside an age.
+    expect(headAge(orch)![3]).toBe("Working");
+    expect(orch).toMatch(/data-agent-head-age="working" title="Working · \S/);
     expect(headAge(orch)![1].split(" ")).toEqual(expect.arrayContaining(["shrink-0", "whitespace-nowrap"]));
     expect(footOf(orch)).not.toContain("Working");
     // Under 60 % zoom line 1 holds the name only.

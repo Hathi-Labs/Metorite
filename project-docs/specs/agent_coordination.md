@@ -938,7 +938,7 @@ This replaces some rules of 2026-11-26. They are the Board, Graph and List switc
   - **Why.** Hundreds of moving borders are noise, the orange phase read as Needs you, and a member may ask for reduced motion.
   - **Where it holds.** The map only (`mapEdge` in `lib/agentLenses.ts`). The board card and the phone card keep the spectrum. The idle glow does not change.
 - **A state reads without colour (AMR-5c).** A member accent can look like the warning tone or the failed tone, so a border colour is never the only sign.
-  - **Line 1.** A working agent or orchestrator card says "Working" beside its age, as "Working · 5m ago" (`HeadAge`). The name cuts first, and the word never cuts. The foot does not change: Needs you, Failed and Waiting keep their fact, and the role chip stays whole.
+  - **Line 1.** A working card says "Working" in line 1 (`HeadAge`). An agent card says "Working · 5m ago". The narrow orchestrator card has no room for both, so "Working" stands there in place of the age, and its tip holds the age. The name cuts first, and the word never cuts. The foot does not change: Needs you, Failed and Waiting keep their fact, and the role chip stays whole.
   - **Under 60 % zoom.** A card that needs you or failed shows its state icon large, in the text colour (`ZoomCue`). A working card shows no such icon.
 - **Light mode (AMR-5c).** The map keeps the theme of the app. Each token of its canvas inherits from `<html>`, so the member accent and the look hold (`TOKEN_FLOW_THROUGH` of `canvasLook.ts`).
 - **The person card (AMR-5c).** A person card gives its count line the full width, so 3 and 4 digits show.

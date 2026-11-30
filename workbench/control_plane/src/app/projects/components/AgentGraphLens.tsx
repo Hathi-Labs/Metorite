@@ -579,7 +579,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
             )}
             <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
-            {namesOnly ? null : <HeadAge state={s.state} age={age} />}
+            {namesOnly ? null : <HeadAge narrow state={s.state} age={age} />}
           </span>
           {namesOnly && node.folded && node.subsOpen !== undefined ? (
             teamParts && node.team ? (
