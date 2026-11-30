@@ -2634,9 +2634,13 @@ app.include_router(_sandbox_batch_router)
 # SW-77a): the write of `report_box_health`, for a box token with
 # `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold the
 # caller's org. A plain import, so a real import error stops the start.
+from gateway.routes.box_health import machines_router as _box_machines_router  # noqa: E402
 from gateway.routes.box_health import router as _box_health_router  # noqa: E402
 
 app.include_router(_box_health_router)
+# WS-MCP SW-77b: the read `GET /agent-machines` (`list_agent_machines`), in
+# the same module, behind the same flag.
+app.include_router(_box_machines_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md
