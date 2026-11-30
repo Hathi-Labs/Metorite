@@ -165,6 +165,7 @@ export const LANDING_ENABLED = false
 export function openPrs(entries, opts = {}) {
   const landingOn = opts.landing ?? LANDING_ENABLED
   const uses = []
+  const useIds = new Set()
   const results = new Map()
   let idx = 0
   for (const e of entries) {
@@ -172,8 +173,16 @@ export function openPrs(entries, opts = {}) {
     if (!Array.isArray(c)) continue
     for (const b of c) {
       if (!b) continue
-      if (b.type === 'tool_use') uses.push({ name: b.name, input: b.input || {}, idx: idx++, id: b.id })
-      else if (b.type === 'tool_result') results.set(b.tool_use_id, { isError: !!b.is_error, text: textOf(b.content) })
+      // Keep the FIRST entry of an id, as openClaims does (task 4572). A compaction
+      // replays old messages with the same ids, and a replayed push must not move
+      // a PR's start past its disposition.
+      if (b.type === 'tool_use') {
+        if (b.id != null && useIds.has(b.id)) continue
+        if (b.id != null) useIds.add(b.id)
+        uses.push({ name: b.name, input: b.input || {}, idx: idx++, id: b.id })
+      } else if (b.type === 'tool_result') {
+        if (!results.has(b.tool_use_id)) results.set(b.tool_use_id, { isError: !!b.is_error, text: textOf(b.content) })
+      }
     }
   }
   const okResult = (u) => {
