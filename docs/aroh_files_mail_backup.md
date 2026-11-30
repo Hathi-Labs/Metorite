@@ -2,8 +2,9 @@
 
 <!-- ste-tier: strict -->
 
-**Status:** the code is built and its settings are off (AROH-6, task 4243).
-Nobody ran a live step of this page against Google Cloud.
+**Status:** the code is built and its settings are off (AROH-6, task 4243). On
+2026-11-30 the live Cloud Storage check (§1.4) and the restore drill (§3)
+passed. Nobody sent mail through the relay.
 
 **What this page owns:** the settings of AROH-6 and the restore drill of the
 Aroh database. `docs/gcp_aroh.md` owns the facts of the Google Cloud project.
@@ -37,11 +38,22 @@ store off.
 ### 1.2 What Google must give first
 
 1. The bucket `aroh-files-test` in `asia-south1`, with the label `app=aroh`.
+   It exists since 2026-11-30.
 2. The service account of the app VM, attached to the VM.
-3. The role Storage Object Admin for that account, on the bucket only.
+3. The role Storage Object Admin for that account, on the bucket only. This is
+   still missing.
 
-Our account cannot make a bucket or give a role. `docs/aroh_gcp_plan.md` §7.4
-holds the text of the ask.
+Our account cannot give a role. `docs/aroh_gcp_plan.md` §7.4 holds the text of
+the ask.
+
+The bucket came from this command. It has uniform access, no public access and
+a soft delete of 7 days.
+
+```bash
+gcloud storage buckets create gs://aroh-files-test --project=metorite-513907 \
+  --location=asia-south1 --uniform-bucket-level-access \
+  --public-access-prevention --labels=app=aroh,env=test
+```
 
 ### 1.3 The live check
 
@@ -75,6 +87,19 @@ asyncio.run(main())
 ```
 
 The file of 20 MB goes up in parts. Post the result on the task.
+
+### 1.4 The result of 2026-11-30
+
+The check ran from `aroh-dev-1` against `gs://aroh-files-test`, on `main` at
+`dc600570c`. It had two runs.
+
+| Identity | Result |
+|---|---|
+| The VM identity, `sa-aroh-dev`, which has no role | `AccessDenied` on put. The code got a token, and Google refused the account. |
+| The token of the `gcloud` user, given to the seam in memory | All steps passed: put, get, head, ranged read, delete, a missing object, and a 20 MiB upload in parts with an equal read back. |
+
+**Not proven:** a request of the VM identity that Google allows. Run §1.3 on
+the app VM after the role exists.
 
 ---
 
@@ -123,8 +148,7 @@ Cloud SQL backups and point-in-time recovery (PITR) replace
 `scripts/backup_db.sh` and the off-box scripts on Aroh. Aroh does not run
 those scripts for the database.
 
-**State on 2026-11-29:** the drill did not run. `aroh-sql-test` did not exist
-at 04:22 UTC.
+**State on 2026-11-30:** the drill passed (§3.7).
 
 **The route is Private Service Connect (PSC).** `aroh-sql-test` has no IP of its
 own. An endpoint `aroh-sql-test-psc` at `10.41.0.10`, in the subnet `aroh-sql`,
@@ -210,12 +234,23 @@ exists.
    T=$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
    ```
 
-3. Make the copy, and time it:
+3. Make the copy:
 
    ```bash
-   time gcloud sql instances clone aroh-sql-test aroh-sql-restore-drill $P \
+   gcloud sql instances clone aroh-sql-test aroh-sql-restore-drill $P \
      --point-in-time="$T"
    ```
+
+   ⚠️ `gcloud` stops waiting after 10 minutes and returns an error. The clone
+   still runs. Do not start it again. Read the operation until it is `DONE`.
+   Its start and end times give the time of the clone.
+
+   ```bash
+   gcloud sql operations list --instance=aroh-sql-restore-drill $P \
+     --format='table(operationType,status,startTime,endTime,error)'
+   ```
+
+   Delete the copy only after the `CLONE` row shows `DONE`.
 
 4. Check that the copy has no IP of its own, and that PSC is on:
 
@@ -299,10 +334,22 @@ data.
 
 ---
 
+### 3.7 The result of 2026-11-30
+
+| Step | Result |
+|---|---|
+| Point-in-time recovery | It was off. It is on now, with 7 days of logs. |
+| Restore time | `2026-11-30T06:42:00Z` |
+| Time of the clone | 12 minutes 29 seconds |
+| Rows of `acb_tenant.schema_migrations` | source 424, copy 424 |
+| Labels | The copy took `app=aroh,env=test` from the source, so step 5 was not needed. |
+| Clean-up | The endpoint, the address and the copy are deleted. |
+
+---
+
 ## 4. Not covered yet
 
-- A backup of the files bucket. Check its soft-delete setting after the bucket
-  exists: `gcloud storage buckets describe gs://aroh-files-test`.
+- A backup of the files bucket. It has only the soft delete of 7 days.
 - A logical dump outside Cloud SQL. Metorite keeps `scripts/backup_db.sh` for
   Supabase. `docs/aroh_gcp_plan.md` §3 names one change to that script, the
   flag `--no-role-passwords`. It is not made, because Aroh does not run the
