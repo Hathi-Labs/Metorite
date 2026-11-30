@@ -236,9 +236,11 @@ function IntegrationsPageInner() {
 
       {addingMcp && (
         <AddMcpModal
-          existingNames={(list.data ?? []).flatMap((row) =>
-            row.kind === "mcp" ? (mcpName(row) ?? []) : [],
-          )}
+          existingNames={
+            list.data
+              ? list.data.flatMap((row) => (row.kind === "mcp" ? (mcpName(row) ?? []) : []))
+              : null
+          }
           initialName={prefill?.name}
           backToStudio={prefill?.returnTo != null}
           onClose={() => {

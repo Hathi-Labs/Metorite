@@ -49,6 +49,14 @@ describe("the API key panel", () => {
     expect(out).not.toContain("Save credentials");
   });
 
+  it("shows no Zoho state or link to a member who cannot write", () => {
+    const zoho = { ...API, service: "zoho-crm", label: "Zoho CRM", configured: true } as typeof API;
+    const out = html(createElement(ApiSidePanel, { api: zoho, agents: [], gate: keysGate(false, false), onClose: noop, onRefresh: noop }));
+    expect(out).not.toContain("Connected");
+    expect(out).not.toContain("CRM settings");
+    expect(out).toContain("data-manager-only");
+  });
+
   it("names its close button", () => {
     expect(panel(true, true)).toContain('aria-label="Close"');
   });

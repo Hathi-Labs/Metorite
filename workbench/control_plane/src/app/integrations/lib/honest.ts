@@ -58,19 +58,50 @@ export function replacedServer(name: string, existing: readonly string[]): strin
 }
 
 export function replaceWarning(name: string): string {
-  return `A server named ${name} exists. Adding it again replaces its address and its saved header.`;
+  return (
+    `A server named ${name} exists. Adding it again replaces its address, ` +
+    "its saved header, its label, its description and its agent scope."
+  );
 }
+
+export const NAMES_UNKNOWN =
+  "The list of your servers is not read yet, so this name cannot be checked. Wait, or try again.";
+
+/**
+ * True while "Add server" must stay off. `existing` is null while the list of
+ * servers is not read: an add then could replace one with no question.
+ */
+export function addServerBlocked(opts: {
+  headerName: string;
+  headerValue: string;
+  name: string;
+  existing: readonly string[] | null;
+  agreed: string | null;
+}): boolean {
+  if (headerPairError(opts.headerName, opts.headerValue) !== null) return true;
+  if (opts.existing === null) return true;
+  const replaces = replacedServer(opts.name, opts.existing);
+  return replaces !== null && opts.agreed !== replaces;
+}
+
+/** The permission check of the gateway names roles and permissions. Not for a screen. */
+const ROLE_REFUSAL = /\brole '[^']*' is not allowed|Required: \[/;
+
+const CHECK_THE_FIELDS = "Some fields are missing or wrong. Check them and try again.";
 
 /**
  * The sentence for a refused write. The gateway's own `detail` passes when it is
- * words, and a status code alone gets the shared sentence. The raw body never
- * reaches the screen.
+ * a sentence for the member, also on a 403: "An operator sets them" is the whole
+ * answer, and the member may well have access to everything else. A role check, a
+ * machine code, a 404 (it names an id) and each server fault get the shared
+ * sentence. The raw body never reaches the screen.
  */
 export function writeFailureText(status: number, body: string): string {
   const { value } = readJsonBody(body);
-  if (status === 401 || status === 403) return describeFailure(status, body);
+  if (status === 422 && Array.isArray(value?.detail)) return CHECK_THE_FIELDS;
   const detail = detailText(value?.detail);
   // A machine code is not a sentence.
-  if (detail && detail.includes(" ") && status < 500) return detail;
+  const sentence = detail.includes(" ") && !ROLE_REFUSAL.test(detail);
+  if (sentence && status < 500 && status !== 401 && status !== 404) return detail;
   return describeFailure(status, body);
 }

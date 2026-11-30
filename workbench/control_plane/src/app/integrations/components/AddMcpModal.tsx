@@ -36,7 +36,7 @@ import {
   tickFormSwitch,
   type McpForm,
 } from "../lib/connections";
-import { headerPairError, replacedServer, replaceWarning } from "../lib/honest";
+import { NAMES_UNKNOWN, addServerBlocked, headerPairError, replacedServer, replaceWarning } from "../lib/honest";
 import { productName } from "@/lib/brand";
 
 interface SwitchFieldProps {
@@ -209,15 +209,18 @@ export default function AddMcpModal({
   initialName?: string;
   /** I8a: the add returns the browser to Studio, so the form says so. */
   backToStudio?: boolean;
-  /** The MCP server names the org has. A name from this list replaces that server. */
-  existingNames?: readonly string[];
+  /**
+   * The MCP server names the org has. A name from this list replaces that
+   * server. Null while the list is not read, and then no add goes out.
+   */
+  existingNames?: readonly string[] | null;
 }) {
   const [form, setForm] = useState<McpForm>(() => prefilledMcpForm(initialName ?? ""));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Task 4624: the member ticks this before an add may replace a server.
   const [replaceAgreed, setReplaceAgreed] = useState<string | null>(null);
-  const replaces = replacedServer(form.name, existingNames);
+  const replaces = replacedServer(form.name, existingNames ?? []);
   const headerError = headerPairError(form.headerName, form.headerValue);
 
   async function save() {
@@ -251,6 +254,11 @@ export default function AddMcpModal({
             {headerError}
           </p>
         ) : null}
+        {existingNames === null ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {NAMES_UNKNOWN}
+          </p>
+        ) : null}
         {replaces ? (
           <ReplaceServerNotice
             name={replaces}
@@ -276,7 +284,16 @@ export default function AddMcpModal({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={!mcpFormReady(form) || headerError !== null || (replaces !== null && replaceAgreed !== replaces)}
+            disabled={
+              !mcpFormReady(form) ||
+              addServerBlocked({
+                headerName: form.headerName,
+                headerValue: form.headerValue,
+                name: form.name,
+                existing: existingNames,
+                agreed: replaceAgreed,
+              })
+            }
             onClick={save}
           >
             {replaces ? "Replace server" : "Add server"}

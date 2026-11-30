@@ -465,7 +465,8 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
           </div>
         )}
 
-        {!gate.canWrite && api.service !== ZOHO_SERVICE && api.service !== "whatsapp" ? (
+        {/* WhatsApp stays: the panel lists the member's own numbers (D241.18). */}
+        {!gate.canWrite && api.service !== "whatsapp" ? (
           <p className="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground" data-manager-only>
             {ONLY_A_MANAGER}
           </p>
@@ -587,6 +588,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
         });
         if (!r.ok) {
           const d = await r.json().catch(() => ({}));
+          onSaved(); // An earlier one of this batch may be saved: read the list again.
           throw new Error(`${def.label} was not added. ${d.error ?? writeFailureText(r.status, "")}`);
         }
       }
@@ -898,9 +900,12 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
         <p className="text-xs text-muted-foreground">
           {loading
             ? "Loading…"
-            : !gate.canWrite
-              ? ONLY_A_MANAGER
-              : `${connectedCount} of ${apis.length} connected`}
+            : [
+                gate.showStatus ? `${connectedCount} of ${apis.length} connected` : null,
+                gate.canWrite ? null : ONLY_A_MANAGER,
+              ]
+                .filter(Boolean)
+                .join(". ")}
         </p>
         <div className="flex items-center gap-2 ml-auto">
           <Button variant="ghost" size="icon-sm" icon="RefreshCw" aria-label="Refresh" title="Refresh" onClick={() => void fetchAll()} />

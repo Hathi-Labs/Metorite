@@ -1,7 +1,7 @@
 // Task 4624: the rules that keep the Integrations console honest.
 import { describe, expect, it } from "vitest";
 
-import { autoPick, headerPairError, keysGate, replacedServer, writeFailureText } from "./honest";
+import { addServerBlocked, autoPick, headerPairError, keysGate, replacedServer, writeFailureText } from "./honest";
 
 describe("keysGate", () => {
   it("offers no write to a member who cannot manage", () => {
@@ -53,7 +53,37 @@ describe("replacedServer", () => {
   });
 });
 
+describe("addServerBlocked", () => {
+  const base = { headerName: "", headerValue: "", name: "brave", existing: [] as string[] | null, agreed: null };
+  it("lets a new name through", () => {
+    expect(addServerBlocked(base)).toBe(false);
+  });
+  it("holds a name that exists until the member agrees to that name", () => {
+    expect(addServerBlocked({ ...base, existing: ["brave"] })).toBe(true);
+    expect(addServerBlocked({ ...base, existing: ["brave"], agreed: "other" })).toBe(true);
+    expect(addServerBlocked({ ...base, existing: ["brave"], agreed: "brave" })).toBe(false);
+  });
+  it("holds every add while the list is not read", () => {
+    expect(addServerBlocked({ ...base, existing: null })).toBe(true);
+  });
+  it("holds a half header", () => {
+    expect(addServerBlocked({ ...base, headerValue: "Bearer x" })).toBe(true);
+  });
+});
+
 describe("writeFailureText", () => {
+  it("keeps a 403 sentence that the gateway wrote for the member", () => {
+    const detail = "These are platform settings of the deployment. An operator sets them on the box.";
+    expect(writeFailureText(403, JSON.stringify({ detail }))).toBe(detail);
+  });
+  it("never names a plugin id from a 404", () => {
+    const out = writeFailureText(404, JSON.stringify({ detail: "Plugin 'e6d892b6-1' not found." }));
+    expect(out).toBe("That is not here, or is not yours.");
+  });
+  it("replaces a validation list with one sentence", () => {
+    const body = JSON.stringify({ detail: [{ msg: "Field required" }, { msg: "Field required" }] });
+    expect(writeFailureText(422, body)).toBe("Some fields are missing or wrong. Check them and try again.");
+  });
   it("never shows the raw gateway body on a refusal", () => {
     const body = JSON.stringify({ detail: "Forbidden: role 'employee' is not allowed. Required: ['agent']." });
     const out = writeFailureText(403, body);

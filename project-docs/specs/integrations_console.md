@@ -359,6 +359,13 @@ integration resolvers. IN-5 removes the old writes.
 | See and revoke your own outside agents (AI agents view) | The member. WS-55 owns the routes (`external_agent_access.md` §15 EA-4b) |
 | See and revoke every agent connection of the organization | `feature:integrations` and `integrations:manage`. WS-55 owns the routes |
 
+**The console hides what a member cannot do** (task 4624, 2026-11-30). A member
+without `integrations:manage` sees no add, save, test, install or remove
+control in API keys and Plugins. A member without `admin:members:read` sees no
+connected state there. The WhatsApp panel stays, because it lists the member's
+own numbers. The gateway checks stay the guard. Fence:
+`components/honestViews.test.tsx`.
+
 ### 3.6 MCP OAuth for an org connection (IN-8)
 
 > **Decision:** D98 (`work_plan.md` §3), the owner, 2026-10-12. **Flag:**
