@@ -642,9 +642,10 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 **Fences.** `tests/unit/test_ci_unit_guard.py`. The tests use real git
 repositories with an old head, a merge of main and a new head. They cover the
 fallbacks: a rebase, no recorded tree, a wrong tree, a conflict and a git error.
-**Verify:** `uv run pytest tests/unit/test_ci_unit_guard.py -q`. Then open the
-"Unit test selection" summary of a pr-check run after a merge of main. It
-reads "repair mode" and "tested trees".
+
+**Verify:** `uv run pytest tests/unit/test_ci_unit_guard.py -q`. Then find a
+pr-check run that comes after a merge of main. Open the summary of that run.
+The section "Unit test selection" reads "repair mode" and "tested trees".
 
 ### CIV-4c · Every R8 skip of a release runs in the R8 gate (HIGH: deploy path)
 
