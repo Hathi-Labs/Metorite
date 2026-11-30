@@ -1064,7 +1064,7 @@ decided the additions in reply `13a9cd98` under the program-view brief
 | AMR-17 (4300) | "Blocked by quota" as its own state | SW-77 (1923) |
 | AMR-18 (4301) | One suggestion chip | SF-12 |
 | AMR-8b (4302) | Line kinds inside a recorded topology frame only | AMR-8 (4209), and the writers SW-118 and SW-59a |
-| AMR-19 (4303) | The share of a lane's PRs that passed the first review, in the lane dock | SF-10b |
+| AMR-19 (4303) | The share of a lane's PRs that passed the first review, in the lane dock | SF-10b, and a decision on the lane over a window (§5.3) |
 
 The forecast to a rung demo does not go on the map. It is ORD-7 (task 4304), a
 proposal under WS-ORD.
@@ -1260,13 +1260,14 @@ as that run is now. A terminal move clears the session key, so the pull
 requests of an unnamed lane leave its node when each run ends. A new sign-in
 makes a new connection, so a named lane gets a new node. A Resume by another
 session clears the name. AMR-19 must not show this filter as the share of a
-lane over 28 days. A share by person and name needs its own decision.
+lane over 28 days (advisory, no test holds this). A share by person and name
+needs its own decision, and AMR-19 takes it.
 
 **Any writer can name any PR.** A record checks the shape of `pr` only. So an
 agent can write a round-1 record for a PR that it did not review. A record
 under a run that others cannot see takes that PR out of their counts (rule 7).
 The earliest record takes the owner (rule 6). The figure advises a person. No
-gate and no ranking of a person may read it.
+gate and no ranking of a person may read it (advisory, no test holds this).
 
 **Cost.** No index serves the read. The list groups only the pull requests with
 a round-1 record in the window, but it still scans the records of the
