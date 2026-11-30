@@ -155,7 +155,8 @@ Each table gives what the app does, the core blocks that it uses, its install se
 |---|---|---|
 | 1 | An admin binds each team channel (a WhatsApp group, a Slack channel or a Teams channel) to one Metorite group (`group:<slug>`) | FO-G13 |
 | 2 | The admin sets the policy of the channel: the projects, apps, record kinds and fields that the bot may post there, and the actions that its members may ask for | FO-G13 |
-| 3 | The policy alone decides what the bot posts. The bot reads as its `run_as` member (D205.6), cut down to the policy. A part outside the policy goes to the asker in the 1:1 chat, or the bot says that it cannot share it here | FO-G13, quote 7 |
+| 3 | The policy alone decides what the bot posts (quote 7). Proposed for FO-43: the bot reads as its `run_as` member (D205.6), cut down to the policy. A part outside the policy goes to the asker in the 1:1 chat, or the bot says that it cannot share it here | FO-G13, quote 7 |
+| 3b | **The effect, so that the owner can correct it.** A participant outside the bound Metorite group, or a participant who is not a member, sees what the policy allows | FO-G13 |
 | 3a | **Guard kept: a write runs with the asker's own rights**, inside the actions that the policy allows. So a member cannot do through the bot what the member cannot do alone. The owner may correct this line | FO-G13, CH-TEAM-4 item 8 |
 | 4 | **Guard kept: a restricted field (C9) never posts, whatever the policy says (D174.6).** Pay, health, bank and ID numbers are off by default. The owner may correct this line | C9, FO-G13 |
 | 5 | NEW. The messages of a bound channel become channel events with the visibility of that channel, never of the whole org. A task or a decision from them is a suggestion that a member accepts (C21) | FO-G14, Q-group-3 |
@@ -164,7 +165,7 @@ Each table gives what the app does, the core blocks that it uses, its install se
 | 8 | The bot posts a notice when the group starts. It tells the participants that a bot reads the group | CH-TEAM-4 item 6 |
 | 9 | Each post and each act leaves an audit row. A write parks for the asker, and money or a send to an outside person always asks (D131.7) | CH-TEAM-2, CH-TEAM-4 item 8 |
 
-**What quote 7 changes in CH-TEAM.** The participant test of CH-TEAM-1 and CH-TEAM-4 item 7 no longer bounds a post. The tool list of CH-TEAM-1 (the read half) becomes the policy of the channel. FO-43 writes the change into `whatsapp_assistant_channel.md` §19.
+**What quote 7 changes in CH-TEAM.** The participant test of CH-TEAM-1 and CH-TEAM-4 item 7 no longer bounds a post. Proposed for FO-43: the tool list of CH-TEAM-1 (the read half) becomes the policy of the channel. FO-43 writes the change into `whatsapp_assistant_channel.md` §19.
 
 **Two numbers for a clinic.** A coexistence number cannot hold a group, because Meta offers groups only to API numbers with an OBA (§19.2 fact 1). So the clinic keeps its customer number on coexistence (R6) and uses the shared bot number for its team (R7).
 
@@ -239,7 +240,7 @@ Each table gives what the app does, the core blocks that it uses, its install se
 
 ### 4.2 Gaps that no spec covers yet
 
-Each gap gets one FO row in §10. The slice that builds it writes the row into the owning spec, with an id of that spec (R2).
+Each gap gets one FO row in §10. The slice that builds it writes the row into the owning spec, with an id of that spec (R2). §7 holds the source links of FO-G2, FO-G3 and FO-G5 to FO-G8.
 
 | Gap | The need | The proposed design | Owning spec |
 |---|---|---|---|
@@ -322,7 +323,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 | **R2 The restricted patient record** | The doctor and one named staff member open a sample patient's history and photos. A third member cannot. Each read shows in the audit. Mira shows `[restricted]` and the card shows the value | The owner's first ask (quote 1). C9 and C8b are the hard unknown, so they come early (rule 4) | FO-7 to FO-12 |
 | **R3 Signed notes and the patient copy** | The doctor signs a note. A later change shows as an addendum. Staff answer a copy request in one step, and the PDF and the FHIR bundle download | R2 was too large for one or two weeks, so the sign and the copy form their own rung (rule 7) | FO-13 to FO-16 |
 | **R4 App Store, stage 1** | A fresh sample org opens the App Store, installs "Online consultations" and "Patient records" in one step, and a setup wizard asks for the settings. An uninstall keeps the data and offers an export | It turns R1 to R3 into store apps. It needs the marketplace spec (MKT-0) | FO-17 to FO-21 |
-| **R5 Book and pay from a public link** | A test patient opens a link, sees slots in local time with IST beside it, holds one and pays in Razorpay test mode in one of five currencies. The booking confirms once on the signed event. Reminders arrive. A change follows the refund rules | It adds the public door and money, in test mode only | FO-22 to FO-32 |
+| **R5 Book and pay from a public link** | A test patient opens a link, sees slots in local time with IST beside it, holds one and pays in Razorpay test mode in one of five currencies. The booking confirms once on the signed event. Reminders arrive. A change follows the refund rules | It adds the public door and money, in test mode only | FO-22 to FO-32, FO-57 |
 | **R6 The WhatsApp front desk, on a test number** | A test patient books on WhatsApp: consent, intake form, photos, slot, payment link, templates, hand-over, the emergency reply. A staff reply in the Business app pauses the bot | It moves R5 onto the channel that patients use | FO-33 to FO-41 |
 | **R7 Internal team bots on WhatsApp** | An admin binds a bot-owned group of up to 8 people to a Metorite group and sets its policy. The bot answers a tagged request inside the policy, posts no restricted field, and parks each write for the asker | It reuses the bot seam of R6 at once | FO-42 to FO-46 |
 | **R8 Team bots on Slack and Teams** | An admin installs the Slack app and the Teams app for a test org, binds one channel of each to a Metorite group, and the bot answers a mention inside the same policy | Quote 7. It reuses the policy of R7 for a team larger than 8 | FO-54 to FO-56 |
@@ -331,6 +332,8 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 **Plan depth (rule 8).** §10 cuts R1 to R3 into build slices. R4 to R9 hold one slice for each existing row, and the owning-spec slice of each rung plans the rest after the demo before it.
 
 **R1 needs flags and one task.** `CALENDAR_EVENTS` and `NEXT_PUBLIC_CALENDAR_EVENTS` for the pilot org, and the Event kind (task 2616). A flip is the `enforcement-flip` act.
+
+**R5 and R6 need two more flags.** An unattended run starts only for an org on `WORKFLOW_UNATTENDED_ORGS`, and only the owner flips it. The scan loop needs `WORKFLOW_SCHEDULER_ENABLED`. Each slice also names its own dark flag.
 
 ---
 
@@ -460,15 +463,15 @@ Each question has a recommendation. The owner answers on task 4414 or in chat.
 | FO-24 | 5 | HIGH | The slot engine and the public booking page: local time with IST beside it, correct across daylight saving | `calendar_events_reminders.md` (a BK row) | FO-2, FO-22 | new |
 | FO-25 | 5 | LOW | The workflow parity section of `workflows_app.md`: FO-W1 to FO-W4 and the scope of tasks 4403 to 4405 | `workflows_app.md` | FO-0 | new |
 | FO-26 | 5 | HIGH | O10: payments in Razorpay test mode | `ai_studio.md` O10 | none | 1515 (reuse) |
-| FO-27 | 5 | HIGH | O13: confirm on the signed provider event, exactly once | `ai_studio.md` O13 | H-328 | new (the row names no task) |
+| FO-27 | 5 | HIGH | O13: confirm on the signed provider event, exactly once | `ai_studio.md` O13 | `WORKFLOW_UNATTENDED_ORGS` (H-328 part (c) is built) | new (the row names no task) |
 | FO-28 | 5 | HIGH | A hold across a payment, and a payment after the hold (FO-G5), on the wait node of FO-W1 | `calendar_events_reminders.md` (a BK row), `workflows_app.md` | FO-24, FO-26, FO-25 | new |
 | FO-29 | 5 | HIGH | Refund rules as data, and the refund card (FO-G7) | `calendar_events_reminders.md` (a BK row) | FO-26 | new |
 | FO-30 | 5 | HIGH | Prices for each currency and region on a catalog product (FO-G6) | `crm_complete.md` CRX-3a | none | new (extends 2736) |
-| FO-31 | 5 | HIGH | O9: reminders and confirmations to the contact, in test only | `ai_studio.md` O9 | B6 | 1514 (reuse) |
+| FO-31 | 5 | HIGH | O9: reminders and confirmations to the contact, in test only | `ai_studio.md` O9 | FO-57 | 1514 (reuse) |
 | FO-32 | 5 | HIGH | Durable queued runs, so no booking is lost at a restart | `workflows_app.md` §8.4 | BO-20b, the owner flip of `INGESTION_CONSUMER` | 4405 (reuse) |
 | FO-33 | 6 | LOW | WB-0: `whatsapp_bots.md`, with coexistence on an org number and the bot pause | `whatsapp_bots.md` | FO-0 | 2651 (reuse) |
 | FO-34 | 6 | HIGH | WB-1 to WB-5: the driver, the bot registry, the number setup, the customer bot runtime and the hand-over | `whatsapp_bots.md` | FO-33 | 2652, 2653, 2654, 2655, 2656 (reuse) |
-| FO-35 | 6 | HIGH | O6, O7 and O8: the org number, channel events and conversation steps | `ai_studio.md` | B6, H-328 | 1511 (reuse), O7 and O8 new |
+| FO-35 | 6 | HIGH | O6, O7 and O8: the org number, channel events and conversation steps | `ai_studio.md` | FO-57, `WORKFLOW_UNATTENDED_ORGS` | 1511 (reuse), O7 and O8 new |
 | FO-36 | 6 | HIGH | CRM-M11 and O16: consent and its purposes, before the intake | `crm_conversational.md`, `ai_studio.md` | FO-35 | 1439, 2420 (reuse) |
 | FO-37 | 6 | HIGH | Coexistence on an org number, and the bot pause on a staff echo (FO-G8) | `whatsapp_bots.md` | FO-34 | new |
 | FO-38 | 6 | HIGH | Form-style intake: no model reads a restricted answer (FO-G9) | `ai_studio.md`, beside O8 | FO-8, FO-35 | new |
@@ -490,8 +493,9 @@ Each question has a recommendation. The owner answers on task 4414 or in chat.
 | FO-54 | 8 | HIGH | CH-TEAM-6: the Slack app, installed for an org by OAuth, mentions in, posts out, and the channel policy | `whatsapp_assistant_channel.md` §19 | FO-43, FO-44 | 2447 (reuse) |
 | FO-55 | 8 | HIGH | The Teams app: the bot registration, and an install for an org with one admin consent, kept in `integration_connections` (FO-G15) | `whatsapp_assistant_channel.md` §19 | FO-43 | new |
 | FO-56 | 8 | HIGH | Teams: mentions in, posts out through `channel.post`, and the channel policy | `whatsapp_assistant_channel.md` §19 | FO-55, FO-44 | new |
+| FO-57 | 5 | HIGH | B6: the writes of a run with no viewer, as the `run_as` member of the install, cut down to its `uses` | `ai_studio.md` B6 | B6a (built dark) | new (B6a was task 1413) |
 
-**Ids and rungs.** FO-54 to FO-56 joined after quote 7. Their ids are not in rung order.
+**Ids and rungs.** FO-54 to FO-57 joined late. Their ids are not in rung order.
 
 **The demo tasks.** The orchestrator makes one demo task for each rung, with the title `Front office · Rung N demo · <what the owner can do>` and the tag `Demo` (`orchestration_playbook.md` §6d).
 

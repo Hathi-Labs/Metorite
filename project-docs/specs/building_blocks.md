@@ -143,7 +143,7 @@ A preset is a set of packages, settings, templates and setup items. It is data, 
 
 | Preset | What it turns on | State |
 |---|---|---|
-| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM, and the patient record of K9: restricted fields and files, signed notes and a patient copy (D241, D202.8). `front_office_apps.md` (WS-FO) plans it | P 2676, 2651, 2412, 1417 |
+| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM, and the patient record of K9: restricted fields and files, signed notes and a patient copy (D241, D202.8). `front_office_apps.md` (WS-FO) plans it | P 2676, 2651, 1417 |
 | **Manufacturer** | Inventory, procurement and MRP-lite apps, a deliveries project for won deals, AMC renewals | P Studio K3, K4. P 2783, 2754 |
 | **Agency** | Projects with phases, time as a typed field (D197.3), deal to project, client knowledge spaces | P 2755, 2716 |
 | **Installer** | Field visits app, site photos, a job hand-off from a won deal, warranty fields on a deal | P Studio §3.6 example, P 2368, 2783 |
