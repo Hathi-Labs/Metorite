@@ -92,6 +92,31 @@ def test_the_answer_puts_the_clause_on_each_alias() -> None:
     assert "rev" not in sql and "pm_task_links" not in sql and "reporters" not in sql
 
 
+#: The pointers of the answer walk before SF-4b (task 4415), as text.
+_EDGES_BEFORE_SF4B = (
+    "edges (child, parent) AS ("
+    "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
+    "WHERE t.organization_id = CAST(:vis_org AS uuid) "
+    "AND t.merged_into_task_id IS NOT NULL "
+    "UNION ALL "
+    "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
+    "JOIN pm_tasks t ON t.id = i.task_id "
+    "WHERE i.organization_id = CAST(:vis_org AS uuid) AND i.status = 'duplicate' "
+    "AND i.duplicate_of_task_id IS NOT NULL AND t.archived_at IS NOT NULL "
+    "AND t.merged_into_task_id IS NULL)"
+)
+
+
+def test_the_answer_walk_reads_the_same_pointers_as_before_sf4b() -> None:
+    """SF-4b moved the count out. The pointers of the walk keep their text,
+    and ``MATERIALIZED`` keeps the plan: one scan for each statement, as when
+    two parts of the statement read ``edges``. No ``duplicates`` link."""
+    expected = _EDGES_BEFORE_SF4B.replace(
+        "edges (child, parent) AS (", "edges (child, parent) AS MATERIALIZED (", 1)
+    assert expected == similar._EDGES_SQL
+    assert similar.hydrate_sql(_vis()).count(similar._EDGES_SQL) == 1
+
+
 def test_an_agent_reads_no_task_in_triage_in_any_statement() -> None:
     """D11: each layer and each step of the answer leave out a task in triage
     for an outside agent, and a member keeps it. Mutation: drop one

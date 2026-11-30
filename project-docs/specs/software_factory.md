@@ -604,11 +604,23 @@ With no rows, the rail looks and acts as it did before.
 **Privacy of the count (owner ruling, 2026-11-30, "visible only"):** each
 "N reports" count holds only the reports that the reader can open. A report
 from an item that the reader cannot see does not count, and the walk does not
-go on behind it. So the count cannot tell a reader that a hidden item exists
-(D12). The "Reported again" row keeps the reporter's label and stores no
-number, because each reader has their own count. The `links` list of the same
-read also shows only the tasks that the reader can see. SF-4b (task 4415)
-built this.
+go on behind it. So the number gives no data about a hidden item (D12). The
+`links` list of the same read also shows only the tasks that the reader can
+see. SF-4b (task 4415) built this.
+
+**What the timeline still shows:** each attach writes one "Reported again"
+row on the bug. The row stays when the reader cannot open the item. It holds
+the reporter's label and no number. So a reader of the bug can see that a
+report exists, and who reported it. The reader cannot open the item, and the
+row holds no id, no title and no `source_ref` of it. The owner's ruling keeps
+this row and its label.
+
+**Cost of the count:** each step of the walk reads only the rows that point
+at the task of that step. `idx_pm_tasks_merged_into` serves the merges, and
+`idx_pm_task_links_target_task_id` serves the links. No index holds
+`pm_intake.duplicate_of_task_id`. So the statement reads the duplicate
+rulings of the organization once, through `idx_pm_intake_status`, and each
+step reads that set.
 
 **Verify:**
 

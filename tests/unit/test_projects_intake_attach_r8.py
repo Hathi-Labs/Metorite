@@ -54,6 +54,9 @@ not a pass.
   ``test_a_pin_hides_a_report_and_the_walk_behind_it`` go red.
 * M6. ``R``: ``report_counts_sql`` drops the link arm.
   ``test_search_relations_and_attach_give_one_count`` goes red.
+* M7. ``R``: the link arm of a step reads the links of the org and not
+  ``l.target_task_id = v.id``. ``test_no_step_of_the_count_scans_every_link``
+  goes red.
 """
 from __future__ import annotations
 
@@ -586,3 +589,27 @@ class TestTheAttachOnARealDatabase:
         assert (await _search(live, ref, signed="read")).get(bug) == 4
         assert await _relations_count(live, bug, signed="sf4b_pinned") == 2
         assert (await _search(live, ref, signed="sf4b_pinned")).get(bug) == 2
+
+    async def test_no_step_of_the_count_scans_every_link(self, live):
+        """SF-4b fix round (P2-1). The relations read runs on each open of a
+        task, so the count must cost by the reports, not by the org. With
+        sequential scans off, the planner still takes an index for the link
+        arm and the merge arm of a step. Only a plan that has no index path
+        keeps a Seq Scan then, so the test does not hang on the size or the
+        statistics of the tables. EXPLAIN plans the statement and runs nothing."""
+        from gateway.routes.projects.core import Visibility
+        from gateway.routes.projects.relations import REPORT_HOPS, report_counts_sql
+
+        vis = Visibility(unrestricted=False, email=w.MEMBER, groups=("org",),
+                         organization_id=live.org)
+        bug = _bug(live, "sf4b explain")
+        with live.admin.begin() as c:
+            c.execute(text("SET LOCAL enable_seqscan = off"))
+            plan = "\n".join(str(r[0]) for r in c.execute(
+                text("EXPLAIN " + report_counts_sql(vis)),
+                {**vis.params, "report_ids": [bug], "report_hops": REPORT_HOPS}))
+
+        assert "Seq Scan on pm_task_links" not in plan, plan
+        assert "idx_pm_task_links_target_task_id" in plan, plan
+        assert "idx_pm_tasks_merged_into" in plan, plan
+

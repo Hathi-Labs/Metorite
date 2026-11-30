@@ -371,16 +371,12 @@ def _is_uuid(value: Any) -> bool:
 #: number, so the redirect of SF-2 and the count walk the same distance.
 REPORT_HOPS = 5
 
-#: WS-SF SF-2 (`software_factory.md` §3.2). The two POINTERS of the org. A
-#: merged task points at its target. A capture that a person ruled a
-#: duplicate, and that no merge moved, points at its original. SF-2 follows
-#: these pointers to the task of an answer. The partial index of the merge
-#: (`idx_pm_tasks_merged_into`) and `idx_pm_intake_status` serve the arms.
-POINTER_EDGES_SQL = (
-    "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
-    "WHERE t.organization_id = CAST(:vis_org AS uuid) "
-    "AND t.merged_into_task_id IS NOT NULL "
-    "UNION "
+#: The duplicate rulings of the org: a capture that a person ruled a
+#: duplicate, and that no merge moved, points at its original. ⚠️ No index
+#: holds `pm_intake.duplicate_of_task_id`. `idx_pm_intake_status` serves
+#: `status = 'duplicate'`, so this arm reads each duplicate ruling once for
+#: each statement, and never each task of the org.
+_RULING_EDGES_SQL = (
     "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
     "JOIN pm_tasks t ON t.id = i.task_id "
     "WHERE i.organization_id = CAST(:vis_org AS uuid) AND i.status = 'duplicate' "
@@ -388,30 +384,43 @@ POINTER_EDGES_SQL = (
     "AND t.merged_into_task_id IS NULL"
 )
 
-#: WS-SF SF-4b (`software_factory.md` §3.4). The `duplicates` links of the
-#: org: a report link runs from the repeat (`source_task_id`) to the known bug
-#: (`target_task_id`). A link is a report, never a pointer: it joins the
-#: count, and SF-2 never follows it to another task.
-_REPORT_LINK_EDGES_SQL = (
-    "SELECT l.source_task_id, l.target_task_id FROM pm_task_links l "
-    "WHERE l.organization_id = CAST(:vis_org AS uuid) "
-    "AND l.link_type = 'duplicates'"
+#: WS-SF SF-2 (`software_factory.md` §3.2). The two POINTERS of the org. A
+#: merged task points at its target, and a ruled capture at its original.
+#: SF-2 follows these pointers to the task of an answer. The two arms never
+#: hold one child, so `UNION ALL` gives the rows that `UNION` gives. The
+#: partial index of the merge (`idx_pm_tasks_merged_into`) and
+#: `idx_pm_intake_status` serve the arms.
+POINTER_EDGES_SQL = (
+    "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
+    "WHERE t.organization_id = CAST(:vis_org AS uuid) "
+    "AND t.merged_into_task_id IS NOT NULL "
+    f"UNION ALL {_RULING_EDGES_SQL}"
 )
 
 
 def report_counts_sql(vis: Any) -> str:
     """The one statement of the report count (SF-4b, owner ruling 2026-11-30).
 
-    ``edges`` is the union of the merges, the duplicate rulings and the
-    ``duplicates`` links. ``UNION``, so one task with two edges to one parent
-    is one edge. ``rev`` walks the edges back from each root, at most
-    :data:`REPORT_HOPS` steps. The visibility clause of the reader binds the
-    root and EACH step (``c``), so a task that the reader cannot open is not
-    counted, and the walk does not go on behind it. ``UNION`` and the step cap
-    both end a walk on a cycle of links. Each arm binds the org itself."""
+    ``rev`` starts at the ids and walks back, at most :data:`REPORT_HOPS`
+    steps. Each step reads only the rows that point AT the task of the step,
+    one arm for each kind of edge (the LATERAL ``e``):
+
+    * a merge: ``idx_pm_tasks_merged_into`` on ``merged_into_task_id``;
+    * a ``duplicates`` link, from the repeat (``source_task_id``) to the bug
+      (``target_task_id``): ``idx_pm_task_links_target_task_id``;
+    * a duplicate ruling: no index holds the pointer, so ``rulings`` reads the
+      duplicate rulings of the org ONCE (``MATERIALIZED``), and each step
+      reads that small set.
+
+    So the cost follows the reports, not the tasks or the links of the org. A
+    link is a report, never a pointer: SF-2 never follows it to an answer.
+    The visibility clause of the reader binds the root (``r``) and EACH step
+    (``c``), so a task that the reader cannot open is not counted, and the
+    walk does not go on behind it. ``UNION`` and the step cap both end a walk
+    on a cycle of links. Each arm binds the org itself."""
     return (
-        "WITH RECURSIVE edges (child, parent) AS ("
-        f"{POINTER_EDGES_SQL} UNION {_REPORT_LINK_EDGES_SQL}), "
+        "WITH RECURSIVE rulings (child, parent) AS MATERIALIZED ("
+        f"{_RULING_EDGES_SQL}), "
         "rev (root, id, depth) AS ("
         "SELECT r.id, r.id, 0 FROM pm_tasks r "
         "WHERE r.id = ANY(CAST(:report_ids AS uuid[])) "
@@ -419,7 +428,17 @@ def report_counts_sql(vis: Any) -> str:
         f"AND {task_visibility_clause(vis, 'r')} "
         "UNION "
         "SELECT v.root, c.id, v.depth + 1 FROM rev v "
-        "JOIN edges e ON e.parent = v.id "
+        "CROSS JOIN LATERAL ("
+        "SELECT m.id FROM pm_tasks m "
+        "WHERE m.merged_into_task_id = v.id AND m.merged_into_task_id IS NOT NULL "
+        "AND m.organization_id = CAST(:vis_org AS uuid) "
+        "UNION ALL "
+        "SELECT l.source_task_id FROM pm_task_links l "
+        "WHERE l.target_task_id = v.id AND l.link_type = 'duplicates' "
+        "AND l.organization_id = CAST(:vis_org AS uuid) "
+        "UNION ALL "
+        "SELECT ru.child FROM rulings ru WHERE ru.parent = v.id"
+        ") e (child) "
         "JOIN pm_tasks c ON c.id = e.child "
         "WHERE v.depth < :report_hops "
         f"AND {task_visibility_clause(vis, 'c')}) "

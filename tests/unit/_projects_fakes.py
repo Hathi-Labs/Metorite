@@ -1455,7 +1455,7 @@ class FakeProjectsDB:
             return by_project or (assignee_escape and me in self._assignees_of(tid))
 
         edges: set[tuple[str, str]] = set()
-        if "t.merged_into_task_id IS NOT NULL" in statement:
+        if "m.merged_into_task_id = v.id" in statement:
             edges |= {(tid, str(t["merged_into_task_id"])) for tid, t in tasks.items()
                       if t.get("merged_into_task_id") is not None and same_org(t)}
         if "i.status = 'duplicate'" in statement:
@@ -1467,7 +1467,7 @@ class FakeProjectsDB:
                         and task.get("archived_at") is not None
                         and task.get("merged_into_task_id") is None):
                     edges.add((str(wrap["task_id"]), str(wrap["duplicate_of_task_id"])))
-        if "l.link_type = 'duplicates'" in statement:
+        if "l.target_task_id = v.id AND l.link_type = 'duplicates'" in statement:
             for link in self.rows("pm_task_links"):
                 if link.get("link_type") == "duplicates" and same_org(link):
                     edges.add((str(link["source_task_id"]), str(link["target_task_id"])))

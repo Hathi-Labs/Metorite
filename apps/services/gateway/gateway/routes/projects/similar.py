@@ -285,7 +285,10 @@ def lexical_sql(vis: Any, words: Sequence[str]) -> str:
 #: The pointers of the org, read once for each statement: the merges and the
 #: duplicate rulings of ``relations.POINTER_EDGES_SQL``. No ``duplicates``
 #: link: a link joins the report count, never the walk to an answer.
-_EDGES_SQL = f"edges (child, parent) AS ({POINTER_EDGES_SQL})"
+#: ``MATERIALIZED``: ``hop`` is now the one reader of ``edges``. Before SF-4b,
+#: ``rev`` read it too, so Postgres materialized it once. This keeps that
+#: plan, and Postgres does not fold the scan into each step of ``hop``.
+_EDGES_SQL = f"edges (child, parent) AS MATERIALIZED ({POINTER_EDGES_SQL})"
 
 
 def hydrate_sql(vis: Any) -> str:

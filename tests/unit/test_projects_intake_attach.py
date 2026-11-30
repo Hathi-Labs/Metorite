@@ -486,12 +486,24 @@ def test_the_count_binds_each_step_and_each_arm() -> None:
     sql = pm_relations.report_counts_sql(vis)
     for alias in ("r", "c"):
         assert f"({alias}.organization_id = CAST(:vis_org AS uuid) AND ({alias}.project_id IN (" in sql
-    for arm in ("t.organization_id = CAST(:vis_org AS uuid)",
+    for arm in ("m.organization_id = CAST(:vis_org AS uuid)",
                 "i.organization_id = CAST(:vis_org AS uuid)",
                 "l.organization_id = CAST(:vis_org AS uuid)"):
         assert arm in sql, arm
-    assert "UNION ALL" not in sql
+    # The walk itself is UNION, so a cycle ends. The arms of one step are
+    # UNION ALL: the DISTINCT of the count takes a task once.
+    assert "SELECT v.root, c.id, v.depth + 1 FROM rev v" in sql
+    assert sql.split("FROM pm_tasks r ", 1)[1].split("SELECT v.root", 1)[0].rstrip().endswith(
+        "UNION")
+    assert "count(DISTINCT id)" in sql
     assert "v.depth < :report_hops" in sql
+    # P2-1. Each step reads only the rows that point AT the task of the
+    # step, on the indexed column. No arm of a step reads the whole org.
+    assert "m.merged_into_task_id = v.id" in sql
+    assert "l.target_task_id = v.id AND l.link_type = 'duplicates'" in sql
+    assert "ru.parent = v.id" in sql
+    assert "rulings (child, parent) AS MATERIALIZED (" in sql
+    assert "edges" not in sql
     assert pm_relations.REPORT_HOPS == similar.MAX_HOPS == 5
     # The ruling arm keeps its conditions.
     assert "i.status = 'duplicate'" in sql and "t.archived_at IS NOT NULL" in sql
