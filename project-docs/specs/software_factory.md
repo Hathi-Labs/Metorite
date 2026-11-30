@@ -506,6 +506,44 @@ The assistant captures it, runs the verdict and draws one card with Accept and
 Dismiss. These call the same act as the rail. An agent gets the same verdict
 over the MCP.
 
+The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
+name only a route that is on main. `test_projects_chat_coverage.py` and
+`test_mcp_edge_coverage.py` refuse a row for a missing route.
+
+**The similar-search doors are in SF-2 (task 4308).** SF-2 ships the route GET
+/projects/search/similar, the chat tool `find_similar_tasks` (pack
+`projects-reminders`) and the MCP tool `find_similar_tasks`. SF-5 builds none
+of them.
+
+**SF-5b: the verdict card (task 4385).** It starts when SF-3b and SF-4 merge.
+
+- The chat tool `check_known_bug` captures the text through `capture_intake`,
+  reads the stored verdict, and shows one held `_confirm` card. Accept calls the
+  Accept route of SF-4. Dismiss calls the Dismiss route of SF-4. The card is
+  "needs the member" (`projects_ai_chat.md` §24.2), never a second answer card.
+- The MCP tool `triage_verdict` reads the same stored verdict.
+- It reads the stored verdict through one route over `read_triage_finding`
+  (§3.3b). §3.3b ships the read and the flag `TRIAGE_VERDICT_ORGS`, and no
+  route. SF-4 adds the one GET route, because the Triage rail needs it first.
+  SF-5b's chat tool and MCP tool name that route, so no second route exists.
+- It needs the Accept and Dismiss routes of SF-4, with the F3 row of the new
+  `intakeApi` method in `manifest.UI_ACTIONS`
+  (`tests/unit/test_projects_ui_actions.py`).
+- Done when the scripted case passes, the vitest of the card passes, and the F3
+  row maps the SF-4 method to `check_known_bug`.
+- The owner preview of the card gates the flip of its flag (D218). The captures
+  show the duplicate verdict and the new verdict. Each is in `/chat` and in the
+  Projects rail chat, in dark and light, at 1440 and 390 px.
+
+**Fences.** Run them for SF-5b:
+
+    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py -q
+    cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts src/lib/chatCardConformance.test.ts src/lib/cardFields.test.ts
+
+**Gates.** The build is AGENT-SAFE. Each flag flip is OWNER-GATE after the owner
+preview. A live model sweep on the production Router spends credits, so it is an
+OWNER-GATE too.
+
 ### 3.3b The stored verdict in the shared findings store (SF-3b, task 4384)
 
 **Status: SPEC READY, not built (2026-11-30). HIGH: a migration, a new table
@@ -1231,7 +1269,8 @@ the gaps as "not found", not "does not exist".
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-3b | F1 | The ALN findings store, with the stored verdict | HIGH | 4384 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
-| SF-5 | F1 | "Is this a known bug?" in chat and over the MCP | STANDARD | 4311 |
+| SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
+| SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-8 | F2 | Write-back to the issue | HIGH | 4315 |

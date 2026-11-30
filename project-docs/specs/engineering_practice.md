@@ -1266,6 +1266,11 @@ lane-land reads it):
   commit (`gh pr view N --json commits`), and its checks (`gh pr checks N`),
   read with the newest-row rule of `PY_CHECKS` in `merge_bot.sh` and its
   list of required checks.
+- For each PR that the list gives as `mergeable` `UNKNOWN` (LBB-3a2, task
+  4408): `gh pr view N --json mergeable`, at most two reads, 5 s apart
+  (`LANDING_SWEEPER_UNKNOWN_WAIT_S`). GitHub computes the state lazily, so the
+  list says `UNKNOWN` for a PR that nobody opened. A failed read counts as
+  `UNKNOWN`.
 - The box queues: `~/lanes/merge-bot-queue.tsv`, its result log
   `~/lanes/merge-bot.log`, and `~/lanes/merge-queue.tsv`.
 - Its clone: each run fetches `main` and `refs/pull/N/head` for each PR that
@@ -1274,11 +1279,15 @@ lane-land reads it):
 - `scripts/release_freeze.sh` (exit 75 means a freeze window).
 
 **The rules, first match wins.**
-1. `SKIP`: the author is `ishaanpilar`; the head branch starts with `ishaan-`
-   or `auto-revert/`, or matches `PROTECTED_HEAD_RE` of `merge_bot.sh`; a
-   draft; a base other than `main`; a fork; the head is the base of another
-   open PR; `mergeable` is `UNKNOWN`; or the last commit is less than 24 hours
-   old ("pushed" in rule 3 means the `committedDate` of the last commit).
+1. `SKIP`, when one of these is true:
+   - The author is `ishaanpilar`.
+   - The head branch starts with `ishaan-` or `auto-revert/`, or matches
+     `PROTECTED_HEAD_RE` of `merge_bot.sh`.
+   - The PR is a draft, has a base other than `main`, or comes from a fork.
+   - The head is the base of another open PR.
+   - `mergeable` is still `UNKNOWN` after the two reads above.
+   - The last commit is less than 24 hours old. "Pushed" in rule 3 means the
+     `committedDate` of the last commit.
 2. `WAIT`: the PR is held by a merger. That is one of these:
    - its hand-overs in `~/lanes/merge-bot-queue.tsv` outnumber its DONE and
      BACK lines in `~/lanes/merge-bot.log`, and it has no DONE (the count rule
