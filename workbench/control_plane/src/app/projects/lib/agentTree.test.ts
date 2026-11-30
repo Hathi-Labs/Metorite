@@ -19,6 +19,7 @@ import { type SubRow, buildLensModel } from "./agentLenses";
 import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
 import { type ProgramFact, factText, programStrip, scaleFacts } from "./agentProgram";
 import { CARDS_MAX, NEW_VIEW } from "./agentScale";
+import { DEFAULT_BY_MACHINE } from "./agentMapLayout";
 import {
   FOLDED_TREE,
   NO_MACHINE_WORD,
@@ -90,9 +91,10 @@ const SUBS = new Map<string, SubRow[]>([
 ]);
 
 /**
- * The options of the map with "Group by machine" ON (AMR-20), so the tests of
- * the machine level of AMR-7 keep their meaning. A test that gives its own
- * `whole` draws the default: no machine level. `flatOptions` is the default.
+ * The options of the map with "Group by machine" ON, the default of the view
+ * (AMR-20d, `DEFAULT_BY_MACHINE`). A test that gives its own `whole` with no
+ * `byMachine` draws no machine level, as the switch OFF does. `flatOptions` is
+ * the switch OFF.
  */
 const options = (over: Partial<GraphOptions> = {}, folds: TreeFolds = OPEN_TREE): GraphOptions => ({
   ...NEW_VIEW,
@@ -108,7 +110,7 @@ const options = (over: Partial<GraphOptions> = {}, folds: TreeFolds = OPEN_TREE)
 const flatOptions = (folds: TreeFolds = OPEN_TREE): GraphOptions => options({ whole: { folds, subs: SUBS } });
 /** The tree with "Group by machine" ON. */
 const tree = wholeTree(model, { person: "", byMachine: true });
-/** AMR-20: the default tree, with no machine level. */
+/** AMR-20: the tree with the switch OFF, with no machine level. */
 const flat = wholeTree(model, { person: "" });
 const ids = (g: Graph) => new Set(g.nodes.map((n) => n.id));
 const node = (g: Graph, id: string) => g.nodes.find((n) => n.id === id);
@@ -604,9 +606,9 @@ describe("the phone outline reads the rollup of the canvas (AMR-7)", () => {
   });
 });
 
-describe("AMR-20: no machine level by default (task 4374)", () => {
+describe("AMR-20: no machine level with Group by machine off (task 4374)", () => {
   const ana = flat.people.find((p) => p.person === ANA)!;
-  it("builds the default tree with no machine level", () => {
+  it("builds the tree with no machine level when the switch is off", () => {
     expect(flat.byMachine).toBe(false);
     expect(tree.byMachine).toBe(true);
     // Person > orchestrator > agent: the units keep the order of the map, with no machine between.
@@ -710,6 +712,10 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
     expect(kind(g, "machine").length).toBeGreaterThan(0);
     expect(kind(g, "machine").every((m) => m.folded)).toBe(true);
     expect(cards(g)).toEqual([]);
+    // AMR-20d: with the switch on, the default, the click keeps it on and opens to the machines.
+    const on = openToLevel(model, { person: "", byMachine: DEFAULT_BY_MACHINE }, "machines");
+    expect(on.byMachine).toBe(true);
+    expect(on.folds).toEqual(next.folds);
     // Every other level keeps the switch as it is.
     expect(openToLevel(model, { person: "" }, "orchestrators").byMachine).toBe(false);
     expect(openToLevel(model, { person: "", byMachine: true }, "agents").byMachine).toBe(true);
@@ -720,7 +726,7 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
     const folds = toggleFold(OPEN_TREE, tree, server, false);
     expect([...pruneFolds(folds, treeFoldIds(model), 10).flip]).toEqual([server]);
   });
-  it("gives the phone outline no machine row by default", () => {
+  it("gives the phone outline no machine row with the switch off", () => {
     const rows = outlineRows(flat, OPEN_TREE, { subs: SUBS });
     expect(rows.some((r) => r.kind === "machine")).toBe(false);
     const ben = rows.filter((r) => r.id.includes("b-") || r.id.includes(BEN)).map((r) => `${r.depth}:${r.kind}:${r.id}`);
@@ -734,8 +740,8 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
       "3:sub:u:b-2:b-2-c2",
     ]);
     expect(rows.find((r) => r.id === "s:lone")!.depth).toBe(1);
-    // With the switch on, the machine row comes back.
-    expect(outlineRows(tree, OPEN_TREE, { subs: SUBS }).some((r) => r.kind === "machine")).toBe(true);
+    // AMR-20d: with the switch on, the default, the outline has the machine rows.
+    expect(outlineRows(wholeTree(model, { person: "", byMachine: DEFAULT_BY_MACHINE }), OPEN_TREE, { subs: SUBS }).some((r) => r.kind === "machine")).toBe(true);
   });
 });
 
@@ -816,8 +822,11 @@ describe("no tree line passes behind a card (AMR-20 review P2-2)", () => {
     new Map(),
     { email: ANA },
   );
+  it("runs each line fence on the default of the view, the machine level (AMR-20d)", () => {
+    expect(DEFAULT_BY_MACHINE).toBe(true);
+  });
   for (const byMachine of [false, true]) {
-    it(`draws no tree line across a node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+    it(`draws no tree line across a node ${byMachine ? "with the machine level, the default (AMR-20d)" : "with Group by machine off"}`, () => {
       const g = layoutGraph(fleet, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine } }));
       expect(cards(g)).toEqual(expect.arrayContaining(["boss", "solo", "kid", "lone", "ctx-lane", "b-solo"]));
       expect(node(g, "c:ctx")).toBeDefined();
@@ -880,7 +889,7 @@ describe("no tree, dispatch or context line passes behind a card (AMR-20 review)
   );
   const kidRows = new Map<string, SubRow[]>([["kid", rows(2, "kid")]]);
   for (const byMachine of [false, true]) {
-    it(`draws each line of the baton case clear of every node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+    it(`draws each line of the baton case clear of every node ${byMachine ? "with the machine level, the default (AMR-20d)" : "with Group by machine off"}`, () => {
       const g = layoutGraph(
         baton,
         options({ whole: { folds: OPEN_TREE, subs: kidRows, byMachine }, rail: { board: batonBoard(baton.sessions, NOW), picked: null } }),
@@ -901,7 +910,7 @@ describe("no tree, dispatch or context line passes behind a card (AMR-20 review)
       expect(pe.route).toBeDefined();
       expect(nearBoxes(pe.route!.points, others, CLEAR)).toEqual([]);
     });
-    it(`draws each line of the other whole-map fixtures clear of every node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+    it(`draws each line of the other whole-map fixtures clear of every node ${byMachine ? "with the machine level, the default (AMR-20d)" : "with Group by machine off"}`, () => {
       expect(lineCrossings(layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: SUBS, byMachine } })))).toEqual([]);
     });
   }

@@ -1070,7 +1070,7 @@ describe("groupMachines (AMR-7): the one machine grouping", () => {
   });
 });
 
-describe("AMR-20: the Agents map drops the machine level by default (task 4374)", () => {
+describe("AMR-20 and AMR-20d: the machine level of the Agents map (tasks 4374, 4597)", () => {
   const map = parseAgentMap({
     sessions: [
       { id: "o", person: "p", name: "orch", client: "C", state: "working", host: "Ingenuity", host_kind: "computer", host_source: "reported" },
@@ -1085,7 +1085,7 @@ describe("AMR-20: the Agents map drops the machine level by default (task 4374)"
   })!;
   const model = buildLensModel(map, new Map(), { email: "p" });
   const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
-  it("draws no machine node on the whole map by default, and today's machine level with Group by machine", () => {
+  it("draws no machine node with Group by machine off, and the machine level with it on, the default (AMR-20d)", () => {
     const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
     expect(plain.nodes.some((n) => n.kind === "machine")).toBe(false);
     expect(wholeTree(model, { person: "" }).byMachine).toBe(false);

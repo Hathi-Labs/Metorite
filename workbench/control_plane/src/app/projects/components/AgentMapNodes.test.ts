@@ -16,7 +16,8 @@ import { AgentDetails, machineSelection, selectionNodeId, selectionTitle } from 
 import { MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
 import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
 import { GRAPH_H, GRAPH_W, labelWidth } from "../lib/agentGraph";
-import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
+import { FOLDED_TREE, NO_MACHINE_HINT, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
+import { DEFAULT_BY_MACHINE } from "../lib/agentMapLayout";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const model = buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" });
@@ -278,8 +279,31 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
   const named = m.sessions.find((x) => x.host === "metorite-home")!;
   const plain = m.sessions.find((x) => !x.host)!;
   const cardOf = (id: string) => g.nodes.find((n) => n.id === `s:${id}`)!;
-  it("draws no machine node by default", () => {
+  it("draws the machine node by default (AMR-20d), and none with Group by machine off", () => {
+    expect(DEFAULT_BY_MACHINE).toBe(true);
+    const byDefault = layoutGraph(m, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: DEFAULT_BY_MACHINE } });
+    const machines = byDefault.nodes.filter((n): n is Extract<GraphNode, { kind: "machine" }> => n.kind === "machine");
+    expect(machines.map((n) => n.label)).toEqual(expect.arrayContaining(["metorite-home", NO_MACHINE_WORD]));
+    // Off, the host chip alone names the machine.
     expect(g.nodes.some((n) => n.kind === "machine")).toBe(false);
+  });
+  it("says how to fix 'Machine not named': the node tip and label, the chip tip and the machine card (AMR-20d)", () => {
+    const byDefault = layoutGraph(m, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
+    const node = (label: string) => byDefault.nodes.find((n) => n.kind === "machine" && n.label === label)!;
+    const none = renderToStaticMarkup(createElement(GraphCard, { data: data(node(NO_MACHINE_WORD)) }));
+    expect(none).toContain(`title="${NO_MACHINE_HINT}"`);
+    expect(none).toMatch(/aria-label="Machine Machine not named\.[^"]* These agents sent no machine name\./);
+    // A named machine gets no hint.
+    expect(renderToStaticMarkup(createElement(GraphCard, { data: data(node("metorite-home")) }))).not.toContain(NO_MACHINE_HINT);
+    // The host chip of a card with no host.
+    const chip = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(plain.id), { onMachine: () => {} }) }));
+    expect(chip).toContain(`title="${NO_MACHINE_WORD}. ${NO_MACHINE_HINT}"`);
+    expect(renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(named.id)) }))).not.toContain(NO_MACHINE_HINT);
+    // The machine card in the dock shows it as text, so a phone reads it with no hover.
+    const card = (selection: ReturnType<typeof machineSelection>) =>
+      renderToStaticMarkup(createElement(AgentDetails, { model: m, selection, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW }));
+    expect(card(machineSelection(plain))).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</p>`);
+    expect(card(machineSelection(named))).not.toContain(NO_MACHINE_HINT);
   });
   it("shows the host and the kind icon on the chip, and 'Machine not named' with no host", () => {
     const out = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(named.id), { onMachine: () => {} }) }));
@@ -353,7 +377,8 @@ describe("the host chip shows its whole text when the row has room (AMR-20 revie
     const plain = m.sessions.find((x) => !x.host)!;
     const out = renderToStaticMarkup(createElement(MachineChip, { session: plain, onOpen: () => {} }));
     expect(out).toContain("max-w-[75%]");
-    expect(out).toContain(`title="${NO_MACHINE_WORD}"`);
+    // AMR-20d: the tip keeps the whole name, then says how to fix it.
+    expect(out).toContain(`title="${NO_MACHINE_WORD}. ${NO_MACHINE_HINT}"`);
     expect(out).toContain(`aria-label="${machineChipLabel(NO_MACHINE_WORD)}"`);
   });
 });

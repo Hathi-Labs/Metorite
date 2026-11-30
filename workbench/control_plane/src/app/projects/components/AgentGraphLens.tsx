@@ -112,7 +112,7 @@ import {
 } from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
-import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
+import { NO_MACHINE_HINT, agentRollupParts, isNeedsYou, machineUnnamed, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
@@ -480,13 +480,17 @@ export function GraphCard({ data }: { data: NodeData }) {
     const kind = hostKindWord(node.place.kind);
     const source = hostSourceWord(node.place.source);
     const rollup = rollupText(node.sessions);
+    // AMR-20d: "Machine not named" says how to fix it, in its tip and its spoken label.
+    const hint = machineUnnamed(node.place) ? NO_MACHINE_HINT : undefined;
     return (
       <div className="relative h-full">
         <div
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.`}
+          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.${hint ? ` ${hint}` : ""}`}
+          title={hint}
+          data-agent-machine-hint={hint ? "" : undefined}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           data-agent-graph-machine={node.folded ? "folded" : "open"}

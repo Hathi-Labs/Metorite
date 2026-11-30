@@ -10,10 +10,12 @@
  * the find path. It draws nothing and it reads nothing, so a vitest proves
  * each rule (fence: `agentTree.test.ts`). `layoutGraph` places the tree.
  *
- * AMR-20 (task 4374): the tree draws no machine level by default. A line of
- * the tree means "who started whom", and a machine starts nothing. The host
- * chip on each card names its machine. "Group by machine" (`byMachine`) puts
- * the machine level back between the person and the orchestrator.
+ * AMR-20 (task 4374): with `byMachine` absent or false, the tree has no
+ * machine level. The host chip on each card names its machine. With
+ * `byMachine`, the machine level stands between the person and the
+ * orchestrator. AMR-20d (task 4597, owner, 2026-11-30): the view passes the
+ * choice of the member, which is ON by default (`DEFAULT_BY_MACHINE` in
+ * `agentMapLayout.ts`). So the map shows the machine level by default.
  *
  * ⚠️ The machine level reuses THE machine grouping (`groupMachines` in
  * `agentMap.ts`), the one of "Group by machine". It adds no second grouping.
@@ -46,6 +48,17 @@ export const TREE_ROOT_ID = "root";
 export const WHOLE_NODES_MAX = 1500;
 /** The words of a machine with no name. */
 export const NO_MACHINE_WORD = "Machine not named";
+/**
+ * AMR-20d (task 4597). How to fix "Machine not named", in plain words. The tip
+ * and the spoken label of its node, its machine card and its outline row show
+ * it. The MCP takes `host` on `claim_task` and `start_agent_run` today
+ * (`_CLAIM_INPUT` and `_START_INPUT` in `agent_edge/tools.py`).
+ */
+export const NO_MACHINE_HINT =
+  "These agents sent no machine name. To fix it, the agent sends its machine name as host when it calls claim_task.";
+
+/** AMR-20d. True for the machine of the sessions that sent no host name ("Machine not named"). */
+export const machineUnnamed = (place: { host?: string | null }): boolean => !(place.host ?? "").trim();
 
 export const machineNodeId = (person: string, key: string): string => `m:${person}|${key}`;
 /** The fold of the sub-agent and job rows of one session (AMR-6). The card id stays `s:<id>`. */
@@ -112,7 +125,10 @@ export interface TreeOptions {
   pin?: string | null;
   starts?: ReadonlyMap<string, number>;
   me?: string;
-  /** AMR-20: "Group by machine". Off by default: the tree has no machine level. */
+  /**
+   * AMR-20: "Group by machine". Absent or false: the tree has no machine level.
+   * AMR-20d: the view passes the member's choice, ON by default.
+   */
   byMachine?: boolean;
 }
 

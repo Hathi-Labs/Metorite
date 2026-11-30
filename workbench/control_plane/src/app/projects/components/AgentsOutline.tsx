@@ -5,9 +5,11 @@
  * `agent_coordination.md` §3.12.13 item 10).
  *
  * Reading this as: the whole map as an outline list, with the same levels as
- * the canvas (person, orchestrator, agent, sub-agent) and the same chevrons.
- * AMR-20 (task 4374): the machine row shows only with the switch "Group by
- * machine", which sits at the top, off by default. A tap on a chevron folds or opens that row in place. Shift and a
+ * the canvas (person, machine, orchestrator, agent, sub-agent) and the same
+ * chevrons. AMR-20d (task 4597): the machine row shows with the switch "Group
+ * by machine", which sits at the top, ON by default. A "Machine not named" row
+ * shows how to fix it as text (`NO_MACHINE_HINT`), because a phone has no
+ * hover. A tap on a chevron folds or opens that row in place. Shift and a
  * tap (a keyboard on a tablet) folds the whole branch. "Collapse all" and
  * "Expand all" sit at the top. A tap on an agent opens it in the bottom sheet.
  * Find opens the path to each match and dims the rest.
@@ -48,7 +50,17 @@ import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
 import { type LensSession, lensWord } from "../lib/agentLenses";
 import { GROUP_BY_MACHINE_LABEL } from "../lib/agentMap";
 import { hostKindIcon } from "../lib/agentPlace";
-import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, machinesTip, outlineRows, rollupText } from "../lib/agentTree";
+import {
+  type OutlineRow,
+  type TreeFolds,
+  type WholeTree,
+  NO_MACHINE_HINT,
+  agentRollupParts,
+  machineUnnamed,
+  machinesTip,
+  outlineRows,
+  rollupText,
+} from "../lib/agentTree";
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
@@ -176,11 +188,28 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
     );
   }
   if (row.kind === "machine") {
+    const icon = <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />;
+    const count = <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>;
+    if (!machineUnnamed(row.place)) {
+      return (
+        <>
+          {icon}
+          <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+          {count}
+        </>
+      );
+    }
+    // AMR-20d: "Machine not named" says how to fix it, as text under the name.
     return (
       <>
-        <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-        <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
-        <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>
+        {icon}
+        <span className="flex min-w-0 flex-col">
+          <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+          <span className="text-[11px] text-muted-foreground" data-agent-machine-hint="">
+            {NO_MACHINE_HINT}
+          </span>
+        </span>
+        {count}
       </>
     );
   }

@@ -25,7 +25,7 @@ import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { batonBoard } from "../lib/agentBaton";
 import { programStrip } from "../lib/agentProgram";
-import { wholeTree } from "../lib/agentTree";
+import { NO_MACHINE_HINT, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const lenses = (over: Partial<AgentLensesProps> = {}) =>
@@ -405,17 +405,32 @@ describe("the whole map (AMR-7)", () => {
     expect(out.split('data-agent-program="map"').length - 1).toBe(1);
     expect(lenses()).not.toContain("data-agent-program-scale");
   });
-  it("offers Group by machine under All only, off by default, and draws no machine node (AMR-20)", () => {
+  it("offers Group by machine under All only, ON by default, and draws the machine level (AMR-20d)", () => {
     const all = toolbar(lenses({ initialMode: "all" }));
-    expect(all).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Group by machine"/);
+    expect(all).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Group by machine"/);
     expect(toolbar(lenses())).not.toContain("Group by machine");
-    expect(lenses({ initialMode: "all" })).not.toContain("data-agent-graph-machine");
+    // A static render draws no node of the canvas, so List shows the tree of the canvas (`shape`).
+    expect(lenses({ initialMode: "all", initialLayout: "list" })).toContain('data-agent-outline-row="machine"');
+    // A choice of OFF draws no machine level.
+    const off = lenses({ initialMode: "all", initialByMachine: false });
+    expect(toolbar(off)).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"/);
+    expect(lenses({ initialMode: "all", initialLayout: "list", initialByMachine: false })).not.toContain('data-agent-outline-row="machine"');
+    // The canvas reads the same choice.
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("(whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed, byMachine } : null)");
   });
-  it("turns Group by machine on from 'N machines', and opens a host chip to its machine card (AMR-20)", () => {
+  it("says how to fix 'Machine not named' as text on the desktop List row (AMR-20d)", () => {
+    // The fleet sends no host, so each person has one "Machine not named" row.
+    const out = lenses({ initialMode: "all", initialLayout: "list" });
+    expect(out).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</span>`);
+    expect(NO_MACHINE_HINT).toContain("claim_task");
+  });
+  it("opens the map to the machine level from 'N machines', and turns the switch on when it is off (AMR-20d)", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     const scale = source.slice(source.indexOf("const onScale = useCallback"), source.indexOf("const scale = useMemo"));
     expect(scale).toContain("openToLevel(");
-    expect(scale).toContain("setByMachine(next.byMachine)");
+    // The click keeps its choice, as the switch does.
+    expect(scale).toContain("if (next.byMachine !== byMachine) pickByMachine(next.byMachine)");
     const chip = source.slice(source.indexOf("const onMachine = useCallback"), source.indexOf("/** Unfolds the way to a session"));
     expect(chip).toContain("setSelection(machineSelection(s))");
   });
@@ -446,9 +461,15 @@ describe("the phone outline (AMR-7 item 10)", () => {
     expect(out).toContain('data-agent-outline=""');
     expect(out).toContain('role="tree"');
     expect(out).toContain('data-agent-outline-row="person"');
-    // AMR-20: no machine row by default. The switch "Group by machine" sits at the top, off.
-    expect(out).not.toContain('data-agent-outline-row="machine"');
-    expect(out).toMatch(/data-agent-outline-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Group by machine"/);
+    // AMR-20d: the machine row by default. The switch "Group by machine" sits at the top, on.
+    expect(out).toContain('data-agent-outline-row="machine"');
+    expect(out).toMatch(/data-agent-outline-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Group by machine"/);
+    // A "Machine not named" row says how to fix it as text: a phone has no hover.
+    expect(out).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</span>`);
+    // A choice of OFF draws no machine row.
+    const off = lenses({ phone: true, initialMode: "all", initialByMachine: false });
+    expect(off).not.toContain('data-agent-outline-row="machine"');
+    expect(off).toMatch(/data-agent-outline-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"/);
     expect(out).toContain('data-agent-outline-row="orch"');
     expect(out).toContain("data-agent-outline-chevron");
     expect(out).toContain('aria-label="Collapse all"');
