@@ -27,7 +27,7 @@ const advice = (extra: Partial<MapAdvice> = {}): MapAdvice => ({
   subject: "ann@x.test",
   subject_label: "ann@x.test",
   reason: "One person holds 5 of the 5 open approvals of this project.",
-  action: "Route the approvals for this app to a second person.",
+  action: "Route the approvals for this project to a second person.",
   numbers: { held: 5, total: 5, share: 1 },
   tone: "neutral",
   ...extra,
@@ -49,7 +49,7 @@ describe("AMR-18: the suggestion chip", () => {
     expect(chips(scroll)).toBe(1);
     // After the groups.
     expect(wrap.indexOf('data-agent-advice=""')).toBeGreaterThan(wrap.lastIndexOf("data-agent-program-group"));
-    expect(map).toContain("Route the approvals for this app to a second person.");
+    expect(map).toContain("Route the approvals for this project to a second person.");
     expect(map).toContain("cc-control");
 
     const phone = strip({ advice: advice(), compact: true });
@@ -75,7 +75,7 @@ describe("AMR-18: the suggestion chip", () => {
 
   it("the popover holds the action and the numbers, and no start, assign or dispatch control", () => {
     const html = renderToStaticMarkup(createElement(AdviceBody, { advice: advice(), onDismiss: () => undefined }));
-    expect(html).toContain("Route the approvals for this app to a second person.");
+    expect(html).toContain("Route the approvals for this project to a second person.");
     expect(html).toContain("One person holds 5 of the 5 open approvals of this project.");
     expect(html).toContain("Held by one person");
     expect(html).toContain("Open approvals");

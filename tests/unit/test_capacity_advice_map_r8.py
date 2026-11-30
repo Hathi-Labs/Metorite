@@ -221,7 +221,7 @@ class TestTheAdviceOnTheMap:
             "subject": APPROVER,
             "subject_label": APPROVER,
             "reason": "One person holds 5 of the 5 open approvals of this project.",
-            "action": "Route the approvals for this app to a second person.",
+            "action": "Route the approvals for this project to a second person.",
             "numbers": {"held": 5, "total": 5, "share": 1.0},
             "tone": "neutral",
         }
