@@ -1,6 +1,6 @@
 ---
 slug: kit/team-setup
-version: 8
+version: 9
 title: Kit: set up a team of people and agents on one board
 summary: The concrete setup for several people who each run one or more agents on one Metorite board.
 audience: both
@@ -69,6 +69,13 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 5. Open the pull request. Put the url of the task in its body.
 6. Link the branch and the pull request with `add_task_reference`.
 7. Move the task to an in-progress status whose name says review. If the project has none, the task stays in progress. After the merge, move it to done.
+
+## Orchestrator and lanes
+
+- **One coordination run.** An orchestrator holds one run on a coordination task of its own. It keeps that run open while one of its lanes runs.
+- **Name the run in each hand-off.** The lane sends that run id as `dispatched_by` on each `claim_task` and each `start_agent_run`. The lane keeps the id in the header of its notes.
+- **Park, do not end.** Before a quiet stretch, post `waiting` on `agent`. Do not finish your run while a lane runs.
+- **A role.** The orchestrator sends `role: orchestrator` on its claim. A lane sends its own role: `builder`, `verifier`, `reviewer` or `merger`.
 
 ## Waits and heartbeats
 

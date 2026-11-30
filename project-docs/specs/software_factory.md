@@ -15,6 +15,8 @@ half of SF-10 (task 4318) is BUILT (§5.3). Nothing else in §3 to §8 is built.
 triage verdict in the shared findings store (§3.3b). Its build waits for PR
 3115 (SF-3) to merge.
 
+**SF-2b (task 4381) is BUILT, live with no flag (§3.2).**
+
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
 (software factory)") and the corrections (`1b47c079`).
@@ -358,10 +360,59 @@ caller holds the session. So the caller makes the vector first with
     eval "$(bash scripts/dev_db.sh --export)"
     uv run pytest tests/unit/test_similar_tasks.py tests/unit/test_similar_tasks_r8.py -rs
 
-**SF-2b (task 4381), not built.** The email capture already has a private
-`_find_similar_tasks` (`routes/tasks/capture_email.py`). It finds the same
-thread and a fuzzy title match. SF-2b moves that logic into the one read and
-makes the email capture call it. Then no second similarity check stays.
+**SF-2b (task 4381): BUILT, live with no flag.** The email capture had a
+private `_find_similar_tasks` in `routes/tasks/capture_email.py`. SF-2b
+moved that logic into `routes/projects/similar.py`, as
+`find_my_similar_tasks`. The capture preview and the reply-commitment detect
+route call it. `capture_email.py` keeps no similarity check.
+
+The rules of SF-2b:
+1. The read is the member's own lens. It reads `item_source()` only: the
+   open tasks of the member, of any type, not done and not in the trash.
+2. The thread hits come first. A thread hit is a task whose
+   `pm_tasks.origin` holds the same `thread_id`. The task of the email itself
+   is not a thread hit. The part gives at most 4 (`similar.MINE_MAX`), score
+   1.0. An empty thread id skips this part.
+3. Then the title hits. A title hit is an open task of the member that the
+   thread part did not give. Its title overlaps the draft title by 0.5 or
+   more (`MINE_TITLE_THRESHOLD`, a Jaccard of the words). The best come
+   first, at most 4. So one task shows once.
+4. A row holds the fields of `SimilarTaskModel` (`MINE_KEYS`). The reason is
+   `same-thread` or `similar-title` (`MINE_REASONS`). The UI reads it.
+5. The read has no flag. `SIMILAR_TASKS_ORGS` gates the company read only.
+   It makes no embed call, and it sends no SQL of its own.
+6. The company read `find_similar_tasks`, its route, its chat tool and its
+   MCP tool did not change.
+
+**Why a second function and not a mode of `find_similar_tasks`.** The
+company read sees each task that the member can open, and it ranks only Bug
+and Ticket tasks. The capture list sees only the member's own lens, of any
+type. A mode would change the scope of one of them. So the one module holds
+two reads, and one owner holds the similarity logic.
+
+**Known limits of SF-2b, kept as they were:**
+- The detect route sends an empty email id to exclude. So a thread task with
+  no `email_id` in its origin is not a thread hit on that route.
+- The title part does not exclude the task of the email itself. So the
+  preview of a captured email can show that task as `similar-title`, beside
+  `already_captured`. A thread task that the cap of 4 cut can show there too.
+- The title words are ASCII letters and digits. So a title in another script
+  gives no title hit.
+
+**Done when:** `tests/unit/test_capture_email_similar_parity.py` shows the
+same list as before the move. It passed on the code before the move, with
+no change. It pins these facts, with the flag off and on:
+- the thread hits come first, and the thread part leaves out the email itself
+- each part gives at most 4, and the floor is 0.5
+- a task in both parts shows once
+- an empty thread id and an empty title
+- no embed call
+
+The tests that pinned the private names moved to the new names.
+
+**Verify:**
+
+    uv run pytest tests/unit/test_capture_email_similar_parity.py tests/unit/test_my_tasks.py -rs
 
 ### 3.3 The triage verdict (SF-3, task 4309)
 
@@ -1288,7 +1339,7 @@ the gaps as "not found", not "does not exist".
 | SF-0 | F1 | This spec, D237, the INDEX and work-plan rows, the preset row | LOW | 4306 |
 | SF-1 | F1 | Tasks join the retrieval seam | HIGH | 4307 |
 | SF-2 | F1 | `find_similar_tasks` (BUILT, dark) | HIGH | 4308 |
-| SF-2b | F1 | The email capture calls `find_similar_tasks` | HIGH | 4381 |
+| SF-2b | F1 | The email capture calls the one read of similar tasks, `similar.find_my_similar_tasks` (BUILT, live) | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-3b | F1 | The ALN findings store, with the stored verdict | HIGH | 4384 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
@@ -1340,6 +1391,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | No second vector store: tasks use `pm_task_vectors` only, and only `task_vectors.py` names it | `test_no_second_vector_store_for_tasks` in `tests/unit/test_task_vectors.py` | Binds now |
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | `find_similar_tasks` filters by visibility in SQL in each layer and in its answer, embeds nothing for an agent and nothing with a session open, and its route is dark | `tests/unit/test_similar_tasks.py`, `tests/unit/test_similar_tasks_r8.py` | Binds now |
+| The similar list of the email capture reads the member's own lens, has no flag, makes no embed call and keeps its rows, order, reasons, scores and caps. `similar.py` is its one owner | `tests/unit/test_capture_email_similar_parity.py`, `test_the_similar_list_has_one_owner_and_the_model_keys` in `tests/unit/test_my_tasks.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
