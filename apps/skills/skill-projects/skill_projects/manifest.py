@@ -2121,6 +2121,9 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         "parameters": "G23", "signal": "G23", "waiting": "G23",
         # CIV-14b: the images of an outside agent's question, with the run tools.
         "attachment_ids": "G23",
+        # AP-16 (task 4346): the member that an outside agent's question names.
+        # The chat gets it with the run tools.
+        "for": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",
