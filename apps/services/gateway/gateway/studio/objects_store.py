@@ -2418,8 +2418,8 @@ RELATION_NAMES_CAP = 200
 
 
 async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_id: str,
-                        viewer: Viewer,
-                        only_keys: Collection[str] | None = None) -> dict[str, str | None]:
+                        viewer: Viewer, only_keys: Collection[str] | None = None,
+                        budget_s: float | None = None) -> dict[str, str | None]:
     """REL-R1. The title of each record in *ids* of the object *object_id* of
     the package *package_id*, as *viewer* may read it. The key is the id as the
     caller gave it. The value is None when the viewer may not read the record,
@@ -2432,7 +2432,12 @@ async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_
     read of the records. The view and the row rule are those of
     :func:`get_record`. A record with no title text is named by its id, as the
     client does. *only_keys* limits the fields to the keys that an installed
-    version declares (J2a), so its title key is the one of that version."""
+    version declares (J2a), so its title key is the one of that version.
+
+    The statements run in a SAVEPOINT under one deadline (:func:`_time_limit`),
+    as in :func:`query_records`. *budget_s* is a lower deadline in seconds. A
+    timeout raises ``query_timeout``, and a database error raises. Both roll
+    back the SAVEPOINT only, so the caller's transaction stays usable."""
     who = _check_viewer(viewer)
     oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
     wanted = list(dict.fromkeys(str(i) for i in ids))[:RELATION_NAMES_CAP]
@@ -2445,14 +2450,19 @@ async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_
             continue  # not a UUID: no record can have it, so no statement
     if not by_uuid:
         return out
-    view = await _view(db, oid, pid, who)
-    if view is None or not view.scope.reads:
-        return out
-    fields = [f for f in await _fields(db, oid) if only_keys is None or f.key in only_keys]
+    span = studio_query.TIMEOUT_MS / 1000
+    if budget_s is not None:
+        span = min(span, max(0.0, float(budget_s)))
+    async with _time_limit(db, _clock() + span) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None or not view.scope.reads:
+            return out
+        fields = [f for f in await _fields(timed, oid) if only_keys is None or f.key in only_keys]
+        binds: dict[str, Any] = {"oid": oid, "pid": pid, "rids": sorted(by_uuid)}
+        sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
+        rows = (await timed.execute(text(sql), binds)).all()
     key = title_key_of(fields)
-    binds: dict[str, Any] = {"oid": oid, "pid": pid, "rids": sorted(by_uuid)}
-    sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
-    for row in (await db.execute(text(sql), binds)).all():
+    for row in rows:
         rec = _record(row)
         if key is not None and key in view.hidden(rec.data):
             continue  # the viewer may not read the title: the same None

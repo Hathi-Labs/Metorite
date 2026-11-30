@@ -30,6 +30,11 @@ the id of another org give the same answer. A non-UUID gives None and no
 statement. The 200 first ids resolve and the rest give None. A viewer of an
 install whose version does not declare the target gets None for each id.
 
+**Fix round 1.** A name needs a declared ``get`` or ``list`` of the target in
+the manifest in effect, for the owner and for a viewer, as the door needs it.
+The cap of 200 is one for the whole page. A timeout or a database error in the
+names read gives None, and the session stays usable.
+
 **The mutations (R7).** Commit before each, and restore with git after.
 Each result was run on 2026-11-15.
 
@@ -45,6 +50,16 @@ Each result was run on 2026-11-15.
 * M5. ``_relation_names``: skip ``_installed_object`` on the target. The install
   test goes red.
 * M6. ``record_titles``: one statement for each id. The statement count test goes red.
+
+The mutations of fix round 1 have no run on a database yet. The hermetic file
+``test_studio_relation_names.py`` holds the same A/B for each, and each went red.
+
+* M7. ``_relation_names``: skip ``_reads_declared``. The owner test and the
+  install test go red.
+* M8. ``_target_titles``: catch ``ObjectStoreError`` only. The test of a failed
+  names read goes red, with an error out of the helper.
+* M9. ``_relation_names``: cap each target and not the page. The cap test of
+  the whole page goes red.
 """
 
 from __future__ import annotations
@@ -283,32 +298,143 @@ def test_r8_the_first_200_ids_resolve_and_the_rest_give_none(world) -> None:
     assert len(got) == 201 and len(_read_statements(seen)) == 1
 
 
-def test_r8_an_install_whose_version_does_not_declare_the_target_gets_none(world) -> None:
-    """The door helper, with an InstalledApp. The version declares `task` and
-    not `team`, so each id of the relation is None."""
-    async def go() -> Any:
-        def app(declares_team: bool) -> package_viewer.InstalledApp:
-            objects: list[dict[str, Any]] = [
-                {"name": "task", "fields": [{"key": "title", "type": "text"},
-                                             {"key": "team", "type": "relation", "to": "team"}]}]
-            if declares_team:
-                objects.append({"name": "team", "fields": [{"key": "name", "type": "text"}]})
-            return package_viewer.InstalledApp(id=world.pkg, version=1,
-                                               manifest={"objects": objects})
+#: The manifest of the owner in the door helper: a read of `team` is declared.
+_READS_TEAM: dict[str, Any] = {"actions": [{"id": "see", "uses": "object:team.list"}]}
+#: The same manifest with no read of `team`. The door refuses a read of it.
+_NO_TEAM_READ: dict[str, Any] = {"actions": [{"id": "peek", "uses": "object:task.get"}]}
 
+
+def _task_rec(world: Any, task: Any, data: dict[str, Any]) -> Any:
+    return store.Record(id=str(uuid.uuid4()), object_id=task.id, data=data, created_by="",
+                        updated_by="", created_at=None, updated_at=None)  # type: ignore[arg-type]
+
+
+async def _door_names(world: Any, package: Any, data: dict[str, Any],
+                      db: Any = None) -> tuple[Any, list[str]]:
+    """The names of the door helper for one task record, and the statements."""
+    seen: list[str] = []
+    eng = get_engine().sync_engine
+
+    def _on(conn: Any, cursor: Any, statement: str, *a: Any) -> None:
+        seen.append(statement)
+
+    async def run(session: Any) -> Any:
+        task = await store.get_object(session, world.task.id)
+        assert task is not None
+        event.listen(eng, "before_cursor_execute", _on)
+        try:
+            return await invoke._relation_names(session, package, task,
+                                                [_task_rec(world, task, data)], AS_OWNER)
+        finally:
+            event.remove(eng, "before_cursor_execute", _on)
+
+    if db is not None:
+        return await run(db), seen
+    async with tenant_session(world.a) as session:
+        return await run(session), seen
+
+
+def test_r8_an_install_whose_version_does_not_declare_the_target_gets_none(world) -> None:
+    """The door helper, with an InstalledApp. A name needs the object `team`
+    AND a read action of it in the installed version, as a direct read does."""
+    def app(declares_team: bool, reads_team: bool) -> package_viewer.InstalledApp:
+        objects: list[dict[str, Any]] = [
+            {"name": "task", "fields": [{"key": "title", "type": "text"},
+                                         {"key": "team", "type": "relation", "to": "team"}]}]
+        if declares_team:
+            objects.append({"name": "team", "fields": [{"key": "name", "type": "text"}]})
+        actions = [{"id": "find", "uses": "object:task.list"}]
+        if reads_team:
+            actions.append({"id": "see", "uses": "object:team.get"})
+        return package_viewer.InstalledApp(id=world.pkg, version=1,
+                                           manifest={"objects": objects, "actions": actions})
+
+    async def go() -> Any:
+        cell = {"team": {"id": world.t1}}
+        return [await _door_names(world, app(d, r), cell)
+                for d, r in ((False, True), (True, False), (True, True))]
+
+    (no_object, s1), (no_read, s2), (allowed, _) = _go(world, go)
+    assert no_object == {world.t1: None}
+    # The version declares the object and no read of it: the declared read is
+    # the only reason for the None, and no records statement runs.
+    assert no_read == {world.t1: None}
+    assert _read_statements(s1) == [] and _read_statements(s2) == []
+    assert allowed == {world.t1: "Plant 4"}
+
+
+def test_r8_the_owner_gets_none_for_a_target_that_the_package_does_not_read(world) -> None:
+    """The one rule binds the owner too. The record and the title are there,
+    and only the missing read action gives the None."""
+    async def go() -> Any:
+        cell = {"team": {"id": world.t1}}
+        return [await _door_names(world, SimpleNamespace(id=world.pkg, manifest=m), cell)
+                for m in (_NO_TEAM_READ, _READS_TEAM)]
+
+    (denied, seen), (allowed, _) = _go(world, go)
+    assert denied == {world.t1: None} and _read_statements(seen) == []
+    assert allowed == {world.t1: "Plant 4"}
+
+
+def _poison(monkeypatch: pytest.MonkeyPatch, tail: str) -> None:
+    """Add *tail* to the two records statements of ``record_titles``."""
+    for name in ("_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL"):
+        monkeypatch.setattr(store, name, f"{getattr(store, name)} {tail}")
+
+
+@pytest.mark.parametrize("tail,budget", [
+    # A statement past its deadline: the LOCAL statement_timeout cancels it.
+    ("AND (SELECT count(*) FROM pg_sleep(5)) = 1", 1.0),
+    # A database error that is no timeout (SQLSTATE 22012).
+    ("AND 1 / 0 = 1", None),
+], ids=["timeout", "division_by_zero"])
+def test_r8_a_failed_names_read_gives_none_and_the_session_stays_usable(
+        world, monkeypatch: pytest.MonkeyPatch, tail: str, budget: float | None) -> None:
+    """P2-1 of fix round 1. The names read runs in a SAVEPOINT under a deadline.
+    A timeout or a database error gives None, and the transaction is not aborted:
+    the next statement runs, the old ``statement_timeout`` is back, and a good
+    read works in the same session."""
+    _poison(monkeypatch, tail)
+    if budget is not None:
+        monkeypatch.setattr(invoke, "RELATION_NAMES_BUDGET_S", budget)
+    package = SimpleNamespace(id=world.pkg, manifest=_READS_TEAM)
+
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            before = (await db.execute(text("SELECT current_setting('statement_timeout')"))).scalar_one()
+            failed, _ = await _door_names(world, package, {"team": {"id": world.t1}}, db)
+            after = (await db.execute(text("SELECT current_setting('statement_timeout')"))).scalar_one()
+            one = (await db.execute(text("SELECT 1"))).scalar_one()
+            monkeypatch.undo()
+            good, _ = await _door_names(world, package, {"team": {"id": world.t1}}, db)
+        return failed, before, after, one, good
+
+    failed, before, after, one, good = _go(world, go)
+    assert failed == {world.t1: None}
+    assert (after, one) == (before, 1)
+    assert good == {world.t1: "Plant 4"}
+
+
+def test_r8_the_cap_of_200_ids_is_for_the_whole_page(world) -> None:
+    """P3-1 of fix round 1. Two relation fields to `team` name 201 distinct ids.
+    The page order is record by record, then field by field, so the id at
+    place 201 gives None even though the record is there."""
+    fillers = [str(uuid.uuid4()) for _ in range(199)]
+    package = SimpleNamespace(id=world.pkg, manifest=_READS_TEAM)
+
+    async def go() -> Any:
         async with tenant_session(world.a) as db:
             task = await store.get_object(db, world.task.id)
             assert task is not None
-            rec = store.Record(id=str(uuid.uuid4()), object_id=task.id,
-                               data={"team": {"id": world.t1}}, created_by="", updated_by="",
-                               created_at=None, updated_at=None)  # type: ignore[arg-type]
-            denied = await invoke._relation_names(db, app(False), task, [rec], AS_OWNER)
-            allowed = await invoke._relation_names(db, app(True), task, [rec], AS_OWNER)
-        return denied, allowed
+            records = [_task_rec(world, task, {"helpers": [{"id": f} for f in fillers]}),
+                       _task_rec(world, task, {"team": {"id": world.t1},
+                                               "helpers": [{"id": world.t2}]})]
+            return await invoke._relation_names(db, package, task, records, AS_OWNER)
 
-    denied, allowed = _go(world, go)
-    assert denied == {world.t1: None}
-    assert allowed == {world.t1: "Plant 4"}
+    got = _go(world, go)
+    assert len(got) == 201
+    assert got[world.t1] == "Plant 4"  # place 200
+    assert got[world.t2] is None  # place 201: past the cap of the page
 
 
 def test_r8_a_many_relation_and_a_core_target_in_the_door_helper(world) -> None:
@@ -320,8 +446,8 @@ def test_r8_a_many_relation_and_a_core_target_in_the_door_helper(world) -> None:
                 "team": {"id": world.t1}, "helpers": [{"id": world.t2}, {"id": world.t3}],
                 "company": {"id": str(uuid.uuid4())}}, created_by="", updated_by="",
                 created_at=None, updated_at=None)  # type: ignore[arg-type]
-            return await invoke._relation_names(db, SimpleNamespace(id=world.pkg), task, [rec],
-                                                 AS_OWNER)
+            return await invoke._relation_names(
+                db, SimpleNamespace(id=world.pkg, manifest=_READS_TEAM), task, [rec], AS_OWNER)
 
     got = _go(world, go)
     # The core id (crm.company) has no entry, and the three teams have one.
