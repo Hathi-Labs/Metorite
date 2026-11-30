@@ -37,7 +37,7 @@
 
 **AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
 
-**AMR-21 (task 4379, one of each in the project toolbar, §3.12.19) is built, 2026-11-30, client only, on branch `amr21-mt-58816337-one-of-each`, on top of AMR-20. Under All, the desktop map gets "Map | List", dark behind `AGENT_LENSES_ORGS`, and the lens button keeps HDR-Q1. It amends §3.12.13 rule 10 by delegated decision (metorite-78). The captures and the owner preview are open.**
+**AMR-21 (task 4379, one of each in the project toolbar, §3.12.20) is built, 2026-11-30, client only, on branch `amr21-mt-58816337-one-of-each`, on top of AMR-20. Under All, the desktop map gets "Map | List", dark behind `AGENT_LENSES_ORGS`, and the lens button keeps HDR-Q1. It amends §3.12.13 rule 10 by delegated decision (metorite-78). The captures and the owner preview are open.**
 
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
@@ -1163,7 +1163,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
     - An orchestrator's own sub-agents are a count on its row. Its sheet lists them.
     - The ended fold stays folded on the phone, because the phone has no "Ended (N)" pill.
     - Under Active, the level view of §3.12.9 does not change.
-    - *Amended by AMR-21 (task 4379), a delegated decision of metorite-78.* The desktop draws the same outline under All when the member picks List (§3.12.19). The phone keeps the outline only, and it shows no "Map | List" switch.
+    - *Amended by AMR-21 (task 4379), a delegated decision of metorite-78.* The desktop draws the same outline under All when the member picks List (§3.12.20). The phone keeps the outline only, and it shows no "Map | List" switch.
 11. **One pure layout function.** `layoutGraph` places the whole map too, with no layout library (§3.12.4 rule 6). `lib/agentTree.ts` holds the tree, the folds, the rollups, the counts and the find path.
 
 **The ended fold.** The "Ended (N)" pill of AMR-10 applies on the whole map too, and it starts folded. So a done session draws only when the member opens the pill. An idle session of the last 24 hours draws at once.
@@ -1313,7 +1313,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 **Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level by default`), `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`.
 
-#### 3.12.19 One of each in the project toolbar (AMR-21, task 4379, 2026-11-30)
+#### 3.12.20 One of each in the project toolbar (AMR-21, task 4379, 2026-11-30)
 
 **The ask.** The owner wrote this question on 2026-11-29, with two captures. The words are as the owner wrote them:
 
@@ -2936,13 +2936,13 @@ They keep their own gates.
 #### AMR-21 · One of each in the project toolbar
 
 - **Metorite task.** 4379. Epic 321. Decision: metorite-78, under the owner delegation of 2026-11-27.
-- **Scope.** §3.12.19. The tests of one Needs attention door on the phone, and "Map | List" on the desktop map under All.
-- **Non-goals.** No read, no write and no migration. The lens button of AGA-8 keeps the rule of HDR-Q1. The gaps of the table in §3.12.19 are not in this slice.
+- **Scope.** §3.12.20. The tests of one Needs attention door on the phone, and "Map | List" on the desktop map under All.
+- **Non-goals.** No read, no write and no migration. The lens button of AGA-8 keeps the rule of HDR-Q1. The gaps of the table in §3.12.20 are not in this slice.
 - **Done when.** Vitest pins one attention door on the phone, and the lens button only where the Agents tab does not show. It pins the outline under List and the canvas under Map, the toolbar words that hide, the row details, the scroll and the width. It pins the choice through the account key, with no leak to another account. The phone shows the outline and no switch. tsc, eslint and the projects vitest pass.
 - **Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts` and `components/compactChrome.test.ts`.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. List is dark behind `AGENT_LENSES_ORGS`. The lens button keeps the rule of HDR-Q1. D145 owner preview. **Depends on.** AMR-20.
-- **Built, 2026-11-30.** Rules 1 to 12 of §3.12.19 are built, client only.
-- **Verifier fixes, 2026-11-30.** The switch adds no row to the toolbar (rule 5 names the widths). The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.19 names the built-in and org agents.
+- **Built, 2026-11-30.** Rules 1 to 12 of §3.12.20 are built, client only.
+- **Verifier fixes, 2026-11-30.** The switch adds no row to the toolbar (rule 5 names the widths). The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.20 names the built-in and org agents.
 - **Verifier fixes, round 2, 2026-11-30.** The outline of the phone scrolls nothing. A jump scrolls once only while the view lives. Map and List keep their icons below 80 rem, and each icon control has a tip.
 
 #### SW-39 · Child runs
@@ -3555,7 +3555,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-29, the work path.** Task 4229. It adds §3.12.15, the row AMR-11 and its verify row. The slice is built and dark. `session=` gives the task of each handoff line.
 - **2026-11-29, the arrows of the map.** Task 4292. It adds §3.12.17, the row AMR-12 and its verify row, and it changes the label rules of §3.12.16 rule 5. The slice is built, client only, and dark.
 - **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
-- **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.19, the row AMR-21 and its verify row. It amends §3.12.13 rule 10. The slice is built, client only, and List is dark. The lens button keeps the rule of HDR-Q1.
+- **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.20, the row AMR-21 and its verify row. It amends §3.12.13 rule 10. The slice is built, client only, and List is dark. The lens button keeps the rule of HDR-Q1.
 - **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.

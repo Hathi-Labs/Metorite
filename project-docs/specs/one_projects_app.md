@@ -1780,7 +1780,7 @@ HDR-2 depends on HDR-1. The demo of HDR-1 is task 4074.
 
 | # | Question | Decision |
 |---|---|---|
-| HDR-Q1 | The header has an Agents button (the lens Agents at work) beside the Agents tab (the map). Must the button leave the header while the Agents tab shows? | **Yes. Decided by the owner on 2026-11-28, in Claude Code chat ("go ahead with your recommendations").** One name opens one place. HDR-1 builds it, because HDR-1 already changes `headerTools`. Where the Agents tab does not show, the button stays. AMR-21 (task 4379, 2026-11-30) keeps this rule. Whether the button goes where the tab does not show is an open question for metorite-78 (`agent_coordination.md` §3.12.19) |
+| HDR-Q1 | The header has an Agents button (the lens Agents at work) beside the Agents tab (the map). Must the button leave the header while the Agents tab shows? | **Yes. Decided by the owner on 2026-11-28, in Claude Code chat ("go ahead with your recommendations").** One name opens one place. HDR-1 builds it, because HDR-1 already changes `headerTools`. Where the Agents tab does not show, the button stays. AMR-21 (task 4379, 2026-11-30) keeps this rule. Whether the button goes where the tab does not show is an open question for metorite-78 (`agent_coordination.md` §3.12.20) |
 
 ### 9e.6 Fences
 
