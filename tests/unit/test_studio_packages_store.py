@@ -915,9 +915,22 @@ def test_a_plain_publish_of_a_stored_tool_refuses() -> None:
     assert routes.SANDBOX_TOOL_PUBLISH_REFUSED == "sandbox_tool_publish_refused"
 
 
-_DELETE_VERSIONS = re.compile(
-    r"\b(DELETE\s+FROM|TRUNCATE(\s+TABLE)?)\s+(ONLY\s+)?(public\.)?app_versions\b", re.I)
-_DELETE_APPS = re.compile(r"\bDELETE\s+FROM\s+apps\b", re.I)
+def _table(name: str) -> str:
+    """*name* as SQL can write it: bare or quoted, with or without the schema
+    ``public`` (quoted or bare). A longer name, such as ``apps_store``, does
+    not match (SBX-5b3, the hardened G7 fence)."""
+    return rf'(?:"?public"?\s*\.\s*)?"?{name}"?(?![\w$])'
+
+
+_DROP_ROWS = r"\b(?:DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?"
+_DELETE_VERSIONS = re.compile(_DROP_ROWS + _table("app_versions"), re.I)
+#: A TRUNCATE of ``apps`` with CASCADE takes the versions too, so it counts.
+_DELETE_APPS = re.compile(_DROP_ROWS + _table("apps"), re.I)
+#: The ``.sql`` files under ``infra/postgres`` that may hold such a
+#: statement. No file holds one today. A new file that deletes a version
+#: row, or the rows of ``apps``, fails the fence. Add a file here only with
+#: a review of decision 13 of ``agent_sandbox.md`` §12.6.
+_SQL_ALLOWED: frozenset[str] = frozenset()
 
 
 def _sql_sites(pattern: re.Pattern[str]) -> dict[str, int]:
@@ -940,6 +953,35 @@ def _sql_sites(pattern: re.Pattern[str]) -> dict[str, int]:
     return found
 
 
+def _sql_file_sites(pattern: re.Pattern[str]) -> dict[str, int]:
+    """Each ``.sql`` file under ``infra/postgres`` (the migrations and the
+    generated files) with a statement that matches *pattern*, outside a
+    ``--`` comment, and the count of such statements."""
+    found: dict[str, int] = {}
+    for path in sorted((_ROOT / "infra" / "postgres").rglob("*.sql")):
+        body = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8", errors="replace"))
+        hits = len(pattern.findall(body))
+        if hits:
+            found[path.relative_to(_ROOT).as_posix()] = hits
+    return found
+
+
+@pytest.mark.parametrize("sql", [
+    'DELETE FROM "app_versions" WHERE true', "delete from public.app_versions",
+    'DELETE FROM "public"."app_versions"', 'TRUNCATE TABLE ONLY public."app_versions"',
+    "TRUNCATE app_versions",
+])
+def test_the_g7_fence_sees_each_form_of_the_name(sql: str) -> None:
+    """The hardened G7 fence (SBX-5b3): a quoted name and the schema
+    ``public`` match, and a longer name does not. Mutation: drop the quote
+    or the schema from ``_table`` -> red."""
+    assert _DELETE_VERSIONS.search(sql)
+    apps = sql.replace("app_versions", "apps")
+    assert _DELETE_APPS.search(apps)
+    assert not _DELETE_VERSIONS.search(sql.replace("app_versions", "app_versions_old"))
+    assert not _DELETE_APPS.search(apps.replace("apps", "apps_store"))
+
+
 def test_no_code_deletes_a_version_row() -> None:
     """SBX-5b done-when 22 (``agent_sandbox.md`` §12.6 decision 13, the gap
     G7). No code deletes or truncates an ``app_versions`` row. The one way a
@@ -950,11 +992,16 @@ def test_no_code_deletes_a_version_row() -> None:
 
     Mutation: add a ``DELETE FROM app_versions`` string to any module, a
     third ``DELETE FROM apps`` site, or a ``create_package`` that takes an id
-    from the manifest -> red."""
+    from the manifest -> red. SBX-5b3 hardens it: a quoted name,
+    ``public.apps`` and a ``TRUNCATE`` count, and a ``.sql`` file under
+    ``infra/postgres`` that deletes either is red too."""
     assert _sql_sites(_DELETE_VERSIONS) == {}
     assert set(_sql_sites(_DELETE_APPS)) == {
         "apps/services/gateway/gateway/studio/packages_store.py",
         "apps/services/gateway/gateway/routes/apps/lifecycle.py"}
+    # SBX-5b3: the SQL files too, the migrations of a later slice included.
+    for pattern in (_DELETE_VERSIONS, _DELETE_APPS):
+        assert set(_sql_file_sites(pattern)) <= _SQL_ALLOWED, _sql_file_sites(pattern)
     ddl = (_ROOT / "infra" / "postgres" / "114_custom_apps.sql").read_text(encoding="utf-8")
     versions = ddl.split("CREATE TABLE IF NOT EXISTS app_versions", 1)[1].split(");", 1)[0]
     assert "app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE" in versions

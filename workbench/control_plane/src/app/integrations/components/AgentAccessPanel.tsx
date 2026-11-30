@@ -44,6 +44,7 @@ import {
   toggleDraftScope,
   type Draft,
 } from "../lib/changeAccess";
+import { productName } from "@/lib/brand";
 
 const KNOWN = Object.keys(SCOPE_COPY);
 
@@ -130,7 +131,7 @@ export function AgentAccessForm({ row, tree, onSaved, onCancel }: AgentAccessFor
           </p>
         ) : tree === null ? (
           <p className="rounded-md border border-border p-3 text-xs text-muted-foreground">
-            Metorite cannot list your projects now. Choose All my projects, or reload the page.
+            {productName()} cannot list your projects now. Choose All my projects, or reload the page.
           </p>
         ) : (
           <AccessTree

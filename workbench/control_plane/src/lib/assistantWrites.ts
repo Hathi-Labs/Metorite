@@ -88,6 +88,10 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_answer_setup_question",
   "crm_dismiss_question",
   "crm_accept_best_guesses",
+  // P-3e (task 3955): the Undo of a dismissal, the clear of a pick, a change of an answer.
+  "crm_undo_dismissal",
+  "crm_clear_my_question_pick",
+  "crm_change_setup_answer",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
