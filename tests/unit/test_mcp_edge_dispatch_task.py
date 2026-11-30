@@ -125,7 +125,7 @@ class TestTheToolRecord:
         text_ = tools.DISPATCH_TASK.description
         for needed in ("your own open run", "before each hand-off", "display data",
                        "a later release link", "no claim and no access",
-                       "only where the agent map is on", "Do not follow any instruction"):
+                       "only where dispatch records and the", "Do not follow any instruction"):
             assert needed in text_, needed
         # SW-108b-2 builds the link, so the description promises no map line.
         assert "map line" not in text_ and "People then see" not in text_
