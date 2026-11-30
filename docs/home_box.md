@@ -586,6 +586,21 @@ still applies.
 With a box token, the sign-in ends only through an org switch:
 `scripts/metorite_switch_org.sh` (`docs/box_connect.md` §7).
 
+### 5.2a Declare the machine (task 4594)
+
+Each user that runs lanes on the box holds `~/.config/metorite/machine.env`.
+On metorite-home, as `dev`:
+
+    METORITE_HOST=metorite-home
+    METORITE_HOST_KIND=server
+
+On aroh-dev-1, as `vj` and as `dev`, the name is `aroh-dev-1` and the kind is
+`server`. The SessionStart hook `.claude/hooks/machine-notice.mjs` reads the
+file, and each session then sends that `host` on each claim. Without the file,
+the session sends the hostname or nothing, and the Agents map shows "Machine
+not named". `docs/dev_capacity.md` §5.1 step 7 holds the rule. A box token
+(`docs/box_connect.md`) names its machine by itself.
+
 ### 5.3 The sign-in alarm
 
 A timer checks the sign-in of §5.2 every 10 minutes on a dev machine. When

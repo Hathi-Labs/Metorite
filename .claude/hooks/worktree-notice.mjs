@@ -32,6 +32,7 @@
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { currentMachineNotice } from './machine-notice.mjs'
 
 const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || process.cwd()
 
@@ -77,6 +78,11 @@ export function staleRulesNotice(behind, changed, ahead) {
 }
 
 function main() {
+  // Task 4594 (MCP-HOST): the machine line comes first, and it shows in
+  // every checkout, also outside a repo. It fails open on its own.
+  const machine = currentMachineNotice()
+  if (machine) console.log(machine + '\n')
+
   // `--git-common-dir` is the SHARED .git for every worktree; `--git-dir` is
   // this checkout's own. In the primary checkout they resolve to the same
   // place. In a worktree they do not. That difference is the whole test, and
