@@ -1,12 +1,13 @@
 -- ============================================================================
--- 545_agent_run_review_record.sql - the review-round record: the verdict, the
+-- 552_agent_run_review_record.sql - the review-round record: the verdict, the
 -- round and the pull request of a review job (WS-SF SF-10, Metorite task 4318)
 -- ============================================================================
 -- Spec: project-docs/specs/software_factory.md §5.3 · agent_coordination.md
 --   §3.12.11 ("The job") · R1 · R5 · R6.
 --
--- R1: the lane booked 545 on 2026-11-29 (~/lanes/reserve_migration.sh). Check
---   the number again at merge (scripts/premerge.sh).
+-- R1: the lane booked 545 on 2026-11-29. Main reached 550 first, so the lane
+--   booked 552 on 2026-11-30 (~/lanes/reserve_migration.sh). Check the number
+--   again at merge (scripts/premerge.sh).
 --
 -- Why: the first-pass share of a lane needs a real source. A review job
 --   (SW-116, `job_kind = 'review'`) holds a state only. It has two final
