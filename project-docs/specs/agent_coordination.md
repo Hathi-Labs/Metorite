@@ -49,7 +49,7 @@
 
 **SW-107b (the index that serves the delete of a dispatcher run) is built, 2026-11-23 (task 3860). migration 498.**
 
-**SW-59a (a run declares its role: the backend, task 4135) is built, 2026-11-28. migration 528. `claim_task` and `start_agent_run` take `role`, and the runs wire and the map node give it. SW-59b (the role chip on the map and the "Verified by" line) is not built.**
+**SW-59a (a run declares its role: the backend, task 4135) is built, 2026-11-28. migration 528. `claim_task` and `start_agent_run` take `role`, and the runs wire and the map node give it. **SW-59b (the role chip on the map and the "Verified by" line, task 4135) is built, not merged, 2026-11-30.**
 
 **SW-39 (child runs) is built, 2026-11-22 (task 3799). migration 475.**
 
@@ -2197,7 +2197,7 @@ They keep their own gates.
 - **Done when.** A claim with `role: verifier` shows the chip on the map. A claim with no role works as today. A bad role gets 422 at the schema. Two runs with two roles show two chips. The role reaches no authorization check. R8 on a real database for the migration.
 - **Fence.** `tests/unit/test_agent_label_fence.py` (extended to `role`), an edge schema test in `tests/unit/test_mcp_edge_coverage.py`, and a vitest for the chip. The chip is advisory (R7).
 - **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE. D145 owner preview for the chip. **Depends on.** SW-7b. The "Verified by" line of a pull request head waits on GH-5 and SW-53.
-- **Built: SW-59a, the backend (task 4135), 2026-11-28.** Migration 528 adds the column and its CHECK `pm_agent_runs_role_check`. The claim and the start take `role` in the body, as they take `host_kind`. The runs wire, the `my_work` rows and each session node of the map give it, from the newest run. A Resume and a reopen clear it with the label. R8: `tests/unit/test_agent_run_role_r8.py`. SW-59b (the chip and the "Verified by" line) is not built.
+- **Built: SW-59a, the backend (task 4135), 2026-11-28.** Migration 528 adds the column and its CHECK `pm_agent_runs_role_check`. The claim and the start take `role` in the body, as they take `host_kind`. The runs wire, the `my_work` rows and each session node of the map give it, from the newest run. A Resume and a reopen clear it with the label. R8: `tests/unit/test_agent_run_role_r8.py`. **Built: SW-59b, the client (task 4135), 2026-11-30, not merged.** The map card draws a neutral `Badge` with the role word in its foot, and no chip for no role (`RoleChip` in `AgentSessionCard.tsx`). The run panel draws "Verified by <client (label)>" from the newest run with the role `verifier`, open or ended (`lib/runRole.ts`, vitest `runRole.test.ts`). **Gap for the backend:** a reopen clears the role of the run it reopens (`_clear_run_label`), so after a reload the wire holds no verifier. The panel keeps the line only while it stays open on the task. A later change must keep the role of an ended run on a reopen, or write the verifier to the stage `verify` (SW-119).
 
 #### SW-60 · A CI wait is handed to Metorite
 
