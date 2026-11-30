@@ -1144,22 +1144,15 @@ async def update_account(
     disconnect: bool = False,
     remove_before: str | None = None,
 ) -> str:
-    """Change a connected mailbox: its ``name`` ("" gives back the default
-    name), its colour ``color_slot`` (1 to 12), whether it is in All inboxes
-    (``in_all_inboxes=false`` keeps it separate), or ``make_default=true`` to
-    open the Email app on it.
+    """Change a mailbox: ``name`` ("" restores the default), ``color_slot``
+    (1 to 12), ``in_all_inboxes``, or ``make_default=true`` to open the Email
+    app on it. ``disconnect=true`` removes the mailbox and its synced mail from
+    Metorite. Each change shows a card.
 
-    ``disconnect=true`` removes the mailbox and all its synced mail from
-    Metorite, and nothing else may change in that call. The mail at the
-    provider stays. Each change shows the user a card first.
-
-    ``remove_before`` (a date in the past, for example 2025-01-01) removes
-    the mail received before that date from Metorite only, as "Remove older
-    mail" of the Email app does. The provider keeps the mail. The tool counts
-    the mail first and shows the count on the card, so do not call
-    get_account_overview before it. Nothing else may change in that call. It
-    acts only in the main chat before that chat reads any email. The chat of
-    the Email app never removes mail."""
+    ``remove_before`` (a past date, YYYY-MM-DD) removes older mail from
+    Metorite only. The card shows the count. The provider keeps the mail.
+    ``disconnect`` and ``remove_before`` each go alone. ``remove_before`` acts
+    only in the main chat, before it reads any email."""
     if remove_before is not None:
         alone = all(v is None for v in (name, color_slot, in_all_inboxes)) \
             and not (make_default or disconnect)
@@ -12024,21 +12017,15 @@ async def sync_account(
     account_id: str, full: bool = False, purge: bool = False,
     load_older: bool = False, folder: str | None = None, pages: int = 1,
 ) -> str:
-    """Pull mail for the account from the provider now.
-
-    Default (``full=false``) is a fast incremental sync. ``full=true`` forces a
-    COMPLETE re-sync; add ``purge=true`` to delete local mail first (for
-    stale/corrupt local data). A purge shows a card first. ``purge`` implies a
-    full re-sync.
+    """Sync the account with the provider now, incrementally. ``full=true``
+    re-syncs all. ``purge=true`` (implies full) first deletes local mail,
+    after a card.
 
     ``load_older=true`` reads the NEWEST mail of one ``folder`` (default
-    "inbox") again from the provider: ``pages`` 1 to 3, each up to 100 mails,
-    back to 180 days at most. Metorite keeps each mail that it does not hold.
-    It reaches no mail older than those, so for older mail send the member to
-    "Load older messages from server" in the Email app. The provider is not
-    changed. It shows a card first, and nothing else may change in that call.
-    It acts only in the main chat before that chat reads any email. The chat
-    of the Email app never loads."""
+    "inbox") again: ``pages`` 1 to 3 of 100, 180 days back at most. It reaches
+    nothing older: for that, use "Load older messages from server" in the
+    Email app. It shows a card, goes alone, and acts only in the main chat,
+    before it reads any email."""
     if load_older:
         if full or purge:
             return "Nothing changed. A load of older mail is its own call. Ask for it alone."
