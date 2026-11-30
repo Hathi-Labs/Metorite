@@ -1,5 +1,5 @@
 -- ============================================================================
--- 547_pm_github_writeback.sql — the ledger of SF-8a: one row for each step
+-- 557_pm_github_writeback.sql — the ledger of SF-8a: one row for each step
 -- of the write-back that Metorite posted, or skipped, on a GitHub issue.
 --
 -- What: one new table, `pm_github_writeback`. The job kind
