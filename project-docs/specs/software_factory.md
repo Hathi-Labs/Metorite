@@ -828,7 +828,8 @@ credential.
 
 **Status: BUILT (task 4314), backend only, dark.** The record is below the
 verify command. The repo list screen, the project picker, the Issues filter and
-the link write are SF-7a (§4.2.1). No verdict code exists (SF-3, SF-3b).
+the link write are SF-7a (§4.2.1). SF-7 has no verdict code. SF-3 built the
+pure core, and SF-3b is not built.
 
 **Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
 `GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
@@ -987,15 +988,21 @@ show nothing new. No new flag and no new migration exist.
   second link answers 409, and the refusal names no project and no repo.
 - A link does not turn on the issues of the repo. A link of a repo with no
   intake project sets the intake project to the linked one.
-- An unlink and a project delete keep the tasks. They stop only the default.
+- An unlink keeps each task and the intake project, so issues still arrive. It
+  stops only the default.
+- A delete of the linked project clears the link. Tasks in other projects stay.
 - Only `github_issues.py` writes the table.
 
-**The reads:**
+**The routes:**
 
-- A member who can open a project reads its linked repo. Any other member gets
-  404.
-- The repo list of the connection page names a linked project only to a caller
-  who can open it. Other callers see that the repo is linked, with no name.
+- `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` read, set and
+  clear the link of one project. A member who can open the project reads it. Any
+  other member gets 404. The write needs `integrations:manage` too.
+- An unlink calls no GitHub route. A link of an old installation never blocks
+  it.
+- The repo list of the connection page (`GET /integrations/github/app/repos`)
+  says that a repo is linked. It names the project only to a caller who can open
+  it, also when the project is archived.
 
 **The default.** The linked project is the DEFAULT place of the verdict (SF-3).
 A person still accepts (D237.3). `github_issues.py` gives one read,
@@ -1009,14 +1016,22 @@ project with no link shows no filter.
 
 **The screens:**
 
-- The connection page lists the repos of the installation. Each row turns the
-  issues on or off, picks the intake project and shows the link.
-- The project settings hold a **GitHub repository** picker. With no
-  installation, it shows the Connect GitHub button of Integrations. It never
-  says that a sign-in is needed.
+- The connection page lists the repos of the installation, beside the GitHub
+  account badge. Each row turns the issues on or off, picks the intake project
+  and shows the link.
+- The Manage menu of a project holds **GitHub repository**, which opens a
+  dialog with the picker. With no installation, it shows the Connect GitHub
+  button of Integrations. It never says that a sign-in is needed.
 - A member with no `integrations:manage` sees the linked repo and no picker.
+- The filter shows only for a project with a link. It filters the list and the
+  board. The calendar and the export do not take it in this slice.
 
-**The chat** can link and unlink a project, with a card.
+**The chat** can list the repos, turn the issues of a repo on or off, and link
+or unlink a project. Each write shows a card.
+
+**Two pull requests.** The first holds the routes, the read of the default, the
+filter on the server, the chat tools and the R8 test. The second holds the
+screens, their parity rows and the captures.
 
 **Done when** an R8 test on a real database shows these facts:
 
@@ -1027,14 +1042,15 @@ project with no link shows no filter.
 3. The write needs `integrations:manage` and a project that the member can open.
 4. A member who cannot open the project gets 404 on its link, and no answer
    names the project.
-5. An unlink and a project delete keep each task.
+5. An unlink keeps each task and the intake project. A delete of the linked
+   project clears the link and keeps the tasks of other projects.
 6. The filter returns only the tasks of the linked repo that the member can see.
 7. The default read gives the linked project of an issue task, and nothing for
    any other task.
 8. With the flag off, each new route answers 404.
 
-A screen capture shows the repo list, the picker and the filter in dark, light
-and 390. Fences: `tests/unit/test_github_repo_link_r8.py` (new),
+A screen capture shows the repo list, the picker and the filter in dark, light,
+compact, a changed accent and 390. Fences: `tests/unit/test_github_repo_link_r8.py` (new),
 `tests/unit/test_chat_parity.py` and the vitest files of each screen.
 
 **Verify:**
