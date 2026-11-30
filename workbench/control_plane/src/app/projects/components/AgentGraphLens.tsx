@@ -93,9 +93,9 @@ import {
   countStates,
   downWords,
   hasDown,
-  lensEdge,
   lensWord,
   machineWord,
+  mapEdge,
   subRowWords,
   workLine,
 } from "../lib/agentLenses";
@@ -116,7 +116,7 @@ import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } fr
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, STATE_PILL, SessionCard, StatePill, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -435,12 +435,15 @@ export function GraphCard({ data }: { data: NodeData }) {
           data-agent-graph-person={node.folded ? "folded" : "open"}
           className={`flex h-full w-full cursor-pointer flex-col justify-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
         >
-          <span className="flex min-w-0 items-center gap-2 pr-6">
+          {/* AMR-5c: only the name keeps clear of the chevron, so the count line shows 3 and 4 digits. */}
+          <span className="flex min-w-0 items-center gap-2">
             <PersonAvatar email={node.person} displayName={name} size={28} />
             <span className="flex min-w-0 flex-col">
-              <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
+              <span className={`truncate pr-6 font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
               {namesOnly ? null : (
-                <span className="truncate text-[11px] text-muted-foreground">{agentTotals(node.sessions)}</span>
+                <span className="truncate text-[11px] text-muted-foreground" title={agentTotals(node.sessions)}>
+                  {agentTotals(node.sessions)}
+                </span>
               )}
             </span>
           </span>
@@ -557,7 +560,7 @@ export function GraphCard({ data }: { data: NodeData }) {
   const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
   return (
     <div className="relative h-full">
-      <div data-agent-edge={lensEdge(s.state) ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${ring(selected)}`}>
+      <div data-agent-edge={mapEdge(s.state).edge ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${mapEdge(s.state).border} ${ring(selected)}`}>
         <div
           role="button"
           tabIndex={0}
@@ -599,7 +602,8 @@ export function GraphCard({ data }: { data: NodeData }) {
                 )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-                <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
+                {/* AMR-5c: with no wait to say, the foot says the state, so it is never empty. */}
+                {fact ? <CardFact session={s} nowMs={nowMs} inScope={data.reach} /> : <StatePill state={s.state} />}
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
@@ -866,8 +870,11 @@ function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): 
  * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
  */
 export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
-  return graph.edges.map((edge) => {
-    const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
+  const isLit = (edge: GraphEdge) => lit !== null && lit.has(edge.from) && lit.has(edge.to);
+  // AMR-5c: the lit lines come last, so a dim branch of a trunk never covers a lit one.
+  const ordered = lit === null ? graph.edges : [...graph.edges].sort((a, b) => Number(isLit(a)) - Number(isLit(b)));
+  return ordered.map((edge) => {
+    const on = isLit(edge);
     // A dispatch line into a card that waits on that dispatcher takes the baton style.
     const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
     const dashed = edge.kind === "baton" || edge.waits === true;
@@ -1020,17 +1027,32 @@ export interface GraphFocus {
   n: number;
 }
 
+/**
+ * AMR-5c. The requests that the map centred. Each request is one object, so the
+ * set remembers it while the view holds it, also after the map mounts again.
+ */
+const centred = new WeakSet<GraphFocus>();
+
+/** The node that a request must still centre, or `null`. */
+export function focusTarget(graph: Pick<Graph, "nodes">, focus: GraphFocus | null): GraphNode | null {
+  if (!focus || centred.has(focus)) return null;
+  return graph.nodes.find((n) => n.id === focus.id) ?? null;
+}
+
+/** Marks a request as done. No later mount of the map centres it again. */
+export function markCentred(focus: GraphFocus): void {
+  centred.add(focus);
+}
+
 /** Centres the node that a question or a square asked for, once, when it draws. */
 function CenterOn({ graph, focus }: { graph: Graph; focus: GraphFocus | null }) {
   const { getZoom, setCenter } = useReactFlow();
-  const done = useRef(0);
   useEffect(() => {
-    if (!focus || done.current === focus.n) return undefined;
-    const node = graph.nodes.find((n) => n.id === focus.id);
-    if (!node) return undefined;
+    const node = focusTarget(graph, focus);
+    if (!focus || !node) return undefined;
     // After the first view, and after the dock has taken its width.
     const timer = window.setTimeout(() => {
-      done.current = focus.n;
+      markCentred(focus);
       void setCenter(node.x + node.w / 2, node.y + node.h / 2, { zoom: Math.max(getZoom(), READABLE_ZOOM) });
     }, 180);
     return () => window.clearTimeout(timer);
@@ -1285,13 +1307,8 @@ function Controls({
   );
 }
 
-const LEGEND_EDGES: ReadonlyArray<[LensState, string]> = [
-  ["you", "warning"],
-  ["failed", "destructive"],
-  ["working", "live"],
-  ["waiting", "steady"],
-  ["idle", "breathing"],
-];
+/** The states that the legend draws with their card edge (`mapEdge`). Done draws as its square. */
+const LEGEND_STATES: readonly LensState[] = ["you", "failed", "working", "waiting", "idle"];
 
 export function Legend() {
   return (
@@ -1300,9 +1317,9 @@ export function Legend() {
         aria-label={LEGEND_LABEL}
         className="grid grid-cols-[1.75rem_auto] items-center gap-x-2 gap-y-1 rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-muted-foreground shadow-md"
       >
-        {LEGEND_EDGES.map(([state, edge]) => (
+        {LEGEND_STATES.map((state) => (
           <div key={state} className="contents">
-            <dt data-agent-edge={edge} aria-hidden className="h-4 w-6 !rounded">
+            <dt data-agent-edge={mapEdge(state).edge ?? undefined} aria-hidden className={`h-4 w-6 !rounded ${mapEdge(state).border}`}>
               <span className="relative z-[1] block h-full w-full rounded-sm bg-card" />
             </dt>
             <dd>{lensWord(state)}</dd>

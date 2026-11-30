@@ -78,6 +78,20 @@ export function isActive(s: Pick<LensSession, "state">): boolean {
 }
 
 /**
+ * AMR-5c. Why the canvas draws words and no map. `empty`: no agent in the
+ * scope. `no-match`: Find matches none. `idle` (decision G6): under Active no
+ * agent works, and no session is selected. `null`: the map draws.
+ */
+export function blankCanvas(
+  inScope: readonly LensSession[],
+  view: { mode: MapMode; find: string; selected: string | null; nameOf: (email: string) => string },
+): "empty" | "no-match" | "idle" | null {
+  if (inScope.length === 0) return "empty";
+  if (view.find.trim()) return inScope.some((s) => matchesFind(s, view.find, view.nameOf(s.person))) ? null : "no-match";
+  return view.mode === "active" && view.selected === null && !inScope.some(isActive) ? "idle" : null;
+}
+
+/**
  * AMR-10 (task 4228). A session leaves the canvas when it ended, or when it has
  * been quiet for longer than this. It mirrors `MAP_ENDED_WINDOW_S` of the
  * summary read (`agent_summary.py`): the read keeps an ended session for 24

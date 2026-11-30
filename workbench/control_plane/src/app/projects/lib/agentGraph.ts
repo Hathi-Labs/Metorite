@@ -81,6 +81,7 @@ import {
   curvePoints,
   endsFit,
   headBox,
+  cleanPoints,
   nearBoxes,
   routeHits,
   routeLine,
@@ -224,8 +225,11 @@ export interface GraphEdge {
    * right angles. The view draws these points, so the test and the screen agree.
    * `from` and `to` are the sides it leaves and enters. Absent: React Flow
    * draws the line between the handles.
+   *
+   * `trunk` (AMR-5c): the line is one branch of a dispatch trunk. The lines of
+   * one `key` leave their source at one point and share one upright run at `x`.
    */
-  route?: { from: Side; to: Side; points: Pt[] };
+  route?: { from: Side; to: Side; points: Pt[]; trunk?: { key: string; x: number } };
 }
 
 /**
@@ -1235,6 +1239,11 @@ const kindKey = (edge: GraphEdge): string => lineLabel(edge.line) ?? `:${edge.ki
  * edge, through the gap. A tree line into a card keeps the curve of React
  * Flow, unless that curve passes closer than `CLEAR` to another card. A line
  * to the rail keeps the line of React Flow.
+ *
+ * AMR-5c (task 4162): the lines of one kind from one orchestrator card to its
+ * idle and done agents at its right draw as ONE trunk with short branches
+ * (`markTrunks`). They leave at one point, share one upright run just before
+ * those agents, and turn in to each card. Each other line routes around them.
  */
 /** AMR-12: a map with at most this many routed lines tries the order of the routes again. */
 const RETRY_LINES = 120;
@@ -1260,7 +1269,7 @@ function routeCards(graph: Graph, u: number): void {
   const tops = (graph.frames ?? []).filter((f) => !f.nested);
   const within = (n: Box, f: Box) => n.x >= f.x && n.y >= f.y && n.x + n.w <= f.x + f.w && n.y + n.h <= f.y + f.h;
   const frameAt = (n: Box) => tops.find((f) => within(n, f));
-  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean };
+  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean; trunk?: { key: string; x: number } };
   const lines: Line[] = [];
   for (const edge of graph.edges) {
     const s = byId.get(edge.from);
@@ -1289,6 +1298,7 @@ function routeCards(graph: Graph, u: number): void {
     lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false });
   }
   if (lines.length === 0) return;
+  markTrunks(lines, nearBlocks, u);
   const solve = () => {
     for (const l of lines) {
       if (l.looped) ({ from: l.from, to: l.to } = { from: "left", to: "left" });
@@ -1314,28 +1324,29 @@ function routeCards(graph: Graph, u: number): void {
       const along = across ? card.h : card.w;
       const order = (p: Pin) => (across ? p.other.y + p.other.h / 2 : p.other.x + p.other.w / 2);
       list.sort((a, b) => order(a) - order(b) || Number(a.out) - Number(b.out) || a.line.edge.id.localeCompare(b.line.edge.id));
-      let slots: Pin[][] = list.map((p) => [p]);
-      if (!endsFit(slots.length, along)) {
-        // The lines of one kind into this side join, and share one slot.
-        const byKind = new Map<string, Pin[]>();
-        slots = [];
+      /** One slot for each pin. The pins of one `key` share a slot. */
+      const slotted = (key: (p: Pin) => string | null): Pin[][] => {
+        const held = new Map<string, Pin[]>();
+        const out: Pin[][] = [];
         for (const p of list) {
-          if (p.out) {
-            slots.push([p]);
-            continue;
-          }
-          const key = kindKey(p.line.edge);
-          const group = byKind.get(key);
+          const k = key(p);
+          const group = k === null ? undefined : held.get(k);
           if (group) group.push(p);
           else {
             const fresh = [p];
-            byKind.set(key, fresh);
-            slots.push(fresh);
+            if (k !== null) held.set(k, fresh);
+            out.push(fresh);
           }
         }
-        const mean = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
-        slots.sort((a, b) => mean(a) - mean(b));
-      }
+        return out;
+      };
+      // AMR-5c: the branches of one trunk leave from ONE point.
+      const trunkOf = (p: Pin) => (p.out && p.line.trunk ? `trunk:${p.line.trunk.key}` : null);
+      let slots = slotted(trunkOf);
+      // The lines of one kind into this side join, and share one slot.
+      if (!endsFit(slots.length, along)) slots = slotted((p) => (p.out ? trunkOf(p) : kindKey(p.line.edge)));
+      const mean = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
+      slots.sort((a, b) => mean(a) - mean(b));
       const fractions = spreadFractions(slots.length, along);
       slots.forEach((slot, i) => {
         const at = sidePoint(card, side, fractions[i]);
@@ -1372,7 +1383,7 @@ function routeCards(graph: Graph, u: number): void {
     for (const l of lines) l.looped = best!.looped.has(l);
     return changed;
   };
-  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.edge.id);
+  const groupOf = (l: Line) => (l.trunk ? `trunk:${l.trunk.key}` : l.joined ? `join:${l.end.x},${l.end.y}` : l.edge.id);
   /** The faults of one line: a card it crosses, a run beside another line, a card closer than CLEAR. */
   /** The runs that stand near the two cards of a line. A run far away cannot lie beside it. */
   const runsNear = (l: Line, runs: readonly Run[]) => {
@@ -1390,7 +1401,14 @@ function routeCards(graph: Graph, u: number): void {
   const routeAll = (ordered: readonly Line[]): { faults: number; bad: Line[] } => {
     for (const l of lines) l.looped = wasLooped.has(l);
     const runs: Run[] = [];
+    // AMR-5c: the shape of a trunk is fixed, so it goes first and each other line routes around it.
     for (const l of ordered) {
+      if (!l.trunk) continue;
+      l.edge.route = { from: l.from, to: l.to, points: trunkPoints(l.start, l.trunk.x, l.end), trunk: l.trunk };
+      runs.push(...routeRuns(l.edge.route.points, groupOf(l)));
+    }
+    for (const l of ordered) {
+      if (l.trunk) continue;
       const near = nearBlocks(l.s, l.t);
       const group = groupOf(l);
       // A target at the left: under the cards. A line of one column that loops keeps to the gap.
@@ -1420,6 +1438,57 @@ function routeCards(graph: Graph, u: number): void {
   }
 }
 
+/** AMR-5c: a branch of a trunk: out of the source, along the trunk at `x`, then in to the card. */
+const trunkPoints = (start: Pt, x: number, end: Pt): Pt[] => cleanPoints([start, { x, y: start.y }, { x, y: end.y }, end]);
+
+/**
+ * AMR-5c (task 4162). Marks the lines that draw as a trunk: two or more lines
+ * of one kind from one orchestrator card (or a context card) to idle or done
+ * agents at its right. A line that waits keeps its own dashed route.
+ *
+ * The trunk stands one `ROUTE.offset` before the nearest of those cards, so the
+ * branches are short. A second trunk over the same height stands one `LANE`
+ * to the left. A branch that would cross a card, or come within `CLEAR` of one,
+ * leaves the trunk and routes on its own, as does a trunk of one line.
+ */
+function markTrunks(
+  lines: Array<{ edge: GraphEdge; s: GraphNode; t: GraphNode; trunk?: { key: string; x: number } }>,
+  nearBlocks: (a: GraphNode, b: GraphNode) => Block[],
+  u: number,
+): void {
+  type Branch = (typeof lines)[number];
+  const found = new Map<string, Branch[]>();
+  for (const l of lines) {
+    if (l.s.kind !== "orch" && l.s.kind !== "context") continue;
+    if (l.t.kind !== "session" || isActive(l.t.session)) continue;
+    if (l.edge.down || l.edge.waits || bearingOf(l.s, l.t) !== "right") continue;
+    const key = `${l.s.id}|${kindKey(l.edge)}`;
+    const group = found.get(key);
+    if (group) group.push(l);
+    else found.set(key, [l]);
+  }
+  const middle = (n: Box) => n.y + n.h / 2;
+  const placed: Array<{ x: number; top: number; bottom: number }> = [];
+  for (const [key, group] of found) {
+    if (group.length < 2) continue;
+    const ys = [middle(group[0].s), ...group.map((l) => middle(l.t))];
+    const top = Math.min(...ys);
+    const bottom = Math.max(...ys);
+    let x = Math.min(...group.map((l) => l.t.x)) - ROUTE.offset * u;
+    while (placed.some((o) => Math.abs(o.x - x) < LANE * u && top < o.bottom + LANE * u && o.top < bottom + LANE * u)) x -= LANE * u;
+    if (x < group[0].s.x + group[0].s.w + ROUTE.offset * u) continue;
+    const clear = group.filter((l) => {
+      const points = trunkPoints({ x: l.s.x + l.s.w, y: middle(l.s) }, x, { x: l.t.x, y: middle(l.t) });
+      const others = nearBlocks(l.s, l.t).filter((k) => k.weight >= 10 && !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y));
+      const cards = others.filter((k) => k.card).map((k, i) => ({ ...k, id: String(i) }));
+      return routeHits(points, others) === 0 && nearBoxes(points, cards, CLEAR * u).length === 0;
+    });
+    if (clear.length < 2) continue;
+    placed.push({ x, top, bottom });
+    for (const l of clear) l.trunk = { key, x };
+  }
+}
+
 /**
  * AMR-8. The label of each line of a SW-115 kind, in a free spot near the card
  * at its end: above the card for a line from the head of a row, else in the gap
@@ -1436,7 +1505,8 @@ function placeLabels(graph: Graph, u: number): void {
   for (const e of graph.edges) if (e.route) taken.push(headBox(e.route.points[e.route.points.length - 1], e.route.to));
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   // AMR-12: the routed lines of one kind into one side of one card draw ONE label, "reviews ×4".
-  const groupOf = (e: GraphEdge) => `${e.to}|${e.route?.to}|${kindKey(e)}`;
+  // AMR-5c: the branches of one trunk draw ONE label, beside the trunk.
+  const groupOf = (e: GraphEdge) => (e.route?.trunk ? `trunk|${e.route.trunk.key}` : `${e.to}|${e.route?.to}|${kindKey(e)}`);
   const members = new Map<string, GraphEdge[]>();
   for (const e of graph.edges) if (e.route && lineLabel(e.line)) members.set(groupOf(e), [...(members.get(groupOf(e)) ?? []), e]);
   // A label lies on no run of another line. The pad keeps it off the stroke.
@@ -1464,10 +1534,16 @@ function placeLabels(graph: Graph, u: number): void {
     const above = at(to.x + to.w / 2, to.y - gap - h / 2);
     const left = at(to.x - gap - w / 2, to.y + to.h / 2);
     const under = at(to.x + to.w / 2, to.y + to.h + gap + h / 2);
-    const spots = edge.route ? [...groupSpots(group, w, h, u), left, above, under] : edge.down ? [above, left, under] : [left, above, under];
+    const trunk = edge.route?.trunk;
+    // AMR-5c: the label stands left of every trunk of its source, so it covers none of them.
+    const spots = trunk
+      ? trunkSpots(group, from, Math.min(...graph.edges.flatMap((e) => (e.from === edge.from && e.route?.trunk ? [e.route.trunk.x] : []))), w, h, u)
+      : edge.route ? [...groupSpots(group, w, h, u), left, above, under] : edge.down ? [above, left, under] : [left, above, under];
     const own = new Set(group);
-    // Only the runs of lines near this card can lie under its label.
-    const reach = { x: to.x - 300 * u, y: to.y - 300 * u, w: to.w + 600 * u, h: to.h + 600 * u };
+    // Only the runs of lines near this card can lie under its label. A trunk is long, so it reads them all.
+    const reach = trunk
+      ? { x: -Infinity, y: -Infinity, w: Infinity, h: Infinity }
+      : { x: to.x - 300 * u, y: to.y - 300 * u, w: to.w + 600 * u, h: to.h + 600 * u };
     const nearRuns = edge.route ? runBoxes.filter((r) => !own.has(r.edge) && r.boxes.some((k) => hits(reach, k))) : [];
     const onRun = (b: Box) => nearRuns.some((r) => r.boxes.some((k) => hits(b, k)));
     // A spot on no run of another line first. Else a spot on such a run: a label drawn is better than none.
@@ -1477,6 +1553,23 @@ function placeLabels(graph: Graph, u: number): void {
     taken.push(free);
     edge.label = { text, ...free };
   }
+}
+
+/**
+ * AMR-5c. The spots of the one label of a trunk: left of the upright run at
+ * `x`, where no branch runs. Between two branches first, then beside a branch,
+ * each time the nearest to the source first. Then above and under the source
+ * card. A spot on the run out of the source is out.
+ */
+function trunkSpots(group: readonly GraphEdge[], source: Box, x: number, w: number, h: number, u: number): Box[] {
+  const start = group[0].route!.points[0];
+  const ys = [...new Set(group.map((e) => e.route!.points[e.route!.points.length - 1].y))].sort((a, b) => a - b);
+  const between = ys.slice(1).map((y, i) => (y + ys[i]) / 2);
+  const nearest = (list: number[]) => [...list].sort((a, b) => Math.abs(a - start.y) - Math.abs(b - start.y));
+  const beyond = [source.y - h / 2 - 4 * u, source.y + source.h + h / 2 + 4 * u];
+  return [...nearest(between), ...nearest(ys), ...beyond]
+    .filter((y) => Math.abs(y - start.y) >= h / 2 + 2 * u)
+    .map((y) => ({ x: Math.round(x - 6 * u - w), y: Math.round(y - h / 2), w, h }));
 }
 
 /** AMR-12: the legs of a route, as pairs of points. */
