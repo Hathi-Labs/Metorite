@@ -353,6 +353,51 @@ describe("task 1595: the word task names a task the reply used", () => {
     expect(hrefs(html)).toEqual([uid(12), uid(7)]);
   });
 
+  // The guards read the words that follow in the same block: a «name», a
+  // `#7`, bold words, a link. Each row lists the tasks that link.
+  const SPLITS: [string, number[]][] = [
+    ["task 1: #7 «Seven»", [7]],
+    ["task 1 : #7 «Seven» was refused", [7]],
+    ["task 1: **#7** done", [7]],
+    ["**task 1**: #7 «Seven»", [7]],
+    ["task no. 1: **#7**", [7]],
+    ["task 1: [#7](https://example.com/x) done", []],
+    ["task 1: `#7` done", []],
+    ["task 1 **%**", []],
+    ["**task 1**%", []],
+    ["task number 1 **%**", []],
+    ["task 1 **of** 7", []],
+    ["task 1 of **7**", []],
+    ["task number 1 **of 7**", []],
+    ["**task 1** of 7", []],
+    ["**task 1**.5", []],
+    ["**task 1**:30", []],
+    ["task 1–**7**", []],
+    ["task 1**th**", []],
+    ["task 1 **spot**", []],
+    ["tasks 1 and 7 **of 9**", []],
+    ["**tasks 1 and 7**%", []],
+    // The controls: words that guard nothing, and the next block.
+    ["**task 1**: done", [1]],
+    ["task 1: **done**", [1]],
+    ["task 1 **today**", [1]],
+    ["tasks 1 and 7 **today**", [1, 7]],
+    ["task 1\n\nof 7 parts", [1]],
+    ["- task 1\n- % done", [1]],
+    ["| a | b |\n| - | - |\n| task 1 | % |", [1]],
+  ];
+
+  for (const [text, links] of SPLITS) {
+    it(`reads the words after the number across the line: ${JSON.stringify(text)}`, () => {
+      const events = [read([printed(1, "One"), printed(7, "Seven")])];
+      const app = projectsChat(text, events);
+      expect(hrefs(app)).toEqual(links.map((n) => uid(n)));
+      // The main chat links no bare `#7` here, and the same word forms.
+      const main = hrefs(mainChat(text, "orchestrator", events)).filter((id) => id !== uid(7));
+      expect(main).toEqual(links.filter((n) => n !== 7).map((n) => uid(n)));
+    });
+  }
+
   it("a written title that disagrees leaves plain words, also for a used task", () => {
     const events = [read([printed(235, WORDS_235, idOf(235)), printed(900, "Buy milk")])];
     for (const html of [
