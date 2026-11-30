@@ -503,7 +503,10 @@ MAX_REGION_VIEWS = 6
 
 class HeaderCount(_Strict):
     #: An object of `objects`. The page counts its records through the door, so the
-    #: app must declare `object:<name>.list` for the count to show.
+    #: app must declare `object:<name>.list` for the count to show. A2 does not refuse a
+    #: count with no such action (STU-AF7b): publish and rollback run A2 on stored
+    #: manifests, so a new refusal could fail one. `checkDraft` (`draftProblems.ts`)
+    #: warns the author in the Problems panel of the IDE.
     object: str = Field(pattern=rf"^{_NAME}$")
     #: What the count names, such as "visits". The label of the object when it is missing.
     label: Annotated[str, AfterValidator(_plain_text)] | None = Field(
