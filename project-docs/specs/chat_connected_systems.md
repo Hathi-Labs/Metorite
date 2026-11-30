@@ -474,7 +474,8 @@ then call it". The chat needs that recipe.
   tool for its label. A label outside the set becomes `TOOL DATA`, which is in
   the set, so a fold still closes the block. The log line holds only the
   length of the label. A label with a bad shape still raises, as before task 3849.
-  On 2026-11-30 the set holds 122 labels.
+  On 2026-11-30 the set holds 127 labels. Task 4517 added `PASTED MAIL`, the carry
+  frame of WT-1b, and `ITEM`, `CANDIDATE`, `PROJECT` and `EPIC` of `align/verdict.py`.
 - **What the frame does not cover.** A Copilot agent's repo `.mcp.json`
   server and the gateway's Studio preview client (`connections/mcp_tools.py`)
   get no frame.
