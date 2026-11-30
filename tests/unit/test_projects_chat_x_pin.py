@@ -47,6 +47,7 @@ GROUPS = frozenset({
     "mcp-door",       # a door for an outside agent only
     "card-answer",    # the answer to an agent request, given on the task card only
     "map-dock",       # a member act in the dock of the Agents map, until its chat tool exists
+    "map-read",       # a read of figures that only the Agents map draws
 })
 
 #: Where OP-6 ends. 28 routes, WS-64 OP-11 adds the My tasks Overview,
@@ -112,6 +113,9 @@ STAYS_X: dict[str, str] = {
     # the Agents map. A member acts in the map dock. SW-62 item 5 builds the
     # chat tool and then moves the route out of class X.
     "POST /projects/agents/sessions/{node_id}/release": "map-dock",
+    # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
+    # figures of the Agents map read them (AMR-14).
+    "GET /projects/analytics/stage-times": "map-read",
 }
 
 #: Routes that later slices of OP-6 move out of class X. Each value is the slice.
@@ -189,11 +193,12 @@ def test_the_counts_the_spec_states() -> None:
     of the tasks CSV for the Export menu: 35 stay, and 40 in all. SW-62 item 4
     (task 4137) added the release of a session of the Agents map, a member
     act in the map dock until SW-62 item 5 gives the chat a tool: 36 stay, and
-    41 in all."""
-    assert len(STAYS_X) == 36
+    41 in all. WS-SF SF-9 (task 4317) added the stage times read of the Agents
+    map: 37 stay, and 42 in all."""
+    assert len(STAYS_X) == 37
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 41
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 42
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:
