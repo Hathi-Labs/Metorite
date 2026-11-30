@@ -142,7 +142,7 @@ def _rule1(scope: CapacityScope) -> CapacityAdvice | None:
         subject=scope.project_id,
         subject_label=scope.project_name,
         reason=f"Review is the constraint of {scope.project_name}, with {c.waiting} items in its queue.",
-        action="Add a reviewer lane, or name a second person who can review this app.",
+        action="Add a reviewer lane, or name a second person who can review this project.",
         numbers={"waiting": c.waiting},
     )
 
@@ -186,7 +186,7 @@ def _rule3(scope: CapacityScope) -> CapacityAdvice | None:
         subject=top.member,
         subject_label=top.member,
         reason=f"One person holds {top.open_waits} of the {total} open approvals of this project.",
-        action="Route the approvals for this app to a second person.",
+        action="Route the approvals for this project to a second person.",
         numbers={"held": top.open_waits, "total": total, "share": share},
     )
 

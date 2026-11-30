@@ -387,11 +387,11 @@ most ONE suggestion, with its reason and its numbers. The first rule that
 fires wins:
 
 1. **Review is the constraint.** Add a reviewer lane, or name a second person
-   who can review this app.
+   who can review this project.
 2. **A lane is blocked by quota.** Add a machine on another account, or move
    the lane.
 3. **One person holds most of the open approvals.** Route the approvals for
-   this app to a second person.
+   this project to a second person.
 4. **Ready work waits, and a machine is idle.** Start a lane on that machine.
    The member's harness starts it.
 5. **The first-pass rate is low.** Improve the briefs before you add agents.
