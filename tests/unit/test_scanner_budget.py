@@ -11,13 +11,25 @@ The cost of a file is the sum of its entries in ``.test_durations``.
 slice has fixed yet. A listed file that falls under ``LEAVE_BELOW_S`` fails
 this test, so the list only shrinks. The gap between 20 s and 30 s stops a
 file near the line from turning main red at each timing refresh.
+
+CIV-4e-1 (task 4495): the budget binds only a scanner file that the diff adds
+or changes. A timing refresh changes ``.test_durations`` and no scanner file,
+so new timings alone never fail it. A file that a pull request edits, and that
+costs more than the budget, still fails. ``changed_paths`` reads the diff the
+way pr-check's ``changes`` job does. On the merge ref of a pull request it is
+``HEAD^1..HEAD``, and the unit shard checks out at depth 2 for that. Elsewhere
+it is the diff from ``origin/main``, which is empty on main itself. When git
+cannot give a diff, the set is empty, so the test checks no file.
 """
 
 from __future__ import annotations
 
 import functools
 import json
+import os
+import subprocess
 import sys
+import warnings
 from collections import defaultdict
 from pathlib import Path
 
@@ -75,12 +87,47 @@ def _durations() -> dict[str, float]:
     return json.loads((ROOT / ".test_durations").read_text(encoding="utf-8"))
 
 
+_GIT_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, IndexError)
+
+
+def diff_base(root: Path = ROOT) -> str:
+    """``HEAD^1`` on the merge ref of a pull request, as pr-check's ``changes``
+    job reads it. Else ``origin/main``."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        return "origin/main"
+    try:
+        subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", "HEAD^2"],
+            cwd=root, capture_output=True, check=True, timeout=60,
+        )
+    except _GIT_ERRORS:
+        return "origin/main"
+    return "HEAD^1"
+
+
+def changed_paths(root: Path = ROOT) -> set[str]:
+    """The paths that this change adds or edits. Empty when git cannot say."""
+    try:
+        return set(affected_tests.changed_files(diff_base(root), root))
+    except _GIT_ERRORS:
+        return set()
+
+
+def new_over_budget(durations: dict[str, float], scanners: set[str], changed: set[str]) -> set[str]:
+    """The changed scanner files over the budget that ``OVER_BUDGET`` does not list."""
+    return (over_budget(durations, scanners) & changed) - set(OVER_BUDGET)
+
+
 def test_no_new_scanner_file_costs_more_than_the_budget() -> None:
-    over = over_budget(_durations(), scanner_files()) - set(OVER_BUDGET)
+    durations, scanners = _durations(), scanner_files()
+    over = new_over_budget(durations, scanners, changed_paths())
     assert not over, (
         f"Scanner files over {BUDGET_S:.0f} s. Move the scan fence into a small file "
         f"beside it, or list the file in OVER_BUDGET with a task: {sorted(over)}"
     )
+    rest = sorted(over_budget(durations, scanners) - set(OVER_BUDGET))
+    if rest:
+        warnings.warn(f"Scanner files over {BUDGET_S:.0f} s that this change does not edit: {rest}", stacklevel=1)
 
 
 def stale_entries(durations: dict[str, float], listed: set[str]) -> set[str]:
@@ -111,3 +158,62 @@ def test_the_check_counts_a_file_over_the_budget() -> None:
     scanners = {"tests/unit/a.py", "tests/unit/b.py"}
     assert over_budget(durations, scanners) == {"tests/unit/a.py"}
     assert over_budget(durations, {"tests/unit/b.py"}) == set()
+
+
+def test_a_timing_refresh_alone_passes() -> None:
+    # A refresh PR changes only .test_durations. A scanner over the budget is not in the diff.
+    durations = {"tests/unit/a.py::t": 45.0}
+    assert new_over_budget(durations, {"tests/unit/a.py"}, {".test_durations"}) == set()
+
+
+def test_a_changed_scanner_over_the_budget_fails() -> None:
+    durations = {"tests/unit/a.py::t": 45.0, "tests/unit/b.py::t": 45.0}
+    changed = {".test_durations", "tests/unit/a.py"}
+    assert new_over_budget(durations, {"tests/unit/a.py", "tests/unit/b.py"}, changed) == {"tests/unit/a.py"}
+    listed = next(iter(OVER_BUDGET))
+    assert new_over_budget({f"{listed}::t": 99.0}, {listed}, {listed}) == set()
+
+
+def test_no_diff_checks_no_file(tmp_path: Path) -> None:
+    # Not a git checkout: git fails, so the set is empty and nothing is checked.
+    assert changed_paths(tmp_path) == set()
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
+        cwd=root, capture_output=True, check=True, timeout=60,
+    )
+
+
+def test_a_pull_request_merge_ref_reads_only_its_own_change(tmp_path: Path, monkeypatch) -> None:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "base.txt").write_text("1", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "switch", "-q", "-c", "pr")
+    (tmp_path / "pr.txt").write_text("1", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "pr")
+    _git(tmp_path, "switch", "-q", "main")
+    (tmp_path / "main.txt").write_text("1", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "main moved")
+    # The merge ref of pr-check: the first parent is main, the second is the PR head.
+    _git(tmp_path, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    assert diff_base(tmp_path) == "HEAD^1"
+    assert changed_paths(tmp_path) == {"pr.txt"}
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    assert diff_base(tmp_path) == "origin/main"
+    assert changed_paths(tmp_path) == set()
+
+
+def test_the_unit_shard_keeps_both_parents_of_the_merge_ref() -> None:
+    # At depth 1, HEAD^1 does not resolve. changed_paths is then empty, and the budget checks no file.
+    import yaml
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8"))["jobs"]
+    checkout = jobs["test"]["steps"][0]
+    assert "actions/checkout" in checkout.get("uses", ""), checkout
+    assert checkout["with"]["fetch-depth"] == 2, checkout
