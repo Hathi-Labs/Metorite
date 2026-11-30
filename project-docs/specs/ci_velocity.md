@@ -628,14 +628,53 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 - The step keeps no `-x`, as before. One run reports every failure. The batch
   shards and deploy.yml do not change.
 - `scripts/ci_pc/run_suite.sh` replaces the flags with `-n 0`. A PC shard has a
-  4 GB cap for one pytest process.
+  4 GB cap for one pytest process. So the PC lane is serial, and it cannot see
+  a failure that only xdist shows.
+- The first pr-check run of PR 3176 stopped four shards with "Different tests
+  were collected". Test ids held uuid4 values that each worker made again.
+- `tests/conftest.py` records each uuid1, uuid4, token_hex and token_urlsafe
+  value of a collection. The collection fails when a test id holds one.
+- A hex value matches as a whole, or as a prefix of 8 or more characters. The
+  match is exact on a run of hex text, so a fixed hash in an id cannot match
+  by chance. Text that the test file holds as a literal is a fixed value.
+- The check runs in a serial run too, so the PC lane and a local run catch a
+  random id. Its fence is `tests/unit/test_collection_ids_are_stable.py`.
+  It does not record `random`, `time` or `os.urandom`.
+- 19 affected files now give fixed values or fixed `ids=`. A full collection
+  with the check finds no other one.
+- A lock probe names its own database. Under xdist another worker's database
+  is on the same server, and its lock waiter must not end the wait.
+- The same run failed 21 log capture tests on one worker. A gateway lifespan
+  turns on the structlog logger cache. A cached logger kept an old processor
+  list, so `capture_logs` saw nothing. The serial order hid it.
+- `tests/conftest.py` turns that cache off for every configure under test. Its
+  fence is `tests/unit/test_structlog_cache_off.py`.
+- `create_worker_database` reads the SQLSTATE from psycopg 3 or psycopg2.
+
+**The first measurement (2026-11-30).** It compares the step "Run unit tests
+(this shard)" of the xdist run 46452458615 with the serial FULL run
+46448390047. Both runs use the same `.test_durations`.
+
+| Shard | Serial | xdist | Gain |
+|---|---|---|---|
+| 1 | 40.1 min | 17.5 min | 2.3x |
+| 3 | 31.7 min | 18.5 min | 1.7x |
+| 5 | 27.2 min | 17.7 min | 1.5x (21 failures and their reruns) |
+| 6 | 31.8 min | 12.1 min | 2.6x |
+
+The four shards take 130.8 min serial and 65.8 min under xdist, a gain of
+2.0x. The setup before the step takes about 40 s in both runs. The target of
+about 3x is not met yet. The next run on this branch gives the numbers for all
+eight shards.
 - `pytest-xdist>=3.6` joins the dev group, and `uv.lock` holds 3.8.0.
 
 **Fences.** `tests/unit/test_xdist_worker_databases.py` (R8, in the `must_run`
-list), `tests/unit/test_pytest_only_selected.py`,
+list), `tests/unit/test_collection_ids_are_stable.py`,
+`tests/unit/test_structlog_cache_off.py`,
+`tests/unit/test_pytest_only_selected.py`,
 `tests/unit/test_ci_unit_guard.py`, `tests/unit/test_ci_pc.py` and
 `tests/unit/test_deploy_pipeline.py`.
-**Verify:** run each of the five files with `uv run pytest <file> -q`, with
+**Verify:** run each of the seven files with `uv run pytest <file> -q`, with
 both R8 variables set. The live test is one FULL pr-check run of the pull
 request. Its shards must be green, and the test step of each shard must take
 about one third of its time before the change.

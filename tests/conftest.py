@@ -1,12 +1,160 @@
 """Shared fixtures for the tests/ tree (CI runs `pytest tests/unit/`)."""
 from __future__ import annotations
 
+import functools
 import os
 import re
+import secrets
 import signal
 import time
+import uuid
 
 import pytest
+
+# ── CIV-4e-2 (task 4499): a test id never holds a random value ──────────────
+#
+# Under pytest-xdist each worker collects the tree, and every worker must find
+# the same test ids. An id made from a uuid4() at import differs in each
+# worker, and the shard stops with "Different tests were collected between
+# gw1 and gw0" (PR 3176, 2026-11-30). A serial run cannot see that.
+#
+# So each collection records the values that uuid.uuid1, uuid.uuid4,
+# secrets.token_hex and secrets.token_urlsafe return while pytest collects.
+# After the collection, it fails when a test id holds such a value.
+#
+# * A hex value matches as a whole or as a prefix of 8 or more characters
+#   (`uuid4().hex[:8]`), without case and without dashes. The match is exact
+#   on a run of hex text in the id, never on any 8 characters. Ids hold many
+#   fixed hashes, and a loose match would fail a good run by chance.
+# * A token_urlsafe value matches on any 8 characters of it, with case.
+# * A match that is literal text in the test file is a fixed value, not a
+#   random one, and passes.
+#
+# The check runs in a serial run too, so a local run and the PC lane (`-n 0`)
+# catch the id before pr-check does. Repair: give the parameter fixed values,
+# or an `ids=` list that holds no random text. The wrappers stay for the whole
+# process, because `from uuid import uuid4` keeps the function it found.
+# Outside a collection they only pass the value on. random, time and
+# os.urandom are not recorded. No test id used them on 2026-11-30.
+# Fence: tests/unit/test_collection_ids_are_stable.py.
+
+#: The shortest prefix of a hex value that counts as a match.
+RANDOM_ID_MIN = 8
+#: Each recorded hex value and each prefix of it, lower case, with no dashes.
+_random_hex: set[str] = set()
+#: Each 8-character window of each token_urlsafe value, as made.
+_random_text_windows: set[str] = set()
+_recording_random = False
+_HEX_RUN = re.compile(r"[0-9a-f]+(?:-[0-9a-f]+)*")
+
+
+def _record_hex(text: str) -> None:
+    if _recording_random:
+        value = text.lower().replace("-", "")
+        _random_hex.update(value[:k] for k in range(RANDOM_ID_MIN, len(value) + 1))
+
+
+def _record_text(text: str) -> None:
+    if _recording_random:
+        _random_text_windows.update(
+            text[i:i + RANDOM_ID_MIN] for i in range(len(text) - RANDOM_ID_MIN + 1))
+
+
+def _recorded(fn, record, as_text):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        value = fn(*args, **kwargs)
+        record(as_text(value))
+        return value
+
+    wrapper._acb_records_random = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+if not getattr(uuid.uuid4, "_acb_records_random", False):
+    uuid.uuid4 = _recorded(uuid.uuid4, _record_hex, lambda u: u.hex)
+    uuid.uuid1 = _recorded(uuid.uuid1, _record_hex, lambda u: u.hex)
+    secrets.token_hex = _recorded(secrets.token_hex, _record_hex, str)
+    secrets.token_urlsafe = _recorded(secrets.token_urlsafe, _record_text, str)
+
+
+def random_text_in_id(nodeid: str, hex_values=None, text_windows=None) -> str | None:
+    """The recorded random text that the parameters of *nodeid* hold, or None.
+
+    A hex match is a span of whole dash-separated parts of a hex run, so the
+    five parts of a uuid match after "-find" joins the run.
+    """
+    hex_values = _random_hex if hex_values is None else hex_values
+    text_windows = _random_text_windows if text_windows is None else text_windows
+    at = nodeid.find("[")
+    if at < 0:
+        return None
+    params = nodeid[at:]
+    for run in _HEX_RUN.findall(params.lower()):
+        parts = run.split("-")
+        for i in range(len(parts)):
+            span = ""
+            for part in parts[i:]:
+                span += part
+                if len(span) > 64:
+                    break
+                if len(span) >= RANDOM_ID_MIN and span in hex_values:
+                    return span
+    if text_windows:
+        for i in range(len(params) - RANDOM_ID_MIN + 1):
+            if params[i:i + RANDOM_ID_MIN] in text_windows:
+                return params[i:i + RANDOM_ID_MIN]
+    return None
+
+
+def _literal_in_source(path, text: str, cache: dict) -> bool:
+    """True when *text* is written in the file at *path*: a fixed value."""
+    if path not in cache:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                source = fh.read()
+        except OSError:
+            source = ""
+        cache[path] = (source, source.lower().replace("-", ""))
+    raw, flat = cache[path]
+    return text in raw or text in flat
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection(session):
+    """Record the random values that the collection makes."""
+    global _recording_random
+    _random_hex.clear()
+    _random_text_windows.clear()
+    _recording_random = True
+    try:
+        return (yield)
+    finally:
+        _recording_random = False
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(session, config, items):
+    """Fail the collection on a test id that holds a random value.
+
+    A wrapper, so it sees every item before pytest-split deselects any.
+    """
+    cache: dict = {}
+    random_ids = []
+    for item in items:
+        text = random_text_in_id(item.nodeid)
+        if text and not _literal_in_source(item.path, text, cache):
+            random_ids.append(item.nodeid)
+    if random_ids:
+        shown = "\n  ".join(random_ids)
+        raise pytest.UsageError(
+            f"{len(random_ids)} test id(s) hold a random value (uuid1, uuid4, "
+            "token_hex or token_urlsafe, made at collection). pytest-xdist "
+            "workers would collect different ids. Give each parameter fixed "
+            f"values or a fixed `ids=` (CIV-4e-2):\n  {shown}"
+        )
+    return (yield)
+
 
 # ── CIV-4e-2 (task 4499): one database pair for each pytest-xdist worker ────
 #
@@ -102,7 +250,9 @@ def create_worker_database(base_dsn: str, dsn: str, *, tries: int = 5) -> None:
                     c.execute(text(f'CREATE DATABASE "{name}"'))
                     return
                 except DBAPIError as exc:
-                    state = getattr(exc.orig, "sqlstate", None)
+                    # psycopg 3 names it sqlstate, and psycopg2 pgcode.
+                    state = (getattr(exc.orig, "sqlstate", None)
+                             or getattr(exc.orig, "pgcode", None))
                     if state == _DUPLICATE_DATABASE:
                         return
                     if state != _OBJECT_IN_USE or attempt == tries - 1:
@@ -579,6 +729,45 @@ def _reset_agent_repo_refresh_clock():
     if loader is not None:
         loader._REFRESHED_AT.clear()
     yield
+
+
+# ── CIV-4e-2 (task 4499): no structlog logger is cached under test ──────────
+#
+# `acb_common.configure_logging` sets `cache_logger_on_first_use=True`, and
+# each gateway lifespan (`with TestClient(app)`) calls it. A module logger
+# that is first used after that keeps the processor list of that moment. A
+# later lifespan installs a NEW list, and `capture_logs` edits the new list
+# only. So the cached logger writes past the capture, and the test reads [].
+#
+# pr-check run 46452458615 (shard 5, worker gw3) met it under xdist: 21
+# capture tests of test_mcp_oauth_refresh.py and test_mcp_tool_autoload.py
+# read nothing. The serial order hid it. So under test every configure turns
+# the cache off, and each log call reads the configuration of its own moment.
+# Fence: tests/unit/test_structlog_cache_off.py.
+
+
+def _never_caches(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        kwargs["cache_logger_on_first_use"] = False
+        return fn(*args, **kwargs)
+
+    wrapper._acb_never_caches = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+def _turn_off_the_structlog_cache() -> None:
+    import structlog
+    import structlog._config as structlog_config
+
+    if not getattr(structlog.configure, "_acb_never_caches", False):
+        # Both names: `configure_once` calls the one in structlog._config.
+        structlog_config.configure = _never_caches(structlog_config.configure)
+        structlog.configure = structlog_config.configure
+    structlog_config._CONFIG.cache_logger_on_first_use = False
+
+
+_turn_off_the_structlog_cache()
 
 
 @pytest.fixture(autouse=True)

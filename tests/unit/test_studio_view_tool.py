@@ -658,7 +658,8 @@ def test_each_spec_that_the_tool_refuses_the_route_refuses_too() -> None:
 
 
 @pytest.mark.parametrize("pid,vid", [("nope", ""), ("", ""), (PID, "../x"), (PID, "12345"),
-                                     (PID, "")])
+                                     (PID, "")],
+                         ids=["nope-empty", "empty-empty", "pid-../x", "pid-12345", "pid-empty"])
 async def test_a_non_uuid_id_is_refused_with_no_call(gw: Gateway, pid: str, vid: str) -> None:
     for op in ("update", "delete"):
         out = await st.studio_view_manage(op=op, package_id=pid, object="orders", view_id=vid,

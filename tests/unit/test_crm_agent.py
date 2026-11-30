@@ -86,8 +86,10 @@ def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", _INTERNAL)
 
 
-_ID = str(uuid4())
-_STATUS_ID = str(uuid4())
+# Fixed, not uuid4(): both reach test ids, and pytest-xdist workers must
+# collect the same ids (CIV-4e-2). The tests fake the gateway.
+_ID = "0df54822-5998-4f94-92b5-89be5a76859a"
+_STATUS_ID = "7c2e9a14-3b6d-4f8e-a1c5-d0e4b8f26a93"
 
 
 def _fake_gateway(monkeypatch, responder, *, user: str | None = "sales@fracktal.in"):

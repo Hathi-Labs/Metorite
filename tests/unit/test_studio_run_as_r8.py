@@ -396,7 +396,7 @@ def test_r8_a_member_of_the_group_reads_and_the_row_names_both(world) -> None:
 # ── b, c. Who cannot be the member, and who cannot name one ────────────────
 
 
-@pytest.mark.parametrize("who", [NED, ZED, NOBODY])
+@pytest.mark.parametrize("who", [NED, ZED, NOBODY], ids=["ned", "zed", "nobody"])
 def test_r8_a_member_who_cannot_run_the_install_gets_one_422(world, who: str) -> None:
     status, got = _run(world, lambda: _set(world, OPS, who))
     assert (status, got) == (422, {"code": packages.RUN_AS_REFUSED,
@@ -831,7 +831,9 @@ def test_r8_the_migration_adds_three_nullable_columns_with_no_default(world) -> 
 
 @pytest.mark.parametrize(("run_as", "set_by"), [
     ("system:package:x@b6a.test", OWEN), ("Mia@b6a.test", OWEN), ("group:ops@b6a.test", OWEN),
-    ("no-at-sign", OWEN), ("mia@b6a.test", None), ("mia@b6a.test", "Owen@b6a.test")])
+    ("no-at-sign", OWEN), ("mia@b6a.test", None), ("mia@b6a.test", "Owen@b6a.test")],
+    ids=["system-member", "upper-case-member", "group-member", "no-at-sign",
+         "no-stamp", "upper-case-stamp"])
 def test_r8_the_checks_refuse_a_bad_member_or_stamp(world, run_as: str, set_by: Any) -> None:
     with pytest.raises(IntegrityError):
         _admin(world, "UPDATE package_install SET run_as = :r, run_as_set_by = :b, "

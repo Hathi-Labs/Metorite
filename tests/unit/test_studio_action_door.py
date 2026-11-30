@@ -402,7 +402,7 @@ class TestTheSwitch:
         assert (r.status_code, r.json()) == (404, NOT_FOUND)
         assert world.log == []
 
-    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"])
+    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"], ids=["star", "two-orgs"])
     def test_a_listed_org_and_star_get_200(self, monkeypatch, world, listed):
         pid, _, rid = _setup(world)
         _open(monkeypatch, listed)
@@ -418,7 +418,8 @@ class TestTheSwitch:
 
 
 class TestThePackage:
-    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                             ids=["same-org-other-member", "other-org"])
     def test_a_package_of_another_member_or_org_is_404(self, world, org, email):
         pid = _package(world, org=org, owner=email)
         rid = _record(world, _object(world, pid, org=org))
@@ -1182,7 +1183,8 @@ class TestTheBodyRead:
         assert _direct(world, pid, "find", body) == (404, "Not found")
         assert body.reads == 0 and world.log == []
 
-    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                             ids=["same-org-other-member", "other-org"])
     def test_a_non_owner_gets_404_for_no_byte_read(self, world, org, email):
         pid = _package(world, org=org, owner=email)
         _object(world, pid, org=org)
@@ -2071,7 +2073,7 @@ class TestTheDelegatedWrites:
         assert (status, detail["code"]) == (422, "field_invalid")
         assert rw.log[-4:] == ["write", "rollback_savepoint", "audit_in", "close"]
 
-    @pytest.mark.parametrize("request_id", [None, RID])
+    @pytest.mark.parametrize("request_id", [None, RID], ids=["no-request", "a-request"])
     def test_a_run_with_no_person_present_reads_no_byte_and_asks_nothing(self, rw, request_id):
         pid, _, _ = _setup(rw)
         with no_person_scope():
@@ -2741,7 +2743,7 @@ class TestTheConnections:
       Both cases of ``test_the_gate_off_changes_nothing_off`` go red.
     """
 
-    @pytest.mark.parametrize("listed", ["", OTHER])
+    @pytest.mark.parametrize("listed", ["", OTHER], ids=["empty", "other-org"])
     def test_the_gate_off_changes_nothing_off(self, cw, monkeypatch, listed):
         """``STUDIO_CONNECTION_GATE_ORGS`` empty, or naming another org: the
         door is as before I1a. Each action of an app with a missing connection

@@ -1,0 +1,160 @@
+"""CIV-4e-2 (task 4499): a test id never holds a random value.
+
+pytest-xdist makes each worker collect the tree, and the workers must find the
+same ids. PR 3176 stopped four shards with "Different tests were collected
+between gw1 and gw0": 19 files made parametrize ids from uuid4() at import.
+
+``tests/conftest.py`` records the values of uuid1, uuid4, token_hex and
+token_urlsafe during a collection, and fails the collection when an id holds
+one. It runs without
+xdist, so a local run and the serial PC lane catch the id too. This file runs
+a real pytest, with no xdist, on a small tree that uses those two hooks.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+import uuid
+from pathlib import Path
+
+from tests import conftest as conf
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+_HOOKS = "from tests.conftest import pytest_collection, pytest_collection_modifyitems\n"
+
+
+def _collect(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
+    (tmp_path / "conftest.py").write_text(_HOOKS, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_ids.py").write_text(textwrap.dedent(body), encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(_ROOT), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    env.pop("PYTEST_XDIST_WORKER", None)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+    )
+
+
+def test_a_uuid4_value_in_an_id_fails_the_collection(tmp_path: Path) -> None:
+    out = _collect(tmp_path, """
+        import uuid
+        import pytest
+
+        ORG = str(uuid.uuid4())
+
+        @pytest.mark.parametrize("org", [ORG, "*"])
+        def test_x(org):
+            pass
+    """)
+    assert out.returncode != 0, out.stdout
+    text = out.stdout + out.stderr
+    assert "hold a random value" in text, text
+    assert "test_ids.py::test_x[" in text
+
+
+def test_a_short_uuid4_hex_in_explicit_ids_fails_too(tmp_path: Path) -> None:
+    """`from uuid import uuid4` binds the function at import, and `ids=` skips
+    pytest's id hook. Both shapes broke PR 3176."""
+    out = _collect(tmp_path, """
+        from uuid import uuid4
+        import pytest
+
+        TAG = uuid4().hex[:8]
+        ROWS = [(f"org-{TAG}", 1), ("plain", 2)]
+
+        @pytest.mark.parametrize(("org", "n"), ROWS, ids=[f"{o} {n}" for o, n in ROWS])
+        def test_x(org, n):
+            pass
+    """)
+    assert out.returncode != 0, out.stdout
+    assert "hold a random value" in out.stdout + out.stderr
+
+
+def test_a_token_hex_value_in_an_id_fails_too(tmp_path: Path) -> None:
+    out = _collect(tmp_path, """
+        import secrets
+        import pytest
+
+        @pytest.mark.parametrize("key", [secrets.token_hex(8)])
+        def test_x(key):
+            pass
+    """)
+    assert out.returncode != 0, out.stdout
+    assert "hold a random value" in out.stdout + out.stderr
+
+
+def test_a_token_urlsafe_value_in_an_id_fails_too(tmp_path: Path) -> None:
+    """The tally bridge tests of PR 3176 made a key with token_urlsafe."""
+    out = _collect(tmp_path, """
+        import secrets
+        import pytest
+
+        KEY = secrets.token_urlsafe(32)
+
+        @pytest.mark.parametrize("key", ["x" + KEY, KEY])
+        def test_x(key):
+            pass
+    """)
+    assert out.returncode != 0, out.stdout
+    assert "2 test id(s) hold a random value" in out.stdout + out.stderr
+
+
+def test_a_fixed_uuid_and_a_random_value_outside_the_id_pass(tmp_path: Path) -> None:
+    """The check reads ids only. A constant UUID is the same in each worker, and
+    a random value in a parameter with a fixed id is fine."""
+    out = _collect(tmp_path, """
+        import uuid
+        import pytest
+
+        FIXED = "6f1c0a52-9b8e-4c1d-a6f2-3e9d8b7c5a41"
+        RANDOM = str(uuid.uuid4())
+
+        @pytest.mark.parametrize("org", [FIXED, "*"])
+        def test_fixed(org):
+            pass
+
+        @pytest.mark.parametrize("org", [RANDOM], ids=["random-org"])
+        def test_named(org):
+            pass
+    """)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "3 tests collected" in out.stdout
+
+
+def _prefixes(value: uuid.UUID) -> set[str]:
+    return {value.hex[:k] for k in range(conf.RANDOM_ID_MIN, 33)}
+
+
+def test_a_uuid_matches_in_upper_case_with_dashes_and_beside_other_hex() -> None:
+    value = uuid.UUID("2de04344-f043-41fa-aecb-aa4b076ae459")
+    known = _prefixes(value)
+    assert conf.random_text_in_id(f"t.py::x[{str(value).upper()}, *]", known)
+    assert conf.random_text_in_id(f"t.py::x[{value}-find-no_org]", known)
+    assert conf.random_text_in_id(f"t.py::x[ned.{value.hex[:8]}@b6a.test]", known)
+    assert conf.random_text_in_id("t.py::x[*]", known) is None
+    assert conf.random_text_in_id("t.py::test_no_params", known) is None
+
+
+def test_eight_characters_from_the_middle_of_a_value_do_not_match() -> None:
+    """Ids hold many fixed hashes. Only a whole value or a prefix matches, so
+    a chance match of 8 hex characters cannot fail a good run."""
+    value = uuid.UUID("2de04344-f043-41fa-aecb-aa4b076ae459")
+    assert conf.random_text_in_id("t.py::x[sha-f04341fa]", _prefixes(value)) is None
+
+
+def test_a_random_value_written_in_the_source_is_a_fixed_value(tmp_path: Path) -> None:
+    source = tmp_path / "test_x.py"
+    source.write_text('ORG = "2DE04344-F043-41FA-AECB-AA4B076AE459"\n', encoding="utf-8")
+    assert conf._literal_in_source(source, "2de04344f04341faaecbaa4b076ae459", {})
+    assert not conf._literal_in_source(source, "5ee8a6de", {})
+
+
+def test_the_wrappers_return_the_value_and_record_nothing_after_collection() -> None:
+    before = set(conf._random_hex)
+    got = uuid.uuid4()
+    assert isinstance(got, uuid.UUID) and got.version == 4
+    assert getattr(uuid.uuid4, "_acb_records_random", False)
+    assert conf._random_hex == before
