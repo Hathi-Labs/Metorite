@@ -33,9 +33,10 @@ or a contact (``participant``), a sender domain to a CRM company
 AMBIGUOUS row for each candidate, at 1/n (§4.2). The candidates are directory
 fields only, never a private field of ``people``. A company domain is the
 host of its website. A free-mail domain of ``CONSUMER_DOMAINS``, a host of
-:data:`SITE_HOSTS` and a host that two companies share map to no company. A
-sender host that names one company also becomes an alias of its customer
-entity, through ``registry.add_aliases``.
+:data:`SITE_HOSTS` and a host that two companies share map to no company.
+The sweep makes no entity and writes no alias for a company (KG-31b). An
+entity that only an org mail made would tell a member who cannot read that
+mail that the mail exists. The ``domain_company`` edge holds the match.
 
 **The exact keys grow (KG-21).** Behind ``GRAPH_KEYS_ORGS``, the phone
 form reads each phone in E.164 form (:data:`KEY_FORMS`). A national number
@@ -46,10 +47,7 @@ the list, the sweep runs :data:`SWEEP_FORMS` as it did before KG-21.
 **Identifier rows follow the data.** An identifier row carries ``created_by``
 :data:`RESOLVER`. Each sweep sets its provenance and confidence to the match
 of today and deletes it when the match is gone (:func:`_reconcile`). A
-removed row (§4.4), a structural row and a page row never change. On a
-customer entity the sweep owns each host-shaped alias, and it removes one
-that is not the one-company host of its company today, through
-``registry.remove_aliases``.
+removed row (§4.4), a structural row and a page row never change.
 
 **When it runs.** The job kind :data:`SWEEP_KIND` runs on the shared job
 queue. :func:`seed` is a ``worker.seed_hooks`` hook. It enqueues one job for
@@ -61,6 +59,14 @@ sweep starts no loop of its own and adds no unbound database read.
 record, in both directions, as ids only. The caller opens each end through
 its app as the member (§6, KG-6). :func:`remove_edge` sets ``removed_at`` on
 a graph row for a holder of ``knowledge:manage``.
+
+**The review (KG-23a).** :func:`review_page` reads the candidate sets of the
+org, one page of sources at a time, as ids. A set is the candidates of one
+identifier (:func:`row_keys`). :func:`confirm_edge` keeps one candidate at EXTRACTED 1.0 with
+the manager's address in ``created_by``, so the sweep owns it no more, and
+removes the others of its set. :func:`unconfirm_edge` and :func:`restore_edge`
+undo. ``routes/knowledge/graph_review.py`` opens each end as the member
+first, behind ``GRAPH_REVIEW_ORGS`` (:func:`review_allowed`).
 
 **The neighbour read of search (CI-R1b).** :func:`neighbour_edges` reads the
 edges of the hits of ``GET /search/company`` in one statement, in its own
@@ -97,7 +103,6 @@ from sqlalchemy import text
 
 from gateway.db import current_tenant, tenant_session
 from gateway.jobs import queue, worker
-from gateway.kb_entities import registry, visibility
 from gateway.routes.email.automation.identity import recipient_lists_sql
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.knowledge import core
@@ -131,7 +136,13 @@ class EdgeForm:
     (§4.2). A form that is not ``ambiguous`` writes EXTRACTED only.
 
     A ``calling`` form (KG-21) also binds ``:cc`` and ``:nsn``, the default
-    calling code of the org (:func:`_calling_params`)."""
+    calling code of the org (:func:`_calling_params`).
+
+    An ``ambiguous`` form of KG-5 or KG-21 also names its ``identifiers``
+    (rows ``s`` and ``k``) and its ``candidates`` (rows ``tk``, ``t`` and
+    ``k``), and ``shared_min`` when it has one. The review of KG-23a reads
+    them again to find which identifier joined a row (:func:`row_keys`). A
+    form of KG-20 names none: its count is for each source."""
 
     relation: str
     source_kind: str
@@ -140,6 +151,9 @@ class EdgeForm:
     ambiguous: bool = False
     identifier: bool = False
     calling: bool = False
+    identifiers: str = ""
+    candidates: str = ""
+    shared_min: int | None = None
 
 
 #: The ids of `meeting.attendee_ids` that are a row of `people` in the org.
@@ -351,7 +365,7 @@ _COMPANY_HOSTS = (
 )
 
 #: Each host that exactly one company of the org holds. A host that two
-#: companies share names no company, so it gives no edge and no alias.
+#: companies share names no company, so it gives no edge.
 _ONE_COMPANY_HOSTS = (
     f"SELECT min(c.t) AS t, c.k FROM ({_COMPANY_HOSTS}) AS c "
     "GROUP BY c.k HAVING count(DISTINCT c.t) = 1"
@@ -393,16 +407,18 @@ def _resolve_select(identifiers: str, candidates: str, target_kind: str,
     )
 
 
+#: The address candidates of a meeting: people only.
+_PERSON_ADDRESSES = (
+    "SELECT 'person' AS tk, p.id::text AS t, " + _address_key("p.email")
+    + " AS k FROM people p WHERE p.organization_id = CAST(:org AS uuid) "
+    "AND p.email LIKE '%_@_%'"
+)
+
 #: The address half of `attendee`, with the id half at ``n`` = 1. So a person
 #: that `attendee_ids` names stays EXTRACTED, and its row is never stale.
 _ATTENDEE_SELECT = (
     "SELECT r.s AS s, r.t AS t, r.n AS n FROM ("
-    + _resolve_select(
-        _MEETING_ADDRESSES,
-        "SELECT 'person' AS tk, p.id::text AS t, " + _address_key("p.email")
-        + " AS k FROM people p WHERE p.organization_id = CAST(:org AS uuid) "
-        "AND p.email LIKE '%_@_%'",
-        "person")
+    + _resolve_select(_MEETING_ADDRESSES, _PERSON_ADDRESSES, "person")
     + ") AS r UNION ALL SELECT i.s, i.t, 1 FROM (" + _ATTENDEE_IDS + ") AS i"
 )
 
@@ -410,13 +426,16 @@ _ATTENDEE_SELECT = (
 RESOLVE_FORMS: tuple[EdgeForm, ...] = (
     EdgeForm("participant", "email", "person",
              _resolve_select(_EMAIL_ADDRESSES, _ADDRESS_CANDIDATES, "person"),
-             ambiguous=True, identifier=True),
+             ambiguous=True, identifier=True,
+             identifiers=_EMAIL_ADDRESSES, candidates=_ADDRESS_CANDIDATES),
     EdgeForm("participant", "email", "contact",
              _resolve_select(_EMAIL_ADDRESSES, _ADDRESS_CANDIDATES, "contact"),
-             ambiguous=True, identifier=True),
+             ambiguous=True, identifier=True,
+             identifiers=_EMAIL_ADDRESSES, candidates=_ADDRESS_CANDIDATES),
     _PHONE_FORM := EdgeForm("participant", "whatsapp", "contact",
                             _resolve_select(_WHATSAPP_PHONES, _PHONE_CANDIDATES, "contact"),
-                            ambiguous=True, identifier=True),
+                            ambiguous=True, identifier=True,
+                            identifiers=_WHATSAPP_PHONES, candidates=_PHONE_CANDIDATES),
     # A shared host gives no row at all, so this form is never AMBIGUOUS.
     EdgeForm("domain_company", "email", "company",
              f"SELECT d.s AS s, o.t AS t, 1 AS n FROM ({_SENDER_DOMAINS}) AS d "
@@ -425,7 +444,8 @@ RESOLVE_FORMS: tuple[EdgeForm, ...] = (
     # It runs after the id half of KG-4, so a person that `attendee_ids`
     # names keeps its structural row.
     EdgeForm("attendee", "meeting", "person", _ATTENDEE_SELECT,
-             ambiguous=True, identifier=True),
+             ambiguous=True, identifier=True,
+             identifiers=_MEETING_ADDRESSES, candidates=_PERSON_ADDRESSES),
 )
 
 #: Every form of the sweep, in order: the stored ids first, then KG-5.
@@ -618,7 +638,9 @@ KEY_FORMS: tuple[EdgeForm, ...] = (
         "participant", "whatsapp", "contact",
         _resolve_select(_WHATSAPP_PHONES, _E164_CANDIDATES, "contact",
                         shared_min=SHARED_KEY_MIN),
-        ambiguous=True, identifier=True, calling=True),
+        ambiguous=True, identifier=True, calling=True,
+        identifiers=_WHATSAPP_PHONES, candidates=_E164_CANDIDATES,
+        shared_min=SHARED_KEY_MIN),
 )
 
 #: The KG-5 form that each KG-21 form replaces.
@@ -631,10 +653,16 @@ _ORG_NUMBERS_SQL = (
 )
 
 
+async def org_default_code(db: Any, org: str) -> DefaultCode | None:
+    """The default calling code of *org*, from its own WhatsApp numbers
+    (:func:`default_code`). KG-20 reads it for the phones of a Books customer."""
+    rows = (await db.execute(text(_ORG_NUMBERS_SQL), {"org": org})).fetchall()
+    return default_code([str(r[0] or "") for r in rows])
+
+
 async def _calling_params(db: Any, org: str) -> dict[str, Any]:
     """``:cc`` and ``:nsn`` of a ``calling`` form for *org*."""
-    rows = (await db.execute(text(_ORG_NUMBERS_SQL), {"org": org})).fetchall()
-    found = default_code([str(r[0] or "") for r in rows])
+    found = await org_default_code(db, org)
     return {"cc": found.code if found else None,
             "nsn": found.national if found else NATIONAL_DIGITS}
 
@@ -655,6 +683,155 @@ def sweep_forms(organization_id: str | None) -> tuple[EdgeForm, ...]:
     if not keys_allowed(organization_id):
         return SWEEP_FORMS
     return tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
+
+# ── The KG-20 forms: the customers of a Books connection ────────────────────
+#
+# The keys of a Books customer come from an outside read, never from a table.
+# So each form reads them from bound arrays, and the keys live only in the
+# memory of the pass and in the parameters of one statement. No row holds a
+# key, a name or any field value: a row holds the two ids only (§3.4).
+# ``gateway/kb_entities/graph_connections.py`` runs the pass.
+
+def address_key(raw: Any) -> str:
+    """An address in its match form, as :func:`_address_key` makes it:
+    trimmed of spaces and in lower case. Empty unless it is ``LIKE
+    '%_@_%'``, the test of the address candidates."""
+    key = str(raw or "").strip(" ").lower()
+    return key if re.search(r".@.", key, re.S) else ""
+
+
+def domain_key(address: str) -> str:
+    """The domain of an address key, after its last ``@``
+    (:func:`_domain_of_sql`). Empty for a free-mail domain or no domain."""
+    found = re.search(r"@([^@]+)$", address or "")
+    host = found.group(1) if found else ""
+    if not re.fullmatch(r".+[.].+", host) or host in CONSUMER_DOMAINS:
+        return ""
+    return host
+
+
+def website_key(raw: Any) -> str:
+    """The host of a website, as :data:`_WEBSITE_HOST` reads it: lower case
+    first, then no scheme, no ``www.``, no port and no path."""
+    host = str(raw or "").strip(" ").lower()
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", host, count=1)
+    host = re.sub(r"^www[.]|[/:?#].*$", "", host)
+    if not re.fullmatch(r".+[.].+", host) or host in CONSUMER_DOMAINS:
+        return ""
+    return host
+
+
+#: The kinds of key of a Books customer, and the prefix of each in the
+#: contact form. The prefix keeps an address and a phone apart.
+CONNECTION_KEY_KINDS: tuple[str, ...] = ("address", "phone", "domain")
+
+#: The source end and its keys of the contact form: two bound arrays.
+_CONNECTION_IDS = (
+    "SELECT i.s AS s, i.k AS k FROM unnest(CAST(:conn_s AS text[]), "
+    "CAST(:conn_k AS text[])) AS i(s, k) WHERE CAST(:org AS uuid) IS NOT NULL"
+)
+
+#: The candidates of the contact form: the address candidates of KG-5 and the
+#: E.164 phone candidates of KG-21, each key with its prefix.
+_CONNECTION_CANDIDATES = (
+    "SELECT a.tk, a.t, 'a:' || a.k AS k FROM (" + _ADDRESS_CANDIDATES + ") AS a "
+    "UNION ALL SELECT p.tk, p.t, 'p:' || p.k FROM (" + _E164_CANDIDATES + ") AS p"
+)
+
+#: The rows of the contact form. Two counts, two rules:
+#:
+#: * ``c.n`` counts the candidates of ONE key. A key that
+#:   :data:`SHARED_KEY_MIN` candidates or more hold gives no row (KG-21).
+#: * ``n`` counts the DISTINCT candidates of one customer across ALL its keys,
+#:   as the company form does. One national phone gives two keys (the digits
+#:   as written and the default code with them), and an address is one more
+#:   key. Counted by key, each key could meet one other record at n = 1, and
+#:   one customer would link two records at 1.0 (review of KG-20, P1). Counted
+#:   by customer, two candidates give AMBIGUOUS rows for each. A person counts
+#:   as a candidate too, as in KG-5, and the form keeps the contacts.
+_CONNECTION_CONTACTS = (
+    f"WITH ids AS ({_CONNECTION_IDS}), cand AS ({_CONNECTION_CANDIDATES}), "
+    "counted AS (SELECT c.tk, c.t, c.k, count(*) OVER (PARTITION BY c.k) AS n "
+    "FROM cand c WHERE c.k <> ''), "
+    "met AS (SELECT DISTINCT i.s, c.tk, c.t FROM ids i JOIN counted c ON c.k = i.k "
+    f"WHERE c.n < {int(SHARED_KEY_MIN)}), "
+    "per AS (SELECT m.s, m.tk, m.t, count(*) OVER (PARTITION BY m.s) AS n FROM met m) "
+    "SELECT p.s AS s, p.t AS t, p.n AS n FROM per p WHERE p.tk = 'contact'"
+)
+
+#: Each company that a domain of a customer names, by the one KG-5 host rule.
+#: ``n`` counts the companies of one customer, so two give AMBIGUOUS rows.
+_CONNECTION_COMPANIES = (
+    "SELECT m.s AS s, m.t AS t, count(*) OVER (PARTITION BY m.s) AS n FROM ("
+    "SELECT DISTINCT i.s, o.t FROM unnest(CAST(:conn_ds AS text[]), "
+    "CAST(:conn_dk AS text[])) AS i(s, k) "
+    f"JOIN ({_ONE_COMPANY_HOSTS}) AS o ON o.k = i.k "
+    "WHERE CAST(:org AS uuid) IS NOT NULL) AS m"
+)
+
+#: The two forms of ``books_customer`` (§4.1). One form for each target kind,
+#: because the reconcile of a form owns every row of its ends and relation.
+CONNECTION_FORMS: tuple[EdgeForm, ...] = (
+    EdgeForm("books_customer", "connection_record", "contact", _CONNECTION_CONTACTS,
+             ambiguous=True, identifier=True, calling=True),
+    EdgeForm("books_customer", "connection_record", "company", _CONNECTION_COMPANIES,
+             ambiguous=True, identifier=True),
+)
+
+
+async def write_connection_edges(db: Any, org: str,
+                                 keys: list[tuple[str, str, str]]) -> SweepResult:
+    """Write the ``books_customer`` rows of one FULL pass of *org* (KG-20).
+
+    *keys* holds ``(source id, key kind, key)`` triples, the source id being
+    ``<connection id>:<record key>``. A key kind is one of
+    :data:`CONNECTION_KEY_KINDS`. *db* is a session bound to *org*.
+
+    ⚠️ Call it only after a read of EVERY record of the source. A pass that
+    stopped early writes nothing and calls no writer (review of KG-20, P2):
+    the shared rule and the counts need every customer. Each form first
+    reconciles its own rows: a row whose record or match is gone is deleted,
+    and each other row takes the count of today. A removed row keeps its key,
+    so no pass writes it again (§4.4).
+    """
+    contact_s: list[str] = []
+    contact_k: list[str] = []
+    domain_s: list[str] = []
+    domain_k: list[str] = []
+    for source_id, kind, key in keys:
+        if not source_id or not key:
+            continue
+        if kind == "address":
+            contact_s.append(source_id)
+            contact_k.append("a:" + key)
+        elif kind == "phone":
+            contact_s.append(source_id)
+            contact_k.append("p:" + key)
+        elif kind == "domain":
+            domain_s.append(source_id)
+            domain_k.append(key)
+        else:
+            raise ValueError(f"not a key kind: {kind!r}")
+    extra = await _calling_params(db, org) | {
+        "conn_s": contact_s, "conn_k": contact_k,
+        "conn_ds": domain_s, "conn_dk": domain_k}
+    result = SweepResult()
+    for form in CONNECTION_FORMS:
+        check_form(form)  # a bad form is a code defect: it raises, never logs
+        name = f"{form.relation}:{form.target_kind}"
+        try:
+            async with db.begin_nested():
+                updated, deleted = await _reconcile(db, org, form, extra)
+                made = await _write_edges(db, org, form, extra)
+        except Exception as exc:  # one form must not stop the other
+            _log.warning("graph.connections.form_failed", relation=form.relation,
+                         target_kind=form.target_kind, error=type(exc).__name__)
+            continue
+        result.written[name] = made
+        result.updated[name] = updated
+        result.deleted[name] = deleted
+    return result
+
 
 #: The pairs of one form, with the lowest ``n`` of each pair. ``{count}`` is
 #: ``1`` for a form that is not ``ambiguous``, or ``x.n``.
@@ -764,15 +941,12 @@ class SweepResult:
     """What one sweep of one org changed. Counts only.
 
     ``written``, ``updated`` and ``deleted`` count edges by relation.
-    ``aliases`` and ``aliases_removed`` count the domain aliases of customer
-    entities. ``total`` counts the edges written. ``changes`` counts every
-    row that the sweep changed, so a sweep with no change gives 0."""
+    ``total`` counts the edges written. ``changes`` counts every row that
+    the sweep changed, so a sweep with no change gives 0."""
 
     written: dict[str, int] = field(default_factory=dict)
     updated: dict[str, int] = field(default_factory=dict)
     deleted: dict[str, int] = field(default_factory=dict)
-    aliases: int = 0
-    aliases_removed: int = 0
 
     @property
     def total(self) -> int:
@@ -780,86 +954,11 @@ class SweepResult:
 
     @property
     def changes(self) -> int:
-        return (self.total + sum(self.updated.values()) + sum(self.deleted.values())
-                + self.aliases + self.aliases_removed)
-
-
-#: The most domain aliases that one sweep adds, and the most that it
-#: removes. Read at call time, so a test can lower it.
-ALIAS_BATCH = 1000
-
-
-#: An alias that looks like a host. On an entity of a CRM company, only the
-#: sweep writes such an alias, so the sweep owns it. The one shape lives in
-#: ``visibility.py``, which hides each such alias from every member (KG-31).
-_HOST_SHAPE = visibility.HOST_SHAPE
-
-
-def _alias_add_sql() -> str:
-    """Each one-company host that an email of the org sends from, and that
-    can still become an alias of the customer entity of that company.
-
-    It leaves out a host that the entity holds already, a host longer than
-    ``registry.ALIAS_MAX``, an entity at ``registry.ALIASES_MAX`` and an org
-    that is not the bound tenant, where ``ensure_entity`` makes nothing. So
-    no row that can never be written takes a place in the batch, and each
-    night's batch moves on. Ids and hosts only."""
-    return (
-        f"SELECT o.t AS company_id, o.k AS domain FROM ({_ONE_COMPANY_HOSTS}) AS o "
-        f"WHERE length(o.k) <= {int(registry.ALIAS_MAX)} "
-        f"AND CAST(:org AS uuid) = {registry.BOUND_TENANT_SQL} "
-        f"AND o.k IN (SELECT d.k FROM ({_SENDER_DOMAINS}) AS d) "
-        "AND NOT EXISTS (SELECT 1 FROM kb_entities e "
-        "WHERE e.organization_id = CAST(:org AS uuid) AND e.ref_table = 'crm_companies' "
-        "AND e.ref_id = CAST(o.t AS uuid) "
-        f"AND (cardinality(e.aliases) >= {int(registry.ALIASES_MAX)} "
-        "OR EXISTS (SELECT 1 FROM unnest(e.aliases) AS ea(v) WHERE lower(ea.v) = o.k))) "
-        "ORDER BY o.t, o.k LIMIT :n"
-    )
-
-
-def _alias_remove_sql() -> str:
-    """Each host-shaped alias of a customer entity that is not the host of
-    its company today.
-
-    That covers a company that changed its website, a host that two
-    companies now share, and a host of ``SITE_HOSTS`` or ``CONSUMER_DOMAINS``,
-    because none of them is a one-company host. The test is the shape of a host, so a dotted name such as
-    ``J.P.Morgan`` also matches. That is safe only while the sweep is the one
-    writer of these aliases: ``test_the_sweep_is_the_only_writer_of_company_aliases``
-    fences it. An entity of any other ``ref_table`` is never read here. Ids
-    and aliases only."""
-    return (
-        "SELECT e.id::text AS entity_id, ea.v AS domain "
-        "FROM kb_entities e CROSS JOIN LATERAL unnest(e.aliases) AS ea(v) "
-        f"LEFT JOIN ({_ONE_COMPANY_HOSTS}) AS o ON o.t = e.ref_id::text "
-        "WHERE e.organization_id = CAST(:org AS uuid) AND e.ref_table = 'crm_companies' "
-        f"AND lower(ea.v) ~ '{_HOST_SHAPE}' AND (o.k IS NULL OR lower(ea.v) <> o.k) "
-        "ORDER BY 1, 2 LIMIT :n"
-    )
-
-
-async def _sync_domain_aliases(db: Any, org: str) -> tuple[int, int]:
-    """Remove each host alias that no longer names its company, then add
-    each one-company sender host to the aliases of its customer entity. Both
-    go through the registry. Answers ``(added, removed)``."""
-    gone = (await db.execute(text(_alias_remove_sql()),
-                             {"org": org, "n": ALIAS_BATCH})).fetchall()
-    removed = 0
-    for row in gone:
-        removed += await registry.remove_aliases(db, row.entity_id, [row.domain])
-    rows = (await db.execute(text(_alias_add_sql()),
-                             {"org": org, "n": ALIAS_BATCH})).fetchall()
-    added = 0
-    for row in rows:
-        entity = await registry.ensure_entity(db, "crm_companies", row.company_id)
-        if entity is not None:
-            added += await registry.add_aliases(db, entity, [row.domain])
-    return added, removed
+        return self.total + sum(self.updated.values()) + sum(self.deleted.values())
 
 
 async def sweep_org(db: Any, org: str) -> SweepResult:
-    """Bring the graph rows of *org* to today, then the domain aliases.
+    """Bring the graph rows of *org* to today.
 
     A structural form writes each edge that is not in ``kb_links`` yet. An
     identifier form first reconciles its own rows, then writes. *db* is a
@@ -887,11 +986,6 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
         if form.identifier:
             result.updated[name] = result.updated.get(name, 0) + updated
             result.deleted[name] = result.deleted.get(name, 0) + deleted
-    try:
-        async with db.begin_nested():
-            result.aliases, result.aliases_removed = await _sync_domain_aliases(db, org)
-    except Exception as exc:  # the edges stay when the aliases fail
-        _log.warning("graph.sweep.aliases_failed", error=type(exc).__name__)
     return result
 
 
@@ -930,7 +1024,6 @@ async def sweep_job(db: Any, payload: dict[str, Any]) -> None:
         return
     result = await sweep_org(db, str(org))
     _log.info("graph.sweep.done", total=result.total, changes=result.changes,
-              aliases=result.aliases, aliases_removed=result.aliases_removed,
               **result.written)
 
 
@@ -975,6 +1068,8 @@ class Edge:
     provenance: str
     confidence: float
     removed: bool
+    #: A kept row of the review (KG-23a): a confirm left an address on it.
+    kept: bool = False
 
 
 #: The most edges that one read answers.
@@ -1047,6 +1142,540 @@ async def remove_edge(db: Any, user: UserContext, edge_id: str) -> bool:
     row = (await db.execute(text(_REMOVE_SQL), {
         "org": core.org_of(user), "eid": eid, "by": core.viewer_email(user),
     })).fetchone()
+    return row is not None
+
+
+# ── The review of KG-23a: the candidate sets, confirm and their undo ────────
+#
+# A candidate set is the candidates of ONE identifier of one source (§4.2):
+# one address, one phone, or for KG-20 one customer. No column holds the
+# identifier, so the review reads it again from the form that wrote the row
+# (:func:`row_keys`). The key of a row is each identifier of its source that
+# its target holds today. Rows of one source and relation that share a key
+# are one set (:func:`group_rows`). So one mail from alice@ to bob@ gives
+# two sets, and a confirm of alice's candidate never touches bob's.
+#
+# * A relation of SETS_BY_TARGET_KIND (KG-20) counts the candidates of each
+#   source, so its identifier is the source, for each target kind.
+# * A row whose identifier is gone has no key. It is in no set, no confirm
+#   takes it, and the next sweep deletes it.
+# * A kept row (EXTRACTED, with an address in `created_by`) joins the set of
+#   its identifier. The read shows it with `kept`, and a confirm of another
+#   candidate of that set refuses. A new candidate of a confirmed identifier
+#   so never becomes a second EXTRACTED link. Unconfirm the kept row first.
+#
+# A confirm keeps one row: EXTRACTED at 1.0, with `created_by` the address
+# of the manager. The sweep owns only the rows of `created_by` RESOLVER
+# (_OWN_ROWS), so it never changes or deletes the kept row again. Each other
+# candidate of its set gets `removed_at`, and `removed_by` CONFIRM_MARK and
+# the id of the kept row. The unconfirm finds exactly those rows by that
+# mark, with no migration. Each act locks its rows in id order first, so two
+# acts on one set never wait on each other in a cycle.
+
+#: The prefix of ``removed_by`` on a row that a confirm removed. The id of
+#: the kept row follows it.
+CONFIRM_MARK = "confirm:"
+
+#: The relations whose identifier forms count the candidates of each source
+#: and target kind, so the source is the identifier. ``test_kg_link_confirm.py``
+#: pins it to the forms.
+SETS_BY_TARGET_KIND: frozenset[str] = frozenset({"books_customer"})
+
+#: ``(source kind, relation, target kind)`` of each identifier form. Only a
+#: row of these ends was a RESOLVER row, so only such a row unconfirms.
+IDENTIFIER_ENDS: frozenset[tuple[str, str, str]] = frozenset(
+    (f.source_kind, f.relation, f.target_kind)
+    for f in RESOLVE_FORMS + KEY_FORMS + CONNECTION_FORMS if f.identifier)
+
+#: The sources that one page of the review read takes.
+REVIEW_PAGE_SOURCES = 25
+#: A source with more candidate rows than this is left out of the read, so
+#: one page stays bounded. It fails closed: such a set never shows.
+MAX_SOURCE_ROWS = 200
+#: The most rows that one review request reads, over all its pages.
+MAX_REVIEW_SCAN = 5000
+
+
+def review_allowed(organization_id: str | None) -> bool:
+    """True when ``GRAPH_REVIEW_ORGS`` holds the org, or holds ``*``. Default
+    OFF. The one reader of the setting. It reads the setting on each call, so
+    a reload takes effect with no restart. Off, the review routes answer 404."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "graph_review_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def _keys_sql(form: EdgeForm) -> str:
+    """The rows ``s``, ``tk``, ``t`` and ``k`` of one keyed form: each target
+    that holds an identifier of a source of ``:srcs``. It counts the
+    candidates of each key as the form does, so the shared rule of KG-21
+    holds here too."""
+    shared = "" if form.shared_min is None else f" AND c.n < {int(form.shared_min)}"
+    return (
+        f"WITH ids AS (SELECT x.s, x.k FROM ({form.identifiers}) AS x "
+        "WHERE x.s = ANY(CAST(:srcs AS text[]))), "
+        f"cand AS ({form.candidates}), "
+        "counted AS (SELECT c.tk, c.t, c.k, count(*) OVER (PARTITION BY c.k) AS n "
+        "FROM cand c WHERE c.k <> '') "
+        "SELECT DISTINCT i.s AS s, c.tk AS tk, c.t AS t, c.k AS k FROM ids i "
+        f"JOIN counted c ON c.k = i.k WHERE c.k IS NOT NULL{shared}"
+    )
+
+
+def _keyed_form(org: str, relation: str, source_kind: str) -> EdgeForm | None:
+    """The form of today that writes *relation* from *source_kind* and names
+    its identifiers, or None (:func:`sweep_forms`, so KG-21 counts)."""
+    for f in sweep_forms(org):
+        if f.relation == relation and f.source_kind == source_kind and f.identifiers:
+            return f
+    return None
+
+
+async def row_keys(db: Any, org: str, rows: list[Edge]) -> dict[str, frozenset[str]]:
+    """The identifier keys of each row of *rows*, by edge id. The keys stay
+    in this module and never reach an answer. A row whose identifier is gone
+    gets an empty set."""
+    out: dict[str, frozenset[str]] = {}
+    asks: dict[tuple[str, str], list[Edge]] = {}
+    for e in rows:
+        if e.relation in SETS_BY_TARGET_KIND:
+            out[e.id] = frozenset({"source:" + e.target_kind})
+        else:
+            asks.setdefault((e.relation, e.source_kind), []).append(e)
+    for (relation, source_kind), group in asks.items():
+        form = _keyed_form(org, relation, source_kind)
+        if form is None:
+            out.update({e.id: frozenset() for e in group})
+            continue
+        params: dict[str, Any] = {"org": org, "srcs": sorted({e.source_id for e in group})}
+        if form.calling:
+            params |= await _calling_params(db, org)
+        found: dict[tuple[str, str, str], set[str]] = {}
+        # By name through the mapping: ``Row.t`` is the tuple of the row.
+        for r in (await db.execute(text(_keys_sql(form)), params)).mappings():
+            found.setdefault((r["s"], r["tk"], r["t"]), set()).add(str(r["k"]))
+        for e in group:
+            out[e.id] = frozenset(found.get((e.source_id, e.target_kind, e.target_id), ()))
+    return out
+
+
+def _root(parent: dict[str, str], x: str) -> str:
+    """The root of key *x* in the union of *parent*."""
+    parent.setdefault(x, x)
+    while parent[x] != x:
+        x = parent[x]
+    return x
+
+
+def group_rows(rows: list[Edge], keys: dict[str, frozenset[str]]) -> list[tuple[Edge, ...]]:
+    """The sets of *rows*: rows of one source and relation that share a key.
+    Pure. A row with no key is in no set. The order of *rows* stays."""
+    parts: dict[tuple[str, str, str], list[Edge]] = {}
+    for e in rows:
+        if keys.get(e.id):
+            parts.setdefault((e.source_kind, e.source_id, e.relation), []).append(e)
+    out: list[tuple[Edge, ...]] = []
+    for part in parts.values():
+        parent: dict[str, str] = {}
+        for e in part:
+            first, *rest = sorted(keys[e.id])
+            for k in rest:
+                parent[_root(parent, k)] = _root(parent, first)
+        groups: dict[str, list[Edge]] = {}
+        for e in part:
+            groups.setdefault(_root(parent, min(keys[e.id])), []).append(e)
+        out.extend(tuple(g) for g in groups.values())
+    return out
+
+
+@dataclass(frozen=True)
+class ReviewSet:
+    """One candidate set, as ids and codes only. ``candidates`` holds the
+    rows of the set. A row with ``kept`` is a confirmed row of the set."""
+
+    source_kind: str
+    source_id: str
+    relation: str
+    confidence: float
+    candidates: tuple[Edge, ...]
+
+    @property
+    def refs(self) -> tuple[str, ...]:
+        return (f"{self.source_kind}:{self.source_id}",
+                *(f"{c.target_kind}:{c.target_id}" for c in self.candidates))
+
+
+def review_sets_of(rows: list[Edge], keys: dict[str, frozenset[str]]) -> list[ReviewSet]:
+    """The sets of *rows* that hold an AMBIGUOUS candidate. Pure."""
+    out: list[ReviewSet] = []
+    for group in group_rows(rows, keys):
+        open_rows = [e for e in group if not e.kept and e.provenance == "AMBIGUOUS"]
+        if not open_rows:
+            continue
+        e0 = group[0]
+        out.append(ReviewSet(source_kind=e0.source_kind, source_id=e0.source_id,
+                             relation=e0.relation,
+                             confidence=min(e.confidence for e in open_rows),
+                             candidates=group))
+    return out
+
+
+_EDGE_COLUMNS = (
+    "l.id::text AS id, l.source_kind, l.source_id, l.relation, l.target_kind, "
+    "l.target_id, l.provenance, l.confidence, (l.removed_at IS NOT NULL) AS removed"
+)
+
+#: Row ``l`` is a kept row: a confirm left the manager's address on it.
+_KEPT = "(l.provenance = 'EXTRACTED' AND l.created_by LIKE '%@%')"
+
+#: Row ``l`` is a live candidate of the resolver, or a live kept row.
+_IN_A_SET = (
+    "l.page_id IS NULL AND l.removed_at IS NULL "
+    f"AND ((l.created_by = :resolver AND l.provenance = 'AMBIGUOUS') OR {_KEPT})"
+)
+
+
+def _edge(r: Any) -> Edge:
+    kept = bool(getattr(r, "kept", False))
+    if kept and (r.source_kind, r.relation, r.target_kind) not in IDENTIFIER_ENDS:
+        kept = False
+    return Edge(id=r.id, source_kind=r.source_kind, source_id=r.source_id,
+                relation=r.relation, target_kind=r.target_kind, target_id=r.target_id,
+                provenance=r.provenance, confidence=float(r.confidence),
+                removed=bool(r.removed), kept=kept)
+
+
+#: The next sources after the cursor that hold a live AMBIGUOUS candidate.
+_REVIEW_SOURCES_SQL = (
+    "SELECT l.source_kind, l.source_id FROM kb_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) AND l.page_id IS NULL "
+    "AND l.removed_at IS NULL AND l.created_by = :resolver "
+    "AND l.provenance = 'AMBIGUOUS' "
+    "AND (l.source_kind, l.source_id) > (CAST(:ak AS text), CAST(:aid AS text)) "
+    "GROUP BY l.source_kind, l.source_id ORDER BY l.source_kind, l.source_id LIMIT :n"
+)
+
+#: The candidates and the kept rows of the sources of one page. A source
+#: with more than ``:cap`` rows gives none.
+_REVIEW_ROWS_SQL = (
+    "WITH src AS (SELECT s.k, s.i FROM unnest(CAST(:ks AS text[]), "
+    "CAST(:ids AS text[])) AS s(k, i)), "
+    f"r AS (SELECT {_EDGE_COLUMNS}, {_KEPT} AS kept, "
+    "count(*) OVER (PARTITION BY l.source_kind, l.source_id) AS m "
+    "FROM kb_links l JOIN src ON l.source_kind = src.k AND l.source_id = src.i "
+    f"WHERE l.organization_id = CAST(:org AS uuid) AND {_IN_A_SET}) "
+    "SELECT * FROM r WHERE r.m <= :cap "
+    "ORDER BY r.source_kind, r.source_id, r.relation, r.target_kind, r.target_id"
+)
+
+
+@dataclass(frozen=True)
+class ReviewPage:
+    """One page of the review read. ``sources`` holds the sources of the
+    page in cursor order, and ``sets`` the sets of each. ``end`` is true when
+    no source follows the page."""
+
+    sources: tuple[tuple[str, str], ...]
+    sets: dict[tuple[str, str], list[ReviewSet]]
+    rows: int
+    end: bool
+
+
+async def review_page(db: Any, user: UserContext, *,
+                      after: tuple[str, str] | None = None,
+                      sources: int | None = None) -> ReviewPage:
+    """The candidate sets of the next *sources* sources after *after* (None
+    is :data:`REVIEW_PAGE_SOURCES`, read at call time), in
+    ``(source_kind, source_id)`` order. 403 without ``knowledge:manage``.
+
+    It answers ids and codes only, and checks no visibility. The review route
+    shows a set only when the manager opens its source and every candidate
+    (§13.5, D236.2), and pages on with the last source as its cursor."""
+    if not core.is_manager(user):
+        raise core.forbidden("Reviewing the graph needs knowledge:manage.")
+    org = core.org_of(user)
+    ak, aid = after or ("", "")
+    n = max(1, int(sources or REVIEW_PAGE_SOURCES))
+    srcs = (await db.execute(text(_REVIEW_SOURCES_SQL), {
+        "org": org, "resolver": RESOLVER, "ak": str(ak), "aid": str(aid), "n": n,
+    })).fetchall()
+    if not srcs:
+        return ReviewPage(sources=(), sets={}, rows=0, end=True)
+    rows = (await db.execute(text(_REVIEW_ROWS_SQL), {
+        "org": org, "resolver": RESOLVER, "cap": MAX_SOURCE_ROWS,
+        "ks": [r.source_kind for r in srcs], "ids": [r.source_id for r in srcs],
+    })).fetchall()
+    edges = [_edge(r) for r in rows]
+    keys = await row_keys(db, org, edges)
+    by_source: dict[tuple[str, str], list[ReviewSet]] = {}
+    for s in review_sets_of(edges, keys):
+        by_source.setdefault((s.source_kind, s.source_id), []).append(s)
+    return ReviewPage(sources=tuple((r.source_kind, r.source_id) for r in srcs),
+                      sets=by_source, rows=len(rows), end=len(srcs) < n)
+
+
+@dataclass(frozen=True)
+class EdgeSet:
+    """One graph row and the rows that a review act on it touches, as ids.
+
+    ``siblings`` holds the other live candidates of its identifier, ``kept``
+    the kept rows of that identifier, and ``marked`` the rows that a confirm
+    of this row removed. ``resolver`` is true for a row that the sweep owns.
+    ``stale`` is true for a candidate whose identifier is gone."""
+
+    edge: Edge
+    resolver: bool
+    siblings: tuple[Edge, ...] = ()
+    kept: tuple[Edge, ...] = ()
+    marked: tuple[Edge, ...] = ()
+    stale: bool = False
+
+    @property
+    def others(self) -> tuple[str, ...]:
+        return tuple(m.id for m in self.siblings)
+
+    @property
+    def members(self) -> tuple[Edge, ...]:
+        return (self.edge, *self.siblings, *self.kept, *self.marked)
+
+    @property
+    def refs(self) -> tuple[str, ...]:
+        out: list[str] = []
+        for m in self.members:
+            for ref in (f"{m.source_kind}:{m.source_id}", f"{m.target_kind}:{m.target_id}"):
+                if ref not in out:
+                    out.append(ref)
+        return tuple(out)
+
+
+#: One graph row of the org, with what an act needs to know of it.
+_EDGE_ROW_SQL = (
+    f"SELECT {_EDGE_COLUMNS}, {_KEPT} AS kept, (l.created_by = :resolver) AS mine "
+    "FROM kb_links l WHERE l.organization_id = CAST(:org AS uuid) "
+    "AND l.id = CAST(:eid AS uuid) AND l.page_id IS NULL"
+)
+
+#: The rows that the confirm of ``:eid`` removed.
+_MARKED_SQL = (
+    f"SELECT {_EDGE_COLUMNS} FROM kb_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) AND l.page_id IS NULL "
+    "AND l.removed_by = CAST(:mark AS text) || CAST(:eid AS text) "
+    "ORDER BY l.target_kind, l.target_id LIMIT :cap"
+)
+
+#: The live candidates and the kept rows of one source and relation.
+_SOURCE_ROWS_SQL = (
+    f"SELECT {_EDGE_COLUMNS}, {_KEPT} AS kept FROM kb_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) AND l.source_kind = :sk "
+    f"AND l.source_id = :sid AND l.relation = :rel AND {_IN_A_SET} "
+    "ORDER BY l.target_kind, l.target_id LIMIT :cap"
+)
+
+
+async def edge_set(db: Any, user: UserContext, edge_id: str) -> EdgeSet | None:
+    """Graph row *edge_id* of the caller's org and the rows that a review act
+    on it touches. None for a bad id, a page row or a row of another org.
+
+    It checks no visibility. The review routes open :attr:`EdgeSet.refs` as
+    the member, and a hidden end is the same as no row (§13.5)."""
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return None
+    org = core.org_of(user)
+    row = (await db.execute(text(_EDGE_ROW_SQL), {
+        "org": org, "eid": eid, "resolver": RESOLVER})).fetchone()
+    if row is None:
+        return None
+    edge = _edge(row)
+    marked = tuple(_edge(r) for r in (await db.execute(text(_MARKED_SQL), {
+        "org": org, "eid": eid, "mark": CONFIRM_MARK, "cap": MAX_SOURCE_ROWS})).fetchall())
+    mine = bool(row.mine)
+    if edge.removed or not (edge.kept or (mine and edge.provenance in ("AMBIGUOUS", "EXTRACTED"))):
+        return EdgeSet(edge=edge, resolver=mine, marked=marked)
+    rows = [_edge(r) for r in (await db.execute(text(_SOURCE_ROWS_SQL), {
+        "org": org, "sk": edge.source_kind, "sid": edge.source_id, "rel": edge.relation,
+        "resolver": RESOLVER, "cap": MAX_SOURCE_ROWS})).fetchall()]
+    if all(r.id != edge.id for r in rows):
+        rows.append(edge)
+    keys = await row_keys(db, org, rows)
+    group = next((g for g in group_rows(rows, keys) if any(e.id == edge.id for e in g)), ())
+    return EdgeSet(
+        edge=edge, resolver=mine, marked=marked, stale=not group,
+        siblings=tuple(e for e in group if e.id != edge.id and not e.kept
+                       and e.provenance == "AMBIGUOUS"),
+        kept=tuple(e for e in group if e.id != edge.id and e.kept))
+
+
+@dataclass(frozen=True)
+class ReviewAct:
+    """What one confirm or unconfirm changed: the row, and the ids of the
+    other rows that it removed or restored."""
+
+    edge_id: str
+    changed: tuple[str, ...]
+
+
+def _manager_address(user: UserContext) -> str:
+    """The address of a holder of ``knowledge:manage``. 403 for anyone else,
+    and for a principal with no address: the address marks a kept row."""
+    if not core.is_manager(user):
+        raise core.forbidden("Reviewing a graph edge needs knowledge:manage.")
+    who = core.viewer_email(user)
+    if "@" not in who:
+        raise core.forbidden("Reviewing a graph edge needs a member address.")
+    return who
+
+
+#: Lock rows ``:ids`` in id order, so two acts never wait in a cycle.
+_LOCK_SQL = (
+    "SELECT id::text AS id, (removed_at IS NULL) AS live, "
+    "(created_by = :resolver) AS mine, provenance FROM kb_links "
+    "WHERE organization_id = CAST(:org AS uuid) AND page_id IS NULL "
+    "AND id = ANY(CAST(:ids AS uuid[])) ORDER BY id FOR UPDATE"
+)
+
+_REMOVE_IDS_SQL = (
+    "UPDATE kb_links SET removed_at = now(), "
+    "removed_by = CAST(:mark AS text) || CAST(:eid AS text) "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
+    "AND page_id IS NULL AND removed_at IS NULL"
+)
+
+#: The kept row: EXTRACTED at 1.0, and no longer a row of the resolver.
+_KEEP_SQL = (
+    "UPDATE kb_links SET provenance = 'EXTRACTED', confidence = :conf, created_by = :by "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:eid AS uuid) "
+    "AND page_id IS NULL RETURNING id"
+)
+
+
+async def confirm_edge(db: Any, user: UserContext, edge_id: str, *,
+                       siblings: list[str] | tuple[str, ...] | None = None,
+                       ) -> ReviewAct | None:
+    """Keep graph row *edge_id* and remove the other candidates of its
+    identifier.
+
+    Only a holder of ``knowledge:manage`` with an address may confirm, and
+    anyone else gets 403. The row must be a live row of the resolver,
+    AMBIGUOUS or EXTRACTED, of the caller's org, with an identifier of today.
+    A set that holds a kept row refuses. Any refusal gives None and changes
+    nothing. The rows lock in id order, then change in one transaction.
+
+    *siblings*, when given, holds the only ids that may be removed: the
+    route passes the rows it opened, so a candidate that a sweep wrote after
+    the open check stays as it is. None removes each sibling.
+    """
+    who = _manager_address(user)
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return None
+    org = core.org_of(user)
+    found = await edge_set(db, user, eid)
+    if (found is None or not found.resolver or found.edge.removed or found.stale
+            or found.kept or found.edge.provenance not in ("AMBIGUOUS", "EXTRACTED")):
+        return None
+    allowed = None if siblings is None else {str(s) for s in siblings}
+    take = [s for s in found.others if allowed is None or s in allowed]
+    locked = {r.id: r for r in (await db.execute(text(_LOCK_SQL), {
+        "org": org, "ids": [eid, *take], "resolver": RESOLVER})).fetchall()}
+    kept = locked.get(eid)
+    if kept is None or not kept.live or not kept.mine \
+            or kept.provenance not in ("AMBIGUOUS", "EXTRACTED"):
+        return None
+    removed = sorted(i for i in take if i in locked and locked[i].live
+                     and locked[i].mine and locked[i].provenance == "AMBIGUOUS")
+    if removed:
+        await db.execute(text(_REMOVE_IDS_SQL), {
+            "org": org, "eid": eid, "mark": CONFIRM_MARK, "ids": removed})
+    await db.execute(text(_KEEP_SQL), {
+        "org": org, "eid": eid, "by": who, "conf": EXTRACTED_CONFIDENCE})
+    _log.info("graph.review.confirm", removed=len(removed))
+    return ReviewAct(edge_id=eid, changed=tuple(removed))
+
+
+#: The kept row ``:eid`` and the rows that its confirm removed, locked in id
+#: order.
+_LOCK_CONFIRMED_SQL = (
+    "SELECT id::text AS id, source_kind, relation, target_kind, provenance, "
+    "created_by, (removed_at IS NULL) AS live, removed_by FROM kb_links "
+    "WHERE organization_id = CAST(:org AS uuid) AND page_id IS NULL "
+    "AND (id = CAST(:eid AS uuid) "
+    "OR removed_by = CAST(:mark AS text) || CAST(:eid AS text)) "
+    "ORDER BY id FOR UPDATE"
+)
+
+#: The rows that the confirm of ``:eid`` removed, live again.
+_RESTORE_SIBLINGS_SQL = (
+    "UPDATE kb_links SET removed_at = NULL, removed_by = NULL "
+    "WHERE organization_id = CAST(:org AS uuid) AND page_id IS NULL "
+    "AND removed_at IS NOT NULL AND removed_by = CAST(:mark AS text) || CAST(:eid AS text) "
+    "RETURNING id::text AS id, confidence"
+)
+
+#: The kept row, a row of the resolver again. AMBIGUOUS hides it from search
+#: until the next sweep sets the provenance and the confidence of today.
+_UNKEEP_SQL = (
+    "UPDATE kb_links SET provenance = 'AMBIGUOUS', confidence = :conf, "
+    "created_by = :resolver WHERE organization_id = CAST(:org AS uuid) "
+    "AND id = CAST(:eid AS uuid) AND page_id IS NULL RETURNING id"
+)
+
+
+async def unconfirm_edge(db: Any, user: UserContext, edge_id: str) -> ReviewAct | None:
+    """Undo the confirm of graph row *edge_id*.
+
+    The row goes back to the resolver, AMBIGUOUS, and each row that its
+    confirm removed is live again. The rows hold the confidence of the
+    confirm, and the kept row takes it too (1.0 when no row comes back). The
+    next sweep sets the provenance and the confidence of today, or deletes a
+    row whose match is gone. A row that is not a live kept row of an
+    identifier form gives None and changes nothing. 403 as for a confirm.
+    """
+    _manager_address(user)
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return None
+    org = core.org_of(user)
+    locked = (await db.execute(text(_LOCK_CONFIRMED_SQL), {
+        "org": org, "eid": eid, "mark": CONFIRM_MARK})).fetchall()
+    row = next((r for r in locked if r.id == eid), None)
+    if (row is None or not row.live or row.provenance != "EXTRACTED"
+            or "@" not in str(row.created_by or "")
+            or (row.source_kind, row.relation, row.target_kind) not in IDENTIFIER_ENDS):
+        return None
+    back = (await db.execute(text(_RESTORE_SIBLINGS_SQL), {
+        "org": org, "eid": eid, "mark": CONFIRM_MARK})).fetchall()
+    conf = min((float(r.confidence) for r in back), default=EXTRACTED_CONFIDENCE)
+    await db.execute(text(_UNKEEP_SQL), {
+        "org": org, "eid": eid, "conf": conf, "resolver": RESOLVER})
+    _log.info("graph.review.unconfirm", restored=len(back))
+    return ReviewAct(edge_id=eid, changed=tuple(sorted(r.id for r in back)))
+
+
+#: A row that an admin removed. A row that a confirm removed comes back only
+#: through the unconfirm of its kept row, so the set stays whole.
+_RESTORE_SQL = (
+    "UPDATE kb_links SET removed_at = NULL, removed_by = NULL "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:eid AS uuid) "
+    "AND page_id IS NULL AND removed_at IS NOT NULL "
+    "AND (removed_by IS NULL OR removed_by NOT LIKE CAST(:mark AS text) || '%') RETURNING id"
+)
+
+
+async def restore_edge(db: Any, user: UserContext, edge_id: str) -> bool:
+    """Bring back a graph row that :func:`remove_edge` removed (§4.4). True
+    when this call restored it. 403 without ``knowledge:manage``.
+
+    A row of the resolver is the sweep's again, so the next sweep keeps it
+    while its match holds and deletes it when the match is gone."""
+    if not core.is_manager(user):
+        raise core.forbidden("Restoring a graph edge needs knowledge:manage.")
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return False
+    row = (await db.execute(text(_RESTORE_SQL), {
+        "org": core.org_of(user), "eid": eid, "mark": CONFIRM_MARK})).fetchone()
     return row is not None
 
 
@@ -1170,9 +1799,15 @@ async def neighbour_edges(
 
 __all__ = [
     "APP_KINDS",
+    "CONFIRM_MARK",
+    "CONNECTION_FORMS",
+    "CONNECTION_KEY_KINDS",
+    "IDENTIFIER_ENDS",
     "INFERRED_FLOOR",
     "KEY_FORMS",
     "MAX_EDGES",
+    "MAX_REVIEW_SCAN",
+    "MAX_SOURCE_ROWS",
     "NATIONAL_DIGITS",
     "NODE_KINDS",
     "ONE_COMPANY_HOSTS_SQL",
@@ -1180,6 +1815,8 @@ __all__ = [
     "RELATIONS",
     "RESOLVER",
     "RESOLVE_FORMS",
+    "REVIEW_PAGE_SOURCES",
+    "SETS_BY_TARGET_KIND",
     "SHARED_KEY_MIN",
     "SITE_HOSTS",
     "STRUCTURAL_FORMS",
@@ -1188,21 +1825,39 @@ __all__ = [
     "DefaultCode",
     "Edge",
     "EdgeForm",
+    "EdgeSet",
     "Neighbour",
     "Relation",
+    "ReviewAct",
+    "ReviewPage",
+    "ReviewSet",
     "SweepResult",
+    "address_key",
     "calling_code",
     "check_form",
+    "confirm_edge",
     "default_code",
+    "domain_key",
     "e164_keys",
+    "edge_set",
+    "group_rows",
     "keys_allowed",
     "neighbour_edges",
+    "org_default_code",
     "read_edges",
     "remove_edge",
+    "restore_edge",
+    "review_allowed",
+    "review_page",
+    "review_sets_of",
+    "row_keys",
     "search_allowed",
     "seed",
     "sweep_allowed",
     "sweep_forms",
     "sweep_job",
     "sweep_org",
+    "unconfirm_edge",
+    "website_key",
+    "write_connection_edges",
 ]

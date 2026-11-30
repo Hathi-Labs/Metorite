@@ -826,7 +826,24 @@ async def _write(uid: str, op: str, fn: Any) -> Any:
                        extra={"error": type(exc).__name__})
         raise HTTPException(status_code=503, detail="unavailable") from exc
     mark_changed(uid)
+    await _bump_my_day(uid)
     return result
+
+
+async def _bump_my_day(uid: str) -> None:
+    """After a committed write, drop the member's cached My Day answer, so a
+    concern added, edited or forgotten moves the order at once (PZ-57 review
+    P1). Only for an org of ``ASSISTANT_PROFILE_CONCERNS_ORGS``: off, the
+    write does what it did before. The org is the tenant that the write's
+    session bound, never request input. It never raises."""
+    from acb_common.db import current_tenant
+
+    org = current_tenant()
+    if not org or not concerns_for(org):
+        return
+    from gateway.routes.shell import cache as feed_cache
+
+    await feed_cache.bump_member_safe(org, uid)
 
 
 def _new_id(prefix: str) -> str:

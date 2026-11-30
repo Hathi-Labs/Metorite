@@ -21,24 +21,34 @@
  * click on a node selects it and never changes the scope. A minimap shows
  * where the view is, and only the nodes on screen draw.
  *
+ * AMR-8 (task 4209): on the whole map, each team draws inside one frame, with
+ * the chip of its topology and its count. The chevron of the frame rolls the
+ * team into its orchestrator card, which says "Pipeline · 3 agents · working".
+ * A line between two cards says its SW-115 kind: hands off to, verifies,
+ * reviews or merges.
+ *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click selects a node,
  * and the details open beside the map.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BaseEdge,
   Background,
+  EdgeLabelRenderer,
   Handle,
-  MarkerType,
   MiniMap,
   Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  getBezierPath,
   useReactFlow,
   useStore,
   type Edge,
+  type EdgeProps,
   type FitViewOptions,
   type Node,
+  type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -48,6 +58,7 @@ import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
 import { agentLineStroke } from "@/lib/statusAccent";
+import { TYPE } from "@/lib/typeScale";
 import { relativeTime } from "@/lib/taskCard";
 
 import {
@@ -62,13 +73,17 @@ import {
   toneWord,
 } from "../lib/agentBaton";
 import {
+  DOWN_SLOTS,
   type Graph,
+  type GraphEdge,
   type GraphEdgeKind,
+  type GraphFrame,
   type GraphNode,
   type GraphOptions,
   layoutGraph,
   relatedNodes,
 } from "../lib/agentGraph";
+import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
 import {
   type LensModel,
   type LensSession,
@@ -76,18 +91,32 @@ import {
   activeCount,
   cardFact,
   countStates,
+  downWords,
+  hasDown,
   lensEdge,
   lensWord,
   machineWord,
-  subWords,
+  subRowWords,
   workLine,
 } from "../lib/agentLenses";
-import { NO_DATA, NO_ONE_WAITS, OLDEST_WORD, PEOPLE_STATION, STATION_WORDS, WAITS_ON_WORD, contextPlace } from "../lib/agentMap";
+import { jobRowWords } from "../lib/agentDownstream";
+import {
+  NO_DATA,
+  NO_ONE_WAITS,
+  OLDEST_WORD,
+  PEOPLE_STATION,
+  STATION_WORDS,
+  WAITS_ON_WORD,
+  childStartedWhen,
+  contextPlace,
+} from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
+import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
-import { CARD_FACE, CHIP, CardFact, CountLine, STATE_PILL, SessionCard, SubShort, pressKeys } from "./AgentSessionCard";
+import { JobLine, JobLink } from "./AgentJobs";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -161,7 +190,7 @@ export const CHEVRON_TIP = "Shift and click: the whole branch";
  * `text-lg leading-tight` for the rollup), and the lines that each card gives
  * the parts after "needs you". Fence: `AgentMapNodes.test.ts`.
  */
-export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 1 } as const;
+export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 1, team: 2 } as const;
 
 /**
  * AMR-7. The rollup of a folded node of the whole map. Under 60 % zoom the
@@ -201,9 +230,21 @@ export function Rollup({ parts, large, lines = 2 }: { parts: readonly string[]; 
 }
 
 /** The one chevron of a node that folds in place. Shift and a click (`deep`) folds the whole branch. */
-function Chevron({ folded, name, onClick }: { folded: boolean; name: string; onClick: (deep: boolean) => void }) {
+function Chevron({
+  folded,
+  name,
+  onClick,
+  foldId,
+}: {
+  folded: boolean;
+  name: string;
+  onClick: (deep: boolean) => void;
+  /** AMR-8: the node whose fold it holds, so the focus can follow the fold to the chevron that holds it next. */
+  foldId: string;
+}) {
   return (
     <Button
+      data-agent-fold={foldId}
       variant="ghost"
       size="icon-xs"
       icon={folded ? "ChevronRight" : "ChevronDown"}
@@ -230,7 +271,9 @@ export function GraphCard({ data }: { data: NodeData }) {
   }
   if (node.kind === "session") {
     // AMR-7: an agent whose sub-agent rows are folded says what it holds, at every zoom.
-    const subsFolded = node.subsOpen === false && node.session.subs.total > 0;
+    // AMR-6: on the whole map (`subsOpen` set), its jobs unfold with its sub-agents.
+    const whole = node.subsOpen !== undefined;
+    const subsFolded = node.subsOpen === false && hasDown(node.session);
     return (
       <div className="relative h-full">
       <SessionCard
@@ -243,6 +286,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         namesOnly={namesOnly}
         onMap
         inScope={data.reach}
+        jobsUnfold={whole}
       />
         {subsFolded && namesOnly ? (
           <span
@@ -288,6 +332,25 @@ export function GraphCard({ data }: { data: NodeData }) {
       />
     );
   }
+  if (node.kind === "job") {
+    // AMR-6: one external job of the agent. The click opens the agent; the link opens the job.
+    const open = () => data.onPickId(node.sessionId);
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={pressKeys(open)}
+        aria-label={jobRowWords(node.row, childStartedWhen(node.row.age, nowMs))}
+        data-agent-graph-sub="job"
+        data-agent-job-kind={node.row.job}
+        className="flex h-full w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 text-xs text-foreground shadow-sm hover:bg-secondary"
+      >
+        <JobLine row={node.row} nowMs={nowMs} compact={namesOnly} />
+        {namesOnly ? null : <JobLink row={node.row} />}
+      </div>
+    );
+  }
   if (node.kind === "sub" || node.kind === "submore" || node.kind === "subnote") {
     const open = () => data.onPickId(node.sessionId);
     return (
@@ -302,7 +365,9 @@ export function GraphCard({ data }: { data: NodeData }) {
         {node.kind === "sub" ? (
           <>
             <Square state={node.row.state} />
-            <span className="min-w-0 truncate font-medium">{node.row.name}</span>
+            <span className="min-w-0 truncate font-medium" title={subRowWords(node.row, childStartedWhen(node.row.age, nowMs))}>
+              {node.row.name}
+            </span>
             {namesOnly ? null : <span className="shrink-0 text-muted-foreground">{lensWord(node.row.state)}</span>}
           </>
         ) : node.kind === "submore" ? (
@@ -343,7 +408,7 @@ export function GraphCard({ data }: { data: NodeData }) {
             </>
           )}
         </div>
-        {node.canFold ? <Chevron folded={node.folded} name={name} onClick={fold} /> : null}
+        {node.canFold ? <Chevron folded={node.folded} name={name} onClick={fold} foldId={node.id} /> : null}
       </div>
     );
   }
@@ -401,7 +466,7 @@ export function GraphCard({ data }: { data: NodeData }) {
             </span>
           )}
         </div>
-        {node.canFold ? <Chevron folded={node.folded} name={name} onClick={fold} /> : null}
+        {node.canFold ? <Chevron folded={node.folded} name={name} onClick={fold} foldId={node.id} /> : null}
       </div>
     );
   }
@@ -439,7 +504,7 @@ export function GraphCard({ data }: { data: NodeData }) {
             </span>
           )}
         </div>
-        {node.canFold ? <Chevron folded={node.folded} name={`machine ${node.label}`} onClick={fold} /> : null}
+        {node.canFold ? <Chevron folded={node.folded} name={`machine ${node.label}`} onClick={fold} foldId={node.id} /> : null}
       </div>
     );
   }
@@ -474,11 +539,17 @@ export function GraphCard({ data }: { data: NodeData }) {
   const place = `${machineWord(s)}${s.model ? ` · ${s.model}` : ""}`;
   const fact = cardFact(s, nowMs, data.reach);
   // AMR-7: a folded orchestrator of the whole map says what it holds, as a rollup.
+  // AMR-8: a rolled-up team says its topology, its agents and its most urgent state.
+  const teamParts = node.team ? teamRollupParts(node.team) : null;
   const folded =
     node.subsOpen !== undefined
-      ? rollupText(node.members.slice(1))
+      ? teamParts
+        ? teamParts.join(" · ")
+        : rollupText(node.members.slice(1))
       : `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
   const age = relativeTime(s.lastAt, nowMs);
+  // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
+  const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
   return (
     <div className="relative h-full">
       <div data-agent-edge={lensEdge(s.state) ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${ring(selected)}`}>
@@ -498,7 +569,12 @@ export function GraphCard({ data }: { data: NodeData }) {
             {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
           </span>
           {namesOnly && node.folded && node.subsOpen !== undefined ? (
-            <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
+            teamParts && node.team ? (
+              // AMR-8: the large rollup of a team leaves "(inferred)" to its title, so its parts fit two lines.
+              <Rollup parts={teamRollupParts({ ...node.team, inferred: false })} large lines={ROLLUP_FIT.team} />
+            ) : (
+              <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
+            )
           ) : null}
           {namesOnly ? null : (
             <>
@@ -511,15 +587,22 @@ export function GraphCard({ data }: { data: NodeData }) {
                 ) : null}
               </span>
               <span className="flex min-w-0 items-baseline gap-2 text-[11px] text-muted-foreground">
-                {node.folded ? <span className="shrink-0">{folded}</span> : null}
-                <CountLine counts={countStates(node.members)} />
+                {node.folded && teamParts ? (
+                  // AMR-8: a rolled-up team says its rollup on its own line, cut with a title.
+                  <Rollup parts={teamParts} large={false} />
+                ) : (
+                  <>
+                    {node.folded ? <span className="shrink-0">{folded}</span> : null}
+                    <CountLine counts={countStates(node.members)} />
+                  </>
+                )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
                 <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
                 {/* Holds the room of the count button, which sits above the card. */}
-                {s.subs.total > 0 ? (
+                {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
-                    <SubShort subs={s.subs} />
+                    <DownShort session={s} />
                   </span>
                 ) : null}
               </span>
@@ -527,20 +610,20 @@ export function GraphCard({ data }: { data: NodeData }) {
           )}
         </div>
       </div>
-      {node.canFold ? <Chevron folded={node.folded} name={s.name} onClick={fold} /> : null}
-      {s.subs.total > 0 && !namesOnly ? (
+      {node.canFold ? <Chevron folded={node.folded} name={s.name} onClick={fold} foldId={node.id} /> : null}
+      {unfolds && !namesOnly ? (
         <Button
           variant="ghost"
           size="none"
           selected={subsOpen}
           aria-expanded={subsOpen}
-          aria-label={`${subsOpen ? "Hide" : "Show"} ${subWords(s.subs)} of ${s.name}`}
-          title={subWords(s.subs)}
+          aria-label={`${subsOpen ? "Hide" : "Show"} ${downWords(s)} of ${s.name}`}
+          title={downWords(s)}
           data-agent-sub-toggle={s.id}
           onClick={() => onToggleSubs(s.id)}
           layout={`!absolute bottom-1.5 right-2.5 z-10 flex ${CHIP} items-center`}
         >
-          <SubShort subs={s.subs} icon={subsOpen ? "ChevronDown" : "GitFork"} />
+          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} />
         </Button>
       ) : null}
     </div>
@@ -659,6 +742,57 @@ function RailCard({ data }: { data: NodeData }) {
   );
 }
 
+/** AMR-8. What a frame can ask of the map: the chevron folds the orchestrator node of its team. */
+interface FrameData extends Record<string, unknown> {
+  frame: GraphFrame;
+  /** The orchestrator node whose fold rolls the team up, or `null`: no chevron. */
+  lead: GraphNode | null;
+  onFold: NodeActions["onFold"];
+  namesOnly: boolean;
+}
+
+/**
+ * AMR-8. The frame of one team, behind its cards. Only its chip and its
+ * chevron take a press: the rest lets each press reach the cards and the pane.
+ */
+export function TeamFrame({ data }: { data: FrameData }) {
+  const { frame, lead, onFold, namesOnly } = data;
+  const chip = topologyChip(frame.team);
+  const teamWords = teamCountWords(frame.team);
+  return (
+    <div
+      role="group"
+      aria-label={`Team ${frame.team.head.name}: ${chip}. ${teamWords}.`}
+      data-agent-team={frame.team.topology}
+      data-agent-team-nested={frame.nested ? "" : undefined}
+      data-agent-team-inferred={frame.team.inferred ? "" : undefined}
+      data-agent-fade={frame.fade}
+      style={{ width: frame.w, height: frame.h }}
+      className={`pointer-events-none relative rounded-xl border ${frame.nested ? "border-dashed border-border" : "border-border bg-muted/30"} ${frame.fade === "miss" ? "opacity-25" : ""}`}
+    >
+      <span className="pointer-events-auto absolute left-2 top-1 flex max-w-[calc(100%-2.5rem)] items-center gap-1.5">
+        <span data-agent-team-chip="" className={`${STATE_PILL} bg-secondary text-secondary-foreground ${namesOnly ? "text-sm" : ""}`}>
+          {chip}
+        </span>
+        {namesOnly ? null : (
+          <span data-agent-team-count="" className="truncate text-[11px] text-muted-foreground">
+            {teamWords}
+          </span>
+        )}
+      </span>
+      {lead ? (
+        <span className="pointer-events-auto">
+          <Chevron folded={false} name={`team of ${frame.team.head.name}`} onClick={(deep) => onFold(lead, deep)} foldId={lead.id} />
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function FrameNode({ data }: NodeProps<Node<FrameData>>) {
+  return <TeamFrame data={data} />;
+}
+
 function FlowNode({ data }: NodeProps<Node<NodeData>>) {
   const { node, dim, onHover } = data;
   return (
@@ -680,11 +814,162 @@ function FlowNode({ data }: NodeProps<Node<NodeData>>) {
       <Handle id="r" type="source" position={Position.Right} isConnectable={false} className="!opacity-0" />
       {/* The end of a line between two sessions of the same column. */}
       <Handle id="rt" type="target" position={Position.Right} isConnectable={false} className="!opacity-0" />
+      {/* AMR-8: a line between two cards of one column leaves the left edge, through the gap. */}
+      <Handle id="ls" type="source" position={Position.Left} isConnectable={false} className="!opacity-0" />
+      {/* AMR-8: the line into a card of a row ends at its top centre. */}
+      <Handle id="t" type="target" position={Position.Top} isConnectable={false} className="!opacity-0" />
+      {/* AMR-8: each line of a row leaves the head from its own point, left to right. */}
+      {node.kind === "orch"
+        ? Array.from({ length: DOWN_SLOTS }, (_, i) => (
+            <Handle
+              key={i}
+              id={`b${i}`}
+              type="source"
+              position={Position.Bottom}
+              isConnectable={false}
+              className="!opacity-0"
+              style={{ left: `${((i + 0.5) / DOWN_SLOTS) * 100}%` }}
+            />
+          ))
+        : null}
     </>
   );
 }
 
-const NODE_TYPES = { agentGraph: FlowNode };
+const NODE_TYPES = { agentGraph: FlowNode, agentFrame: FrameNode };
+
+/**
+ * AMR-8. What a line of a SW-115 kind carries: its label box, and whether it
+ * loops through the gap. AMR-12: `points`, the route of a line between two
+ * cards of one team frame (`GraphEdge.route`).
+ */
+interface LineData extends Record<string, unknown> {
+  label: GraphEdge["label"] | null;
+  loop: boolean;
+  points?: Pt[] | null;
+}
+
+/** The stroke width of a line at rest, and lit. A trunk line is wider. The head never changes. */
+export const LINE_WIDTH = { rest: 1.4, lit: 2.25, trunk: 0.8 } as const;
+
+/** AMR-12: the handle that a routed line names. The route draws its own ends, so the handle only has to exist. */
+function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): { sourceHandle: string; targetHandle: string } {
+  const sourceHandle = route.from === "left" ? "ls" : route.from === "bottom" && edge.down ? `b${edge.slot ?? 0}` : "r";
+  const targetHandle = route.to === "right" ? "rt" : route.to === "top" ? "t" : "l";
+  return { sourceHandle, targetHandle };
+}
+
+/**
+ * The lines of the map, as React Flow takes them. `lit`: the nodes that a
+ * hover lights, or `null`. AMR-12: every head is the one head of
+ * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
+ */
+export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
+  return graph.edges.map((edge) => {
+    const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
+    // A dispatch line into a card that waits on that dispatcher takes the baton style.
+    const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
+    const dashed = edge.kind === "baton" || edge.waits === true;
+    const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
+    // A baton into a trunk node has no arrow: the trunk carries it on.
+    const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
+    // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
+    const route = edge.route;
+    const custom = Boolean(edge.label || edge.loop || route);
+    const handles = route
+      ? routeHandles(edge, route)
+      : {
+          sourceHandle: edge.down ? `b${edge.slot ?? 0}` : edge.loop ? "ls" : "r",
+          targetHandle: edge.down ? "t" : edge.loop ? "l" : edge.side ? "rt" : "l",
+        };
+    return {
+      id: edge.id,
+      source: edge.from,
+      target: edge.to,
+      ...handles,
+      ...(custom
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null } }
+        : {}),
+      focusable: false,
+      selectable: false,
+      style: {
+        stroke,
+        strokeWidth: (on ? LINE_WIDTH.lit : LINE_WIDTH.rest) + (edge.kind === "trunk" ? LINE_WIDTH.trunk : 0),
+        opacity: lit !== null && !on ? 0.2 : 1,
+        ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
+      },
+      ...(arrow ? { markerEnd: arrowHead(stroke) } : {}),
+    };
+  });
+}
+
+/**
+ * AMR-12 (task 4340). The size and the handles of a node, as React Flow
+ * would measure them. With them, React Flow never drops the ends of a line
+ * when the list of nodes changes, so a line always draws, and Fit counts
+ * every node, also the ones off screen.
+ */
+export function flowNodeFrame(node: Pick<GraphNode, "kind" | "w" | "h">): { measured: { width: number; height: number }; handles: NodeHandle[] } {
+  return { measured: { width: node.w, height: node.h }, handles: nodeHandles(node.w, node.h, node.kind === "orch" ? DOWN_SLOTS : 0) };
+}
+
+/** How far a line between two cards of one column bends into the gap left of them. */
+const LOOP_BEND = 44;
+
+/**
+ * AMR-8. A line with a label, or a line between two cards of one column. The
+ * label stands in the free spot that `layoutGraph` found for it, never on a card.
+ */
+function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, data }: EdgeProps<Edge<LineData>>) {
+  // AMR-12: a routed line draws the points of `layoutGraph`, so the screen draws what the test checks.
+  const path = data?.points
+    ? roundedPath(data.points)
+    : data?.loop
+      ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
+      : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
+  const label = data?.label;
+  return (
+    <>
+      <BaseEdge path={path} style={style} markerEnd={markerEnd} />
+      {label ? (
+        <EdgeLabelRenderer>
+          <span
+            data-agent-line-label=""
+            style={{
+              position: "absolute",
+              transform: `translate(${label.x}px, ${label.y}px)`,
+              width: label.w,
+              height: label.h,
+              lineHeight: `${label.h}px`,
+              fontSize: TYPE.caption,
+            }}
+            className="pointer-events-none truncate rounded bg-background text-center text-muted-foreground"
+          >
+            {label.text}
+          </span>
+        </EdgeLabelRenderer>
+      ) : null}
+    </>
+  );
+}
+
+const EDGE_TYPES = { agentLine: AgentLine };
+
+/**
+ * AMR-8. Where the chevron of a fold stands after a fold or an unfold: on the
+ * frame of the team while it is open, else on the node itself. `null`: no
+ * chevron holds it now. The focus moves there, so a keyboard never loses it.
+ */
+export function foldHolder(graph: Pick<Graph, "nodes" | "frames">, id: string): "frame" | "node" | null {
+  if ((graph.frames ?? []).some((f) => f.head === id)) return "frame";
+  const node = graph.nodes.find((n) => n.id === id);
+  return node && "canFold" in node && node.canFold ? "node" : null;
+}
+/** AMR-8: the frames and the cards in one reading order, so a frame chevron is a tab stop just before its head card. */
+function readingFlow(list: Node[]): Node[] {
+  return [...list].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
+}
+
 /** The order of the tab stops: column by column, from the top, as the map reads. */
 export function readingOrder<N extends { x: number; y: number }>(nodes: readonly N[]): N[] {
   return [...nodes].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -986,7 +1271,9 @@ function Controls({
           pannable
           zoomable
           ariaLabel={MINIMAP_LABEL}
-          nodeColor="var(--muted-foreground)"
+          // AMR-8: a frame is an outline in the minimap, so it never hides the cards in it.
+          nodeColor={(n) => (n.type === "agentFrame" ? "transparent" : "var(--muted-foreground)")}
+          nodeStrokeColor={(n) => (n.type === "agentFrame" ? "var(--border)" : "transparent")}
           maskColor="color-mix(in srgb, var(--background) 70%, transparent)"
           bgColor="var(--card)"
           className="!rounded-lg !border !border-border"
@@ -1110,6 +1397,55 @@ export function AgentGraphLens({
     () => (hover && graph.nodes.some((n) => n.id === hover) ? relatedNodes(graph, hover) : null),
     [graph, hover],
   );
+  /**
+   * AMR-8: a fold moves its chevron between the frame and the card. When a
+   * chevron had the focus, the focus follows the fold to the chevron that
+   * holds it next (`foldHolder`), so a keyboard never drops to the page.
+   */
+  const refocus = useRef<string | null>(null);
+  const foldKeep = useCallback(
+    (node: GraphNode, deep?: boolean) => {
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      refocus.current = active instanceof HTMLElement && active.dataset.agentFold === node.id ? node.id : null;
+      onFold(node, deep);
+    },
+    [onFold],
+  );
+  useEffect(() => {
+    const id = refocus.current;
+    if (!id || !box.current) return;
+    refocus.current = null;
+    if (!foldHolder(graph, id)) return;
+    // The new chevron mounts with the next frame of React Flow.
+    const handle = requestAnimationFrame(() => {
+      const target = box.current?.querySelector<HTMLElement>(`[data-agent-fold="${CSS.escape(id)}"]`);
+      target?.focus();
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [graph]);
+  // AMR-8: the frames draw behind the cards and the lines. Their chevrons keep the reading order.
+  const frames: Node<FrameData>[] = useMemo(
+    () =>
+      (graph.frames ?? []).map((frame) => ({
+        id: frame.id,
+        type: "agentFrame",
+        position: { x: frame.x, y: frame.y },
+        width: frame.w,
+        height: frame.h,
+        // AMR-12 (task 4340): a frame holds no line, and React Flow never waits to measure it.
+        measured: { width: frame.w, height: frame.h },
+        handles: [],
+        zIndex: -1,
+        className: NODE_MOVE,
+        style: { pointerEvents: "none" },
+        data: { frame, lead: frame.head ? (graph.nodes.find((n) => n.id === frame.head) ?? null) : null, onFold: foldKeep, namesOnly },
+        draggable: false,
+        connectable: false,
+        selectable: false,
+        focusable: false,
+      })),
+    [graph, foldKeep, namesOnly],
+  );
   const nodes: Node<NodeData>[] = useMemo(
     () =>
       readingOrder(graph.nodes).map((node) => ({
@@ -1118,6 +1454,8 @@ export function AgentGraphLens({
         position: { x: node.x, y: node.y },
         width: node.w,
         height: node.h,
+        // AMR-12 (task 4340): the size and the handles are known, so React Flow never waits to measure them.
+        ...flowNodeFrame(node),
         // Decision G4: a move takes 200 ms, and none with reduced motion.
         className: NODE_MOVE,
         data: {
@@ -1127,7 +1465,7 @@ export function AgentGraphLens({
           nowMs,
           nameOf: options.nameOf,
           onPick,
-          onFold,
+          onFold: foldKeep,
           onHover: setHover,
           subsOpen:
             (node.kind === "session" || node.kind === "orch") &&
@@ -1147,37 +1485,9 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, lit, nowMs, options.nameOf, onPick, onFold, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow],
+    [graph, selectedId, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow],
   );
-  const edges: Edge[] = useMemo(
-    () =>
-      graph.edges.map((edge) => {
-        const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
-        // A dispatch line into a card that waits on that dispatcher takes the baton style.
-        const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
-        const dashed = edge.kind === "baton" || edge.waits === true;
-        const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
-        // A baton into a trunk node has no arrow: the trunk carries it on.
-        const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
-        return {
-          id: edge.id,
-          source: edge.from,
-          target: edge.to,
-          sourceHandle: "r",
-          targetHandle: edge.side ? "rt" : "l",
-          focusable: false,
-          selectable: false,
-          style: {
-            stroke,
-            strokeWidth: (on ? 2.25 : 1.4) + (edge.kind === "trunk" ? 0.8 : 0),
-            opacity: lit !== null && !on ? 0.2 : 1,
-            ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
-          },
-          ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke } } : {}),
-        };
-      }),
-    [graph, lit],
-  );
+  const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
   return (
     <div
       ref={box}
@@ -1197,8 +1507,9 @@ export function AgentGraphLens({
     >
       <ReactFlowProvider>
         <ReactFlow
-          nodes={nodes}
+          nodes={readingFlow([...frames, ...nodes] as Node[])}
           edges={edges}
+          edgeTypes={EDGE_TYPES}
           nodeTypes={NODE_TYPES}
           nodesDraggable={false}
           nodesConnectable={false}

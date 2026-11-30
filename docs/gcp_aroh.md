@@ -77,6 +77,14 @@ workload identity federation. The policy allows a public IP on a VM.
 | Cloud Router `aroh-router` | `asia-south1`, on `aroh-vpc`. It carries the NAT below (task 3912, 2026-11-25) |
 | Cloud NAT `aroh-nat` | On `aroh-router`. Subnet list: `aroh-sandbox` only. Automatic external IPs. Logs: errors only. Outbound only, so it opens no inbound path (task 3912, Vijay's answer `e87c3a0c`) |
 | Firewall `aroh-vpc-allow-tailscale-udp` | UDP 41641 from anywhere to the tag `dev`, so Tailscale links direct and not through a relay (task 3899) |
+| Subnet `aroh-prod` | `asia-south1`, `10.40.16.0/20`, Private Google Access on. Production only (AROH-7, task 4257, 2026-11-29). Until task 4239 merges, `deploy/gcp/gcp.conf` on `main` still names this subnet for the test VM. Do not run `infra.sh vm` from `main` before then |
+| Firewall `aroh-vpc-allow-iap-ssh-prod` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `prod` only (task 4257) |
+| Firewall `aroh-vpc-allow-web-prod` | TCP 80 and 443 from anywhere to the tag `prod` only (task 4257) |
+| Firewall `aroh-vpc-deny-internal-to-prod` | DENY of all traffic, priority 900, to the tag `prod`, from `10.40.0.0/13` without `aroh-prod` itself. So `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` cannot reach the prod box (task 4257) |
+| Subnet `aroh-test` | `asia-south1`, `10.40.48.0/20`, Private Google Access on. The test box `aroh-app-test` (AROH-2, task 4239) |
+| Firewall `aroh-vpc-allow-web-app` | TCP 80 and 443 from `0.0.0.0/0` to the tag `aroh-app` only (AROH-2, task 4239) |
+| Firewall `aroh-vpc-deny-internal-to-app` | INGRESS DENY all, priority 900, to the tag `aroh-app`, from every aroh range except `aroh-test` (AROH-2, task 4239) |
+| Service account `sa-aroh-app-test` | The account of the VM `aroh-app-test`. No project role. It reads only `aroh-test-*` secrets, after the admin gives it the accessor role on each one (AROH-2, task 4239) |
 | Firewall `aroh-vpc-tmp-ssh-office` | **Deleted** (2026-11-22). The `ufw` rule for the office IP on the box is gone too. |
 
 **The address plan.** Keep `10.40.0.0/13` for aroh. No range may overlap
@@ -85,8 +93,9 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the app box. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
+| `10.40.16.0/20` | `aroh-prod`, the production box `aroh-prod-1`, built (AROH-7, task 4257) |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
+| `10.40.48.0/20` | `aroh-test`, the test box `aroh-app-test`. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
 
 Do not use these ranges. Local machines use them.
@@ -233,6 +242,13 @@ ask for the peering role stays open as the backup (task 4238).
 | Private services access | `sql_test.sh create` | the global range `aroh-sql-psa` (`10.41.0.0/16`), the VPC peering, the instance | `servicenetworking.services.addPeering` |
 | Private Service Connect (task 4267) | `sql_test.sh --psc create` | the subnet `aroh-sql` (`10.41.0.0/24`), the instance with PSC on, the address and the forwarding rule `aroh-sql-test-psc` (`10.41.0.10`) | compute subnet, address and forwarding-rule rights only |
 
+**Live run, 2026-11-29.** `--psc create` made the subnet, the instance and
+the address. The forwarding rule then failed: Google registers each PSC
+endpoint in Service Directory, and the account has no
+`servicedirectory.namespaces.create` or `servicedirectory.services.create`.
+So `--psc preflight` now checks both, and the instance has no endpoint until a
+role such as `roles/servicedirectory.editor` exists (task 4238).
+
 `--psc` changes only `preflight` and `create`. The other commands find the
 route from the instance. With PSC on, the address is the one of the forwarding
 rule. The script connects only when that rule targets the service attachment
@@ -300,6 +316,98 @@ The SECURITY DEFINER lookups of the ladder (for example migration 230) need
 an owner with BYPASSRLS. `probe` reads `rolbypassrls`. Task 4238 records each
 failure and its cause.
 
+## 4c. The production box `aroh-prod-1` (task 4257)
+
+**Why it is here.** Ishaan decided on 2026-11-28 that `aroh-dev-1` is for
+development only. Aroh production runs on its own VM, in its own subnet. Nobody
+develops on this box. A script on the dev box deploys to it. The dev box holds
+no production secret.
+
+**The state on 2026-11-29.** The box exists and is stopped. `describe` shows
+the status `TERMINATED`. It has no service account, so it cannot read a
+secret, and it does not deploy. The app does not go live on it until the
+Google admin makes `sa-aroh-prod`, and go-live waits for Vijay. Task 4257
+records the decision and the evidence of each resource.
+
+| Setting | Value |
+|---|---|
+| Zone | `asia-south1-a` |
+| Machine | `e2-standard-4`: 4 vCPU, 16 GB. Task 4257 names this type. See the cost below |
+| OS | Ubuntu 24.04 LTS (image family `ubuntu-2404-lts-amd64`) |
+| Disk | `aroh-prod-1`, 100 GB `pd-balanced`, labels `app=aroh`, `env=prod`. It has `autoDelete` true, so a VM delete also deletes it. Only deletion protection keeps it. The dev disk of §4 is different, because it stays when the VM goes |
+| Network | `aroh-prod`, internal `10.40.16.2`, an ephemeral external IP. The IP changes at each start |
+| Service account | **None**, and no scopes. So no process on the box gets a Google token |
+| Startup script | None. `deploy/gcp/startup.sh` reads Secret Manager, so it waits for the account |
+| Protection | Shielded VM (secure boot, vTPM, integrity monitoring), deletion protection |
+| Labels and tag | `env=prod`, `app=aroh`, tag `prod` |
+| SSH keys | Instance metadata only, with `block-project-ssh-keys=TRUE`. The project metadata holds `ssh-keys`, so this block matters |
+
+**The firewall.** Three rules reach the tag `prod` (§3):
+
+- `aroh-vpc-allow-iap-ssh-prod` lets in TCP 22 from Google IAP only.
+- `aroh-vpc-allow-web-prod` lets in TCP 80 and 443 from `0.0.0.0/0`. That
+  source also holds every internal range of `aroh-vpc`.
+- So `aroh-vpc-deny-internal-to-prod` stops all traffic from the other Aroh
+  ranges first. Its priority is 900, and the two allow rules have 1000.
+
+As a result, `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` reach no port of
+the prod box on its internal address. The sandbox runs code that we do not
+trust, so this rule is load-bearing.
+
+Any internet host can open the public web address of the box on TCP 80 and
+443. The dev box, the sandbox box (through `aroh-nat`) and the test box can
+too. On the public path, the implied deny of GCP closes every other port. TCP
+22 opens from Google IAP only. On the internal path, the deny rule closes every
+port. The `startup.sh` deploy model needs no network path from the dev box,
+because `infra.sh redeploy` acts through the Compute API.
+
+A later door from the sandbox to a gateway on this box
+(`project-docs/specs/agent_sandbox.md` §4.6) needs its own allow rule. Give it
+a priority number below 900. Then GCP applies it before the deny rule. The
+rule takes only the address of the sandbox box and the one port of the door.
+
+**Re-check it:**
+
+```bash
+gcloud compute instances describe aroh-prod-1 --project=metorite-513907 --zone=asia-south1-a \
+  --format='yaml(status,machineType.basename(),labels,tags.items,serviceAccounts,deletionProtection,shieldedInstanceConfig,metadata.items,networkInterfaces[0].networkIP)'
+gcloud compute firewall-rules list --project=metorite-513907 --filter='network:aroh-vpc' \
+  --format='table(name,priority,sourceRanges.list(),allowed[].map().firewall_rule().list(),denied[].map().firewall_rule().list(),targetTags.list(),targetServiceAccounts.list())'
+```
+
+The first command passes when all of these hold:
+
+- It shows no `serviceAccounts`.
+- `deletionProtection` is true, and the three Shielded VM settings are true.
+- `metadata.items` holds only `block-project-ssh-keys` with the value `TRUE`.
+  It holds no `startup-script` and no `ssh-keys`.
+
+The second command lists every rule of the network. It passes when exactly
+three rows name the tag `prod`, as above, and no row has an empty target. A
+rule with no target reaches every VM.
+
+**Start and stop it.** `gcloud compute instances start aroh-prod-1
+--zone=asia-south1-a --project=metorite-513907`, and `stop` with the same
+flags. A stop keeps the disk and deletes nothing.
+
+**Cost, from the Mumbai prices of `docs/aroh_gcp_plan.md` §2.4.** Running, the
+machine costs about USD 117.5 a month, and the disk adds about USD 12. That is
+about USD 130 a month. Stopped, the box pays for the disk only.
+
+In Mumbai, E2 costs more than N2D. `n2d-standard-4` has the same 4 vCPU and
+16 GB for about USD 81.42 a month. A resize to it while the box is stopped is a choice for
+Ishaan, because task 4257 names `e2-standard-4`.
+
+**What waits, each with its owner.**
+
+| # | Item | Owner |
+|---|---|---|
+| P1 | The service account `sa-aroh-prod`. Task 4257 holds its role list. It is the shape of the ask in `docs/aroh_gcp_plan.md` §7.4, items 1 and 2, but on the production buckets. It is a separate account from the test account (`sa-aroh-app` in §7.4, `sa-aroh-app-test` live), so that a test identity never reads a production secret | The Google admin. Ishaan asks |
+| P2 | Preferred: a separate GCP project for production, so that the dev box login cannot reach it | The Google admin. Ishaan asks |
+| P3 | The production Cloud SQL instance, private IP only, reachable from `aroh-prod`. It is never the test instance of §4b | A later slice, after H-448 |
+| P4 | A production config for `deploy/gcp/infra.sh` (`gcp.prod.conf`) | AROH-7, after the `aroh-test` change of task 4239 merges |
+| P5 | Go-live: the app answers on the box, a domain, the Dewin repo | Vijay |
+
 ## 5. How to reach the box
 
 **Through Tailscale.** The box is on the tailnet as `aroh-dev-1`
@@ -365,17 +473,113 @@ GitHub and the Metorite MCP as `dev` (`docs/home_box.md` §5).
 - OpenAI shape: `https://aiplatform.googleapis.com/v1/projects/metorite-513907/locations/global/endpoints/openapi/chat/completions`, with model `google/<model>`
 
 **A fixed API key does not work on Vertex.** The OpenAI endpoint answers 401,
-"Expected OAuth 2 access token". The AI Router keeps one secret per provider
-(`customer_console/router.py`, `provider_credential`). So the Router cannot
-call Vertex today. H-449 holds the two ways forward.
+"Expected OAuth 2 access token". So the AI Router signs each Vertex call with
+a Google identity (§7a).
 
 **LiteLLM reaches Vertex** as `vertex_ai/<model>`, with `vertex_project` and
-`vertex_location`, when the `google-auth` package is present. The repo's
-`.venv` does not hold `google-auth` today.
+`vertex_location`, when the `google-auth` package is present.
 
 **Trap: zsh changes `$m:generateContent`.** In zsh, `$var:g...` and
 `$var:r...` are modifiers, so the URL breaks and Google answers with an HTML
 404. Write `${m}:generateContent`, or run the loop under bash.
+
+## 7a. The AI Router and Vertex (AROH-4, task 4241)
+
+The AI Router can call Gemini on Vertex with the identity of the machine. The
+code is `customer_console/vertex_identity.py`. The fence is
+`tests/unit/test_router_vertex_identity.py`. No live call ran yet.
+
+**The setting.** Set it in the environment of the Console unit, then restart
+the unit. Metorite sets neither line, so Metorite does not change.
+
+| Variable | Value for aroh | When it is not set |
+|---|---|---|
+| `CUSTOMER_CONSOLE_VERTEX_PROJECT` | `metorite-513907` | Vertex is off |
+| `CUSTOMER_CONSOLE_VERTEX_LOCATION` | `global` | `global` |
+
+**The identity.** `google-auth` reads Application Default Credentials. On a
+Google Cloud VM that is the attached service account. On a dev box it is the
+account of `gcloud auth application-default login`. Make no key file. The
+organization blocks key files (§2).
+
+⚠️ **Advisory, with no test.** The Router refuses a key file that a setting
+names. It does not read the gcloud ADC file. If that file holds a service
+account key, `google-auth` signs with the key, and Vertex still runs.
+
+**The token comes first.** litellm keeps one token cache for the process. Its
+async refresh holds a lock that works on one event loop only. The Console
+calls from many loops, so that lock failed or hung under load. The Router
+now gets the token on a thread before each Vertex call, with a thread lock.
+Then litellm finds a fresh token and takes no lock. If no token comes, the
+Router skips the step, and the chain tries the next one.
+
+**Settings that stop Vertex.** Set none of these in the Console unit. Each one
+names a key file or sends the token to another host. While one is set, the
+Router skips each Vertex step.
+
+- `VERTEXAI_CREDENTIALS`, `VERTEX_CREDENTIALS`,
+  `GOOGLE_APPLICATION_CREDENTIALS`
+- `VERTEXAI_API_BASE`, `VERTEX_API_BASE`
+
+The service account of the VM needs the role `roles/aiplatform.user`. We
+cannot give a role to a service account (§2), so the admin must give it.
+
+**What it serves.** Chat on a `vertex_ai/gemini-<name>` model, and nothing
+else. Speech, transcription, pictures, embeddings and partner models such as
+Claude do not run on Vertex here. The Router skips such a step, and the chain
+tries the next one.
+
+**What the setting changes.**
+
+- The Router needs no stored key for `vertex_ai`. It ignores a platform row.
+- An organization with a live `vertex_ai` row of its own chose to pay Google
+  itself. The Router skips the Vertex steps for it, so its calls never bill
+  our project. One warning names the vendor and the organization id.
+- The Router drops `api_key` and `api_base`, so the token goes to Google only.
+- The catalog health view counts `vertex_ai` as a vendor that can serve.
+- The usage of a Vertex call bills as a platform key does.
+
+**What a Vertex request holds.** All tenants share one machine identity. So
+the Router builds each request again from a short list of fields. It drops
+every other field, for example `cache_control` and `thinking_blocks`. A
+request that breaks a rule below is refused.
+
+- A picture, file or audio part holds inline base64 data only. A `gs://`
+  link, a web link or a file id is refused.
+- A tool is a plain function. A Vertex built-in tool, such as search or URL
+  context, is refused.
+- The Router builds each JSON schema again, in a tool and in
+  `response_format`, from a closed list of keywords. Each kept value is a
+  schema, a map of names to schemas, a scalar or a list of scalars.
+  The Router drops every other keyword, for example `default`, `examples`,
+  `discriminator` and `dependencies`. It also drops a value of the wrong
+  shape. A `$ref` must start with `#`, so it points inside the schema.
+  The Router refuses any other `$ref`, and a schema deeper than 64 levels.
+- `response_format` keeps `type`, `response_schema` and `json_schema.schema`
+  only. These are the keys that litellm reads for Vertex.
+- Plain text that mentions a link passes.
+- `presence_penalty`, `frequency_penalty` and `logit_bias` do not reach
+  Vertex.
+
+**A refusal skips the Vertex steps only.** The chain tries the next step of
+another vendor. When no such step is left, the caller gets HTTP 400.
+
+To add a field or a model family, an engineer must change the list and its
+test. Treat that change as HIGH.
+
+**To serve a model**, an operator declares it in the operator console, gives
+it a price, and binds it to a tier. Do those steps before the first call.
+
+**Not done yet.**
+
+- The operator console Tiers page still shows "no key installed" for a Vertex
+  step.
+- The model picker offers no Vertex model, so the operator types its id.
+- Provider health shows no Vertex outage.
+- Catalog health shows a Vertex step as working for every task. The Router
+  serves chat only, so do not bind Vertex to another task.
+- ⚠️ The gateway has a direct litellm arm for a dev box. `google-auth` lets
+  that arm sign a `vertex_ai` model too, and that call skips this allow list.
 
 ## 8. The coding eval of 2026-11-18 and 19
 
@@ -412,4 +616,4 @@ IAM blockers and the region.
   on 2026-11-23, and that approval replaces "only when production moves here".
   The patch route is Cloud NAT `aroh-nat` on `aroh-sandbox` only, chosen on
   2026-11-25 (§4a).
-- **The Router and Vertex** (H-449).
+- **The first live Vertex call** (H-449). The code is in place (§7a).

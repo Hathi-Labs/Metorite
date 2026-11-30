@@ -152,13 +152,30 @@ describe("the picture follows the one look", () => {
     expect(markup).not.toMatch(/\b(?:fill|stroke)="(?!none)[^"]*"/);
   });
 
+  // AO-4 (task 4285) adds `term-bg` and `term-fg`: the one token pair that
+  // keeps its value in both modes, so a pupil stays dark and a shade stays
+  // darker on the grey in light AND dark mode. Mutation: paint a layer
+  // `fill-sky-500` or `fill-foreground`, and this fails.
   it("paints every part with a token class", () => {
     const classes = [...markup.matchAll(/className="([^"]+)"/g)].flatMap((m) => m[1].split(/\s+/));
     const paints = classes.filter((c) => /^(?:fill|stroke)-/.test(c));
     expect(paints.length).toBeGreaterThan(5);
     for (const c of paints) {
-      expect(c).toMatch(/^(?:fill-none|(?:fill|stroke)-(?:muted-foreground|primary|card|background)(?:\/\d+)?)$/);
+      expect(c).toMatch(
+        /^(?:fill-none|(?:fill|stroke)-(?:muted-foreground|primary|card|background|term-bg|term-fg)(?:\/\d+)?)$/,
+      );
     }
+  });
+
+  // Mutation: paint the pupils `fill-background`, which turns white in light
+  // mode. The ink layer must use the constant ink.
+  it("draws the eyes in the ink that keeps its value in both modes", () => {
+    expect(markup).toMatch(/className="fill-term-bg\/\d+" d=/);
+    expect(markup).not.toMatch(/className="fill-background(?:\/\d+)?"/);
+  });
+
+  it("has no background shape: the card shows through", () => {
+    expect(markup).not.toMatch(/<rect\b/);
   });
 
   it("is decoration, hidden from a screen reader", () => {

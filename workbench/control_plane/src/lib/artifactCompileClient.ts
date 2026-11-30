@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The browser half of the React artifact compile (task 2432 fix round).
  *
@@ -45,9 +47,9 @@ export const DEFAULT_RETRY_AFTER_MS = 2_000;
 export const JITTER_MS = 750;
 
 export const COULD_NOT_REACH =
-  "Metorite could not reach the artifact builder. Check your connection and try again.";
+  `${productName()} could not reach the artifact builder. Check your connection and try again.`;
 export const NOT_BUILT_YET =
-  "Metorite is busy building other artifacts, so this one is not built yet. Try again in a moment.";
+  `${productName()} is busy building other artifacts, so this one is not built yet. Try again in a moment.`;
 
 /** What the card does with one answer of the route. */
 export type CompileAnswer =

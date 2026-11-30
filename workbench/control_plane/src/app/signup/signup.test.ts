@@ -241,7 +241,8 @@ describe("the form ASKS how many people, instead of silently meaning one", () =>
   // the admin who had just invited them. A dead end with friendly copy.
 
   it("carries a team-size field and submits it as a number", () => {
-    expect(form).toContain("How many people will use Metorite?");
+    // AROH-3: the product name comes from the brand (`lib/brand.ts`).
+    expect(form).toContain("How many people will use {productName()}?");
     expect(form).toMatch(/team_size: Number\(teamSize\.trim\(\)\),/);
   });
 

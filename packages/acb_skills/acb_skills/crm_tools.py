@@ -105,14 +105,17 @@ import httpx
 from acb_common.paging import Page, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
+    REFUSED,
     GatewayRefusal,
     RefusalVoice,
+    is_refusal,
     refusals_as_text,
     response_body,
     route_template,
     safe_detail,
     strip_kind_prefix,
 )
+from acb_common.tool_refusals import data as _fenced
 
 from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
@@ -469,6 +472,10 @@ class RunReads:
     #: SEM-8: a facts read of this run served a verified question, so the
     #: run form of ``org_facts`` may read one (``org_facts_tools``).
     verified: bool = False
+    #: SEM-4: ``(entity, measure)`` → the ``crm_aggregate`` calls of that
+    #: query in a row that the gateway refused. A total of it that answers
+    #: sets it back.
+    refused: dict[tuple[str, str], int] = dataclasses.field(default_factory=dict)
 
     def spend(self, tool: str) -> str | None:
         """Count one read of *tool*. The budget line when the read is past
@@ -518,6 +525,8 @@ class _ToolCall:
     spare: bool = False
     #: True when a total of this call answered: the call read, so it counts.
     answered: bool = False
+    #: SEM-4: True when the gateway refused a total of this call (404 or 422).
+    rejected: bool = False
 
 
 #: The tool call on this frame. :func:`_budgeted` opens it and closes it.
@@ -600,9 +609,53 @@ async def _spend(name: str, fn: Callable[..., Awaitable[str]], call: _ToolCall,
         # read nothing, so it spends no aggregate budget. It still spent one
         # read of READ_BUDGET above, so a run of refusals still stops.
         reads.spare(name)
+    if name == "crm_aggregate":
+        out = _one_repair(reads, _query_of(args, kwargs), call, out)
     if key is not None and isinstance(out, str) and not out.startswith("Refused"):
         reads.fields[key] = out
     return out
+
+
+#: SEM-4: the "Next:" line of the second refusal of one query. A query gets
+#: one repair (``semantic_model.md`` §5 step 10).
+REPAIR_SPENT_NEXT = (
+    "Next: That was the one repair. Tell the member in plain words what failed, "
+    "and what you need to know. Do not call crm_aggregate again for this total."
+)
+
+
+def _query_of(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, str]:
+    """The query of one ``crm_aggregate`` call: its entity and its measure. A
+    repair keeps both and changes a field or a filter."""
+    entity = kwargs.get("entity", args[0] if args else "")
+    measure = kwargs.get("measure", args[2] if len(args) > 2 else "count")
+    return str(entity).strip().lower(), str(measure).strip().lower()
+
+
+def _one_repair(reads: RunReads, query: tuple[str, str], call: _ToolCall, out: str) -> str:
+    """*out*, with :data:`REPAIR_SPENT_NEXT` in place of its "Next:" line when
+    this is the second refusal in a row of *query* (SEM-4). An answer that is
+    no refusal (a hint of the gateway) does not count, and a call that
+    answered sets the count of its query back."""
+    if call.answered:
+        reads.refused.pop(query, None)
+        return out
+    if not call.rejected or not is_refusal(out):
+        return out
+    reads.refused[query] = reads.refused.get(query, 0) + 1
+    if reads.refused[query] < 2:
+        return out
+    return f"{out.split(chr(10) + 'Next:')[0]}\n{REPAIR_SPENT_NEXT}"
+
+
+#: SEM-3: the code of a name filter that fits more than one stored name.
+_AMBIGUOUS_VALUE = "ambiguous_value"
+#: Its "Next:" line. The shared line of a 422 says to fix the argument, and
+#: the model would then pick one name itself.
+ASK_WHICH_NEXT = (
+    "Next: Ask the member which name they mean. Do not pick one yourself. "
+    "Call the tool again only with the name that the member gives."
+)
 
 
 def _answers_refusals(
@@ -615,6 +668,11 @@ def _answers_refusals(
             return await fn(*args, **kwargs)
         except _Refused as refused:
             return str(refused)
+        except _GatewayError as refused:
+            if refused.code != _AMBIGUOUS_VALUE:
+                raise
+            return (f"{REFUSED} The CRM counted nothing (422).\n"
+                    f"Gateway said: {_fenced(refused.detail)}\n{ASK_WHICH_NEXT}")
     return wrapper
 
 
@@ -731,6 +789,8 @@ async def _aggregate_read(params: dict[str, Any]) -> dict[str, Any]:
     try:
         answer = await _get("/crm/aggregate", params) or {}
     except _GatewayError as exc:
+        if exc.status in (404, 422) and call is not None:
+            call.rejected = True  # SEM-4: the one repair counts it
         if exc.status == 422 and call is not None and not call.long_used and not call.answered:
             # CRM-Q34-3: the route refused an argument and read nothing.
             call.spare = True
@@ -2128,8 +2188,13 @@ NO_MATCH_LINE = "No record matches these filters."
 #: CRM-Q34-3: the line after it when a field filter matched one value. The
 #: answer of the route names no filter type, so the line claims none.
 EXACT_FILTER_LINE = (
-    "A text or lookup filter matches the exact stored value or name, or the record id. "
-    "Part of a name matches nothing."
+    "A text filter matches a stored value in any case. A lookup filter matches the "
+    "exact stored name, or the record id. Part of a lookup name matches nothing."
+)
+#: SEM-3: the line in its place when the route reads a name in part.
+NAME_FILTER_LINE = (
+    "A lookup filter counts the one stored name that its words mean. "
+    "A text filter counts the stored value in any case."
 )
 #: The arguments that shape a total and filter no record.
 _SHAPE_KEYS = frozenset({
@@ -2152,7 +2217,16 @@ def _no_match(params: dict[str, Any], data: dict[str, Any], lead: str) -> str | 
     head = f"{lead}: {NO_MATCH_LINE}"
     plain = any(key.startswith("field.") and not key.endswith((".from", ".to"))
                 and value not in (None, "") for key, value in params.items())
-    return f"{head}\n{EXACT_FILTER_LINE}" if plain else head
+    close = data.get("near_values")
+    if close is None:
+        return f"{head}\n{EXACT_FILTER_LINE}" if plain else head
+    lines = [head, NAME_FILTER_LINE] if plain else [head]
+    for key, found in close.items():
+        # The route gives at most three names for one filter.
+        shown = _names([_quoted_name(n) for n in found])
+        lines.append(f"Nearest stored names for {_quoted_name(key)}: {shown}. "
+                     "Ask the member which one they mean.")
+    return "\n".join(lines)
 
 
 def _one_total(lead: str, data: dict[str, Any], measured: Any, measure: str,
@@ -2404,7 +2478,11 @@ async def crm_aggregate(
     picklist, boolean, lookup or date field; a date needs bucket 'month',
     'quarter' or 'year'. A module takes field_filters: {key: value}, or {'key.from': N, 'key.to': M} for a
     number field, and the same with dates for a date field; text such as 'NA' counts as no value.
-    A text or lookup filter matches the exact value, name or id. On a module, 'sum_amount' sums its amount, and field,
+    A text filter takes a value in any case. A lookup takes a name or id. A module field
+    may be named by its label: the server finds the key, or it names the keys.
+    On a module, q searches the name and text fields, where the CRM serves it.
+    On a module,
+    'sum_amount' sums its amount, and field,
     group_field and field_filters take '@amount', '@date', '@status'
     and '@parent'. term is the member's own word for the figure: give no
     field with it. When two fields give
@@ -2987,6 +3065,9 @@ class CrmAsks:
     follow_ups: set[str] = dataclasses.field(default_factory=set)
     #: §18.16 part 3: the reads of this run, for the cache and the budget.
     reads: RunReads = dataclasses.field(default_factory=lambda: RunReads())
+    #: Task 4343: the word of the one question that the reply asks, with no
+    #: card. Empty while the reply asks none.
+    reply_ask: str = ""
 
     def take(self, question_id: str) -> bool:
         """Count *question_id* as asked, and say whether a card may show:
@@ -3479,6 +3560,8 @@ class TextAsks:
     notes: list[str] = dataclasses.field(default_factory=list)
     #: §18.16 part 3: the reads of this run, for the cache and the budget.
     reads: RunReads = dataclasses.field(default_factory=lambda: RunReads())
+    #: Task 4343: the word of the one question that the reply asks.
+    reply_ask: str = ""
 
     def take(self, kind: str, ident: str) -> bool:
         """Name the one follow-up of this run. True for the first, and for
@@ -3867,7 +3950,8 @@ def _eq_words(key: str, value: Any, matched: dict[str, Any]) -> str:
     counted = [str(v) for v in matched.get(key) or []]
     line = f"{key} is {value}"
     if len(counted) > 1 or (counted and counted != [str(value)]):
-        line += f" (counted {_names(counted)})"
+        # A stored value is org text: one line, so it can forge no line.
+        line += f" (counted {_names([" ".join(v.splitlines()) for v in counted])})"
     return line
 
 
@@ -4037,7 +4121,23 @@ def _one_question_open() -> bool:
     """True while this run asked no question yet: one question a turn."""
     asks = run_asks()
     texts = run_text_asks()
-    return not (asks is not None and asks.asked) and not (texts is not None and texts.ask)
+    return (not (asks is not None and (asks.asked or asks.reply_ask))
+            and not (texts is not None and (texts.ask or texts.reply_ask)))
+
+
+def _reply_asks(word: str) -> bool:
+    """True when the reply may ask about *word*, and records it (task 4343).
+    The same word asks again, because it is the same question. Any other
+    question of the turn keeps it from asking."""
+    holders = [h for h in (run_asks(), run_text_asks()) if h is not None]
+    asked = next((h.reply_ask for h in holders if h.reply_ask), "")
+    if asked:
+        return asked == word
+    if not _one_question_open():
+        return False
+    for holder in holders:
+        holder.reply_ask = word
+    return True
 
 
 def _ask_first_block(q: dict[str, Any], term: str, figures: dict[str, str]) -> str:
@@ -4114,6 +4214,15 @@ async def _term_total(slug: str, params: dict[str, Any], page: int | None, term:
                "other, and it holds the most values")
     else:
         why = ""
+    if not why and body.get("other_word") and _reply_asks(word):
+        # Task 4343: no card and no stored answer can hold this word. After a
+        # question of this turn, the word reads the best guess, as any other.
+        totals = "\n".join(f"- {c['label']} (field {c['key']}): "
+                           f"{_term_figure(read[c['key']])}" for c in top)
+        return (f'{ASK_FIRST}: "{word}" can mean more than one field, and their totals '
+                "differ. Give no total yet. Ask the member which one, in your reply, "
+                f"with these:\n{totals}\nThen call crm_aggregate with field set to "
+                "the field that the member names, and with no term.")
     q = body.get("ask") if isinstance(body.get("ask"), dict) else None
     if not why and q is not None and _one_question_open():
         figures = {c["key"]: _term_figure(read[c["key"]]) for c in top}
@@ -4820,18 +4929,20 @@ async def crm_change_history(
 ) -> str:
     """The changes of the CRM set-up, newest first: who can open the CRM,
     the CRM setup, the record names, deal stages, lead statuses, lost reasons,
-    pipelines, saved views and business rules. Each change shows when, who,
+    pipelines, saved views, business rules, field map suggestions and the AI
+    analysis. Each change shows when, who,
     through what, what changed (before → after), and whether it was undone.
     since and until take a date (YYYY-MM-DD, a day in UTC) or an ISO 8601
     date and time, and until includes its whole day. area is one of access,
     setup, record_names, deal_stage, lead_status, lost_reason, pipeline,
-    pipeline_stage, view or rule. A member who is not an admin sees only
-    their own changes."""
+    pipeline_stage, view, rule, mapping_suggestion or analysis. A member who
+    is not an admin sees only their own changes."""
     number = _page(page)
     if area is not None and not _CHANGE_AREA.match(str(area)):
         raise GatewayRefusal(
             "Give area as one name: access, setup, record_names, deal_stage, "
-            "lead_status, lost_reason, pipeline, pipeline_stage, view or rule.")
+            "lead_status, lost_reason, pipeline, pipeline_stage, view, rule, "
+            "mapping_suggestion or analysis.")
     data = await _get("/crm/change-history", {
         "since": since or None, "until": until or None, "area": area or None,
         "page": number, "page_size": MAX_ROWS,

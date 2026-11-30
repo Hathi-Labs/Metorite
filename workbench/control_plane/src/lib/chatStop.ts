@@ -12,13 +12,14 @@
  */
 
 import type { SessionStreamState } from "@/lib/chatStore";
+import { productName } from "@/lib/brand";
 
 export type CancelOutcome = { ok: true } | { ok: false; reason: string };
 
 /** Why a cancel did not land, in words the member can act on. */
 export function stopFailureText(status: number | undefined, body = ""): string {
   if (status === undefined) {
-    return "Could not stop the run: Metorite could not be reached. Try again.";
+    return `Could not stop the run: ${productName()} could not be reached. Try again.`;
   }
   if (status === 403) {
     try {

@@ -9,14 +9,15 @@ The claims, each written so that a wrong build fails it:
   A new reader fails here until it goes through ``visibility.py`` and a
   reviewer adds it. A reader that left the list fails as stale.
 * **The alias rule.** Every alias of a ``crm_companies`` entity hides and
-  never matches, whatever its shape, because only the sweep writes one. Any
-  other alias shows.
+  never matches, whatever its shape. No code writes one since KG-31b, so the
+  rule fails closed. Any other alias shows.
 * **The link rule.** ``shown_links`` keeps a link only when both ends opened,
   and drops every AMBIGUOUS and every removed row. ``visible_links`` opens the
   ends through the ``open`` of ``retrieval/sources.REGISTRY``.
 * **The wiring.** Each directory row, the ``q`` match, the read by id, the
   409 of a create, the resolver and the related step of search go through
-  the one rule.
+  the one rule. A create that races to a taken name it cannot see gets 404,
+  and the body names nothing (KG-31b).
 """
 
 from __future__ import annotations
@@ -51,9 +52,8 @@ ALLOWED_READERS: dict[str, str] = {
         "link rule, and it reads no table itself."
     ),
     "apps/services/gateway/gateway/kb_entities/registry.py": (
-        "The one writer of kb_entities and of its aliases (ensure_entity, "
-        "add_aliases, remove_aliases). Its integrity reads answer ids or "
-        "counts. directory_rows passes each alias through "
+        "The one writer of kb_entities and of its aliases (ensure_entity). "
+        "Its integrity reads answer ids. directory_rows passes each alias through "
         "visibility.shown_aliases, and its q match through alias_shown_sql."
     ),
     "apps/services/gateway/gateway/kb_entities/resolver.py": (
@@ -61,10 +61,15 @@ ALLOWED_READERS: dict[str, str] = {
         "visibility.shown_aliases before it matches."
     ),
     "apps/services/gateway/gateway/kb_entities/graph.py": (
-        "The sweep writes the graph rows and the host aliases. read_edges and "
-        "neighbour_edges answer ids only, and the caller opens each end as "
-        "the member. The related step keeps a row only through "
-        "visibility.shown_links. remove_edge needs knowledge:manage."
+        "The sweep writes the graph rows, and no entity or alias (KG-31b). "
+        "read_edges and neighbour_edges answer ids only, and the caller opens "
+        "each end as the member. The related step of search calls "
+        "visibility.shown_links as a second check. remove_edge needs "
+        "knowledge:manage. The review of KG-23a (review_page, edge_set, the "
+        "confirm and its undo) answers ids and needs knowledge:manage, and "
+        "routes/knowledge/graph_review.py opens every end through "
+        "visibility.open_refs first. That route module holds no SQL, so it "
+        "is no reader here."
     ),
     "apps/services/gateway/gateway/routes/knowledge/backlinks.py": (
         "The one writer of a page row of kb_links. Its read joins kb_pages "
@@ -166,10 +171,10 @@ def test_the_fence_flags_a_new_reader() -> None:
     ("crm_companies", "mail-1.acme.io", False),
     ("crm_companies", "J.P.Morgan", False),
     ("crm_companies", "Ácme.com", False),
-    # Only the sweep writes an alias of a customer entity, so EVERY alias of
-    # one hides, whatever its shape. A shape rule leaked these (the Opus
-    # review of PR 3023 proved each through a real sweep): a host that is
-    # not ASCII, a host with "_", a host with a trailing dot.
+    # EVERY alias of a customer entity hides, whatever its shape. No code
+    # writes one since KG-31b, and the rule fails closed. A shape rule leaked
+    # these (the Opus review of PR 3023 proved each through a real sweep): a
+    # host that is not ASCII, a host with "_", a host with a trailing dot.
     ("crm_companies", "пример.рф", False),
     ("crm_companies", "कंपनी.भारत", False),
     ("crm_companies", "例え.jp", False),
@@ -193,17 +198,11 @@ def test_an_alias_that_is_no_string_never_shows() -> None:
     assert visibility.shown_aliases("kb_entities", None) == []
 
 
-def test_the_sweep_and_the_rule_share_one_host_shape() -> None:
-    assert graph._HOST_SHAPE == visibility.HOST_SHAPE
-    assert f"lower(ea.v) ~ '{visibility.HOST_SHAPE}'" in graph._alias_remove_sql()
-    assert "'crm_companies'" in graph._alias_remove_sql()
+def test_the_sql_twin_names_the_table() -> None:
     assert visibility.SWEEP_ALIAS_TABLE == "crm_companies"
-
-
-def test_the_sql_twin_names_the_table_and_the_shape() -> None:
     sql = visibility.alias_shown_sql("e.ref_table", "ke_a.v")
     assert sql == "(e.ref_table IS DISTINCT FROM 'crm_companies')"
-    assert "'" not in visibility.HOST_SHAPE and ":" not in visibility.HOST_SHAPE
+    assert not hasattr(visibility, "HOST_SHAPE"), "KG-31b deleted the host shape"
 
 
 # ── The wiring ──────────────────────────────────────────────────────────────
@@ -229,7 +228,7 @@ def test_a_row_dict_drops_the_host_alias() -> None:
     row = type("Row", (), {"entity_id": "e", "ref_id": "r", "name": "Acme",
                            "aliases": ["acme.com", "ACME-1"], "space_id": None,
                            "page_id": None})()
-    # Only the sweep writes an alias of a customer entity, so none shows.
+    # No alias of a customer entity shows, whatever its shape.
     assert registry._row_dict(rule, row)["aliases"] == []
 
 
@@ -251,6 +250,69 @@ def test_the_routes_read_by_id_and_the_409_through_visible_entities() -> None:
     assert "visibility.visible_entities(" in create
     assert create.index("visible_entities(") < create.index("status_code=409")
     assert "core.not_found()" in create
+
+
+def test_a_create_that_races_to_a_hidden_name_gets_404_and_no_body(monkeypatch) -> None:
+    """KG-31b item 3. ``writable_space`` refuses a member who cannot read the
+    space, so only a race reaches the 404 branch of ``create_entity``. Here
+    ``visible_entities`` gives nothing for the taken name, as in that race:
+    the answer is 404, with no ``entity`` key and no name in the body."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    import httpx
+    from acb_auth import UserContext, UserRole, get_current_user
+    from fastapi import FastAPI
+    from gateway.routes.knowledge import core, entities, pages
+
+    taken = "33333333-3333-4333-8333-333333333333"
+    space = "44444444-4444-4444-8444-444444444444"
+    name = "Secret Plan Zeta"
+    seen: list[list[str]] = []
+
+    @asynccontextmanager
+    async def session() -> Any:
+        yield object()
+
+    async def writable(db: Any, user: Any, space_id: Any) -> Any:
+        return SimpleNamespace(id=space_id)
+
+    async def same_name(db: Any, kind: str, space_id: str, wanted: str) -> str:
+        assert (kind, space_id, wanted) == ("product", space, name)
+        return taken
+
+    async def nothing_visible(db: Any, user: Any, ids: Any) -> dict[str, Any]:
+        seen.append(list(ids))
+        return {}
+
+    async def never(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a race to a taken name must make nothing")
+
+    monkeypatch.setattr(core, "_tenant_session", session)
+    monkeypatch.setattr(pages, "writable_space", writable)
+    monkeypatch.setattr(registry, "same_name_entity", same_name)
+    monkeypatch.setattr(visibility, "visible_entities", nothing_visible)
+    monkeypatch.setattr(registry, "ensure_entity", never)
+
+    user = UserContext(email="member@kg31b.test", role=UserRole.EMPLOYEE,
+                       organization_id="55555555-5555-4555-8555-555555555555")
+    app = FastAPI()
+    app.add_api_route("/knowledge/entities", entities.create_entity,
+                      methods=["POST"], status_code=201)
+    app.dependency_overrides[get_current_user] = lambda: user
+
+    async def post() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            return await client.post("/knowledge/entities", json={
+                "type": "product", "name": name, "space_id": space})
+
+    response = asyncio.run(post())
+    assert seen == [[taken]], "the branch was not reached"
+    assert response.status_code == 404
+    body = response.json()
+    assert "entity" not in body
+    assert name.lower() not in response.text.lower() and taken not in response.text
 
 
 def test_the_related_step_keeps_a_stored_link_through_shown_links() -> None:

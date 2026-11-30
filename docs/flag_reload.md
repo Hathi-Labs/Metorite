@@ -20,6 +20,25 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
+the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
+lists every org, and the default is empty. Empty means the edge does not list
+the tool and the route answers 404. Its one reader is
+`acb_auth.agent_oauth.box_health_allowed`. A reload applies a change on the
+gateway, and the edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+The flip stays OWNER-GATE (`enforcement-flip`).
+
+`AGENT_BULK_RELEASE_ORGS` opens the release of a session on the Agents map
+(`agent_coordination.md` SW-62 item 4, task 4137). For each listed org,
+`POST /projects/agents/sessions/{node_id}/release` releases the open runs of
+one session, and the `session=` read of the map says `can_release: true`. `*`
+lists every org, and the default is empty. Empty means the route answers 404
+and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
+`AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
+owner preview.
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -173,6 +192,33 @@ empty. Empty gives each prompt of before, byte for byte.
 
 Its one reader is `acb_skills.chat_focus.focus_on`. The executor asks it at
 the start of each turn, and each write and each block ask it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GLOSSARY_ORGS` turns on the glossary block in the chat
+(`memory_architecture.md` §11.2 row MEM-10). For each listed org, the
+per-turn context of the chat shows the member's own glossary terms of that
+org, as data, after the guidance block. Only the verified member of a solo
+room gets it. The chat reads the terms as the member, through the reader of
+the Notes route, and the member needs `feature:notes`. The cap is 50 terms
+and 2000 characters.
+
+`*` lists every org, and the default is empty. Empty gives each prompt of
+before, byte for byte.
+
+Its one reader is `gateway.routes.notes.glossary.chat_glossary_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GUIDANCE_ORGS` turns on the guidance of the task in focus in the chat
+(`memory_architecture.md` §11.2 row MEM-11). For each listed org, the
+per-turn context of the chat shows the guidance blocks of the task in focus,
+nearest first, as data. The chat reads them as the member, through the reader
+of the MCP edge. The task in focus needs `CHAT_FOCUS_ORGS`, and the read
+needs `AGENT_GUIDANCE_ORGS`. `*` lists every org, and the default is empty.
+Empty gives each prompt of before, byte for byte.
+
+Its one reader is `gateway.routes.agent_guidance.chat_guidance_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_JOIN_SHADOW_ORGS` turns on the shadow join log
@@ -580,12 +626,30 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GRAPH_CONNECTION_ORGS` turns the Zoho Books customers of each listed org
+into graph nodes (`knowledge_graph.md` §9, KG-20). Each night one job reads the
+customers through `org_read`, and writes `books_customer` edges that hold ids
+only. Its one reader is
+`gateway.kb_entities.graph_connections.connection_allowed`. The job also needs
+`GRAPH_SWEEP_ORGS` and `API_CONNECTIONS_ORGS`. A reload applies a change at the
+next seed. The flip is AGENT-SAFE under the `enforcement-flip` grant, after
+the owner sees the first live Zoho consent.
+
 `GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
 (`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in
 E.164 form, and a number that 5 records or more share links nothing. Its
 one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
+
+`GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
+(`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
+reads the candidate sets of the AMBIGUOUS links, confirms one candidate, and
+removes or restores a link. `*` lists every org, and the default is empty.
+Empty answers 404 on each route. Its one reader is
+`gateway.kb_entities.graph.review_allowed`. A reload applies a change at the
+next request. The flip is AGENT-SAFE under the `enforcement-flip` grant. The
+screen of KG-23b needs owner preview first.
 
 `GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
 of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
@@ -867,6 +931,17 @@ The route also needs `STUDIO_ORGS`, and it refuses each run until the owner
 sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
+
+`TASK_VECTORS_ORGS` turns on the task vectors of each listed org
+(`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
+enqueues one `task.embed` job. The job keeps one vector of each open Bug or
+Ticket task in `pm_task_vectors`. `*` lists every org, and the default is
+empty.
+
+Its one reader is
+`gateway.routes.projects.flags.task_vectors_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). The job also
+needs `JOB_QUEUE`.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip

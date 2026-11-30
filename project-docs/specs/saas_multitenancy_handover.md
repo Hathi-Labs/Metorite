@@ -92,7 +92,7 @@ Start with H1. Report the GATE result before moving on.
 | MT-0d per-org provider keys | ✅ | migration **158** — scratch-applied + verified 2026-08-09 (H1); prod = PR #404 |
 | MT-1a control plane | ◐ | migration **159** — scratch-applied + verified 2026-08-09 (H1); identity cutover NOT done |
 | MT-1b RLS | ◐ | generated into `infra/postgres/generated/`, **never applied** (H3's act, after H2 — the scratch DB `mt-scratch` is its test target) |
-| MT-1c binding seam | ◐ | `tenant_session()` built (async); **sync twin `acb_graph.db.tenant_session()` added dark 2026-08-23, §0.1 path 4**; **call sites converted dark behind `ACB_GRAPH_TENANT_BIND`: the executor's four `chat_session` writes/reads (slice 3) + the `pending_commit` write/read (slice 4) + `acb_audit._persist`'s `audit_event` write (slice 5, org on the event, operator-org fallback)**; **run-based org SOURCES threaded (slice 6a): `/copilot/chat` → `run_detached`, sub-agent inheritance, batch `_run_agent_inner` honours its org param — so the slice 3-5 writes get the right tenant for those runs**; **~554 call sites unconverted** |
+| MT-1c binding seam | ◐ | `tenant_session()` built (async); **sync twin `acb_graph.db.tenant_session()` added dark 2026-08-23, §0.1 path 4**; **call sites converted dark behind `ACB_GRAPH_TENANT_BIND`: the executor's four `chat_session` writes/reads (slice 3) + the `pending_commit` write/read (slice 4) + `acb_audit._persist`'s `audit_event` write (slice 5, org on the event, operator-org fallback. Since task 2221 slice 3 (2026-11-22), with the bind on, `record` refuses an unmarked tenant-less event)**; **run-based org SOURCES threaded (slice 6a): `/copilot/chat` → `run_detached`, sub-agent inheritance, batch `_run_agent_inner` honours its org param — so the slice 3-5 writes get the right tenant for those runs**; **~554 call sites unconverted** |
 | MT-1e Redis wrapper | ◐ | built; **~58 key sites unconverted** |
 | MT-1i leak sites | ✅ | five predicates derived; one DB-backed criterion open |
 | MT-1j org provisioning | 🔲 | **minted 2026-08-19**, not built. Six slices; no H-slot — build it in parallel, **execute it after H3** (D43-C) |
@@ -843,6 +843,12 @@ than defaulting; a test proves the refusal.
 > mechanism proof (an unbound `get_session()` INSERT into the phase-4 `audit_event`
 > is NOT-NULL/RLS refused). RED-on-removal was demonstrated by mutation on
 > 2026-08-23 (reverting `_persist` to `get_session()` → both DB fences RED, no row).
+>
+> **Update 2026-11-22 (task 2221 slice 3, dark behind `ACB_GRAPH_TENANT_BIND`).**
+> The operator-org fallback above now takes only a marked event (`system=True`).
+> With the bind on, `acb_audit.record` refuses an event that has no org and no marker.
+> Only the log line `audit.refused_unmarked_tenantless` keeps its action and actor.
+> This replaces each "operator-org audit fallback" claim in this section and in slice 6a.
 
 > ✅ **acb_graph slice 6a — run-based org SOURCES threaded SHIPPED 2026-08-23
 > (WS-29, DARK — only populates `_RUN_ORG` / binds the tenant for more runs; the
@@ -877,7 +883,7 @@ than defaulting; a test proves the refusal.
 >   chat_session / pending_commit writes. When the caller passes `None`
 >   (the workflow cron scheduler / schedule sweep until slice 6c, or the
 >   self-mutation sandbox) the run stays byte-identical to pre-slice behaviour
->   (operator-org audit fallback / flag-ON write skip) and LOGS
+>   (flag-ON write skip, and since task 2221 slice 3 a refused audit row) and LOGS
 >   `executor.run_missing_org` so the gap stays visible.
 > After this slice the broadened missing-org warning no longer fires for
 > `/copilot/chat`, sub-agent runs, or org-supplied batch runs (they carry org);

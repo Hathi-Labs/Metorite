@@ -14,6 +14,7 @@ import type { SelectOption } from "@/components/ui/SelectButton";
 import type { Access } from "@/lib/access";
 import { hasCapability } from "@/lib/access";
 import { personDisplayName } from "@/lib/personName";
+import { productName } from "@/lib/brand";
 
 /** The permission every import route checks (gateway `imports.IMPORT_PERMISSION`). */
 export const IMPORT_PERMISSION = "admin:access:manage";
@@ -903,7 +904,7 @@ export function reportLines(
   if (report.tasks_updated) out.push(`Updated ${plural(report.tasks_updated, "task")} that changed in ClickUp.`);
   if (report.tasks_unchanged) out.push(`${plural(report.tasks_unchanged, "task")} had not changed.`);
   if (report.conflicts_kept)
-    out.push(`Kept ${plural(report.conflicts_kept, "edit")} made in Metorite over ClickUp's change.`);
+    out.push(`Kept ${plural(report.conflicts_kept, "edit")} made in ${productName()} over ClickUp's change.`);
   if (report.comments_written) out.push(`Added ${plural(report.comments_written, "comment")}.`);
   if (report.completed_at_estimated)
     out.push(`Estimated the completion date of ${plural(report.completed_at_estimated, "closed task")}.`);
@@ -915,7 +916,7 @@ export function reportLines(
     );
   if (report.lanes_added)
     out.push(
-      `Added ${plural(report.lanes_added, "status")} to spaces and lists that were already in Metorite.`,
+      `Added ${plural(report.lanes_added, "status")} to spaces and lists that were already in ${productName()}.`,
     );
   if (report.tasks_skipped)
     out.push(`Skipped ${plural(report.tasks_skipped, "task")} the earlier ClickUp connector wrote.`);

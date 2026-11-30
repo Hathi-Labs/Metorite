@@ -123,7 +123,7 @@ class TestOneSource:
     def test_the_registry_keeps_its_keys_and_its_order(self):
         assert list(sources.REGISTRY) == [
             "tasks", "email", "people", "crm", "artifacts", "whatsapp", "knowledge",
-            "studio", "chat"]
+            "studio", "chat", "connections"]
 
     def test_the_crm_source_names_the_module_kind_and_never_relates_or_opens_it(self):
         crm = sources.REGISTRY["crm"]

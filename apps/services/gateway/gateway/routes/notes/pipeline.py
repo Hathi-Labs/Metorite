@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from acb_common.db import current_tenant
 from gateway.routes.notes.core import _get_db, _log, media_dir
 from sqlalchemy import text
 
@@ -40,9 +41,12 @@ async def run_transcription(
     try:
         # H4: background job — `run_transcription` runs as a spawned asyncio
         # task (upload/complete/retranscribe handlers and the meeting-bot
-        # ingest all `_spawn` it) with no ambient tenant. Every `_get_db`
-        # block in this function stays unbound until H4 derives the tenant
-        # from the meeting row / threads it through the task arguments.
+        # ingest all `_spawn` it). `asyncio.create_task` copies the context,
+        # so a task that a member's request spawned (the three browser
+        # handlers) DOES see that member's bound tenant. The meeting-bot
+        # ingest runs from a poller and binds none. Every `_get_db` block in
+        # this function stays unbound until H4 derives the tenant from the
+        # meeting row / threads it through the task arguments.
         async with await _get_db() as db:
             rec = (
                 await db.execute(
@@ -71,7 +75,13 @@ async def run_transcription(
         # Bias transcription toward the owner's org vocabulary (glossary).
         from gateway.routes.notes.glossary import glossary_prompt
 
-        prompt = await glossary_prompt(owner.owner_email if owner else "")
+        # Task 4276: the terms of the request's own organization. The spawned
+        # task carries the binding of the request that started it: an upload,
+        # a re-transcribe, or the meeting bot, whose poller a member request
+        # spawned. A job with no binding gets no glossary (fail closed).
+        prompt = await glossary_prompt(
+            owner.owner_email if owner else "", current_tenant(),
+        )
 
         from acb_stt import (
             AudioInput,
