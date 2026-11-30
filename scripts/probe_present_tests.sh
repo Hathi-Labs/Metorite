@@ -35,8 +35,24 @@
 #     collection error is never a pass.
 #   - An id with no "::" names a whole path. It is absent only when the path
 #     is not there.
-#   - One limit. An id whose file is not in the tree passes with no pytest
-#     run, also when the conftest does not load.
+#   - Two limits. An id whose file is not in the tree passes with no pytest
+#     run, also when the conftest does not load. An id that the -m filter of
+#     the repo deselects is absent, when its file gives other node ids. The
+#     collection applies that filter, so the id is not in the list.
+#
+# CIV-31h: the helper reads the run result, not only the exit code.
+#   - The run writes a JUnit file (--junitxml) in the temp dir of the helper.
+#   - When pytest exits 0, the helper reads that file. A present id passes only
+#     when it has at least one test case and each test case of it passed. A
+#     skip, an xfail or no test case is no pass. An xpass is a pass, because
+#     the body of the test ran and held.
+#   - The helper writes NOT_PASSED_NOTE for such ids. auto_revert.py reads it
+#     as it reads the absent notes: the answer is "absent", never "pass".
+#   - Fail closed. When the file is not there or does not parse, the helper
+#     exits 3. A green run with no result is not a pass.
+#   - The match: the helper makes the classname and the name of an id as the
+#     junitxml plugin of pytest does. An id with no "::", or an id of a class,
+#     owns each test case under it.
 #
 # CIV-31g: the probe runs as CI does. The box is not a GitHub runner. On the
 # box, a connect to a CLOSED loopback port hangs, and it is not refused. A test
@@ -62,17 +78,21 @@
 #
 # Exit codes:
 #   0  every id is absent (a test that is not in the tree cannot fail), or
-#      pytest passed the ids that are present
+#      pytest exited 0 for the ids that are present. CIV-31h: a present id
+#      that did not pass is in NOT_PASSED_NOTE.
 #   1  pytest failed a present id
 #   2  no test id is given
 #   3  CIV-31g: the private network, the sync or a wrapper call failed
-#      before pytest started
+#      before pytest started. CIV-31h: or pytest exited 0, and its JUnit file
+#      is not there or does not parse.
 #   *  any other code of pytest: the caller cannot judge the commit
 #
 # Exit 0 does not always mean that a test ran. CIV-31f: auto_revert.py reads
-# the two notes below on stderr, and it calls such a probe "absent", not
-# "pass". So the parent of a culprit that added the test is no proof of the
-# revert, and a test that main moved or deleted is no sign of a fix.
+# the notes below on stderr, and it calls such a probe "absent", not "pass".
+# So the parent of a culprit that added the test is no proof of the revert,
+# and a test that main moved or deleted is no sign of a fix. CIV-31h: the
+# same holds for a test that skips. scripts/bisect_main.sh reads exit 0 as
+# good, with or without a note.
 #
 # Environment:
 #   PROBE_PYTEST_CMD  the pytest command, as shell text. The helper adds the
@@ -86,6 +106,8 @@
 #   PROBE_SYNC_CMD    CIV-31g: the sync on the host, before the first pytest
 #                     call. Default: uv sync when PROBE_PYTEST_CMD is not set,
 #                     else ":" (no sync).
+#   PROBE_PYTHON      CIV-31h: the Python on the host that reads the JUnit
+#                     file. Default: python3.
 #
 # Stdout: the output of pytest. Stderr: the absent ids and the notes.
 # Fence: tests/unit/test_probe_present_tests.py.
@@ -113,6 +135,10 @@ export UV_PYTHON=3.12
 # in tests/unit/test_auto_revert.py.
 ABSENT_NOTE="these ids are absent from this tree, so they do not run:"
 ALL_ABSENT_NOTE="ALL_ABSENT: every test id is absent from this tree. A test that is not in the tree cannot fail, so the probe passes."
+# CIV-31h: the third note, in the same form as ABSENT_NOTE. auto_revert.py
+# (PROBE_NOT_PASSED_NOTE there) reads it as absent. Same fence.
+NOT_PASSED_NOTE="NOT_PASSED: these ids ran with no pass (a skip, an xfail, or no test case), so they are no proof:"
+PARSE_PY="${PROBE_PYTHON:-python3}"
 
 note() { echo "probe_present_tests: $*" >&2; }
 
@@ -162,6 +188,48 @@ prepare() {
     exit 3
   fi
 }
+
+# CIV-31h: not_passed <junit file> <id>...: print each id that did not pass,
+# one on each line. Exit 3 when the file is not there or does not parse.
+# mangle() follows mangle_test_address() of the junitxml plugin of pytest.
+# shellcheck disable=SC2016  # the Python text is literal.
+NOT_PASSED_PY='
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except (OSError, ET.ParseError) as exc:
+    print(f"probe_present_tests: the JUnit file does not parse: {exc}", file=sys.stderr)
+    sys.exit(3)
+cases = []
+for case in root.iter("testcase"):
+    bad = any(child.tag in ("skipped", "failure", "error") for child in case)
+    cases.append((case.get("classname", ""), case.get("name", ""), not bad))
+
+
+def mangle(node_id):
+    path, bracket, params = node_id.partition("[")
+    names = path.split("::")
+    names[0] = re.sub(r"\.py$", "", names[0].replace("/", "."))
+    names[-1] += bracket + params
+    return names
+
+
+for node_id in sys.argv[2:]:
+    names = mangle(node_id)
+    owner, name, whole = ".".join(names[:-1]), names[-1], ".".join(names)
+    oks = [
+        ok
+        for cls, got, ok in cases
+        if (cls == owner and (got == name or ("[" not in name and got.startswith(name + "["))))
+        or cls == whole
+        or cls.startswith(whole + ".")
+    ]
+    if not oks or not all(oks):
+        print(node_id)
+'
 
 if [ "$#" -eq 0 ]; then
   note "no test id is given."
@@ -250,6 +318,21 @@ fi
 
 prepare
 rc=0
-in_ns "$mark_dir/run" "$PYTEST_CMD" -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
+junit="$mark_dir/junit.xml"
+in_ns "$mark_dir/run" "$PYTEST_CMD" "--junitxml=$junit" -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
 check_mark "$mark_dir/run" "$rc"
-exit "$rc"
+[ "$rc" -eq 0 ] || exit "$rc"
+
+# CIV-31h: exit 0 is not a pass of each id. Read the result of each one.
+prc=0
+not_passed="$("$PARSE_PY" -I -c "$NOT_PASSED_PY" "$junit" "${present[@]}")" || prc=$?
+if [ "$prc" -ne 0 ]; then
+  note "CANNOT_JUDGE: pytest exited 0, and the helper cannot read its JUnit file (exit ${prc}). The probe cannot judge this commit."
+  exit 3
+fi
+if [ -n "$not_passed" ]; then
+  mapfile -t unproven <<<"${not_passed//$'\r'/}"
+  note "$NOT_PASSED_NOTE"
+  printf '  %s\n' "${unproven[@]}" >&2
+fi
+exit 0

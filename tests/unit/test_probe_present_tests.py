@@ -17,6 +17,10 @@ CIV-31g: the helper runs each pytest call in a private network namespace
 (PROBE_NETNS_CMD), with Python 3.12. The cases set the wrapper to `env`, a
 pass-through, because a GitHub runner refuses an unprivileged namespace. The
 CIV-31g cases at the end fence the wrapper itself.
+
+CIV-31h: exit 0 is not a pass of each id. The helper reads the JUnit file of
+its run. A present id with a skip, an xfail or no test case goes in the
+NOT_PASSED note. With no JUnit file that it can read, the helper exits 3.
 """
 
 from __future__ import annotations
@@ -248,6 +252,125 @@ def test_civ31f_a_prefix_of_a_node_id_is_absent(tmp_path: Path) -> None:
     assert got.returncode == 1, got.stdout + got.stderr
 
 
+# ── CIV-31h: the helper reads the run result ──────────────────────────────
+
+NOT_PASSED = "NOT_PASSED: these ids ran with no pass"
+#: One test of each outcome that exits 0.
+OUTCOMES = (
+    "import pytest\n\n\n"
+    "def test_ok():\n    pass\n\n\n"
+    '@pytest.mark.skip(reason="later")\ndef test_skip():\n    pass\n\n\n'
+    "def test_skip_inside():\n    pytest.skip('inside')\n\n\n"
+    "@pytest.mark.xfail\ndef test_xfail():\n    assert False\n\n\n"
+    "@pytest.mark.xfail\ndef test_xpass():\n    pass\n\n\n"
+    "class TestBox:\n    def test_in(self):\n        pass\n"
+)
+
+
+def _unproven(stderr: str) -> list[str]:
+    """The ids after the NOT_PASSED note, in order."""
+    lines = stderr.splitlines()
+    at = next(i for i, ln in enumerate(lines) if NOT_PASSED in ln)
+    out = []
+    for ln in lines[at + 1 :]:
+        if not ln.startswith("  "):
+            break
+        out.append(ln[2:])
+    return out
+
+
+@pytest.mark.parametrize("test_id", ["test_a.py::test_skip", "test_a.py::test_skip_inside"])
+def test_civ31h_a_skipped_test_is_no_pass(tmp_path: Path, test_id: str) -> None:
+    """P2: pytest exits 0 for a skip. The helper still exits 0, so the bisect
+    reads it as good, but it names the id in the NOT_PASSED note. Before
+    CIV-31h, no note came, and auto_revert.py read a pass."""
+    root = tree(tmp_path, {"test_a.py": OUTCOMES})
+    got = probe(tmp_path, root, test_id)
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert "1 skipped" in got.stdout
+    assert _unproven(got.stderr) == [test_id]
+    assert "ALL_ABSENT" not in got.stderr
+
+
+def test_civ31h_each_id_gets_its_own_result(tmp_path: Path) -> None:
+    """A pass and an xpass are a pass. A skip and an xfail are not. An id of
+    a whole file owns each test case of it, so one skip makes it no pass."""
+    root = tree(tmp_path, {"test_a.py": OUTCOMES, "test_b.py": PASSING})
+    ids = [
+        "test_a.py::test_ok",
+        "test_a.py::test_skip",
+        "test_a.py::test_xfail",
+        "test_a.py::test_xpass",
+        "test_a.py::TestBox::test_in",
+        "test_b.py",
+    ]
+    got = probe(tmp_path, root, *ids)
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert _unproven(got.stderr) == ["test_a.py::test_skip", "test_a.py::test_xfail"]
+    whole = probe(tmp_path, root, "test_a.py")
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    assert _unproven(whole.stderr) == ["test_a.py"]
+    # With every id a pass, the helper writes no note.
+    clean = probe(tmp_path, root, "test_a.py::test_ok", "test_b.py")
+    assert clean.returncode == 0 and NOT_PASSED not in clean.stderr, clean.stderr
+
+
+def test_civ31h_a_present_id_that_did_not_run_is_no_pass(tmp_path: Path) -> None:
+    """The collection lists the id, and the run drops it. pytest exits 0 for
+    the other id. The id has no test case, so it is no pass."""
+    conftest = (
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    if not config.option.collectonly:\n"
+        "        items[:] = [i for i in items if i.name != 'test_dropped']\n"
+    )
+    root = tree(
+        tmp_path,
+        {"conftest.py": conftest, "test_a.py": PASSING + "\n\ndef test_dropped():\n    pass\n"},
+    )
+    got = probe(tmp_path, root, "test_a.py::test_ok", "test_a.py::test_dropped")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert _unproven(got.stderr) == ["test_a.py::test_dropped"]
+
+
+#: A pytest command that drops --junitxml, or writes text that is not XML there.
+JUNIT_STUB = (
+    "args=(); out=''\n"
+    'for a in "$@"; do\n'
+    '  case "$a" in --junitxml=*) out="${a#--junitxml=}" ;; *) args+=("$a") ;; esac\n'
+    "done\n"
+    'rc=0; "$PY" -m pytest "${args[@]}" || rc=$?\n'
+    '[ "$JUNIT_MODE" = garbage ] && [ -n "$out" ] && echo "not xml" > "$out"\n'
+    'exit "$rc"\n'
+)
+
+
+@pytest.mark.parametrize("junit_mode", ["missing", "garbage"])
+def test_civ31h_a_green_run_with_no_result_is_cannot_judge(tmp_path: Path, junit_mode: str) -> None:
+    """Fail closed. pytest exits 0, and the helper cannot read its JUnit file.
+    The helper exits 3, never 0."""
+    stub = tmp_path / "junit_stub.sh"
+    stub.write_text(JUNIT_STUB, encoding="utf-8", newline="\n")
+    root = tree(tmp_path, {"test_a.py": PASSING})
+    got = probe(
+        tmp_path,
+        root,
+        "test_a.py::test_ok",
+        PROBE_PYTEST_CMD=f'bash "{stub.as_posix()}"',
+        JUNIT_MODE=junit_mode,
+    )
+    assert "1 passed" in got.stdout, got.stdout + got.stderr
+    assert got.returncode == 3, got.stdout + got.stderr
+    assert "cannot read its JUnit file" in got.stderr
+
+
+def test_civ31h_no_python_to_read_the_result_is_cannot_judge(tmp_path: Path) -> None:
+    """PROBE_PYTHON cannot start. The helper exits 3."""
+    root = tree(tmp_path, {"test_a.py": PASSING})
+    got = probe(tmp_path, root, "test_a.py::test_ok", PROBE_PYTHON="false")
+    assert got.returncode == 3, got.stdout + got.stderr
+    assert "cannot read its JUnit file" in got.stderr
+
+
 # ── bisect_main.sh with its default probe ─────────────────────────────────
 
 
@@ -379,6 +502,8 @@ def test_civ31g_both_pytest_calls_go_through_the_wrapper_with_python_312(
         assert all(" probe-mark " in a for a in args), calls
         assert "--collect-only" in args[1] and args[1].endswith(" -- test_a.py"), calls
         assert args[2].endswith(f"-x -q -p no:cacheprovider -- {test_id}"), calls
+        # CIV-31h: the run writes its JUnit file in the temp dir of the helper.
+        assert " --junitxml=" in args[2] and "/probe-mark." in args[2], calls
         assert "pytest" in args[1] and "pytest" in args[2], calls
 
 
