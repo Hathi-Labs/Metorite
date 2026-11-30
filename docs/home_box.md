@@ -553,7 +553,7 @@ LANE-LIFE adds no new loop and no new MCP client. It joins pieces that exist.
 | `orch_watch.py` (§3.10) | Its idle rule: a `bash -c` child of an ended session means `waiting` | The classifier uses the same rule, from one shared function |
 | `stop-disposition.mjs` | A `waiting` post on `ci`, or on `agent`, `review` or `deploy` with `until_minutes` 1 to 120, is a park (task 4515) | The classifier reads the same post, and its until time is the deadline |
 | `idle_work.py` (IDLE-0, `engineering_practice.md` §7b.11) | Wrappers on `answer_watcher.py`, the one MCP client of the box (task 1731), with the box token: `metorite_open_runs`, `metorite_release`, `metorite_comment`. `Stopper.trees_block` maps a run to a worktree | `lane_release.sh` and the dead-lane recovery call these functions |
-| `reaper.py` (CIV-14j, CIV-16) | The merged-worktree test, the stack test, `stop_process` with a recheck | `lane_release.sh` calls them for the paths of one lane only |
+| `reaper.py` (CIV-14j, CIV-16) | The merged-worktree test, the stack test, `stop_process`, which checks the pid start time | `lane_release.sh` calls them for the paths of one lane only |
 | `scripts/worktree.sh remove` | Refuses a worktree with uncommitted or untracked work (LD-6) | Each removal goes through it, never with `--force` |
 | `dev_up.sh --down`, `dev_db.sh --down` | Remove a dev stack, or one scratch set | `lane_release.sh` calls them |
 | `answer_watcher.py` (task 4062) | An answer on a run of a box lane goes to `orch-events.log`, and lane-orch resumes the lane | No change. It restarts a lane that LANE-LIFE stopped while it waited on a member |
@@ -596,7 +596,7 @@ owner's email. The keeper adds `usage`, `network` and `signout` from
 |---|---|---|
 | `ci` | 120 minutes after the post, as `HAND_OVER_WAIT` | Read `gh pr checks`. Green or red: wake the lane with the verdict. Pending: add 30 minutes, at most twice. Then `dead` |
 | `agent`, `review`, `deploy` | The `until_minutes` of the post, plus 10 minutes | Wake the lane once. No change after that wake: `dead` |
-| `member` | None. After 30 minutes, the keeper releases the lane and asks for the gated stop of §3.11.4 | The answer watcher routes the answer, and lane-orch starts the lane again |
+| `member` | None. After 30 minutes, the keeper releases the lane and asks for the gated stop of §3.11.4. While the gate refuses on rule 2 only, the keeper asks again at each pass | The answer watcher routes the answer, and lane-orch starts the lane again |
 | `usage` | The reset time plus 2 minutes (§3.7) | The keeper wakes it, as today |
 | `network` | The backoff of §3.7 | The keeper wakes it, as today |
 | `signout` | None. A person must sign in (§5.1 to §5.3) | No wake, no release and no stop, as today. The keeper writes the one sign-out NOTE of §3.7. A `signout` lane never becomes `dead`, so no recovery takes its tasks |
@@ -755,7 +755,9 @@ When a lane becomes `dead`, the keeper does these steps once:
 1. When a session of the lane still has a process, ask for the gated stop of
    §3.11.4. When the gate refuses the stop, stop here. Write the NOTE of step 4
    with the reason, and keep the tasks out of the queue. Its runs stay held,
-   so no other lane takes the task and gets a 409.
+   so no other lane takes the task and gets a 409. When the gate refuses on
+   rule 2 only (a record within the last hour), the keeper asks again at each
+   pass. Recovery goes on when the hour ends.
 2. Run `lane_release.sh <lane>`. Step 7 releases each held run with a
    handoff. The handoff says why the lane is dead and where its work is.
 3. Check each open PR of the lane. A PR with a hand-over and no result in
@@ -769,7 +771,7 @@ When a lane becomes `dead`, the keeper does these steps once:
    with `queue.sh add`. It does this only after `release.log` shows the
    release of its run.
 
-Nothing repeats while the lane stays `dead`. A new session clears it.
+Only the rule-2 retry of step 1 repeats while the lane stays `dead`. Each other refusal waits for a person. A new session clears it.
 
 #### 3.11.8 Every machine
 
@@ -802,7 +804,7 @@ Each machine runs the same scripts from `origin/main`, and has its own
 | LANE-LIFE-0 (task 4589) | This design. Design only, no code | LOW (a docs PR) | metorite-78 approves the PR | This section merges | `ste-lint.mjs` | None |
 | LANE-LIFE-1 (task 4629) | `state.tsv` and the classifier in `lane_keeper.py`, mode `dry`. `orch_watch.py` uses the same idle function | STANDARD | `deploy` for the copy of the keeper, then `enforcement-flip` for `dry` | For one day, `state.tsv` agrees with `box.sh tail` for each lane | `tests/unit/test_lane_keeper.py`: the classifier on five fixture transcripts (working, waiting-CI, waiting-member, free, dead), and a `signout` tail | -0 |
 | LANE-LIFE-2 (task 4630) | `lane_release.sh`, the `metorite-lane` file of `worktree.sh new`, the `scratch_starter` label of `dev_db.sh`, and `recheck_lane_process` in `reaper.py` | HIGH | `enforcement-flip` for mode `on` | A free lane on the box loses its stack, its sets and its merged worktrees in one run | `tests/unit/test_lane_release.py`: it refuses a worktree with uncommitted work, and the worktree stays byte-equal. It refuses another lane's worktree and process, a set with a user, the default set, and a session in `idle-keep.txt` | -1 |
-| LANE-LIFE-3 (task 4631) | `queue.sh add`, the take, the stop of a free session, and `--model` plus `--permission-mode` in `_start` | HIGH | `deploy`, then `enforcement-flip` | Within 10 minutes, the keeper frees and stops a lane with an empty queue. A lane given a row starts it with no orchestrator message | `test_lane_keeper.py`: a row starts one session with the model of the row. Two passes start one. An empty queue gives one release and one `claude stop`. A `*` row never starts `lane-orch` or a `lane-merge` lane | -1, -2 |
+| LANE-LIFE-3 (task 4631) | `queue.sh add`, the take, the stop of a free session, and `--model` plus `--permission-mode` in `_start` | HIGH | `deploy`, then `enforcement-flip` | Within 10 minutes, the keeper frees a lane with an empty queue. It stops the session after one hour (IDLE-0 rule 2, decision 1). A lane given a row starts it with no orchestrator message | `test_lane_keeper.py`: a row starts one session with the model of the row. Two passes start one. An empty queue gives one release and one `claude stop`. A `*` row never starts `lane-orch` or a `lane-merge` lane | -1, -2 |
 | LANE-LIFE-4 (task 4632) | The dead-lane recovery, the `dead` event, the re-queue step in `lane-orch.md` | HIGH | `enforcement-flip` | A killed lane's task returns to the queue with a comment | A test with a fake MCP: one release with a handoff, one comment, one NOTE, one event. The pass after it writes nothing | -1, -2, -3 |
 | LANE-LIFE-5 (task 4633) | `aroh-dev-1` and the PC. First run `getent passwd` on `aroh-dev-1` to find the lane user | STANDARD | `deploy` on `aroh-dev-1` | The same files run on `aroh-dev-1` as the user that `getent` shows. The PC run skips the `/proc` step and says so | `test_lane_release.py`: with no `/proc`, the process step reports skipped | -1 to -4 |
 
