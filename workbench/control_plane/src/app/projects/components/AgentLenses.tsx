@@ -24,6 +24,11 @@
  * for each member. A click on a node selects it and never changes the scope.
  * The strip gains the scale of the map. Active keeps the summary view.
  *
+ * AMR-20 (task 4374): the whole map draws no machine level by default. The
+ * host chip on each card names its machine, and a click on it opens the
+ * machine card in the dock. The switch "Group by machine" puts the machine
+ * level back, and "N machines" of the scale group turns it on.
+ *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
  * panel, of the question card or of the session details ("Release all runs",
  * SW-62 item 4), and each keeps its own route.
@@ -40,6 +45,7 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { Switch } from "@/components/ui/Switch";
 
 import { agentMapApi, questionsApi } from "../lib/api";
 import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
@@ -60,12 +66,12 @@ import {
   FOLDED_TREE,
   OPEN_TREE,
   WHOLE_NODES_MAX,
-  foldsToLevel,
   hiddenBy,
   isFolded,
   drawnSessionIds,
   findPath,
   openAll,
+  openToLevel,
   pathTo,
   pruneFolds,
   treeFoldIds,
@@ -81,6 +87,7 @@ import {
   type AgentMap,
   type AgentMapRead,
   CLEAR_STATION_LABEL,
+  GROUP_BY_MACHINE_LABEL,
   MAP_ERROR_COPY,
   MAP_RESPONSE_MARK,
   MAP_TRUNCATED_COPY,
@@ -114,7 +121,7 @@ import {
   stepStop,
 } from "../lib/agentScale";
 import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentSessionReads";
-import { AgentDetails, type LensSelection, selectedSessionId, selectionNodeId, selectionTitle } from "./AgentDetails";
+import { AgentDetails, type LensSelection, machineSelection, selectedSessionId, selectionNodeId, selectionTitle } from "./AgentDetails";
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
 import { AgentsOutline } from "./AgentsOutline";
@@ -316,6 +323,11 @@ export function AgentLenses({
   const [workingOnly, setWorkingOnly] = useState(false);
   /** AMR-8: a topology count of the scale group narrows the map to the teams of that topology. */
   const [topologyOnly, setTopologyOnly] = useState<Topology | null>(null);
+  /**
+   * AMR-20: "Group by machine" on the whole map, off by default. The view keeps
+   * no choice of it: the switch of the old map (SW-106) kept none either.
+   */
+  const [byMachine, setByMachine] = useState(false);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const signedIn = useAccess().access.email;
@@ -467,10 +479,10 @@ export function AgentLenses({
       model !== null &&
       endedSet.size > 0 &&
       treeNodeCount(
-        wholeTree(model, { person: scope, only, ended: { ids: endedSet, open: true }, pin: selected, me: mine }),
+        wholeTree(model, { person: scope, only, ended: { ids: endedSet, open: true }, pin: selected, me: mine, byMachine }),
         treeSubs,
       ) > WHOLE_NODES_MAX,
-    [treeOn, model, scope, only, endedSet, selected, mine, treeSubs],
+    [treeOn, model, scope, only, endedSet, selected, mine, treeSubs, byMachine],
   );
   const ended = useMemo(() => ({ ids: endedSet, open: endedOpen && !doneFolded }), [endedSet, endedOpen, doneFolded]);
   /** AMR-7: "working now" of the scale group narrows the map, with the station filter. */
@@ -488,8 +500,8 @@ export function AgentLenses({
     return new Set(kept.map((s) => s.id));
   }, [whole, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine]);
   const wholeInput = useMemo<WholeInput | null>(
-    () => (whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed } : null),
-    [whole, treeFolds, treeSubs, treeFailed],
+    () => (whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed, byMachine } : null),
+    [whole, treeFolds, treeSubs, treeFailed, byMachine],
   );
   const options = useMemo(
     () => ({
@@ -508,10 +520,15 @@ export function AgentLenses({
     }),
     [view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput],
   );
+  /** AMR-7: the options of the tree of the whole map as the member scoped it. */
+  const shapeOptions = useMemo(
+    () => ({ person: scope, only: narrowed, ended, pin: selected, starts: seenStarts, me: mine }),
+    [scope, narrowed, ended, selected, seenStarts, mine],
+  );
   /** AMR-7: the tree of the whole map as the member scoped it, for the folds and the counts. */
   const shape = useMemo(
-    () => (treeOn && model ? wholeTree(model, { person: scope, only: narrowed, ended, pin: selected, starts: seenStarts, me: mine }) : null),
-    [treeOn, model, scope, narrowed, ended, selected, seenStarts, mine],
+    () => (treeOn && model ? wholeTree(model, { ...shapeOptions, byMachine }) : null),
+    [treeOn, model, shapeOptions, byMachine],
   );
 
   // AMR-5b: a context node draws only with a lane that it dispatched. When its
@@ -588,9 +605,11 @@ export function AgentLenses({
     else if (node.kind === "person") setSelection({ kind: "person", person: node.person });
     else if (node.kind === "session" || node.kind === "orch") setSelection({ kind: "session", id: node.session.id });
     else if (node.kind === "context") setSelection({ kind: "context", id: node.context.id });
-    // AMR-7: a machine has no details of its own, so its click opens the details of its person.
+    // AMR-7: a machine node (Group by machine) opens the details of its person.
     else if (node.kind === "machine") setSelection({ kind: "person", person: node.person });
   }, []);
+  /** AMR-20: the host chip of a card opens the card of its machine in the dock. */
+  const onMachine = useCallback((s: LensSession) => setSelection(machineSelection(s)), []);
   /** Unfolds the way to a session, selects it and centres its card. */
   const goToSession = useCallback(
     (sessionId: string) => {
@@ -608,13 +627,13 @@ export function AgentLenses({
       });
       // AMR-7: on the whole map, the way to the card opens, and every other fold stays.
       if (whole) {
-        const all = wholeTree(model, { person: "", ended: { ids: new Set(), open: true }, pin: sessionId, me: mine });
+        const all = wholeTree(model, { person: "", ended: { ids: new Set(), open: true }, pin: sessionId, me: mine, byMachine });
         keepFolds(openAll(treeFolds, pathTo(all, sessionId)));
       }
       setSelection({ kind: "session", id: sessionId });
       setFocus((old) => ({ id: sessionNodeId(sessionId), n: (old?.n ?? 0) + 1 }));
     },
-    [model, scope, find, nameOf, whole, mine, treeFolds, keepFolds],
+    [model, scope, find, nameOf, whole, mine, treeFolds, keepFolds, byMachine],
   );
 
   // AMR-4: only an open session is read: the one whose rows show, and the one in the details.
@@ -639,7 +658,7 @@ export function AgentLenses({
   const toggleSubs = useCallback(
     (id: string) => {
       // AMR-7: on the whole map, each agent folds its own sub-agent rows.
-      if (whole) keepFolds(toggleFold(treeFolds, shape ?? { people: [], sessions: [] }, subsNodeId(id), false));
+      if (whole) keepFolds(toggleFold(treeFolds, shape ?? { people: [], sessions: [], byMachine: false }, subsNodeId(id), false));
       else setSubsOf((old) => (old === id ? null : id));
     },
     [whole, treeFolds, shape, keepFolds],
@@ -649,21 +668,29 @@ export function AgentLenses({
    * selected session closes its details, as a chevron does (spec item 5).
    */
   const foldTo = useCallback(
-    (next: TreeFolds) => {
+    (next: TreeFolds, tree: typeof shape = shape) => {
       keepFolds(next);
-      const path = shape ? findPath(shape, find, nameOf) : null;
-      if (shape && selected !== null && !drawnSessionIds(shape, next, path).has(selected)) setSelection(null);
+      const path = tree ? findPath(tree, find, nameOf) : null;
+      if (tree && selected !== null && !drawnSessionIds(tree, next, path).has(selected)) setSelection(null);
     },
     [keepFolds, shape, selected, find, nameOf],
   );
-  /** AMR-7: a number of the scale group opens the map to its level, or narrows it to the working agents. */
+  /**
+   * AMR-7: a number of the scale group opens the map to its level, or narrows it
+   * to the working agents. AMR-20: "N machines" turns "Group by machine" on
+   * first, so the machine level that it opens to draws.
+   */
   const onScale = useCallback(
     (filter: ScaleFilter) => {
       if (filter.kind === "working") setWorkingOnly((old) => !old);
       else if (filter.kind === "topology") setTopologyOnly((old) => (old === filter.topology ? null : filter.topology));
-      else if (shape) foldTo(foldsToLevel(shape, filter.level));
+      else if (model && treeOn) {
+        const next = openToLevel(model, { ...shapeOptions, byMachine }, filter.level);
+        setByMachine(next.byMachine);
+        foldTo(next.folds, next.tree);
+      }
     },
-    [shape, foldTo],
+    [foldTo, model, treeOn, shapeOptions, byMachine],
   );
   const scale = useMemo(
     () =>
@@ -721,8 +748,9 @@ export function AgentLenses({
       onPickSession: (s: LensSession) => goToSession(s.id),
       onStation,
       onPersonRow,
+      onMachine,
     }),
-    [onPick, onFold, onRest, onBucket, toggleSubs, goToSession, onStation, onPersonRow],
+    [onPick, onFold, onRest, onBucket, toggleSubs, goToSession, onStation, onPersonRow, onMachine],
   );
 
   if (read.kind === "loading" || (read.kind === "ready" && !model)) {
@@ -844,6 +872,8 @@ export function AgentLenses({
             onExpandAll={() => keepFolds(OPEN_TREE)}
             onOpenSession={openSession}
             nameOf={nameOf}
+            byMachine={byMachine}
+            onByMachine={setByMachine}
           />
           {truncated}
           {sheet}
@@ -945,6 +975,13 @@ export function AgentLenses({
                   <span className={MODE_WORD}>{EXPAND_ALL}</span>
                 </Button>
               </div>
+            ) : null}
+            {whole ? (
+              // AMR-20: the machine level of SW-106, off by default.
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground" data-agent-group-machine="">
+                <Switch checked={byMachine} onChange={setByMachine} label={GROUP_BY_MACHINE_LABEL} />
+                <span className={MODE_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
+              </label>
             ) : null}
             <div className="min-w-16 max-w-64 flex-1 basis-16">
               <Input

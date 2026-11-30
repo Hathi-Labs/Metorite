@@ -1386,6 +1386,12 @@ class Tool:
     #: asks for its scope (:func:`scope_of`), because no sign-in can give
     #: it, so a caller that is not a runner box gets a tool error.
     box: bool = False
+    #: SW-77b. True for ``list_agent_machines``, the read of the machine
+    #: record. It shows only for an organization of
+    #: ``agent_oauth.box_health_allowed`` (:func:`offered`). Unlike
+    #: :attr:`box`, its scope is a plain read scope, and a runner token never
+    #: covers it (:func:`_covered`).
+    box_read: bool = False
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -13027,6 +13033,137 @@ REPORT_BOX_HEALTH = Tool(
 )
 
 
+# ── list_agent_machines (WS-MCP SW-77b, agent_coordination.md SW-77b) ───────
+#
+# The read of the machine record. A member reads the boxes of the member's
+# own connections, and a holder of ``data:org:read`` reads every box of the
+# organization: the gateway decides. Each value is untrusted display data of
+# a box, so the edge keeps each value only in its shape: a count as an
+# integer, a state as a word of its closed list, a time in the ISO shape.
+# ``account_note`` never leaves the gateway.
+
+TEXT_MACHINES_OFF = TEXT_BOX_HEALTH_OFF
+_BOX_LEASE_KIND_RE = re.compile(agent_oauth.BOX_LEASE_KIND_PATTERN)
+_BOX_STATE_WORDS: dict[str, frozenset[str]] = {
+    "sign_in_state": frozenset(agent_oauth.BOX_SIGN_IN_STATES),
+    "account_state": frozenset(agent_oauth.BOX_ACCOUNT_STATES),
+    "quota_state": frozenset(agent_oauth.BOX_QUOTA_STATES),
+}
+_NULLABLE_NUMBER: dict[str, Any] = {"type": ["number", "null"]}
+_NULLABLE_BOOLEAN: dict[str, Any] = {"type": ["boolean", "null"]}
+_MACHINE_SCHEMA = _object({
+    "connection_id": _NULLABLE_STRING,
+    "member": {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA, {"type": "null"}]},
+    "reported_at": _NULLABLE_STRING,
+    "offline": {"type": "boolean"},
+    "mem_free_mb": _NULLABLE_INTEGER,
+    "disk_free_mb": _NULLABLE_INTEGER,
+    "load_1m": _NULLABLE_NUMBER,
+    "sessions": _NULLABLE_INTEGER,
+    "sign_in_state": _NULLABLE_STRING,
+    "account_state": _NULLABLE_STRING,
+    "quota_state": _NULLABLE_STRING,
+    "ci_lane_busy": _NULLABLE_BOOLEAN,
+    "leases": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "idle_counts": {"type": "object", "additionalProperties": _object(
+        {leaf: {"type": "integer"} for leaf in agent_oauth.BOX_IDLE_LEAF_KEYS})},
+})
+_MACHINES_OUTPUT: dict[str, Any] = _object({
+    "machines": {"type": "array", "items": _MACHINE_SCHEMA},
+    "offline_after_s": {"type": "integer"},
+    "truncated": {"type": "boolean"},
+})
+
+
+def _box_count(value: Any) -> int | None:
+    """A count of a box from 0 to the cap, else ``None``."""
+    found = _int_or_none(value)
+    return found if found is not None and 0 <= found <= agent_oauth.BOX_COUNT_MAX else None
+
+
+def _box_load(value: Any) -> float | None:
+    """The load of a box as a finite number in its range, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    load = float(value)
+    return load if math.isfinite(load) and 0 <= load <= agent_oauth.BOX_LOAD_MAX else None
+
+
+def machine(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One box of ``list_agent_machines``, with the pinned keys only. A value
+    out of its shape reads ``None``, or leaves out its key in ``leases`` and
+    ``idle_counts``."""
+    leases = row.get("leases")
+    idle = row.get("idle_counts")
+    busy = row.get("ci_lane_busy")
+    return {
+        "connection_id": _id(row.get("connection_id")),
+        "member": _member_of(row.get("member_email")),
+        "reported_at": _map_time(row.get("reported_at")),
+        "offline": row.get("offline") is True,
+        "mem_free_mb": _int_or_none(row.get("mem_free_mb")),
+        "disk_free_mb": _int_or_none(row.get("disk_free_mb")),
+        "load_1m": _box_load(row.get("load_1m")),
+        "sessions": _int_or_none(row.get("sessions")),
+        **{name: _map_word(row.get(name), words) for name, words in _BOX_STATE_WORDS.items()},
+        "ci_lane_busy": busy if isinstance(busy, bool) else None,
+        "leases": {
+            k: c for k, v in (leases.items() if isinstance(leases, dict) else ())
+            if isinstance(k, str) and _BOX_LEASE_KIND_RE.fullmatch(k)
+            and (c := _box_count(v)) is not None
+        },
+        "idle_counts": {
+            k: {leaf: _box_count(v.get(leaf)) or 0 for leaf in agent_oauth.BOX_IDLE_LEAF_KEYS}
+            for k, v in (idle.items() if isinstance(idle, dict) else ())
+            if k in agent_oauth.BOX_IDLE_KEYS and isinstance(v, dict)
+        },
+    }
+
+
+def agent_machines(body: Any) -> dict[str, Any]:
+    """The answer of ``list_agent_machines``: at most
+    ``agent_oauth.BOX_MACHINES_MAX`` boxes, each by :func:`machine`."""
+    if not isinstance(body, dict):
+        raise ToolError(TEXT_BUSY)
+    found = body.get("machines")
+    rows = [r for r in found if isinstance(r, dict)] if isinstance(found, list) else []
+    cap = agent_oauth.BOX_MACHINES_MAX
+    return {
+        "machines": [machine(r) for r in rows[:cap]],
+        "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
+        "truncated": body.get("truncated") is True or len(rows) > cap,
+    }
+
+
+async def _list_agent_machines(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    return agent_machines(await _get(ctx, agent_oauth.BOX_MACHINES_ROUTE, TEXT_MACHINES_OFF))
+
+
+LIST_AGENT_MACHINES = Tool(
+    name="list_agent_machines",
+    title="List the agent machines",
+    description=(
+        "List the agent boxes that report their health to Metorite. You see"
+        " the boxes of your own connections. A member who may read the whole"
+        " organization sees every box. Each box gives its last report time,"
+        " the free memory and disk, the load, the count of sessions, the"
+        " sign-in, account and quota states, whether the CI lane is busy, the"
+        " lease counts and the idle work counts. offline is true when the last"
+        " report is older than 3 minutes. Each value is display data that the"
+        " box sent. This changes nothing." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    output_schema=_MACHINES_OUTPUT,
+    route=agent_oauth.BOX_MACHINES_ROUTE,
+    params={},
+    not_found=TEXT_MACHINES_OFF,
+    run=_list_agent_machines,
+    routes=(agent_oauth.BOX_MACHINES_ROUTE,),
+    box_read=True,
+)
+
+
 # ── The app door (MCP-P1a, spec §19.4) ──────────────────────────────────────
 #
 # Four fixed tools serve each app of ``acb_common.app_manifests``. The
@@ -14241,6 +14378,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # WS-MCP SW-77a: the heartbeat of a box. It shows only to a box token with
     # box:runner, and only for an organization of AGENT_BOX_HEALTH_ORGS.
     REPORT_BOX_HEALTH,
+    # WS-MCP SW-77b: the read of the machine record. A read of projects:read,
+    # and only for an organization of AGENT_BOX_HEALTH_ORGS.
+    LIST_AGENT_MACHINES,
     LIST_APPS, DESCRIBE_APP, APP_READ, APP_WRITE,
     READ_PLAYBOOK,
     # EA-3c-5: shows only on a 2026-07-28 request with both flags on.
@@ -14260,7 +14400,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     refuses the upload of any other organization too. ``get_company_context``
     only for an organization that ``agent_resources_orgs`` names (EA-5).
     ``report_box_health`` only for an organization that
-    ``agent_box_health_orgs`` names (SW-77a)."""
+    ``agent_box_health_orgs`` names (SW-77a), and ``list_agent_machines``
+    too (SW-77b)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -14271,7 +14412,7 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
         return False
     if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
         return False
-    if tool.box and not agent_oauth.box_health_allowed(organization_id):
+    if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -14391,7 +14532,7 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
             return error_result(TEXT_RUNS_OFF)
         if tool.checks and not agent_oauth.task_checks_enabled():
             return error_result(TEXT_CHECKS_OFF)
-        if tool.box and not agent_oauth.box_health_allowed(
+        if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(
                 ctx.caller.lookup.organization_id):
             return error_result(TEXT_BOX_HEALTH_OFF)
         return error_result(TEXT_WRITES_OFF)

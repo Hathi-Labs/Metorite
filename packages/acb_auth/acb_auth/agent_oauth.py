@@ -829,6 +829,16 @@ BOX_LEASE_KINDS_MAX = 16
 BOX_LEASE_KIND_PATTERN = r"[a-z][a-z0-9_]{0,31}"
 BOX_COUNT_MAX = 1_000_000
 
+#: SW-77b. The read of the machine record, for ``list_agent_machines``. A
+#: pair of :data:`MCP_ROUTES`, never of :data:`BOX_WRITE_ROUTES`, so a
+#: runner token gets 403 :data:`BOX_RUNNER_ONLY_CODE` on it.
+BOX_MACHINES_ROUTE = "/agent-machines"
+#: SW-77b. A box whose last report is older than this many seconds reads
+#: ``offline: true`` (3 minutes, three missed reports of one a minute).
+BOX_OFFLINE_AFTER_S = 180
+#: SW-77b. The most rows that one read returns. ``truncated`` says the rest.
+BOX_MACHINES_MAX = 500
+
 
 #: SW-27c1. The ``detail`` of the 404 of the mark route while
 #: :func:`sequence_marks_allowed` is false. The edge maps it to a fixed text.
@@ -1544,6 +1554,11 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `GRAPH_SEARCH_ORGS` does.
     ("GET", "/search/company"),
     ("GET", "/search/names"),
+    # WS-MCP SW-77b (agent_coordination.md SW-77b): `list_agent_machines`. The
+    # route answers 404 while `AGENT_BOX_HEALTH_ORGS` leaves the org out. A
+    # member reads the boxes of the member's own connections, and a holder of
+    # `data:org:read` reads every box of the org. A runner token gets 403.
+    ("GET", BOX_MACHINES_ROUTE),
     *MCP_WRITE_ROUTES,
 })
 
