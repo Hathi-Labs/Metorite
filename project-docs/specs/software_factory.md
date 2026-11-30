@@ -9,7 +9,8 @@ SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
-half of SF-10 (task 4318) is BUILT (§5.3). Apart from the slices below, nothing else in §3 to §8 is built.
+half of SF-10 (task 4318) is BUILT (§5.3). Apart from the slices below,
+nothing else in §3 to §8 is built.
 
 **SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
 `kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
