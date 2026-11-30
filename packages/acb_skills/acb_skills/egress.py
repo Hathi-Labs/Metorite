@@ -1451,7 +1451,12 @@ CARD_WRITE_KEY = "card_write"
 #: all three. Task 3952: ``crm_retire_field`` and
 #: ``crm_delete_field_section`` are class C, and ``crm_order_fields`` and
 #: ``crm_map_conversion_field`` act on a whole form or on the whole map of the
-#: org, so a held chat drops all four. ``nudge_task`` tells another
+#: org, so a held chat drops all four. Task 3956 (P-3f): ``crm_edit_rule`` and
+#: ``crm_delete_rule`` change a business rule, which the AI follows in each
+#: later answer, and an org rule reaches each member. Words that a held chat
+#: read must not plant a lasting instruction. ``crm_edit_view`` can share a
+#: view with each member, and ``crm_delete_view`` is class C. So a held chat
+#: drops all four. ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write

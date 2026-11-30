@@ -732,7 +732,7 @@ Each slice also runs its own fence file by name. A SKIP is not a pass. A UI slic
 |---|---|
 | Team | `across` |
 | Purpose | Run the company's WhatsApp numbers and bots |
-| Pane | `/whatsapp-bots`, `preview` until a decision makes it live. The live `/whatsapp` pane stays as it is, and QW-4 decides it (`front_office_apps.md` §8.2) |
+| Pane | `/whatsapp-bots`, `preview` until a decision makes it live. The `/whatsapp` pane is `preview` since D241.18 (`front_office_apps.md` §8.2) |
 | Jobs | "Connect a number" (a form route of the number wizard). "Pause all bots" (a form with a confirm). "Reply on WhatsApp" (a link to the waiting thread) |
 | Search | None at first. A contact is found through the CRM |
 | Needs you | A waiting hand-over, a rejected template, a number that needs a new token, a drop in quality |
@@ -750,7 +750,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | **Q-WB-1** | D115 freezes new WhatsApp work. D205.3 and D241.14 move WhatsApp forward. Does the freeze still stop the WS-WB build, dark, on Meta's test number? | No. Lift D115 point 1 for WS-WB slices. A live number and a live send stay owner acts |
 | **Q-WB-2** | On the board, task 666 blocks task 1511 (O6). The O6 build on the test number needs no Tech Provider step. Remove that link? | Yes. Task 666 stays the gate of WB-3 and each live number |
 | Asked | Q-WB-1 and Q-WB-2 are asked on task 2652 (WB-1), 2026-11-30 | The answer goes into this table |
-| **QW-4** | The live "My WhatsApp" pane against D241.14 | `front_office_apps.md` §8.2 owns this question |
+| **QW-4** | The "My WhatsApp" pane against D241.14 | Decided (D241.18): the pane is `preview`. `front_office_apps.md` §8.2 holds the answer |
 
 **Decided here (proposed for review, the owner may correct each one).**
 

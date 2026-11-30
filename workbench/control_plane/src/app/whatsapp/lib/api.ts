@@ -92,8 +92,8 @@ export function pickDefaultAccount<T extends { id: string; is_default?: boolean 
   return accounts.find((a) => a.is_default) ?? accounts[0];
 }
 
-/** Disconnect (remove) a connected number. Its chats stay stored, but no new
- *  messages sync until it's reconnected. */
+/** Disconnect (remove) a connected number. The route deletes the account, and
+ *  every chat, message, contact and attachment of the number goes with it. */
 export function disconnectAccount(id: string) {
   return deleteJSON(`accounts/${id}`);
 }
