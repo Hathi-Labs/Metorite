@@ -17,6 +17,7 @@ that navigates from the index, and the author is the last person able to notice.
 from __future__ import annotations
 
 import pathlib
+import re
 
 import pytest
 
@@ -65,8 +66,6 @@ def test_the_index_names_no_spec_that_is_gone() -> None:
     files elsewhere (`work_plan.md`, `../FOUNDATION_BUILDOUT_CHECKLIST.md`,
     `docs/multiplayer/…`), and this test owns one folder.
     """
-    import re
-
     named = set(re.findall(r"`specs/([A-Za-z0-9_./-]+\.md)`", _index_text()))
     on_disk = {p.name for p in _spec_files()}
     dangling = sorted(n for n in named if "/" not in n and n not in on_disk)
@@ -74,4 +73,111 @@ def test_the_index_names_no_spec_that_is_gone() -> None:
     assert not dangling, (
         f"project-docs/INDEX.md names {dangling}, which no longer exist in "
         "project-docs/specs/. Delete the row or fix the filename."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Task 4539: an INDEX row holds the state and the epic of a spec. The spec
+# header holds the state of each slice. A row that every slice PR rewrites
+# conflicts on GitHub, which does not run the union merge driver, and a local
+# merge then writes the row twice. `test_index_union.py` fails on the repeat.
+# This fence stops the cause.
+# ---------------------------------------------------------------------------
+
+_SLICE_STATUS = re.compile(
+    r"\bBUILT\b|\bMERGED\b|\b(?:is|are) (?:not )?built\b|\bbuilt(?:,)? dark\b|\bis merged\b"
+)
+_ROW_SPEC = re.compile(r"^\|\s*\*{0,2}`([\w./-]+\.md)`")
+
+#: Rows that held slice status when this fence landed. The list only shrinks.
+#: To clean a row, move its slice status into the spec header and delete the
+#: name here. Do not add a name.
+_ROWS_WITH_OLD_STATUS = frozenset({
+    "specs/agent_coordination.md",
+    "specs/agent_writing_voice.md",
+    "specs/agents_view.md",
+    "specs/ai_studio.md",
+    "specs/ai_tier_routing.md",
+    "specs/artifact_management.md",
+    "specs/calendar_events_reminders.md",
+    "specs/chat_first_surface.md",
+    "specs/chat_organization.md",
+    "specs/chat_parity.md",
+    "specs/chat_run_continuity.md",
+    "specs/ci_velocity.md",
+    "specs/crm_conversational.md",
+    "specs/customer_console.md",
+    "specs/data_narrowing_pipeline.md",
+    "specs/email_app_master_plan.md",
+    "specs/external_agent_access.md",
+    "specs/find_engine.md",
+    "specs/front_office_apps.md",
+    "specs/github_integration.md",
+    "specs/glass_look.md",
+    "specs/knowledge_graph.md",
+    "specs/maf_coding_engine.md",
+    "specs/my_day_command_centre.md",
+    "specs/navigation_shell.md",
+    "specs/number_sense.md",
+    "specs/onboarding.md",
+    "specs/operator_console_money.md",
+    "specs/package_host.md",
+    "specs/personalization.md",
+    "specs/proactive_agent.md",
+    "specs/proactive_loop.md",
+    "specs/project_alignment.md",
+    "specs/project_planning.md",
+    "specs/projects_agent_parity.md",
+    "specs/projects_ai_chat.md",
+    "specs/projects_reports.md",
+    "specs/shared_mailbox.md",
+    "specs/studio_layouts.md",
+    "specs/task_references.md",
+    "specs/ticket_queues.md",
+    "specs/tool_failure_log.md",
+    "specs/web_research.md",
+    "specs/whatsapp_message_manager.md",
+})
+
+
+def _rows_with_slice_status() -> set[str]:
+    found = set()
+    for line in _index_text().splitlines():
+        m = _ROW_SPEC.match(line)
+        if m and _SLICE_STATUS.search(line):
+            found.add(m.group(1))
+    return found
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SF-1 is BUILT, dark.",
+        "Nothing is built.",
+        "KG-4 and KG-5 are built.",
+        "PZ-1 built dark behind a flag.",
+        "The PR is merged.",
+    ],
+)
+def test_the_slice_status_pattern_reads_a_status(text: str) -> None:
+    assert _SLICE_STATUS.search(text)
+
+
+def test_the_slice_status_pattern_leaves_purpose_text() -> None:
+    assert not _SLICE_STATUS.search("It compares a hosted service and the broker as built.")
+
+
+def test_no_index_row_gains_slice_status() -> None:
+    new = sorted(_rows_with_slice_status() - _ROWS_WITH_OLD_STATUS)
+    assert not new, (
+        f"These INDEX.md rows hold the status of a slice: {new}. "
+        "Write that status in the spec header. The row keeps the state and the epic."
+    )
+
+
+def test_the_list_of_old_rows_only_shrinks() -> None:
+    clean = sorted(_ROWS_WITH_OLD_STATUS - _rows_with_slice_status())
+    assert not clean, (
+        f"These rows hold no slice status now: {clean}. "
+        "Delete them from _ROWS_WITH_OLD_STATUS, so the status cannot come back."
     )
