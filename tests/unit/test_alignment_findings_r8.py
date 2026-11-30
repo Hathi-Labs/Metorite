@@ -365,9 +365,9 @@ def test_r8_the_trigger_refuses_each_cross_org_key(w: Any) -> None:
     for org, proj in ((p.org_a, w.team_a), (p.org_b, w.team_b)):
         with p.admin_engine.begin() as c:
             guidance[org] = str(c.execute(text(
-                "INSERT INTO pm_agent_guidance (organization_id, project_id, kind, "
-                "rule_key, body, written_by) VALUES (CAST(:o AS uuid), CAST(:p AS uuid), "
-                "'rule', gen_random_uuid(), 'A rule', :e) RETURNING id"),
+                "INSERT INTO pm_agent_guidance (organization_id, project_id, body, "
+                "written_by) VALUES (CAST(:o AS uuid), CAST(:p AS uuid), 'A rule', :e) "
+                "RETURNING id"),
                 {"o": org, "p": proj["id"], "e": A}).scalar())
     own = {"project_id": w.team_a["id"], "subject_id": w.known_a}
     other = {"project_id": w.team_b["id"], "subject_id": w.known_b}
@@ -609,8 +609,9 @@ def test_r8_the_flag_off_makes_no_job_and_no_call(w: Any, monkeypatch: Any) -> N
 def test_r8_a_payer_who_left_spends_nothing(w: Any) -> None:
     p = w.p
     gone = f"gone@{DOMAIN}"
+    _member_of(p, gone, p.org_a)
     item = _capture(w, _principal(gone, p.org_a), w.team_a, "From a member who left")
-    _exec(p, "UPDATE app_user SET status = 'inactive' WHERE email = :e", e=gone)
+    _exec(p, "UPDATE app_user SET status = 'suspended' WHERE email = :e", e=gone)
     _drain(p, p.org_a)
     assert w.script.calls == 0 and _rows(p, item) == []
 
