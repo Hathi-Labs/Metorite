@@ -375,6 +375,12 @@ describe("receipt bodies in plain words, from the call arguments (PZ-11)", () =>
     expect(set("address", { name: "Vijay" })).toBe("Call you Vijay");
   });
 
+  it("draws the voice input language by its plain label (VLANG-1)", () => {
+    expect(set("voice_language", { language: "hi-IN" })).toBe("Voice input: Hindi (हिंदी)");
+    expect(set("voice_language", { language: "auto" })).toBe("Voice input: Auto: detect it for me");
+    expect(set("voice_language", { language: "fr-FR" })).toBe("");
+  });
+
   it("shows nothing for an unknown argument, and never a code, brace or key", () => {
     expect(set("style", { length: "gigantic" })).toBe("");
     expect(set("style", { language: "xx-ZZ" })).toBe("");
