@@ -1124,7 +1124,7 @@ the gaps as "not found", not "does not exist".
 | SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
 | SF-10 | F3 | The review-round record | STANDARD | 4318 |
 | SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
-| SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
+| SF-12 | F4 | The capacity advisor (BUILT, pure module; AMR-18 is its first caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
 | SF-14 | F4 | "Set up my factory" in chat and over the MCP | STANDARD | 4323 |
 | SF-15 | F5 | The report page | HIGH | 4325 |
