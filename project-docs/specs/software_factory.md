@@ -1186,8 +1186,10 @@ that a hidden record exists.
 **Not in SF-10b:** a screen (AMR-19), a chat or MCP tool (SF-14), a record from
 a person (SF-10c), the report of SF-23 and any write.
 
-**Fences.** `test_agent_review_read_r8.py` (R8) and
-`test_agent_label_fence.py` (the readers of the record).
+**Fences.** `test_agent_review_read_r8.py` (R8),
+`test_agent_label_fence.py` (the readers of the record) and
+`test_projects_field_parity.py` (`pr`, `run` and `days` each hold a reason in
+the chat manifest).
 
 **Verify.**
 
@@ -1195,7 +1197,8 @@ a person (SF-10c), the report of SF-23 and any write.
 eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest -q -rs tests/unit/test_agent_review_read_r8.py \
   tests/unit/test_agent_review_record_r8.py tests/unit/test_agent_label_fence.py \
-  tests/unit/test_agent_map_r8.py tests/unit/test_capacity_advice.py
+  tests/unit/test_agent_map_r8.py tests/unit/test_capacity_advice.py \
+  tests/unit/test_projects_field_parity.py
 ```
 
 ### 5.4 The factory protocol in the kit (SF-11, task 4319)
