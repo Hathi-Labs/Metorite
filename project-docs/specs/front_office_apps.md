@@ -75,7 +75,7 @@ The two `...` marks of quote 6 are in the text as relayed. Quote 7 answers the q
 - **Team bots on WhatsApp, Slack and Teams.** An admin's channel policy decides what a bot posts in a group (quote 7, §2.7). The policy names only what the bound group can read, and a participant who is not a member pauses the posts.
 - **WhatsApp is the channel of the org (D241.14, D241.16).** An org sets up one number for several purposes, or one number for each purpose (§2.9). One internal trial of an unofficial client serves the team of Hathi Labs only (D241.15). It reuses nothing of the retired whatsmeow bridge on `main`. QW-4 asks what happens to the live "My WhatsApp" pane.
 - **Media at full resolution, and storage packs (D241.7).** The original photo and video stay at full resolution, and an org can buy storage packs on top of its tier (§2.8).
-- **Nine rungs.** Each rung ends in a demo on production with sample data, in a Hathi Labs demo org (§6). The first slice of BK-0 creates that org, and its org id goes in the flag lists. No rung 0 exists today.
+- **Nine rungs.** Each rung ends in a demo on production with sample data, in a Hathi Labs demo org (§6). Making that org on production is an owner act (`calendar_events_reminders.md` §13.9), and its org id goes in the flag lists. No rung 0 exists today.
 
 ---
 
@@ -411,7 +411,7 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | The need (quote 4) | How it works | The seam | State today | Row |
 |---|---|---|---|---|
 | A booking is an event in the doctor's own Calendar | The booking engine writes the booking, and the booking shows as an event on the host's calendar with the patient's contact link and the video link | `calendar_entries` has `crm_contact_id` and `conference_url` (`calendar_events_reminders.md` §3.3) | CE-4 built dark behind `CALENDAR_EVENTS`. No box has it on | FO-1, FO-2 |
-| The booking stays when a member leaves | The member purge deletes the owner's own `calendar_entries` (`routes/admin/members.py`, the `calendar_entries` row of `_PURGE_DELETES`). So the record of a booking cannot live only in that row | The booking store of BK-0 | Not specified. BK-0 decides, and the three facts of FO-1 (§10) bind it | FO-1 decides, FO-11 fences it |
+| The booking stays when a member leaves | The member purge deletes the owner's own `calendar_entries` (`routes/admin/members.py`, the `calendar_entries` row of `_PURGE_DELETES`). So the record of a booking cannot live only in that row | The booking store of BK-0 | Decided: a `bookings` table is the record, and the entry is its projection (`calendar_events_reminders.md` §13.2) | FO-1 decided it, FO-11 fences it |
 | My Day lists today's patients | A card kind for today's appointments, through the one feed registry | `routes/shell/feed.py` | My Day reads no `calendar_entries` today (`feed.py:182`) | FO-3 |
 | A tap opens the patient summary | The event opens the one record card of the contact, and the record panel of the package shows on it (D238.7) | `one_record_card.md`, `package_host.md` §8.5 | No row. `one_record_card.md` names no tap from a calendar event, so FO-4 writes the row | FO-4 |
 | Patients are contacts | Contacts read "Patients" in the clinic (D238.6). The ids, the slugs and the tools stay | `PUT /crm/settings/labels` (CRM-Z10g, V `routes/crm/settings.py`) | The seam is built. PRN-1 to PRN-3 are open (tasks 4358 to 4360) | FO-5 |
@@ -430,7 +430,7 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 
 | Block | Owning spec | Row or task | State on `main` | Apps |
 |---|---|---|---|---|
-| Booking engine | The booking section of `calendar_events_reminders.md` (BK-0) | Epic 2675, BK-0 task 2676 | Specified in the epic text only. The Calendar spec says "build no booking slice" until BK-0 merges | a, d |
+| Booking engine | The booking section of `calendar_events_reminders.md` (BK-0) | Epic 2675, BK-0 task 2676 | Specified in `calendar_events_reminders.md` §13, rows BK-1 to BK-8 and BK-1a | a, d |
 | Calendar events | `calendar_events_reminders.md` §3 | CE-4 (migration 331), CE-5a, CE-15 | Built dark (`CALENDAR_EVENTS`, `NEXT_PUBLIC_CALENDAR_EVENTS`). The Event kind is task 2616 | a, d |
 | External calendar read and write | `calendar_events_reminders.md` §8 | CE-10a, CE-11 | CE-10a built dark (`gateway/calendar_sync/`, `CALENDAR_SYNC_READ`). CE-13, the task blocks out, built dark (`calendar_sync/task_out.py`, `CALENDAR_SYNC_WRITE`). CE-11, an event out, specified | a, d |
 | Bookings block | `ai_studio.md` §20.5 item 11 | O11 | Specified | a |
@@ -554,7 +554,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 
 **Rung 0: none.** The read found no leak, no data loss and no broken live feature in this area. Each block is dark or specified. A slice that finds a leak puts it first.
 
-**Each demo runs on production with sample data, in a Hathi Labs demo org** with its flags on. The first slice of BK-0 creates that org, and its org id goes in the flag lists. The live org of the pilot clinic stays off every WS-FO flag until the gates of §7 clear. Real patient data waits on §7.
+**Each demo runs on production with sample data, in a Hathi Labs demo org** with its flags on. Making that org on production is an owner act (`calendar_events_reminders.md` §13.9), and its org id goes in the flag lists. The live org of the pilot clinic stays off every WS-FO flag until the gates of §7 clear. Real patient data waits on §7.
 
 **The rule numbers** in the column "Why this order" are the rules of `orchestration_playbook.md` §6d.
 
@@ -758,7 +758,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | FO-10 | 2 | HIGH | Restricted record files (FO-G1) | `ai_studio.md`, beside C9 | FO-8 | AGENT-SAFE | A restricted file is never stored in clear. Each read writes an audit row. No file reaches a model | 4431 |
 | FO-11 | 2 | HIGH | The purge keeps clinical records, their files and the booking store (FO-G4) | `ai_studio.md`, `package_host.md` | FO-2, FO-10 | AGENT-SAFE | A purge of a member leaves the clinical records, their files and the bookings | 4432 |
 | FO-12 | 2 | HIGH | J10: the residency guard on each outbound path of the record app | `ai_studio.md` J10 | FO-8 | AGENT-SAFE | Each outbound path of the record app calls the guard, and a refused region gets nothing | 2408 (hand-off, D204.10) |
-| FO-63 | 2 | HIGH | The hold-out: a clinic object gives no hit in `/shell/search`, `search_company` and chat retrieval, the MCP door, a workflow step, a record trigger or a timer (`routes/workflows/scheduler.py`, `due_timer_records`). FO-64, FO-65 and FO-66 each lift it for one path | `ai_studio.md`, beside C8c | FO-7 | AGENT-SAFE | A third member finds nothing in search or in chat. An MCP agent and a workflow step read no clinic object. A record trigger and a timer fire on no clinic object | 4477 |
+| FO-63 | 2 | HIGH | The hold-out: a clinic object gives no hit in `/shell/search`, `search_company` and chat retrieval, the MCP door, a workflow step, a record trigger or a timer (`due_timer_records` in `gateway/studio/objects_store.py`). `ai_studio.md` §19.11.8 holds each path. FO-64, FO-65 and FO-66 each lift it for one path | `ai_studio.md`, beside C8c | FO-7 | AGENT-SAFE | A third member finds nothing in search or in chat. An MCP agent and a workflow step read no clinic object. A record trigger and a timer fire on no clinic object | 4477 |
 | FO-13 | 3 | HIGH | C17: the version lock | `ai_studio.md` C17 | C4a-1 | AGENT-SAFE | A locked record refuses an edit, and the refusal names the lock | 4466 (was 2347) |
 | FO-14 | 3 | HIGH | The sign-off of a note. The board audit dropped J8 under D206.4 (e-sign starts as an accept link), so the sign-off stays OPEN | `ai_studio.md` J8 | FO-13 | AGENT-SAFE | A sign-off binds the signer, the time and the hash of the note | 4467 (was 2406) |
 | FO-15 | 3 | HIGH | Addenda of a signed note, with a SHA-256 hash (FO-G2) | `ai_studio.md`, beside J8 | FO-14 | AGENT-SAFE | A signed note never changes. An addendum links to it, with its own author, time, signature and hash | 4433 |

@@ -10,31 +10,65 @@
  */
 
 interface Props {
-  /** 0 to 100. Clamped. */
-  percent: number;
+  /** 0 to 100. Clamped. `null`: not reported. The bar has no fill, no `aria-valuenow`, and the caption says "Not reported". */
+  percent: number | null;
   /** What is progressing, for assistive technology. */
   label: string;
   /** The words beside the number, for example "1,200 of 2,423 tasks". */
   detail?: string;
+  /**
+   * The fill. Not given: the primary fill, as always. `neutral`, `warning` and
+   * `critical` are the machine tones (MCAP-3), and take no new colour.
+   */
+  tone?: "neutral" | "warning" | "critical";
+  /** `sm` is a thin bar. Not given: the default height. */
+  size?: "sm";
+  /**
+   * `false` draws the bar only, with no caption. The caller puts the words and
+   * the number on its own line. `aria-label` and `aria-valuenow` stay.
+   * Not given: the caption, as always.
+   */
+  caption?: boolean;
 }
 
-export default function ProgressBar({ percent, label, detail }: Props) {
-  const value = Math.max(0, Math.min(100, Math.round(percent)));
+const FILL = {
+  neutral: "bg-muted-foreground",
+  warning: "bg-warning",
+  critical: "bg-destructive",
+} as const;
+
+export default function ProgressBar({
+  percent,
+  label,
+  detail,
+  tone,
+  size,
+  caption = true,
+}: Props) {
+  const value =
+    percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
+  const bar = (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={value ?? undefined}
+      className={`${size === "sm" ? "h-1" : "h-2"} w-full overflow-hidden rounded-full bg-muted`}
+    >
+      <div
+        className={`h-full rounded-full ${tone ? FILL[tone] : "bg-primary"} transition-[width]`}
+        style={{ width: `${value ?? 0}%` }}
+      />
+    </div>
+  );
+  if (!caption) return bar;
   return (
     <div className="flex flex-col gap-1">
-      <div
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={value}
-        className="h-2 w-full overflow-hidden rounded-full bg-muted"
-      >
-        <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${value}%` }} />
-      </div>
+      {bar}
       <div className="flex justify-between text-[11px] text-muted-foreground">
         <span>{detail}</span>
-        <span>{value}%</span>
+        <span>{value === null ? "Not reported" : `${value}%`}</span>
       </div>
     </div>
   );

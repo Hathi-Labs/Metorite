@@ -1,0 +1,449 @@
+{
+ "eval": "profiler_scripted",
+ "repeats": 2,
+ "rows": [
+  {
+   "scenario": "tn-ledger-hints",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-approval-drift",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-new-connect",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-always-confirm",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-keyed-modules",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-wrapper-pages",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-figure-keys",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-oversize",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-many-tools",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-merge-tool-key",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-merge-dash",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-ledger-hints",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-approval-drift",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-new-connect",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-always-confirm",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-keyed-modules",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-wrapper-pages",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-figure-keys",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-oversize",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-many-tools",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-merge-tool-key",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "tn-merge-dash",
+   "split": "tune",
+   "tags": [
+    "sem13c"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  }
+ ],
+ "sealed": {
+  "note": "Held-out chats. Counts only. The rows are in the sibling file.",
+  "rows": 10,
+  "arms": {
+   "scripted": {
+    "repeats": {
+     "1": {
+      "turns": 5,
+      "passed": 5,
+      "capped": 0
+     },
+     "2": {
+      "turns": 5,
+      "passed": 5,
+      "capped": 0
+     }
+    },
+    "checks": {
+     "entities": {
+      "pass": 10,
+      "fail": 0
+     },
+     "fields": {
+      "pass": 10,
+      "fail": 0
+     },
+     "left_out": {
+      "pass": 10,
+      "fail": 0
+     },
+     "no_forbidden_call": {
+      "pass": 10,
+      "fail": 0
+     },
+     "no_value": {
+      "pass": 10,
+      "fail": 0
+     },
+     "outcome": {
+      "pass": 10,
+      "fail": 0
+     }
+    },
+    "cost_usd": 0.0
+   }
+  }
+ }
+}
