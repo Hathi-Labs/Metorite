@@ -91,7 +91,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 | `actions` | Its door ops, each with a class | Actions and the door | V `app_manifests/knowledge.py`, `crm.py` |
 | `views` | Its screens, as blocks | The Studio renderer | V (Studio blocks D2, D3) |
 | `workflows` | Its triggers and steps | The workflow engine | V engine, P Studio E3 |
-| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V |
+| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V for a skill that stands alone (F3). P for the skill of an app: on `main` the manifest `skill` reaches no chat turn (F10b, task 3762) |
 | `contributes.nav`, `jobs`, `search`, `needs`, `cards`, `agent` | Its place in the shell | The shell (D89) | V `app_manifests/shell/*.json` |
 | `contributes.fields`, `slots` | Fields and panels on another app's record | The package host | V `package_host/field_values.py` |
 | `consumes` (new point) | What it reads from Knowledge, with an audience and a staleness limit | Retrieval | P 2715 |
@@ -144,7 +144,7 @@ A preset is a set of packages, settings, templates and setup items. It is data, 
 
 | Preset | What it turns on | State |
 |---|---|---|
-| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM. Not an EMR | P 2754, 2669, 2684, 2683 |
+| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM, and the patient record of K9: restricted fields and files, signed notes and a patient copy (D241, D202.8). `front_office_apps.md` (WS-FO) plans it | P 2676, 2651, 1417. P 2754, 2669, 2684, 2683 (not verified, `front_office_apps.md` §11 item 7) |
 | **Manufacturer** | Inventory, procurement and MRP-lite apps, a deliveries project for won deals, AMC renewals | P Studio K3, K4. P 2783, 2754 |
 | **Agency** | Projects with phases, time as a typed field (D197.3), deal to project, client knowledge spaces | P 2755, 2716 |
 | **Installer** | Field visits app, site photos, a job hand-off from a won deal, warranty fields on a deal | P Studio §3.6 example, P 2368, 2783 |
