@@ -2188,8 +2188,8 @@ NO_MATCH_LINE = "No record matches these filters."
 #: CRM-Q34-3: the line after it when a field filter matched one value. The
 #: answer of the route names no filter type, so the line claims none.
 EXACT_FILTER_LINE = (
-    "A text or lookup filter matches the exact stored value or name, or the record id. "
-    "Part of a name matches nothing."
+    "A text filter matches a stored value in any case. A lookup filter matches the "
+    "exact stored name, or the record id. Part of a lookup name matches nothing."
 )
 #: SEM-3: the line in its place when the route reads a name in part.
 NAME_FILTER_LINE = (
@@ -3065,6 +3065,9 @@ class CrmAsks:
     follow_ups: set[str] = dataclasses.field(default_factory=set)
     #: §18.16 part 3: the reads of this run, for the cache and the budget.
     reads: RunReads = dataclasses.field(default_factory=lambda: RunReads())
+    #: Task 4343: the word of the one question that the reply asks, with no
+    #: card. Empty while the reply asks none.
+    reply_ask: str = ""
 
     def take(self, question_id: str) -> bool:
         """Count *question_id* as asked, and say whether a card may show:
@@ -3557,6 +3560,8 @@ class TextAsks:
     notes: list[str] = dataclasses.field(default_factory=list)
     #: §18.16 part 3: the reads of this run, for the cache and the budget.
     reads: RunReads = dataclasses.field(default_factory=lambda: RunReads())
+    #: Task 4343: the word of the one question that the reply asks.
+    reply_ask: str = ""
 
     def take(self, kind: str, ident: str) -> bool:
         """Name the one follow-up of this run. True for the first, and for
@@ -4116,7 +4121,23 @@ def _one_question_open() -> bool:
     """True while this run asked no question yet: one question a turn."""
     asks = run_asks()
     texts = run_text_asks()
-    return not (asks is not None and asks.asked) and not (texts is not None and texts.ask)
+    return (not (asks is not None and (asks.asked or asks.reply_ask))
+            and not (texts is not None and (texts.ask or texts.reply_ask)))
+
+
+def _reply_asks(word: str) -> bool:
+    """True when the reply may ask about *word*, and records it (task 4343).
+    The same word asks again, because it is the same question. Any other
+    question of the turn keeps it from asking."""
+    holders = [h for h in (run_asks(), run_text_asks()) if h is not None]
+    asked = next((h.reply_ask for h in holders if h.reply_ask), "")
+    if asked:
+        return asked == word
+    if not _one_question_open():
+        return False
+    for holder in holders:
+        holder.reply_ask = word
+    return True
 
 
 def _ask_first_block(q: dict[str, Any], term: str, figures: dict[str, str]) -> str:
@@ -4193,6 +4214,15 @@ async def _term_total(slug: str, params: dict[str, Any], page: int | None, term:
                "other, and it holds the most values")
     else:
         why = ""
+    if not why and body.get("other_word") and _reply_asks(word):
+        # Task 4343: no card and no stored answer can hold this word. After a
+        # question of this turn, the word reads the best guess, as any other.
+        totals = "\n".join(f"- {c['label']} (field {c['key']}): "
+                           f"{_term_figure(read[c['key']])}" for c in top)
+        return (f'{ASK_FIRST}: "{word}" can mean more than one field, and their totals '
+                "differ. Give no total yet. Ask the member which one, in your reply, "
+                f"with these:\n{totals}\nThen call crm_aggregate with field set to "
+                "the field that the member names, and with no term.")
     q = body.get("ask") if isinstance(body.get("ask"), dict) else None
     if not why and q is not None and _one_question_open():
         figures = {c["key"]: _term_figure(read[c["key"]]) for c in top}

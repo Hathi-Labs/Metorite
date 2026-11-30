@@ -642,6 +642,15 @@ one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
 
+`GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
+(`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
+reads the candidate sets of the AMBIGUOUS links, confirms one candidate, and
+removes or restores a link. `*` lists every org, and the default is empty.
+Empty answers 404 on each route. Its one reader is
+`gateway.kb_entities.graph.review_allowed`. A reload applies a change at the
+next request. The flip is AGENT-SAFE under the `enforcement-flip` grant. The
+screen of KG-23b needs owner preview first.
+
 `GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
 of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
 the related step reads the edges of the best hits, and each app opens a
@@ -932,6 +941,17 @@ The route also needs `STUDIO_ORGS`, and it refuses each run until the owner
 sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
+
+`TASK_VECTORS_ORGS` turns on the task vectors of each listed org
+(`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
+enqueues one `task.embed` job. The job keeps one vector of each open Bug or
+Ticket task in `pm_task_vectors`. `*` lists every org, and the default is
+empty.
+
+Its one reader is
+`gateway.routes.projects.flags.task_vectors_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). The job also
+needs `JOB_QUEUE`.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip

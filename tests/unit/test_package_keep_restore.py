@@ -27,7 +27,8 @@ The checks here:
    ``detail_for`` with its own status.
 6. The read of the store names the bound org, folds the member, and refuses
    a value that is not an address before the database.
-7. No chat tool and no MCP pair reaches the two routes.
+7. No MCP pair reaches the two routes. One chat tool does:
+   ``studio_delete_package(act="keep"|"restore")`` (PAR-12, task 4129).
 8. The R8 twin is in the ``--must-run`` lists of both workflows.
 
 **R7.** M1: drop the ``package_host_allowed`` check of ``keep_package``.
@@ -40,7 +41,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -420,17 +420,17 @@ def test_a_member_that_is_not_an_address_is_refused_before_the_database(member: 
     assert db.calls == []
 
 
-# ── 7. No chat tool and no MCP pair ────────────────────────────────────────
+# ── 7. No MCP pair, and the one chat tool ──────────────────────────────────
 
 
 @pytest.mark.parametrize("route", ROUTES)
-def test_no_chat_tool_and_no_mcp_pair_reaches_the_route(route: str) -> None:
-    """The owner chooses the screen on task 2949. No chat tool exists, and
-    the MCP door refuses each pair outside its list (branch 0)."""
+def test_no_mcp_pair_reaches_the_route_and_the_chat_tool_does(route: str) -> None:
+    """The MCP door refuses each pair outside its list (branch 0). The owner
+    chose a later chat tool on task 2971, and PAR-12 (task 4129) built it."""
     pair = ("POST", f"/studio/packages/{{package_id}}/{route}")
     assert pair not in MCP_ROUTES and pair not in MCP_WRITE_ROUTES
     tools = (ROOT / "packages/acb_skills/acb_skills/studio_tools.py").read_text(encoding="utf-8")
-    assert not re.search(rf"/{route}[\"'/]", tools), route
+    assert f'/studio/packages/{{pid}}/{route}"' in tools
 
 
 # ── 8. The R8 twin runs in CI ──────────────────────────────────────────────

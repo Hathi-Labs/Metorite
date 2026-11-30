@@ -70,6 +70,16 @@ version in the INSERT itself, so the copy is the stored value. The CHECK
 ``app_versions_files`` and the trigger ``app_versions_files_fixed`` hold the
 same rules on the database.
 
+**The persist of a built tool (SBX-5b3, task 4294).** ``agent_sandbox.md``
+§12.6 decisions 3 and 18. :func:`persist_tool` runs :func:`create_package`,
+:func:`publish_version` with the files, and the move of the gap row from
+``no_match`` to ``built`` with the new package id
+(``tool_gaps.set_gap_outcome``). All three run in the caller's one tenant
+session, so a fault of any one rolls back all three. A gap row that does not
+move raises :class:`ToolPersistRefused`, and the caller's transaction then
+writes nothing. ``acb_skills.user_tool_build`` is the one caller, after a
+smoke pass, a good first run and the gates of decisions 16, 19 and 20.
+
 **The approval for the org (J2, PKG-11b-2).** The owner decided on
 2026-11-07 (task 2174) that ``app_versions.review_status`` records it, and
 that this store writes it. ``package_host.md`` §6.2 holds the rules.
@@ -169,7 +179,7 @@ from acb_common.studio_manifest import ManifestError, manifest_hash, validate_ma
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
-from gateway.studio import objects_store
+from gateway.studio import objects_store, tool_gaps
 
 #: The value of ``apps.format`` for a Studio package.
 FORMAT = "manifest"
@@ -559,6 +569,12 @@ class ToolPublishRefused(Exception):
     test and no package check, so the store refuses. A new version of a
     stored tool comes from a build only. The route answers 409
     ``sandbox_tool_publish_refused``."""
+
+
+class ToolPersistRefused(Exception):
+    """:func:`persist_tool` found no ``no_match`` gap row of the bound org to
+    move to ``built``. The caller's transaction must roll back, so no package
+    and no version stay (SBX-5b3)."""
 
 
 class DraftChanged(Exception):
@@ -1192,6 +1208,42 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
         "from_version": current.live_version, "draft_overwritten": True,
         "sha256": new.bundle_sha256})
     return new
+
+
+#: The notes of the version that a build stores (SBX-5b3).
+TOOL_NOTES = "Version 1 of a tool that a build made and ran."
+
+
+async def persist_tool(db: Any, member: str, *, gap_id: str, manifest: dict[str, Any],
+                       files: Mapping[str, str], catalog: Mapping[str, str],
+                       ) -> tuple[Package, PackageVersion]:
+    """Store a built user tool as a private package of *member*, with version
+    1 and its files, and move the gap *gap_id* from ``no_match`` to
+    ``built`` with the new package id (§12.6 decisions 3 and 18).
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. The three writes share its
+    transaction, so a fault of any one rolls back all three. *member* is the
+    member of the run binding, never a tool argument. *catalog* is the map
+    of ``gateway/studio/catalog.load_catalog``, read before the session.
+
+    Raises :class:`PackageStoreError` for a manifest or files that the store
+    refuses, :class:`ToolPersistRefused` when the gap row does not move, and
+    each database error as it is. The caller must not catch one inside the
+    session."""
+    m = _member(member)
+    known = _catalog(catalog)
+    if files is None:
+        raise _bad_files("$.files", "A stored tool needs its files.")
+    check_files(files)
+    package = await create_package(db, m, manifest)
+    version = await publish_version(db, m, package.id, TOOL_NOTES, catalog=known, files=files)
+    if version is None:  # pragma: no cover - the package was made in this transaction
+        raise ToolPersistRefused("The new package was not found.")
+    moved = await tool_gaps.set_gap_outcome(db, gap_id, tool_gaps.BUILT, app_id=package.id)
+    if not moved:
+        raise ToolPersistRefused("The gap row did not move to built.")
+    return package, version
 
 
 async def list_versions(db: Any, member: str, package_id: str, *,

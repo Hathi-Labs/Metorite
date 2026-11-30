@@ -1912,14 +1912,21 @@ def _filter_value(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: 
     # holds a JSON array, and the array arm matches one of its options.
     # WS-53 §18.16 part 6: in any case, and each stored variant in *also*.
     # The CASE keeps the array read off a value that is no array.
-    # Task 4282: both sides trim a no-break space, as `_folded` does.
-    wanted = sorted({_folded(x) for x in (value, *also) if _folded(x)})
+    # Task 4377: Postgres lowers and trims both sides. Each value is bound as
+    # it is, so a value that the answer states is counted. It is bound in its
+    # Python form too (`_folded`), because Python lowers the dotted capital I
+    # and a last capital sigma in another way and trims more spaces, and a
+    # field with no stated values matched by that form before.
+    wanted = sorted({form for x in (value, *also) if _folded(x)
+                     for form in (str(x), _folded(x))})
+    # `IN (SELECT ...)`, so Postgres hashes the values once for each statement.
+    side = (f"(SELECT lower(btrim(agf_w, {_TEXT_TRIM})) "
+            f"FROM unnest(CAST(:{v} AS text[])) AS agf_w)")
     return (
-        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) = ANY(CAST(:{v} AS text[])) OR "
+        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) IN {side} OR "
         f"CASE WHEN jsonb_typeof({column} -> :{k}) = 'array' THEN EXISTS (SELECT 1 FROM "
         f"jsonb_array_elements_text({column} -> :{k}) agf_e "
-        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) = "
-        f"ANY(CAST(:{v} AS text[]))) ELSE false END)",
+        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) IN {side}) ELSE false END)",
         wanted or [""],
     )
 
@@ -2081,8 +2088,10 @@ def _word_filter(scope: FieldScope, ref: FieldRef, end: str, k: str, v: str, val
 
 #: §18.16 part 6: the types whose filter value counts its stored variants.
 ALIAS_TYPES: tuple[str, ...] = ("text", "select")
-#: The most distinct values that one alias read takes.
-ALIAS_VALUES = 500
+#: The most distinct values that one alias read takes. It is a guard of
+#: memory, far above the largest field that a read has met (32,098 values,
+#: task 4339). A read that passes it counts no short form.
+ALIAS_VALUES = 100_000
 
 
 async def text_matches(db: Any, org: str, scope: FieldScope, module: str,
@@ -2095,8 +2104,14 @@ async def text_matches(db: Any, org: str, scope: FieldScope, module: str,
     take none.
 
     CRM-Q34-5: ONE read for each key. The values of an ``.in`` are each a
-    pair of the probe (:func:`filter_probe`), and they share the read."""
-    from gateway.crm_sync.terms import value_matches
+    pair of the probe (:func:`filter_probe`), and they share the read.
+
+    Task 4339: the read takes EVERY distinct value, because a short form is
+    sure only when each stored value was seen. The values are folded once for
+    each key, in a thread, off the event loop."""
+    import asyncio
+
+    from gateway.crm_sync.terms import value_index, value_matches
 
     out: dict[int, list[str]] = {}
     read: dict[str, Any] = {}
@@ -2105,8 +2120,10 @@ async def text_matches(db: Any, org: str, scope: FieldScope, module: str,
         if ref is None or ref.type not in ALIAS_TYPES or ref.parts or not str(value).strip():
             continue
         if ref.key not in read:
-            read[ref.key] = await value_counts(db, org, module, ref.key, ALIAS_VALUES)
-        out[index] = value_matches(str(value), read[ref.key])
+            found = await value_counts(db, org, module, ref.key, ALIAS_VALUES + 1)
+            read[ref.key] = await asyncio.to_thread(
+                value_index, found[:ALIAS_VALUES], complete=len(found) <= ALIAS_VALUES)
+        out[index] = await asyncio.to_thread(value_matches, str(value), read[ref.key])
     return out
 
 
@@ -2912,9 +2929,9 @@ async def query_where(
     every = {**matches, **names}
     matched: dict[str, list[str]] = {}
     for i, found in every.items():
-        # Two leaves of one key (an `in`) join their values, each once.
-        matched[probe[i][0]] = list(dict.fromkeys([*matched.get(probe[i][0], []), *found])
-                                    ) if i in names else list(found)
+        # Two leaves of one key (an `in`) join their values, each once
+        # (task 4377: a text leaf replaced the values of the one before).
+        matched[probe[i][0]] = list(dict.fromkeys([*matched.get(probe[i][0], []), *found]))
     # The alias seed takes the text matches only: a record name is data, and
     # it is never kept as a fact of the org (semantic model §4).
     return QueryWhere(query_sql(scope, nodes, zone=zone, matches=every, ids=ids),

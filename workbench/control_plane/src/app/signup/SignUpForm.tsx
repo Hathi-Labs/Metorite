@@ -12,6 +12,7 @@ import { Input, Select } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
+import { productName } from "@/lib/brand";
 
 /**
  * India's GST-registered states and union territories, keyed by the two-letter
@@ -130,7 +131,7 @@ function Stepper({ email }: { email: string | null }) {
   const steps: { label: string; sub: string | null; state: "done" | "current" | "next" }[] = [
     { label: "Verify your email", sub: email, state: "done" },
     { label: "Your company", sub: null, state: "current" },
-    { label: "Start using Metorite", sub: null, state: "next" },
+    { label: `Start using ${productName()}`, sub: null, state: "next" },
   ];
   return (
     <ol className="mb-6 flex items-start justify-center gap-0">
@@ -300,7 +301,7 @@ export default function SignUpForm({
           Create a new organization
         </h1>
         <p className="mt-2 text-center text-sm text-muted-foreground">
-          A brand-new workspace on Metorite, with you as its owner.
+          A brand-new workspace on {productName()}, with you as its owner.
         </p>
         {/* 🔴 WHICH ADDRESS OWNS IT, inside the card, before the form.
             Measured 2026-09-26: the owner was signed in with the address that
@@ -343,7 +344,7 @@ export default function SignUpForm({
             an organization; a person whose company already uses Metorite must
             not end up here thinking it is how you join one. */}
         <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">
-          Does your company already use Metorite? Don&apos;t create a
+          Does your company already use {productName()}? Don&apos;t create a
           duplicate — ask your organization&apos;s admin to invite your email
           address, then simply sign in.
         </div>
@@ -453,7 +454,7 @@ export default function SignUpForm({
                 // typed letter is valid — so nothing ever told the founder
                 // what an "address" is (owner feedback, 2026-08-24).
                 <span className="text-xs text-muted-foreground">
-                  Your organization&apos;s short, permanent ID on Metorite —
+                  Your organization&apos;s short, permanent ID on {productName()} —
                   filled in from your company name, e.g.{" "}
                   <span className="font-medium">acme</span> for Acme Inc.
                 </span>
@@ -483,7 +484,7 @@ export default function SignUpForm({
 
             <label className="flex flex-col gap-1 text-left">
               <span className="text-xs font-medium text-muted-foreground">
-                How many people will use Metorite?
+                How many people will use {productName()}?
               </span>
               <Input
                 inputSize="lg"

@@ -564,7 +564,9 @@ describe("the label of each line stands in a free spot (AMR-8 review, P1)", () =
   it("a line between two cards of one column runs through the gap at their left, with its label there", () => {
     const g = layoutGraph(fixtures[5][1], options());
     const line = g.edges.find((e) => e.from === "s:mid" && e.to === "s:w1")!;
-    expect(line.loop).toBe(true);
+    // AMR-12: the route leaves the left edge and enters the left edge, through the gap.
+    expect(line.route).toMatchObject({ from: "left", to: "left" });
+    expect(Math.max(...line.route!.points.map((p) => p.x))).toBeLessThanOrEqual(TREE_X.session);
     expect(line.label!.x + line.label!.w).toBeLessThanOrEqual(TREE_X.session);
   });
 });
