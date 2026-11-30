@@ -183,6 +183,10 @@ EXPECTED_SCOPED = {
     # numbered ladder for `copilot_config` and `notes_glossary`, because the
     # per-org unique keys need it, as 354 did for `agent_avatars`.
     "copilot_config", "notes_glossary",
+    # INT-FIX-1 (2026-11-30, task 4623): migration 562 puts `organization_id`
+    # on the numbered ladder for `custom_api_definitions`, because the
+    # per-org unique key of a custom API needs it.
+    "custom_api_definitions",
     # H-312b (2026-11-22, task 1646): migration 515 puts `organization_id` on
     # the numbered ladder for three member tables of the task routes, so each
     # statement there can name the bound org.
@@ -238,7 +242,9 @@ BASELINE_UNSCOPED = {
 #   — all 13 left this baseline in WS-53 CRM-T1 (migration 241). They are
 #     asserted as scoped by `EXPECTED_SCOPED` above.
 # custom_*
-    "custom_api_definitions",
+    # ⚠️ `custom_api_definitions` LEFT this list on 2026-11-30. Migration 562
+    # (INT-FIX-1, task 4623) put `organization_id` on the numbered ladder for
+    # the per-org unique key of a custom API.
 # customer_*
     "customer",
 # deal_*
@@ -516,6 +522,8 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     Putting it here as well was the first attempt, and
     `test_every_table_lands_in_exactly_one_bucket` rejected it — correctly.
     """
+    # 86 since 2026-11-30: `custom_api_definitions` left with migration 562
+    # (INT-FIX-1, the per-org key of a custom API).
     # 87 since 2026-11-23: `calendar_day_state`, `calendar_rollover_log` and
     # `task_accounts` left with migration 515 (H-312b, the task routes name
     # the bound org).
@@ -533,4 +541,4 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     # one settings row for each organization of a member).
     # 105 since 2026-10-09: `org_settings` left with migration 234 (the logo
     # and the default look, keyed per organization).
-    assert len(BASELINE_UNSCOPED) == 87
+    assert len(BASELINE_UNSCOPED) == 86
