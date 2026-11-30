@@ -2086,6 +2086,82 @@ def _word_filter(scope: FieldScope, ref: FieldRef, end: str, k: str, v: str, val
         pattern, keys, source)
 
 
+# ── The filter words of a core list (CRM-UI-1g, crm_platform.md §21) ───────
+#
+# For an org on CRM_CORE_FILTER_WORDS_ORGS, the custom field filter of the
+# lists of leads, deals, contacts and organizations also takes
+# ``custom.<key>.has``, ``.starts``, ``.not``, ``.empty``, ``.from`` and
+# ``.to``. ``core.extra_filters`` parses each name with :func:`filter_end`,
+# and :func:`core_word_filter` builds its clause. ``=`` and ``.in`` keep the
+# clauses of ``core.custom_value_clauses``, byte for byte.
+#
+# * ``.has``, ``.starts``, ``.empty``, ``.from`` and ``.to`` build through
+#   :func:`_filter`, over the ``custom`` column. No detoast join, no stored
+#   variants and no lookup ids.
+# * ``.not`` is the negation of the exact ``=`` clause of the core list, so a
+#   record with no value matches.
+# * Every key and every value is bound.
+
+#: The words of a core custom filter: the words of CRM-Q34-5 with no ``.in``.
+#: ``.in`` stays the clause of ``core.custom_value_clauses``.
+CORE_WORDS: tuple[str, ...] = (".has", ".starts", ".from", ".to", ".not", ".empty")
+#: The words of a text, a select, a lookup, a multiselect and each other type
+#: that is no number, date or boolean. The core list never reads a text
+#: field as numbers, so a text field takes no range.
+CORE_TEXT_WORDS: tuple[str, ...] = (".has", ".starts", ".not", ".empty")
+#: The prefix of each bound name of a core word: ``cwk<n>`` and ``cwv<n>``.
+#: No ``ck``, ``cv``, ``q<n>``, ``r<n>``, ``n<n>`` or ``agf_`` name of a
+#: list statement starts with it.
+CORE_WORD_PREFIX = "cw"
+#: The order of the words in a 422, with ``.in``, which each core field takes.
+_CORE_SAID_ORDER: tuple[str, ...] = (".has", ".starts", ".from", ".to", ".not", ".in",
+                                     ".empty")
+
+
+def core_words(ref: FieldRef) -> tuple[str, ...]:
+    """The words of :data:`CORE_WORDS` that *ref* takes. The types are those
+    of :func:`_allowed_words`: a number and a date take ``.from``, ``.to``,
+    ``.not`` and ``.empty``, and a boolean takes ``.not`` and ``.empty``.
+    Each other type takes :data:`CORE_TEXT_WORDS`."""
+    allowed = _allowed_words(ref)
+    if allowed is None:
+        return CORE_TEXT_WORDS
+    return tuple(w for w in allowed if w in CORE_WORDS)
+
+
+def core_word_zone(ref: FieldRef, end: str) -> bool:
+    """True when the clause of *end* on *ref* reads :data:`ZONE_PARAM`: a
+    range on a datetime field. The caller binds the zone of
+    :func:`crm_zone`."""
+    return ref.type == "datetime" and end in RANGE_ENDS
+
+
+def core_word_filter(scope: FieldScope, ref: FieldRef, end: str, value: str,
+                     index: int) -> tuple[str, dict[str, Any]]:
+    """The clause of ``custom.<key><end>=<value>`` on a core list, and its
+    bound values (CRM-UI-1g). *index* numbers the bound names
+    (:data:`CORE_WORD_PREFIX`). A word that the type does not take is a 422
+    that names each word the field takes, as ``custom.<key>``. A 422 of the
+    value names ``custom.<key><end>``. Pure."""
+    if scope.column != CORE_COLUMN:
+        raise ValueError("field_sql: core_word_filter reads the custom column only")
+    said = f"'{scope.filter_word(ref.key)}{end}'"
+    taken = core_words(ref)
+    if end not in taken:
+        words = ("", *(w for w in _CORE_SAID_ORDER if w == ".in" or w in taken))
+        raise _word_refusal(scope, ref, end, words, said)
+    k, v = f"{CORE_WORD_PREFIX}k{index}", f"{CORE_WORD_PREFIX}v{index}"
+    if end == ".not":
+        from gateway.routes.crm.core import custom_exact_clause
+
+        return (f"NOT coalesce({custom_exact_clause(scope.column, k, v)}, false)",
+                {k: ref.key, v: value})
+    clause, bound, keys, source = _filter(scope, ref, end, k, v, value, said=said)
+    if source:
+        raise ValueError("field_sql: a core word reads no detoast join")
+    return clause, {**keys, v: bound}
+
+
 #: §18.16 part 6: the types whose filter value counts its stored variants.
 ALIAS_TYPES: tuple[str, ...] = ("text", "select")
 #: The most distinct values that one alias read takes. It is a guard of

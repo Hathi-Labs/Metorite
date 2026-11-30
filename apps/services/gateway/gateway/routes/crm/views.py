@@ -58,6 +58,8 @@ from gateway.routes.crm.core import (
     require_deal_pipeline,
     router,
 )
+from gateway.routes.crm.field_sql import CORE_WORDS
+from gateway.routes.crm.flags import core_filter_words_allowed
 from pydantic import BaseModel, field_validator
 from sqlalchemy import text
 
@@ -69,7 +71,7 @@ MAX_JSON_BYTES = 8000
 FILTER_KEYS = frozenset({
     "q", "status", "owner", "source", "converted",
     "created_from", "created_to", "updated_from", "updated_to",
-    "close_from", "close_to", "custom",
+    "close_from", "close_to", "custom", "custom_words",
 })
 
 _RANGE_KEYS = (
@@ -80,6 +82,10 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 #: The most custom filters, and options for each, that a view holds.
 MAX_CUSTOM_FILTERS = 20
 MAX_CUSTOM_OPTIONS = 50
+#: CRM-UI-1g: the most filter words, and the longest value of one, that a
+#: view holds in ``filters.custom_words``.
+MAX_CUSTOM_WORDS = 20
+MAX_WORD_VALUE = 200
 
 CORE_ENTITIES = ("leads", "deals", "contacts", "organizations")
 
@@ -233,7 +239,46 @@ def _check_filters(filters: dict[str, Any]) -> None:
                     detail=f"'custom.{key}' must be a list of up to "
                            f"{MAX_CUSTOM_OPTIONS} options, each text.",
                 )
+    _check_custom_words(filters.get("custom_words"))
     _check_json("filters", filters)
+
+
+def word_of(name: str) -> tuple[str, str] | None:
+    """The key and the word of one entry of ``filters.custom_words``
+    (``<key><word>``), or None when *name* ends in no word of
+    ``field_sql.CORE_WORDS`` or has no key before it (CRM-UI-1g)."""
+    for word in CORE_WORDS:
+        if name.endswith(word) and name[: -len(word)]:
+            return name[: -len(word)], word
+    return None
+
+
+def _check_custom_words(words: Any) -> None:
+    """``filters.custom_words`` maps ``<key><word>`` to one text value
+    (CRM-UI-1g). At most :data:`MAX_CUSTOM_WORDS` entries, each word one of
+    ``field_sql.CORE_WORDS``, and each value 1 to :data:`MAX_WORD_VALUE`
+    characters. The list checks the key and the value again on each read."""
+    if words is None:
+        return
+    if not isinstance(words, dict) or len(words) > MAX_CUSTOM_WORDS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'custom_words' must map up to {MAX_CUSTOM_WORDS} filter "
+                   "names to a text value.",
+        )
+    for name, value in words.items():
+        if word_of(name) is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"'custom_words.{name}' must end in one of "
+                       f"{', '.join(CORE_WORDS)}, after a field key.",
+            )
+        if not (isinstance(value, str) and 0 < len(value) <= MAX_WORD_VALUE):
+            raise HTTPException(
+                status_code=422,
+                detail=f"'custom_words.{name}' must be text of 1 to "
+                       f"{MAX_WORD_VALUE} characters.",
+            )
 
 
 def _check_shape(
@@ -294,12 +339,14 @@ async def list_views(
             {"entity": entity, "me": me},
         )).fetchall()
         retired = await _retired_keys(db, entity)
+    # CRM-UI-1g: the words of a core list, for an org on the flag only.
+    words = entity in CORE_ENTITIES and core_filter_words_allowed(user.organization_id)
     # P-3f (task 3956): the admin fact, once for the whole answer. The body
     # is a JSON array that the client and the sandbox door read, so the fact
     # goes in a header, and the body keeps its shape. It is a fact for the
     # chat card. The 403 of each write stays the guard.
     response.headers[ADMIN_HEADER] = "1" if _is_admin(user) else "0"
-    return [_without_retired(_wire(r, me), retired) for r in rows]
+    return [_without_retired(_wire(r, me), retired, words=words) for r in rows]
 
 
 async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
@@ -311,22 +358,42 @@ async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
     return frozenset(r.key for r in rows if getattr(r, "retired_at", None) is not None)
 
 
-def _without_retired(view: ViewOut, retired: frozenset[str]) -> ViewOut:
+def _without_retired(view: ViewOut, retired: frozenset[str], *,
+                     words: bool = False) -> ViewOut:
     """*view* with each custom filter on a retired key left out, and named.
 
     The custom filter of the list refuses a retired key with 422 (§20.7 item
     11). The client sends a view's filters as they are, so the view read
     drops the key first. A list request that names a retired key is still 422.
+
+    CRM-UI-1g: each entry of ``custom_words`` on a retired key is left out
+    and named too. With *words* False (the org is off
+    ``CRM_CORE_FILTER_WORDS_ORGS``, or the view is of a module), every entry
+    is left out and named, because the list refuses a word. So a view
+    always opens.
     """
+    update: dict[str, Any] = {}
+    skipped: list[str] = []
     custom = view.filters.get("custom")
-    if not retired or not isinstance(custom, dict):
-        return view
-    skipped = sorted(k for k in custom if k in retired)
+    if retired and isinstance(custom, dict):
+        gone = sorted(k for k in custom if k in retired)
+        if gone:
+            update["custom"] = {k: v for k, v in custom.items() if k not in retired}
+            skipped.extend(gone)
+    worded = view.filters.get("custom_words")
+    if isinstance(worded, dict) and worded:
+        def _served(name: str) -> bool:
+            found = word_of(name)
+            return words and found is not None and found[0] not in retired
+
+        gone = sorted(k for k in worded if not _served(k))
+        if gone:
+            update["custom_words"] = {k: v for k, v in worded.items() if _served(k)}
+            skipped.extend(gone)
     if not skipped:
         return view
-    kept = {k: v for k, v in custom.items() if k not in retired}
     return view.model_copy(update={
-        "filters": {**view.filters, "custom": kept},
+        "filters": {**view.filters, **update},
         "skipped_filters": skipped,
     })
 

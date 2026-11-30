@@ -6726,7 +6726,7 @@ _FILTER_WORDS: dict[str, str] = {
     "converted": "converted leads too", "created_from": "created from",
     "created_to": "created to", "updated_from": "updated from",
     "updated_to": "updated to", "close_from": "closes from", "close_to": "closes to",
-    "custom": "custom fields",
+    "custom": "custom fields", "custom_words": "custom field words",
 }
 
 
@@ -7013,6 +7013,10 @@ def _filter_words(filters: Any, names: dict[str, str]) -> str:
             inner = ", ".join(f"{data(k)} is {' or '.join(data(i) for i in v or [])}"
                               for k, v in value.items())
             parts.append(f"custom fields: {inner}")
+        elif key == "custom_words" and isinstance(value, dict):
+            # CRM-UI-1g: each `<key><word>` and its value, as data.
+            inner = ", ".join(f"{data(k)} {data(v)}" for k, v in value.items())
+            parts.append(f"custom field words: {inner}")
         else:
             parts.append(f"{_FILTER_WORDS[key]}: {data(value)}")
     return "; ".join(parts) or "none"

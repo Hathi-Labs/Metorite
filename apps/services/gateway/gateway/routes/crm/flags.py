@@ -141,6 +141,17 @@ gateway reads them.
   spends nothing, so its flip is gate ``enforcement-flip``. Fences:
   ``tests/unit/test_crm_tax_id_term.py``,
   ``tests/unit/test_crm_tax_id_term_r8.py``.
+* ``CRM_CORE_FILTER_WORDS_ORGS`` — the organization ids whose lists of
+  leads, deals, contacts and organizations take the filter words
+  ``custom.<key>.has``, ``.starts``, ``.not``, ``.empty``, ``.from`` and
+  ``.to`` (WS-53 CRM-UI-1g, task 4622, ``crm_platform.md`` §21). The grammar
+  is the one of ``CRM_ORGS``. An empty list allows no organization: a word
+  is the 422 of before, every other filter builds the SQL of before, and a
+  saved view leaves out each word. :func:`core_filter_words_allowed` is the
+  one check. It is not ``CRM_MODULE_FIND_ORGS``. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fences:
+  ``tests/unit/test_crm_filter_words.py``,
+  ``tests/unit/test_crm_filter_ops_r8.py``.
 
 :func:`require_crm_enabled` is the router dependency in ``core.py``. It runs
 BEFORE ``require_feature_router("crm")``, so an organization outside the list
@@ -502,6 +513,27 @@ def semantic_model_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = semantic_model_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_core_filter_words_orgs() -> frozenset[str]:
+    """The organization ids whose core lists take the filter words
+    (CRM-UI-1g). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_core_filter_words_orgs or ""))
+
+
+def core_filter_words_allowed(organization_id: str | None) -> bool:
+    """True when the lists of the four core records of this org take the
+    filter words ``custom.<key><word>`` (CRM-UI-1g, task 4622).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_CORE_FILTER_WORDS_ORGS``, or ``*`` there. It reads the
+    settings and nothing else, and no module reads it at import, so a SIGHUP
+    reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_core_filter_words_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
