@@ -13182,7 +13182,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
 | **CRM-X9** Keyboard | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
 | **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a module list goes through the one filter builder (CRM-Q34-4, §18.17). It does not change a core list | The task names it |
-| **CRM-UI-1g** Core operators | 4622 | HIGH | The core list, board, export and aggregate share one operator grammar, with a real database test | `test_crm_filter_ops_r8.py` |
+| **CRM-UI-1g** Core operators on custom fields | 4622 | HIGH | The core list, board, export and aggregate take `.has`, `.starts`, `.not`, `.empty`, `.from` and `.to` on `custom.<key>`, behind `CRM_CORE_FILTER_WORDS_ORGS`, with a real database test. The fixed columns are task 4639 | `test_crm_filter_ops_r8.py` |
 | **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |

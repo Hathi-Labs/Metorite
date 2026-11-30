@@ -713,6 +713,7 @@ spec adds no second slice for the same work. The map:
 | SEM-3 | CRM-Q34-7: `q` finds across a module | 3700 | The two overlap. The one that starts first owns the code, and the other cites it |
 | SEM-1b | CRM-Q34-4 and CRM-Q34-4b: one filter builder | 3697, 3711 | Q34-4 is the builder that SEM-1b lowers into |
 | none | CRM-Q34-5: the filter words a member needs | 3698 | Unblocked by D-SEM-3 (Option A, 2026-11-18). The words are part of the one grammar |
+| none | CRM-UI-1g: the words of CRM-Q34-5 on `custom.<key>` of the core lists | 4622 | Task 4622 builds the pair words of `custom.<key>` on the core lists through `_word_filter`. SEM-1b keeps `query` on a core entity and the lowering of the pairs |
 
 The tasks of the slices are made under the WS-SEM epic. D-SEM-1 and D-SEM-2 are answered, so SEM-12, SEM-13, SEM-15, SEM-16 and
 SEM-17 may get tasks. SEM-14 is free: D-CSY-1 is yes (2026-11-21).
