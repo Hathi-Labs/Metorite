@@ -546,7 +546,8 @@ async def test_a_long_list_of_the_form_says_how_many_went(gw: Gateway) -> None:
 
 def test_a_long_block_is_cut_with_a_clear_mark() -> None:
     """Mutation: drop the cap of the text -> red."""
-    block, _frame = ar._block("LONG BLOCK", ["y" * 30000])
+    # Task 3849: a frame takes only a label of untrusted.FRAME_LABELS.
+    block, _frame = ar._block("AGENT CONFIG", ["y" * 30000])
     inside = _block_text(block)
     assert len(inside) <= ar.MAX_BLOCK_CHARS + len(ar.CUT_MARK) + 10
     assert inside.endswith(ar.CUT_MARK.format(limit=ar.MAX_BLOCK_CHARS))
