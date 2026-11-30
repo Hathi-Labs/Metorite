@@ -170,7 +170,7 @@ def min_held(words: Sequence[str]) -> int:
     return max(1, math.ceil(len(words) / 2))
 
 
-def similarity(distance: float) -> float:
+def vector_score(distance: float) -> float:
     """The score of a cosine distance: ``1 - distance``, held to 0 to 1."""
     return round(min(1.0, max(0.0, 1.0 - float(distance))), 3)
 
@@ -449,7 +449,7 @@ async def find_similar_tasks(
                 # D11: an outside agent sees no task in triage.
                 include_triage=vis.agent is None,
             )
-            near = [(n.task_id, "similar", similarity(n.distance)) for n in found]
+            near = [(n.task_id, "similar", vector_score(n.distance)) for n in found]
 
     words = lexical_words(words_text)
     lexical: list[tuple[str, str, float]] = []
@@ -544,5 +544,5 @@ __all__ = [
     "lexical_words",
     "min_held",
     "query_vector",
-    "similarity",
+    "vector_score",
 ]

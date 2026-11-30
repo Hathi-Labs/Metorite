@@ -453,12 +453,13 @@ async def find_similar_tasks(
 ) -> str:
     """The tasks most like a report: "Is this a known bug?", "Was this
     reported before?". Give text (a pasted report, or the subject and the
-    first lines of an email) or task_id (a capture of intake_queue), not
-    both. With text, source and source_ref (for example "email" and the
-    message id) find a capture of the same message exactly. Each row gives
-    the match (exact, similar or lexical), a score from 0 to 1, and the
-    number of reports of that task. A closed task shows its status. It
-    changes nothing. triage_intake rules a capture a duplicate."""
+    first lines of an email) or task_id (a full_id from an earlier tool
+    result, such as a task of the intake queue), not both. With text,
+    source and source_ref (for example "email" and the message id) find a
+    capture of the same message exactly. Each row gives the match (exact,
+    similar or lexical), a score from 0 to 1, and the number of reports of
+    that task. A closed task shows its status. It changes nothing, and it
+    rules no capture a duplicate."""
     words = str(text or "").strip()[:SIMILAR_TEXT_CHARS]
     params: dict[str, Any] = {"limit": max(1, min(int(limit or 5), SIMILAR_LIMIT_MAX))}
     if str(task_id or "").strip():

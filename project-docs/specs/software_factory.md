@@ -311,6 +311,19 @@ reporters in one pass, not once for each row. Nobody measured the new
 statement at that size. The lexical layer did not change. Measure both on a
 copy of production before the owner flips `SIMILAR_TASKS_ORGS`.
 
+**Known limits of the build:**
+- An outside agent gets no exact row for the original of a capture that a
+  person ruled a duplicate. The walk starts at that capture, which is still
+  in triage, and an agent cannot see a task in triage. So the read fails
+  closed. SF-3 and SF-5 decide if an agent needs that row.
+- The first step of the answer statement reads each merge pointer and each
+  duplicate ruling of the org on each call. Nobody measured it.
+- The read clips each `source_ref` at 500 characters, in both directions.
+  A search by a task clips the stored reference of its capture. So a stored
+  reference longer than 500 characters finds no exact twin. A search by text
+  clips the reference that it sends. So a reference longer than 500
+  characters matches a stored reference equal to its first 500 characters.
+
 **Change to the approved signature:** the read takes one more keyword,
 `vector`. No session may stay open across a call of the embed door, and the
 caller holds the session. So the caller makes the vector first with

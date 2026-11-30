@@ -2439,9 +2439,9 @@ SIMILAR_LIMIT_DEFAULT = 5
 #: The matches of a hit, best first. A copy of ``similar.MATCHES``, pinned equal.
 SIMILAR_MATCHES: tuple[str, ...] = ("exact", "similar", "lexical")
 
-#: The status categories that a hit may carry: the stage filters and
-#: ``triage``, because a capture in triage is a hit. Pinned equal to the
-#: gateway's ``core.STATUS_CATEGORIES``.
+#: The status categories of the gateway (``core.STATUS_CATEGORIES``), pinned
+#: equal. The gateway gives an agent no task in triage (D11), so a hit never
+#: carries ``triage``. The value stays in the list only to match the gateway.
 SIMILAR_CATEGORIES: tuple[str, ...] = ("triage", *STATUS_CATEGORIES)
 
 #: The keys of one ``find_similar_tasks`` hit (§9.1).
@@ -2463,8 +2463,9 @@ _SIMILAR_INPUT: dict[str, Any] = {
                  "description": "The text of the report: a title and a description,"
                                 " or the subject and the first lines of an email."},
         "task_id": {"type": "string", "pattern": _UUID_PATTERN,
-                    "description": "A task to compare, such as a capture in triage."
-                                   " An id from list_tasks or search_tasks."},
+                    "description": "A task to compare. An id from list_tasks or"
+                                   " search_tasks. A task in triage gives the"
+                                   " not-found text."},
         "source": {"type": "string", "minLength": 1, "maxLength": 100,
                    "description": "With text: where the report came from, such as email."},
         "source_ref": {"type": "string", "minLength": 1, "maxLength": 500,
@@ -2587,13 +2588,13 @@ FIND_SIMILAR_TASKS = Tool(
     name="find_similar_tasks",
     title="Find similar tasks",
     description=(
-        "Is this report a known task? Give text (the report) or task_id (a task,"
-        " such as a capture in triage), not both. With text, source and"
-        " source_ref find a capture of the same message exactly. Returns the"
-        " tasks this member can see that are most like it, best first: match is"
-        " exact, similar or lexical, score runs from 0 to 1, and reporters counts"
-        " the reports of that task. A closed task shows its status category. It"
-        " changes nothing." + _UNTRUSTED_NOTE
+        "Is this report a known task? Give text (the report) or task_id (an id"
+        " from list_tasks or search_tasks), not both. With text, source and"
+        " source_ref find a task made from the same message. Returns the tasks"
+        " this member can see that are most like it, best first: match is exact,"
+        " similar or lexical, score runs from 0 to 1, and reporters counts the"
+        " reports of that task. It shows no task in triage. A closed task shows"
+        " its status category. It changes nothing." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_SIMILAR_INPUT,

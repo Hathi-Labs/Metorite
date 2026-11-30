@@ -158,11 +158,11 @@ def test_a_nul_byte_raises_before_any_sql(field: str) -> None:
         asyncio.run(similar.find_similar_tasks(NoDb(), _vis(), **kwargs))
 
 
-def test_min_held_and_similarity() -> None:
+def test_min_held_and_the_vector_score() -> None:
     assert [similar.min_held(["a"] * n) for n in (1, 2, 3, 4, 8)] == [1, 1, 2, 2, 4]
-    assert similar.similarity(0.0) == 1.0
-    assert similar.similarity(0.25) == 0.75
-    assert similar.similarity(1.7) == 0.0
+    assert similar.vector_score(0.0) == 1.0
+    assert similar.vector_score(0.25) == 0.75
+    assert similar.vector_score(1.7) == 0.0
 
 
 # ── 3. The embed door ───────────────────────────────────────────────────────
