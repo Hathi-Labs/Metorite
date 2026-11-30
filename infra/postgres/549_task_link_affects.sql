@@ -1,5 +1,5 @@
 -- ============================================================================
--- 517_task_link_affects.sql — the link type `affects`, with a note (SW-25)
+-- 549_task_link_affects.sql — the link type `affects`, with a note (SW-25)
 -- ============================================================================
 -- Spec: project-docs/specs/agent_coordination.md (SW-25) · R5 · R6.
 --
