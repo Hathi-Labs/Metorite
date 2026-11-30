@@ -3019,3 +3019,111 @@ def test_r8_c2d_a_member_with_no_install_and_org_b_get_404(world, monkeypatch) -
                 await _call(world.b, ANA, world.pkg_ben, "tally", {})]
 
     assert _run(world, go) == [(404, NOT_FOUND)] * 2
+
+
+# ── REL-R1. The names of a relation to an object of the same app ─────────────
+
+
+_REL_OBJECTS: dict[str, list[dict[str, Any]]] = {
+    "team": [{"key": "name", "type": "text"}],
+    "task": [{"key": "title", "type": "text"},
+             {"key": "team", "type": "relation", "to": "team"},
+             {"key": "company", "type": "relation", "to": "crm.company"}],
+}
+
+
+async def _rel_world(world: Any, reads_team: bool) -> SimpleNamespace:
+    """The objects `team` and `task` in the package of Ana, a team, two tasks,
+    and a manifest where `peek` and `find` read the task. With *reads_team*,
+    the action `see_team` declares a read of the team too."""
+    async with tenant_session(world.a) as db:
+        team = await objects_store.define_object(
+            db, ANA, package_id=world.pkg, name="team", fields=_REL_OBJECTS["team"])
+        task = await objects_store.define_object(
+            db, ANA, package_id=world.pkg, name="task", fields=_REL_OBJECTS["task"])
+        assert team is not None and task is not None
+        t1 = await objects_store.create_record(
+            db, ANA, team.id, {"name": "Plant 4"}, package_id=world.pkg, viewer=_VIEWER)
+        assert t1 is not None
+        core, gone = str(uuid.uuid4()), str(uuid.uuid4())
+        r1 = await objects_store.create_record(
+            db, ANA, task.id, {"title": "A", "team": {"id": t1.id}, "company": {"id": core}},
+            package_id=world.pkg, viewer=_VIEWER)
+        r2 = await objects_store.create_record(
+            db, ANA, task.id, {"title": "B", "team": {"id": gone}},
+            package_id=world.pkg, viewer=_VIEWER)
+        assert r1 is not None and r2 is not None
+    async with tenant_session(world.a) as db:
+        package = await packages_store.get_package(db, ANA, world.pkg)
+        assert package is not None
+        manifest = dict(package.manifest)
+        manifest["objects"] = [*manifest["objects"], *[
+            {"name": o.name, "fields": _REL_OBJECTS[o.name]} for o in (team, task)]]
+        reads = [{"id": "peek", "uses": "object:task.get"},
+                 {"id": "find", "uses": "object:task.list"}]
+        if reads_team:
+            reads.append({"id": "see_team", "uses": "object:team.get"})
+        manifest["actions"] = [a for a in manifest["actions"]
+                               if a["id"] not in ("peek", "find")] + reads
+        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest) is not None
+    return SimpleNamespace(t1=t1.id, r1=r1.id, core=core, gone=gone)
+
+
+def test_r8_rel_a_get_and_a_list_carry_names_for_a_bare_target_and_none_for_a_core_target(
+        world) -> None:
+    """``names`` holds the title of each record that a relation to an object of
+    the same package names. A target of the form ``<app>.<object>`` has no entry.
+    A hidden id and a missing id are both null."""
+    async def go() -> Any:
+        rel = await _rel_world(world, reads_team=True)
+        got = await _call(world.a, ANA, world.pkg, "peek", {"id": rel.r1})
+        listed = await _call(world.a, ANA, world.pkg, "find", {})
+        plain = await _call(world.a, ANA, world.pkg2, "peek", {"id": world.rec2})
+        return rel, got, listed, plain
+
+    rel, got, listed, plain = _run(world, go)
+    assert got[0] == 200 and listed[0] == 200, (got, listed)
+    # The bare target has an entry, and the core target has none.
+    assert got[1]["names"] == {rel.t1: "Plant 4"}
+    assert rel.core not in json.dumps(got[1]["names"])
+    # The list names the one team, and the missing id as null.
+    assert listed[1]["names"] == {rel.t1: "Plant 4", rel.gone: None}
+    # An object with no relation answers no ``names`` key at all.
+    assert plain[0] == 200 and "names" not in plain[1]
+
+
+def test_r8_rel_no_name_when_the_manifest_declares_no_read_of_the_target(world) -> None:
+    """Fix round 1, P1-1. The manifest declares the object `team` and no read
+    action of it, so the door refuses a read of a team. The get and the list
+    of a task then name each team as null. The declared read is the only
+    reason: the team and its title are there."""
+    async def go() -> Any:
+        rel = await _rel_world(world, reads_team=False)
+        got = await _call(world.a, ANA, world.pkg, "peek", {"id": rel.r1})
+        listed = await _call(world.a, ANA, world.pkg, "find", {})
+        return rel, got, listed
+
+    rel, got, listed = _run(world, go)
+    assert got[0] == 200 and listed[0] == 200, (got, listed)
+    assert got[1]["names"] == {rel.t1: None}
+    assert listed[1]["names"] == {rel.t1: None, rel.gone: None}
+
+
+def test_r8_rel_a_database_error_in_the_names_read_keeps_the_page_and_the_audit_row(
+        world, monkeypatch) -> None:
+    """Fix round 1, P2-1. A database error in the names read (SQLSTATE 22012
+    here) gives null names. The SAVEPOINT rolls back, so the list answers 200
+    and the door writes its audit row as before."""
+    for name in ("_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL"):
+        monkeypatch.setattr(objects_store, name, f"{getattr(objects_store, name)} AND 1 / 0 = 1")
+
+    async def go() -> Any:
+        rel = await _rel_world(world, reads_team=True)
+        return rel, await _call(world.a, ANA, world.pkg, "find", {})
+
+    rel, listed = _run(world, go)
+    assert listed[0] == 200, listed
+    assert len(listed[1]["records"]) == 2
+    assert listed[1]["names"] == {rel.t1: None, rel.gone: None}
+    assert _audits(world, world.pkg)[-1] == (world.a, ANA, "action", {
+        "action": "find", "uses": "object:task.list", "class": "A", "outcome": "ran"})
