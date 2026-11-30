@@ -507,7 +507,13 @@ export function RecordCards({
                   <span>—</span>
                 ) : (
                   details.slice(0, CARD_DETAILS).map((d, i) => (
-                    <span key={d.key} className="inline-flex min-w-0 items-center gap-1.5 truncate" title={d.label}>
+                    // The status is one or two short words: it keeps its width,
+                    // and the longer details give way (CRM-UX-0 P1, task 4593).
+                    <span
+                      key={d.key}
+                      className={`inline-flex items-center gap-1.5 ${d.key === "status_name" ? "shrink-0" : "min-w-0 truncate"}`}
+                      title={d.label}
+                    >
                       {i > 0 ? <span aria-hidden="true">·</span> : null}
                       <span className="truncate">{d.node}</span>
                     </span>
