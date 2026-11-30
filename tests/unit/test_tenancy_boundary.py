@@ -193,6 +193,9 @@ EXPECTED_SCOPED = {
     # WS-SF SF-7 (task 4314): migration 555, the GitHub issues of a repo,
     # keyed at CREATE time, FORCE RLS.
     "pm_github_repos", "pm_github_issues",
+    # WS-SF SF-8a (2026-11-30, task 4315): migration 557, the write-back
+    # ledger of GitHub issues, keyed at CREATE time, FORCE RLS.
+    "pm_github_writeback",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`

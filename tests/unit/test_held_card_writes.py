@@ -59,7 +59,8 @@ MY_TASKS_CORE = REPO / "apps" / "skills" / "skill-my-tasks" / "skill_my_tasks" /
 PA = "projects-assistant"
 CRM = "crm-assistant"
 PROJECT_PACKS = ("projects", "projects-plan", "projects-structure", "projects-bulk",
-                 "projects-reminders", "projects-reports", "projects-authority", "projects-cycles")
+                 "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
+                 "projects-waiting")
 
 # ── 1. The table ────────────────────────────────────────────────────────────
 
@@ -144,6 +145,8 @@ OFF_PROJECTS = frozenset({
     # SW-43c: the member's own answer to an agent. Mail that a held chat read
     # must not steer the answer that an agent acts on.
     "change_agent_answer",
+    # WS-AP AP-10a: an ask reaches a person, so a held chat does not hold it.
+    "ask_person", "withdraw_ask",
 })
 
 #: The class A Projects tools that write a file of the chat. They stay.

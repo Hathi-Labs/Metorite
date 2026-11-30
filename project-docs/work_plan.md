@@ -206,13 +206,13 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-KIT | **Agent kit**: one neutral core and a pack for each coding agent (Claude Code, Codex, Copilot, Gemini) | 🟢 active · M2 | `specs/orchestration_playbook.md` §6a, §6b | Metorite: epic 2547, KIT-0 to KIT-9 · next KIT-0 (task 2548) |
 | WS-RC | **Rich email composer**: formatting, tables, images, and a faithful send | 🟢 active · M1 | `specs/email_app_master_plan.md`, new section (RC-0, task 2641) | Metorite: epic 2640 (My Email), RC-0 to RC-8 = tasks 2641 to 2649 |
 | WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md`, planned (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · owner gate: task 666 (Meta Tech Provider review) |
-| WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | booking section of `specs/calendar_events_reminders.md`, planned (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), BK-0 to BK-14 = tasks 2676 to 2690 (not verified) · payments through task 1515 |
+| WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | `specs/calendar_events_reminders.md` §13 (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), rows BK-1 to BK-8 in §13.10 · payments through task 1515 |
 | WS-KS | **Knowledge everywhere**: one shared read seam, a home article for each project, media, and MCP access with review | 🟢 active · M2 | `specs/knowledge_shared.md`, planned (KS-0, task 2714) | Metorite: epic 2713 (Knowledge), KS-0 to KS-16 = tasks 2714 to 2730 · D205.10 decided, D206.3 |
 | WS-CX | **CRM complete**: quotes, forecast, automation, AI on every part, the CRM through the MCP (D205.4) | 🟢 active · M2 | `specs/crm_complete.md`, planned (CRX-0, task 2733) · base `specs/crm_platform.md` | Metorite: epic 2732 (CRM), slices CRX-n · D205.5 and D205.7 decided, D206.4 · the Zoho cutover (tasks 806, 803) stays first |
 | WS-HX | **App harness**: setup items, nudges, insights and agent prompts declared in the app manifest | 🟢 active · M2 | contribution points in `specs/package_host.md`, planned (HX-0, task 2762) | Metorite: epic 2757 (Proactive Intelligence), HX-0 to HX-7 = tasks 2762 to 2769 · extends My Day, Reach and setup health, never a second engine |
 | WS-CH | **CRM sales harness**: nudges, insights, the setup coach and agent skills for the CRM | 🟢 active · M2 | `specs/crm_complete.md`, planned (SLH-0, task 2770) | Metorite: epic 2758 (CRM), slices SLH-n · waits on WS-HX |
 | WS-MIR | **CRM mirror and connectors**: HubSpot, Salesforce, Pipedrive, Zoho and files, with AI mapping | 🟢 active · M2 | `specs/crm_connectors.md`, planned (MIR-0, task 2791) | Metorite: epic 2790 (CRM), slices MIR-n · keeps the Zoho adapter first |
-| WS-MKT | **App marketplace**: a company installs ready apps, customizes them with an overlay, and keeps getting updates through a three-way merge | 🟢 active · M3 | `specs/app_marketplace.md`, planned (MKT-0, task 2820) · base `specs/package_host.md` | Metorite: epic 2818 (Package Host), MKT-0 to MKT-13 · D207 |
+| WS-MKT | **App marketplace**: a company installs ready apps, customizes them with an overlay, and keeps getting updates through a three-way merge | 🟢 active · M3 | `specs/app_marketplace.md` (MKT-0, task 2820) · base `specs/package_host.md` | Metorite: epic 2818 (Package Host), MKT-0 to MKT-15 · D207 |
 | WS-OPS | **Operations apps**: inventory, procurement, BOM, production, MRP, shop floor, quality, maintenance, costing, dispatch and operational accounting, as AI Studio apps | 🟢 active · M3 | `specs/operations_apps.md`, planned (OPM-0, task 2824) · base `specs/ai_studio.md` K3, K4 | Metorite: epic 2819 (AI Studio), OPM-0 to OPM-17 · D207.5, D207.6 · pilot Fracktal (owner act) |
 | WS-AGA | **Agents: the member view**: a section of the Agents panel in Projects, with an honest cost and the D12 visibility. No new pane | 🟢 active · M2 | `specs/agents_view.md` (AGA-1) | Metorite: epic 2103 (MCP & External Agents), AGA-1 to AGA-18 = tasks 2104 to 2121 except AGA-3 and AGA-4 (no task yet) · D204.5 · AGA-1, 5 to 10 are MCP Rung 3 (demo task 2897) · next AGA-5, AGA-6 |
 | WS-LAD | **The gratification ladder**: the default way to plan, in the playbook, the Projects planning AI, `get_plan` and `my_work` (D211) | 🟢 active · M1 | `specs/orchestration_playbook.md` §6d | Metorite: epic 2887 (Projects/Tasks App), LAD-1 = task 2888 (MCP), LAD-2 to LAD-4 = tasks 2889 to 2891 · replan task 2885 |
@@ -4066,6 +4066,12 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
 > stand.
 
+> **Amended for CRM, Email and Projects (owner, 2026-11-30, RSA).** The
+> specialist assistants of these three apps retire, so item 2 no longer
+> holds for them. The one assistant holds their tools as packs.
+> `specs/one_assistant_context.md` §10 holds the audit, the slices and the
+> flag. **D242** is the decision record. It also amends item 3.
+
 **The question:** does the member talk to one assistant with specialists
 behind it, or to each specialist directly?
 
@@ -4605,6 +4611,8 @@ Owner decision, 2026-10-25, in chat: take the recommendations. Board: **WS-67**.
 ### D117 — One chat for the whole app: tool packs in the one assistant, and dynamic sub-agents for parallel work (2026-10-26)
 
 > **Amendment (2026-11-14):** D223 removes "a workflow" from item 7. The owner confirmed it on task 3256.
+
+> **Amendment (2026-11-30):** D242 amends items 7 and 8 for the CRM, Email and Projects specialists. The owner retired them. Each caller of one moves to the orchestrator with packs, or stays with a reason.
 
 Owner decision, 2026-10-26, in chat. This is the OA-6 gate of D116. Board:
 **WS-67**. Owning spec: **`specs/one_assistant_context.md`**. It amends
@@ -6739,6 +6747,32 @@ This decision flips no flag, and it does not change the live "My WhatsApp" pane 
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D241 entries exist. `tests/unit/test_doc_names_resolve.py` fails when the spec name does not resolve. `specs/front_office_apps.md` §2.7 and §9 name a planned test file for each rule. The rest is advisory until the rows of WS-FO build (R7).
 
+### D242 — The CRM, Email and Projects specialist assistants retire, and the one assistant keeps their tools as packs. It amends D99 items 2 and 3 and D117 items 7 and 8 (DECIDED for the direction, 2026-11-30. Questions RSA-Q1 to RSA-Q5 are OPEN)
+
+Owner directive, 2026-11-30, in chat. Board: **WS-67**, epic task 4547, audit task 4549 (RSA-1). Owning spec: **`specs/one_assistant_context.md`** §10.
+
+The owner wrote: "specialist assistants like CRM projects email should be removed, right? Again, we overrode that shape, and that is not needed anymore. We just load tools on the fly." Then the owner wrote: "go ahead, start building in your suggested order".
+
+1. **The three specialists retire.** `crm-assistant`, `email-assistant` and `projects-assistant` leave the chat path. Their tools stay as the tool packs of the one assistant. This amends D99 item 2 ("Specialists are tools") for these three apps only.
+2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands.
+3. **D117 item 7 changes.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each caller to the orchestrator with packs, or keeps it with a written reason.
+4. **D117 item 8 changes.** The proposed eval rule of §10.6 takes the place of the OA-8e gate, when the owner answers RSA-Q4 with yes. Until then, D117 item 8 stands.
+5. **D99 item 3 changes, when the owner answers RSA-Q2.** An old chat with a retired specialist opens on the one assistant.
+6. **It ships dark.** The flag is `SPECIALISTS_RETIRED_ORGS`, and it is empty by default. RSA-2 and RSA-2a build behind it. The flip is an owner act (§6.1, the RSA entry).
+7. **It deletes nothing before 7 days.** RSA-4 deletes the three agents after 7 days at `*` with zero runs of them.
+
+**The open questions.** All five are OPEN. The recommendation of each is in `specs/one_assistant_context.md` §10.9. No agent may take a recommendation as an answer.
+
+| # | Question | Status |
+|---|---|---|
+| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | OPEN |
+| RSA-Q2 | What does an old chat with a retired specialist do? | OPEN |
+| RSA-Q3 | May a WhatsApp turn write through the packs? | OPEN |
+| RSA-Q4 | Does the eval rule of §10.6 take the place of the OA-8e gate? | OPEN |
+| RSA-Q5 | Does a covered org keep the Projects specialist? | OPEN |
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -6981,6 +7015,20 @@ and one thing that cannot be written until a second person exists.
 > spends money (CLAUDE.md §3a rule 3). The grant `enforcement-flip` does not
 > cover it. `specs/project_management_app.md` §6.4 and §9.12.10 are the
 > authority, and H-240 is the open gap behind it.
+>
+> **WS-67 — `SPECIALISTS_RETIRED_ORGS`, the retirement of the CRM, Email and Projects specialists.**
+> *(Registered 2026-11-30 with D242. Gate id `enforcement-flip`.)* The flag removes
+> the three specialist tools from the chat of each org that it names. It changes
+> what each member of those orgs can do in chat, and it moves work that a
+> specialist did to the packs. To build RSA-2, RSA-2a and RSA-3 is AGENT-SAFE, and
+> each slice ships dark. **To set the flag on a box is an owner flip.** The grant
+> `enforcement-flip` does not cover it. The flip waits on the owner answers
+> RSA-Q1 to RSA-Q5 of D242. It also waits on the eval of
+> `specs/one_assistant_context.md` §10.6. The same applies to a `TOOL_PACKS` line that adds `crm-setup` or
+> `crm-mapping` (RSA-2a). RSA-4 deletes the agents. It starts only after 7 days
+> with the flag at `*` and zero runs of the three. `specs/one_assistant_context.md`
+> §10.8 is the authority. No plan-guard rule names this flag, so this text is the
+> only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

@@ -1659,6 +1659,18 @@ ALTER TABLE pm_release_events ADD CONSTRAINT pm_release_events_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_release_events_org_idx ON pm_release_events (organization_id);
 
+-- pm_github_writeback
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_github_writeback WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_github_writeback still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_github_writeback ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_github_writeback ADD CONSTRAINT pm_github_writeback_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_github_writeback_org_idx ON pm_github_writeback (organization_id);
+
 -- pm_task_personal
 DO $$
 BEGIN
