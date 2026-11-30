@@ -81,10 +81,15 @@ def listed(text: str) -> dict[str, str]:
 def crossed(
     old: dict[str, float], new: dict[str, float], scanners: set[str], listed_files: set[str]
 ) -> dict[str, float]:
-    """The scanners that cross the budget in this refresh, with their cost.
-    A listed file, or one already over in ``old``, is not new."""
+    """The scanners over the budget that the list does not hold, with their cost.
+
+    ``old`` is not subtracted. A file that was already over in ``old`` and is
+    still unlisted is recorded too: it can become a scanner through a change
+    to the scanner rules (``scripts/affected_tests.py``) with no edit of its
+    own, and a later full audit would then turn the refresh PR red."""
+    del old  # kept in the signature for the callers and the body text
     cost = file_costs(new)
-    files = over_budget(new, scanners) - listed_files - over_budget(old, scanners)
+    files = over_budget(new, scanners) - listed_files
     return {f: cost[f] for f in sorted(files)}
 
 

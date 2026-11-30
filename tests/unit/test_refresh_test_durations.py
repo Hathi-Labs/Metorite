@@ -94,9 +94,11 @@ def test_a_scanner_that_crosses_the_budget_lands_in_the_body_and_the_list() -> N
     # It crosses 30 s in this refresh, so it is recorded with a task and named in the body.
     assert "tests/unit/new.py" in listed and "task " in listed["tests/unit/new.py"]
     assert "New over budget" in block and "- tests/unit/new.py: 42.5 s" in block
-    # Already listed, already over in the old file, or not a scanner: not new.
-    for name in ("tests/unit/old_over.py", "tests/unit/not_a_scanner.py"):
-        assert name not in listed and name not in block
+    # Over the budget and unlisted, even if it was over in the old file too: it
+    # is recorded, so a later full audit of a refresh PR stays green.
+    assert "tests/unit/old_over.py" in listed and "- tests/unit/old_over.py: 36.0 s" in block
+    # Not a scanner: never recorded.
+    assert "tests/unit/not_a_scanner.py" not in listed and "not_a_scanner" not in block
     assert "tests/unit/listed.py" in listed and "tests/unit/listed.py:" not in block
     # A listed file under 20 s leaves the list, so the full audit of the PR stays green.
     assert "tests/unit/cooled.py" not in listed

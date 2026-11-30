@@ -563,9 +563,11 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 - The fence fails a pull request that edits a scanner file over 30 s that the
   list does not hold. It does not stop a new slow scanner at its own PR. That
   file has no timing yet, or an old one.
-- The next daily refresh catches a new slow scanner. It adds each scanner that
-  crosses 30 s to `OVER_BUDGET`, and names it under "New over budget" in the
-  PR body. It also drops each listed file under 20 s.
+- The next daily refresh catches a new slow scanner. It adds each scanner over
+  30 s that the list does not hold to `OVER_BUDGET`, and names it under "New
+  over budget" in the PR body. A file that was already over is recorded too,
+  because a change to the scanner rules can make it a scanner with no edit of
+  its own. It also drops each listed file under 20 s.
 - The stale rule reads the same diff. A change to a listed file must remove
   that file when it is stale.
 - A change to `test_scanner_budget.py` or `scripts/scanner_budget.py` is a full
