@@ -159,11 +159,11 @@ REPLY_NO_ACT = ("No request waits for a code from this phone, so nothing was "
                 "sent or changed. The code works only from the phone that got "
                 "the summary.")
 #: Task 3854: the server secret is empty or public, so no code is made.
-REPLY_CODE_NOT_MADE = ("Metorite cannot make a reply code right now, so nothing was "
-                       "sent or changed. Do it in the Metorite web app.")
+REPLY_CODE_NOT_MADE = (branded("Metorite cannot make a reply code right now, so nothing "
+                               "was sent or changed. Do it in the Metorite web app."))
 #: Task 3854: the server secret is empty or public, so no code can be checked.
-REPLY_CODE_KEY = ("Metorite cannot check reply codes now, so nothing was sent or "
-                  "changed. Make the change in the Metorite web app.")
+REPLY_CODE_KEY = (branded("Metorite cannot check reply codes now, so nothing was sent or "
+                          "changed. Make the change in the Metorite web app."))
 
 #: The reply of each problem of ``whatsapp_acts.choice_problem``.
 _CHOICE_REPLIES = {
