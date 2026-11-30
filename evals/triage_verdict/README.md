@@ -15,6 +15,9 @@ answer for the session, the SF-2 finder and the reads. A recorder answers
 for `decide_features.ask`. The real `build` and `read` of the call run on
 each scripted answer.
 
+The runner makes an SF-2 row from each candidate of a
+case, and the real `Candidate.of` reads it. It sends no embed call.
+
 ## The files
 
 | File | What it holds |

@@ -2077,12 +2077,22 @@ class TestTheOrchestratorOutside:
         assert _contexts(body)["amr5b-old"]["context_project"] == {"name": NAME_C}
         assert "amr5b-sub-of-a" not in raw and NAME_A not in raw
 
-    async def test_a_dispatcher_that_the_map_of_everyone_does_not_list_gives_nothing(
-            self, outside):
-        """C7. Its only run ended 30 hours ago, so no summary lists its node."""
+    async def test_a_dispatcher_that_the_map_of_everyone_does_not_list(self, outside):
+        """C7, amended by SW-107c P8. Its only run ended 30 hours ago, so no
+        summary lists its node. An OPEN lane still gives its context row, with
+        no project, and its line. An ended lane keeps the rule of AMR-5b: nothing."""
         o = outside
         gone = o.add("amr5b-gone", "completed", ago="30 hours", on=o.task_b)
-        _dispatch(o.p, o.add("amr5b-lane", "in_progress", on=o.on_a()), gone)
+        lane = o.add("amr5b-lane", "in_progress", on=o.on_a())
+        _dispatch(o.p, lane, gone)
+        _, body, raw = await _get(o, o.admin_a, o.scope_a)
+        row = _contexts(body)["amr5b-gone"]
+        assert row["context_project"] is None and row["person"] == OTHER_A
+        assert _lines(body) == {(row["id"], _node(body, "amr5b-lane")["id"])}
+        assert NAME_B not in raw and gone not in raw and TITLE_B not in raw
+        ended = o.add("amr5b-ended-lane", "completed", on=o.on_a())
+        _dispatch(o.p, lane, None)
+        _dispatch(o.p, ended, gone)
         _, body, raw = await _get(o, o.admin_a, o.scope_a)
         assert _contexts(body) == {} and body["lines"] == []
         assert "amr5b-gone" not in raw and NAME_B not in raw
@@ -3259,3 +3269,327 @@ class TestTheLineKinds:
             assert body["lines"] == []
             assert all(s["team"] == s["id"] and s["topology"] is None
                        for s in body["sessions"])
+
+
+# ── WS-MCP SW-107c: a dispatcher node stays while its lanes run (§3.12.10) ──
+#
+# The session node of a run D stays on the plain map, the summary and the tree
+# while an open listed lane names D as its dispatcher. D must be in ``seen``.
+# The node reads ``done`` or ``failed``, counts no run and holds no run row.
+# R7, the mutations (each turns a test here red, see the SW-107c report):
+#
+# * **D1** ``_kept_nodes`` returns no node (no keep step) -> the released,
+#   failed, session, scope, cap and edge tests.
+# * **D2** ``refs`` of ``_MAP_SUMMARY_SQL`` drops ``is_open`` (an ended lane
+#   keeps its dispatcher) -> the ended lane test.
+# * **D3** ``_keep_only`` drops ``_THESE_RUNS`` (the keep read scans the
+#   ended runs of the org) -> the statement test.
+
+ORCH = "sw107c-orch"
+LANE = "sw107c-lane"
+
+
+def _ended_at(p: Any, rid: str) -> datetime:
+    with p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT COALESCE(ended_at, last_activity_at) FROM pm_agent_runs"
+            " WHERE id = CAST(:r AS uuid)"), {"r": rid}).scalar()
+
+
+def _at(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def _names(body: dict[str, Any]) -> list[str]:
+    """The name of each session that is not a context row, in order."""
+    return [s["name"] for s in body["sessions"] if not s.get("context")]
+
+
+def _person_count(body: dict[str, Any], person: str) -> int:
+    return next((p["sessions"] for p in body["people"] if p["person"] == person), 0)
+
+
+@_DB_GATE
+class TestTheDispatcherStays:
+    """SW-107c. Each case of the row, on a real database."""
+
+    @pytest.fixture(autouse=True)
+    def _signing(self, monkeypatch):
+        monkeypatch.setattr(_settings(), "agent_edge_signing_key", EDGE_SIGNING_KEY)
+        monkeypatch.setattr(_settings(), "agent_edge_signing_key_previous", "")
+
+    @staticmethod
+    def _team(w: Any, status: str, *, ago: str = "1 hour", creator: str = OTHER_A,
+              lane_creator: str = OTHER_A, lane_status: str = "in_progress",
+              topology: str | None = "fan_out") -> tuple[str, str]:
+        """One orchestrator run D and one lane that it dispatched."""
+        boss = w.add(ORCH, status, ago=ago, creator=creator)
+        _role_of(w.p, boss, role="orchestrator", topology=topology)
+        lane = w.add(LANE, lane_status, ago="0 seconds" if lane_status == "in_progress"
+                     else "1 hour", creator=lane_creator)
+        _role_of(w.p, lane, role="builder")
+        _dispatch(w.p, lane, boss)
+        return boss, lane
+
+    @pytest.mark.parametrize(("status", "ago"), [
+        ("released", "1 hour"), ("stopped", "1 hour"), ("completed", "2 days"),
+        ("released", "2 days"),
+    ])
+    async def test_an_ended_orchestrator_stays_while_its_lane_is_open(self, lenses, status, ago):
+        from gateway.routes.projects import agent_summary as m
+
+        w = lenses
+        boss, lane = self._team(w, status, ago=ago)
+        end = _ended_at(w.p, boss)
+        for query in (MAP, SUMMARY, TREE):
+            status_code, body, raw = await _get(w, w.admin_a, query)
+            assert status_code == 200, body
+            assert _names(body).count(ORCH) == 1, query
+            node, lane_node = _node(body, ORCH), _node(body, LANE)
+            assert (node["state"], node["run_count"], node["quiet_count"]) == ("done", 0, 0)
+            assert node["quiet_last_at"] is None and _at(node["last_at"]) == end, query
+            assert (node["role"], node["topology"], node["person"]) == (
+                "orchestrator", "fan_out", OTHER_A)
+            assert tuple(node)[:len(m.MAP_SESSION_KEYS)] == m.MAP_SESSION_KEYS
+            # The line keeps the kind of the lane, and the lane is in its team.
+            assert _kinds(body)[(node["id"], lane_node["id"])] == "hands_off_to", query
+            assert lane_node["team"] == node["id"]
+            # No run row, no child and no task of the kept node.
+            assert boss not in _run_ids(body) and boss not in raw
+            assert node["id"] not in {r["session_id"] for r in body["runs"]}
+            if query != MAP:
+                assert node["tasks"] == [] and node["subagents"]["total"] == 0
+                assert node["jobs"] == {k: 0 for k in node["jobs"]}
+                assert node["id"] not in {c["session_id"] for c in body["children"]}
+            # The kept node comes after every node with an open run.
+            states = [s["state"] for s in body["sessions"] if not s.get("context")]
+            at = _names(body).index(ORCH)
+            assert not [s for s in states[at:] if s not in ("done", "failed")], query
+            with_ = body
+            _dispatch(w.p, lane, None)
+            _, plain, _ = await _get(w, w.admin_a, query)
+            _dispatch(w.p, lane, boss)
+            # It counts in ``people`` only: no run, no ``count``.
+            assert with_["count"] == plain["count"], query
+            assert _person_count(with_, OTHER_A) == _person_count(plain, OTHER_A) + 1
+            assert with_["truncated"] is plain["truncated"] is False
+            assert ORCH not in _names(plain), query
+
+    async def test_a_failed_orchestrator_reads_failed(self, lenses):
+        w = lenses
+        self._team(w, "failed", ago="2 days")
+        for query in (MAP, SUMMARY):
+            _, body, _ = await _get(w, w.admin_a, query)
+            node = _node(body, ORCH)
+            assert (node["state"], node["run_count"]) == ("failed", 0), query
+            assert (node["id"], _node(body, LANE)["id"]) in _lines(body)
+
+    async def test_an_open_orchestrator_reads_as_today(self, lenses):
+        w = lenses
+        boss, _lane = self._team(w, "in_progress", ago="0 seconds")
+        for query in (MAP, SUMMARY):
+            _, body, _ = await _get(w, w.admin_a, query)
+            assert _names(body).count(ORCH) == 1, query
+            ids = [s["id"] for s in body["sessions"]]
+            assert len(ids) == len(set(ids))
+            node = _node(body, ORCH)
+            assert (node["state"], node["run_count"]) == ("working", 1)
+            assert boss in _run_ids(body)
+            assert (node["id"], _node(body, LANE)["id"]) in _lines(body)
+
+    @pytest.mark.parametrize(("status", "ago", "summary_lists"), [
+        ("released", "1 hour", False), ("completed", "1 hour", True),
+        ("completed", "2 days", False), ("failed", "1 hour", True),
+    ])
+    async def test_an_ended_lane_keeps_no_dispatcher(self, lenses, status, ago, summary_lists):
+        """D2. With no open lane, the plain map lists no node of D, and the
+        summary lists it only by the rule of AMR-4."""
+        w = lenses
+        self._team(w, status, ago=ago, lane_status="completed")
+        _, plain, raw = await _get(w, w.admin_a, MAP + "&show_quiet=true")
+        assert ORCH not in raw and ORCH not in _names(plain)
+        for query in (SUMMARY, TREE):
+            _, body, _ = await _get(w, w.admin_a, query)
+            assert (ORCH in _names(body)) is summary_lists, query
+
+    async def test_a_viewer_who_cannot_see_d_gets_no_trace(self, lenses):
+        """D on a task of OTHER_A, the lane on a task of the member: the member
+        sees the lane only. The answer equals the answer with no dispatcher."""
+        w = lenses
+        boss, lane = self._team(w, "released", lane_creator=MEMBER_A)
+        _, admin, _ = await _get(w, w.admin_a, MAP)
+        hidden = _node(admin, ORCH)["id"]
+        for query in (MAP, SUMMARY, TREE, SUMMARY + f"&project_id={w.plain['id']}"):
+            status, body, raw = await _get(w, w.member_a, query)
+            assert status == 200, body
+            lane_node = _node(body, LANE)
+            assert lane_node["team"] == lane_node["id"], query
+            assert body["lines"] == [] and not [s for s in body["sessions"] if s.get("context")]
+            for secret in (ORCH, boss, hidden):
+                assert secret not in raw, (query, secret)
+            _dispatch(w.p, lane, None)
+            _, plain, _ = await _get(w, w.member_a, query)
+            _dispatch(w.p, lane, boss)
+            assert body["truncated"] is plain["truncated"], query
+            assert _ageless(body) == _ageless(plain), query
+
+    async def test_org_b_sees_nothing_of_org_a(self, lenses):
+        w = lenses
+        boss, lane = self._team(w, "released")
+        _, admin, _ = await _get(w, w.admin_a, MAP)
+        secrets_a = (ORCH, LANE, boss, lane, _node(admin, ORCH)["id"])
+        for query in (MAP, SUMMARY, TREE, MAP + f"&session={_node(admin, ORCH)['id']}"):
+            status, _, raw = await _get(w, w.admin_b, query)
+            assert status == 200
+            for secret in secrets_a:
+                assert secret not in raw, (query, secret)
+
+    async def test_the_session_of_a_kept_node(self, lenses, monkeypatch):
+        """P7. One session row, the runs of the node, no line, no count, and
+        no release. The same id gives the empty map to a viewer who cannot
+        see D."""
+        from gateway.routes.projects import agent_summary as m
+
+        monkeypatch.setattr(_settings(), "agent_bulk_release_orgs", "*")
+        w = lenses
+        older = w.add(ORCH, "stopped", ago="1 hour")
+        boss, lane = self._team(w, "released", ago="2 days")
+        _, summary, _ = await _get(w, w.admin_a, SUMMARY)
+        node = _node(summary, ORCH)
+        # The stopped run in the window is the newer run of the node, but the
+        # facts come from D, the run that the lane names.
+        assert _at(node["last_at"]) == _ended_at(w.p, boss)
+        _, body, raw = await _get(w, w.admin_a, MAP + f"&session={node['id']}")
+        [one] = body["sessions"]
+        assert {k: one[k] for k in m.MAP_SESSION_KEYS} == {k: node[k] for k in m.MAP_SESSION_KEYS}
+        assert (one["id"], one["state"], one["run_count"]) == (node["id"], "done", 0)
+        assert [r["run_id"] for r in body["runs"]] == [older, boss]
+        assert [r["state"] for r in body["runs"]] == ["stopped", "released"]
+        assert body["lines"] == [] and body["count"] == 0
+        assert body["can_release"] is False and body["truncated"] is False
+        assert body["people"] == [{"person": OTHER_A, "sessions": 1}]
+        assert not [k for k in w.keys if k in raw]
+        # A viewer who cannot see D, and org B, get the empty map.
+        empty = {"people": [], "sessions": [], "runs": [], "lines": [], "handoffs": [],
+                 "children": [], "count": 0, "truncated": False}
+        for user in (w.member_a, w.lead_a, w.admin_b):
+            _, other, raw = await _get(w, user, MAP + f"&session={node['id']}")
+            assert {k: v for k, v in other.items() if k != "viewer"} == empty
+            assert boss not in raw and ORCH not in raw
+        # With no open lane, the node fails the rule: the empty map.
+        _dispatch(w.p, lane, None)
+        _, gone, _ = await _get(w, w.admin_a, MAP + f"&session={node['id']}")
+        assert gone["sessions"] == [] and gone["runs"] == []
+
+    async def test_the_project_scope_gives_the_context_of_an_outside_d(self, outside):
+        """P8. D is outside the scope and released, the lane is inside and
+        open: one context row and one line. A hidden D gives neither."""
+        from gateway.routes.projects import agent_summary as m
+
+        o = outside
+        boss = o.add(ORCH, "released", ago="2 days", on=o.task_b)
+        lane = o.add(LANE, "in_progress", ago="0 seconds", on=o.on_a())
+        _dispatch(o.p, lane, boss)
+        _, body, raw = await _get(o, o.admin_a, o.scope_a)
+        ctx = _contexts(body)
+        assert set(ctx) == {ORCH} and tuple(ctx[ORCH]) == m.MAP_CONTEXT_KEYS
+        assert ctx[ORCH]["person"] == OTHER_A and ctx[ORCH]["context_project"] is None
+        assert _lines(body) == {(ctx[ORCH]["id"], _node(body, LANE)["id"])}
+        assert _node(body, LANE)["team"] == ctx[ORCH]["id"]
+        assert ORCH not in _names(body) and boss not in raw and TITLE_B not in raw
+        # Within the window, the context row names the project of D.
+        _end(o.p, boss, ago="1 hour")
+        _, body, _ = await _get(o, o.admin_a, o.scope_a)
+        assert _contexts(body)[ORCH]["context_project"] == {"name": NAME_B}
+        # The member cannot see the task of D: no row and no line.
+        _, member, raw = await _get(o, o.member_a, o.scope_a)
+        assert _contexts(member) == {} and member["lines"] == []
+        for secret in (ORCH, boss, NAME_B, TITLE_B):
+            assert secret not in raw, secret
+        # The plain map of the project gets no context row (cause 1, task 4111).
+        _, plain, raw = await _get(o, o.admin_a, MAP + f"&project_id={o.proj_a['id']}")
+        assert all("context" not in s for s in plain["sessions"]) and ORCH not in raw
+
+    async def test_a_kept_node_in_the_scope_stays_in_the_scope(self, outside):
+        """D is in the scope and released, and its node has no other run: the
+        scoped summary and the scoped plain map keep it."""
+        o = outside
+        boss = o.add(ORCH, "released", ago="2 days", on=o.on_a("sw107c-orch-task"))
+        lane = o.add(LANE, "in_progress", ago="0 seconds", on=o.on_a())
+        _dispatch(o.p, lane, boss)
+        for query in (o.scope_a, MAP + f"&project_id={o.proj_a['id']}"):
+            _, body, _ = await _get(o, o.admin_a, query)
+            node = _node(body, ORCH)
+            assert node["state"] == "done" and not node.get("context"), query
+            assert (node["id"], _node(body, LANE)["id"]) in _lines(body)
+        # Out of the scope, nothing of it shows.
+        _, _other, raw = await _get(o, o.admin_a, MAP + f"&project_id={o.proj_c['id']}")
+        assert ORCH not in raw
+
+    async def test_a_kept_node_never_displaces_a_node_with_an_open_run(self, lenses, monkeypatch):
+        from gateway.routes.projects import agent_summary as m
+
+        w = lenses
+        self._team(w, "released", ago="2 days")
+        _, full, _ = await _get(w, w.admin_a, MAP)
+        assert full["truncated"] is False and _names(full)[-1] == ORCH
+        open_ids = [s["id"] for s in full["sessions"] if s["name"] != ORCH]
+        monkeypatch.setattr(m, "MAP_SESSIONS_MAX", len(open_ids))
+        _, body, _ = await _get(w, w.admin_a, MAP)
+        assert [s["id"] for s in body["sessions"]] == open_ids
+        assert body["truncated"] is True and ORCH not in _names(body)
+        assert not [x for x in body["lines"] if x["from"] not in open_ids]
+        _, summary, _ = await _get(w, w.admin_a, SUMMARY)
+        listed = [s["id"] for s in summary["sessions"] if s["name"] != ORCH]
+        monkeypatch.setattr(m, "MAP_SUMMARY_SESSIONS_MAX", len(listed))
+        for query in (SUMMARY, TREE):
+            _, body, _ = await _get(w, w.admin_a, query)
+            assert [s["id"] for s in body["sessions"]] == listed, query
+            assert body["truncated"] is True
+            ids = set(listed)
+            assert all(x["from"] in ids and x["to"] in ids for x in body["lines"])
+        _, tree, _ = await _get(w, w.admin_a, TREE)
+        assert tree["truncated_counts"]["sessions"] == 1
+
+    async def test_the_edge_keeps_the_kept_node(self, lenses):
+        """``get_agent_map`` reads the plain map, so it keeps the node."""
+        w = lenses
+        self._team(w, "released", creator=MEMBER_A, lane_creator=MEMBER_A)
+        _, ui, _ = await _get(w, w.member_a)
+        result = await _edge(w, _member_agent(w), {})
+        assert result["isError"] is False, result
+        out = result["structuredContent"]
+        node = _node(ui, ORCH)
+        edge = {s["id"]: s for s in out["sessions"]}[node["id"]]
+        assert (edge["state"], edge["run_count"], edge["name"]) == (
+            "done", 0, {"untrusted_text": ORCH})
+        assert out["lines"] == ui["lines"] and _edge_nodes(out) == _ui_nodes(ui)
+
+    async def test_the_keep_read_takes_its_runs_by_id(self, lenses, monkeypatch):
+        """D3. Each read runs ONE keep statement, and it selects the named runs
+        by id (``_THESE_RUNS``). It never reads the window of ended runs."""
+        from gateway.routes.projects import agent_summary as m
+
+        w = lenses
+        self._team(w, "released", ago="2 days")
+        tail = m._MAP_KEEP_SQL.split(m._SEEN_RUNS_SQL)[1]
+        said: list[str] = []
+        real = m.text
+
+        def spy(sql: str, *args: Any, **kwargs: Any) -> Any:
+            said.append(str(sql))
+            return real(sql, *args, **kwargs)
+
+        monkeypatch.setattr(m, "text", spy)
+        for query, scoped in ((MAP, False), (SUMMARY, False), (TREE, False),
+                              (SUMMARY + f"&project_id={w.plain['id']}", True),
+                              (MAP + f"&project_id={w.plain['id']}", True)):
+            said.clear()
+            _, body, _ = await _get(w, w.admin_a, query)
+            assert ORCH in _names(body), query
+            keep = [s for s in said if tail.format(open=m._OPEN, quiet_s=m.MAP_QUIET_AFTER_S)
+                    in s]
+            assert len(keep) == 1, (query, len(keep))
+            assert m._THESE_RUNS in keep[0], query
+            assert (m._IN_SUBTREE in keep[0]) is scoped, query
+            assert f"interval '{m.MAP_ENDED_WINDOW_S} seconds'" not in keep[0]
