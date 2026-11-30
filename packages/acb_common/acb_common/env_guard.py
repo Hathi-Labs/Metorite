@@ -574,6 +574,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # tar reads TAR_OPTIONS as extra flags, so it could add or drop files in
     # the off-box copy (H-123).
     "GNUPGHOME", "TAR_OPTIONS",
+    # MCAP-1 (task 4489): the machine health reporter finds its env file, its
+    # state file and its log folder on Windows from these. It runs on a
+    # member's machine, never on a box. The match upper-cases a name, so the
+    # reporter's SystemDrive is listed as SYSTEMDRIVE.
+    "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
