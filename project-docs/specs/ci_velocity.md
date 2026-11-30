@@ -18,7 +18,11 @@ at 05:30, 13:30 and 21:30 UTC. The owner installs the new timer.
 Its slices are CIV-26 to CIV-38 (tasks 3051 to 3066). CIV-32 (task 3057) is BUILT
 on 2026-11-13, branch `civ32-repair-retest-mt-924c7003`. A repair round runs the
 failed files, the reach of the fix, and the reach of main's move (`gate-meta`).
-No other slice is built yet.
+§8.5 holds the state of each other slice. CIV-30, CIV-30c and CIV-33a to
+CIV-33e are BUILT.
+
+**CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
+The daily timing refresh can land again. The section CIV-4e holds the plan.
 
 **CIV-30 is BUILT on 2026-11-13** (task 3055, branch
 `civ30-green-pointer-mt-b1b2dd41`). HIGH tier. When the batch of a push
@@ -500,6 +504,75 @@ reads the artifact `unit-junit` by name, and that name stays.
 then one `workflow_dispatch` of deploy.yml outside the release windows.
 AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review. A live
 test of the group must pass before the merge.
+
+### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
+
+**Status: CIV-4e-1 is BUILT (2026-11-30).** Branch `civ4e-mt-58dbaa7c`, task 4495.
+The other slices are open. HIGH tier, because the slices touch the merge gate.
+
+**The measurement (2026-11-30).** The audit read the jobs API for 25 pr-check runs.
+
+- pr-check takes 30.4 min at p50 and 63.7 min at p90.
+- A unit shard is the critical path in 24 of 25 runs.
+- The shards are not balanced. The slowest shard takes 1.55 times the mean.
+  In a FULL run, shard 1 takes 41 to 46 min, and shard 4 takes about 20 min.
+- The root cause is a stale `.test_durations`. It records 128 min of tests.
+  The newest FULL junit (run 46389605778) measures 226 min.
+- The daily refresh opens a PR each day. The timer is
+  `scripts/home_server/systemd/metorite-durations-refresh.timer`, and it runs
+  `scripts/refresh_test_durations.py`. Each refresh PR since 2026-11-26 went
+  red and closed with no merge (2796, 2822, 2828, 2912, 2962 and 3026). PR 3117
+  is red now.
+- Two causes make the refresh PRs red. `test_scanner_budget.py` fails on the
+  new timings ("Scanner files over 30 s"). And gitleaks finds a `private-key`
+  and a `generic-api-key` in two test ids in `.test_durations`.
+- The job cap: 8 unit shards (`ci_unit_guard.ALL_SHARDS`), each one runner.
+- The fixed cost: each shard spends about 5 min on setup before its first test.
+- The floor: 226 CPU-min of tests. 8 balanced shards give about 28 min of
+  tests and 5 min of setup. So the target needs more than balanced shards.
+
+**Targets.** Over 20 runs, read from the jobs API, pr-check takes less than
+15 min at p50 and less than 25 min at p90.
+
+**Slices.**
+
+| Slice | Rung | Gate | What |
+|---|---|---|---|
+| 4e-1 | 0 | AGENT-SAFE | The timings land every day. The scanner fence reads the diff, gitleaks allows the two test ids, and the refresh PR states the stale ratio. This slice |
+| 4e-2 | 1 | AGENT-SAFE, HIGH | pytest-xdist in each shard, with one database for each worker. R8 work |
+| 4e-3 | 1 | AGENT-SAFE | CIV-9: one template database for the R8 files (the row above) |
+| 4e-4 | 2 | AGENT-SAFE | Each FULL shard gets its own file list. Collection goes from 3.3 min to 0.5 min |
+| 4e-5 | 2 | AGENT-SAFE | A sharper selection. The CIV-32 repair works across a merge of main |
+| 4e-6 | – | OWNER-GATE (money) | A paid runner plan or larger runners |
+| 4e-7 | – | OWNER-GATE (D176 tier change) | Move the two 50,000-row perf tests of `test_studio_objects_batch_r8.py` (558 s and 286 s) to the batch and release tier |
+
+**Names that must stay stable.** A slice must not change these names:
+
+- The required contexts of branch protection. `scripts/home_server/merge_bot.sh`
+  reads them in `load_required` (line 367).
+- The shard job name "Unit tests (shard N)". `scripts/ci_unit_guard.py` matches
+  it with `SHARD_JOB` and `_SHARD_NAME` (lines 458 and 459).
+- The artifacts `junit-shard-N`, `gate-meta` and `test-durations`.
+- The batch shards of `unit-batch.yml` take the name "Unit batch (shard N/8)".
+  That name must never match `_SHARD_NAME`.
+
+**CIV-4e-1 as built.**
+
+- `test_scanner_budget.py` fails only for a scanner file that the diff adds or
+  changes. On the merge ref of pr-check it reads `HEAD^1..HEAD`, the range of
+  the `changes` job. Elsewhere it reads the diff from `origin/main`. When git
+  cannot give a diff, it checks no file. The unit shard checks out at depth 2,
+  so `HEAD^1` is there. A timing refresh changes no scanner file, so it passes.
+- `.gitleaks.toml` allows the two exact fake values of
+  `test_agent_registry_read_tools.py`. gitleaks 8.18.4 cannot limit a default
+  rule to one path, so each entry matches one value and no other.
+- `refresh_test_durations.py` writes the recorded total, the measured total and
+  their ratio into the body of the refresh PR.
+
+**Fences.** `tests/unit/test_scanner_budget.py`,
+`tests/unit/test_refresh_test_durations.py`.
+**Verify:** `uv run pytest tests/unit/test_scanner_budget.py tests/unit/test_refresh_test_durations.py -q`,
+and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 
 ### CIV-4c · Every R8 skip of a release runs in the R8 gate (HIGH: deploy path)
 
