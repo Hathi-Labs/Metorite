@@ -542,6 +542,18 @@ so the flip is `enforcement-flip`.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
 
+`CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
+§10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
+text field of the companies holds the tax id. The answer goes in the store of
+the money terms. `*` lists every org, and the default is empty. Empty offers no
+such question, and the read of the certified field returns None with no SQL.
+The org also needs `CRM_QUESTIONS_ORGS`.
+
+Its one reader is `gateway.routes.crm.flags.tax_id_term_allowed`. The questions
+read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
+reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new
