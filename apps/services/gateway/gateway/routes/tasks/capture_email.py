@@ -768,7 +768,7 @@ async def preview_capture_from_email(
             disposition="INBOX", next_action="", assignee_name="",
             due_at="", defer_until="", context="")
 
-        # SF-2b: the one read of similar tasks, in the member's own lens.
+        # SF-2b: the one module of similar tasks, its read of the own lens.
         from gateway.routes.projects import similar as similar_read
         similar = [SimilarTaskModel(**row) for row in
                    await similar_read.find_my_similar_tasks(

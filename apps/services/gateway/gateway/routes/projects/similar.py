@@ -1,4 +1,4 @@
-"""Similar tasks: one read in three layers (WS-SF SF-2, task 4308).
+"""Similar tasks: the company read and the own-lens read (SF-2, SF-2b).
 
 Spec: ``project-docs/specs/software_factory.md`` §3.2.
 
@@ -597,10 +597,11 @@ async def find_my_similar_tasks(
     First the tasks captured from the same email thread (``pm_tasks.origin``),
     other than the task of *exclude_email_id*, at most :data:`MINE_MAX`, in
     the order of the seam, score 1.0. An empty *thread_id* skips that part.
-    Then the other open tasks whose title overlaps *title* by
-    :data:`MINE_TITLE_THRESHOLD` or more, the best first, at most
-    :data:`MINE_MAX`, score rounded to 2 places. A task of the thread shows
-    once, as a thread hit. Each row holds :data:`MINE_KEYS`.
+    Then the open tasks that the first part did not give and whose title
+    overlaps *title* by :data:`MINE_TITLE_THRESHOLD` or more, the best first,
+    at most :data:`MINE_MAX`, score rounded to 2 places. So one task shows
+    once. The second part does not exclude the task of *exclude_email_id*.
+    Each row holds :data:`MINE_KEYS`.
 
     The rows come from ``item_source()`` only, as the member *uid* sees them.
     The caller holds the session."""

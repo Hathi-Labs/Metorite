@@ -362,12 +362,12 @@ The rules of SF-2b:
    open tasks of the member, of any type, not done and not in the trash.
 2. The thread hits come first. A thread hit is a task whose
    `pm_tasks.origin` holds the same `thread_id`. The task of the email itself
-   is not a hit. The part gives at most 4 (`similar.MINE_MAX`), score 1.0.
-   An empty thread id skips this part.
-3. Then the title hits. A title hit is another open task of the member. Its
-   title overlaps the draft title by 0.5 or more (`MINE_TITLE_THRESHOLD`,
-   a Jaccard of the words). The best come first, at most 4. A task of the
-   thread shows once, as a thread hit.
+   is not a thread hit. The part gives at most 4 (`similar.MINE_MAX`), score
+   1.0. An empty thread id skips this part.
+3. Then the title hits. A title hit is an open task of the member that the
+   thread part did not give. Its title overlaps the draft title by 0.5 or
+   more (`MINE_TITLE_THRESHOLD`, a Jaccard of the words). The best come
+   first, at most 4. So one task shows once.
 4. A row holds the fields of `SimilarTaskModel` (`MINE_KEYS`). The reason is
    `same-thread` or `similar-title` (`MINE_REASONS`). The UI reads it.
 5. The read has no flag. `SIMILAR_TASKS_ORGS` gates the company read only.
@@ -381,14 +381,19 @@ and Ticket tasks. The capture list sees only the member's own lens, of any
 type. A mode would change the scope of one of them. So the one module holds
 two reads, and one owner holds the similarity logic.
 
-**Known limit of SF-2b, kept as it was.** The detect route sends an empty
-email id to exclude. So a thread task with no `email_id` in its origin is
-not a thread hit on that route.
+**Known limits of SF-2b, kept as they were:**
+- The detect route sends an empty email id to exclude. So a thread task with
+  no `email_id` in its origin is not a thread hit on that route.
+- The title part does not exclude the task of the email itself. So the
+  preview of a captured email can show that task as `similar-title`, beside
+  `already_captured`. A thread task that the cap of 4 cut can show there too.
+- The title words are ASCII letters and digits. So a title in another script
+  gives no title hit.
 
 **Done when:** `tests/unit/test_capture_email_similar_parity.py` shows the
 same list as before the move. It passed on the code before the move, with
 no change. It pins these facts, with the flag off and on:
-- the thread hits come first, and the email itself is out
+- the thread hits come first, and the thread part leaves out the email itself
 - each part gives at most 4, and the floor is 0.5
 - a task in both parts shows once
 - an empty thread id and an empty title
