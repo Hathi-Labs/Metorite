@@ -60,6 +60,8 @@ DEC2A = ("projects.vague_title", "projects.atomize_dedup", "projects.commitment"
 #: DEC-2b: the four pick steps of Tasks AI.
 DEC2B = ("projects.parent_step", "projects.enrich", "projects.delegate_pick",
          "projects.propose_picks")
+#: SF-3 (``software_factory.md`` §3.3): the triage verdict of an intake item.
+SF3 = ("projects.triage_verdict",)
 #: SEM-13b (``semantic_model.md`` §10.7): the profiler of a connection.
 CONNECTION = ("connection.map_model",)
 ORG_SETTINGS = ("decide_feature_orgs", "my_day_decide_orgs", "crm_decide_orgs",
@@ -170,19 +172,19 @@ def test_the_registry_lists_every_old_feature_in_the_old_order():
     old = list(BEFORE)
     assert list(df.REGISTERED[:len(old)]) == old
     # SEM-13b pins the new tail: the connection feature comes last.
-    assert df.REGISTERED[len(old):] == ("projects.align", *DEC2A, *DEC2B, *CONNECTION)
+    assert df.REGISTERED[len(old):] == ("projects.align", *DEC2A, *DEC2B, *SF3, *CONNECTION)
     assert tuple(f for f in old if f.startswith("email.")) == df.FEATURES
     assert tuple(
         f for f in old if f.startswith("my_day.") and f != "my_day.day_plan") == df.MY_DAY_FEATURES
     assert df.DAY_PLAN_FEATURES == ("my_day.day_plan",)
     assert tuple(f for f in old if f.startswith("crm.")) == df.CRM_FEATURES
-    assert ("projects.align", *DEC2A, *DEC2B) == df.PROJECTS_FEATURES
+    assert ("projects.align", *DEC2A, *DEC2B, *SF3) == df.PROJECTS_FEATURES
     assert df.CONNECTION_FEATURES == CONNECTION
 
 
 def test_on_features_is_the_old_set_plus_projects_align():
     old_on = frozenset(f for f, (_s, on) in BEFORE.items() if on)
-    assert old_on | {"projects.align", *DEC2A, *DEC2B, *CONNECTION} == df.ON_FEATURES
+    assert old_on | {"projects.align", *DEC2A, *DEC2B, *SF3, *CONNECTION} == df.ON_FEATURES
 
 
 def test_every_feature_has_a_question_type_and_one_entry():

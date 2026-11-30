@@ -2,8 +2,11 @@
 
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
-is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). SF-2 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2).
+is task 4306.
+
+SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
+(task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
+of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). Nothing
 else in §3 to §8 is built.
@@ -372,6 +375,70 @@ It returns one of:
 The verdict suggests rung 0 for a leak, data loss or a broken live feature
 (D211). An exact-key hit skips the model. The verdict changes nothing by
 itself (D-PC-13, D237.3).
+
+**Status: the pure core is BUILT (task 4309), dark. AGENT-SAFE.** No route,
+job, chat tool or table calls it. The ALN checker is still a stub
+(`align/check.py`, ALN-7 is task 1381), so this slice adds no check kind.
+
+**The seam.** One decide feature, `projects.triage_verdict`, in
+`FEATURE_TABLE` of `gateway/decide_features.py`. It reads the flag
+`projects_decide_orgs` and bills `projects`. It adds no flag, no table and
+no job.
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The verdict: `Candidate`, `SimilarFinder`, `decide_skip`, `parse_verdict`, `rung_zero`, `settle`, `build_request`, `read_decision`, `triage_verdict` | `apps/services/gateway/gateway/align/verdict.py` |
+| The feature | `apps/services/gateway/gateway/decide_features.py` |
+| The tests | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` (R8), `tests/unit/test_decide_seam.py` |
+| The eval | `evals/triage_verdict/` |
+
+**The rules:**
+1. The verdict runs SF-2 as the member of the item, never as the payer. A
+   second read through `core.task_visibility_clause` keeps only the
+   candidates that the member can see. So the model never sees a task that
+   the member cannot see.
+   A candidate that the member opens only as its assignee can sit in a
+   project that the member cannot see. It stays, with no project name.
+2. An `exact` candidate skips the model. The verdict is `duplicate_of`, with
+   the score 1.0 and the reason "same source reference".
+3. Else the module reads the visible runnable projects and the visible open
+   epics. Then it closes the session and makes ONE decide call. No session is
+   open during the call.
+4. The item, each candidate, each project name and each epic title go into
+   the state inside one untrusted frame.
+5. The decide tier gives typed choices and no free text. So the server
+   writes the one-line reason from closed words and the task number.
+6. `parse_verdict` fails closed. A task that is not a visible candidate, a
+   bad kind or a reason over 200 characters gives no verdict.
+7. A rung is only a task tag `Rung N` in the code. The verdict takes the rung
+   from the tag of the epic that the model picks. A flag of the closed set
+   (leak, data loss, broken live feature) sets rung 0 (D211).
+8. `get_plan` suggests no project and no rung. It orders the slices under
+   one root, so the verdict does not call it.
+9. `triage_verdict` takes `default_project_id`, None today. It serves only
+   for `new`, when the model names no visible project, and only when the
+   member can see it. SF-7a (task 4380) passes the project that links to the
+   repository. SF-7a is not built here.
+10. SF-2 is not on main yet. `default_finder` imports it lazily, and with no
+    SF-2 it gives no candidate.
+
+**Done when:** a pure test covers the skip on an exact key and the rung-0
+rule. The scripted eval of 32 labelled cases has the duplicate answer right
+in 80% of the cases or more. Without a model, the live eval prints SKIP.
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_triage_verdict.py tests/unit/test_triage_verdict_r8.py tests/unit/test_decide_seam.py -rs
+    uv run python -m evals.triage_verdict.run --scripted
+
+**DEFERRED.** SF-3b (task 4384, HIGH: migration, R5) builds the shared ALN
+findings store `pm_alignment_findings`, which ALN-7 (task 1381) names. The
+verdict is its first check kind. A job computes it on capture and stores one
+row for each intake item. An edit runs it again. The rail (SF-4) and chat
+(SF-5) read that row. metorite-78 took this decision on 2026-11-29.
 
 ### 3.4 Accept on the Triage rail (SF-4, task 4310)
 
@@ -1161,6 +1228,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
+| The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
+| The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds at SF-3b |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds at SF-3b |
