@@ -1046,6 +1046,16 @@ class FlagRegistry(BaseSettings):
     # a flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
     graph_keys_orgs: str = ""
+    # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
+    # holders of `knowledge:manage` reach the graph review routes: the
+    # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
+    # restore. `*` is each org. Empty, the default, means no organization:
+    # each route answers 404. The one reader is
+    # `gateway.kb_entities.graph.review_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE: a flip is gate `enforcement-flip`, and the screen
+    # of KG-23b needs owner preview first. Fences:
+    # tests/unit/test_kg_link_confirm.py, test_kg_link_confirm_r8.py.
+    graph_review_orgs: str = ""
     # WS-KG CI-R1b (knowledge_graph.md §8 and §9.1). The organization ids
     # whose company search also reads the stored edges of `kb_links` in the
     # related step, each neighbour opened again as the member. `*` is each org.

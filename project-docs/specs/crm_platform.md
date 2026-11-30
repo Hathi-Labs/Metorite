@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
 > **Built 2026-11-29, task 4282:** a filter value keeps "+", "#" and a leading minus, and a no-break space no longer hides a record (§18.16.6).
 > **Built 2026-11-29, task 4280:** a text or picklist filter of a module counts only the value that the member asked for, in every script (§18.16.6).
@@ -8616,6 +8617,9 @@ total of each of the first 2 fields, with the call's filters.
   before it, so "-5" is not "5". A short form never drops "+" or "#", and a
   value with a mark still makes a short form ambiguous. Both sides of the
   filter trim a no-break space (task 4282).
+- Postgres lowers and trims the stored value and each counted value. Each
+  value is bound as it is and in its Python form, so a value that the answer
+  states is a value that the total counts (task 4377).
 - The read takes **every** distinct value of the field, because a short form
   is sure only when each value was seen. The guard is `ALIAS_VALUES`
   (100,000). A read that passes it counts the values equal to the asked one,

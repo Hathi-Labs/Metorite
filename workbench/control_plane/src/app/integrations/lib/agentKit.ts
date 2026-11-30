@@ -6,6 +6,7 @@
 // The kit holds no token. The member signs in with OAuth or mints a box token.
 
 import { MCP_URL } from "./agents";
+import { productName } from "@/lib/brand";
 
 export interface KitClient {
   id: string;
@@ -84,7 +85,7 @@ export function kitHref(client: string): string {
 /** The text of the copy button. */
 export function installText(client: KitClient, version: number): string {
   const lines = client.steps.map((s, i) => `${i + 1}. ${s}`);
-  return [`Metorite agent kit for ${client.label}: ${kitFileName(client.id, version)}`, ...lines, KIT_MERGE_NOTE].join("\n");
+  return [`${productName()} agent kit for ${client.label}: ${kitFileName(client.id, version)}`, ...lines, KIT_MERGE_NOTE].join("\n");
 }
 
 /** `null` when the control must draw nothing: 404, 401, a bad body or a failure. */
