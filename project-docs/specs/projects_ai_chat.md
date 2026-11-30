@@ -6427,6 +6427,8 @@ The check at 390 × 844 is advisory, so review holds it.
 
 ### 24.11 The waiting dock (owner, 2026-11-27)
 
+**Withdrawn by the owner, 2026-11-28 05:40 UTC (answer 5c1ff833, task 4087):** "Close the dock; keep the AskPin, and make it easier to see". PR 2922 is closed. WD-1 to WD-3 do not build. Task 4130 makes the AskPin stronger. §24.10 binds again.
+
 **Status.** SPECIFIED 2026-11-27 (task 4088, D234), verified against code on
 2026-11-27 at `79e0e12278`. Epic: task 4087. Each slice ships dark behind
 `WAITING_DOCK_ORGS`. With the flag off, §24.2 and §24.10 hold as written, and
@@ -8031,6 +8033,9 @@ its tier and its flag turns on.
 VOX-4 adds the two operator tries, `POST /catalog/transcribe/try` and
 `POST /catalog/vision/try`. They follow CP-13b: the platform key only, one
 audit row, and no usage row (§31.5 VOX-4, `customer_console.md` §6A.14).
+Task 2428 closed the two vendor-text items of its re-verify. The scrub now
+removes a form-encoded key and a base64 key. A short key no longer breaks an
+unrelated word. `customer_console.md` §6A.14 names the forms.
 
 VOX-5 adds `evals/image_need/`. Its 12 cases go through the real one-assistant
 run. `--scripted` runs in CI, and `--live` is a manual run with a budget of
@@ -8087,7 +8092,6 @@ The code is the fact. The build differs from §31.5 in these places.
 - Before either flag turns on, one live clip and one live image analysis on
   production, each with its `usage_event` row.
 - The first live run of VOX-5 (task 2265). It costs about USD 0.25.
-- Two small fixes to the vendor text of the VOX-4 tries (task 2428).
 
 ## 32. Editable approval cards (task 2493)
 
