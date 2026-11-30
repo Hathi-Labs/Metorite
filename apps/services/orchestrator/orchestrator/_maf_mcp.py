@@ -2128,13 +2128,15 @@ def _mask_secrets(text: str, *, pairs: re.Pattern[str] = _KEY_VALUE,
 
 
 def _visible(text: str) -> str:
-    """*text* with each invisible format character written as ``\\uXXXX``.
+    """*text* with each character that a person cannot see written as
+    ``\\uXXXX``, except a space, a tab and a new line.
 
     A bidi override or a zero-width character can hide part of a value on
-    the card. JSON already escapes the control characters."""
-    return "".join(
-        f"\\u{ord(ch):04x}" if unicodedata.category(ch) == "Cf" else ch for ch in text
-    )
+    the card. Task 2126: the one rule is ``card_body.unseen_escaped``, which
+    the egress view uses too. A description keeps its lines."""
+    from acb_common.card_body import unseen_escaped
+
+    return unseen_escaped(text, keep=" \t\n")
 
 
 def _shown_name(name: Any) -> str:
@@ -2144,10 +2146,9 @@ def _shown_name(name: Any) -> str:
     separator character is written as ``\\uXXXX``, so a name cannot reorder
     the card or start a fake line (review of PR #888, P2). The name is cut
     at :data:`NAME_CHARS`. A cut name hides nothing that runs."""
-    text = "".join(
-        f"\\u{ord(ch):04x}" if unicodedata.category(ch)[0] in "CZ" and ch != " " else ch
-        for ch in str(name)
-    )
+    from acb_common.card_body import unseen_escaped
+
+    text = unseen_escaped(str(name))
     return text if len(text) <= NAME_CHARS else text[: NAME_CHARS - 1] + "…"
 
 

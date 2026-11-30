@@ -29,7 +29,7 @@ const shape = (sections: NavSection[]) => sections.map((s) => [s.id, s.items.map
 describe("the sidebar holds places to work, by team", () => {
   it("for a fully granted admin: four groups, Organisation in Admin, and no page about the member", () => {
     expect(shape(shellSidebar(visibleSections(ALL, true)))).toEqual([
-      ["personal", ["/calendar", "/email", "/whatsapp", "/artifacts"]],
+      ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
       ["across", ["/projects", "/crm", "/people", "/knowledge"]],
       ["studio", ["/chat", "/studio"]],
@@ -330,7 +330,7 @@ describe("accountMenu: the account, You, Settings and sign-out, from one list", 
 describe("All apps lists every app the member holds, never a preference", () => {
   it("for an admin: every held app, Organisation too, and no setting", () => {
     expect(shape(launcherGroups(visibleSections(ALL, true)))).toEqual([
-      ["personal", ["/calendar", "/email", "/whatsapp", "/artifacts"]],
+      ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
       ["across", ["/projects", "/crm", "/people", "/knowledge"]],
       ["studio", ["/chat", "/studio"]],

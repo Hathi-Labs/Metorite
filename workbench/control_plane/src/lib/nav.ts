@@ -305,15 +305,15 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/whatsapp",
         team: "personal",
         blurb: "Your WhatsApp Business chats, with AI help",
-        // "My WhatsApp", and `live`, since 2026-10-08 by owner decision (WS-20
-        // WA-C6). A member connects a WhatsApp Business account through Meta's
-        // Embedded Signup, the one official way in. `launch_surface.md` §2
-        // moved in the same change.
+        // `preview` since 2026-11-30, by owner decision (D241.18, QW-4). By
+        // D241.14, no app connects the WhatsApp of a person, and the
+        // organization's numbers stay. The routes, the API, the tests and the `whatsapp` feature
+        // stay too. `launch_surface.md` §2 moved in the same change.
         label: "My WhatsApp",
         icon: "MessageSquare",
         note: "AI-powered WhatsApp inbox",
         feature: "whatsapp",
-        launch: "live",
+        launch: "preview",
       },
       {
         href: "/notes",
