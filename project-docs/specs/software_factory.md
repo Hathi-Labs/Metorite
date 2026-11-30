@@ -375,7 +375,8 @@ So the new fields are live at release. metorite-78 accepted this on
 **Who sends it.** The session that dispatches a reviewer sends one record for
 each verdict under its own run (`next-ticket.md` step 6b). A review can end
 before the PR exists. Then the session holds the verdict and sends it later, in
-round order.
+round order. A verifier verdict is not a review record, because the map reads a
+`review` job as the review stage. SF-10b decides if a verify round counts.
 
 **Other tasks.**
 
@@ -678,4 +679,5 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
+| A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
