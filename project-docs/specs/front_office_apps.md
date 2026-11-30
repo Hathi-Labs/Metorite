@@ -524,7 +524,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 | Merge | The Merge node | Specified. Fan-in (§8.3b). Fan-out is built | Task 4404 | a |
 | Sub-workflow | Execute Workflow | Absent as a node. F13 lets an agent run a workflow | Task 4404 | a, d |
 | Error path | The Error Trigger, an error output | Absent. A failed node skips the rest, and 5 failed unattended runs disable the workflow (the risk R2 of `workflows_app.md`, not the rule R2 of `work_plan.md` §1) | Task 4404 | all |
-| Retries with backoff | Retry on fail for each node | Absent. The event dispatch retry waits on BO-20b slice 2 (`workflows_app.md` §8.4) | FO-W2 (new), after task 4405 | a |
+| Retries with backoff | Retry on fail for each node | Absent. The event dispatch retry waits on BO-20b slice 2 (`workflows_app.md` §8.4) | FO-W2 (new, `workflows_app.md` §16.3) | a |
 | Timeout for each step | A timeout for each node | Built for each node type (`engine/handlers.py` `NODE_TIMEOUTS`, 60 s default) and 15 min for a run (`runner.py`). No setting for one node | FO-W3 (new) | a |
 | Idempotency and exactly-once webhooks | Manual dedupe | Built for the hook: a replayed delivery starts no run (`workflow_runs.delivery_key`, migration 420). O13: "A replay starts none". E8a keys each batch item | O13 | a |
 | Durable runs across a restart | Queue mode with workers | In part. A run in flight fails at restart. A long wait and an approval survive (§3.3a) | Task 4405 (§8.4 Slice 4, blocked on BO-20b and the owner flip of `INGESTION_CONSUMER`) | a |
@@ -784,7 +784,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | FO-32 | 5 | HIGH | Durable queued runs, so no booking is lost at a restart | `workflows_app.md` §8.4 | BO-20b, the owner flip of `INGESTION_CONSUMER` | AGENT-SAFE build. OWNER-GATE: the flip of `INGESTION_CONSUMER` | A run in flight survives a restart, and no booking is lost | 4405 (hand-off, D204.10) |
 | FO-57 | 5 | HIGH | B6: the writes of a run with no viewer, as the `run_as` member of the install, cut down to its `uses` | `ai_studio.md` B6 | B6a (built dark) | AGENT-SAFE build. OWNER-GATE: the flip of `WORKFLOW_UNATTENDED_ORGS` | A run with no viewer writes as its `run_as` member, inside its `uses`, and nothing more | 1413 (hand-off, D204.10) |
 | FO-58 | 5 | HIGH | FO-W1: a wait for one event that matches a key, with a deadline and a timeout branch | `workflows_app.md` (FO-25) | FO-25, task 3012 (OTW-1, no code on `main`), or its own match and claim | AGENT-SAFE | The event takes the main branch once. At the deadline the run takes the timeout branch, and a late event does nothing | 4472 |
-| FO-59 | 5 | HIGH | FO-W2: a retry policy for each node | `workflows_app.md` (FO-25) | FO-25, task 4405 | AGENT-SAFE | A node that is safe to repeat retries with backoff, up to its count. A write with no idempotency key never retries | 4473 |
+| FO-59 | 5 | HIGH | FO-W2: a retry policy for each node | `workflows_app.md` (FO-25) | FO-25 | AGENT-SAFE | A read-only tool retries with backoff, up to its count. Publish refuses a `retry` on a write | 4473 |
 | FO-60 | 5 | STANDARD | FO-W3: a timeout for one node | `workflows_app.md` (FO-25) | FO-25 | AGENT-SAFE | A node stops at its own timeout. A save with a setting above the ceiling of its type fails | 4474 |
 | FO-61 | 5 | STANDARD | FO-W4: pinned sample data, and a run again from the stored trigger input, in test mode. The clinic tests the whole flow in a sandbox before it goes live | `workflows_app.md` (FO-25) | FO-25 | AGENT-SAFE | A builder pins sample data on a node and runs again from the stored input. A test run sends nothing outside | 4475 |
 | FO-65 | 5 | HIGH | C8d: workflows bind the row rules. It lifts the hold-out of FO-63 for workflows | `ai_studio.md` C8d | FO-57, FO-9, FO-63 | AGENT-SAFE | The done-when of the C8d row | 4479 |
@@ -898,11 +898,11 @@ A hand-off slice with a migration (FO-8, FO-9 and the other hand-offs) follows t
 | FO-52 | A nullable score and its reasons on the lead, or a new score table. A lead with no score reads as unscored | None planned |
 | FO-55 | A new `integration_connections` kind. A provider CHECK widens, and no name changes | None planned |
 | FO-58 | The wait registrations of FO-W1 | None planned |
-| FO-61 | The pinned sample data of each node, as a nullable column of the workflow version or a new table | None planned |
+| FO-61 | A nullable `run_mode` column of `workflow_runs`. A pin lives in the draft graph, so it needs no column (`workflows_app.md` §16.5) | None planned |
 | FO-72 | The purposes and route rules on the O6 claim. WB-0 decides their shape. No second number store | None planned |
 | FO-70 | None in the shared database. The trial keeps its encrypted session store in its own service. This is the R5 exception of TR6: the store holds one company device, and no tenant row | None planned |
 | FO-71 | A new transport kind on the team channel record of CH-TEAM-1. A kind CHECK widens, and no name changes | None planned |
-| FO-62 | The allow list table for each org. Behind its flag, an org with no list keeps the behaviour of today | The list becomes required when the flag is on for every org |
+| FO-62 | The allow list table for each org. An org off the flag keeps the behaviour of today. For an org on the flag, an empty list refuses each host (`workflows_app.md` §16.6) | The flag goes when it is on for every org |
 | FO-67, FO-68 | Nullable references from an artifact to its original, its display copy, its video copy and its poster | None planned |
 | FO-69 | The pack rows of the PLN-1 catalog | None planned |
 
