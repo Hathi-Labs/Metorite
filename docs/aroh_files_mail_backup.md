@@ -345,7 +345,7 @@ data.
 | Point-in-time recovery | It was off. It is on now, with 7 days of logs. |
 | Restore time | `2026-11-30T06:42:00Z` |
 | Time of the clone | 12 minutes 29 seconds (06:44:09 to 06:56:38 UTC) |
-| Rows of `acb_tenant.schema_migrations` | source 424, copy 424 |
+| Rows of `acb_tenant.schema_migrations` | source 424, copy 424. The copy was read at 06:54:49 UTC, before the operation showed `DONE`. This drill did steps 6 and 7 too early. |
 | Labels | The copy took `app=aroh,env=test` from the source, so step 5 was not needed. |
 | Clean-up | The endpoint, the address and the copy are deleted. |
 
