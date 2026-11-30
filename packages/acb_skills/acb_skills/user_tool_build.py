@@ -94,6 +94,22 @@ member approved the scopes on the build card, and the build stored them in
 5. **No persist.** A run of a stored tool writes one ``run`` row and no
    version. So it reads no mark, no 5xx count and no package check: those
    gate a persist only (decisions 8, 10, 19 and 20).
+
+**A stored tool that writes (SBX-5c1, task 4232).** Spec §12.6 decision 9.
+
+1. **The scopes.** :func:`_stored_tool` takes a write scope of the hashed
+   ``tool.json`` only when it is in ``SANDBOX_WRITE_SCOPES``. Any other
+   write scope refuses, and nothing is minted. A build still refuses each
+   write scope (SBX-5c2 lifts that).
+2. **The mint.** :meth:`ToolBuild._run_step` of a stored run mints those
+   write scopes, with the package and the version of :func:`start_run`. A
+   read-only tool and the first run of a build mint no write scope.
+3. **The watcher.** A run with a write scope runs
+   ``sandbox_held.watch_held`` beside ``broker.exec``, with the run id and
+   the thread of the run binding. The run step stops and awaits it on each
+   path. Each write goes through the batch and its card (SBX-3).
+4. **A failed act.** When the watcher stopped its cards, the answer of
+   :func:`run_tool` ends with ``sandbox_held.ACT_FAILED_LINE``.
 """
 from __future__ import annotations
 
@@ -267,6 +283,9 @@ class Package:
     output_schema: Any
     smoke_input: Any
     lock_lines: int
+    #: The write scopes of ``tool.json``. Only the check of a stored tool
+    #: takes one (SBX-5c1, §12.6 decision 9). A build refuses each.
+    write_scopes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -418,8 +437,15 @@ def _read_files(pkg_dir: Path) -> dict[str, bytes]:
     return files
 
 
-def _check_tool_json(raw: bytes, approved: frozenset[str]) -> tuple[Any, Any, list[str]]:
-    """The input schema, the output schema and the read scopes of ``tool.json``."""
+def _check_tool_json(raw: bytes, approved: frozenset[str], writable: frozenset[str] = frozenset(),
+                     ) -> tuple[Any, Any, list[str], list[str]]:
+    """The input schema, the output schema, the read scopes and the write
+    scopes of ``tool.json``.
+
+    *writable* holds the write scopes that the caller lets through. A build
+    gives none, so each write scope refuses (until SBX-5c2). The check of a
+    stored tool gives ``SANDBOX_WRITE_SCOPES`` (SBX-5c1). A write scope
+    outside *writable* refuses with :data:`WRITE_SCOPE`."""
     from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
 
     tool = _json(raw, TOOL_JSON)
@@ -437,9 +463,9 @@ def _check_tool_json(raw: bytes, approved: frozenset[str]) -> tuple[Any, Any, li
         raise PackageRefused(READ_SCOPE_UNKNOWN)
     if any(scope not in approved for scope in reads):
         raise PackageRefused(READ_SCOPE_NOT_APPROVED)
-    if writes:
+    if not all(isinstance(scope, str) and scope in writable for scope in writes):
         raise PackageRefused(WRITE_SCOPE)
-    return input_schema, output_schema, reads
+    return input_schema, output_schema, reads, writes
 
 
 def _lock_lines(raw: bytes) -> int:
@@ -518,10 +544,13 @@ def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str]) -> CheckedCopy
     return CheckedCopy(package=package, files=files, sha256=files_sha256(files))
 
 
-def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str]) -> Package:
-    """The checks of decision 5 on the bytes of the five files."""
-    input_schema, output_schema, reads = _check_tool_json(
-        files["tool.json"], frozenset(approved_scopes),
+def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str],
+                 writable: Iterable[str] = ()) -> Package:
+    """The checks of decision 5 on the bytes of the five files. *writable*
+    is empty for a build, so a write scope refuses (see
+    :func:`_check_tool_json`)."""
+    input_schema, output_schema, reads, writes = _check_tool_json(
+        files["tool.json"], frozenset(approved_scopes), frozenset(writable),
     )
     smoke = _json(files["smoke.json"], SMOKE_INPUT)
     if not isinstance(smoke, dict) or "input" not in smoke:
@@ -534,6 +563,7 @@ def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str]) -> Pac
     return Package(
         read_scopes=tuple(dict.fromkeys(reads)), input_schema=input_schema,
         output_schema=output_schema, smoke_input=smoke["input"], lock_lines=count,
+        write_scopes=tuple(dict.fromkeys(writes)),
     )
 
 
@@ -642,6 +672,9 @@ class ToolBuild:
     run_token: str | None = field(default=None, repr=False)
     #: The result of the first run, or None before it ran.
     run_result: RoundResult | None = None
+    #: The report of the held-card watcher of a stored run with a write
+    #: scope (``sandbox_held.WatchReport``), or None (SBX-5c1).
+    watch_report: Any = None
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
     #: One round at a time. MAF can run two tool calls at once, and a round
@@ -1057,7 +1090,15 @@ class ToolBuild:
         revokes the ``run`` phase and the grant on each path (decision 2).
         The ``finally`` of :func:`start_build` revokes the ``smoke`` phase
         only. *budget* is :data:`RUN_BUDGET_S` for the first run, and the
-        time left of a stored run after its install (SBX-5b4)."""
+        time left of a stored run after its install (SBX-5b4).
+
+        SBX-5c1 (§12.6 decision 9): a stored run mints the write scopes of
+        its checked copy, with the package and the version of
+        :func:`start_run`. The first run of a build has no package, so it
+        mints no write scope. A run with a write scope runs
+        ``sandbox_held.watch_held`` beside the run command, with the run id
+        and the thread of this build (the run binding). The ``finally``
+        stops and awaits the watcher on each path (:meth:`_end_watch`)."""
         from acb_auth import agent_tokens, sandbox_capabilities
         from orchestrator import sandbox_broker as sb
 
@@ -1065,6 +1106,9 @@ class ToolBuild:
         minted = False
         ran: Any = None
         counts: Any = None
+        writes = copy.package.write_scopes if self.app_id is not None else ()
+        stop = asyncio.Event()
+        watcher: asyncio.Task[Any] | None = None
         try:
             async with asyncio.timeout(max(float(budget), 0.0)):
                 await self._clean_round(keep_site=True)
@@ -1074,15 +1118,22 @@ class ToolBuild:
                 capability = await sandbox_capabilities.mint(
                     org=self.org, member=self.member, run_id=self.run_id,
                     thread_id=self.thread, phase="run",
-                    read_scopes=copy.package.read_scopes, write_scopes=(),
+                    read_scopes=copy.package.read_scopes, write_scopes=writes,
+                    app_id=self.app_id if writes else None,
+                    version=self.version if writes else None,
                     ttl_s=RUN_TTL_S,
                 )
                 minted = True
                 self.run_token = agent_tokens.hash_token(capability.token)
+                if writes:
+                    watcher = asyncio.create_task(self._watch(stop))
                 ran = await broker.exec(
                     self.handle, RUN_COMMAND, float(RUN_COMMAND_S),
                     env_file={"METORITE_API_TOKEN": capability.token},
                 )
+                # The command ended. The watcher shows no new card, and it
+                # reads the results of the cards it showed.
+                stop.set()
                 try:
                     counts = await sandbox_capabilities.door_counts(self.org, self.run_token)
                 except Exception as exc:
@@ -1093,8 +1144,44 @@ class ToolBuild:
         except sb.SandboxError:
             return RoundResult(False, "failed", SANDBOX_FAILED)
         finally:
-            await asyncio.shield(self._revoke(minted, phase="run"))
+            try:
+                if watcher is not None:
+                    self.watch_report = await self._end_watch(watcher, stop)
+            finally:
+                await asyncio.shield(self._revoke(minted, phase="run"))
         return _as_run(await self._judge(copy.package, ran, counts))
+
+    async def _watch(self, stop: asyncio.Event) -> Any:
+        """The held-card watcher of this run (SBX-3b). The run id and the
+        thread come from this build, which :func:`start_run` made from the
+        run binding (R5). No argument of the model reaches it."""
+        from acb_skills import sandbox_held
+
+        return await sandbox_held.watch_held(self.run_id, self.thread, stop=stop)
+
+    @staticmethod
+    async def _end_watch(watcher: asyncio.Task[Any], stop: asyncio.Event) -> Any:
+        """Stop the watcher and await it, so no task outlives the run step.
+
+        When the run command ended (*stop* is set), the watcher finishes the
+        card that it shows and reads the results of its cards. On a fault, a
+        timeout or a cancel, the command did not end, so the watcher is
+        cancelled. A cancel of the run step while it waits goes on up. The
+        report, or None when the watcher did not finish."""
+        ended = stop.is_set()
+        stop.set()
+        if not ended:
+            watcher.cancel()
+        try:
+            return await watcher
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if ended and task is not None and task.cancelling():
+                raise
+            return None
+        except Exception as exc:
+            _log.warning("user_tool_build.watch_failed", error=type(exc).__name__)
+            return None
 
     async def package_unchanged(self) -> bool:
         """True when ``pkg/`` holds the checked copy, byte for byte in the
@@ -1821,8 +1908,13 @@ async def _stored_tool(org: str, member: str,
     another member or org reads as :data:`PKG_NOT_FOUND`. Then the hash
     check of :func:`stored_files`, and the rules of :func:`check_package` on
     the stored bytes, with the read scopes of the door. The capability
-    takes its scopes from this copy only."""
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+    takes its scopes from this copy only.
+
+    SBX-5c1 (§12.6 decision 9): the check takes a write scope of the hashed
+    ``tool.json`` only when it is in ``SANDBOX_WRITE_SCOPES``. Any other
+    write scope refuses with :data:`WRITE_SCOPE`, and no capability is
+    minted. No argument of the model names a scope."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES
     from acb_common.db import tenant_session
     from gateway.studio import packages_store
 
@@ -1846,7 +1938,7 @@ async def _stored_tool(org: str, member: str,
         return None, live.version, PKG_FILES_HASH
     try:
         package = _check_files({name: files[name].encode("utf-8") for name in PACKAGE_FILES},
-                               SANDBOX_READ_SCOPES)
+                               SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES)
     except PackageRefused as refused:
         return None, live.version, refused.code
     return CheckedCopy(package=package, files=files, sha256=str(live.files_sha256)), \
@@ -1917,10 +2009,12 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
         _log_run(org, run, pid, version, None, f"refused_{RUN_INPUT_SCHEMA}", 0)
         return RUN_REFUSED_SCHEMA.format(schema=_schema_text(copy.package.input_schema))
     backend: str | None = None
+    report: Any = None
     try:
         async with start_run(app_id=pid, version=int(version or 0)) as tool_run:
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
+            report = tool_run.watch_report
     except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))
@@ -1932,9 +2026,24 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     wall_ms = int((time.monotonic() - started) * 1000)
     if result.passed:
         _log_run(org, run, pid, version, backend, "succeeded", wall_ms)
-        return RAN.format(version=version, package=pid, result=_result_text(result.value))
-    _log_run(org, run, pid, version, backend, result.outcome, wall_ms)
-    return RUN_FAILED.format(version=version, package=pid, why=result.error_class or RUN_FAULT)
+        told = RAN.format(version=version, package=pid, result=_result_text(result.value))
+    else:
+        _log_run(org, run, pid, version, backend, result.outcome, wall_ms)
+        told = RUN_FAILED.format(version=version, package=pid,
+                                 why=result.error_class or RUN_FAULT)
+    return told + _cards_stopped_line(report)
+
+
+def _cards_stopped_line(report: Any) -> str:
+    """The fixed line of §12.6 decision 9 (B2), after the answer of
+    :func:`run_tool`, when the watcher of the run stopped its cards after a
+    failed act. ``publish_card_rows`` carries no plain line, so the answer of
+    the tool carries it, and the model reads it to the member."""
+    from acb_skills import sandbox_held
+
+    if report is not None and getattr(report, "cards_stopped", False):
+        return " " + sandbox_held.ACT_FAILED_LINE
+    return ""
 
 
 run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]

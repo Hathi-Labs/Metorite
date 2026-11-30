@@ -1026,3 +1026,73 @@ def test_no_code_deletes_a_version_row() -> None:
                    and any(isinstance(x, ast.Name) and x.id == "_CREATE_SQL"
                            for x in ast.walk(n)))
     assert users == ["create_package"]
+
+
+def _calls_with_files(tree: ast.AST) -> list[tuple[str, str]]:
+    """Each call of ``publish_version`` or ``_append_version`` that passes
+    ``files=`` with a value other than ``None``, as (enclosing function,
+    callee)."""
+    found: list[tuple[str, str]] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = node.func.attr if isinstance(node.func, ast.Attribute) else (
+                node.func.id if isinstance(node.func, ast.Name) else "")
+            if callee not in ("publish_version", "_append_version"):
+                continue
+            for kw in node.keywords:
+                if kw.arg == "files" and not (isinstance(kw.value, ast.Constant)
+                                              and kw.value.value is None):
+                    found.append((fn.name, callee))
+    return found
+
+
+def test_only_persist_tool_writes_files() -> None:
+    """SBX-5c1 done-when 39 (``agent_sandbox.md`` §12.6 decisions 3 and 18).
+    Only ``packages_store.persist_tool`` passes ``files`` to
+    ``publish_version``, and only ``publish_version`` passes them on to the
+    INSERT. In ``user_tool_build.py``, only ``_persist`` calls
+    ``persist_tool``, and no path of ``run_tool`` reaches ``_persist``. So
+    the run of a stored tool, also one that writes, never stores a version.
+
+    Mutation: call ``publish_version(files=...)`` from another module, or
+    call ``_persist`` from the run path -> red."""
+    sites: dict[str, list[tuple[str, str]]] = {}
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if "publish_version" not in source and "_append_version" not in source:
+                continue
+            found = _calls_with_files(ast.parse(source))
+            if found:
+                sites[path.relative_to(_ROOT).as_posix()] = sorted(set(found))
+    assert sites == {"apps/services/gateway/gateway/studio/packages_store.py": [
+        ("persist_tool", "publish_version"), ("publish_version", "_append_version")]}, sites
+
+    build = _ROOT / "packages" / "acb_skills" / "acb_skills" / "user_tool_build.py"
+    tree = ast.parse(build.read_text(encoding="utf-8"))
+    uses: dict[str, set[str]] = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+            names = uses.setdefault(fn.name, set())
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Name):
+                    names.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    names.add(node.attr)
+    assert sorted(n for n, used in uses.items() if "persist_tool" in used) == ["_persist"]
+    reached, todo = set(), ["run_tool"]
+    while todo:
+        name = todo.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        todo.extend(n for n in uses.get(name, ()) if n in uses)
+    assert {"start_run", "stored_run", "_run_step", "_watch"} <= reached, reached
+    assert "_persist" not in reached and "persist_tool" not in reached

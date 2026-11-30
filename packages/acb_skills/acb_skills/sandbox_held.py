@@ -16,6 +16,12 @@ so a tool call runs :func:`watch_held` beside the run command:
    unchanged. A refusal, a timeout and no answer go as ``refused``. With no
    chat, ``request_confirmation`` gives ``None``, so a run with no person
    writes nothing.
+3a. **A failed act** (SBX-5c1, ``agent_sandbox.md`` §12.6 decision 9). After
+   the first act that the gateway does not take (a 409, a 503, or no
+   answer), the watcher asks for no further card of the run. It still
+   delivers results. Each held row then gets 403 at its deadline, and the
+   report sets ``cards_stopped``. The caller then gives the member
+   :data:`ACT_FAILED_LINE`.
 4. **The results.** On each poll it reads ``POST /sandbox/held/results``, and
    sends the result of each row to the receipt of its card
    (``ask_tools.publish_card_rows``).
@@ -45,7 +51,7 @@ from acb_skills.memory_tools import run_member_address
 
 _log = get_logger("acb_skills.sandbox_held")
 
-__all__ = ["POLL_S", "RESULTS_GRACE_S", "WatchReport", "watch_held"]
+__all__ = ["ACT_FAILED_LINE", "POLL_S", "RESULTS_GRACE_S", "WatchReport", "watch_held"]
 
 #: The watcher asks for the next card this often, in seconds.
 POLL_S = 1.0
@@ -56,6 +62,11 @@ RESULTS_GRACE_S = 30.0
 
 #: The timeout of one call to the gateway, in seconds.
 CALL_TIMEOUT_S = 30.0
+
+#: The one line of a run whose cards stopped after a failed act (§12.6
+#: decision 9, B2). ``publish_card_rows`` carries only the id, the status and
+#: the code of a row, so the answer of ``run_tool`` carries this line.
+ACT_FAILED_LINE = "A write of this tool failed, so it asks for no more approvals in this run."
 
 
 @dataclass
@@ -70,6 +81,9 @@ class WatchReport:
     cards: list[str] = field(default_factory=list)
     #: The cards whose results reached their receipt.
     done: set[str] = field(default_factory=set)
+    #: True after the first act that the gateway did not take. The watcher
+    #: then asks for no further card of the run (SBX-5c1).
+    cards_stopped: bool = False
 
 
 def _gateway_url() -> str:
@@ -207,9 +221,11 @@ async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
     refusal names it. *stop* is set when the run command ends. The watcher
     then finishes the card that it shows, asks for no new card, and reads
     results until each card that it showed has its results, or until the
-    deadline of the last batch plus :data:`RESULTS_GRACE_S`. A card whose act
-    the gateway did not take is not shown again, so its batch times out with
-    nothing run. With no member in the run binding it shows no card and
+    deadline of the last batch plus :data:`RESULTS_GRACE_S`. After the first
+    act that the gateway did not take (a 409 or a 503), the watcher asks for
+    no further card of the run, and sets ``cards_stopped`` (SBX-5c1). Each
+    held batch then times out with nothing run, and the watcher still
+    delivers results. With no member in the run binding it shows no card and
     returns at once: the batch then times out with nothing run."""
     report = WatchReport()
     member = _member()
@@ -218,22 +234,24 @@ async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
         return report
     step = POLL_S if poll_s is None else poll_s
     last_deadline = 0.0
-    #: The cards whose act the gateway did not take (a 409 or a 503). The
-    #: watcher never shows one again: its batch times out, and nothing runs.
-    failed: set[str] = set()
     while True:
         await _deliver_results(run_id, member, report)
         if stop.is_set():
             break
+        if report.cards_stopped:
+            # A failed act: no further card of this run. Each held batch
+            # times out with nothing run, and results still go out.
+            await _sleep_or_stop(stop, step)
+            continue
         card = await _next_card(run_id, member)
-        if card is None or str(card["card_id"]) in failed:
+        if card is None:
             await _sleep_or_stop(stop, step)
             continue
         last_deadline = max(last_deadline,
                             time.monotonic() + float(card.get("seconds_left") or 0))
         if not await _show(card, thread_id, member, report):
-            # No hot loop: the open card comes back at once on the next ask.
-            failed.add(str(card["card_id"]))
+            report.cards_stopped = True
+            _log.warning("sandbox_held.cards_stopped")
             await _sleep_or_stop(stop, step)
     end = last_deadline + RESULTS_GRACE_S
     while (last_deadline and time.monotonic() < end
@@ -241,5 +259,6 @@ async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
         await asyncio.sleep(min(step, max(end - time.monotonic(), 0.0)))
         await _deliver_results(run_id, member, report)
     _log.info("sandbox_held.done", shown=report.shown, approved=report.approved,
-              refused=report.refused, act_failed=report.act_failed, results=report.results)
+              refused=report.refused, act_failed=report.act_failed, results=report.results,
+              cards_stopped=report.cards_stopped)
     return report
