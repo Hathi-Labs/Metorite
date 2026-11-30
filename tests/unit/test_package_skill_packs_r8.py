@@ -35,7 +35,8 @@ is not a pass.
 7. After an app turn that ran a record tool, ``studio-more`` stays sticky
    without its parent. The next turn with no word of the app holds it with no
    core and no app pack, until the decay of ``tool_packs.DECAY_TURNS`` turns.
-   That turn binds the four record tools only.
+   That turn has no app skill, so it binds all 13 tools of ``studio-more``, as
+   a load of the loader on main does. This blocks the flip, not the dark merge.
 
 **The mutations (R7).** Commit before each, and restore with git after. Each
 result below was run on 2026-11-30.
@@ -430,12 +431,14 @@ def test_r8_studio_more_stays_sticky_without_its_parent_after_an_app_turn(
     """Case 7, pinned for the flip of ``STUDIO_APP_SKILLS_ORGS``. A record tool
     ran in the app turn, so ``note_used`` makes ``studio-more`` sticky. The next
     turn names no app and no Studio word. It still holds ``studio-more`` with
-    the layer "sticky", with no core and no app pack, until the decay. The
-    filter ``_drop_studio_more_unless_core`` gives that turn the four record
-    tools only, so the nine other tools of ``studio-more`` never reach a clear
-    chat. Mutation: remove that filter from the Studio chain -> the turn binds
-    13 tools -> red. Mutation: write no sticky state for a pack that a skill
-    brought -> the next turn holds no pack -> red."""
+    the layer "sticky", with no core and no app pack, until the decay. That
+    turn has no app skill, so ``_drop_studio_more_unless_core`` does not fire,
+    and the turn binds all 13 tools of ``studio-more``, as a load on main does.
+    So a chat with record text then holds ``studio_skill_save`` and the pause.
+    This BLOCKS THE FLIP, not the dark merge (``F10.md``, "Before the flip").
+    Mutation: drop condition (c) of the filter -> the turn binds 4 tools ->
+    red. Mutation: write no sticky state for a pack that a skill brought ->
+    the next turn holds no pack -> red."""
     from acb_skills import skill_families as sf
 
     from tests.unit._egress_mark_store import install_memory_mark_store
@@ -467,7 +470,8 @@ def test_r8_studio_more_stays_sticky_without_its_parent_after_an_app_turn(
     assert applied2 is not None and applied2.record.slugs == ("studio-more",)
     assert applied2.skills == ()
     assert not set(sf.SKILL_FAMILIES["studio"]["tools"]) & set(names2)
-    assert tuple(n for n in names2 if n.startswith("studio_")) == RECORD_TOOLS
+    assert {n for n in names2 if n.startswith("studio_")} == set(
+        sf.SKILL_FAMILIES["studio-more"]["tools"])
     assert tp.DECAY_TURNS == 8
 
 

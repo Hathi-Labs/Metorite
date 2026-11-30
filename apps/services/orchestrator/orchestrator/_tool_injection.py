@@ -4013,17 +4013,18 @@ async def _studio_member_open() -> bool:
 
 async def _drop_pack_unless_studio(
     tools: list[Any], dropped: list[str], *, held: bool = False, core: bool = True,
+    app: bool = False,
 ) -> tuple[list[Any], list[str]]:
     """Build an empty ``studio`` pack for an org that ``STUDIO_ORGS`` lacks,
     and for a member without ``feature:studio`` (STU-G1 and J1-1,
     :func:`_studio_member_open`). For an open member, the second filter
     :func:`_drop_studio_writes_unless_requests` runs next (STU-B2c-2b), then
     :func:`_drop_studio_more_unless_core` (F10b-1, *core*: the turn holds the
-    ``studio`` core), and then :func:`_drop_studio_repair_unless_open` (TOF-3a
-    F12c)."""
+    ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
+    and then :func:`_drop_studio_repair_unless_open` (TOF-3a F12c)."""
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
-        tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core)
+        tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core, app=app)
         return _drop_studio_repair_unless_open(tools, dropped)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
 
@@ -4033,14 +4034,37 @@ async def _drop_pack_unless_studio(
 #: not only the packs that were built before it.
 _TURN_PACKS_KEY = "f10b_turn_packs"
 
+#: WS-STU F10b-1. The key that marks a run whose turn holds an app skill that
+#: brings ``studio-more`` (:func:`_app_skill_brings_more`). Layer (a) puts it
+#: in its build context, and ``PackApply.context`` puts it in the run binding,
+#: so a load and a search in the middle of the turn read it too.
+_APP_RECORDS_KEY = "f10b_app_records"
+
+
+def _app_skill_brings_more(skill_map: Mapping[str, Sequence[str]]) -> bool:
+    """True when an app skill of this turn (``skill_packs.is_app_slug``) names
+    ``studio-more`` among its needs (``skill_packs.pack_needs``), WS-STU F10b-1.
+
+    The map holds each skill that the turn built, before ``choose``. So the
+    answer is True also when the cap refused the app skill, when
+    ``studio-more`` was sticky already, and when ``_skills_present`` refused
+    the skill later with ``tool_absent``."""
+    from acb_skills import skill_packs
+
+    return any(skill_packs.is_app_slug(slug) and skill_packs.RECORD_PACK in packs
+               for slug, packs in skill_map.items())
+
 
 def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[str, Any]:
     """The facts of the turn that the filter of *owner* takes, by keyword. Only
-    the Studio filter takes one: ``core`` (:func:`_studio_core_held`). Each
-    other owner filter takes none, so its call does not change."""
+    the Studio filter takes them: ``core`` (:func:`_studio_core_held`) and
+    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context). Each other
+    owner filter takes none, so its call does not change."""
     if owner != "studio-builder":
         return {}
-    return {"core": _studio_core_held(run_ctx, taken)}
+    ctx = run_ctx if isinstance(run_ctx, Mapping) else {}
+    return {"core": _studio_core_held(run_ctx, taken),
+            "app": ctx.get(_APP_RECORDS_KEY) is True}
 
 
 def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
@@ -4065,27 +4089,32 @@ def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
 
 
 def _drop_studio_more_unless_core(
-    tools: list[Any], dropped: list[str], *, core: bool,
+    tools: list[Any], dropped: list[str], *, core: bool, app: bool = False,
 ) -> tuple[list[Any], list[str]]:
-    """Keep only the four record tools of ``studio-more`` in a turn with no
-    ``studio`` core, for an org on ``STUDIO_APP_SKILLS_ORGS`` (WS-STU F10b-1,
-    dispatcher decision of 2026-11-30).
+    """Keep only the four record tools of ``studio-more`` in an app turn
+    (WS-STU F10b-1, dispatcher decisions of 2026-11-30).
 
-    The reason: an app pack brings ``studio-more`` alone, and after a record
-    tool ran, ``studio-more`` stays sticky with no parent. Both reach a clear
-    chat. ``studio_record_list`` does not hold the chat when it gives records,
-    and ``studio_skill_save`` and a pause of ``studio_skill_state`` write with
-    no card there. So such a turn binds the record tools only, and the other
-    nine tools go to the dropped list. A turn that holds the core is not
-    touched, so a builder turn stays as it was. With the flag off nothing
-    changes, and a build with none of the nine tools reads no flag. The record
-    tools are ``skill_packs.OBJECT_VERB_TOOLS``. Fence:
-    ``tests/unit/test_package_skill_packs_r8.py`` (cases 1 and 7)."""
+    It fires only when all three hold: the org is on
+    ``STUDIO_APP_SKILLS_ORGS``, the turn holds no ``studio`` core (*core*),
+    and an app skill of this turn brings ``studio-more`` (*app*,
+    :func:`_app_skill_brings_more`). Then the other nine tools go to the
+    dropped list, in the build of the choice, of a load and of a search.
+
+    The reason: an app turn reaches a clear chat. ``studio_record_list`` does
+    not hold the chat when it gives records, and ``studio_skill_save`` and a
+    pause of ``studio_skill_state`` write with no card there. A turn with no
+    app skill is as on main, with the flag on or off: the loader and the
+    search offer ``studio-more`` alone with its 13 tools. A builder turn holds
+    the core, so it is not touched. The record tools are
+    ``skill_packs.OBJECT_VERB_TOOLS``. Fences:
+    ``tests/unit/test_package_skill_packs_r8.py`` (cases 1, 6 and 7) and
+    ``tests/unit/test_skill_packs.py``."""
     from acb_skills.skill_families import SKILL_FAMILIES
     from acb_skills.skill_packs import OBJECT_VERB_TOOLS
 
     nine = set(SKILL_FAMILIES["studio-more"]["tools"]) - set(OBJECT_VERB_TOOLS.values())
-    if core or not any(_tool_name(t) in nine for t in tools) or not _app_skills_open():
+    if (core or not app or not any(_tool_name(t) in nine for t in tools)
+            or not _app_skills_open()):
         return tools, dropped
     kept = [t for t in tools if _tool_name(t) not in nine]
     gone = [_tool_name(t) for t in tools if _tool_name(t) in nine]
@@ -4514,16 +4543,23 @@ class PackApply:
     #: (:class:`SkillRunNotes`), or None. Only an org on
     #: ``STUDIO_SKILL_REPAIR_ORGS`` with a loaded skill gets notes.
     skill_notes: Any = None
+    #: WS-STU F10b-1: an app skill of this turn brings ``studio-more``
+    #: (:func:`_app_skill_brings_more`).
+    app_records: bool = False
 
     def context(self) -> dict[str, Any]:
         """The keys that the executor derives into the run binding, after
         ``bind_artifact_context``. A delegated run drops each of them. The
-        notes key is there only when the run has notes."""
+        notes key is there only when the run has notes. F10b-1: the mark of an
+        app turn (:data:`_APP_RECORDS_KEY`) is there only for an app turn, so a
+        load and a search of that turn narrow ``studio-more`` too."""
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
         out = {PACK_RUN_KEY: self.run_key, PACKS_KEY: self.record}
         if self.skill_notes is not None:
             out[SKILL_RUN_NOTES_KEY] = self.skill_notes
+        if self.app_records:
+            out[_APP_RECORDS_KEY] = True
         return out
 
 
@@ -4825,8 +4861,9 @@ async def _apply_tool_packs(
         if not offer_loader and not choice.skills:
             return None
     run_key = secrets.token_urlsafe(24)
+    app_records = _app_skill_brings_more(skill_map)
     build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key,
-                 _TURN_PACKS_KEY: tuple(choice.slugs)}
+                 _TURN_PACKS_KEY: tuple(choice.slugs), _APP_RECORDS_KEY: app_records}
     holds = {_tool_name(t) for t in pool}
     builds: list[PackBuild] = []
     for slug in choice.slugs:
@@ -4951,7 +4988,7 @@ async def _apply_tool_packs(
     _log_skills_loaded(skills, choice.skills_skipped)
     _note_dry_run_loaded(skill_slugs)  # WS-STU F4b
     applied = PackApply(builds=tuple(builds), record=record, run_key=run_key,
-                        skills=tuple(skills),
+                        skills=tuple(skills), app_records=app_records,
                         skill_notes=_skill_run_notes(
                             facts, skills, run_ctx, run_key,
                             words=str(getattr(turn, "words", "") or ""),

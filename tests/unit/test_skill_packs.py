@@ -2002,16 +2002,19 @@ async def test_an_app_description_joins_the_description_pass_only_with_the_flag(
     assert [s.slug for s in lit.skills] == [sp.app_slug(_PKG)]
 
 
-# ── WS-STU F10b-1: studio-more with no core binds the record tools only ─────
+# ── WS-STU F10b-1: an app turn binds the record tools of studio-more only ───
 
 _STUDIO_DIR = "apps/agents/agent-studio-builder"
+_NINE = ("studio_skill_list", "studio_skill_save", "studio_skill_state", "studio_delete_package",
+         "studio_template_list", "studio_create_from_template", "studio_package_get",
+         "studio_app_read", "studio_workflow_read")
 
 
 @pytest.fixture
-def studio_builds(monkeypatch) -> Any:
-    """The real Studio owner module and the real builder ``_pack_tools``, for a
-    member who holds Studio in an org with an approval store. The case sets
-    ``_app_skills_open``."""
+def studio_owner(monkeypatch) -> Any:
+    """The real Studio owner module behind the real builder ``_pack_tools``, for
+    a member who holds Studio in an org with an approval store. A case sets
+    ``_app_skills_open`` and ``_studio_requests_open`` again where it needs."""
     from orchestrator import _tool_injection as ti
     from orchestrator import in_app_path as iap
 
@@ -2023,56 +2026,198 @@ def studio_builds(monkeypatch) -> Any:
     async def _clear(_owner: str, _ctx: Any) -> bool:
         return False
 
+    module = load_agent_module(_STUDIO_DIR)
     monkeypatch.setattr(ti, "_studio_open", lambda: True)
     monkeypatch.setattr(iap, "member_features", _features)
     monkeypatch.setattr(ti, "_studio_requests_open", lambda: True)
     monkeypatch.setattr(ti, "_pack_held", _clear)
-    module = load_agent_module(_STUDIO_DIR)
+    monkeypatch.setattr(ti, "_app_skills_open", lambda: True)
+    monkeypatch.setitem(ti._PACK_OWNER_MODULES, "studio-builder", module)
+    return module
 
-    async def build(slug: str, turn: tuple[str, ...]) -> tuple[str, ...]:
-        ctx = {tp.PACK_RUN_KEY: "run-key-f10b", ti._TURN_PACKS_KEY: turn}
-        found = await ti._pack_tools(slug, ctx, module=module)
+
+@pytest.fixture
+def studio_builds(studio_owner) -> Any:
+    """One build of a Studio pack through ``_pack_tools``, in a turn that holds
+    *turn* and, with *app*, an app skill that brings ``studio-more``."""
+    from orchestrator import _tool_injection as ti
+
+    async def build(slug: str, turn: tuple[str, ...], app: bool = False) -> tuple[str, ...]:
+        ctx = {tp.PACK_RUN_KEY: "run-key-f10b", ti._TURN_PACKS_KEY: turn,
+               ti._APP_RECORDS_KEY: app}
+        found = await ti._pack_tools(slug, ctx, module=studio_owner)
         assert found is not None
         return tuple(ti._tool_name(t) for t in found.tools)
 
     return build
 
 
-async def test_with_the_flag_off_studio_more_with_no_core_holds_its_13_tools(
-    studio_builds, monkeypatch,
-) -> None:
-    """With ``STUDIO_APP_SKILLS_ORGS`` off, a turn with ``studio-more`` and no
-    ``studio`` holds the 13 tools of ``studio-more``, as on main. Mutation:
-    drop the flag check of ``_drop_studio_more_unless_core`` -> 4 tools ->
-    red."""
+def _names_of(build: Any) -> set[str]:
+    from orchestrator import _tool_injection as ti
+
+    return {ti._tool_name(t) for t in build.tools} if build is not None else set()
+
+
+async def test_with_the_flag_off_an_app_turn_holds_the_13_tools(studio_builds, monkeypatch) -> None:
+    """With ``STUDIO_APP_SKILLS_ORGS`` off, an app turn with ``studio-more`` and
+    no core holds the 13 tools of ``studio-more``, as on main. Mutation: drop
+    the flag check of ``_drop_studio_more_unless_core`` -> 4 tools -> red."""
     from acb_skills import skill_families as sf
     from orchestrator import _tool_injection as ti
 
     monkeypatch.setattr(ti, "_app_skills_open", lambda: False)
-    got = await studio_builds("studio-more", ("studio-more",))
+    got = await studio_builds("studio-more", ("studio-more",), app=True)
     assert got == tuple(sf.SKILL_FAMILIES["studio-more"]["tools"]) and len(got) == 13
 
 
 async def test_with_the_flag_on_a_turn_with_the_core_holds_the_23_studio_tools(
-    studio_builds, monkeypatch,
+    studio_builds,
 ) -> None:
     """With the flag on, a turn that holds ``studio`` and ``studio-more`` holds
-    each of the 23 Studio tools, so a builder turn does not change. The same
-    flag with no core gives the four record tools only (non-vacuity).
-    Mutation: drop the ``studio`` test of the filter -> the builder turn loses
-    nine tools -> red."""
+    each of the 23 Studio tools, also with an app skill, so a builder turn does
+    not change. The same flag in an app turn with no core gives the four record
+    tools only (non-vacuity). Mutation: drop the ``studio`` test of the filter
+    -> the builder turn loses nine tools -> red. Mutation: remove the filter
+    -> the app turn keeps 13 tools -> red."""
     from acb_skills import skill_families as sf
-    from orchestrator import _tool_injection as ti
 
-    monkeypatch.setattr(ti, "_app_skills_open", lambda: True)
     both = ("studio", "studio-more")
-    core = await studio_builds("studio", both)
-    more = await studio_builds("studio-more", both)
+    core = await studio_builds("studio", both, app=True)
+    more = await studio_builds("studio-more", both, app=True)
     assert core == tuple(sf.SKILL_FAMILIES["studio"]["tools"])
     assert more == tuple(sf.SKILL_FAMILIES["studio-more"]["tools"])
     assert len(set(core) | set(more)) == 23
-    alone = await studio_builds("studio-more", ("studio-more",))
+    alone = await studio_builds("studio-more", ("studio-more",), app=True)
     assert alone == tuple(sp.OBJECT_VERB_TOOLS.values())
+
+
+async def test_with_no_app_skill_a_load_and_a_search_of_studio_more_hold_13_tools(
+    studio_owner,
+) -> None:
+    """The fence of the review repro. ``studio-more`` with no core is an
+    ordinary state on main: the loader and ``find_tools`` offer it alone. With
+    the flag on, a turn with no app skill keeps the 13 tools in a load and in
+    the candidates of a search, so "make me an app from a ready app" keeps
+    ``studio_create_from_template``. Mutation: drop condition (c), the app
+    skill test, from ``_drop_studio_more_unless_core`` -> 4 tools -> red."""
+    from acb_skills import skill_families as sf
+    from orchestrator import _tool_injection as ti
+
+    every = set(sf.SKILL_FAMILIES["studio-more"]["tools"])
+    turn = _turn("check my mail")
+    choice = tp.choose(turn, allowed=frozenset({"email"}), base_tools=10)
+    run = tp.PackRun.of(turn, choice, [("email", False)])
+    ctx = {tp.PACK_RUN_KEY: "rk", tp.PACKS_KEY: run}
+    load = await ti._build_pack_for_load("studio-more", ctx, frozenset({"read_page"}))
+    assert _names_of(load) == every and len(every) == 13
+    build_ctx = {tp.PACK_RUN_KEY: "rk", ti._TURN_PACKS_KEY: ("email",)}
+    found = await tp.setup_candidates(
+        tp.with_followers({"studio"}), ("email",), frozenset({"read_page"}),
+        owners=tp.PACK_ONLY_OWNERS, build=ti._build_pack_for_load, ctx=build_ctx,
+        available=lambda _o: True)
+    assert {n for n, slug in found.tools.items() if slug == "studio-more"} == every
+    assert "studio_create_from_template" in found.tools
+
+
+async def _app_apply(monkeypatch: pytest.MonkeyPatch, words: str, *, sticky: tuple[Any, ...] = (),
+                     base: int = 40, offer: tuple[str, ...] = ()) -> tuple[Any, Any]:
+    """One apply of an app turn with the app pack of ``_app()``, through the real
+    ``_apply_tool_packs`` and the real Studio owner. *offer* stubs the plan of
+    the loader, so an apply with no build still binds the run context."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from orchestrator import _tool_injection as ti
+
+    app = _app()
+    assert isinstance(app, sp.SkillPack)
+
+    async def _with(turn: Any, **_k: Any) -> Any:
+        return dataclasses.replace(turn, skills=(app,))
+
+    async def _plan(*_a: Any, **_k: Any) -> Any:
+        return tp.LoaderPlan(offered=offer)
+
+    monkeypatch.setattr(ti, "_turn_with_skills", _with)
+    monkeypatch.setattr(ti, "_plan_pack_loader", _plan)
+    monkeypatch.setattr(ti, "_offer_pack_loader", lambda *_a, **_k: True)
+    monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _name: frozenset())
+    monkeypatch.setattr(ti, "_pack_base_count", lambda *_a, **_k: base)
+    monkeypatch.setattr(ti, "_pack_base_names", lambda *_a, **_k: set())
+    agent = SimpleNamespace(default_options={"tools": [], "instructions": "BASE"})
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 10, sticky, words, True)
+    with _tenant():
+        applied = await ti._apply_tool_packs(
+            [agent], turn, {"session_id": SESSION}, allowed=tp.with_followers({"studio"}),
+            agent_name="orchestrator", tool_scope=None, agent_config=None, bullets={},
+            offer_loader=True)
+    return applied, agent
+
+
+async def test_an_app_skill_refused_with_tool_absent_binds_none_of_the_nine(
+    studio_owner, monkeypatch,
+) -> None:
+    """Requests are closed, so the build drops ``studio_record_create``, and
+    ``_skills_present`` refuses the app skill with ``tool_absent``. The pack it
+    brought leaves. The turn is still an app turn: a load and a search of
+    ``studio-more`` give the record read only, and none of the nine. Mutation:
+    read the mark from the kept skills, not from the map of the turn -> the
+    load holds 13 tools -> red."""
+    from orchestrator import _tool_injection as ti
+
+    monkeypatch.setattr(ti, "_studio_requests_open", lambda: False)
+    applied, agent = await _app_apply(monkeypatch, "show my expense claims",
+                                      offer=("studio-more",))
+    assert applied is not None and applied.skills == () and applied.record.slugs == ()
+    names = {ti._tool_name(t) for t in agent.default_options["tools"]}
+    assert not names & set(_NINE)
+    ctx = applied.context()
+    assert ctx[ti._APP_RECORDS_KEY] is True
+    load = await ti._build_pack_for_load("studio-more", ctx, frozenset())
+    assert _names_of(load) == {"studio_record_list"}
+    found = await tp.setup_candidates(
+        tp.with_followers({"studio"}), (), frozenset(), owners=tp.PACK_ONLY_OWNERS,
+        build=ti._build_pack_for_load, ctx=ctx, available=lambda _o: True)
+    assert not set(found.tools) & set(_NINE)
+
+
+async def test_an_app_turn_with_a_sticky_studio_more_binds_only_the_four(
+    studio_owner, monkeypatch,
+) -> None:
+    """``studio-more`` is sticky from an earlier load, and the app skill of this
+    turn needs it, so it brings nothing new. The turn binds the four record
+    tools only. Mutation: compute the mark from the brought packs of
+    ``choose`` -> nothing was brought -> 13 tools -> red."""
+    from orchestrator import _tool_injection as ti
+
+    sticky = (tp.Sticky(slug="studio-more", first=(8, 0), used=9),)
+    applied, agent = await _app_apply(monkeypatch, "show my expense claims", sticky=sticky)
+    assert applied is not None and applied.record.slugs == ("studio-more",)
+    names = {ti._tool_name(t) for t in agent.default_options["tools"]}
+    assert {n for n in names if n.startswith("studio_")} == set(sp.OBJECT_VERB_TOOLS.values())
+
+
+async def test_in_an_app_turn_a_load_and_a_search_give_none_of_the_nine(
+    studio_owner, monkeypatch,
+) -> None:
+    """The cap refuses the app skill with ``pack_cap`` (a full base), so the
+    choice holds no ``studio-more``. A load of ``studio-more`` in the middle of
+    the turn and the candidates of a search give the four record tools only,
+    because the run binding carries the mark of the app turn. Mutation: leave
+    the mark out of ``PackApply.context`` -> the load holds 13 tools -> red."""
+    from orchestrator import _tool_injection as ti
+
+    applied, _agent = await _app_apply(monkeypatch, "show my expense claims", base=105,
+                                       offer=("studio-more",))
+    assert applied is not None and applied.record.slugs == () and applied.skills == ()
+    ctx = applied.context()
+    load = await ti._build_pack_for_load("studio-more", ctx, frozenset())
+    assert _names_of(load) == set(sp.OBJECT_VERB_TOOLS.values())
+    found = await tp.setup_candidates(
+        tp.with_followers({"studio"}), (), frozenset(), owners=tp.PACK_ONLY_OWNERS,
+        build=ti._build_pack_for_load, ctx=ctx, available=lambda _o: True)
+    assert {n for n, slug in found.tools.items() if slug == "studio-more"} == set(
+        sp.OBJECT_VERB_TOOLS.values())
 
 
 def test_the_core_counts_from_the_run_and_the_live_list() -> None:
@@ -2090,3 +2235,16 @@ def test_the_core_counts_from_the_run_and_the_live_list() -> None:
     choice = tp.choose(turn, allowed=frozenset({"studio"}), base_tools=10)
     run = tp.PackRun.of(turn, choice, [("studio", False)])
     assert ti._studio_core_held({tp.PACKS_KEY: run}, ()) is True
+
+
+def test_the_mark_of_an_app_turn_needs_an_app_skill_that_brings_studio_more() -> None:
+    """Condition (c). Only an app skill whose needs name ``studio-more`` marks
+    the turn. A ``studio_skills`` skill and an app skill that brings another
+    pack do not. Mutation: key the mark on any skill -> red."""
+    from orchestrator import _tool_injection as ti
+
+    app = sp.app_slug(_PKG)
+    assert ti._app_skill_brings_more({app: ("studio-more",)}) is True
+    assert ti._app_skill_brings_more({"skill:" + _ID_A: ("studio-more",)}) is False
+    assert ti._app_skill_brings_more({app: ("crm-records",)}) is False
+    assert ti._app_skill_brings_more({}) is False

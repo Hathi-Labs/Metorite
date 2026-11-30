@@ -672,15 +672,13 @@ def _app_action(action: str, declared: Iterable[str]) -> bool:
             and str(ref.op or "") in OBJECT_VERB_TOOLS)
 
 
-#: F10b-1. The name grammar of an object and a field of a manifest
-#: (``acb_common.studio_fields.NAME_PATTERN``).
-_APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
-
-
 def _app_objects(objects: object) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """F10b-1. Each object of *objects* as ``(name, field keys)``. The reader
     gives ``[[name, [key, ...]], ...]``. A name or a key outside the name
-    grammar raises ``ValueError``, so a bad manifest gives no pack."""
+    grammar raises ``ValueError``, so a bad manifest gives no pack. The one
+    grammar is ``acb_common.studio_fields.NAME_PATTERN``."""
+    from acb_common.studio_fields import NAME_PATTERN
+
     if not isinstance(objects, Sequence) or isinstance(objects, str | bytes):
         raise ValueError("objects")
     out: list[tuple[str, tuple[str, ...]]] = []
@@ -688,12 +686,12 @@ def _app_objects(objects: object) -> tuple[tuple[str, tuple[str, ...]], ...]:
         if not isinstance(item, Sequence) or isinstance(item, str | bytes) or len(item) != 2:
             raise ValueError("object")
         name, keys = item[0], item[1]
-        if not isinstance(name, str) or not _APP_NAME.fullmatch(name):
+        if not isinstance(name, str) or not re.fullmatch(NAME_PATTERN, name):
             raise ValueError("object name")
         if not isinstance(keys, Sequence) or isinstance(keys, str | bytes):
             raise ValueError("field keys")
         clean = tuple(keys)
-        if not all(isinstance(k, str) and _APP_NAME.fullmatch(k) for k in clean):
+        if not all(isinstance(k, str) and re.fullmatch(NAME_PATTERN, k) for k in clean):
             raise ValueError("field key")
         out.append((name, clean))
     return tuple(out)

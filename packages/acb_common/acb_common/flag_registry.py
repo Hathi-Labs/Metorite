@@ -1472,7 +1472,11 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.studio.flags.app_skills_allowed`. The read also needs
     # STUDIO_ORGS and the tool pack switches. A SIGHUP reload applies a
     # change (docs/flag_reload.md). A flip in production is the gate
-    # `enforcement-flip`. Spec: ai_studio_rows/F10.md, F10b-1.
+    # `enforcement-flip`. The flip also needs APP_REQUESTS_ORGS and
+    # AGENT_ACCESS_ENABLED. With either off, the Studio filter drops
+    # studio_record_create. Then each of the five create-only templates
+    # (expense_claims, hiring, purchase_requests, spares, support_desk) fails
+    # with tool_absent and gives no pack. Spec: ai_studio_rows/F10.md, F10b-1.
     studio_app_skills_orgs: str = ""
 
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
