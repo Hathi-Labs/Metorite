@@ -239,7 +239,9 @@ member.
   `ALTER SYSTEM`, an event trigger or `COPY ... FROM PROGRAM`.
 - One migration has `CREATE ROLE`: `550_acb_definer_lookups.sql` (AROH-1c,
   task 4416) makes the NOLOGIN role `acb_definer`. A `CREATEROLE` owner can
-  run it. §4.3 gives the reason.
+  run it. The role is cluster-wide. On a server with two owners, the first
+  owner that runs 550 makes the role. The second owner then needs a grant
+  from the first one, and 550 stops with that statement. §4.3 gives the reason.
 - The three `CREATE EXTENSION` lines of the tenant ladder run in
   `scripts/bootstrap_external_db.sh`. `apply_migrations.sh` skips the `00_`
   and `01_` files.

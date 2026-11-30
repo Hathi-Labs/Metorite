@@ -60,6 +60,12 @@ no role `BYPASSRLS`, so the table owner cannot see through FORCE RLS there.
   `tests/unit/_definer_lookups.py`.
 - **After a restore with `--no-owner --no-acl`,** apply 550 again by hand. It
   is idempotent.
+- **A grant on one of the 9:** the owner keeps EXECUTE with GRANT OPTION, so
+  `GRANT EXECUTE` works. `ALTER FUNCTION` on one of the 9 needs
+  `SET ROLE acb_definer`, because on PG16 the owner does not inherit the role.
+- **One server with two owners** (Cloud SQL: `postgres` and the stack owner
+  `acb`): the first owner that runs 550 makes `acb_definer`. The second owner
+  needs a grant from the first one, and 550 stops with the exact statement.
 - Fences: `tests/unit/test_definer_lookups.py` and
   `tests/unit/test_definer_lookups_r8.py`.
 

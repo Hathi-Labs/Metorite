@@ -75,12 +75,25 @@
 --   * A new cross-tenant lookup: the same steps, plus a policy below.
 --   * After a restore with `--no-owner --no-acl`, apply this file again by
 --     hand. It is idempotent.
+--   * On PG16+ the owner holds acb_definer without INHERIT, so it is not the
+--     owner of the 9. It keeps EXECUTE WITH GRANT OPTION, so GRANT EXECUTE on
+--     them works. ALTER FUNCTION on them needs `SET ROLE acb_definer`.
+--   * One server, two owners (Cloud SQL: `postgres` and the stack's `acb`):
+--     the owner that runs this file first makes the role. A second owner then
+--     needs `GRANT acb_definer TO <it> WITH INHERIT FALSE, SET TRUE` from the
+--     first one. Step 3 stops with that statement.
 --
 -- Fences: tests/unit/test_definer_lookups.py (hermetic) and
 --         tests/unit/test_definer_lookups_r8.py (R8: a Cloud SQL owner emulated
 --         on any Postgres, and the catalog fence).
 -- Idempotent: every step checks or replaces. A second run changes nothing.
+-- One transaction: the runner sends a file to psql statement by statement,
+-- and between ALTER OWNER (step 6) and the new bodies (step 7) each lookup
+-- would answer NULL. So no session sees a half-applied file, and a failure
+-- leaves nothing behind (not the CREATE on the schema either).
 -- ============================================================================
+
+BEGIN;
 
 -- 1. The role. A parallel ladder build on the same cluster can race the
 --    check, so the CREATE catches the duplicate.
@@ -109,17 +122,36 @@ BEGIN
 END
 $$;
 
--- 3. The owner joins it with SET and without INHERIT.
+-- 3. The owner joins it with SET and without INHERIT. Only a superuser or a
+--    role with ADMIN on acb_definer may grant it, and the role that CREATED it
+--    holds ADMIN. On a shared server (Cloud SQL: `postgres` and the stack
+--    owner `acb`) another owner may have created it, so the file names the
+--    GRANT that must run first, and stops.
 DO $$
 DECLARE
     v_me     oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user);
     v_role   oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'acb_definer');
+    v_super  boolean := (SELECT rolsuper FROM pg_catalog.pg_roles WHERE oid = v_me);
     v_bypass boolean := (SELECT rolsuper OR rolbypassrls
                            FROM pg_catalog.pg_roles WHERE oid = v_me);
+    v_admins text;
 BEGIN
     IF pg_catalog.current_setting('server_version_num')::int >= 160000 THEN
         IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
                         WHERE m.roleid = v_role AND m.member = v_me AND m.set_option) THEN
+            IF NOT v_super AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_auth_members m
+                     WHERE m.roleid = v_role AND m.member = v_me AND m.admin_option) THEN
+                SELECT pg_catalog.string_agg(DISTINCT pg_catalog.pg_get_userbyid(m.member), ', ')
+                  INTO v_admins
+                  FROM pg_catalog.pg_auth_members m
+                 WHERE m.roleid = v_role AND m.admin_option;
+                RAISE EXCEPTION '550: % cannot join acb_definer, which another role made '
+                                '(ADMIN: %). As that role, run: GRANT acb_definer TO % '
+                                'WITH INHERIT FALSE, SET TRUE; then apply 550 again.',
+                                current_user, COALESCE(v_admins, 'a superuser'), current_user
+                    USING ERRCODE = '42501';
+            END IF;
             EXECUTE 'GRANT acb_definer TO CURRENT_USER WITH INHERIT FALSE, SET TRUE';
         END IF;
     ELSIF NOT pg_catalog.pg_has_role(v_me, v_role, 'MEMBER') THEN
@@ -133,16 +165,13 @@ BEGIN
         EXECUTE 'GRANT acb_definer TO CURRENT_USER';
     END IF;
 
-    -- No member without bypass may inherit the role. A member that inherits
-    -- gets the USING (true) policies in its own sessions.
-    IF EXISTS (SELECT 1
-                 FROM pg_catalog.pg_auth_members m
-                 JOIN pg_catalog.pg_roles r ON r.oid = m.member
-                WHERE m.roleid = v_role
+    -- No role without bypass may hold the privileges of acb_definer, directly
+    -- or through another role. Such a role gets the USING (true) policies in
+    -- its own sessions.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
+                WHERE r.oid <> v_role
                   AND NOT (r.rolsuper OR r.rolbypassrls)
-                  AND (CASE WHEN pg_catalog.current_setting('server_version_num')::int >= 160000
-                            THEN (pg_catalog.to_jsonb(m) ->> 'inherit_option')::boolean
-                            ELSE r.rolinherit END)) THEN
+                  AND pg_catalog.pg_has_role(r.oid, v_role, 'USAGE')) THEN
         RAISE EXCEPTION '550: a role without bypass inherits acb_definer. Stop.'
             USING ERRCODE = '42501';
     END IF;
@@ -665,7 +694,10 @@ END
 $function$;
 
 -- 8. The implicit EXECUTE of the old owner moved with ALTER OWNER. Give it
---    back, so that no caller that ran as the owner loses a lookup.
+--    back WITH GRANT OPTION, so that no caller that ran as the owner loses a
+--    lookup, and the owner can still grant EXECUTE on the 9 to an app role.
+--    (On PG16+ the owner holds acb_definer without INHERIT, so it is no
+--    longer the owner of the 9. ALTER FUNCTION on them needs SET ROLE.)
 DO $$
 DECLARE
     v_owner text := pg_catalog.current_setting('acb.m550_owner');
@@ -682,7 +714,8 @@ BEGIN
         'public.notes_meeting_org(uuid)',
         'public.failure_org_band(text)'
     ] LOOP
-        EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO %I', v_fn, v_owner);
+        EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO %I WITH GRANT OPTION',
+                                  v_fn, v_owner);
     END LOOP;
 END
 $$;
@@ -691,3 +724,5 @@ RESET ROLE;
 
 -- 9. acb_definer keeps no CREATE on the schema.
 REVOKE CREATE ON SCHEMA public FROM acb_definer;
+
+COMMIT;

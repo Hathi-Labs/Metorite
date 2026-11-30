@@ -197,11 +197,16 @@ def test_550_policies_are_select_only_and_true_to_the_role() -> None:
 def test_550_gives_the_role_no_power_and_no_write() -> None:
     code = re.sub(r"--[^\n]*", "", dl.definer_migration().read_text(encoding="utf-8"))
     assert "CREATE ROLE acb_definer NOLOGIN NOINHERIT;" in code
+    assert code.lstrip().startswith("BEGIN;") and code.rstrip().endswith("COMMIT;"), \
+        "550 runs in one transaction, so no session sees the lookups half moved"
     assert not re.search(r"\bALTER\s+ROLE\b", code, re.I)
     assert not re.search(r"\bWITH\s+(SUPERUSER|BYPASSRLS|REPLICATION|LOGIN)\b", code, re.I)
     assert "WITH INHERIT FALSE, SET TRUE" in code
-    assert not re.search(r"GRANT\s+acb_definer\s+TO\s+(?!CURRENT_USER)", code, re.I), \
-        "only the owner that runs the ladder may join acb_definer"
+    targets = set(re.findall(r"GRANT\s+acb_definer\s+TO\s+([A-Za-z_%]+)", code, re.I))
+    # CURRENT_USER: the owner that runs the ladder. %: the RAISE text that names
+    # the GRANT a maker must run for another owner.
+    assert targets <= {"CURRENT_USER", "%"}, \
+        f"only the owner that runs the ladder may join acb_definer: {targets}"
     grants = re.findall(r"GRANT\s+(.*?)\s+ON\s+(?:TABLE\s+)?(.*?)\s+TO\s+acb_definer", code, re.S)
     tables = [g for g in grants if "SCHEMA" not in g[1]]
     assert [g[0] for g in tables] == ["SELECT"]

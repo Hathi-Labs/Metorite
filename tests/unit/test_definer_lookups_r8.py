@@ -67,6 +67,11 @@ _APP = "acb_app_defl"
 _APP_PW = "defl_scratch_pw"
 _OWNER = "acb_owner_defl"
 _OWNER_PW = "defl_owner_scratch_pw"
+#: A second owner that did not make acb_definer (Cloud SQL: `postgres` beside `acb`).
+_OWNER2 = "acb_owner2_defl"
+_OWNER2_PW = "defl_owner2_scratch_pw"
+#: A role that the owner grants EXECUTE to, after 550.
+_PROBE = "acb_probe_defl"
 
 #: The two tenant-bound definer functions. Each raises unless app.tenant_id is
 #: bound, and it touches only rows of the bound org, so the tenant policy
@@ -358,10 +363,11 @@ def _violations(c: Any) -> list[str]:
         {"r": dl.ROLE}).scalar()
     if power is not False:
         out.append(f"{dl.ROLE} is missing or has a power it must not have")
+    # Directly or through another role: pg_has_role(.., 'USAGE') follows INHERIT.
     inheritors = [r[0] for r in c.execute(text(
-        "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member "
-        f"WHERE m.roleid = '{dl.ROLE}'::regrole AND m.inherit_option "
-        "AND NOT (r.rolsuper OR r.rolbypassrls)"))]
+        "SELECT r.rolname FROM pg_roles r "
+        f"WHERE r.rolname <> '{dl.ROLE}' AND NOT (r.rolsuper OR r.rolbypassrls) "
+        f"AND pg_has_role(r.oid, '{dl.ROLE}'::regrole, 'USAGE')"))]
     out += [f"{r} inherits {dl.ROLE}" for r in inheritors]
     return out
 
@@ -488,17 +494,30 @@ def cloudsql(catalog) -> Iterator[SimpleNamespace]:
         _make_app_role(admin, dedicated)
         seed = _seed(admin)
         _emulate_cloud_sql_owner(admin, dedicated)
+        with admin.begin() as c:
+            c.execute(text(
+                f"DO $$ BEGIN CREATE ROLE {_OWNER2} LOGIN; "
+                f"EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;"))
+            c.execute(text(
+                f"ALTER ROLE {_OWNER2} WITH LOGIN PASSWORD '{_OWNER2_PW}' "
+                f"NOSUPERUSER NOBYPASSRLS NOREPLICATION CREATEROLE"))
+            c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_OWNER2}'))
+            c.execute(text(
+                f"DO $$ BEGIN CREATE ROLE {_PROBE} NOLOGIN; "
+                f"EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;"))
         yield SimpleNamespace(
             admin=admin, seed=seed,
             app_url=url.set(username=_APP, password=_APP_PW),
-            owner_url=url.set(username=_OWNER, password=_OWNER_PW))
+            owner_url=url.set(username=_OWNER, password=_OWNER_PW),
+            owner2_url=url.set(username=_OWNER2, password=_OWNER2_PW))
     finally:
         admin.dispose()
         _drop_database(admin_url, dedicated)
         maint = create_engine(admin_url, isolation_level="AUTOCOMMIT", poolclass=NullPool)
         try:
             with maint.connect() as c:
-                c.execute(text(f"DROP ROLE IF EXISTS {_OWNER}"))
+                for role in (_OWNER, _OWNER2, _PROBE):
+                    c.execute(text(f"DROP ROLE IF EXISTS {role}"))
         finally:
             maint.dispose()
 
@@ -547,5 +566,22 @@ def test_a_cloud_sql_owner_applies_550_and_the_lookups_work(cloudsql) -> None:
             assert rows and not any(r.inherit_option for r in rows), rows
             assert any(r.set_option for r in rows), rows
             assert _violations(c) == []
+            # The owner may still grant EXECUTE on a lookup to an app role: 550
+            # gives EXECUTE back to it WITH GRANT OPTION (it is no longer the
+            # owner of the 9 on PG16+, because it holds acb_definer without INHERIT).
+            c.execute(text(f"GRANT EXECUTE ON FUNCTION public.chat_session_exists(text) TO {_PROBE}"))
+            assert c.execute(text(
+                f"SELECT has_function_privilege('{_PROBE}', "
+                "'public.chat_session_exists(text)', 'EXECUTE')")).scalar() is True
+            c.commit()
     finally:
         owner.dispose()
+
+    # A second owner that did not make acb_definer cannot join it. 550 stops
+    # with the GRANT that the maker must run, and changes nothing.
+    with pytest.raises(Exception, match=r"cannot join acb_definer.*GRANT acb_definer TO acb_owner2_defl"):
+        _apply_550_as(cloudsql.owner2_url)
+    with cloudsql.admin.connect() as c:
+        assert _violations(c) == []
+        assert c.execute(text(
+            f"SELECT pg_has_role('{_OWNER2}', '{dl.ROLE}', 'MEMBER')")).scalar() is False
