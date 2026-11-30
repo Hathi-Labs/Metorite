@@ -22,8 +22,10 @@
  * the outline draws no row of its own tools (`tools`). The row of the open
  * node is selected, as its node is on the canvas (`selectedId`). On the desktop a
  * person row and a machine row open the details (`onOpenRow`), and the chevron
- * folds. A jump to a session (`focus`) and a new Find scroll their row into
- * view, once each, as the canvas centres its card. The rows keep a sensible
+ * folds. On the desktop only, a jump to a session (`focus`) and a new Find
+ * scroll their row into view, once each, as the canvas centres its card. The
+ * view that owns `focus` keeps what scrolled (`scrolled`). The phone scrolls
+ * nothing: its Find box sits inside the scroll area. The rows keep a sensible
  * width (`bounded`), and the scroll area stays full width.
  *
  * AMR-8 (task 4209): a team is one level. Its orchestrator row, or the row of
@@ -113,6 +115,12 @@ export interface AgentsOutlineProps {
   onOpenRow?: (row: OutlineRow) => void;
   /** AMR-21: a jump to a session, the trigger of the canvas. Each new `n` scrolls its row into view once. */
   focus?: { id: string; n: number } | null;
+  /**
+   * AMR-21: what the desktop List already scrolled to. The view that owns
+   * `focus` holds it, so a new mount of the outline replays nothing. Absent
+   * (the phone), the outline scrolls nothing, as before AMR-21.
+   */
+  scrolled?: ScrollMemory;
   /** AMR-21: the desktop List keeps its rows to a sensible width. */
   bounded?: boolean;
   /** AMR-20: "Group by machine". Absent: the outline offers no switch. */
@@ -249,6 +257,18 @@ export function firstMatchId(rows: readonly OutlineRow[], find: string): string 
   return hit?.id ?? null;
 }
 
+/** AMR-21: the jump (by its `n`) and the Find that the list already scrolled to. */
+export interface ListScrolled {
+  n: number | null;
+  find: string;
+}
+
+/** AMR-21: the memory of what scrolled, held by the view that owns the jump. */
+export interface ScrollMemory {
+  read: () => ListScrolled;
+  keep: (done: ListScrolled) => void;
+}
+
 /**
  * AMR-21: the row to scroll into view on this render, or null. A new jump
  * (`focus.n`) wins, then a new Find. A plain click and a refresh change
@@ -259,8 +279,8 @@ export function scrollTarget(
   rows: readonly OutlineRow[],
   focus: { id: string; n: number } | null,
   find: string,
-  done: { n: number | null; find: string },
-): { id: string | null; done: { n: number | null; find: string } } {
+  done: ListScrolled,
+): { id: string | null; done: ListScrolled } {
   if (focus && done.n !== focus.n && rows.some((r) => r.id === focus.id)) {
     return { id: focus.id, done: { n: focus.n, find: done.find } };
   }
@@ -281,18 +301,18 @@ function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
 }
 
 export function AgentsOutline(props: AgentsOutlineProps) {
-  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, onOpenRow, focus = null, bounded = false } = props;
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, onOpenRow, focus = null, scrolled, bounded = false } = props;
   const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
-  // AMR-21: a jump or a new Find scrolls its row into view, once each.
+  // AMR-21: on the desktop List, a jump or a new Find scrolls its row into view, once each.
   const listRef = useRef<HTMLUListElement>(null);
-  const scrolled = useRef<{ n: number | null; find: string }>({ n: null, find: "" });
   useEffect(() => {
-    const next = scrollTarget(rows, focus, find, scrolled.current);
-    scrolled.current = next.done;
+    if (!scrolled) return;
+    const next = scrollTarget(rows, focus, find, scrolled.read());
+    scrolled.keep(next.done);
     if (!next.id) return;
     const row = listRef.current?.querySelector(`[data-agent-outline-id="${CSS.escape(next.id)}"]`);
     row?.scrollIntoView({ block: "center" });
-  }, [rows, focus, find]);
+  }, [rows, focus, find, scrolled]);
   return (
     <section aria-label={OUTLINE_LABEL} data-agent-outline="" className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-2">
       {tools ? (

@@ -133,7 +133,7 @@ import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentS
 import { AgentDetails, type LensSelection, machineSelection, selectedSessionId, selectionNodeId, selectionTitle } from "./AgentDetails";
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
-import { AgentsOutline } from "./AgentsOutline";
+import { AgentsOutline, type ListScrolled, type ScrollMemory } from "./AgentsOutline";
 import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 
@@ -176,16 +176,23 @@ export const MAP_MEASURE = "agents-view:first-map";
 /**
  * One row with the dock open too: in a narrow column the switch keeps its icons
  * and hides its words. A hidden word stays the name of its control.
- * AMR-21: the column of a 1024 px window is 32 rem wide, and its words did not
- * fit on one row. So the words hide below 36 rem.
+ * AMR-21: the words hide below 40 rem, not 32. The column of a 1024 px window
+ * is 504 to 512 px wide, and at 1440 with the dock open it is 568 to 576 px,
+ * as the scroll bar takes its room or not (measured in the rig). At the top of
+ * each range the old rule kept the words, and the row wrapped. 40 rem gives
+ * one row in both, with a margin. It is the width where People narrows too.
+ * Each control keeps a `title`, so an icon alone still has its tip.
  */
-export const MODE_WORD = "@max-[36rem]:sr-only";
+export const MODE_WORD = "@max-[40rem]:sr-only";
 /**
- * AMR-21: the words of Map and List hide below a 64 rem toolbar, so the toolbar
- * stays one row at 1440 and 1024 with the dock closed. Each button keeps its
- * word as its name, and its title as its tip.
+ * AMR-21: the words of Map and List hide below an 80 rem toolbar. So the
+ * switch adds no row at 1600 with the question pager, and none at 1440 and
+ * 1024 with no pill and no pager. Each button keeps its word as its name, and
+ * its title as its tip.
  */
-export const LAYOUT_WORD = "@max-[64rem]:sr-only";
+export const LAYOUT_WORD = "@max-[80rem]:sr-only";
+/** AMR-21. The tip of the "Needs you" button, for the icon and the count alone. */
+export const NEEDS_YOU_TIP = "Go to the questions that need you";
 /** The phone view takes over at this width (the owner's mockup). */
 export const PHONE_QUERY = "(max-width: 760px)";
 /** The dock stands beside the lens from this width. Under it, the details are a `Modal`. */
@@ -341,6 +348,22 @@ export function AgentLenses({
   const [view, setView] = useState<MapView>(NEW_VIEW);
   const [subsOf, setSubsOf] = useState<string | null>(null);
   const [focus, setFocus] = useState<GraphFocus | null>(null);
+  /**
+   * AMR-21: the jump (by its `n`) and the Find that the desktop List already
+   * scrolled to. It lives here, above Map or List, Active or All and the empty
+   * views, so each one scrolls once only while this view lives. A new mount of
+   * the outline then replays no old jump.
+   */
+  const listScrolledRef = useRef<ListScrolled>({ n: null, find: "" });
+  const listScrolled = useMemo<ScrollMemory>(
+    () => ({
+      read: () => listScrolledRef.current,
+      keep: (done) => {
+        listScrolledRef.current = done;
+      },
+    }),
+    [],
+  );
   const [questionAt, setQuestionAt] = useState(0);
   const [selection, setSelection] = useState<LensSelection | null>(null);
   const [picked, setPicked] = useState<StationPick | null>(null);
@@ -1011,7 +1034,7 @@ export function AgentLenses({
         }}
       >
         <div className="@container shrink-0 border-b border-border">
-          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[36rem]:gap-x-1">
+          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[40rem]:gap-x-1">
             <SelectButton
               label={PEOPLE_LABEL}
               widthClass="w-36 @max-[40rem]:w-28 @max-[24rem]:w-24"
@@ -1054,17 +1077,17 @@ export function AgentLenses({
             ) : null}
             {whole ? (
               <div role="group" aria-label="Folds of the map" className="flex items-center gap-0.5" data-agent-tree-folds="">
-                <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
+                <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} title={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
                   <span className={MODE_WORD}>{COLLAPSE_ALL}</span>
                 </Button>
-                <Button variant="ghost" size="sm" icon="ChevronsUpDown" aria-label={EXPAND_ALL} onClick={() => keepFolds(OPEN_TREE)}>
+                <Button variant="ghost" size="sm" icon="ChevronsUpDown" aria-label={EXPAND_ALL} title={EXPAND_ALL} onClick={() => keepFolds(OPEN_TREE)}>
                   <span className={MODE_WORD}>{EXPAND_ALL}</span>
                 </Button>
               </div>
             ) : null}
             {whole ? (
               // AMR-20: the machine level of SW-106, off by default.
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground" data-agent-group-machine="">
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title={GROUP_BY_MACHINE_LABEL} data-agent-group-machine="">
                 <Switch checked={byMachine} onChange={setByMachine} label={GROUP_BY_MACHINE_LABEL} />
                 <span className={MODE_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
               </label>
@@ -1112,7 +1135,7 @@ export function AgentLenses({
                   aria-label={QUESTIONS_COPY.previous}
                   onClick={() => goQuestion(-1)}
                 />
-                <Button variant="ghost" size="sm" onClick={() => goQuestion(0)}>
+                <Button variant="ghost" size="sm" title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                     <Icon name={lensIcon("you")} size={14} className="text-warning" aria-hidden />
                     <span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}
@@ -1164,6 +1187,7 @@ export function AgentLenses({
             onFold={onOutlineFold}
             onOpenRow={onOutlineRow}
             focus={focus}
+            scrolled={listScrolled}
             bounded
             onCollapseAll={() => foldTo(FOLDED_TREE)}
             onExpandAll={() => keepFolds(OPEN_TREE)}

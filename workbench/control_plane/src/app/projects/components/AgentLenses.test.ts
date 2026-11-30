@@ -69,7 +69,7 @@ describe("the toolbar (AMR-5)", () => {
     const out = toolbar(lenses());
     expect(words(out)).toEqual(["Everyone", "Active", "All"]);
     // In a narrow column the words of the switch hide, and stay its names.
-    expect(out).toContain('<span class="@max-[36rem]:sr-only">Active</span>');
+    expect(out).toContain('<span class="@max-[40rem]:sr-only">Active</span>');
     expect(out).toContain('aria-label="Agents shown"');
     expect(out).toContain('aria-label="Find a session, task or subagent"');
     expect(out).toContain("People");

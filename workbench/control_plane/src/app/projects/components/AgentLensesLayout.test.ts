@@ -14,7 +14,7 @@ import { chatScope } from "@/lib/sessions";
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, fleet } from "../lib/agentLensesFixtures";
 import { layoutKey } from "../lib/agentMapLayout";
-import { OPEN_TREE, outlineRows, wholeTree } from "../lib/agentTree";
+import { FOLDED_TREE, OPEN_TREE, outlineRows, wholeTree } from "../lib/agentTree";
 import { type OutlineRow } from "../lib/agentTree";
 import { AgentLenses, type AgentLensesProps, FIND_LABEL, LAYOUT_SWITCH_LABEL, LAYOUT_WORD } from "./AgentLenses";
 import { AgentsOutline, type AgentsOutlineProps, firstMatchId, rowPicked, rowPress, scrollTarget } from "./AgentsOutline";
@@ -62,7 +62,8 @@ describe("Map | List on the desktop (AMR-21)", () => {
 
   it("keeps the toolbar one row: Map and List hide their words below 64 rem, and no empty cue slot", () => {
     const all = toolbar(lenses({ initialMode: "all" }));
-    expect(LAYOUT_WORD).toBe("@max-[64rem]:sr-only");
+    // 80 rem: at 1600 with the question pager, the switch adds no row.
+    expect(LAYOUT_WORD).toBe("@max-[80rem]:sr-only");
     // Each side keeps its word as its name, and its title as its tip.
     expect(all).toContain(`<span class="${LAYOUT_WORD}">Map</span>`);
     expect(all).toContain(`<span class="${LAYOUT_WORD}">List</span>`);
@@ -73,6 +74,17 @@ describe("Map | List on the desktop (AMR-21)", () => {
     // While a new choice loads, the cue shows its words.
     const loading = toolbar(lenses({ initialMode: "all", read: { kind: "ready", map: fleet(), stale: true } }));
     expect(loading).toMatch(/data-agent-loading-cue=""[^>]*class="shrink-0[^"]*"[^>]*>Loading…</);
+  });
+
+  it("gives each control that can show its icon alone a tip", () => {
+    const all = toolbar(lenses({ initialMode: "all" }));
+    expect(all).toMatch(/<button[^>]*aria-label="Collapse all"[^>]*title="Collapse all"|<button[^>]*title="Collapse all"[^>]*aria-label="Collapse all"/);
+    expect(all).toMatch(/<button[^>]*aria-label="Expand all"[^>]*title="Expand all"|<button[^>]*title="Expand all"[^>]*aria-label="Expand all"/);
+    // The switch has no visible word below 40 rem: its label carries the tip.
+    expect(all).toMatch(/<label[^>]*title="Group by machine"[^>]*data-agent-group-machine=""/);
+    // The pager draws only when a question waits, so the source holds its tip.
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain('<Button variant="ghost" size="sm" title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>');
   });
 
   it("draws the canvas under Map, and no outline", () => {
@@ -261,12 +273,49 @@ describe("the List scrolls a jump and a Find into view (AMR-21)", () => {
     expect(scrollTarget(rows, null, "solo", cleared.done).id).toBe("s:solo");
   });
 
+  it("never replays an old jump: Map and back, Active and All, a Find cleared, a fold and an unfold", () => {
+    // The memory outlives each new mount of the outline, as `listScrolled` in AgentLenses does.
+    const { rows } = rowsOf();
+    const jump = { id: "s:sub", n: 1 };
+    let done = scrollTarget(rows, jump, "", none).done;
+    expect(done.n).toBe(1);
+    // Map and back, then Active and All: a new outline, the same jump, the same memory.
+    expect(scrollTarget(rows, jump, "", done).id).toBeNull();
+    expect(scrollTarget(rows, jump, "", done).id).toBeNull();
+    // A Find with no match, then cleared.
+    const miss = scrollTarget(rowsOf("zzz").rows, jump, "zzz", done);
+    expect(miss.id).toBeNull();
+    done = miss.done;
+    const clear = scrollTarget(rows, jump, "", done);
+    expect(clear.id).toBeNull();
+    done = clear.done;
+    // A fold hides the row, then an unfold draws it again.
+    const foldedRows = outlineRows(rowsOf().tree, FOLDED_TREE, { find: "", nameOf: (e: string) => e, subs: null });
+    expect(foldedRows.some((r) => r.id === "s:sub")).toBe(false);
+    const folded = scrollTarget(foldedRows, jump, "", done);
+    expect(folded.id).toBeNull();
+    expect(scrollTarget(rows, jump, "", folded.done).id).toBeNull();
+  });
+
+  it("keeps the memory in the view that owns the jump, and scrolls only on the desktop", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain('const listScrolledRef = useRef<ListScrolled>({ n: null, find: "" });');
+    const list = source.slice(source.indexOf(") : listOn && shape ? ("), source.indexOf("<AgentGraphLens"));
+    expect(list).toContain("scrolled={listScrolled}");
+    // The phone outline gets no memory, so it scrolls nothing, as before AMR-21.
+    const phone = source.slice(source.indexOf("if (phone) {"), source.indexOf("const inScope = scope"));
+    expect(phone).not.toContain("scrolled=");
+    const outlineSource = readFileSync(new URL("./AgentsOutline.tsx", import.meta.url), "utf-8");
+    expect(outlineSource).toContain("if (!scrolled) return;");
+    expect(outlineSource).not.toMatch(/useRef<\{ n: number/);
+  });
+
   it("runs from the trigger of the canvas, the focus of a jump", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     const list = source.slice(source.indexOf(") : listOn && shape ? ("), source.indexOf("<AgentGraphLens"));
     expect(list).toContain("focus={focus}");
     const outlineSource = readFileSync(new URL("./AgentsOutline.tsx", import.meta.url), "utf-8");
-    expect(outlineSource).toContain("scrollTarget(rows, focus, find, scrolled.current)");
+    expect(outlineSource).toContain("scrollTarget(rows, focus, find, scrolled.read())");
     expect(outlineSource).toContain('scrollIntoView({ block: "center" })');
     // A row click only selects: it sets no focus, so it scrolls nothing.
     const open = source.slice(source.indexOf("const openSession = useCallback"), source.indexOf("const openSession = useCallback") + 200);

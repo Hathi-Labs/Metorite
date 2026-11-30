@@ -1329,14 +1329,14 @@ The owner asked a question, and gave no order. metorite-78 decided the details, 
 2. **One Agents.** Since HDR-1, this is true wherever the Agents tab shows. There, the lens button of Agents at work leaves the toolbar (HDR-Q1). AMR-21 changes nothing in that rule. Where the Agents tab does not show, the button stays. So a member of an organization with `AGENTS_VIEW_ORGS` and without `AGENT_MAP_ORGS` keeps an agents view.
 3. **Map | List.** Under All, the desktop toolbar has a second switch beside Active and All. It is the shared `ModeSwitch`. Map draws the canvas. List draws the whole map as the outline (`AgentsOutline`).
 4. **List is under All only.** The outline draws the tree of All, and Active draws a summary that has no outline. So under Active the switch does not show, and the summary map draws. The kept choice comes back when the member picks All again.
-5. **One toolbar row.** At 1440 and 1024 with the dock closed, the toolbar keeps to one row. Map and List show their icons only below 64 rem, with the word as the name and a tip. The other words hide below 36 rem. The cue "Loading…" takes room only while a new choice loads.
+5. **One toolbar row.** The switch adds no row. With no "Ended (N)" pill and no question pager, the toolbar is one row at 1920, 1600, 1440 and 1024. It is one row at 1440 with the dock open too. With the pager it is one row at 1600 too. With the pill or the pager, the row still wraps at 1440 and 1024, as it did before AMR-21. Map and List show their icons only below 80 rem, and the other words hide below 40 rem. Each control that can show its icon alone has a tip. The cue "Loading…" takes room only while a new choice loads.
 6. **The same tree.** List takes THE tree of the canvas (`wholeTree`) and its folds (`TreeFolds`). Find, "Group by machine", the scale group, the station filter and the ended pill apply to it too. A fold that hides the open session closes its details.
 7. **The same details.** A click on a row opens the same details dock as a click on its node. A person row opens the person, and a machine row opens its person, as on the canvas (§3.12.13 rule 4). The chevron folds. The outline selects the row of the open node. The host chip of a card (§3.12.18) stays on the canvas.
-8. **The row in view.** A jump to a session and a new Find scroll their row into the middle of the list, once each. The jump is the `focus` of the canvas. "Waits on people", a link of the dock and "Needs you" are jumps. A plain click and the refresh of each 30 s move nothing.
+8. **The row in view.** On the desktop List, a jump and a new Find scroll their row to the middle of the list. A jump is the `focus` of the canvas: "Waits on people", a link of the dock or "Needs you". The Agents view keeps what scrolled, so each jump scrolls once only while the view lives. No jump comes back after Map and back, Active and All, a cleared Find, or a fold and an unfold. A Find scrolls again only when its text changes. A plain click and the refresh of each 30 s move nothing.
 9. **The toolbar holds the tools.** Under List, the outline draws no Find, "Collapse all", "Expand all" or "Group by machine" of its own. Fit, zoom, the legend and the minimap belong to the canvas, so they do not show.
 10. **A sensible width.** The rows of the desktop list are at most 48 rem wide (`max-w-3xl`). The scroll area stays full width.
 11. **Kept for each account.** The choice stays in `localStorage` under `cc-agents-map-layout:<email>|<orgId>`, the member scope of `chatScope` (`lib/agentMapLayout.ts`). The shell keys its own copies by the same scope. A sign-out clears the key. Map is the default.
-12. **The phone.** The phone keeps the outline under All and its own tools, and it shows no "Map | List" switch. A tap on a person or a machine folds it (§3.12.13 rule 10).
+12. **The phone.** The phone keeps the outline under All and its own tools, and it shows no "Map | List" switch. A tap on a person or a machine folds it (§3.12.13 rule 10). The phone outline keeps its behaviour. Its rows only get the one focus ring of the product.
 
 **What the lens of Agents at work shows, and where the Agents map shows it.** The lens reads `GET /projects/agents/overview`, one row for each agent of three sources: built-in, org and outside. The map reads the same route with `shape=map`. Its cards come only from the runs of outside agents (`pm_agent_runs`). A built-in or an org agent runs in `agent_run`, so it gets no card.
 
@@ -1357,6 +1357,8 @@ HDR-1 hides the lens button wherever the map is on. There, the state and the rec
 | Every agent of the organization | Only the sessions of the project subtree |
 
 **What waits.** Each gap of the table is not in this slice. These are the built-in and org agents, the label, the job, the next step of an error, and a run time and outcome list. A later slice decides where each gap goes.
+
+**A known gap.** The phone list does not scroll to a Find match, because its Find box sits inside the scroll area.
 
 **Open question for metorite-78.** Must the lens button go where the Agents tab does not show, too? Today HDR-Q1 keeps it there, and it is then the only agents view of that member. AMR-21 does not decide it.
 
@@ -2936,9 +2938,10 @@ They keep their own gates.
 - **Non-goals.** No read, no write and no migration. The lens button of AGA-8 keeps the rule of HDR-Q1. The gaps of the table in §3.12.19 are not in this slice.
 - **Done when.** Vitest pins one attention door on the phone, and the lens button only where the Agents tab does not show. It pins the outline under List and the canvas under Map, the toolbar words that hide, the row details, the scroll and the width. It pins the choice through the account key, with no leak to another account. The phone shows the outline and no switch. tsc, eslint and the projects vitest pass.
 - **Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts` and `components/compactChrome.test.ts`.
-- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. List is dark behind `AGENT_LENSES_ORGS`. The robot button leaves at the merge. D145 owner preview. **Depends on.** AMR-20.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. List is dark behind `AGENT_LENSES_ORGS`. The lens button keeps the rule of HDR-Q1. D145 owner preview. **Depends on.** AMR-20.
 - **Built, 2026-11-30.** Rules 1 to 12 of §3.12.19 are built, client only.
-- **Verifier fixes, 2026-11-30.** The toolbar stays one row at 1440 and 1024. The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.19 names the built-in and org agents.
+- **Verifier fixes, 2026-11-30.** The switch adds no row to the toolbar (rule 5 names the widths). The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.19 names the built-in and org agents.
+- **Verifier fixes, round 2, 2026-11-30.** The outline of the phone scrolls nothing. A jump scrolls once only while the view lives. Map and List keep their icons below 80 rem, and each icon control has a tip.
 
 #### SW-39 · Child runs
 
