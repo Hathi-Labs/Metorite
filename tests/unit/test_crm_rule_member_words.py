@@ -91,6 +91,34 @@ def test_a_rule_of_a_script_with_no_spaces_is_one_piece_of_the_member_s_words(
 
 
 @pytest.mark.parametrize(("rule", "said", "ok"), [
+    # The verifier's probes: a number at the edge of the piece must not match
+    # the front of a longer number that the member said.
+    ("税率5", "税率5.5", False),
+    ("税率5", "税率5,000", False),
+    ("税率5", "税率5%", False),
+    ("5%税", "1.5%税", False),
+    ("อัตรา5", "อัตรา5.5", False),
+    ("อัตรา5", "อัตรา5", True),
+    ("税率5", "税率5", True),
+    ("5%税", "规则 5%税", True),
+])
+def test_each_number_of_a_no_space_rule_is_a_number_that_the_member_said(
+    rule: str, said: str, ok: bool,
+) -> None:
+    assert _T.member_said(rule, said) is ok
+
+
+@pytest.mark.parametrize(("rule", "said", "ok"), [
+    ("Discount 5\u066a", "discount 5", False),
+    ("Discount 5\u066a", "discount 5%", True),
+    ("税率5\u066a", "税率5\u066a", True),
+    ("税率5\u066a", "税率5", False),
+])
+def test_the_arabic_percent_sign_reads_as_percent(rule: str, said: str, ok: bool) -> None:
+    assert _T.member_said(rule, said) is ok
+
+
+@pytest.mark.parametrize(("rule", "said", "ok"), [
     ("Discount \u0661\u066b\u0665%", "discount 1.5%", True),
     ("Discount \u0661\u066b\u0665%", "discount 1 5%", False),
     ("Total \u0661\u066c\u0660\u0660\u0660", "total 1,000", True),

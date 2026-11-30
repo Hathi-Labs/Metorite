@@ -4501,7 +4501,7 @@ def _rule_tokens(text_: str) -> list[str]:
 
     A number is a run of digits of any script, read as ASCII digits, with
     "." "," or a fraction slash between digits, and an optional "%" at its
-    end. A word is a run of letters and combining marks of any script, so a
+    end (the Arabic percent sign reads as "%"). A word is a run of letters and combining marks of any script, so a
     Devanagari vowel sign stays in its word. Any other number sign (one that
     NFKC keeps, such as a Tamil ten) is a token of its own. All else
     separates. For ASCII text this gives the tokens of before: a number
@@ -4526,7 +4526,7 @@ def _rule_tokens(text_: str) -> list[str]:
                     i += 1
                 else:
                     break
-            if i < n and text_[i] == "%":
+            if i < n and text_[i] in ("%", chr(0x066A)):  # 066A: the Arabic percent
                 num.append("%")
                 i += 1
             out.append("".join(num))
@@ -4609,7 +4609,8 @@ def member_said(rule: str, said: str) -> bool:
     A rule with a tag character or a private use character is refused. A
     rule with any character of a script with no spaces (Chinese, Japanese, Thai,
     Lao, Khmer, Myanmar, Tibetan) passes only when the whole rule is one
-    piece of the member's words (:func:`_whole_rule_said`). Any other rule
+    piece of the member's words (:func:`_whole_rule_said`), and each number
+    token of the rule is a number token of the member's words. Any other rule
     passes when EVERY word and number of it, in any script, is one that the
     member said, except the glue words of :data:`_RULE_GLUE`. So "18%" never
     passes for "5%", and a rule with a "not" that the member never said never
@@ -4621,10 +4622,21 @@ def member_said(rule: str, said: str) -> bool:
     words = [w for w in _rule_tokens(rule) if w not in _RULE_GLUE]
     if not words:
         return False
-    if _no_space(_rule_text(rule)):
-        return _whole_rule_said(rule, said)
     spoken = set(_rule_tokens(said))
+    if _no_space(_rule_text(rule)):
+        # The piece alone could end at the front of a longer number ("5" in
+        # "5.5"), so each number of the rule must be a number the member said.
+        return _whole_rule_said(rule, said) and all(
+            w in spoken for w in words if _is_number(w))
     return all(w in spoken for w in words)
+
+
+def _is_number(token: str) -> bool:
+    """True for a number token of :func:`_rule_tokens`: digits with their
+    joins and "%", or one number sign."""
+    import unicodedata
+
+    return bool(token) and unicodedata.category(token[0])[0] == "N"
 
 
 def _member_words() -> str:
