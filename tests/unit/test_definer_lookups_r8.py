@@ -49,12 +49,12 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import create_engine, text  # noqa: E402
-from sqlalchemy.engine import make_url  # noqa: E402
-from sqlalchemy.pool import NullPool  # noqa: E402
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.pool import NullPool
 
-from tests.unit import _definer_lookups as dl  # noqa: E402
-from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: E402
+from tests.unit import _definer_lookups as dl
+from tests.unit.test_h3_rls_promotion_rehearsal import (
     _DB_GATE,
     _URL,
     _clone_promoted_database,
