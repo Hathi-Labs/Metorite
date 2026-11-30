@@ -48,16 +48,20 @@ _AAI_STREAM = "https://streaming.assemblyai.com/v3"
 _TOKEN_TTL_S = 60  # short — the browser refreshes if a recording runs long
 
 
-def _deepgram_key() -> str:
-    """The long-lived Deepgram master key. Both the startup key-load
-    (``key_store.configure_litellm``) and the Settings key-save
-    (``_inject_env_into_litellm``) write it to ``os.environ``, so that's the
-    single canonical source."""
-    return os.environ.get("DEEPGRAM_API_KEY", "").strip()
+async def _stt_keys() -> tuple[str, str]:
+    """``(assemblyai, deepgram)`` keys for one live token.
 
+    D58.2 (task 625). The key store seam decides (``key_store.provider_key``).
+    With BYOK off (the default) both are the operator's PLATFORM keys from the
+    env, as before task 625. With BYOK on, the stored key of the bound
+    organization wins, and the platform key answers when it holds none. The
+    browser route binds the member's org (``get_current_user``). The bot route
+    binds none, so with BYOK on the store answers the sole organization's key,
+    or nothing once a second one exists. Never another organization's key.
+    """
+    from acb_llm.key_store import caller_provider_key
 
-def _assemblyai_key() -> str:
-    return os.environ.get("ASSEMBLYAI_API_KEY", "").strip()
+    return await caller_provider_key("assemblyai"), await caller_provider_key("deepgram")
 
 
 def _configured_stt_model() -> str:
@@ -178,7 +182,7 @@ async def _issue_live_token() -> LiveToken:
     read that key (it runs in its own container), and shipping the master key
     into the container would be both a duplicate source of truth and a wider
     blast radius — so it asks for a short-lived token instead."""
-    aai, dg = _assemblyai_key(), _deepgram_key()
+    aai, dg = await _stt_keys()
     provider = choose_provider(_configured_stt_model(), bool(aai), bool(dg))
     if provider is None:
         raise HTTPException(

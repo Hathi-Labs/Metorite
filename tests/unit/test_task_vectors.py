@@ -479,7 +479,7 @@ def test_no_second_vector_store_for_tasks() -> None:
                          owners[0].read_text(encoding="utf-8"))
     assert created == ["pm_task_vectors"]
     gateway = _REPO / "apps" / "services" / "gateway" / "gateway"
-    naming = sorted(str(p.relative_to(gateway)) for p in gateway.rglob("*.py")
+    naming = sorted(p.relative_to(gateway).as_posix() for p in gateway.rglob("*.py")
                     if "pm_task_vectors" in p.read_text(encoding="utf-8"))
     # import_discard.py names the table once, as a key of its ignore list.
     assert naming == ["routes/projects/import_discard.py", "routes/projects/task_vectors.py"]

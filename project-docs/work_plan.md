@@ -719,6 +719,15 @@ by D15/D16) — read their banners before citing either.
   - **D58.2 — standardise on the Router's convention: credentials per call, never
     global.** The fix for §6 (f) is the shape `router.py` already uses. No new
     infrastructure.
+    🆕 **Status 2026-11-22 (task 625, H-43): D58.2 is built for the direct arm.** Each
+    direct litellm call now takes its key per call from `acb_llm.client.call_credentials`.
+    `configure_litellm` is gone. No code writes a provider key into `os.environ`, into a
+    litellm attribute or into the env file. With BYOK off (the default), each call sends
+    the operator's platform key and reads no row, as production did before. With BYOK on,
+    the stored key of the bound organization wins. A BYOK save writes only that store.
+    Fence: `tests/unit/test_llm_call_credentials.py`. ⚠️ This does not close §6 (f). The
+    `/v1` door still binds no tenant, and its credential scope is task 569, an owner
+    decision.
   - **D58.3 — do NOT adopt LiteLLM Proxy as the billing or entitlement plane.** Its
     headline features — virtual keys, team budgets, spend logs, rate limits — **duplicate
     `llm_api_key`, `credit_ledger`, `usage_event`, `model_rate_card` and
@@ -6627,6 +6636,22 @@ Owner decision, 2026-11-29, in chat, on task 4350. The owner asked for a review 
 This decision flips no flag. Health data in a clinic app still waits on D174.6 and STU-Q11. A demo uses sample data only.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D238 entries exist. D238.1 gets the fence of ERW-3, which pins the set of rule action types. The other points are advisory until their rows build. Each row names its fence.
+
+### D239 — An agent may name the person that its question is for. The circle, an owner, an admin or a manager may be named, and the named person may answer (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29 at 20:48 UTC, on task 4346, answer `d44d9e1d`. The owner reported that a question in which an agent asks the owner to approve shows under "Everyone" and not under "For me".
+
+```text
+"Circle, plus the owner, admins and managers. The named person may answer."
+```
+
+1. **D239.1: `for` on `ask_on_task`.** An agent may name one person that a question is for. The person must be an active member of the org who can open the task. The person must also be in the circle of the task, or hold the role owner, admin or manager. The circle is the run's member, the creator, the assignees, the watchers and the lead. This amends AP-Q10 of `waiting_on_me.md`, which allowed the circle only.
+2. **D239.2: the named person may answer.** The person joins the answer set of D-EA-14 for that question. "For me" lists it for them with `why` `asked_you`, first in the order, and they get the bell. This amends D-EA-14 (`external_agent_access.md` §6 and §12.8) and the invariant of `agent_coordination.md` §3.10.2.
+3. **D239.3: ship it on the lists of today (Q-C).** AP-16 ships on "For me", "Waiting on me" and My Day now, before AP-15. The later Waiting seam (AP-15, AP-1b) reads the same field.
+
+This decision flips no flag. The read routes and the bell of the named person stay dark behind `AGENT_QUESTIONS_ORGS`. The field `for` and its check stay live.
+
+Fence: `tests/unit/test_agent_ask_for_r8.py` (AP-16). `tests/unit/test_decision_ids.py` fails when two D239 entries exist.
 
 ## 4. Single-owner registry (who owns duplicated work)
 

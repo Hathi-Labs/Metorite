@@ -208,7 +208,7 @@ async def projects_tree(include_archived: bool = False) -> str:
                 continue
             is_folder = (node.get("kind") or "project") == "folder"
             mine = above
-            if depth == 0 and node.get("parent_project_id"):
+            if depth == 0 and not is_root(node):
                 # A top row whose parent the member cannot see. It is not a
                 # root, so it is not a space: count one hidden project above.
                 mine = 1
@@ -235,6 +235,17 @@ def _tree_counts(node: dict[str, Any]) -> str:
     done = node.get("done") if isinstance(node.get("done"), int) else 0
     cancelled = node.get("cancelled") if isinstance(node.get("cancelled"), int) else 0
     return f" · tasks {total} (done {done}, cancelled {cancelled}), with everything under it"
+
+
+def is_root(node: dict[str, Any]) -> bool:
+    """True for a true root: no parent at all (task 3852).
+
+    A node whose parent the member cannot see draws at the top, but it is not
+    a root. The gateway marks it ``parent_hidden``, and slice 2 (task 3885)
+    sends no ``parent_project_id`` for it. So both facts decide. An old
+    gateway sends no flag, and the id alone decides, as before.
+    """
+    return not node.get("parent_project_id") and node.get("parent_hidden") is not True
 
 
 def tree_level(is_folder: bool, generation: int) -> str:
@@ -405,6 +416,86 @@ async def find_tasks(query: str, limit: int = 10) -> str:
         # runs the same word rule and pages, so every match stays in reach.
         out.append("(more matches exist. list_tasks with the same query pages "
                    "through all of them)")
+    return "\n".join(out)
+
+
+# ── Similar tasks (WS-SF SF-2, software_factory.md §3.2) ───────────────────
+
+#: The most characters of the text that ``/projects/search/similar`` reads. A
+#: copy of the gateway's ``similar.QUERY_CHARS``, which the skill may not
+#: import. ``tests/unit/test_similar_tasks.py`` holds the two equal.
+SIMILAR_TEXT_CHARS = 2000
+#: The most rows of one answer. A copy of ``similar.MAX_LIMIT``, pinned equal.
+SIMILAR_LIMIT_MAX = 20
+#: The ``detail`` of the route's 404 while ``SIMILAR_TASKS_ORGS`` leaves the org
+#: out. A copy of ``acb_auth.agent_oauth.SIMILAR_TASKS_OFF``, pinned equal.
+SIMILAR_OFF_DETAIL = "Similar tasks are off for this organization."
+#: What the member reads while the flag is off.
+SIMILAR_OFF = (
+    "Similar tasks are not on for this organization yet. find_tasks searches "
+    "the tasks by their words."
+)
+#: The words of each match, for the model.
+_MATCH_WORDS = {
+    "exact": "the same source and reference",
+    "similar": "near in meaning",
+    "lexical": "shares the words",
+}
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def find_similar_tasks(
+    text: str = "",
+    task_id: str = "",
+    source: str = "",
+    source_ref: str = "",
+    limit: int = 5,
+) -> str:
+    """The tasks most like a report: "Is this a known bug?", "Was this
+    reported before?". Give text (a pasted report, or the subject and the
+    first lines of an email) or task_id (a full_id from an earlier tool
+    result, such as a task of the intake queue), not both. With text,
+    source and source_ref (for example "email" and the message id) find a
+    capture of the same message exactly. Each row gives the match (exact,
+    similar or lexical), a score from 0 to 1, and the number of reports of
+    that task. A closed task shows its status. It changes nothing, and it
+    rules no capture a duplicate."""
+    words = str(text or "").strip()[:SIMILAR_TEXT_CHARS]
+    params: dict[str, Any] = {"limit": max(1, min(int(limit or 5), SIMILAR_LIMIT_MAX))}
+    if str(task_id or "").strip():
+        params["task_id"] = uuid_of(task_id, "task_id")
+    if words:
+        params["q"] = words
+    if str(source or "").strip():
+        params["source"] = str(source).strip()
+    if str(source_ref or "").strip():
+        params["source_ref"] = str(source_ref).strip()
+    if "q" not in params and "task_id" not in params:
+        return "Give the text of the report, or the task_id of a capture."
+    try:
+        payload = await get("/projects/search/similar", params) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404 and getattr(exc, "detail", "") == SIMILAR_OFF_DETAIL:
+            return SIMILAR_OFF
+        raise
+    rows = [r for r in payload.get("rows") or [] if isinstance(r, dict)]
+    if not rows:
+        return "No task is like this report. It may be new."
+    out = [legend(), f"Tasks like this report, best first ({len(rows)}):"]
+    for row in rows:
+        project = row.get("project") or {}
+        status = row.get("status") or {}
+        number = row.get("number")
+        reporters = int(row.get("reporters") or 1)
+        out.append(
+            f"- #{number if number is not None else '?'} {data(row.get('title'))}"
+            f" · {row.get('match')} ({_MATCH_WORDS.get(str(row.get('match')), '')})"
+            f" · score {row.get('score')}"
+            f" · status {data(status.get('name'))} · {status.get('category')}"
+            f" · in {data(project.get('name'))}"
+            f" · {reporters} report{'s' if reporters != 1 else ''}"
+        )
+        out.append(f"  full_id: {row.get('task_id')}")
     return "\n".join(out)
 
 
