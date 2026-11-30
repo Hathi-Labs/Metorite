@@ -126,6 +126,11 @@ _JOB_REASON = (
     "A job is an external job of an open run, such as CI or the merge queue. Only a "
     "signed agent reports one, through its hook (SW-116). The chat runs no job."
 )
+#: WS-SF SF-9.
+_STAGE_TIMES_REASON = (
+    "The stage entry times of a project scope feed the flow figures of the Agents map "
+    "(SF-9, AMR-14). No chat tool reads them yet."
+)
 #: Per-client UI state and board order. The browser owns these.
 _UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no view to keep."
 #: The day planner belongs to the Calendar app and the Tasks assistant
@@ -502,6 +507,9 @@ MANIFEST: tuple[Route, ...] = (
     Route("GET", "/projects/analytics/load", "analytics_load", "A"),
     Route("GET", "/projects/analytics/throughput", "analytics_throughput", "A"),
     Route("GET", "/projects/analytics/finished", "analytics_finished", "A"),
+    # WS-SF SF-9 (software_factory.md §5.2): the stage entry times of a project
+    # scope, dark behind AGENT_MAP_ORGS. The Agents map reads it (AMR-14).
+    Route("GET", "/projects/analytics/stage-times", "", "X", _STAGE_TIMES_REASON),
     Route("GET", "/projects/analytics/outlook", "analytics_outlook", "A"),
     # S7a — capacity (analytics_capacity.py). The HR tier is the route's.
     Route("GET", "/projects/analytics/capacity", "team_capacity", "A"),

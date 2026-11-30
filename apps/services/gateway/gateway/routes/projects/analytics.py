@@ -52,6 +52,7 @@ from gateway.routes.projects.core import (
     COMPLETED_CATEGORY,
     REPORTABLE_STATUSES,
     STARTED_CATEGORY,
+    Page,
     _tenant_session,
     load_visible_project,
     reader_day_start,
@@ -75,6 +76,7 @@ from gateway.routes.projects.report_scope import (
     subject_params,
     with_subject,
 )
+from gateway.routes.projects.work_stage import task_stage_times
 from gateway.routes.tasks.core import can_read_hr_fields
 from gateway.work_schedule import (
     load_policy,
@@ -1681,6 +1683,52 @@ def history_where(scope_sql: str, vis: Any) -> str:
         f" AND ({task_visibility_clause(vis, 't')})"
         f" AND ({triage_exclusion_clause('t')})"
     )
+
+
+@router.get("/analytics/stage-times")
+async def stage_times_of_tasks(
+    project_id: str | None = None,
+    include_subtree: bool = True,
+    page: Page = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """WS-SF SF-9 (``software_factory.md`` §5.2). When each task of a scope
+    entered and passed each stage of SW-119, derived at read time. It stores
+    nothing. With no ``project_id``, the scope is the portfolio of the caller,
+    as for each read of this module.
+
+    The scope is the one of Throughput (:func:`history_where`): the node and
+    its subtree, the visibility of the caller (D12), no triage, and archived
+    tasks too. The newest task comes first. ``work_stage.stage_times`` owns the
+    rules of each time.
+
+    Dark: while ``AGENT_MAP_ORGS`` leaves out the caller's organization, the
+    answer is 404 before any read. The org comes from the session (R5)."""
+    from gateway.routes.projects.agent_summary import agent_map_allowed
+
+    if not agent_map_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        where = history_where(await scope_clause(db, vis, project_id, include_subtree), vis)
+        params: dict[str, Any] = {**vis.params, **scope_params(project_id)}
+        total = (await db.execute(
+            text(f"SELECT count(*) FROM pm_tasks t WHERE {where}"), params)).scalar()
+        ids = [str(r.id) for r in (await db.execute(
+            text(f"SELECT t.id FROM pm_tasks t WHERE {where}"
+                 " ORDER BY t.created_at DESC, t.id LIMIT :limit OFFSET :offset"),
+            {**params, "limit": page.page_size,
+             "offset": (page.page - 1) * page.page_size},
+        )).fetchall()]
+        times = await task_stage_times(db, ids)
+    return {
+        "project_id": project_id,
+        "include_subtree": include_subtree,
+        "total": int(total or 0),
+        "page": page.page,
+        "page_size": page.page_size,
+        "rows": [{"task_id": t, "stages": times.get(t, [])} for t in ids],
+    }
 
 
 @router.get("/analytics/throughput")

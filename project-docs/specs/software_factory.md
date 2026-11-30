@@ -12,6 +12,9 @@ else in §3 to §8 is built.
 triage verdict in the shared findings store (§3.3b). Its build waits for PR
 3115 (SF-3) to merge.
 
+**SF-9 (task 4317) is BUILT, behind `AGENT_MAP_ORGS` (§5.2, 2026-11-30).** It
+derives the stage times at read time and adds no table.
+
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
 (software factory)") and the corrections (`1b47c079`).
@@ -745,14 +748,77 @@ proposal under WS-ORD.
 
 ### 5.2 Stage entry times (SF-9, task 4317)
 
-For each task, the time it entered each stage of the SW-119 order. The builder
-picks one of two ways, and names it in the PR:
-- **Record it.** The write half of SW-71 (`report_stage`, `pm_task_stages`).
-  This adds an expand-only migration, so the slice is HIGH.
-- **Derive it at read time** from the run, reference, status and release
-  timestamps that exist. An R8 test proves each stage.
+For each task, the time it entered and passed each stage of the SW-119 order.
 
-There is one stage order. It is the one in `routes/projects/work_stage.py`.
+**The one order** is the nine stages of `work_stage.STAGES`: audit, build,
+verify, review, preview, ci, merge, release and live. Intake, triage and watch
+are not stages. AMR-13 owns those stations.
+
+**Derive only.** No table and no migration. metorite-78 decided this on
+2026-11-29. A table would hold report times only, and `pm_task_stages` stays
+with SW-71 (task 1917). Gate: AGENT-SAFE, STANDARD.
+
+**The read.**
+`GET /projects/analytics/stage-times?project_id=&include_subtree=true`
+
+- With no `project_id`, the scope is the portfolio of the caller, as for each
+  read of `analytics.py`. The list is paged (`page`, `page_size`).
+- The scope is the one of Throughput (`analytics.history_where`): the subtree,
+  the visibility of the caller (D12), no triage, and archived tasks too. The
+  newest task comes first.
+- `AGENT_MAP_ORGS` guards it. Where the flag is off, the answer is 404. A
+  project that the caller cannot read gives 404. Production holds `*` (§1), so
+  the read is live at release.
+- The answer is `{project_id, include_subtree, total, page, page_size, rows}`.
+  Each row is `{task_id, stages}`, with the nine stages in order.
+- Each stage holds `entered_at`, `entered_basis`, `entered_reason`,
+  `passed_at`, `passed_basis` and `passed_reason`. For each time, exactly one
+  of the time and the reason is null. The basis is set with the time.
+
+**The basis.** `record` is a time that Metorite, GitHub or the release workflow
+wrote about the fact. `claim` is the time of a record that an agent reported.
+
+**The reasons** are fixed words: `not tracked yet`, `no release record`,
+`no record`, `claim only` and `no event time`.
+
+| Stage | Entry | Pass |
+|---|---|---|
+| audit, preview | `not tracked yet` | `not tracked yet` |
+| build | The first start of a run of the task (`record`) | The first link of a pull request that is not closed (`record`) |
+| verify | The first verifier sub-agent (`claim`) | `claim only` |
+| review | The first reviewer sub-agent or review job (`claim`) | `claim only` |
+| ci | The first `github_action` or `ci_local` job (`claim`) | `no event time` when GitHub says the checks pass, else `no record` |
+| merge | The first `merge_queue` job (`claim`) | The first `merged_at` (`record`). `no event time` when a merged reference holds none |
+| release | `no record` | `released_at` of the release record (`record`), else `no release record` |
+| live | `no record` | `live_at` of that record (`record`) |
+
+The rules:
+
+- Only a GitHub record or the release record passes a stage, as in SW-119.
+- An entry that is later than the pass reads null, `no record`.
+- The read never uses `updated_at`, `checks_fetched_at`, `landing_at` or the
+  `since` of SW-119. Each one can be written again later.
+- The earliest record counts, so the read has no newest-first cap.
+- The time of build pass is the time of the link in Metorite, not the time that
+  GitHub opened the pull request.
+- Only the GitHub App path writes `merged_at`. With no App, merge pass reads
+  `no event time`.
+
+**AMR-14 and AMR-15 use `record` times only for a flow figure.** A `claim` time
+shows as a claim, never as a proved time.
+
+**Fences.** `test_stage_times_r8.py` (R8) and
+`test_no_arm_of_the_read_filters_on_display_data` in `test_work_stage.py`.
+
+**Verify.**
+
+```bash
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_stage_times_r8.py \
+  tests/unit/test_work_stage.py tests/unit/test_work_stage_r8.py \
+  tests/unit/test_agent_label_fence.py tests/unit/test_projects_chat_coverage.py \
+  tests/unit/test_projects_door_coverage.py
+```
 
 ### 5.3 The review-round record (SF-10, task 4318)
 
@@ -1117,7 +1183,7 @@ the gaps as "not found", not "does not exist".
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-8 | F2 | Write-back to the issue | HIGH | 4315 |
-| SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
+| SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record | STANDARD | 4318 |
 | SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
@@ -1161,6 +1227,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
+| A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds at SF-3b |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds at SF-3b |
