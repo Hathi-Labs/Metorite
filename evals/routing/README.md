@@ -103,7 +103,7 @@ harness turns on the guide tools (WS-OB GD-7), so the persona also carries
 | `projects-assistant` | P1 to P4, T1 to T4 | Projects, My Day, My Tasks, Calendar and CRM |
 | `email-assistant` | E1 to E4 | My Email, Projects and CRM |
 | `crm-assistant` | C1 to C4 | CRM, My Email and Projects |
-| `whatsapp-assistant` | W1 to W3 | My WhatsApp and My Email |
+| `whatsapp-assistant` | W1 to W3 | My Day and My Email |
 | `apis-config` | I1 | Integrations |
 | `app-builder` | B1 | Chat |
 | The orchestrator itself | N1 to N3 | Chat, My Day and People |
@@ -197,11 +197,11 @@ the specialist's gate.
 
 ## Findings of the build
 
-- **No live pane names `whatsapp-assistant`.** My WhatsApp is live, and its
-  pane in `nav.ts` has no `agent`. So when the orchestrator calls
-  `whatsapp-assistant`, the page does not move to My WhatsApp. `apis-config`
-  has no pane with an agent either, and App Workshop is a preview pane. The
-  runner prints this note.
+- **No live pane names `whatsapp-assistant`.** My WhatsApp is a preview pane
+  since 2026-11-30 (D241.14, QW-4), and it has no `agent` in `nav.ts`. So when
+  the orchestrator calls `whatsapp-assistant`, the page does not move.
+  `apis-config` has no pane with an agent either, and App Workshop is a preview
+  pane. The runner prints this note.
 - **FIXED by #978: the orchestrator's instructions named one customer.**
   `_PULL_INSTRUCTIONS` no longer names a tenant, and
   `tests/unit/test_no_tenant_name_in_prompts.py` fences every shared prompt.

@@ -416,3 +416,30 @@ async def test_a_restart_never_seeds_a_second_pass_on_one_day(monkeypatch) -> No
     assert made == ["graph_connections:2026-11-29"]
     await gc.seed("org", datetime(2026, 11, 29, 20, 59, tzinfo=UTC))
     assert len(made) == 1, "no seed before the hour"
+
+
+# ── KG-21: the tax id of a Books customer ────────────────────────────────────
+
+
+def test_the_gstin_of_a_customer_is_a_key_only_with_the_tax_switch() -> None:
+    contact = _contact("1", email="a@acme.example", gst_no=" 27aapfu0939f1zv ")
+    _, off = gc.record_keys(contact, None)
+    assert not any(kind == "tax_id" for kind, _k in off)
+    _, on = gc.record_keys(contact, None, tax=True)
+    assert ("tax_id", "27AAPFU0939F1ZV") in on
+    # A placeholder, a wrong check character or no field gives no key.
+    for value in ("NA", "URD", "27AAPFU0939F1ZW", None, 27):
+        _, keys = gc.record_keys(_contact("2", gst_no=value), None, tax=True)
+        assert not any(kind == "tax_id" for kind, _k in keys), value
+
+
+async def test_the_pass_keeps_a_tax_id_only_on_the_keys_switch(monkeypatch) -> None:
+    from acb_common import get_settings
+
+    page = _page([_contact("1", gst_no="27AAPFU0939F1ZV")], False)
+    for listed, want in (("", []), ("*", [("tax_id", "27AAPFU0939F1ZV")])):
+        monkeypatch.setattr(get_settings(), "graph_keys_orgs", listed, raising=False)
+        seen = _pass_world(monkeypatch, [page])
+        await gc.run_pass("org", claim=object())
+        (triples,) = seen["writes"]
+        assert [(kind, key) for _s, kind, key in triples] == want, listed

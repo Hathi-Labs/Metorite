@@ -45,6 +45,14 @@ this same function for the ``content_hash`` of a finding.
 **The dedupe key** is ``align:<task_id>:<sha256 hex>``: 6 + 36 + 1 + 64 = 107
 characters, under the 200 of ``queue.DEDUPE_CHARS``, with no cut of the hash.
 A repeat of a live key answers the live job.
+
+**The triage verdict (WS-SF SF-3b).** :func:`enqueue_triage` is the second
+enqueue of this module, for the kind ``align.triage``
+(``gateway/align/triage.py``). Its gate is ``TRIAGE_VERDICT_ORGS``, the
+worker and the registered kind, and it reads no database. Its dedupe key is
+``triage:<task_id>:<hash>``, so it never meets the key of ``align.check``.
+``capture_intake`` and ``patch_task`` call it in the same savepoint form.
+Fence: ``tests/unit/test_alignment_findings.py``.
 """
 
 from __future__ import annotations
@@ -149,4 +157,75 @@ async def enqueue_check(
     except Exception as exc:
         # The class only. An error of the driver quotes the statement.
         _log.warning("align.enqueue_failed", task_id=str(task_id), error=type(exc).__name__)
+        return None
+
+
+# ── The triage verdict (WS-SF SF-3b, ``software_factory.md`` §3.3b) ─────────
+
+#: The job kind of the stored triage verdict. It is not :data:`KIND`: that kind
+#: is ALN-7's, and its dedupe key ``align:<task>:<hash>`` would collide.
+TRIAGE_KIND = "align.triage"
+
+_PENDING_INTAKE_SQL = (
+    "SELECT 1 FROM pm_intake WHERE task_id = CAST(:task_id AS uuid) AND status = 'pending'"
+)
+
+
+def triage_enabled(org: str | None) -> bool:
+    """True when a write of *org* may enqueue the triage job. No database work.
+
+    It needs the org on ``TRIAGE_VERDICT_ORGS``
+    (``flags.triage_verdict_allowed``), the worker on, and
+    :data:`TRIAGE_KIND` registered with the worker (``gateway.align.triage``).
+    The flag module is imported here, not at the top, because the package of
+    the routes imports this module."""
+    from gateway.routes.projects.flags import triage_verdict_allowed
+
+    if not org or not triage_verdict_allowed(org):
+        return False
+    if not worker_enabled():
+        return False
+    return TRIAGE_KIND in worker.kinds()
+
+
+def triage_dedupe_key(task_id: str, digest: str) -> str:
+    """``triage:<task_id>:<sha256 hex>``: 7 + 36 + 1 + 64 = 108 characters,
+    under the 200 of ``queue.DEDUPE_CHARS``."""
+    return f"triage:{task_id}:{digest}"
+
+
+async def enqueue_triage(
+    db: Any, task_id: str, org: str | None, *, row: Any, before: Any = None,
+    known_intake: bool = False,
+) -> queue.Enqueued | None:
+    """Queue one ``align.triage`` job of an intake item on the session *db*
+    of its write (SF-3b).
+
+    *row* is the task after the write, and *org* is the tenant that *db*
+    binds. Given *before*, nothing happens unless the checked text changed.
+    *known_intake* says that the caller just wrote the ``pending`` intake row
+    (``capture_intake``). Left False, this function reads that row, and only
+    after the gate passed, so a closed gate sends no SQL.
+
+    Answers the job, or None when the gate is closed, the text is the same,
+    the task is no pending intake item, or the enqueue failed. It never
+    raises an ``Exception``, and the session stays usable."""
+    if not triage_enabled(org):
+        return None
+    try:
+        if before is not None and _checked_text(before) == _checked_text(row):
+            return None
+        key = triage_dedupe_key(str(task_id), content_hash(row))
+        async with db.begin_nested():
+            if not known_intake:
+                found = (await db.execute(
+                    text(_PENDING_INTAKE_SQL), {"task_id": str(task_id)})).fetchone()
+                if found is None:
+                    return None
+            return await queue.enqueue(
+                db, TRIAGE_KIND, {"task_id": str(task_id)}, dedupe_key=key)
+    except Exception as exc:
+        # The class only. An error of the driver quotes the statement.
+        _log.warning("align.triage_enqueue_failed", task_id=str(task_id),
+                     error=type(exc).__name__)
         return None
