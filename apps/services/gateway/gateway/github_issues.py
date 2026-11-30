@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/software_factory.md`` §4.2.
 
 **This module is the one writer of ``pm_github_repos`` and
-``pm_github_issues``** (migration 546). The webhook
+``pm_github_issues``** (migration 555). The webhook
 (``routes/github/webhook.py``), the reconcile poll
 (``github_reconcile_loop.run_org``) and the opt-in routes
 (``routes/github/connect.py``) call it.
@@ -14,7 +14,9 @@ session. It calls GitHub never, and it opens no session.
 
 * It locks the repo row, then the task row, then the issue row. So two writers
   of one repo run one after the other, and a delete of a task cannot deadlock
-  with an apply.
+  with an apply. A hard delete of a PROJECT can still deadlock with an apply,
+  because the apply takes the project after the repo row. Postgres then aborts
+  one side, and a later read applies the issue.
 * **The claim.** ``INSERT … ON CONFLICT DO NOTHING`` on
   ``(organization_id, repo_id, issue_number)``, in the transaction that makes
   the task. A refused or a capped issue writes no row. So a row with no task
@@ -455,9 +457,10 @@ async def _create(
     await db.execute(text(_NAME_SQL), {"o": org, "r": key["r"], "name": full_name})
     _log.info("github.issues.created", repo_id=key["r"], number=issue.number,
               task_id=str(task.id))
+    # No title: an outsider writes it, and a published workflow reads this
+    # event as its trigger data.
     return IssueOutcome(org=org, word="created", events=[("pm.intake.captured", {
-        "task_id": str(task.id), "project_id": str(project.id),
-        "title": title, "source": SOURCE,
+        "task_id": str(task.id), "project_id": str(project.id), "source": SOURCE,
     })])
 
 

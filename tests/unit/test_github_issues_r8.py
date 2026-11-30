@@ -49,7 +49,7 @@ removed, the claim still holds and the test stays green.
   ``test_f7_a_project_the_caller_cannot_open_is_404``.
 * M10 ``capture_intake`` accepts the source ``github`` ->
   ``test_f2_a_request_cannot_send_the_github_source``.
-* M11 the 546 trigger of the repo table returns NEW with no check ->
+* M11 the 555 trigger of the repo table returns NEW with no check ->
   ``test_f3_the_database_refuses_a_row_of_another_org``.
 * M12 ``read_state`` drops the GitHub payer ->
   ``test_f4_the_vector_job_bills_the_admin_who_opted_in``.
@@ -555,9 +555,9 @@ def test_f2_an_opened_issue_makes_one_triage_task(world) -> None:
     (row,) = rows(w)
     assert (row.task_id, row.issue_number, row.state) == (task.id, 5, "open")
     assert stored(w).full_name == NAME_A
+    # The event holds ids and the source only. An outsider writes the title.
     assert w.events == [("pm.intake.captured", {
-        "task_id": str(task.id), "project_id": w.s.team["id"], "title": "T" * 500,
-        "source": "github"})]
+        "task_id": str(task.id), "project_id": w.s.team["id"], "source": "github"})]
 
 
 def test_f2_the_text_is_cleaned_and_an_empty_title_gets_words(world) -> None:

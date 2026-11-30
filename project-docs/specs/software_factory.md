@@ -861,6 +861,7 @@ who can open the intake project can read the issue text.
 - **Order.** An event older than the stored `updated_at` changes nothing. So a
   replay changes nothing, also when Redis is down.
 - **Events out.** Only a new task emits `pm.intake.captured`, after the commit.
+  The event holds the ids and the source, and no issue text.
 - **Not an error.** An intake project that cannot take a task makes the
   handler skip the issue with a log line. It does not answer 500.
 
@@ -904,7 +905,7 @@ and `routes/projects/task_vectors.py`, all in
 
 | Part | Where |
 |---|---|
-| The two tables, with FORCE RLS and a same-org trigger on each | `infra/postgres/546_pm_github_issues.sql`, and the four files of `infra/postgres/generated/` |
+| The two tables, with FORCE RLS and a same-org trigger on each | `infra/postgres/555_pm_github_issues.sql`, and the four files of `infra/postgres/generated/` |
 | The one writer of both tables, the one apply function, the reconcile pass and the GitHub reads | `gateway/github_issues.py` |
 | The one capture core | `gateway/routes/projects/intake.capture_task_in` |
 | The `issues` event | `gateway/routes/github/webhook.py` |

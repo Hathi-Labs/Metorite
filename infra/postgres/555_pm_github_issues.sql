@@ -1,5 +1,5 @@
 -- ============================================================================
--- 546_pm_github_issues.sql — GitHub issues on the board: one row for each
+-- 555_pm_github_issues.sql — GitHub issues on the board: one row for each
 -- repository of an organization, and one row for each issue.
 --
 -- What: two new tables.

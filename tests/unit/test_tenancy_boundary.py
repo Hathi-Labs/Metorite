@@ -190,7 +190,7 @@ EXPECTED_SCOPED = {
     # WS-MCP SW-72 (2026-11-29, task 4251): migration 538, the release record,
     # keyed at CREATE time, FORCE RLS.
     "pm_release_events",
-    # WS-SF SF-7 (task 4314): migration 546, the GitHub issues of a repo,
+    # WS-SF SF-7 (task 4314): migration 555, the GitHub issues of a repo,
     # keyed at CREATE time, FORCE RLS.
     "pm_github_repos", "pm_github_issues",
 }
