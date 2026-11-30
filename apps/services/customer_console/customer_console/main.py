@@ -196,6 +196,7 @@ from customer_console.router import (
     usage_from_response,
 )
 from customer_console.seats import CORE_PLAN_SLUG, decide_assignment, seat_counts
+from customer_console.voice_language import clean_hint, detected_code, whisper_language
 from customer_console.wav import wav_seconds
 
 _log = logging.getLogger("platform.router")
@@ -10879,6 +10880,7 @@ def _transcribe_kwargs(
     filename: str,
     org_id: str | None,
     request_id: str,
+    language: str | None = None,
 ) -> dict[str, Any]:
     """The outgoing call for one transcribe step. ALLOWLIST.
 
@@ -10904,6 +10906,7 @@ def _transcribe_kwargs(
                 # Log context for the handler's alarms. Never sent.
                 organization_id=org_id,
                 request_id=request_id,
+                language=language,
             ),
         }
     out: dict[str, Any] = {
@@ -10924,6 +10927,11 @@ def _transcribe_kwargs(
     }
     if cred.api_base:
         out["api_base"] = cred.api_base
+    # VLANG-2: a litellm or Whisper step takes ``language`` (``hi``). The hint
+    # was checked against the closed list, so the vendor never sees free text.
+    whisper = whisper_language(language)
+    if whisper:
+        out["language"] = whisper
     return out
 
 
@@ -10967,6 +10975,7 @@ def audio_transcriptions(
     model: Annotated[str, Form()],
     stream: Annotated[str | None, Form()] = None,
     client_ref: Annotated[str | None, Form()] = None,
+    language: Annotated[str | None, Form()] = None,
 ) -> dict[str, Any]:
     """Transcribe one audio file, gate it, and charge it per minute.
 
@@ -11005,11 +11014,20 @@ def audio_transcriptions(
     step gets a typed payload and calls Sarvam. A clip that is not WAV skips
     that step, and with no step left the door answers 415 with no usage row.
 
+    🔴 **VLANG-2 and VLANG-3 (task 4554, 4555).** The optional form field
+    ``language`` holds the member's voice language (``voice_language``). A
+    value off the closed list is ignored. Each vendor maps it to its own
+    parameters (``voice_language.py``). A request that carries the field gets
+    the extra answer keys ``language`` (the code that the vendor detected) and
+    ``vendor`` (the credential prefix of the step that served), each only when
+    known. A request with no field gets ``{"text": ...}`` and nothing else.
+
     Declared ``def`` for the reason the module docstring gives — the engine is
     synchronous, and the provider coroutine is driven with ``asyncio.run``
     inside the threadpool worker.
     """
     org_id = caller.organization_id
+    hint = clean_hint(language)
 
     # Read once. Every failover step re-sends the same bytes, and a file
     # object is consumed by the first attempt that reads it.
@@ -11118,6 +11136,7 @@ def audio_transcriptions(
             filename=filename,
             org_id=org_id,
             request_id=request_id,
+            language=hint,
         )
 
     def _byok_served(step: ResolvedTier) -> bool:
@@ -11171,7 +11190,30 @@ def audio_transcriptions(
     # 📌 The caller reads a transcript, never the verbose body the meter
     # asked for. One field, so the meter's choice of `response_format` stays
     # invisible from outside (clause 3).
-    return {"text": _transcript_of(response)}
+    answer: dict[str, Any] = {"text": _transcript_of(response)}
+    if language is None:
+        return answer
+    # VLANG-3: the caller that sent the hint also gets the detected code and
+    # the vendor. No transcript text goes in the log line.
+    detected = detected_code(
+        response.get("language") if isinstance(response, dict)
+        else getattr(response, "language", None)
+    )
+    vendor = resolved.model.split("/", 1)[0]
+    _log.info(
+        "console.transcribe.language",
+        extra={
+            "lang_hint": hint or "auto",
+            "lang_detected": detected,
+            "vendor": vendor,
+            "router_org": org_id,
+            "router_request": request_id,
+        },
+    )
+    if detected:
+        answer["language"] = detected
+    answer["vendor"] = vendor
+    return answer
 
 
 # ── H-46: the image endpoint and the speak endpoint (§6A.10c) ───────────────

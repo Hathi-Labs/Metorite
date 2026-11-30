@@ -208,6 +208,22 @@ _CLEAN = {"learning": _clean_learning, "address": _clean_address, "style": _clea
 #: The keys that only Settings writes: a chat write of one is a 422.
 SETTINGS_ONLY_KEYS = frozenset({"learning", "apps"})
 
+#: The one preference of ``apps`` that a chat write may set (VLANG-1, task
+#: 4553): ``apps.chat.voice_language``. The member says "set my voice language
+#: to Hindi", and ``profile_set`` writes it. Every other key of ``apps`` stays
+#: a Settings act, and so does a write of more than this one key.
+CHAT_APP_KEYS = frozenset({("chat", "voice_language")})
+
+
+def _chat_may_set_apps(value: Any) -> bool:
+    """True when *value* (``{<app>: {<key>: ...}}``) holds ONLY keys of
+    :data:`CHAT_APP_KEYS`. :func:`clean_app_prefs` already checked its shape."""
+    if not isinstance(value, dict) or len(value) != 1:
+        return False
+    ((app, prefs),) = value.items()
+    return isinstance(prefs, dict) and bool(prefs) and all(
+        (app, key) in CHAT_APP_KEYS for key in prefs)
+
 
 class ProfilePut(BaseModel):
     """What ``PUT /auth/me/assistant-profile`` accepts: one key, its value."""
@@ -1092,7 +1108,8 @@ async def put_assistant_profile(
 ) -> dict[str, Any]:
     """Save one key. Every other key of the column stays. A chat write
     cannot set ``learning`` or ``apps``, which only the member sets in
-    Settings. A PUT of ``apps`` merges the keys of its one app into the
+    Settings. The one exception is ``apps.chat.voice_language``
+    (:data:`CHAT_APP_KEYS`). A PUT of ``apps`` merges the keys of its one app into the
     row that the brief reads (the row rule, ``APP_ROW_SQL_TEMPLATE``), and
     its answer carries ``apps`` as the GET does."""
     uid = _member(user)
@@ -1103,7 +1120,8 @@ async def put_assistant_profile(
         # PZ-43: off for this org, so the member cannot SET it. A write that
         # only clears stays open, so a saved value can still be deleted (§7).
         raise _refuse("celebrations are not on for your organization")
-    if via is not None and put.key in SETTINGS_ONLY_KEYS:
+    if via is not None and put.key in SETTINGS_ONLY_KEYS and not (
+            put.key == "apps" and _chat_may_set_apps(put.value)):
         raise _refuse(f"{put.key} is set in Settings, not from the chat")
     params = {"pkey": put.key, "pval": json.dumps(put.value)}
     new, merge, where = _NEW_KEY, _MERGE_KEY, ""
@@ -1111,10 +1129,13 @@ async def put_assistant_profile(
         (params["app"],) = put.value
         new, merge = _NEW_APP, _MERGE_APP
     if via is not None:
-        params["last"] = _last({"op": "put", "key": put.key, "after": put.value})
-        new = _with_last(_NEW_KEY, _PUT_LAST_NEW)
-        merge = _with_last(_MERGE_KEY, _PUT_LAST_MERGE)
         where = _LEARNING_NOT_OFF
+        if put.key != "apps":
+            # A chat write of ``apps`` (the voice language) records no undo:
+            # it merges into ``apps.<app>`` and leaves ``last_change`` alone.
+            params["last"] = _last({"op": "put", "key": put.key, "after": put.value})
+            new = _with_last(_NEW_KEY, _PUT_LAST_NEW)
+            merge = _with_last(_MERGE_KEY, _PUT_LAST_MERGE)
 
     async def _run(db: Any) -> Any:
         await _learning_gate(db, uid, via)
