@@ -78,6 +78,7 @@ import {
   type Side,
   bearingOf,
   closeRuns,
+  crossedBoxes,
   curvePoints,
   endsFit,
   headBox,
@@ -291,6 +292,11 @@ export interface GraphOptions extends PlanOptions {
   rail?: RailInput | null;
   /** AMR-7: the whole map. Absent: the bounded map of AMR-5. */
   whole?: WholeInput | null;
+  /**
+   * AMR-5c: false lays out the whole map with no trunk, as it drew before
+   * AMR-5c. The fence compares each map with this layout. Absent: true.
+   */
+  trunks?: boolean;
 }
 
 export interface RailInput {
@@ -1213,8 +1219,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   if (path) graph.matches = [...path.matches].filter((id) => own.has(id)).map(sessionNodeId);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (const edge of edges) edge.side = byId.get(edge.to)!.x <= byId.get(edge.from)!.x;
-  routeCards(graph, u);
-  placeLabels(graph, u);
+  routeAndLabel(graph, u, options.trunks !== false);
   return graph;
 }
 
@@ -1250,7 +1255,7 @@ const kindKey = (edge: GraphEdge): string => lineLabel(edge.line) ?? `:${edge.ki
 /** AMR-12: a map with at most this many routed lines tries the order of the routes again. */
 const RETRY_LINES = 120;
 
-function routeCards(graph: Graph, u: number): void {
+function routeCards(graph: Graph, u: number, banned: ReadonlySet<string> | null, dry = false): TrunkMark[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const isCard = (n: GraphNode | undefined): n is GraphNode => n !== undefined && (n.kind === "session" || n.kind === "orch");
   // The boxes a route keeps out of: every node, and the head band of each frame.
@@ -1299,8 +1304,10 @@ function routeCards(graph: Graph, u: number): void {
     const zero = { x: 0, y: 0 };
     lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false });
   }
-  if (lines.length === 0) return;
-  markTrunks(lines, nearBlocks, u);
+  if (lines.length === 0) return [];
+  const marks = banned ? markTrunks(lines, nearBlocks, u, banned) : [];
+  // AMR-5c: a dry call only says which trunks would form.
+  if (dry) return marks;
   const solve = () => {
     for (const l of lines) {
       if (l.looped) ({ from: l.from, to: l.to } = { from: "left", to: "left" });
@@ -1409,9 +1416,10 @@ function routeCards(graph: Graph, u: number): void {
       if (!l.trunk) continue;
       l.edge.route = { from: l.from, to: l.to, points: trunkPoints(l.start, l.trunk.x, l.end), trunk: l.trunk };
       const own = routeRuns(l.edge.route.points, groupOf(l));
-      // A second copy of the upright run, to its left, so another line keeps clear of the trunk.
+      // A copy of the upright run on each side, so another line keeps the berth on both sides of the trunk.
       const berth = (TRUNK_BERTH - LANE) * u;
-      const beside = own.filter((r) => Math.abs(r.a.x - r.b.x) < 0.01).map((r) => ({ ...r, a: { x: r.a.x - berth, y: r.a.y }, b: { x: r.b.x - berth, y: r.b.y } }));
+      const upright = own.filter((r) => Math.abs(r.a.x - r.b.x) < 0.01);
+      const beside = [-berth, berth].flatMap((dx) => upright.map((r) => ({ ...r, a: { x: r.a.x + dx, y: r.a.y }, b: { x: r.b.x + dx, y: r.b.y } })));
       runs.push(...own, ...beside);
     }
     for (const l of ordered) {
@@ -1443,14 +1451,340 @@ function routeCards(graph: Graph, u: number): void {
     wasLooped = new Set(lines.filter((l) => l.looped));
     solve();
   }
+  return marks;
 }
 
 /**
- * AMR-5c: the room that another line keeps at the left of a trunk, so its
- * upright run never reads as part of the trunk. A full gap can still bring it
- * closer: the room is a cost of the router, not a wall.
+ * AMR-5c: the room that each other upright run keeps on both sides of a trunk,
+ * so it never reads as part of the trunk. In the router it is a cost, not a
+ * wall. `trunkFaults` makes it a wall: a trunk with another upright run inside
+ * its berth does not form.
  */
 export const TRUNK_BERTH = 3 * LANE;
+
+/** AMR-5c: a trunk that `markTrunks` formed: its source card, its upright run, and its lines. */
+interface TrunkMark {
+  from: string;
+  x: number;
+  top: number;
+  bottom: number;
+  ids: ReadonlySet<string>;
+}
+
+/** AMR-5c: the most layouts that `routeAndLabel` tries before it draws no trunk. */
+const TRUNK_ROUNDS = 6;
+
+/**
+ * AMR-5c (task 4162). Routes the lines and places the labels, with a trunk
+ * only where it is clean. It lays out the map with no trunk, as the map drew
+ * it before AMR-5c. It lays out the map with every trunk that can form, and
+ * `trunkFaults` names each source card whose trunks are not clean. Those cards
+ * draw no trunk in the next layout. When a layout has no fault, it is the map.
+ * After `TRUNK_ROUNDS` layouts with a fault, the map is the layout with no
+ * trunk. So a trunk never costs the map a label, a berth or a card crossing.
+ * A first guess from the layout with no trunk removes the trunks that cannot
+ * be clean before the second layout, so a busy map lays out twice, not three
+ * times. `trunks` false: the layout with no trunk, which the fence compares
+ * against.
+ */
+function routeAndLabel(graph: Graph, u: number, trunks: boolean): void {
+  const start = graph.edges.map((e) => ({ ...e }));
+  const layout = (banned: ReadonlySet<string> | null): GraphEdge[] => {
+    graph.edges = start.map((e) => ({ ...e }));
+    routeCards(graph, u, banned);
+    placeLabels(graph, u);
+    return graph.edges;
+  };
+  if (!trunks) {
+    layout(null);
+    return;
+  }
+  const banned = new Set<string>();
+  // A dry call names the trunks that can form, with no route.
+  const marks = routeCards({ ...graph, edges: start }, u, banned, true);
+  const plain = layout(null);
+  if (marks.length === 0) return;
+  const base = mapFacts({ ...graph, edges: plain }, u);
+  // A first guess, from the layout with no trunk. The other upright runs of a
+  // source that cross the height of its trunk must stand left of its berth,
+  // one LANE apart. When more of them stand there than that room holds, the
+  // trunk cannot be clean, so it does not form.
+  const inTrunk = new Set(marks.flatMap((m) => [...m.ids]));
+  const fromOf = new Map(plain.map((e) => [e.id, e.from]));
+  const uprights = uprightsOf(pathsOf({ ...graph, edges: plain })).filter((r) => !inTrunk.has(r.id));
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const m of marks) {
+    const s = byId.get(m.from)!;
+    const room = Math.floor((m.x - TRUNK_BERTH * u - (s.x + s.w + ROUTE.offset * u)) / (LANE * u)) + 1;
+    const own = new Set(uprights.filter((r) => fromOf.get(r.id) === m.from && Math.min(r.y1, m.bottom) - Math.max(r.y0, m.top) > 1).map((r) => r.id));
+    if (own.size > Math.max(0, room)) banned.add(m.from);
+  }
+  for (let round = 0; round < TRUNK_ROUNDS; round++) {
+    if (marks.every((m) => banned.has(m.from))) break;
+    const edges = layout(banned);
+    const bad = trunkFaults({ ...graph, edges }, base, u);
+    if (bad.size === 0) {
+      graph.edges = edges;
+      return;
+    }
+    for (const id of bad) banned.add(id);
+  }
+  graph.edges = plain;
+}
+
+/** AMR-5c. The facts of a map that a trunk must not make worse. */
+interface MapFacts {
+  /** Each line that a label names, by edge id, with the box of that label. */
+  named: Map<string, Box>;
+  /** The lines whose label lies on a line that it does not name. */
+  onLine: Set<string>;
+  /** By card id: how many lines that do not join the card cross it. */
+  crossed: Map<string, number>;
+}
+
+/**
+ * AMR-5c. Each line that a label names, with the box of that label. A label
+ * on a routed line names each line of its group ("reviews ×4"). A trunk label
+ * names each trunk of its source whose text it holds, so one combined label
+ * names the lines of each of those trunks.
+ */
+export function namedLines(graph: Pick<Graph, "edges">): Map<string, Box> {
+  const groupOf = (e: GraphEdge) => `${e.to}|${e.route?.to}|${kindKey(e)}`;
+  const members = new Map<string, GraphEdge[]>();
+  const trunks = new Map<string, GraphEdge[]>();
+  for (const e of graph.edges) {
+    if (e.route?.trunk) trunks.set(e.route.trunk.key, [...(trunks.get(e.route.trunk.key) ?? []), e]);
+    else if (e.route && lineLabel(e.line)) members.set(groupOf(e), [...(members.get(groupOf(e)) ?? []), e]);
+  }
+  const out = new Map<string, Box>();
+  for (const e of graph.edges) {
+    if (!e.label) continue;
+    const { x, y, w, h } = e.label;
+    const box = { x, y, w, h };
+    let list: GraphEdge[];
+    if (e.route?.trunk) {
+      const parts = new Set(e.label.text.split(", "));
+      list = [...trunks.values()].filter((t) => t[0].from === e.from && parts.has(`${lineLabel(t[0].line)} ×${t.length}`)).flat();
+    } else list = e.route ? (members.get(groupOf(e)) ?? [e]) : [e];
+    for (const m of list) out.set(m.id, box);
+  }
+  return out;
+}
+
+const isCardNode = (n: GraphNode): boolean => n.kind === "session" || n.kind === "orch" || n.kind === "context";
+
+/** AMR-5c. The path of each line of the map, as the view draws it. */
+function pathsOf(graph: Graph): Map<GraphEdge, Pt[]> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const out = new Map<GraphEdge, Pt[]>();
+  for (const e of graph.edges) {
+    const from = byId.get(e.from);
+    const to = byId.get(e.to);
+    if (from && to) out.set(e, linePath(e, from, to));
+  }
+  return out;
+}
+
+const boundsOf = (points: readonly Pt[]): Box => {
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+};
+
+/** The boxes of the legs of a path, `pad` wider on each side. */
+const legBoxes = (points: readonly Pt[], pad: number): Box[] =>
+  cleanRuns(points).map(([a, b]) => ({ x: Math.min(a.x, b.x) - pad, y: Math.min(a.y, b.y) - pad, w: Math.abs(a.x - b.x) + 2 * pad, h: Math.abs(a.y - b.y) + 2 * pad }));
+
+/** AMR-5c. The facts of a laid-out map: its named lines, the labels on a line, and the card crossings. */
+function mapFacts(graph: Graph, u: number): MapFacts {
+  const paths = pathsOf(graph);
+  const named = namedLines(graph);
+  const onLine = new Set<string>();
+  const pad = 2 * u;
+  const legs = [...paths].map(([e, p]) => ({ id: e.id, boxes: legBoxes(p, pad) }));
+  for (const [box, ids] of labelsOf(named)) {
+    const own = new Set(ids);
+    if (legs.some((l) => !own.has(l.id) && l.boxes.some((k) => hits(box, k)))) for (const id of ids) onLine.add(id);
+  }
+  return { named, onLine, crossed: crossingsOf(graph, paths) };
+}
+
+/** By card id: how many lines that do not join the card cross it. */
+function crossingsOf(graph: Graph, paths: ReadonlyMap<GraphEdge, Pt[]>): Map<string, number> {
+  const cards = graph.nodes.filter(isCardNode);
+  const crossed = new Map<string, number>();
+  for (const [e, points] of paths) {
+    const b = boundsOf(points);
+    const near = cards.filter((n) => n.id !== e.from && n.id !== e.to && hits(b, n));
+    for (const id of crossedBoxes(points, near)) crossed.set(id, (crossed.get(id) ?? 0) + 1);
+  }
+  return crossed;
+}
+
+/** The upright runs of the paths of a map, by edge id. */
+function uprightsOf(paths: ReadonlyMap<GraphEdge, Pt[]>): Array<{ id: string; x: number; y0: number; y1: number }> {
+  return [...paths].flatMap(([e, p]) =>
+    cleanRuns(p)
+      .filter(([a, b]) => Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) > 1)
+      .map(([a, b]) => ({ id: e.id, x: a.x, y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y) })),
+  );
+}
+
+/** Each label box of `named`, with the ids of the lines that it names. */
+function labelsOf(named: ReadonlyMap<string, Box>): Map<Box, string[]> {
+  const out = new Map<Box, string[]>();
+  for (const [id, box] of named) out.set(box, [...(out.get(box) ?? []), id]);
+  return out;
+}
+
+/** The point of a path nearest to `c`. */
+function nearestOn(points: readonly Pt[], c: Pt): Pt {
+  let best = points[0];
+  let least = Infinity;
+  for (const [a, b] of cleanRuns(points)) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = dx * dx + dy * dy;
+    const t = len === 0 ? 0 : Math.max(0, Math.min(1, ((c.x - a.x) * dx + (c.y - a.y) * dy) / len));
+    const p = { x: a.x + t * dx, y: a.y + t * dy };
+    const d = (p.x - c.x) ** 2 + (p.y - c.y) ** 2;
+    if (d < least) {
+      least = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+/** True when the segment from `c` to `p` passes through the straight leg from `a` to `b`. */
+function cutsLeg(c: Pt, p: Pt, a: Pt, b: Pt): boolean {
+  const eps = 0.01;
+  for (const [along, across] of [["x", "y"], ["y", "x"]] as const) {
+    // A leg at one `across` value: upright for "x", level for "y".
+    if (Math.abs(a[along] - b[along]) > eps) continue;
+    const at = a[along];
+    if ((c[along] - at) * (p[along] - at) >= 0) return false;
+    const t = (at - c[along]) / (p[along] - c[along]);
+    const v = c[across] + t * (p[across] - c[across]);
+    return v > Math.min(a[across], b[across]) + eps && v < Math.max(a[across], b[across]) - eps;
+  }
+  return false;
+}
+
+/**
+ * AMR-5c (task 4162). The source cards whose trunks are not clean, against
+ * `base`, the facts of the layout with no trunk. A trunk is clean when:
+ * - each trunk of a line kind has a label: its own, or one label for the trunks of its source;
+ * - no upright run of another line lies within `TRUNK_BERTH` of it, on either side;
+ * - each line that a label names in `base` has a label still;
+ * - no label lies on it, and its label lies on no node, label or line;
+ * - it stands between no label and the line that the label names;
+ * - no label lies on a line where its label in `base` did not;
+ * - no card has more lines across it than in `base`.
+ * A fault that no trunk owns (a label lost far away, a card crossed by another
+ * line) goes to the source whose trunks stand nearest to it.
+ */
+function trunkFaults(graph: Graph, base: MapFacts, u: number): Set<string> {
+  const bad = new Set<string>();
+  const paths = pathsOf(graph);
+  const named = namedLines(graph);
+  const pad = 2 * u;
+  const trunks = new Map<string, GraphEdge[]>();
+  for (const e of graph.edges) if (e.route?.trunk) trunks.set(e.route.trunk.key, [...(trunks.get(e.route.trunk.key) ?? []), e]);
+  const keyOf = new Map(graph.edges.map((e) => [e.id, e.route?.trunk?.key ?? null]));
+  const fromOf = new Map(graph.edges.map((e) => [e.id, e.from]));
+  // The room of each source: its trunks and their labels.
+  const room = new Map<string, Box>();
+  const grow = (id: string, b: Box) => {
+    const was = room.get(id);
+    if (!was) {
+      room.set(id, b);
+      return;
+    }
+    const x = Math.min(was.x, b.x);
+    const y = Math.min(was.y, b.y);
+    room.set(id, { x, y, w: Math.max(was.x + was.w, b.x + b.w) - x, h: Math.max(was.y + was.h, b.y + b.h) - y });
+  };
+  for (const list of trunks.values()) for (const e of list) grow(e.from, boundsOf(e.route!.points));
+  for (const e of graph.edges) if (e.route?.trunk && e.label) grow(e.from, e.label);
+  const gapTo = (a: Box, b: Box) => Math.hypot(Math.max(0, a.x - b.x - b.w, b.x - a.x - a.w), Math.max(0, a.y - b.y - b.h, b.y - a.y - a.h));
+  const nearest = (b: Box): string => {
+    let best = "";
+    let least = Infinity;
+    for (const [id, r] of room) {
+      const d = gapTo(b, r);
+      if (d < least) {
+        least = d;
+        best = id;
+      }
+    }
+    return best;
+  };
+  // 1. A trunk of a line kind with no label.
+  for (const list of trunks.values()) if (lineLabel(list[0].line) && list.some((e) => !named.has(e.id))) bad.add(list[0].from);
+  // 2. Another upright run within the berth, on either side.
+  const uprights = uprightsOf(paths).map((r) => ({ ...r, key: keyOf.get(r.id) }));
+  for (const [key, list] of trunks) {
+    const { x } = list[0].route!.trunk!;
+    const ys = list.flatMap((e) => e.route!.points.filter((p) => Math.abs(p.x - x) < 0.01).map((p) => p.y));
+    const y0 = Math.min(...ys);
+    const y1 = Math.max(...ys);
+    const near = uprights.some((r) => r.key !== key && Math.abs(r.x - x) < TRUNK_BERTH * u - 0.01 && Math.min(r.y1, y1) - Math.max(r.y0, y0) > 1);
+    if (near) bad.add(list[0].from);
+  }
+  // 3. A line that loses its label.
+  for (const [id, box] of base.named) {
+    if (named.has(id)) continue;
+    bad.add(keyOf.get(id) ? fromOf.get(id)! : nearest(box));
+  }
+  // 4 to 6. The labels against the trunks.
+  const trunkLegs = [...trunks].flatMap(([key, list]) => list.flatMap((e) => cleanRuns(e.route!.points).map(([a, b]) => ({ key, from: e.from, a, b }))));
+  const legs = [...paths].map(([e, p]) => ({ id: e.id, boxes: legBoxes(p, pad) }));
+  const boxes = [...labelsOf(named).keys()];
+  for (const [box, ids] of labelsOf(named)) {
+    const keys = new Set(ids.map((id) => keyOf.get(id)));
+    const own = new Set(ids);
+    const isTrunkLabel = ids.some((id) => keyOf.get(id));
+    for (const t of trunkLegs) {
+      if (keys.has(t.key)) continue;
+      if (legBoxes([t.a, t.b], pad).some((k) => hits(box, k))) bad.add(t.from);
+    }
+    if (isTrunkLabel) {
+      const lost = graph.nodes.some((n) => hits(box, n)) || boxes.some((o) => o !== box && hits(box, o)) || legs.some((l) => l.boxes.some((k) => hits(box, k)));
+      if (lost) bad.add(fromOf.get(ids[0])!);
+    } else if (ids.some((id) => !base.onLine.has(id)) && legs.some((l) => !own.has(l.id) && l.boxes.some((k) => hits(box, k)))) {
+      bad.add(nearest(box));
+    }
+    // The nearest point of its lines: no trunk of another kind stands between.
+    const c = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+    let p: Pt | null = null;
+    let least = Infinity;
+    for (const e of graph.edges) {
+      if (!own.has(e.id)) continue;
+      const path = paths.get(e);
+      if (!path) continue;
+      const q = nearestOn(path, c);
+      const d = (q.x - c.x) ** 2 + (q.y - c.y) ** 2;
+      if (d < least) {
+        least = d;
+        p = q;
+      }
+    }
+    if (p) for (const t of trunkLegs) if (!keys.has(t.key) && cutsLeg(c, p, t.a, t.b)) bad.add(t.from);
+  }
+  // 7. A card with more lines across it.
+  const now = crossingsOf(graph, paths);
+  for (const n of graph.nodes) {
+    if ((now.get(n.id) ?? 0) <= (base.crossed.get(n.id) ?? 0)) continue;
+    const by = [...trunks.values()].filter((list) => list.some((e) => e.from !== n.id && e.to !== n.id && crossedBoxes(e.route!.points, [n]).length > 0));
+    if (by.length > 0) for (const list of by) bad.add(list[0].from);
+    else bad.add(nearest(n));
+  }
+  bad.delete("");
+  return bad;
+}
 
 /**
  * AMR-5c. Gives each branch of a trunk the part that it draws, so the shared
@@ -1495,19 +1829,23 @@ const trunkPoints = (start: Pt, x: number, end: Pt): Pt[] => cleanPoints([start,
  * agents at its right. A line that waits keeps its own dashed route.
  *
  * The trunk stands one `ROUTE.offset` before the nearest of those cards, so the
- * branches are short. A second trunk over the same height stands one `LANE`
- * to the left. A branch that would cross a card, or come within `CLEAR` of one,
- * leaves the trunk and routes on its own, as does a trunk of one line.
+ * branches are short. A second trunk over the same height stands one
+ * `TRUNK_BERTH` to the left. A branch that would cross a card, or come within
+ * `CLEAR` of one, leaves the trunk and routes on its own, as does a trunk of
+ * one line. A source in `banned` forms no trunk (`routeAndLabel`).
  */
 function markTrunks(
   lines: Array<{ edge: GraphEdge; s: GraphNode; t: GraphNode; trunk?: { key: string; x: number } }>,
   nearBlocks: (a: GraphNode, b: GraphNode) => Block[],
   u: number,
-): void {
+  banned: ReadonlySet<string>,
+): TrunkMark[] {
+  const marks: TrunkMark[] = [];
   type Branch = (typeof lines)[number];
   const found = new Map<string, Branch[]>();
   for (const l of lines) {
     if (l.s.kind !== "orch" && l.s.kind !== "context") continue;
+    if (banned.has(l.s.id)) continue;
     if (l.t.kind !== "session" || isActive(l.t.session)) continue;
     if (l.edge.down || l.edge.waits || bearingOf(l.s, l.t) !== "right") continue;
     const key = `${l.s.id}|${kindKey(l.edge)}`;
@@ -1523,7 +1861,8 @@ function markTrunks(
     const top = Math.min(...ys);
     const bottom = Math.max(...ys);
     let x = Math.min(...group.map((l) => l.t.x)) - ROUTE.offset * u;
-    while (placed.some((o) => Math.abs(o.x - x) < LANE * u && top < o.bottom + LANE * u && o.top < bottom + LANE * u)) x -= LANE * u;
+    const step = TRUNK_BERTH * u;
+    while (placed.some((o) => Math.abs(o.x - x) < step - 0.01 && top < o.bottom + LANE * u && o.top < bottom + LANE * u)) x -= step;
     if (x < group[0].s.x + group[0].s.w + ROUTE.offset * u) continue;
     const clear = group.filter((l) => {
       const points = trunkPoints({ x: l.s.x + l.s.w, y: middle(l.s) }, x, { x: l.t.x, y: middle(l.t) });
@@ -1534,7 +1873,9 @@ function markTrunks(
     if (clear.length < 2) continue;
     placed.push({ x, top, bottom });
     for (const l of clear) l.trunk = { key, x };
+    marks.push({ from: group[0].s.id, x, top, bottom, ids: new Set(clear.map((l) => l.edge.id)) });
   }
+  return marks;
 }
 
 /**
@@ -1623,7 +1964,8 @@ export function linePath(edge: GraphEdge, from: Box, to: Box): Pt[] {
  * So it never stands on or between the lines of another trunk. When one trunk
  * of a source has no such spot, one label that is true for all of them, such as
  * "hands off to ×5, reviews ×4", stands left of every trunk of that source. With
- * no spot for that either, a trunk with no spot of its own draws no label.
+ * no spot for that either, a trunk with no spot of its own has no label, so
+ * `trunkFaults` names its source and the trunk does not form.
  */
 function placeTrunkLabels(graph: Graph, byId: ReadonlyMap<string, GraphNode>, taken: Box[], u: number): void {
   const bySource = new Map<string, Map<string, GraphEdge[]>>();

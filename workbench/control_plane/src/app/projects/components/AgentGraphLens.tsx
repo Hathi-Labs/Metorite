@@ -115,6 +115,7 @@ import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
+import { roleChip } from "../lib/runRole";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
 import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, StatePill, WORK_LINE_CLASS, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
@@ -607,9 +608,14 @@ export function GraphCard({ data }: { data: NodeData }) {
                 )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-                {/* AMR-5c: with no wait to say, the foot says the state, so it is never empty. */}
-                {fact ? <CardFact session={s} nowMs={nowMs} inScope={data.reach} /> : <StatePill state={s.state} />}
-                <RoleChip role={s.role} />
+                {/* AMR-5c: with no wait to say, the foot says the state, so it is never empty. A role chip
+                    stays whole before "Working", so a working orchestrator with a role shows the chip only. */}
+                {fact ? (
+                  <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
+                ) : s.state === "working" && roleChip(s.role) ? null : (
+                  <StatePill state={s.state} />
+                )}
+                <RoleChip role={s.role} whole={!fact} />
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>

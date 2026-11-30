@@ -27,7 +27,7 @@
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
-**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border, and the idle lanes of one orchestrator draw as one trunk. The captures and the owner preview are open.**
+**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border. The idle lanes of one orchestrator draw as one trunk, but only where that trunk is clean (round 3). The captures and the owner preview are open.**
 
 **AMR-7 (task 4208, the whole Agents map, §3.12.13) is built, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds, the scale group and the phone outline are in. The visual review and the owner preview are open.**
 
@@ -932,19 +932,28 @@ This replaces some rules of 2026-11-26. They are the Board, Graph and List switc
 - **One chevron.** Each node that holds others folds and unfolds in place. There are no levels. A click on a node opens the details dock.
 - **The start rule.** A person with active work starts open. A person with none starts folded, as a card with the counts and one square for each agent. Under Active, the idle and done agents of an open person fold into one node, "N idle or done". A click opens it.
 - **The lines (G1).** A dispatch line always draws, between people too. It ends on what stands for a hidden agent: a state node, the "idle or done" node, a folded orchestrator or a person card. A plain line joins the scope, a person and an orchestrator to what each holds. The map draws no wait line and no "waits on" column.
-- **The trunk (AMR-5c, task 4162, metorite-78).** On the whole map, idle lanes of one orchestrator drew a thick bundle of lines. `markTrunks` in `layoutGraph` draws them as ONE trunk with short branches. This bullet wins over §3.12.13 and over §3.12.17 rules 5 and 6.
+- **The trunk (AMR-5c, task 4162, metorite-78).** On the whole map, idle lanes of one orchestrator drew a thick bundle of lines. `markTrunks` in `layoutGraph` draws them as ONE trunk with short branches, but only where the trunk is clean. This bullet wins over §3.12.13 and over §3.12.17 rules 5 and 6.
   - **The lines of a trunk.** Two or more lines of one kind, from one orchestrator card to Idle or Done agents at its right. A context card of G8 counts as an orchestrator card.
   - **The shape.** The lines leave the card at one point and share one upright run. The run stands 24 units before the nearest of those agents. Each branch turns in to its card.
   - **Drawn once.** At rest, only one line draws each part of a trunk (`route.trunk.draw`). So a trunk weighs the same as one idle line. A lit line draws its whole path.
-  - **One kind, one trunk.** Each kind of line gets its own trunk, so a label never names a wrong branch. A second trunk over the same height stands 8 units to the left.
+  - **One kind, one trunk.** Each kind of line gets its own trunk, so a label never names a wrong branch. A second trunk over the same height stands one berth, 24 units, to the left.
   - **The label.** A trunk of a SW-115 kind draws ONE label with a count, such as "hands off to ×12".
     - It stands left of its own upright run, beside it, on no card, no label and no line. It also keeps clear of the lines of each other trunk of that card.
-    - A trunk of that card can have no such spot. Then ONE label names each kind with its count, such as "hands off to ×5, reviews ×4". It stands left of every trunk of the card.
-    - With no spot for that label, a trunk with no spot of its own draws no label.
+    - A trunk of that card can have no such spot. Then ONE label names each kind with its count, such as "hands off to ×3, merges ×2". It stands left of every trunk of the card.
     - No other label lies on a trunk. A line beside a trunk can take a spot on its own run, left of the trunks.
   - **The other lines.** A lane that needs you, failed, works or waits keeps its own line, and that line routes around the trunk. So does a dashed line of a wait.
-  - **The berth.** Another line keeps its upright run 24 units left of a trunk, so it never reads as part of it. The router counts the berth as a cost, so a full gap can still bring a line closer.
+  - **The berth.** No other upright run stands within 24 units of a trunk, on either side, so it never reads as part of the trunk. The router counts the berth as a cost on both sides. The clean rule makes it a wall.
   - **No crossing.** A branch that would cross a card, or come within 10 units of one, leaves the trunk. A trunk of one line is no trunk.
+  - **The clean rule (`routeAndLabel`).** A trunk must lose nothing against the layout with no trunk, which is the map before AMR-5c. A trunk of a card is clean when each of these holds:
+    - Each trunk of a line kind has a true label, its own or the one label of its card.
+    - No other upright run stands in its berth.
+    - Each line that has a label with no trunk keeps a label.
+    - No label lies on the trunk, and its label lies on no card, label or line.
+    - The trunk stands between no label and the line that the label names.
+    - No label moves onto a line, and no card gets more lines across it.
+  - **The fallback.** When a trunk of a card is not clean, no trunk of that card forms. The lines of that card then draw as the layout with no trunk draws them. The layout tries again, at most 6 times, and then draws no trunk at all. A fault far from any trunk counts against the nearest card with a trunk.
+  - **The cost.** A map with no possible trunk lays out once. Any other map lays out with no trunk first. A first guess then removes each trunk that has more upright runs in its gap than the gap holds. When a trunk is left, the map lays out again with it, and each round of faults adds one layout. At 500 sessions (`bigFleet`), the layout takes about 2.2 times as long as with no trunk, about 450 ms in Node.
+  - **What it gives.** The calm map of 12 idle lanes draws ONE trunk with one label. When one lane wakes, the other 11 still draw one trunk with one label. In a busy team frame, other lines fill the gap. So a trunk seldom forms in that frame.
   - **Hover.** The lit lines draw last, so a dim branch never covers a lit one.
   - **Active.** The bounded map draws no trunk. It folds those agents into "N idle or done".
 - **A wait (G1).** It is a fact of the card: "Needs you", or "Waiting · CI · 25 min". The details dock keeps the full wait.
@@ -953,10 +962,10 @@ This replaces some rules of 2026-11-26. They are the Board, Graph and List switc
   - **Why.** Hundreds of moving borders are noise, the orange phase read as Needs you, and a member may ask for reduced motion.
   - **Where it holds.** The map only (`mapEdge` in `lib/agentLenses.ts`). The board card and the phone card keep the spectrum. The idle glow does not change.
 - **A state reads without colour (AMR-5c).** A member accent can look like the warning tone or the failed tone, so a border colour is never the only sign.
-  - **The foot.** The foot of the card of a working agent says "Working", as an orchestrator card does. Needs you, Failed and Waiting keep their fact. Idle and Done add no word to an agent card.
+  - **The foot.** The foot puts the state word of Needs you, Failed or Waiting first. Then it puts the role chip of SW-59b, whole. Then it puts "Working". A working card with a role chip shows the chip and omits "Working", so a full foot never cuts the role to "B.". A working card with no role says "Working". Idle and Done add no word to an agent card.
   - **Under 60 % zoom.** A card that needs you or failed shows its state icon large, in the text colour (`ZoomCue`). A working card shows no such icon.
 - **Light mode (AMR-5c).** The map keeps the theme of the app. Each token of its canvas inherits from `<html>`, so the member accent and the look hold (`TOKEN_FLOW_THROUGH` of `canvasLook.ts`).
-- **The foot of an orchestrator (AMR-5c).** With no wait to say, the foot shows the state of the orchestrator, so it is never empty. In a full foot the role chip of SW-59b gives way, and the state word stays. A person card gives its count line the full width, so 3 and 4 digits show.
+- **The foot of an orchestrator (AMR-5c).** With no wait to say, the foot shows the state of the orchestrator, so it is never empty. It follows the order of the foot above. Beside a wait, the role chip gives way. A working orchestrator with a role chip shows the chip whole and omits "Working". A person card gives its count line the full width, so 3 and 4 digits show.
 - **A question of another member (EA3-50).** That session reads "Waiting for" and the member's name. It counts as waiting.
 - **The layout.** A pure function places the nodes (`lib/agentGraph.ts`). `@xyflow/react` pans and zooms.
 - **A stable map (G4).** The viewer comes first, then the people by Needs you, Failed and active counts. Inside a person, the orchestrators come by urgency, then by start. The read holds no start of a session. So the view takes the start of the listed run when it first sees a session, and keeps that value until the page loads again. The order changes only when an agent changes its state group. A node moves in 200 ms, and not at all with reduced motion. After the first view, a refresh never moves the viewport. The map centres each request for a card once, also after it mounts again (AMR-5c).
@@ -3021,12 +3030,13 @@ They keep their own gates.
 - **Metorite task.** 4162. Epic 321. Decision: metorite-78.
 - **Scope.** The border, the state, the light mode, the trunk, the foot, the first-map measure and the phone tip bullets of §3.12.8. It also centres each request for a card once.
 - **Non-goals.** No read, no write and no migration. The board card, the phone card, the idle glow and the baton trunks of the rail do not change. The map gets no node or label for "Started directly".
-- **Done when.** Vitest pins the still border on the agent card, the orchestrator card and the legend. It pins one trunk with short branches for the idle lanes, with one label, and no card crossed. tsc, eslint and the projects vitest pass.
+- **Done when.** Vitest pins the still border on the agent card, the orchestrator card and the legend. It pins one trunk with short branches for the idle lanes, with one label, and no card crossed. A fuzz pins the clean rule against the layout with no trunk. It runs plain and team fleets, with and without Group by machine. tsc, eslint and the projects vitest pass.
 - **Fence.** `components/AgentCalm.test.ts`.
 - **Risk.** STANDARD (UI and the layout). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-5, AMR-7, AMR-12.
 - **Built, 2026-11-30.** Each bullet is built, client only. AMR-12 already joined the lines INTO one card, and the rail trunk of AMR-9 joins batons. Neither joined the lines that leave one orchestrator.
 - **Review fixes, 2026-11-30.** A state reads without colour. A trunk label stands beside its own trunk, on no line. The shared run draws once. The map reads the accent in light mode, and a woken lane keeps clear of the trunk.
-- **Open.** A line between two lanes of some team maps still loops. A trunk label counts only the lines of its trunk, also in a frame of more columns. A row layout draws no trunk.
+- **Round 3, 2026-11-30.** A trunk forms only when it is clean (§3.12.8, "The clean rule"). Else its card draws as the layout with no trunk. The berth holds on both sides. A working card shows its role chip whole before "Working".
+- **Open.** A line between two lanes of some team maps still loops. A trunk label counts only the lines of its trunk, also in a frame of more columns. A row layout draws no trunk. In a busy team frame a trunk seldom forms. The second layout costs about 2.2 times the layout at 500 sessions.
 
 #### AMR-9 · The delivery rail and the baton
 

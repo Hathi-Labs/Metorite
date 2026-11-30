@@ -358,8 +358,9 @@ export function CardFact({
 /**
  * The inside of a map card (decision G2). Line 1: the name and the age. Line 2:
  * what it does now and the machine. The foot: the wait fact and the count of the
- * sub-agents. AMR-5c: a working card says "Working" in its foot, so its state
- * reads without colour.
+ * sub-agents. AMR-5c: the foot puts the state word of needs you, failed or
+ * waiting first, then the role chip whole, then "Working". So a working card
+ * with a role shows the chip, and a working card with no role says "Working".
  */
 function MapBody({
   session,
@@ -391,8 +392,13 @@ function MapBody({
         <MachineChip session={session} onOpen={onMachine} />
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-        {session.state === "working" ? <StatePill state="working" /> : <CardFact session={session} nowMs={nowMs} inScope={inScope} />}
-        <RoleChip role={session.role} />
+        {/* AMR-5c: a state word first, then the role chip whole, then "Working". */}
+        {session.state !== "working" ? (
+          <CardFact session={session} nowMs={nowMs} inScope={inScope} />
+        ) : roleChip(session.role) ? null : (
+          <StatePill state="working" />
+        )}
+        <RoleChip role={session.role} whole={cardFact(session, nowMs, inScope) === null} />
         {down ? (
           <span
             className={`${CHIP} ml-auto ${holdCount ? "invisible" : ""}`}
@@ -408,12 +414,16 @@ function MapBody({
   );
 }
 
-/** SW-59b. The role of the session on the map card. No role, no chip. Display data only. */
-export function RoleChip({ role }: { role: LensSession["role"] }) {
+/**
+ * SW-59b. The role of the session on the map card. No role, no chip. Display
+ * data only. AMR-5c: beside a state word (needs you, failed, waiting) the chip
+ * gives way, and its title holds the role. With no state word, `whole` keeps
+ * the chip whole.
+ */
+export function RoleChip({ role, whole = false }: { role: LensSession["role"]; whole?: boolean }) {
   const chip = roleChip(role);
   return chip ? (
-    // AMR-5c: in a full foot the role gives way, never the state word. The title holds the role.
-    <span className="inline-flex min-w-0" data-agent-role={role ?? undefined}>
+    <span className={`inline-flex ${whole ? "shrink-0" : "min-w-0"}`} data-agent-role={role ?? undefined}>
       <Badge size="md" title={chip.title} className="min-w-0">
         <span className="truncate">{chip.label}</span>
       </Badge>
