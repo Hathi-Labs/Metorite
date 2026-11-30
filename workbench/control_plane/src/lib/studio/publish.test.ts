@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  guardedClose, PUBLISH_BUSY, PUBLISH_STALE, PUBLISH_UNKNOWN, getVersionManifest, publishBlock, publishDraft, publishedWords, syncProblems,
+  guardedClose, PUBLISH_BUSY, PUBLISH_STALE, PUBLISH_TOOL_REFUSED, PUBLISH_UNKNOWN, getVersionManifest, publishBlock, publishDraft, publishedWords, syncProblems,
 } from "./publish";
 import { StudioOff } from "./realDoor";
 
@@ -24,6 +24,12 @@ describe("publishDraft", () => {
   });
   it("says the draft changed on 409 draft_changed", async () => {
     expect(await publishDraft("p", "", HASH, reply(409, { detail: { code: "draft_changed", message: "x" } }))).toEqual({ kind: "stale", message: PUBLISH_STALE });
+  });
+  it("says a stored tool gets its next version from a build, not a publish", async () => {
+    const r = await publishDraft("p", "", HASH, reply(409, { detail: { code: "sandbox_tool_publish_refused", message: "x" } }));
+    expect(r).toEqual({ kind: "failed", message: PUBLISH_TOOL_REFUSED });
+    expect(r).not.toEqual({ kind: "stale", message: PUBLISH_STALE });
+    expect(PUBLISH_TOOL_REFUSED).toMatch(/Nothing was published\..*build it again\.$/);
   });
   it("sends an out-of-sync refusal to the Problems", async () => {
     const r = await publishDraft("p", "", HASH, reply(409, { detail: { code: "objects_out_of_sync", problems: [{ object: "units", field: "site", message: "Type differs." }] } }));

@@ -14,6 +14,7 @@ Two holes that let a caller act as the platform:
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import re
@@ -889,6 +890,384 @@ def test_no_header_gets_a_clean_401_from_the_gateway(unprovisioned) -> None:
         _send({"Authorization": "Bearer "})
     _send(internal_auth_headers())
     assert _client().get("/identity", headers=internal_auth_headers()).status_code == 401
+
+
+# ── No placeholder key as a code default (task 3847) ────────────────────────
+#
+# ``write_artifact`` and ``documents`` read ``ctx.get("gateway_token",
+# "sk-local-dev-change-me")``. That literal is the dev ``LITELLM_MASTER_KEY``
+# of ``.env.example``. A ctx with no token sent the LLM key as the service
+# identity, and the regexes above cannot see a literal. Two rules, over the
+# code trees (tests and docs are not scanned):
+#
+# 1. ``literal``: the dev LLM key value, anywhere in the raw text of a file.
+# 2. ``placeholder``: the value of a ``*_KEY``, ``*_TOKEN`` or ``*_SECRET``
+#    line of ``.env.example`` as a whole token. In a ``.py`` file the scan
+#    reads the AST string constants, so ``"Bearer <value>"`` is a hit, and a
+#    docstring does not count. In another file it reads the raw text.
+#
+# The scan reads ``_PLACEHOLDER_TREES``, the ``*.py`` files of the repo root
+# and the config files of each workbench app (``_PLACEHOLDER_GLOBS``).
+#
+# ``_PLACEHOLDER_ALLOWED`` holds each (file, value) that may stay, with the
+# EXACT count of lines that hit and the reason. One more line in an allowed
+# file is red, and so is one less. So a second default in ``settings.py``
+# cannot hide behind the first one.
+#
+# Out of scope, by name (deferred):
+# * ``.github/`` workflows. ``skill-eval.yml`` falls back to the dev LLM key.
+# * ``.gitleaks.toml``. It lists the two values as known public defaults.
+# * ``*_PASSWORD`` names such as ``POSTGRES_PASSWORD``. The key pattern does
+#   not match them.
+# * ``gateway/routes/oauth.py`` falls back to ``"change-me"``, which is not a
+#   value of ``.env.example``.
+
+_ENV_EXAMPLE = ROOT / ".env.example"
+_KEYLIKE = re.compile(r"^[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET)$")
+_PLACEHOLDER_TREES = (*(t for t in _TREES if not t.startswith("tests")), "infra")
+_PLACEHOLDER_SUFFIXES = _SUFFIXES | {".yml", ".yaml", ".toml", ".json"}
+_PLACEHOLDER_GLOBS = ("*.py", "workbench/*/*.config.*")
+#: The value of ``LITELLM_MASTER_KEY`` in ``.env.example``.
+_DEV_LLM_KEY = "sk-local-dev-change-me"
+
+#: (file, value) -> (the exact count of lines that hit, the reason).
+_PLACEHOLDER_ALLOWED = {
+    ("packages/acb_common/acb_common/settings.py", "change-me-dev-only"): (1,
+        "the gateway_session_secret default. member_proof (with v1_compat), "
+        "attribution, agent_paths and the email signer refuse it through "
+        "PUBLIC_DEFAULT_SECRETS. whatsapp_channel/acts.py code_hash uses it "
+        "raw, and task 3854 repairs that"),
+    ("packages/acb_auth/acb_auth/member_proof.py", "change-me-dev-only"): (1,
+        "PUBLIC_DEFAULT_SECRETS, the deny set that refuses the public default"),
+    ("packages/acb_auth/acb_auth/member_proof.py", _DEV_LLM_KEY): (2,
+        "PUBLIC_DEFAULT_SECRETS refuses the dev LLM key as a secret, and its "
+        "comment names the value. Neither line sends it"),
+    ("evals/_runner.py", _DEV_LLM_KEY): (1,
+        "a /v1 eval client. The LLM key is a legal /v1 bearer, and it never "
+        "goes to an identity route"),
+    # The four scripts below send the literal as a bearer to identity routes
+    # of the gateway. The gateway refuses the LLM key as an identity since
+    # WS-24b, so the literal opens nothing, and the script gets 401. They
+    # stay until each one reads its bearer from the env only.
+    ("scripts/feature_check.py", _DEV_LLM_KEY): (2,
+        "an operator smoke check that runs on the box, with X-User-Email and "
+        "X-User-Role. CC_AUTH_TOKEN overrides the literal. Its docstring names "
+        "the literal too"),
+    ("scripts/run_chat_tests.sh", _DEV_LLM_KEY): (1,
+        "runs tests/integration/test_chat_features.py on the box and exports "
+        "the literal as CC_AUTH_TOKEN"),
+    ("scripts/test_chat.py", _DEV_LLM_KEY): (1,
+        "a manual POST to a local /copilot/chat, with X-User-Email"),
+    ("scripts/_audit_ui.py", _DEV_LLM_KEY): (1,
+        "a manual audit of local gateway and UI routes. It sends only the "
+        "Authorization header"),
+}
+
+
+def env_placeholders(text: str) -> dict[str, str]:
+    """``{name: value}`` of each non-empty key-like line of an env file.
+
+    A commented line does not count, and an inline `` #`` comment goes.
+    """
+    out = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name = name.removeprefix("export ").strip()
+        value = re.sub(r"\s+#.*$", "", value).strip().strip("\"'")
+        if _KEYLIKE.match(name) and value:
+            out[name] = value
+    return out
+
+
+def _placeholder_values() -> frozenset[str]:
+    return frozenset(env_placeholders(_ENV_EXAMPLE.read_text(encoding="utf-8")).values())
+
+
+def placeholder_hits(rel: str, text: str, values: frozenset[str]) -> list[tuple[int, str]]:
+    """Every (line, value) hit of the two rules in one file."""
+    import ast
+
+    hits: set[tuple[int, str]] = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        if _DEV_LLM_KEY in line:
+            hits.add((n, _DEV_LLM_KEY))
+    if rel.endswith(".py"):
+        mod = ast.parse(text, rel)
+        docstrings = {
+            id(n.body[0].value) for n in ast.walk(mod)
+            if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and n.body and isinstance(n.body[0], ast.Expr)
+            and isinstance(n.body[0].value, ast.Constant)
+        }
+        for node in ast.walk(mod):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and id(node) not in docstrings):
+                for value in values:
+                    if _token_rx(value).search(node.value):
+                        hits.add((node.lineno, value))
+    else:
+        for value in values:
+            for m in _token_rx(value).finditer(text):
+                hits.add((text.count("\n", 0, m.start()) + 1, value))
+    return sorted(hits)
+
+
+@functools.cache
+def _token_rx(value: str) -> re.Pattern[str]:
+    """*value* as a whole token. ``${X:-value}`` and ``Bearer value`` are
+    hits, and ``x-value`` and ``value-2`` are other names."""
+    return re.compile(rf"(?<![\w.])(?<!\w-){re.escape(value)}(?![\w.-])")
+
+
+def _placeholder_files() -> list[Path]:
+    out = [p for g in _PLACEHOLDER_GLOBS for p in ROOT.glob(g) if p.is_file()]
+    for tree in _PLACEHOLDER_TREES:
+        base = ROOT / tree
+        if not base.is_dir():
+            continue
+        for p in base.rglob("*"):
+            if (p.suffix in _PLACEHOLDER_SUFFIXES and p.is_file()
+                    and not _SKIP_PARTS & set(p.parts)):
+                out.append(p)
+    return sorted(set(out))
+
+
+@functools.cache
+def _tree_placeholder_hits() -> tuple[tuple[str, int, str], ...]:
+    values = _placeholder_values()
+    found = []
+    for p in _placeholder_files():
+        rel = p.relative_to(ROOT).as_posix()
+        text = p.read_text(encoding="utf-8-sig", errors="replace")
+        found += [(rel, line, value) for line, value in placeholder_hits(rel, text, values)]
+    return tuple(found)
+
+
+def test_the_env_example_parse_finds_the_dev_llm_key() -> None:
+    """An empty parse must not let rule 2 pass with nothing to look for."""
+    got = env_placeholders(_ENV_EXAMPLE.read_text(encoding="utf-8"))
+    assert got.get("LITELLM_MASTER_KEY") == _DEV_LLM_KEY, got
+    assert not any(name.endswith("TOKENS") for name in got), got
+
+
+def test_the_env_parse_reads_only_key_like_lines() -> None:
+    text = (
+        "A_API_KEY=sk-a\n"
+        "#B_TOKEN=commented\n"
+        "C_SECRET='quoted' # note\n"
+        "export D_TOKEN=exported\n"
+        "MAX_OUTPUT_TOKENS=32000\n"
+        "E_KEY=\n"
+        "PLAIN=value\n"
+    )
+    assert env_placeholders(text) == {
+        "A_API_KEY": "sk-a", "C_SECRET": "quoted", "D_TOKEN": "exported",
+    }
+
+
+#: Each sample must hit. ``values`` is the set that the test passes in.
+PLACEHOLDER_SAMPLES = {
+    "ctx default": ("a.py", 'tok = ctx.get("gateway_token", "sk-local-dev-change-me")\n'),
+    "bearer string": ("a.py", 'h = {"Authorization": "Bearer sk-local-dev-change-me"}\n'),
+    "comment": ("a.py", "# falls back to sk-local-dev-change-me\n"),
+    "arg default": ("a.py", 'def f(secret="change-me-dev-only"):\n    return secret\n'),
+    "getenv default": ("a.py", 'k = os.getenv("X_SECRET", "change-me-dev-only")\n'),
+    "ts nullish": ("a.ts", 'const k = process.env.K ?? "change-me-dev-only";\n'),
+    "shell default": ("a.sh", 'KEY="${SESSION_SECRET:-change-me-dev-only}"\n'),
+    "bearer in a py string": ("a.py", 'h = {"Authorization": "Bearer change-me-dev-only"}\n'),
+    "class field": ("a.py", 'class S:\n    plant_secret: str = "change-me-dev-only"\n'),
+}
+
+#: Each sample must not hit.
+PLACEHOLDER_CLEAN = {
+    "empty default": ("a.py", 'tok = ctx.get("gateway_token") or ""\n'),
+    "other value": ("a.py", 'secret = getattr(s, "gateway_session_secret", "change-me")\n'),
+    "docstring": ("a.py", 'def f():\n    """Refuses change-me-dev-only."""\n'),
+    "longer name": ("a.ts", 'const k = "change-me-dev-only-2";\n'),
+    "prefixed name": ("a.ts", 'const k = "my-change-me-dev-only";\n'),
+    "prefixed in a py string": ("a.py", 'k = "my-change-me-dev-only"\n'),
+}
+
+_SAMPLE_VALUES = frozenset({_DEV_LLM_KEY, "change-me-dev-only"})
+
+
+@pytest.mark.parametrize("name", sorted(PLACEHOLDER_SAMPLES))
+def test_each_placeholder_shape_is_caught(name: str) -> None:
+    rel, text = PLACEHOLDER_SAMPLES[name]
+    assert placeholder_hits(rel, text, _SAMPLE_VALUES), name
+
+
+@pytest.mark.parametrize("name", sorted(PLACEHOLDER_CLEAN))
+def test_a_clean_shape_is_not_a_placeholder_hit(name: str) -> None:
+    rel, text = PLACEHOLDER_CLEAN[name]
+    assert placeholder_hits(rel, text, _SAMPLE_VALUES) == [], name
+
+
+def test_no_code_uses_a_placeholder_key_as_a_default() -> None:
+    """R7 (task 3847). No ``.env.example`` placeholder key in the code trees.
+
+    Mutations, each red: the literal default put back at one site of
+    ``write_artifact.py``, the dev LLM key planted in another module, a
+    second default in ``settings.py``, a plant in the root ``agents.py`` and
+    in ``next.config.ts``, and ``"Bearer change-me-dev-only"`` in a module.
+    """
+    from collections import Counter
+
+    hits = _tree_placeholder_hits()
+    counts = Counter((rel, value) for rel, _line, value in hits)
+    found = [
+        f"{rel}:{line} ({value})" for rel, line, value in hits
+        if (rel, value) not in _PLACEHOLDER_ALLOWED
+    ]
+    found += [
+        f"{rel} holds {counts[(rel, value)]} lines of {value}, and {want} may stay"
+        for (rel, value), (want, _why) in _PLACEHOLDER_ALLOWED.items()
+        if counts[(rel, value)] > want
+    ]
+    assert found == [], (
+        "These lines hold a placeholder key from .env.example. A missing "
+        "token sends no Authorization header, never a fallback key. Send "
+        f"internal_auth_headers() for a service call: {found}"
+    )
+
+
+def test_each_placeholder_allowance_still_hits() -> None:
+    """A stale allowance hides nothing today, and hides a new hit tomorrow.
+    A count that is too high would let a new line in that file stay green."""
+    from collections import Counter
+
+    counts = Counter((rel, value) for rel, _line, value in _tree_placeholder_hits())
+    stale = sorted(
+        f"{rel} ({value}): {counts[(rel, value)]} lines, {want} allowed"
+        for (rel, value), (want, _why) in _PLACEHOLDER_ALLOWED.items()
+        if counts[(rel, value)] < want
+    )
+    assert stale == [], stale
+
+
+def test_the_scan_reads_the_root_and_the_workbench_configs() -> None:
+    files = {p.relative_to(ROOT).as_posix() for p in _placeholder_files()}
+    assert "agents.py" in files
+    assert "workbench/control_plane/next.config.ts" in files
+
+
+# The behaviour of each site that read the literal default. A ctx with no
+# ``gateway_token`` must send no Authorization header, and no LLM key.
+
+@pytest.fixture
+def gateway_calls(monkeypatch):
+    """The headers of each call that ``_notify`` makes, with no network."""
+    import importlib
+
+    import httpx
+
+    wa = importlib.import_module("acb_skills.write_artifact")
+    sent: list[dict] = []
+
+    class _Client:
+        def __init__(self, **_kw): ...
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_a): return False
+        async def patch(self, _url, **kw): sent.append(dict(kw["headers"]))
+        async def post(self, _url, **kw): sent.append(dict(kw["headers"]))
+
+    async def _no_mirror(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(wa, "mirror_to_blob_store", _no_mirror)
+    return sent
+
+
+async def _settle(before: set) -> None:
+    """Wait for the tasks that the site spawned, and for their own tasks.
+
+    A task that was there before the site ran is not waited for.
+    """
+    import asyncio
+
+    for _ in range(10):
+        rest = [t for t in asyncio.all_tasks() - before if not t.done()]
+        rest = [t for t in rest if t is not asyncio.current_task()]
+        if not rest:
+            return
+        await asyncio.wait(rest, timeout=5)
+
+
+def _run_ctx(workspace: Path, token: str | None) -> dict:
+    ctx = {"session_id": "s-3847", "agent_name": "agent-x", "run_id": "r-3847",
+           "workspace_root": str(workspace), "instance": "", "member": "",
+           "gateway_url": "http://gw"}
+    if token is not None:
+        ctx["gateway_token"] = token
+    return ctx
+
+
+async def _site_announce_file(wa, tmp: Path) -> None:
+    assert wa.announce_file("outputs/a.md", 2, "ab") is not None
+
+
+async def _site_deliver(wa, tmp: Path) -> None:
+    dest = {"workspace_root": str(tmp / "chat"), "session_id": "s-chat"}
+    (tmp / "chat").mkdir()
+    out = await wa._deliver(wa.artifact_context(), dest, "outputs/a.md", b"hi",
+                            overwrite=False)
+    assert "error" not in out, out
+
+
+async def _site_write_artifact(wa, tmp: Path) -> None:
+    out = await wa.write_artifact("outputs/a.md", "hi")
+    assert "error" not in out, out
+
+
+async def _site_share_artifact(wa, tmp: Path) -> None:
+    (tmp / "outputs").mkdir()
+    (tmp / "outputs" / "a.md").write_text("hi", encoding="utf-8")
+    out = await wa.share_artifact("outputs/a.md")
+    assert "error" not in out, out
+
+
+async def _site_documents_announce(wa, tmp: Path) -> None:
+    from acb_skills import documents
+
+    dest = {"workspace_root": str(tmp), "session_id": "s-3847"}
+    file = {"path": "outputs/a.md", "size": 2, "sha256": "ab", "mime_type": "text/markdown"}
+    documents._announce(wa.artifact_context(), dest, file)
+
+
+_SITES = {
+    "write_artifact.announce_file": _site_announce_file,
+    "write_artifact._deliver": _site_deliver,
+    "write_artifact.write_artifact": _site_write_artifact,
+    "write_artifact.share_artifact": _site_share_artifact,
+    "documents._announce": _site_documents_announce,
+}
+
+
+@pytest.mark.parametrize("site", sorted(_SITES))
+@pytest.mark.parametrize(("token", "want"), [(None, None), ("tok-svc", "Bearer tok-svc")])
+async def test_a_site_sends_no_llm_key_when_ctx_has_no_token(
+    site, token, want, gateway_calls, tmp_path, monkeypatch,
+) -> None:
+    """No token in ctx: no Authorization header, and no LLM key in any header.
+    A token in ctx: its exact bearer, so a site that drops it goes red."""
+    import asyncio
+    import importlib
+
+    wa = importlib.import_module("acb_skills.write_artifact")
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", IDENTITY)  # the ctx alone decides
+    with wa.artifact_context_scope():
+        wa.bind_artifact_context(**_run_ctx(tmp_path, token))
+        before = asyncio.all_tasks()
+        await _SITES[site](wa, tmp_path)
+        await _settle(before)
+    assert gateway_calls, f"{site} made no gateway call"
+    assert all(h.get("Authorization") == want for h in gateway_calls), gateway_calls
+    assert not any(_DEV_LLM_KEY in v or LLM_KEY in v
+                   for h in gateway_calls for v in h.values()), gateway_calls
 
 
 # ── The guards ──────────────────────────────────────────────────────────────

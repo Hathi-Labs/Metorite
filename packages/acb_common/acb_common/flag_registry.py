@@ -1058,6 +1058,16 @@ class FlagRegistry(BaseSettings):
     # a flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
     graph_keys_orgs: str = ""
+    # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
+    # holders of `knowledge:manage` reach the graph review routes: the
+    # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
+    # restore. `*` is each org. Empty, the default, means no organization:
+    # each route answers 404. The one reader is
+    # `gateway.kb_entities.graph.review_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE: a flip is gate `enforcement-flip`, and the screen
+    # of KG-23b needs owner preview first. Fences:
+    # tests/unit/test_kg_link_confirm.py, test_kg_link_confirm_r8.py.
+    graph_review_orgs: str = ""
     # WS-KG CI-R1b (knowledge_graph.md §8 and §9.1). The organization ids
     # whose company search also reads the stored edges of `kb_links` in the
     # related step, each neighbour opened again as the member. `*` is each org.
@@ -1578,6 +1588,20 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip is OWNER-ONLY, because it
     # spends credits. Spec: ai_studio_rows/F4.md.
     studio_skill_tests_orgs: str = ""
+
+    # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
+    #
+    # TASK_VECTORS_ORGS: a comma list of organization ids, or `*` for each one.
+    # Empty means off, the default. On, a create, an edit or a move of a task
+    # enqueues one `task.embed` job, and the job keeps one vector of the title
+    # and the description of each open Bug or Ticket task in `pm_task_vectors`.
+    # The daily prune removes a row 90 days after its task closed. Off, no job,
+    # no SQL and no embed call. The one reader is
+    # `gateway.routes.projects.flags.task_vectors_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_task_vectors.py and
+    # tests/unit/test_task_vectors_r8.py.
+    task_vectors_orgs: str = ""
 
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #

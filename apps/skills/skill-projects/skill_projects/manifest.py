@@ -1766,6 +1766,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "host": _AGENT_SESSION_REASON,
         "host_kind": _AGENT_SESSION_REASON,
         "model": _AGENT_SESSION_REASON,
+        "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
     },
     # SW-7b. The start route keeps its other fields in FIELD_PLANNED (G23).
@@ -1774,7 +1775,12 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "host": _AGENT_SESSION_REASON,
         "host_kind": _AGENT_SESSION_REASON,
         "model": _AGENT_SESSION_REASON,
+        "role": _AGENT_SESSION_REASON,  # SW-59a
         "dispatched_by": _DISPATCHED_BY_REASON,
+    },
+    # SW-115: the topology of the team that the run leads. Only a signed agent sends it.
+    ("PUT", "/projects/agent-runs/{run_id}/plan"): {
+        "topology": _AGENT_SESSION_REASON,
     },
     # The read of the agents overview (AGA-7). The chat reads agents with the
     # run tools. These fields shape the web section only.

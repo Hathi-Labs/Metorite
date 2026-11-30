@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
+from acb_common.brand import current_brand
+
 from gateway.crm_sources.base import (
     NeedsReconnect,
     RateLimited,
@@ -37,7 +39,7 @@ TITLE_MAX = 200
 UNTITLED = "(No title)"
 
 #: The name of the calendar that Metorite writes to (CE-13).
-METORITE_CALENDAR_NAME = "Metorite"
+METORITE_CALENDAR_NAME = current_brand().product_name
 
 
 class ProviderError(SourceError):

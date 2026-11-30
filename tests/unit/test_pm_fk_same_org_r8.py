@@ -266,6 +266,8 @@ NAMED_GUARDS: dict[tuple[str, str], str] = {
     ("pm_template_applies", "project_id"): "pm_template_applies_same_org",
     ("pm_template_applies", "template_id"): "pm_template_applies_same_org",
     ("pm_templates", "source_project_id"): "pm_templates_same_org",
+    # SF-1 (task 4307). The key of the table is its primary key, so no probe row fits.
+    ("pm_task_vectors", "task_id"): "pm_task_vectors_same_org",
 }
 
 
