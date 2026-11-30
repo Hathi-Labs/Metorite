@@ -758,6 +758,17 @@ _TAX_WORD = re.compile(r"[ \f\v\u00a0]+")
 _TAX_JOINER = re.compile(r"[ \u00a0.-]")
 #: A run of 15 ASCII letters and digits, with no letter or digit next to it.
 _TAX_RUN = re.compile(r"(?<![0-9A-Z])[0-9A-Z]{15}(?![0-9A-Z])")
+#: A label from a closed list at the start of a part, then a separator: one
+#: or more of ``.``, ``:``, ``#`` or ``-``, or a space. The label is
+#: ``GSTIN``, ``GSTN``, ``GST`` or ``GST IN``, with an optional ``NO``,
+#: ``NUMBER``, ``NUM`` or ``ID``. A label glued to the id (``GSTIN27...``)
+#: has no separator, so it does not match.
+_TAX_LABEL = re.compile(
+    r"^[ \f\v\u00a0]*(?:GSTIN|GSTN|GST(?:[ \u00a0]*IN)?)"
+    r"(?:[ \u00a0]*(?:NUMBER|NUM|NO|ID))?"
+    r"(?:[ \f\v\u00a0]*[.:#-]+[ \f\v\u00a0]*|[ \f\v\u00a0]+)")
+#: One note in brackets at the end of a part, such as ``(Maharashtra)``.
+_TAX_NOTE = re.compile(r"[ \f\v\u00a0]*\([^()]*\)[ \f\v\u00a0]*$")
 #: ASCII ``a`` to ``z`` to upper case, and nothing else. ``str.upper`` maps
 #: some letters outside ASCII to ASCII (U+0131 to ``I``), so it is not used.
 _ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -791,10 +802,19 @@ def tax_id_keys(raw: Any) -> frozenset[str]:
     """The GSTIN keys of one stored value, in upper case with no space,
     hyphen or full stop. Pure. Empty when the value holds no valid GSTIN.
 
-    The value may hold one id, a list of ids, or an id inside a short text
-    such as ``GSTIN: 29ABCDE1234F1Z5``. A comma, a semicolon, a slash, a bar,
-    a tab or a new line ends one id. In each part, the whole part with no
-    joiner is tried first (``29 ABCDE 1234 F1Z5``), then each word.
+    A comma, a semicolon, a slash, a bar, a tab or a new line ends one part.
+    Each part is tried in two steps, and no step joins characters of two
+    words unless the whole rest of the part is one id:
+
+    1. The part less one label of :data:`_TAX_LABEL` at its start and one
+       note of :data:`_TAX_NOTE` at its end. With each joiner removed, that
+       rest must be exactly one valid GSTIN
+       (``GSTIN: 27 AAPFU 0939 F1ZV (Maharashtra)``, ``GST No.27AAPFU0939F1ZV``).
+    2. Else each word alone, with its joiners removed. A run of 15 letters
+       and digits with no letter or digit next to it must be a valid GSTIN.
+
+    So an unknown label (``Ref 27 AAPFU 0939 F1ZV``), more text after the id,
+    or an id cut by a comma links nothing.
 
     Two GSTINs with different PANs name two legal entities. So a value whose
     ids hold more than one PAN links nothing. A value longer than
@@ -804,7 +824,8 @@ def tax_id_keys(raw: Any) -> frozenset[str]:
         return frozenset()
     found: set[str] = set()
     for part in _TAX_SEGMENT.split(raw.translate(_ASCII_UPPER)):
-        whole = _TAX_JOINER.sub("", part)
+        rest = _TAX_NOTE.sub("", _TAX_LABEL.sub("", part, count=1), count=1)
+        whole = _TAX_JOINER.sub("", rest)
         if valid_gstin(whole):
             found.add(whole)
             continue

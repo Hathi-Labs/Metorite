@@ -812,6 +812,33 @@ def _swap_last(key: str) -> str:
     ("GSTIN: " + _G, {_G}),
     ("GSTIN:" + _G, {_G}),
     ("GSTIN No. " + _G + " (Maharashtra)", {_G}),
+    # A label of the closed list before a spaced or a hyphenated id, and a
+    # full stop that ends the label (F1 and P3 of the KG-21 review).
+    ("GSTIN: 27 AAPFU 0939 F1ZV", {_G}),
+    ("gstin: 27 aapfu 0939 f1zv", {_G}),
+    ("GSTIN 27-AAPFU-0939-F1ZV", {_G}),
+    ("GST No.27AAPFU0939F1ZV", {_G}),
+    ("GST NO. 27-AAPFU-0939-F1ZV", {_G}),
+    ("GST IN: 27AAPFU0939F1ZV", {_G}),
+    ("GSTN # 27 AAPFU 0939 F1ZV", {_G}),
+    ("GST Number - 27 AAPFU 0939 F1ZV", {_G}),
+    ("GSTIN: 27 AAPFU 0939 F1ZV (Maharashtra)", {_G}),
+    ("27 AAPFU 0939 F1ZV (Maharashtra)", {_G}),
+    ("Note 27AAPFU0939F1ZV", {_G}),         # one whole word is an id
+    # No join across a boundary: an unknown label before a spaced id, more
+    # text after it, an id cut by a comma, a label not at the start, a digit
+    # more, a glued label, and a wrong check character all link nothing.
+    ("Ref 27 AAPFU 0939 F1ZV", set()),
+    ("Note: 27 AAPFU 0939 F1ZV", set()),
+    ("GSTIN: 27 AAPFU 0939 F1ZV and more", set()),
+    ("GSTIN: 27 AAPFU 0939 F1ZV 5", set()),
+    ("GSTIN: 27AAPFU, 0939F1ZV", set()),
+    ("GSTIN: 27 AAPFU / 0939 F1ZV", set()),
+    ("XGSTIN: 27 AAPFU 0939 F1ZV", set()),
+    ("Old GSTIN: 27 AAPFU 0939 F1ZV", set()),
+    ("GSTIN27 AAPFU 0939 F1ZV", set()),
+    ("GSTIN: 27 AAPFU 0939 F1ZW", set()),
+    ("27 AAPFU 0939 F1ZV 29 AAPFU 0939 F1Z", set()),
     # Several ids of one legal entity (one PAN) give each key.
     (f"{_G}, {_G_KA}", {_G, _G_KA}),
     (f"{_G}; {_G_KA}", {_G, _G_KA}),
@@ -849,6 +876,29 @@ def _swap_last(key: str) -> str:
 ])
 def test_the_tax_id_normaliser(raw: Any, want: set[str]) -> None:
     assert graph.tax_id_keys(raw) == frozenset(want)
+
+
+def test_the_values_of_the_r8_fixtures_give_the_keys_that_r8_expects() -> None:
+    """Each CRM value that ``test_kg_resolve_r8.py`` seeds, against the pure
+    rule. So a hermetic run finds what the R8 run would find."""
+    from tests.unit import test_kg_resolve_r8 as r8
+
+    g1, g2 = r8.G1, r8.G2
+    assert graph.valid_gstin(g1) and graph.valid_gstin(g2) and g1[2:12] != g2[2:12]
+    g1_ka = r8._restate(g1, "29")
+    assert graph.valid_gstin(g1_ka) and g1_ka[2:12] == g1[2:12]
+    links = {
+        r8.G1_TYPED: {g1},                  # the fixture company of each org
+        g1: {g1}, g2: {g2},                 # the Books keys and the new field
+        g1.lower(): {g1},                   # the shared case
+        f"{g1}, {g1_ka}": {g1, g1_ka},      # the twin: one PAN, two states
+    }
+    for value, want in links.items():
+        assert graph.tax_id_keys(value) == frozenset(want), value
+    # The junk case: no value is a candidate.
+    for value in ("NA", "URD", "Unregistered", "0" * 15, g1[:14] + "?", g1 + "1",
+                  f"{g1}, {g2}"):
+        assert graph.tax_id_keys(value) == frozenset(), value
 
 
 def test_a_tax_id_key_is_its_own_normal_form() -> None:
