@@ -1545,8 +1545,9 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     pytest exits 1 when it cannot import a `-p` module, and that 1 is not a
     fail of a test. `python -E`, a wrapper that clears the env, and a temp
     dir path with `:` are such cases. Before this mark, the helper passed the
-    1 on as `fail`. Then a recheck of an open revert PR read "main is still
-    red" after a fix landed.
+    1 on as `fail`. Then a recheck of an open revert PR could read "main is
+    still red" after a fix landed.
+  - **The limits that stay** (CIV-31h):
     - An id whose file is not in the tree is `absent` with no pytest run,
       also when the conftest does not load.
     - An id that the `-m` filter deselects is `absent` when its file gives
