@@ -318,6 +318,9 @@ jobs:
 
       # `always()`, so a RED shard keeps its report. The bisect poller reads
       # the report of a red batch.
+      # No `continue-on-error` here, on purpose: the aggregate needs all 8
+      # reports for `r8-covered`, so a lost upload fails the batch either way.
+      # That fails closed. The merged `unit-junit` upload keeps the old rule.
       - name: Keep this shard's report
         if: always()
         uses: actions/upload-artifact@v4
