@@ -956,6 +956,8 @@ flag changes.
   an organization on `PLAYBOOK_ORGS`.
 - A field, a value or a limit that differs from the tool schemas fails the
   fence. This holds for a change of the page and for a change of a schema.
+- Each call of the worked example on the page passes the input check of the
+  edge.
 - A full fixture passes the five steps of `factory`. A fixture with one fact
   missing fails that step.
 - The page holds no HathiLabs term, no slice id and no script name.

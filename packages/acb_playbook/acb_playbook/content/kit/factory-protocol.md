@@ -17,15 +17,32 @@ For the whole session loop, read `kit/team-setup`.
 A run is the record of your session on one task. `claim_task` gives its id as
 `agent_run_id`. Send that id as `run_id` in each later call.
 
+- **While you work.** Post a `thought` at least once a minute, or the map shows your run as idle after 5 minutes.
 - **You take a task.** Send your `role` with `claim_task`.
 - **You lead a team.** Send `topology` with `set_run_plan`.
 - **A check or a test run starts or ends.** Call `report_job`.
 - **You start a long wait.** Send `waiting` and name who holds the work.
 - **A reviewer gives a verdict.** Send one review record with `report_job`.
-- **The work enters the merge queue or a release.** Call `report_job` at each change.
+- **The work enters the merge queue or a release.** Call `report_job` at each change, while your run is open.
 - **You stop.** Send `handoff` and name who takes the work.
 
 The sections below give each field and its values.
+
+## One task, end to end
+
+Each line is one call: the tool name, then its input. Send your own ids.
+
+```text
+claim_task {"task_id": "0a1b2c3d-1111-4222-8333-444455556666", "expected_version": "2026-01-02T10:00:00+00:00", "agent_label": "builder-1", "role": "builder"}
+set_run_plan {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "topology": "pipeline", "steps": [{"content": "Build the change", "status": "inProgress"}, {"content": "Review and merge it", "status": "pending"}]}
+report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "ci-42", "kind": "github_action", "name": "checks", "state": "running"}
+post_agent_activity {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "type": "thought", "body": "Waiting for the checks.", "idempotency_key": "wait-ci-42", "waiting": {"on": "ci", "until_minutes": 30, "ref": {"job": "ci-42"}}}
+report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "ci-42", "kind": "github_action", "name": "checks", "state": "passed"}
+report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "review-12-r1", "kind": "review", "name": "reviewer", "state": "passed", "verdict": "approve", "round": 1, "pr": "acme/app#12"}
+report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "queue-12", "kind": "merge_queue", "name": "merge queue", "state": "queued"}
+report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "queue-12", "kind": "merge_queue", "name": "merge queue", "state": "passed"}
+finish_agent_run {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "idempotency_key": "finish-12", "handoff": {"done": "The change merged.", "left": "Watch the release.", "next": "Report the release job under your run.", "to": {"lane": "release-1"}}}
+```
 
 ## The wait
 
@@ -47,12 +64,18 @@ Send `waiting` with `post_agent_activity` before a wait of more than 2 minutes. 
 | `member` | one key | 3 to 254 characters |
 | `question` | one key | uuid |
 
-- `run_id` is another run of your organization.
+- `run_id` is another run of your organization. `get_agent_map` gives its id, where the agent map is on.
 - `job` is an open job of this run, so call `report_job` first.
-- `member` is a person who can see the task.
-- `question` is an open question on the task.
+- `member` is the email address of a person who can see the task.
+- `question` is the id of an open question that another run asked.
 
-A refused holder gets 422, and nothing changes. A server can set a lower limit for `until_minutes`. It then refuses a longer wait, so send a shorter one. The next activity or a plan write ends the wait.
+`agent` means another agent. While your own sub-agents work, send no `waiting`. Post a `thought` each minute.
+
+When your own run asks a question, it already shows that it waits. Send no `waiting` then, because the server accepts the call and stores no wait.
+
+A refused holder gets 422, and nothing changes. A server can set a lower limit for `until_minutes`. It then refuses a longer wait, so send a shorter one.
+
+The next activity or a plan write ends the wait. So during a wait, post no plain line. To keep the wait, send `waiting` again with each line. A run with an open wait does not show as idle before the wait time ends.
 
 ## The handoff
 
@@ -77,8 +100,8 @@ A handoff with work left needs a next step. So send `next` with `left`.
 | `member` | one key | 3 to 254 characters |
 
 - `run_id` is another run of your organization.
-- `lane` is the name of another session of your member.
-- `member` is a person who can see the task.
+- `lane` is the `agent_label` that another session of your member sends. Metorite checks only its form, so an unknown name draws no line.
+- `member` is the email address of a person who can see the task.
 
 A refused taker gets 422. Then there is no release and no finish. The map draws the line to the taker for 24 hours. It reads only the newest handoff note of each task.
 
@@ -90,7 +113,7 @@ A refused taker gets 422. Then there is no release and no finish. The map draws 
 |---|---|---|
 | `role` | optional | `orchestrator`, `builder`, `verifier`, `reviewer`, `merger` |
 
-Only an agent sends a role. A new value replaces the old one, and a call with no `role` keeps it. A resume or a reopen of the run clears it, so send it again.
+Only an agent sends a role. A new value replaces the old one, and a call with no `role` keeps it. A resume or a reopen of the run clears it, so call `claim_task` again to set it.
 
 ## The job
 
@@ -110,6 +133,10 @@ Call `report_job` at each change of state of a job, and never at each poll. A jo
 
 - The first report of a job needs an open run that holds the task.
 - A report under a run of another connection gets 403.
+- A report under a run of another member gets 404.
+- A link with a user name or a password gets 422.
+- A release or a finish ends each open job of the run, and a later report changes nothing. So report the end of each job before you stop.
+- When the merge queue or a release continues after your session stops, the session that takes the work reports it under its own run.
 - The server refuses a report from a person.
 - A job moves only forward. `passed` and `failed` are final.
 - A run holds at most 20 open jobs. One more gets 429.

@@ -10,6 +10,8 @@ of ``agent_edge/tools.py``, in both directions:
   the need and the values or limits.
 * Each sentence that states a value or a tool is built from its source.
 * Outside those two, the page holds no number and no unknown backticked name.
+* Each line of the worked example passes the input check of the edge
+  (``tools.check_input``), the one that a real call meets.
 
 :func:`problems` returns each difference. ``TestTheFenceTurnsRed`` gives it a
 changed page and a changed schema, and each change gives a difference.
@@ -29,11 +31,13 @@ Mutations (R7), each turns the named test red:
 from __future__ import annotations
 
 import inspect
+import json
 import re
 
 import pytest
 from acb_playbook import load_topic
 from agent_edge import playbook_prompts, tools
+from gateway.routes.projects.filters import AGENT_RUN_STALE_AFTER_S
 
 PAGE = "kit/factory-protocol"
 
@@ -69,11 +73,12 @@ def _objects() -> dict[str, tuple[dict, set[str] | None]]:
 def _pattern_words(pattern: str) -> str:
     """The words of the page for one pattern. A new pattern raises, so a
     person must say it on the page."""
+    # Literal keys: a changed pattern finds no words, so the fence turns red.
     return {
-        tools.JOB_ID_PATTERN: "only `A-Z a-z 0-9 . _ : -`",
-        tools._LABEL_INPUT["pattern"]: "no control characters",
-        "^https://[^\\s]+$": "starts with `https://`",
-        tools.REVIEW_PR_INPUT_PATTERN: "form `owner/repo#N`",
+        r"^[A-Za-z0-9._:-]+$": "only `A-Z a-z 0-9 . _ : -`",
+        "^[^\\x00-\\x1f\\x7f-\\x9f]+$": "no control characters",
+        r"^https://[^\s]+$": "starts with `https://`",
+        r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$": "form `owner/repo#N`",
     }[pattern]
 
 
@@ -180,6 +185,10 @@ def pins() -> list[str]:
         "A refused taker gets 422. Then there is no release and no finish.",
         "for 24 hours. It reads only the newest handoff note of each task.",
         "A report under a run of another connection gets 403.",
+        "A report under a run of another member gets 404.",
+        "A link with a user name or a password gets 422.",
+        "Post a `thought` at least once a minute, or the map shows your run as idle after"
+        f" {AGENT_RUN_STALE_AFTER_S // 60} minutes.",
         f"at most {_job_cap()} open jobs. One more gets 429.",
         f"`{passed}` and `{failed}` are final.",
         "`verdict`, `round` and `pr` come together, only with kind `review` and a state of"
@@ -198,7 +207,41 @@ def _vocabulary() -> set[str]:
     words.update(tools.WAITING_TYPES)
     # The id that a claim gives back: the page says where `run_id` comes from.
     words.update(tools.TOOLS["claim_task"].output_schema["properties"])
+    words.update(tools.TOOLS["claim_task"].input_schema["properties"])
     return words
+
+
+_BLOCK = re.compile(r"^```[a-z]*\n(.*?)^```\n", re.S | re.M)
+
+
+def example_calls(body: str) -> list[tuple[str, dict]]:
+    """``(tool, input)`` of each line of the worked example of the page."""
+    found = []
+    for block in _BLOCK.findall(body):
+        for line in block.splitlines():
+            name, _, raw = line.partition(" ")
+            found.append((name, json.loads(raw)))
+    return found
+
+
+def example_problems(body: str) -> list[str]:
+    """Each line of the example that the edge would refuse."""
+    try:
+        calls = example_calls(body)
+    except ValueError as exc:
+        return [f"an example line is not a tool name and one JSON object: {exc}"]
+    if not calls:
+        return ["the page holds no example"]
+    found = []
+    for name, args in calls:
+        if name not in tools.TOOLS:
+            found.append(f"an example calls no tool: {name}")
+            continue
+        try:
+            tools.check_input(tools.TOOLS[name].input_schema, args)
+        except tools.ToolError as exc:
+            found.append(f"the edge refuses an example of {name}: {exc}")
+    return found
 
 
 def problems(body: str) -> list[str]:
@@ -212,7 +255,9 @@ def problems(body: str) -> list[str]:
         want = expected_rows(schema, covered)
         if have.get(header) != want:
             found.append(f"{header}: page {have.get(header)} and tools {want}")
-    prose = "\n".join(line for line in body.split("\n") if not line.startswith("|"))
+    found.extend(example_problems(body))
+    text_only = _BLOCK.sub("", body)
+    prose = "\n".join(line for line in text_only.split("\n") if not line.startswith("|"))
     rest = prose
     for sentence in pins():
         if sentence not in prose:
@@ -236,6 +281,31 @@ def _body() -> str:
 
 def test_the_page_agrees_with_the_tools():
     assert problems(_body()) == []
+
+
+def test_the_example_sends_the_five_facts_in_a_working_order():
+    calls = example_calls(_body())
+    assert [name for name, _ in calls] == [
+        "claim_task",
+        "set_run_plan",
+        "report_job",
+        "post_agent_activity",
+        "report_job",
+        "report_job",
+        "report_job",
+        "report_job",
+        "finish_agent_run",
+    ]
+    claim, plan, start, wait, end, review, queued, merged, finish = [a for _, a in calls]
+    assert claim["role"] in tools.RUN_ROLES
+    assert plan["topology"] in tools.RUN_TOPOLOGIES
+    # The wait names a job that is open at that moment, and it ends after.
+    assert wait["waiting"]["ref"]["job"] == start["job_id"] == end["job_id"]
+    assert (start["state"], end["state"]) == ("running", "passed")
+    assert (review["kind"], review["verdict"], review["state"]) == ("review", "approve", "passed")
+    # No job stays open at the finish, which would abandon it.
+    assert queued["job_id"] == merged["job_id"] and merged["state"] == "passed"
+    assert set(finish["handoff"]["to"]) == {"lane"} and finish["handoff"]["next"]
 
 
 def test_the_two_tools_of_a_pair_take_one_schema():
@@ -344,6 +414,10 @@ class TestTheFenceTurnsRed:
             ("for 24 hours", "for 48 hours"),
             ("`release_task` and `finish_agent_run`", "`release_task`"),
             ("An empty list, `[]`, clears the plan.", "Send `plan_reset` after 7 days."),
+            # The worked example: a value, a field and a call that the edge refuses.
+            ('"state": "running"', '"state": "runing"'),
+            ('"ref": {"job": "ci-42"}', '"ref": {"task": "ci-42"}'),
+            ('finish_agent_run {"run_id"', 'finish_agent_run {"run"'),
         ],
     )
     def test_a_changed_page_turns_the_fence_red(self, old, new):
