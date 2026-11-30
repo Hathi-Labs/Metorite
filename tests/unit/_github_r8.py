@@ -17,6 +17,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit.test_h3_rls_promotion_rehearsal import _APP_ROLE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +30,7 @@ def migration() -> Path:
     hits = [
         p for p in sorted((ROOT / "infra" / "postgres").glob("*.sql"))
         if "FUNCTION public.github_installation_org" in p.read_text(encoding="utf-8")
+        and not definer_mig.is_definer_migration(p)
     ]
     assert len(hits) == 1, f"expected one GH-2 migration, found {hits}"
     return hits[0]
