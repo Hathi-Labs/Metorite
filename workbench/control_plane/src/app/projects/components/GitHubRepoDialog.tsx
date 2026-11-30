@@ -93,7 +93,7 @@ export function RepoDialogBody({
             <div className="flex items-start gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2.5">
               <Icon name="GitBranch" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
               <div className="min-w-0">
-                <p className="break-all text-sm text-foreground">{view.fullName}</p>
+                <p className="break-words text-sm text-foreground">{view.fullName}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {view.issuesOn
                     ? "Its issues make tasks."

@@ -72,7 +72,7 @@ function RepoRow({
     <li className="space-y-2 rounded-lg border border-border bg-secondary/50 px-3 py-2.5" data-repo-row={repo.repo_id}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 break-all text-sm text-foreground">{repo.full_name}</span>
+          <span className="min-w-0 break-words text-sm text-foreground">{repo.full_name}</span>
           {repo.private ? <Badge size="xs">Private</Badge> : null}
         </div>
         <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">

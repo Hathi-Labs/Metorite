@@ -6429,9 +6429,7 @@ function ProjectsWorkspace() {
         />
       ) : null}
 
-      {/* WS-39 SP-3a — "How this team works". A save changes which canvases
-          the node offers, so the selected row takes the fresh style at once
-          and the tree reads again. */}
+      {/* SF-7a (task 4380) — the GitHub repository of one project. */}
       {repoDialogFor ? (
         <GitHubRepoDialog
           project={repoDialogFor}
@@ -6444,6 +6442,9 @@ function ProjectsWorkspace() {
         />
       ) : null}
 
+      {/* WS-39 SP-3a — "How this team works". A save changes which canvases
+          the node offers, so the selected row takes the fresh style at once
+          and the tree reads again. */}
       {workStyleFor ? (
         <WorkStyleDialog
           node={workStyleFor}

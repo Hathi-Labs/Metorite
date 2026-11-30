@@ -1192,8 +1192,8 @@ place. The project gets an Issues filter.
    calendar, the timeline and the export do not.
 3. The picker of the repo list never chooses a project for the admin. It starts
    with the stored intake project, or the linked one.
-4. The dialog draws the GitHub card with no token field when the org has no
-   installation. Only a member with `integrations:manage` sees it.
+4. With no installation, the dialog draws the GitHub card with no token field
+   and no Disconnect. Only a member with `integrations:manage` sees that card.
 
 ### 4.3 Write-back (SF-8, task 4315)
 
