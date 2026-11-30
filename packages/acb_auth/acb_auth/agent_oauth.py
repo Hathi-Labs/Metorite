@@ -389,6 +389,12 @@ RUN_HANDOFF_TO_KINDS: tuple[str, ...] = ("run", "lane", "member")
 #: SW-118. The code of the 422 of a taker that the gateway refuses. The detail
 #: names the kind too, and the edge maps each kind to one fixed text.
 RUN_HANDOFF_TO_REFUSED = "handoff_to_refused"
+#: AP-16 (``waiting_on_me.md`` §4.5, D239). The longest address in ``for`` of
+#: ``ask_on_task``: the person that the question is for.
+RUN_ASK_FOR_MAX = 254
+#: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
+#: maps it to one fixed text, and no text echoes the input.
+RUN_ASK_FOR_REFUSED = "ask_for_refused"
 
 
 def answer_change_enabled() -> bool:
@@ -841,6 +847,16 @@ BOX_NOTE_CONTROL = r"[\x00-\x1f\x7f-\x9f]"
 BOX_LEASE_KINDS_MAX = 16
 BOX_LEASE_KIND_PATTERN = r"[a-z][a-z0-9_]{0,31}"
 BOX_COUNT_MAX = 1_000_000
+
+#: SW-77b. The read of the machine record, for ``list_agent_machines``. A
+#: pair of :data:`MCP_ROUTES`, never of :data:`BOX_WRITE_ROUTES`, so a
+#: runner token gets 403 :data:`BOX_RUNNER_ONLY_CODE` on it.
+BOX_MACHINES_ROUTE = "/agent-machines"
+#: SW-77b. A box whose last report is older than this many seconds reads
+#: ``offline: true`` (3 minutes, three missed reports of one a minute).
+BOX_OFFLINE_AFTER_S = 180
+#: SW-77b. The most rows that one read returns. ``truncated`` says the rest.
+BOX_MACHINES_MAX = 500
 
 
 #: SW-27c1. The ``detail`` of the 404 of the mark route while
@@ -1514,6 +1530,12 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # the id in the list of THIS task, and sends no bytes call otherwise.
     ("GET", "/projects/attachments/{attachment_id}/{filename}"),
     ("GET", "/projects/search"),
+    # WS-SF SF-2 (software_factory.md §3.2): `find_similar_tasks`. A read. For
+    # an agent the route embeds nothing (AD-11): a text search runs the exact
+    # and the lexical layers, and a search by a task reads its stored vector.
+    # It answers 404 with SIMILAR_TASKS_OFF while SIMILAR_TASKS_ORGS leaves the
+    # org out.
+    ("GET", "/projects/search/similar"),
     ("GET", "/projects/tasks/{task_id}/agent-runs"),
     ("GET", "/projects/agent-runs"),
     ("GET", "/projects/agent-runs/{run_id}"),
@@ -1551,6 +1573,11 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `GRAPH_SEARCH_ORGS` does.
     ("GET", "/search/company"),
     ("GET", "/search/names"),
+    # WS-MCP SW-77b (agent_coordination.md SW-77b): `list_agent_machines`. The
+    # route answers 404 while `AGENT_BOX_HEALTH_ORGS` leaves the org out. A
+    # member reads the boxes of the member's own connections, and a holder of
+    # `data:org:read` reads every box of the org. A runner token gets 403.
+    ("GET", BOX_MACHINES_ROUTE),
     *MCP_WRITE_ROUTES,
 })
 
@@ -1595,6 +1622,12 @@ MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType(
 #: the edge maps it to a tool text that says the feature is off. ONE copy:
 #: the gateway may not be imported by the edge.
 PROJECT_UPDATES_OFF = "Project updates are off for this organization."
+
+#: WS-SF SF-2. The ``detail`` of the 404 of ``GET /projects/search/similar``
+#: while ``SIMILAR_TASKS_ORGS`` does not hold the org. The gateway sends it, and
+#: the edge and the chat tool map it to a text that says the feature is off.
+#: ONE copy: the gateway may not be imported by the edge.
+SIMILAR_TASKS_OFF = "Similar tasks are off for this organization."
 
 #: The ``detail`` of the 403 of a door call for an app that the door flag
 #: does not name (§19.6). The edge maps it to a fixed tool error.
@@ -2059,6 +2092,7 @@ __all__ = [
     "SEQUENCE_MARK_FINAL",
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
+    "SIMILAR_TASKS_OFF",
     "SUPPORTED_SCOPES",
     "WRITES_DISABLED_CODE",
     "WRITE_BATCH_NAMESPACE",

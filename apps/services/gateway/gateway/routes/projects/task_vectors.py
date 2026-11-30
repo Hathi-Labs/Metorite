@@ -64,7 +64,9 @@ both arms of the clause. An assignee still sees the task. The org and the
 member come from the caller's ``Visibility``, which reads the session, never a
 request (R5). It opens no session: the caller passes its own ``get_db()``
 session. A task parked in triage is out unless ``include_triage`` is True.
-SF-2 (``find_similar_tasks``) is its first caller.
+SF-2 (``similar.find_similar_tasks``) is its first caller.
+:func:`stored_vector` reads the vector of one task, with the same clause, so
+a search by a task sends no embed call (SF-2).
 
 **Off.** With ``TASK_VECTORS_ORGS`` (``flags.task_vectors_allowed``) not
 naming the org, :func:`enqueue_embed` sends no SQL and enqueues no job, and the
@@ -625,6 +627,40 @@ async def nearest(
             for r in rows]
 
 
+def stored_vector_sql(vis: Any) -> str:
+    """The read of :func:`stored_vector`: the vector of one task, with the
+    visibility clause in the WHERE (WS-SF SF-2, ``software_factory.md`` §3.2)."""
+    return (
+        "SELECT v.embedding::text AS embedding "
+        "FROM pm_task_vectors v "
+        "JOIN pm_tasks t ON t.id = v.task_id AND t.organization_id = v.organization_id "
+        "WHERE v.task_id = CAST(:task_id AS uuid) "
+        "AND v.organization_id = CAST(:vis_org AS uuid) AND v.embedding IS NOT NULL "
+        f"AND {task_visibility_clause(vis, 't')}"
+    )
+
+
+async def stored_vector(db: Any, vis: Any, task_id: str) -> list[float] | None:
+    """The stored vector of *task_id*, or None (WS-SF SF-2).
+
+    The seed of ``similar.find_similar_tasks`` uses it, so a search by a task
+    sends no embed call. None when the task has no vector, when the member of
+    *vis* may not see the task, and when *vis* has no org."""
+    if vis is None or not getattr(vis, "organization_id", None):
+        return None
+    row = (await db.execute(text(stored_vector_sql(vis)), {
+        **vis.params, "task_id": str(task_id),
+    })).fetchone()
+    raw = getattr(row, "embedding", None) if row is not None else None
+    if not raw:
+        return None
+    try:
+        vector = [float(x) for x in str(raw).strip("[]").split(",")]
+    except ValueError:
+        return None
+    return vector if len(vector) == embed_door.EMBED_DIMS else None
+
+
 # ── Registration ────────────────────────────────────────────────────────────
 
 
@@ -661,5 +697,7 @@ __all__ = [
     "reconcile",
     "register_jobs",
     "run_job",
+    "stored_vector",
+    "stored_vector_sql",
     "task_text",
 ]

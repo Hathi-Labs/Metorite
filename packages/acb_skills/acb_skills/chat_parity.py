@@ -185,7 +185,7 @@ def app_of(path: str) -> str | None:
 #: The epic sets the order of the waves after it.
 WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     "P-1": ("Calendar and Tasks", ("calendar", "tasks"), (3112, 3922, 3923)),
-    "P-2": ("Email", ("email",), (3111, 3919)),
+    "P-2": ("Email", ("email",), (3111, 3919, 3918)),
     # P-3 (task 3678): task 3951 built the add and change of the CRM set-up (CRM-M2e).
     # Task 3954 built the suggestions of the field map and the AI analysis.
     # Task 3953 built the Field map and the mapping plan (CRM-M2f, CRM-M2i).
@@ -364,6 +364,14 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/email/admin/connections": "list_accounts",
     "GET /api/email/messages/facets": "query_inbox",
     "GET /api/email/search": "query_inbox",
+    # P-2b (task 3918, owner answer 6e45d0eb): three writes, each on one card.
+    # manage_inbox trashes a mail. It sends this DELETE only on the draft path
+    # of task 3977, with CHAT_DRAFT_CHOICE_ORGS on. The ordinary trash sends
+    # POST /messages/bulk, which has the same effect. The load and the removal
+    # act only in a pack call of the main chat that read no mail.
+    "DELETE /api/email/messages/{}": "manage_inbox",
+    "POST /api/email/accounts/{}/backfill": "sync_account",
+    "POST /api/email/accounts/{}/storage/remove-older": "update_account",
     "PATCH /api/email/accounts/{}": "update_account",
     "PATCH /api/email/accounts/{}/labels": "create_label",
     "PATCH /api/email/knowledge/{}": "save_knowledge",
@@ -1205,9 +1213,6 @@ DEBT: dict[str, str] = {
     # The read of the day state is task 1680 (PR 1998), not P-1a.
     "GET /api/tasks/calendar/day-state": "P-1",
     # ── Email ──
-    "DELETE /api/email/messages/{}": "P-2",
-    "POST /api/email/accounts/{}/backfill": "P-2",
-    "POST /api/email/accounts/{}/storage/remove-older": "P-2",
     # P-2c (task 3919) left it here. create_rules_from_prompt does the same act
     # through generate/preview and rules/batch, behind its card. /rules/generate
     # runs the model again and saves what it makes, so the card would not show
@@ -1437,7 +1442,7 @@ DEBT_CEILING: dict[str, int] = {
     "projects": 7,  # F3: UI_PLANNED, and UI_ACTIONS rows whose tool is PLANNED. SW-43c (task 1802) built the chat tools of agentRunsApi.withdrawAnswer and agentRunsApi.replaceAnswer (9 to 7).
     "tasks": 1,  # P-1a (task 3112) paid enrich and suggest-title (9 to 7). P-1b (task 3922) paid the six capture rows of mail (7 to 1).
     "calendar": 2,  # CE-10c (task 66) added the list read, Sync now and Disconnect of the calendar connections, paid by P-1 (1 to 4). The switch of CE-10c follow-up (task 66) added the PATCH, paid by P-1 (5). P-1a (task 3112) paid the list read (5 to 4). P-1c (task 3923) paid Sync now and the switch (4 to 2). Disconnect waits for the owner's decision on C-04. Paid by task 3923. The day-state read is task 1680.
-    "email": 5,  # SG-1 (task 2177, 2026-11-07) added the signature image upload, paid by SG-6 (task 2182). Paid by task 3111. P-2c (task 3919) exempted drafts/save, reply-card/bcc and reply-card/discard as the chat's own cards, and paid rules/patterns/review (14 to 10). P-2a (task 3111) paid the search, the facets, the folders, the older-mail read and the org counts (10 to 5).
+    "email": 2,  # SG-1 (task 2177, 2026-11-07) added the signature image upload, paid by SG-6 (task 2182). Paid by task 3111. P-2c (task 3919) exempted drafts/save, reply-card/bcc and reply-card/discard as the chat's own cards, and paid rules/patterns/review (14 to 10). P-2a (task 3111) paid the search, the facets, the folders, the older-mail read and the org counts (10 to 5). P-2b (task 3918, owner answer 6e45d0eb) paid the delete of a mail, the load of older mail and the removal of older mail, each on one card (5 to 2).
     "crm": 40,  # CRM-M2a: the manifest decides. The count is UI actions with no built tool. Field Studio GET /fields reaches crm_list_fields, so it left the debt (73 to 72). Task 3951 (CRM-M2e) paid the add, change and order reset of a stage and the add and change of a lost reason with crm_edit_status and crm_edit_lost_reason (72 to 67). The two DELETE rows and the PUT of the order stay debt: the agent sends no DELETE and no PUT (apps/AGENTS.md). Task 3954 (P-3) paid the suggestions of the field map (list, preview, approve, undo, dismiss) and the AI analysis (status, re-run) with five CRM agent tools (67 to 60). Task 3953 (CRM-M2f, CRM-M2i) paid the Field map read, a rule add and decide, and the five plan routes with six tools (eight rows, 60 to 52). Task 3955 (CRM-M2h) paid the read, the answer, the dismissal, the batch, my picks and the sum check of the setup questions with six tools (52 to 46). The DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue stay debt. Task 3994 (owner answer 47891971, "Allow DELETE and PUT on listed paths only") paid the two DELETE rows and the PUT of the order with crm_delete_status, crm_delete_lost_reason and crm_order_statuses, counted from the rows. (46 to 43). Task 3955 (P-3e, the same owner answer) paid the DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue with crm_undo_dismissal, crm_clear_my_question_pick and crm_change_setup_answer, counted from the rows (43 to 40).
     "notes": 41,  # Task 3963 paid the 6 GET rows of Notes that are owner-checked or per member with 6 read tools (51 to 45). Task 4117 paid the 4 writes of the member's own setup (45 to 41).
     "whatsapp": 6,  # P-4a (task 3960) paid the 12 read rows of WhatsApp with 12 read tools (25 to 13). P-4b (task 3961) paid the saved reply add and delete, the category change, the default categories, the snooze, the wake and the task capture with seven card tools (13 to 6). The link code of the phone (POST /api/me/whatsapp-link/code) stays: it is a credential. Paid by task 3961.

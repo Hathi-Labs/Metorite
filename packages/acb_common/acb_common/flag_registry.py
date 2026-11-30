@@ -908,6 +908,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
+    # organization ids whose CRM admin may certify one text field of the
+    # companies as the identifier term `tax_id` (`semantic_model.md` §10.2).
+    # The grammar is the one of `crm_orgs`. Default empty means NO
+    # organization (fail closed): the open questions offer no tax id
+    # question, and `routes/crm/questions.certified_tax_id_field` returns
+    # None with no SQL. An org also needs `crm_questions_orgs`. The one reader
+    # is `gateway.routes.crm.flags.tax_id_term_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
+    crm_tax_id_term_orgs: str = ""
+
     # ── The per-feature `decide` modes (WS-17 EM-T5, CP-13e) ────────────────
     #
     # `decide_feature_modes` holds `feature=mode` pairs with a comma between
@@ -1438,6 +1450,21 @@ class FlagRegistry(BaseSettings):
     # agent. `acb_auth.agent_oauth.sequence_marks_allowed` is the one reader.
     # 🔴 A change on a box is gate `enforcement-flip`.
     sequence_marks_orgs: str = ""
+
+    # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
+    #
+    # SIMILAR_TASKS_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, `GET /projects/search/similar`
+    # answers the tasks most like a text or a task: the same capture source,
+    # the SF-1 vector and the plain-text search, inside the member's
+    # visibility. Off, the route answers 404 with no SQL and no embed call.
+    # The flag gates the route, not the read. The vector half also needs
+    # TASK_VECTORS_ORGS. The one reader is
+    # `gateway.routes.projects.flags.similar_tasks_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_similar_tasks.py and
+    # tests/unit/test_similar_tasks_r8.py.
+    similar_tasks_orgs: str = ""
 
     # ── Dynamic sub-agents of the one assistant (WS-67 OA-9b, D117) ─────────
     #

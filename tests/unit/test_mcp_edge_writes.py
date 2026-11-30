@@ -613,8 +613,8 @@ class TestTheWriteToolsAtTheEdge:
         # `get_attachment` of IMG-3, `board_stats` of MCP-G19a, the two of MCP-G21,
         # `get_plan` of SP-12, `list_project_updates` of WS-39 LP-1a,
         # `list_templates` of WS-39 TPL-1a, `get_agent_map` of SW-113, and
-        # `search_company` and `get_entity` of WS-KG KG-8.
-        assert len(off) == 19
+        # `search_company` and `get_entity` of WS-KG KG-8, and `find_similar_tasks` of SF-2.
+        assert len(off) == 20
 
     @pytest.mark.parametrize("scope,scopes", [
         ("projects:read projects:write", WRITE_SCOPES),

@@ -65,6 +65,7 @@ from typing import Any
 from acb_auth import agent_oauth
 from acb_auth import app_requests as store
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from acb_skills.untrusted import is_invisible
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -664,7 +665,7 @@ async def open_request(
     if _holds_secret_key(stored["body"]) or any(
             any(word in k.lower() for word in SECRET_WORDS) for k, _ in stored["query"]):
         raise _refuse(422, SECRET_IN_PAYLOAD,
-                      "The change holds a key that names a secret. Metorite refuses it.")
+                      branded("The change holds a key that names a secret. Metorite refuses it."))
     if _call_bytes(stored) > MAX_CALL_BYTES:
         raise _refuse(413, PAYLOAD_TOO_LARGE,
                       "The change is too large for the card to show. Make it smaller.")

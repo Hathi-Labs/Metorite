@@ -64,6 +64,10 @@ STU-J2b-3a (task 3090) added the dark pack ``studio-approvals`` of four tools,
 with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
 
+STU-AF10b-3 (task 3292) added the dark pack ``studio-views`` of one tool, with
+no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
+leaves it out for the same reason, and no row of the golden file changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a
@@ -241,11 +245,13 @@ def _allowed(workflows: bool) -> frozenset[str]:
     part a, task 4012, three tools, no surface, owner ``org-admin``) is out for the
     same reason. So are the dark ``notes`` (task 3963) and ``chat-files`` (PAR-11c,
     task 4014) of that owner. The dark ``studio-approvals`` (STU-J2b-3a, task 3090, four tools,
-    no surface, not in FOLLOWS) is out for the same reason."""
+    no surface, not in FOLLOWS) is out for the same reason. The dark
+    ``studio-views`` (STU-AF10b-3, task 3292, one tool, no surface, not in
+    FOLLOWS) is out for the same reason."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
-                                          "studio-approvals", "agent-registry"}
+                                          "studio-approvals", "studio-views", "agent-registry"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}
