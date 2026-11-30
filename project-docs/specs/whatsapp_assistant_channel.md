@@ -1968,11 +1968,11 @@ act, and the member's Confirm button answers it.
    The member's summary comes from `egress.egress_call_view` (review P1-1).
    It shows the tool name first. Then it shows each recipient field (`to`,
    `cc`, `bcc`, `reply_to`), the subject and each attachment name, in full.
-   Then it shows the other arguments, cut with "…". Code sets this order,
-   and the order of the model's arguments changes nothing. When the key
-   fields do not fit in the body limit of an interactive message (1024
-   characters), nothing parks. The tool then tells the model to send the
-   member to the web app.
+   Then it shows the other arguments, whole. Code sets this order, and the
+   order of the model's arguments changes nothing. When the whole call does
+   not fit in 1024 characters, nothing parks. Task 2126 (owner decision,
+   2026-11-30): the view never cuts. The tool then tells the model to make
+   a shorter call (`egress.EGRESS_CALL_TOO_LONG_TEXT`).
 2. **The record.** The act is a row of `whatsapp_pending_acts`. Its tool name
    is `egress__<tool>`, and its card text is the JSON of the tool and ALL its
    arguments. The change adds no migration.
@@ -1999,8 +1999,8 @@ for each egress call, and the call still works through the Confirm above.
 
 **The web card uses the same view.** `_tool_injection._untrusted_answer_card`
 builds its context with `egress.egress_call_view`, with the card's limit of
-4000 characters. A call whose key fields do not fit gets no card, and so a
-no.
+4000 characters. A call that does not fit whole gets no card, and it does not
+run (task 2126).
 
 **The CRM routing line, and the number system.**
 

@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-11-30, the WS-17 mail incident audit (task 2126, §12.3.13.8.2).** Built on branch `mailfence-mt-de8f397f`, not merged. Main holds most of the incident fix, in part behind switches. One round-1 guard is missing and waits on the owner: a Confirm card can cut a long call. The new text fence passes 3 tests.
+> **Dated 2026-11-30, the WS-17 mail incident audit (task 2126, §12.3.13.8.2).** Built on branch `mailfence-mt-de8f397f`, not merged. Main holds most of the incident fix, in part behind switches. The new text fence passes 3 tests. Item 5 is built on branch `cardfit-mt-de8f397f`, not merged. The owner decided on 2026-11-30 that an egress card shows the whole call, or the call does not run.
 
 > **Dated 2026-11-28, a dead mailbox waits (task 4211, §5 row 2.10).** Built on branch `mail-reconnect`, not merged. No flag and no migration. A mailbox whose sign-in failed waits 1 hour, then 6 hours, then 24 hours, and a restart keeps the wait. The banner says who stopped the access and since when.
 
@@ -15791,7 +15791,8 @@ full, and then the body.
 The risks are three:
 
 1. A member who approves cards by habit approves a steered send.
-2. A body longer than the view can hide data. A held run would need the full text on the card.
+2. A body longer than the view can hide data. Since task 2126 the view never cuts, so such a call
+   is refused (§12.3.13.8.2, item 5).
 3. A delegated run must reach the member's card channel.
 
 The owner decides if a held run gets this confirm. Until then, (B) stays withheld.
@@ -15801,8 +15802,9 @@ the texts, the name line) and `EXPECTED_OPEN_WORLD` in `tests/unit/test_delegati
 
 ###### 12.3.13.8.2 The mail hand-off incident of 2026-10-18 (audit, task 2126)
 
-**Status (2026-11-30): one fence BUILT on the branch `mailfence-mt-de8f397f`, not merged.**
-`tests/unit/test_mail_handoff_incident.py` holds 3 tests, and all 3 pass. Its table names 43
+**Status (2026-11-30): one fence BUILT on the branch `mailfence-mt-de8f397f`, not merged. Item 5
+BUILT on the branch `cardfit-mt-de8f397f`, not merged.**
+`tests/unit/test_mail_handoff_incident.py` holds 3 tests, and all 3 pass. Its table names 41
 texts. No migration, no switch and no product code. The fence is a process fence in
 `tests/fences.json`, so in build it warns (`engineering_practice.md` §7a).
 
@@ -15837,7 +15839,7 @@ read main at `7cd65dff59`.
 | 2 | Fence the mail-agent keep and the covered grandchild (`3be1173cbd`, `1275e497a4`) | **Held another way. One part only with the switch off** | Main has no `_keeps_own_mail_writes` and no `no_egress_by_mark`. See "Item 2" below |
 | 3 | The replay floor reads server time (`3547f4fc05`) | **Not on main. Drop.** | Main has no replay floor. Review P1-2 of WAC-P4 refused the end of the mark (`whatsapp_assistant_channel.md` §17.5). Fence: `test_no_code_reads_a_replay_horizon_for_the_mark` |
 | 4 | With writes on, the mark holds (`3547f4fc05`) | **Held, for writes on and off** | `egress.session_mark_state`: a mark ends only with `MARK_TTL_S`, and each read slides it. Fence: `test_a_mark_whose_turn_left_the_replay_still_parks_the_call` |
-| 5 | The untrusted card never cuts a call (`6ecbccc89a`) | **MISSING** | Not landed. See "Item 5" below |
+| 5 | The untrusted card never cuts a call (`6ecbccc89a`) | **Built on `cardfit-mt-de8f397f`** | Owner decision of 2026-11-30. See "Item 5" below. Fence: `tests/unit/test_egress_card_fit.py` |
 | 6 | A platform Confirm runs only after its own card matches (`9a2147e9be`) | **Not needed. Drop.** | Main stores no platform act. `acts.act_function` takes only `ALLOWED_ACTS` and `PROFILE_ACTS`. An egress Confirm runs no stored tool, and `whatsapp_acts.answer_egress` says yes only to the same tool and arguments. Fences: `test_one_confirm_runs_exactly_the_confirmed_call_once`, `test_a_call_with_other_arguments_at_confirm_is_not_approved` |
 | 7 | The fence reads "go to the app" texts too (`29df43094e`) | **This change lands it** | `tests/unit/test_mail_handoff_incident.py` |
 | 8 | Split the long `AGENTS.md` sentences (`bfccfbdc30`) | **Not on main. Drop.** | The sentences describe branch code that main does not hold |
@@ -15860,24 +15862,42 @@ read main at `7cd65dff59`.
   covered run holds no tool that reaches outside. The two do not agree. No owner decision and no
   test covers the switch on in a covered chain.
 
-**Item 5, the open guard.** `egress.egress_call_view` shows whole each argument whose name is a
-key field or an attachment field, or it gives no card. It joins all other arguments, sorted by
-name, and cuts them at `CALL_OTHER_CHARS` (600) with "…". A yes then runs the whole call.
+**Item 5, built (task 2126).** The owner answered on the task on 2026-11-30: "Refuse a step that
+does not fit on the card". Nothing runs unseen. In a chat that read mail, a long search or a large
+workflow input is refused, and the assistant must make it shorter.
 
-- A long `web_search` query shows only its first 600 characters, and no later guard exists for it.
-- `run_workflow` is the worse case. `workflow` is not a key field and sorts after `payload_json`.
-  With a long payload, the card does not show which workflow runs. A destination under another
-  name, such as `recipient`, hides the same way. This audit did not trace the approval step inside
-  a workflow.
-- A mail recipient, a web address and an attachment name do not hide. A mail send has its own
-  card, which shows the whole mail.
-- The web card and the WhatsApp Confirm use this one builder. On the web it is live with no switch.
-  On WhatsApp it needs writes on.
+Before, `egress.egress_call_view` cut the other arguments at 600 characters with "…", and a yes
+ran the whole call. A long `web_search` query hid its end. `workflow` sorts after `payload_json`,
+so a long payload hid which workflow ran.
 
-The branch refused such a call. The cut is the design of WAC-P4, and
-`test_every_recipient_and_attachment_shows_first_on_whatsapp_and_the_web` pins it. So a change
-needs an owner decision, and task 2126 asks for it. Risk 2 of §12.3.13.8.1 names the same cut for a
-proposal that waits on the owner.
+What the code does now:
+
+- `egress_call_view` shows the tool, then each key field and attachment, then ALL other arguments
+  as JSON, whole. When the whole view does not fit the card of the channel, it gives None. It never
+  cuts and never writes "…". `CALL_OTHER_CHARS` is gone: it only set the cut.
+- The limit is the card of the channel. The web card holds 4000 characters
+  (`WEB_CALL_VIEW_CHARS`, the clip of `ask_tools.request_confirmation`). WhatsApp holds 1024
+  (`EGRESS_VIEW_CHARS`), so the summary stays one text message above the buttons.
+- A call that does not fit asks no card, parks nothing, stores no act and does not run. The model
+  reads `egress.EGRESS_CALL_TOO_LONG_TEXT`, the one text of both channels. It names the tool and
+  holds no argument text. It asks for a shorter call.
+- On WhatsApp, a yes whose stored call does not fit runs nothing. This holds for an act stored
+  before this change too (`whatsapp_acts.answer_egress`).
+- The late approve and the resume of a stored call live inside the web card, so a call that never
+  reaches the card takes neither. A hand-off to a held child asks no card, and the child holds no
+  egress tool. An MCP card already refuses arguments that do not fit (`_maf_mcp.CardTooLong`).
+
+Fence: `tests/unit/test_egress_card_fit.py`. `test_wac_untrusted_confirm.py` now pins a whole body,
+and no "…".
+
+Findings that this change does not fix, because none is a cut:
+
+- A key field value is raw text. A new line in it can draw a second row on the web card, such as
+  a false `to:` row. The real `to` row still shows.
+- The view keeps bidi and zero-width characters, so a value can show in another order.
+- The WhatsApp summary drops « and », and WhatsApp reads `*`, `_` and `~` as format marks.
+- The MCP card hides a secret value by design (`redact_arguments`), and its Approve runs the real
+  value.
 
 **The guard that this audit adds.** `tests/unit/test_mail_handoff_incident.py` reads the strings
 of `apps/` and `packages/` that match its pattern of "no card here" or "go to the app". Each one

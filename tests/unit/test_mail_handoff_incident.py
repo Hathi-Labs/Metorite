@@ -129,11 +129,6 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "egress call (WAC-P4) and the email writes (H-391) park for the "
         "member's Confirm or code. D-WAC-4 keeps the rest of the Projects "
         "acts off WhatsApp."),
-    ("packages/acb_skills/acb_skills/whatsapp_acts.py",
-     "too long to show on WhatsApp"): (
-        "EGRESS_TOO_LONG_TEXT (WAC-P4, review P1-1): the recipients and the "
-        "files of one egress call do not fit the WhatsApp body, so nothing "
-        "parks."),
     # ── The card gates ──
     ("apps/services/orchestrator/orchestrator/_maf_mcp.py",
      "this chat cannot show that card. Tell the member to run it"): (

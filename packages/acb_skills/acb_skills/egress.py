@@ -565,6 +565,15 @@ def read_untrusted_answer(ctx: Mapping[str, Any] | None = None) -> bool:
 # an attacker. The ONE builder below puts what the member must see first and
 # in full, whatever the order of the arguments. Code decides the order.
 # Fence: ``tests/unit/test_wac_untrusted_confirm.py``.
+#
+# Task 2126 (owner decision, 2026-11-30: "Refuse a step that does not fit
+# on the card"). The view never cuts. Until then it cut the other arguments
+# at 600 characters with "…", and the yes ran the whole call. So a long
+# search query or a large workflow input could carry text that the member
+# never saw, and a long payload hid the name of the workflow. Now the view
+# shows the whole call, or there is no view, and so no yes. A call that does
+# not fit answers :data:`EGRESS_CALL_TOO_LONG_TEXT`, and the model must make
+# it shorter. Fence: ``tests/unit/test_egress_card_fit.py``.
 
 #: The fields that a member always sees in full: the recipients and the
 #: subject, in this order, at any depth of the arguments.
@@ -577,8 +586,18 @@ CALL_KEY_FIELDS: tuple[str, ...] = (
 )
 #: The fields that hold attachments. Each one shows by its name.
 CALL_ATTACHMENT_FIELDS: tuple[str, ...] = ("attachments", "attachment", "files")
-#: The most characters of the other arguments (the body) that the view shows.
-CALL_OTHER_CHARS = 600
+#: The answer of an egress call that the member cannot see whole on the card
+#: of the channel (task 2126). It names the tool only, and never the text of
+#: an argument, so a refusal cannot carry the hidden part back to the model.
+EGRESS_CALL_TOO_LONG_TEXT = (
+    "{tool} did not run. This chat read an answer from the email assistant, so "
+    "the member must approve each call that reaches outside Metorite, and the "
+    "member must see the whole call before the approval. This call is too long "
+    "to show whole, so Metorite asked for no approval. Make the call again with "
+    "shorter arguments, for example a shorter query, a smaller input or fewer "
+    "recipients. If you cannot make it shorter, tell the member in one sentence "
+    "what you could not do. Do not ask again for the same call."
+)
 #: How deep the builder looks for a key field.
 _CALL_DEPTH = 6
 
@@ -679,12 +698,14 @@ def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
 
     The tool name first. Then each recipient field, the subject and each
     attachment name, in full and in a fixed order (:data:`CALL_KEY_FIELDS`,
-    :data:`CALL_ATTACHMENT_FIELDS`). Then the other arguments as JSON in key
-    order, cut with "…" to :data:`CALL_OTHER_CHARS` and to *limit*.
+    :data:`CALL_ATTACHMENT_FIELDS`). Then ALL the other arguments as JSON in
+    key order, whole.
 
-    None when the tool name and the key fields alone do not fit in *limit*,
-    or when a key field sits too deep to show. The caller then asks no yes:
-    the member could not see what the yes approves."""
+    None when the whole view does not fit in *limit*, or when a key field
+    sits too deep to show. The view never cuts and never elides (task 2126):
+    a yes runs the whole call, so the member must see the whole call. With
+    None the caller asks no yes, parks nothing and runs nothing, and the
+    call answers :data:`EGRESS_CALL_TOO_LONG_TEXT`."""
     import json
 
     keys: list[tuple[str, str]] = []
@@ -695,18 +716,11 @@ def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
     _split_call(args, "", 0, keys, rest)
     lines = [f"Tool: {tool}"]
     lines.extend(f"{path}: {text}" for path, text in sorted(keys, key=lambda k: _key_rank(k[0])))
-    head = "\n".join(lines)
-    if len(head) > limit:
-        return None
-    if not rest:
-        return head
-    other = json.dumps(rest, ensure_ascii=False, sort_keys=True, default=str)
-    room = min(CALL_OTHER_CHARS, limit - len(head) - len("\nOther: "))
-    if room < 2:
-        return None  # the member could not see that the call holds more
-    if len(other) > room:
-        other = other[: room - 1] + "…"
-    return f"{head}\nOther: {other}"
+    if rest:
+        lines.append("Other: " + json.dumps(rest, ensure_ascii=False, sort_keys=True,
+                                            default=str))
+    view = "\n".join(lines)
+    return view if len(view) <= limit else None
 
 
 #: The answer to a call that the control refuses, when the run works with
