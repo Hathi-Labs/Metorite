@@ -82,7 +82,10 @@ check_image() {
 run_args() {
     local lane="$1" wt="$2" common
     [[ "$MEMORY" =~ ^[1-9][0-9]*[mg]$ ]] || die "--memory must be like 6g or 4096m, not '$MEMORY'"
-    [[ "$CPUS" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "$CPUS" != 0 ] || die "--cpus must be a number above 0, not '$CPUS'"
+    # A zero in any spelling (0, 00, 0.0) removes the cap, so compare numbers.
+    [[ "$CPUS" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk "BEGIN { exit !($CPUS > 0) }" \
+        || die "--cpus must be a number above 0, not '$CPUS'"
+    [[ "$PIDS" =~ ^[1-9][0-9]*$ ]] || die "LANE_PIDS must be a whole number above 0, not '$PIDS'"
     [ -d "$wt" ] || die "no worktree at $wt"
     wt="$(cd "$wt" && pwd)"
     [ "$wt" != "$HOME" ] && [ "$wt" != / ] || die "the worktree must not be $wt"

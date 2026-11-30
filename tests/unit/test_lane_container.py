@@ -109,7 +109,8 @@ def test_mounts_are_the_fixed_list() -> None:
     assert not re.search(r"--mount\b|--volume\b|--volumes-from\b|--privileged\b|--device\b", code), (
         "lane.sh may mount only with -v and the fixed list"
     )
-    every_v = re.findall(r"(?<![\w-])-v\s+(\S+)", code)
+    # Any spelling of the flag: -v x, -v"x", "-v" x, '-v' x.
+    every_v = re.findall(r"""(?<![\w-])["']?-v["']?(?:\s+|(?=["'$/]))(\S+)""", code)
     quoted = re.findall(r'(?<![\w-])-v\s+"([^"]+)"', code)
     assert len(every_v) == len(quoted), f"write each -v mount quoted: {every_v}"
     assert set(quoted) == ALLOWED_MOUNTS, (
