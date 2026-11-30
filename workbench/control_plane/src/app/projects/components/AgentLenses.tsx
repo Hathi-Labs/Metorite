@@ -803,6 +803,7 @@ export function AgentLenses({
         onRetryRead={retry}
         projectId={projectId}
         onReleased={onRefresh}
+        mapSessions={shape?.sessions}
       />
     ) : null;
   const sheet = (

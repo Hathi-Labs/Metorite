@@ -29,12 +29,12 @@
  * - Plan, the current rung and its demo: the Order view of WS-ORD (ORD-1 to
  *   ORD-5, epic task 4068) and a read of the rung. Neither exists today.
  */
-import { NOT_REPORTED, hostKindWord, hostSourceWord } from "./agentPlace";
+import { NOT_REPORTED } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
 import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
 import { type JobState } from "./agentDownstream";
 import { type LensSession } from "./agentLenses";
-import { type ScaleCounts, type ScaleLevel, type TopologyCount, UNNAMED_TIP_WORDS, namedMachines } from "./agentTree";
+import { type ScaleCounts, type ScaleLevel, type TopologyCount, NO_MACHINE_WORD, UNNAMED_TIP_WORDS, namedMachines } from "./agentTree";
 import { type Topology } from "./agentMap";
 import { TOPOLOGY_COUNT_WORDS, inferredTitle } from "./agentTeams";
 
@@ -52,7 +52,7 @@ export interface ProgramFact {
   filter: ProgramFilter | null;
   /** `warn`: the fact draws in the warning tone (a quiet orchestrator). */
   tone?: "warn";
-  /** AMR-20: the tip of a fact whose label is cut, with the whole text. AMR-20c: of two machines with one name. */
+  /** AMR-20: the tip of a fact whose label is cut, with the whole text. AMR-20c: of "+N", the hidden names. */
   title?: string;
 }
 
@@ -124,8 +124,9 @@ export interface ProgramRead {
   truncated?: boolean;
   /**
    * AMR-20c: the sessions that the whole map shows (`WholeTree.sessions`). The
-   * Health line then names each of their machines, so it agrees with "N
-   * machines" of the scale group. Absent under Active, which has no scale group.
+   * machines of the Health line are then theirs, so its names and "+N" agree
+   * with "N machines" of the scale group. Absent under Active, which has no
+   * scale group.
    */
   mapSessions?: readonly LensSession[] | null;
 }
@@ -166,45 +167,51 @@ function nowGroup(sessions: readonly LensSession[], board: BatonBoard, truncated
 }
 
 /**
- * AMR-20c (task 4418). The machine facts of the Health line, from
- * `namedMachines`: the helper of "N machines". With `whole`, it names each
- * named machine of the sessions of the map, "0 live" too. So the named facts
- * and "+N" add up to the count of the scale group. Else it names only a machine
- * with a live session (AMR-10). The machines with the most live sessions come
- * first. Live agents with no machine named come last, outside the count.
+ * The machine facts of the Health line (AMR-10, AMR-20c). A machine with no
+ * live session has no fact. The line names at most `MACHINES_MAX` machines,
+ * the most live first, and "+N" stands for the others.
+ *
+ * With `mapSessions` (All), the machines are those of the map, from
+ * `namedMachines`: the helper of "N machines". So "+N" covers each machine
+ * that the line does not name, a quiet one too, and its tip lists them. With no
+ * live machine it reads "+N quiet". Live agents with no machine named come
+ * after it, outside the count.
+ *
+ * With none (Active, and the phone), only a machine with a live session counts,
+ * and the live agents with no machine named stand among them, as in AMR-10.
  */
-function machineFacts(sessions: readonly LensSession[], nowMs: number, whole: boolean): ProgramFact[] {
-  const live = (list: readonly LensSession[]): number => list.filter((s) => isLive(s, nowMs)).length;
-  const { named, unnamed } = namedMachines(sessions);
-  const machines = named
-    .map((m) => ({ ...m, live: live(m.sessions) }))
-    .filter((m) => whole || m.live > 0)
-    .sort((a, b) => b.live - a.live || a.host.localeCompare(b.host) || a.key.localeCompare(b.key));
-  const facts = machines.slice(0, MACHINES_MAX).map(({ key, host, place, live: n }): ProgramFact => {
-    const label = stripMachineName(host);
-    // One name with two kinds or sources is two machines: the tip tells them apart.
-    const twin = machines.some((o) => o.key !== key && o.host.toLowerCase() === host.toLowerCase());
-    const mark = [host, place.kind ? hostKindWord(place.kind) : "", hostSourceWord(place.source)].filter(Boolean).join(", ");
-    const title = twin ? mark : label !== host ? host : "";
-    return {
-      key: `machine:${twin ? key : host}`,
-      label,
-      value: `${n} ${LIVE_WORD}`,
-      filter: null,
-      ...(title ? { title } : {}),
-    };
-  });
-  if (machines.length > MACHINES_MAX) {
-    facts.push({ key: "machines:more", label: `+${machines.length - MACHINES_MAX}`, value: "", filter: null });
+function machineFacts(sessions: readonly LensSession[], nowMs: number, mapSessions: readonly LensSession[] | null): ProgramFact[] {
+  const live = (list: readonly LensSession[]): LensSession[] => list.filter((s) => isLive(s, nowMs));
+  const { named, unnamed } = namedMachines(mapSessions ?? live(sessions));
+  interface Row {
+    key: string;
+    name: string;
+    /** The word that breaks a tie of the live counts. AMR-10 sorted the unnamed group as "Not reported". */
+    sort: string;
+    live: number;
   }
-  const rest = live(unnamed);
-  if (rest > 0) facts.push({ key: "machines:unnamed", label: NOT_REPORTED, value: `${rest} ${LIVE_WORD}`, filter: null });
+  const rows: Row[] = named.map((m) => ({ key: `machine:${m.host}`, name: m.host, sort: m.host, live: live(m.sessions).length }));
+  const rest: Row = { key: "machines:unnamed", name: NO_MACHINE_WORD, sort: NOT_REPORTED, live: live(unnamed).length };
+  if (!mapSessions && rest.live > 0) rows.push(rest);
+  rows.sort((a, b) => b.live - a.live || a.sort.localeCompare(b.sort));
+  const fact = (row: Row): ProgramFact => {
+    const label = stripMachineName(row.name);
+    return { key: row.key, label, value: `${row.live} ${LIVE_WORD}`, filter: null, ...(label !== row.name ? { title: row.name } : {}) };
+  };
+  const shown = rows.filter((row) => row.live > 0).slice(0, MACHINES_MAX);
+  const hidden = rows.slice(shown.length);
+  const facts = shown.map(fact);
+  if (hidden.length > 0) {
+    const label = shown.length > 0 ? `+${hidden.length}` : `+${hidden.length} ${QUIET_WORD}`;
+    facts.push({ key: "machines:more", label, value: "", filter: null, title: hidden.map((row) => row.name).join(", ") });
+  }
+  if (mapSessions && rest.live > 0) facts.push(fact(rest));
   return facts;
 }
 
 function healthGroup(sessions: readonly LensSession[], nowMs: number, mapSessions: readonly LensSession[] | null): ProgramGroup {
   const facts: ProgramFact[] = [blank("main", FACT_WORDS.main)];
-  facts.push(...machineFacts(mapSessions ?? sessions, nowMs, mapSessions !== null));
+  facts.push(...machineFacts(sessions, nowMs, mapSessions));
   facts.push(blank("quota", FACT_WORDS.quota), blank("disk", FACT_WORDS.disk));
   facts.push(orchFact(sessions, nowMs));
   return { key: "health", label: PROGRAM_WORDS.health, facts };

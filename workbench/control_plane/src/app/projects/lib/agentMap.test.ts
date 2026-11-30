@@ -21,6 +21,7 @@ import {
   dispatchGraph,
   groupByMachine,
   groupMachines,
+  hostNameKey,
   machineKey,
   NO_MACHINE_KEY,
   sessionPlace,
@@ -1100,8 +1101,8 @@ describe("AMR-20: the Agents map drops the machine level by default (task 4374)"
     expect(machineChip(model.byId.get("l")!).label).toBe("metorite-home");
     expect(machineChip(model.byId.get("o")!).label).toBe("Ingenuity");
     expect(machineChip(model.byId.get("n")!).label).toBe("Machine not named");
-    // The chip key is THE machine grouping key.
-    expect(machineChip(model.byId.get("l")!).key).toBe(machineKey({ host: "metorite-home", kind: "server", source: "reported" }));
+    // AMR-20c: the chip key is the key of the host name.
+    expect(machineChip(model.byId.get("l")!).key).toBe(hostNameKey(" Metorite-Home "));
   });
   it("keeps Group by machine of the old map off by default", () => {
     expect(layoutAgentMap(map, NOW).nodes.some((n) => n.kind === "machine")).toBe(false);

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, BATON_NOW, endedFleet, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
-import { AgentDetails, firstRun } from "./AgentDetails";
+import { AgentDetails, type LensSelection, firstRun } from "./AgentDetails";
 import {
   AgentLenses,
   type AgentLensesProps,
@@ -25,6 +25,7 @@ import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { batonBoard } from "../lib/agentBaton";
 import { programStrip } from "../lib/agentProgram";
+import { wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const lenses = (over: Partial<AgentLensesProps> = {}) =>
@@ -585,21 +586,79 @@ describe("AMR-20c: 'N machines' agrees with the Health line of the drawn view (t
       ["lane-1", "lane-2", "lane-3"].map((to) => ({ from: "boss", to })),
     );
   };
-  const draw = (initialMode: "all" | "active") => {
-    const out = lenses({ read: { kind: "ready", map: spread() }, initialMode });
-    const line = out.slice(out.indexOf('data-agent-program-line="wrap"'), out.indexOf('data-agent-program-line="scroll"'));
-    return { line, named: [...line.matchAll(/data-agent-program-fact="machine:([^"]+)"/g)].map((m) => m[1]) };
+  /** One host name: one agent sends its kind and a checked source, two do not. */
+  const twin = () =>
+    mapOf(
+      [
+        session("boss", { host: "metorite-home", host_kind: "server", host_source: "checked" }),
+        session("lane-1", { host: "metorite-home", host_source: "reported" }),
+        session("lane-2", { host: "Metorite-Home" }),
+      ],
+      [run("r-boss", "boss")],
+      ["lane-1", "lane-2"].map((to) => ({ from: "boss", to })),
+    );
+  const healthOf = (out: string) => {
+    const line = out.slice(out.indexOf('data-agent-program-group="health"'));
+    const named = [...line.slice(0, line.indexOf('data-agent-program-fact="quota"')).matchAll(/data-agent-program-fact="(machine[^"]*)"[^>]*>([^<]*)</g)];
+    return named.map((m) => m[2]);
   };
-  it("counts 4 machines and names 4 under All, the quiet one too", () => {
-    const { line, named } = draw("all");
+  const draw = (map: ReturnType<typeof spread>, initialMode: "all" | "active") => {
+    const out = lenses({ read: { kind: "ready", map }, initialMode });
+    const line = out.slice(out.indexOf('data-agent-program-line="wrap"'), out.indexOf('data-agent-program-line="scroll"'));
+    return { line, health: healthOf(line) };
+  };
+  it("counts 4 machines under All, names the 3 live ones and puts the quiet one in '+1'", () => {
+    const { line, health } = draw(spread(), "all");
     expect(line).toMatch(/data-agent-scale-fact="machines"[^>]*>(?:<[^>]*>)*4 machines</);
-    expect(named).toHaveLength(4);
-    expect(line).toContain("aroh-dev-1 0 live");
+    expect(health).toHaveLength(4);
+    expect(health.at(-1)).toBe("+1");
+    expect(line).toMatch(/data-agent-program-fact="machines:more"[^>]*title="aroh-dev-1"/);
+    expect(line).not.toContain("0 live");
   });
   it("keeps the Health line of Active to the machines with a live session", () => {
-    const { line, named } = draw("active");
+    const { line, health } = draw(spread(), "active");
     expect(line).not.toContain("data-agent-scale-fact");
-    expect(named).toHaveLength(3);
+    expect(health).toHaveLength(3);
     expect(line).not.toContain("aroh-dev-1");
+  });
+  it("reads one host name as one machine under All, under Active and on the phone line", () => {
+    const all = draw(twin(), "all");
+    expect(all.line).toMatch(/data-agent-scale-fact="machines"[^>]*>(?:<[^>]*>)*1 machine</);
+    expect(all.health).toEqual(["metorite-home 3 live"]);
+    expect(draw(twin(), "active").health).toEqual(["metorite-home 3 live"]);
+    const onPhone = phone({ model: buildLensModel(twin(), new Map(), BEN) });
+    expect(healthOf(onPhone)).toEqual(["metorite-home 3 live"]);
+  });
+  it("lists in the details of a person and of the root the machines of their rollup", () => {
+    const map = mapOf(
+      [
+        session("a1", { host: "metorite-home", host_kind: "server" }),
+        session("a2", { host: "Metorite-Home", state: "quiet" }),
+        session("a3", { host: "old-box", state: "done", last_at: "2026-11-20T10:00:00Z" }),
+        session("a4", {}),
+        session("b1", { person: "ben@x.test", host: "bens" }),
+      ],
+      [],
+    );
+    const m = buildLensModel(map, new Map(), BEN);
+    const shown = wholeTree(m, { person: "", ended: { ids: new Set(["a3"]), open: false } }).sessions;
+    const dock = (selection: LensSelection, mapSessions?: typeof shown) => {
+      const out = renderToStaticMarkup(
+        createElement(AgentDetails, { model: m, selection, mapSessions, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW }),
+      );
+      return out.slice(out.indexOf(">Machines<")).match(/<dd[^>]*>([^<]*)</)![1];
+    };
+    // Under All: one spelling, the idle host in, the ended host out.
+    expect(dock({ kind: "person", person: "ana@x.test" }, shown)).toBe("metorite-home, and agents with no machine named");
+    expect(dock({ kind: "root", person: "" }, shown).split(", ").sort()).toEqual(["and agents with no machine named", "bens", "metorite-home"]);
+    expect(dock({ kind: "person", person: "ben@x.test" }, shown)).toBe("bens");
+    expect(dock({ kind: "person", person: "ben@x.test" }, [])).toBe("None");
+    // Under Active the map has no count: the sessions of the node, with the same helper.
+    expect(dock({ kind: "person", person: "ana@x.test" })).toContain("old-box");
+    expect(dock({ kind: "person", person: "ana@x.test" }).toLowerCase().split("metorite-home")).toHaveLength(2);
+  });
+  it("hands the sessions of the map to the details", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("mapSessions={shape?.sessions}");
   });
 });

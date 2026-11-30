@@ -18,13 +18,15 @@
  * ⚠️ The machine level reuses THE machine grouping (`groupMachines` in
  * `agentMap.ts`), the one of "Group by machine". It adds no second grouping.
  *
- * AMR-20c (task 4418): a machine count is not a count of machine nodes. It is
- * the distinct named hosts of the sessions (`namedMachines`), so a lane on
- * another host counts too. The strip, its Health line, the person rollup and
- * the phone outline row all read that one helper.
+ * AMR-20c (task 4418): here one machine is one host name (`BY_HOST_NAME`), so
+ * a name has one node, one count and one card. A machine count is not a count
+ * of machine nodes. It is the distinct named hosts of the sessions
+ * (`namedMachines`), so a lane on another host counts too. The strip, its
+ * Health line, the person rollup, the phone outline row and the details of a
+ * person all read that one helper.
  */
 import { type DownRow, type JobRow, DOWN_ROWS_MAX, capRows, isJobRow, jobWords } from "./agentDownstream";
-import { NO_MACHINE_KEY, TOPOLOGIES, type Topology, groupMachines, machineKey } from "./agentMap";
+import { BY_HOST_NAME, NO_MACHINE_KEY, TOPOLOGIES, type Topology, groupMachines, hostNameKey, namePlace } from "./agentMap";
 import { type Place, hostKindIcon } from "./agentPlace";
 import {
   type LensModel,
@@ -154,13 +156,17 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
       else for (const s of lanes) units.push({ kind: "lane", session: s });
     }
     if (units.length === 0) continue;
-    const machines = groupMachines(units, unitPlace).map((g): TreeMachine => ({
-      id: machineNodeId(p.person, g.key),
-      key: g.key,
-      place: g.place,
-      units: g.items,
-      sessions: g.items.flatMap(unitSessions),
-    }));
+    const machines = groupMachines(units, unitPlace, undefined, BY_HOST_NAME).map((g): TreeMachine => {
+      const sessions = g.items.flatMap(unitSessions);
+      return {
+        id: machineNodeId(p.person, g.key),
+        key: g.key,
+        // AMR-20c: each session of that name under the node tells its kind, a lane too.
+        place: machinePlace(sessions.filter((s) => hostNameKey(s.host) === g.key)),
+        units: g.items,
+        sessions,
+      };
+    });
     const byMachine = options.byMachine === true;
     const sessions = byMachine ? machines.flatMap((m) => m.sessions) : units.flatMap(unitSessions);
     people.push({ id: personNodeId(p.person), person: p.person, machines, units, sessions });
@@ -307,9 +313,14 @@ type OnMachine = Pick<LensSession, "host" | "hostKind" | "hostSource">;
 
 const placeOfSession = (s: OnMachine) => ({ host: s.host, kind: s.hostKind, source: s.hostSource });
 
+/** AMR-20c. The kind and the source of the machine that `sessions` name (`namePlace`). */
+export function machinePlace(sessions: readonly OnMachine[]): Place {
+  return namePlace(sessions.map(placeOfSession));
+}
+
 /** AMR-20c. One named machine, and the sessions on it. */
 export interface NamedMachine<S> {
-  /** The key of THE machine grouping (`machineKey`). */
+  /** The key of its name (`hostNameKey`). */
   key: string;
   host: string;
   place: Place;
@@ -318,17 +329,17 @@ export interface NamedMachine<S> {
 
 /**
  * AMR-20c (task 4418, a delegated decision of metorite-78, 2026-11-30). THE
- * machines of a set of sessions: each distinct named host, by THE machine
- * grouping. So one host with two kinds or two sources is two machines, as
- * "Group by machine" draws it. A session with no host name is on no machine,
- * also when it reports a kind: it goes in `unnamed`.
+ * machines of a set of sessions: one for each distinct host name, trimmed and
+ * in any case. The kind and the source only choose the icon and the tip. A
+ * session with no host name is on no machine, also when it reports a kind: it
+ * goes in `unnamed`.
  */
 export function namedMachines<S extends OnMachine>(sessions: readonly S[]): { named: NamedMachine<S>[]; unnamed: S[] } {
-  const named = groupMachines(
-    sessions.filter((s) => s.host),
-    placeOfSession,
-  ).map((g): NamedMachine<S> => ({ key: g.key, host: g.items[0].host as string, place: g.place, sessions: g.items }));
-  return { named, unnamed: sessions.filter((s) => !s.host) };
+  const groups = groupMachines(sessions, placeOfSession, undefined, BY_HOST_NAME);
+  const named = groups.flatMap((g): NamedMachine<S>[] =>
+    g.place.host ? [{ key: g.key, host: g.place.host, place: g.place, sessions: g.items }] : [],
+  );
+  return { named, unnamed: groups.find((g) => g.key === NO_MACHINE_KEY)?.items ?? [] };
 }
 
 /**
@@ -731,7 +742,7 @@ export function treeFoldIds(model: LensModel): ReadonlySet<string> {
 
 /* ── The host chip (AMR-20) ─────────────────────────────────────────────── */
 
-/** AMR-20. The machine of one card: the key of THE machine grouping, its words and its kind icon. */
+/** AMR-20. The machine of one card: the key of its host name (`hostNameKey`), its words and its kind icon. */
 export interface MachineChip {
   key: string;
   label: string;
@@ -740,8 +751,8 @@ export interface MachineChip {
 
 /** AMR-20. The host chip of a card: the host, or "Machine not named", with the icon of its kind. */
 export function machineChip(s: OnMachine): MachineChip {
-  const place = placeOfSession(s);
-  return { key: machineKey(place), label: s.host ? s.host : NO_MACHINE_WORD, icon: hostKindIcon(s.hostKind) };
+  const key = hostNameKey(s.host);
+  return { key, label: key === NO_MACHINE_KEY ? NO_MACHINE_WORD : (s.host as string), icon: hostKindIcon(s.hostKind) };
 }
 
 /** AMR-20. The sessions of the model on one machine (`machineChip(s).key`), for the machine card. */

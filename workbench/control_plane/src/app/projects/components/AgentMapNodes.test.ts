@@ -281,7 +281,7 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
   });
   it("shows the host and the kind icon on the chip, and 'Machine not named' with no host", () => {
     const out = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(named.id), { onMachine: () => {} }) }));
-    expect(out).toMatch(/<button[^>]*aria-label="Open the machine metorite-home"[^>]*data-agent-machine="server\|metorite-home\|reported"|<button[^>]*data-agent-machine="server\|metorite-home\|reported"[^>]*aria-label="Open the machine metorite-home"/);
+    expect(out).toMatch(/<button[^>]*aria-label="Open the machine metorite-home"[^>]*data-agent-machine="host\|metorite-home"|<button[^>]*data-agent-machine="host\|metorite-home"[^>]*aria-label="Open the machine metorite-home"/);
     expect(out).toContain("lucide-server");
     const none = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(plain.id), { onMachine: () => {} }) }));
     expect(text(none)).toContain(NO_MACHINE_WORD);
@@ -289,7 +289,7 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
     // With no handler, the chip is no button.
     const still = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(named.id)) }));
     expect(still).not.toContain("Open the machine");
-    expect(still).toContain('data-agent-machine="server|metorite-home|reported"');
+    expect(still).toContain('data-agent-machine="host|metorite-home"');
   });
   it("opens the machine card with a click on the chip, and never the card under it", () => {
     const onOpen = vi.fn();
@@ -307,7 +307,7 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
   });
   it("draws the machine card in the dock: the host, the kind, the source, the live sessions and no made-up health", () => {
     const selection = machineSelection(named);
-    expect(selection).toEqual({ kind: "machine", key: "server|metorite-home|reported", from: named.id });
+    expect(selection).toEqual({ kind: "machine", key: "host|metorite-home", from: named.id });
     expect(selectionTitle(m, selection, (e) => e)).toBe("metorite-home");
     // The ring follows the dock: no card lights for a machine (review P3).
     expect(selectionNodeId(selection)).toBeNull();
