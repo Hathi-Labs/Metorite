@@ -19,6 +19,8 @@ Run it on a private database::
 
 Mutations (R7). ``S`` is ``gateway/routes/projects/agent_summary.py``.
 
+* W0. ``S`` ``_reach_sql``: return ``true``.
+  ``test_a_run_or_a_node_that_the_viewer_cannot_see_gives_nothing``.
 * W1. ``S`` ``_REVIEW_ROUNDS_SQL``: ``JOIN`` in place of ``LEFT JOIN node_of``.
   ``test_a_hidden_round_1_record_leaves_the_pr_out``.
 * W2. ``S`` ``_REVIEW_ROUNDS_SQL``: give ``first_at`` with no ``CASE WHEN
@@ -29,13 +31,17 @@ Mutations (R7). ``S`` is ``gateway/routes/projects/agent_summary.py``.
   ``complete``. ``test_a_hidden_later_round_changes_nothing``.
 * W5. ``S`` ``_agent_reviews``: ``only=_IN_SUBTREE`` for a ``project_id``.
   ``test_a_record_outside_the_project_counts_in_the_fold``.
-* W6. ``S`` ``_agent_reviews``: move the owner filter into ``rec``, as ``AND
-  node_of.node_id = :node_id``.
+* W6. ``S`` ``_REVIEW_ROUNDS_SQL``: move the owner filter into ``rec``, as ``AND
+  node_of.id = CAST(:run AS uuid)``.
   ``test_a_record_outside_the_lane_or_the_run_counts_in_the_fold``.
 * W7. ``S`` ``_REVIEW_ROUNDS_SQL``: read ``cur`` or ``live`` in place of
   ``seen``. ``test_the_filters_work_under_ended_runs``.
 * W8. ``S`` ``_review_answer``: count ``len(entries)`` in place of the SQL
   count. ``test_more_than_500_prs_keeps_exact_counts``.
+* W9. ``S`` ``_REVIEW_ROUNDS_SQL``: drop the ``HAVING``.
+  ``test_one_pr_with_a_hidden_round_1_gives_no_figure_of_it``.
+* W10. ``S`` ``_reach_sql``: give an admin the member arm.
+  ``test_a_viewer_who_sees_each_record_keeps_the_pr``.
 """
 
 from __future__ import annotations
@@ -544,13 +550,18 @@ class TestWhatAViewerCannotSee:
 
     async def test_a_run_or_a_node_that_the_viewer_cannot_see_gives_nothing(self, w):
         seeded = _hidden_world(w)
+        # 74: the hidden run on a VISIBLE project owns a pull request too.
+        _job(w, seeded.open_hidden, pr=_pr(74))
         hidden_node = await _node_of(w, seeded.private)
+        open_node = await _node_of(w, seeded.open_hidden)
         for query in (f"{READ}&run={seeded.private}", f"{READ}&session={hidden_node}",
+                      f"{READ}&run={seeded.open_hidden}", f"{READ}&session={open_node}",
                       f"{READ}&run={uuid.uuid4()}", f"{READ}&session={'0' * 24}"):
             assert await _read(w, w.member_a, query) == _empty("member"), query
-        # The admin sees the node, and it owns two pull requests.
+        # The admin sees both nodes, and each owns its pull requests.
         admin = await _read(w, w.admin_a, f"{READ}&session={hidden_node}")
         assert _names(admin) == [_pr(73), _pr(72)]
+        assert _names(await _read(w, w.admin_a, f"{READ}&session={open_node}")) == [_pr(74)]
 
 
 # ── A6 and A7: the filters ──────────────────────────────────────────────────
