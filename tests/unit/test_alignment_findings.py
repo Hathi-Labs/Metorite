@@ -442,7 +442,9 @@ def test_the_job_registers_detached_idempotent_own_rows(gate: Any) -> None:
 
 
 def test_the_seam_capture_enqueues_after_the_intake_insert() -> None:
-    src = inspect.getsource(intake.capture_intake)
+    # SF-7 (task 4314): the route and the GitHub path share one capture core.
+    assert "await capture_task_in(" in inspect.getsource(intake.capture_intake)
+    src = inspect.getsource(intake.capture_task_in)
     wrapper = src.index('insert_row(db, "pm_intake"')
     call = src.index("await enqueue_triage(")
     assert wrapper < call, "the job is queued after the wrapper exists"
