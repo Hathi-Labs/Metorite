@@ -2018,11 +2018,14 @@ change it. So new figures alone never start a new draft. The approved version
 keeps the figures of the run that wrote its draft. They are as old as that
 run.
 
-"Read it again" with the same shape saves a draft only under the rule of
-`again` (§10.10): the run asks and gets an `ai` item. That draft holds the
-figures of its run. A known limit: else the run saves no draft, so it gives
-no new figures. SEM-21 (certify, then keep) decides when the figures of an
-approved version refresh with no new draft.
+A run from "Read it again" can meet the same shape. It saves a draft only
+under the rule of `again` (§10.10). The run must ask and get an `ai` item.
+That draft takes its figures from this run, under the floor and the size
+steps above.
+
+A known limit: in each other case the run saves no draft and gives no new
+figures. No slice designs a refresh with no new draft. SEM-21 (certify, then
+keep) must decide it.
 
 **Approval.** The figures are part of the `code` items of the draft. The
 admin approves the draft as today (§10.4, D-SEM-4), and SEM-16 shows the
