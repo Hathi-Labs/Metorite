@@ -1140,13 +1140,13 @@ class TestTheDispatchRecordGrantsNothing:
             if re.search(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM|JOIN)\s+"
                          r"pm_agent_dispatches\b", joined):
                 namers.append(name)
-        assert sorted(namers) == ["_DISPATCH_MARK_SQL", "_DISPATCH_PICK_SQL",
-                                  "_INSERT_DISPATCH_SQL"], namers
+        assert sorted(namers) == ["_DISPATCH_LOCK_SQL", "_DISPATCH_MARK_SQL",
+                                  "_DISPATCH_PICK_SQL", "_INSERT_DISPATCH_SQL"], namers
         # SW-108b-2 (Q6): the mark writes one column of one unused row.
         assert _squash(agent_runs._DISPATCH_MARK_SQL) == (
             "UPDATE pm_agent_dispatches SET used_by_run_id = CAST(:rid AS uuid)"
             " WHERE id = CAST(:id AS uuid) AND used_by_run_id IS NULL")
-        assert "_DISPATCH_MARK_SQL" in inspect.getsource(agent_runs._take_dispatch)
+        assert "_DISPATCH_MARK_SQL" in inspect.getsource(agent_runs._take_dispatch_steps)
         sql = _squash(agent_runs._INSERT_DISPATCH_SQL)
         assert sql.startswith("INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id,"
                               " agent_label, created_by) VALUES"), sql
@@ -1169,9 +1169,22 @@ class TestTheDispatchRecordGrantsNothing:
             " AND d.task_id = CAST(:tid AS uuid) AND d.used_by_run_id IS NULL"
             " AND d.created_at > now() - make_interval(secs => :window)"
             " AND d.agent_label IS NOT DISTINCT FROM CAST(:label AS text)"
-            " ORDER BY d.created_at DESC, d.id DESC LIMIT 1 FOR UPDATE")
-        assert "_DISPATCH_PICK_SQL" in inspect.getsource(agent_runs._take_dispatch)
-        assert "MAP_ENDED_WINDOW_S" in inspect.getsource(agent_runs._take_dispatch)
+            " ORDER BY d.created_at DESC, d.id DESC LIMIT 1")
+        # Review P2: the dispatcher run first, then the record, as a delete of
+        # the run takes them. The pick itself takes no lock.
+        assert _squash(agent_runs._DISPATCHER_SHARE_SQL) == (
+            "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) FOR KEY SHARE")
+        assert _squash(agent_runs._DISPATCH_LOCK_SQL) == (
+            "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
+            " WHERE d.id = CAST(:id AS uuid) AND d.used_by_run_id IS NULL FOR UPDATE")
+        steps = inspect.getsource(agent_runs._take_dispatch_steps)
+        order = [steps.index(name) for name in (
+            "_DISPATCH_PICK_SQL", "_DISPATCHER_SHARE_SQL", "_DISPATCH_LOCK_SQL",
+            "run_seen_by(", "set_run_dispatcher(", "_DISPATCH_MARK_SQL")]
+        assert order == sorted(order), order
+        assert "MAP_ENDED_WINDOW_S" in steps
+        assert frozenset({"40P01", "55P03"}) == agent_runs._DISPATCH_LOCK_ERRORS
+        assert "_savepoint(db)" in inspect.getsource(agent_runs._take_dispatch)
         callers = [p.relative_to(_REPO).as_posix() for p in sorted(_GATEWAY.rglob("*.py"))
                    if "resolve_run_dispatcher(" in _read(p)]
         assert callers == [_DISPATCH_WRITER, f"{_GATEWAY.relative_to(_REPO).as_posix()}/tasks.py"]

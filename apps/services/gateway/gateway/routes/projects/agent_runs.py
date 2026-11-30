@@ -203,7 +203,7 @@ from gateway.routes.projects.notifications import (
 from gateway.routes.projects.tasks import archive_task_in
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 _log = get_logger("gateway.projects.agent_runs")
 
@@ -3055,11 +3055,15 @@ def warn_dispatch(result: dict[str, Any], dropped: str | None) -> None:
 #: SW-108b-2 (``agent_coordination.md`` §3.12.10, Q4). The newest open
 #: dispatch record of the task for the label of the session, in the window of
 #: the map (``agent_summary.MAP_ENDED_WINDOW_S``). A NULL label takes only a
-#: row with no label. ``FOR UPDATE`` holds the row until the claim commits,
-#: so two claims never take one row. The org predicate is defence in depth
-#: beside FORCE RLS. The label test is display data: it picks the line of a
-#: map, and it chooses no run, holder or session. The label fence names this
-#: statement as its one display exemption of the table.
+#: row with no label. The pick takes NO lock: :func:`_take_dispatch` locks the
+#: dispatcher run first (:data:`_DISPATCHER_SHARE_SQL`), and the record after
+#: it (:data:`_DISPATCH_LOCK_SQL`). A delete of the dispatcher run locks that
+#: run first and the record after it, through the CASCADE of
+#: ``dispatcher_run_id``. So both take the two rows in one order, and no
+#: deadlock forms (review P2 of 2026-11-30). The org predicate is defence in
+#: depth beside FORCE RLS. The label test is display data: it picks the line
+#: of a map, and it chooses no run, holder or session. The label fence names
+#: this statement as its one display exemption of the table.
 _DISPATCH_PICK_SQL = (
     "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
     " WHERE d.organization_id = CAST(:org AS uuid)"
@@ -3067,7 +3071,23 @@ _DISPATCH_PICK_SQL = (
     "   AND d.used_by_run_id IS NULL"
     "   AND d.created_at > now() - make_interval(secs => :window)"
     "   AND d.agent_label IS NOT DISTINCT FROM CAST(:label AS text)"
-    " ORDER BY d.created_at DESC, d.id DESC LIMIT 1 FOR UPDATE"
+    " ORDER BY d.created_at DESC, d.id DESC LIMIT 1"
+)
+
+#: SW-108b-2, the first lock. The KEY SHARE lock on the dispatcher run, the
+#: lock that the foreign key of :func:`set_run_dispatcher` takes later. A run
+#: that a delete removed gives no row, and the claim takes no record.
+_DISPATCHER_SHARE_SQL = (
+    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) FOR KEY SHARE"
+)
+
+#: SW-108b-2, the second lock. The record of the pick, by its id, while it is
+#: unused. ``FOR UPDATE`` holds it until the claim commits, so two claims
+#: never take one record. A record that another claim used, or that a delete
+#: removed, gives no row.
+_DISPATCH_LOCK_SQL = (
+    "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
+    " WHERE d.id = CAST(:id AS uuid) AND d.used_by_run_id IS NULL FOR UPDATE"
 )
 
 #: SW-108b-2 (Q6). The claim marks the row that it took. The test of
@@ -3076,6 +3096,11 @@ _DISPATCH_MARK_SQL = (
     "UPDATE pm_agent_dispatches SET used_by_run_id = CAST(:rid AS uuid)"
     " WHERE id = CAST(:id AS uuid) AND used_by_run_id IS NULL"
 )
+
+#: SW-108b-2 (review P2). A lock error inside :func:`_take_dispatch` rolls
+#: back to its savepoint, and the claim takes no record: a deadlock (40P01)
+#: or a lock that is not available (55P03). That is the SW-107 result.
+_DISPATCH_LOCK_ERRORS = frozenset({"40P01", "55P03"})
 
 #: SW-108b-2 (Q3). The label of the session, as the claim or the start wrote
 #: it on its own run.
@@ -3096,20 +3121,57 @@ async def _take_dispatch(db: Any, user: UserContext, vis: Any, task_id: str,
     """SW-108b-2 (Q5). Take the open record of *task_id* for *label*, or
     return ``None``.
 
-    The record wins only when *user* sees its dispatcher run through the ONE
-    sight rule (``agent_summary.run_seen_by``), and when
-    :func:`set_run_dispatcher` links that run with no drop. Then the claim
-    marks the record used. A record that fails a test stays unused, and it
-    makes no warning, so a hidden dispatcher leaks no id."""
+    The steps, in this order: the pick with no lock, the KEY SHARE lock on
+    the dispatcher run, the lock on the record by its id. Then the record
+    wins only when *user* sees its dispatcher run through the ONE sight rule
+    (``agent_summary.run_seen_by``), and when :func:`set_run_dispatcher`
+    links that run with no drop. Then the claim marks the record used. A
+    record that fails a test stays unused, and it makes no warning, so a
+    hidden dispatcher leaks no id.
+
+    The steps run in a savepoint. A lock error of
+    :data:`_DISPATCH_LOCK_ERRORS` rolls them back, and the claim takes no
+    record and passes, as SW-107 did."""
+    try:
+        async with _savepoint(db):
+            return await _take_dispatch_steps(db, user, vis, task_id, run_id, label)
+    except DBAPIError as exc:
+        if _sqlstate_of(exc) not in _DISPATCH_LOCK_ERRORS:
+            raise
+        return None
+
+
+def _sqlstate_of(exc: BaseException) -> str | None:
+    """The SQLSTATE of *exc*, or of a driver error under it. SQLAlchemy wraps
+    the asyncpg error, so the walk reads ``orig`` and ``__cause__``."""
+    seen: BaseException | None = exc
+    for _ in range(5):
+        if seen is None:
+            return None
+        code = getattr(seen, "sqlstate", None) or getattr(seen, "pgcode", None)
+        if isinstance(code, str):
+            return code
+        seen = getattr(seen, "orig", None) or seen.__cause__
+    return None
+
+
+async def _take_dispatch_steps(db: Any, user: UserContext, vis: Any, task_id: str,
+                               run_id: str, label: str | None) -> Any:
+    """The steps of :func:`_take_dispatch`, inside its savepoint."""
     from gateway.routes.projects.agent_summary import MAP_ENDED_WINDOW_S, run_seen_by
 
-    row = (await db.execute(text(_DISPATCH_PICK_SQL), {
+    pick = (await db.execute(text(_DISPATCH_PICK_SQL), {
         "org": str(vis.organization_id), "tid": task_id, "window": MAP_ENDED_WINDOW_S,
         "label": label,
     })).fetchone()
+    if pick is None:
+        return None
+    dispatcher = str(pick.dispatcher_run_id)
+    if (await db.execute(text(_DISPATCHER_SHARE_SQL), {"d": dispatcher})).fetchone() is None:
+        return None
+    row = (await db.execute(text(_DISPATCH_LOCK_SQL), {"id": str(pick.id)})).fetchone()
     if row is None:
         return None
-    dispatcher = str(row.dispatcher_run_id)
     if not await run_seen_by(db, user, vis, dispatcher):
         return None
     if await set_run_dispatcher(db, run_id, dispatcher) is not None:
@@ -3138,9 +3200,12 @@ async def resolve_run_dispatcher(db: Any, user: UserContext, vis: Any, task_id: 
     3. Else a record with no label.
 
     The lock order is the own run (the claim already wrote it), then the
-    record (``FOR UPDATE``), then the KEY SHARE lock of the foreign key on
-    the dispatcher run, then the task row of the caller. Display data only:
-    no gate, holder rule, visibility rule or session key reads a record."""
+    KEY SHARE lock on the dispatcher run, then the record (``FOR UPDATE``),
+    then the task row of the caller. A delete of the dispatcher run takes
+    the run before the record too, so the two never deadlock. A lock error
+    still gives no record and no 500 (:func:`_take_dispatch`). Display data
+    only: no gate, holder rule, visibility rule or session key reads a
+    record."""
     if run_id is None or getattr(user, "agent", None) is None or not _dispatch_record_on(user):
         return await set_run_dispatcher(db, run_id, sent)
     label = (await db.execute(text(_RUN_LABEL_SQL), {"rid": run_id})).scalar()

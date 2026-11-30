@@ -62,6 +62,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import threading
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -757,7 +758,8 @@ class TestTheClaimTakesTheRecord:
 
     * T1. ``G`` ``_take_dispatch``: skip ``run_seen_by``.
       ``test_a_record_whose_dispatcher_the_lane_cannot_see_is_skipped_silently``.
-    * T2. ``G`` ``_DISPATCH_MARK_SQL``: drop ``AND used_by_run_id IS NULL``.
+    * T2. ``G`` ``_DISPATCH_LOCK_SQL`` and ``_DISPATCH_MARK_SQL``: drop the
+      test of ``used_by_run_id`` from both. Each one alone holds the record.
       ``test_a_record_that_another_run_used_stays_with_that_run``.
     * T3. ``G`` ``resolve_run_dispatcher``: drop ``_dispatch_record_on``.
       ``test_with_either_flag_off_no_claim_reads_or_marks_a_record``.
@@ -765,6 +767,11 @@ class TestTheClaimTakesTheRecord:
       ``test_a_claim_takes_the_record_and_a_later_claim_does_not``.
     * T5. ``G`` ``resolve_run_dispatcher``: try *sent* before the labelled
       record. ``test_a_labelled_record_wins_over_dispatched_by_with_a_warning``.
+    * T6. ``G`` ``_take_dispatch_steps``: lock the record in the pick, before
+      the dispatcher run (the order of 9a29e9c176).
+      ``test_a_delete_of_the_dispatcher_during_the_claim_neither_deadlocks_nor_fails``.
+    * T7. ``G`` ``_take_dispatch``: no savepoint.
+      ``test_a_lock_error_in_the_pick_gives_no_record_and_no_500``.
     """
 
     @pytest.fixture
@@ -981,8 +988,8 @@ class TestTheClaimTakesTheRecord:
 
     async def test_a_record_that_another_run_used_stays_with_that_run(self, m, monkeypatch):
         """Q6. The pick is forced to return a record that a first claim used,
-        which is the state a lost race leaves. The mark tests the record
-        again, so it stays with the first run."""
+        which is the state a lost race leaves. The lock by id and the mark
+        test the record again, so it stays with the first run."""
         from gateway.routes.projects import agent_runs
 
         task = _fresh(m)
@@ -999,6 +1006,97 @@ class TestTheClaimTakesTheRecord:
             second = (await _claim(call, _in_session(m.alice, _key()), task))["agent_run_id"]
         assert second and second != first
         assert _task_records(m, task) == [(boss, first)]
+
+    async def test_a_delete_of_the_dispatcher_during_the_claim_neither_deadlocks_nor_fails(
+            self, m, monkeypatch, app_engine):  # noqa: F811
+        """Review P2. A second connection deletes the dispatcher run while the
+        claim holds its locks. The claim pauses in ``run_seen_by``, after the
+        lock steps, until the delete waits on a lock. The delete must wait at
+        the dispatcher run, not at the record, so no cycle forms. The claim
+        passes with no link, and the delete commits. With the record locked
+        first, the delete waits at the record, and one side gets 40P01."""
+        from gateway.routes.projects import agent_summary
+
+        real = agent_summary.run_seen_by
+        state: dict[str, Any] = {}
+
+        def delete(dispatcher: str) -> None:
+            try:
+                with app_engine.begin() as c:
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": m.org})
+                    state["pid"] = c.execute(text("SELECT pg_backend_pid()")).scalar()
+                    state["deleted"] = c.execute(text(
+                        "DELETE FROM pm_agent_runs WHERE id = CAST(:i AS uuid)"),
+                        {"i": dispatcher}).rowcount
+            except Exception as exc:  # the test reads it
+                state["error"] = exc
+
+        def waits_at() -> str | None:
+            pid = state.get("pid")
+            if pid is None:
+                return None
+            with m.p.admin_engine.connect() as c:
+                kind = c.execute(text("SELECT wait_event_type FROM pg_stat_activity"
+                                      " WHERE pid = :p"), {"p": pid}).scalar()
+                if kind != "Lock":
+                    return None
+                return c.execute(text(
+                    "SELECT relation::regclass::text FROM pg_locks WHERE pid = :p"
+                    " AND locktype = 'tuple' AND granted"), {"p": pid}).scalar()
+
+        async def paused(db: Any, user: Any, vis: Any, run_id: str) -> bool:
+            if "thread" not in state:
+                state["thread"] = threading.Thread(target=delete, args=(run_id,), daemon=True)
+                state["thread"].start()
+                for _ in range(1200):
+                    await asyncio.sleep(0.05)
+                    state["waits_at"] = waits_at()
+                    if state["waits_at"] is not None or "error" in state:
+                        break
+            return await real(db, user, vis, run_id)
+
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            monkeypatch.setattr(agent_summary, "run_seen_by", paused)
+            answer = await call(_in_session(m.alice, _key()), "POST",
+                                f"/projects/tasks/{task}/claim", None)
+        state["thread"].join(timeout=120)
+        assert not state["thread"].is_alive()
+        assert answer.status_code == 200, answer.text
+        assert "error" not in state, state.get("error")
+        assert state["waits_at"] == "pm_agent_runs", state.get("waits_at")
+        assert state["deleted"] == 1
+        out = answer.json()
+        assert "warning" not in out, out
+        assert _dispatcher(m, out["agent_run_id"]) is None
+        assert _task_records(m, task) == []
+
+    async def test_a_lock_error_in_the_pick_gives_no_record_and_no_500(self, m, monkeypatch):
+        """Review P2. Another connection holds the dispatcher run, and the
+        KEY SHARE lock is forced to ``NOWAIT``, so it fails with 55P03. The
+        savepoint gives no record, and the claim passes as SW-107 did."""
+        from gateway.routes.projects import agent_runs
+
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            monkeypatch.setattr(agent_runs, "_DISPATCHER_SHARE_SQL",
+                                agent_runs._DISPATCHER_SHARE_SQL + " NOWAIT")
+            with m.p.admin_engine.connect() as c:
+                tx = c.begin()
+                c.execute(text("SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid)"
+                               " FOR UPDATE"), {"d": boss})
+                answer = await call(_in_session(m.alice, _key()), "POST",
+                                    f"/projects/tasks/{task}/claim", None)
+                tx.rollback()
+        assert answer.status_code == 200, answer.text
+        out = answer.json()
+        assert "warning" not in out, out
+        assert out["agent_run_id"] and _dispatcher(m, out["agent_run_id"]) is None
+        assert _task_records(m, task) == [(boss, None)]
 
     @pytest.mark.parametrize("flag", ["agent_dispatch_record_orgs", "agent_map_orgs"])
     async def test_with_either_flag_off_no_claim_reads_or_marks_a_record(
