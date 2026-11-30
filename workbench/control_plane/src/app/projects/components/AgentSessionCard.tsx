@@ -83,6 +83,20 @@ export function ZoomCue({ state }: { state: LensState }) {
   );
 }
 
+/**
+ * AMR-5c. The right end of line 1 of a map card: the age, and "Working" before
+ * it on a working card ("Working · 5m ago"). It never cuts, so the name cuts
+ * first. A working card says its state in words without a word in the foot.
+ */
+export function HeadAge({ state, age }: { state: LensState; age: string }) {
+  const text = [state === "working" ? lensWord("working") : "", age].filter(Boolean).join(" · ");
+  return text ? (
+    <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-muted-foreground" data-agent-head-age={state}>
+      {text}
+    </span>
+  ) : null;
+}
+
 /** Enter and Space press a `role="button"` element, as they press a button. */
 export function pressKeys(act: () => void) {
   return (event: React.KeyboardEvent) => {
@@ -361,9 +375,7 @@ export function CardFact({
 /**
  * The inside of a map card (decision G2). Line 1: the name and the age. Line 2:
  * what it does now and the machine. The foot: the wait fact and the count of the
- * sub-agents. AMR-5c: the foot puts the state word of needs you, failed or
- * waiting first, then the role chip whole, then "Working". So a working card
- * with a role shows the chip, and a working card with no role says "Working".
+ * sub-agents. AMR-5c: a working card says "Working" in line 1, before the age.
  */
 function MapBody({
   session,
@@ -388,20 +400,15 @@ function MapBody({
       <span className="flex min-w-0 items-center gap-1.5">
         <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 truncate text-sm font-semibold">{session.name}</span>
-        {age ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
+        <HeadAge state={session.state} age={age} />
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
         <span className={WORK_LINE_CLASS}>{workLine(session, nowMs)}</span>
         <MachineChip session={session} onOpen={onMachine} />
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-        {/* AMR-5c: a state word first, then the role chip whole, then "Working". */}
-        {session.state !== "working" ? (
-          <CardFact session={session} nowMs={nowMs} inScope={inScope} />
-        ) : roleChip(session.role) ? null : (
-          <StatePill state="working" />
-        )}
-        <RoleChip role={session.role} whole={cardFact(session, nowMs, inScope) === null} />
+        <CardFact session={session} nowMs={nowMs} inScope={inScope} />
+        <RoleChip role={session.role} />
         {down ? (
           <span
             className={`${CHIP} ml-auto ${holdCount ? "invisible" : ""}`}
@@ -417,17 +424,12 @@ function MapBody({
   );
 }
 
-/**
- * SW-59b. The role of the session on the map card. No role, no chip. Display
- * data only. AMR-5c: beside a state word (needs you, failed, waiting) the chip
- * gives way, and its title holds the role. With no state word, `whole` keeps
- * the chip whole.
- */
-export function RoleChip({ role, whole = false }: { role: LensSession["role"]; whole?: boolean }) {
+/** SW-59b. The role of the session on the map card. No role, no chip. Display data only. */
+export function RoleChip({ role }: { role: LensSession["role"] }) {
   const chip = roleChip(role);
   return chip ? (
-    <span className={`inline-flex ${whole ? "shrink-0" : "min-w-0"}`} data-agent-role={role ?? undefined}>
-      <Badge size="md" title={chip.title} className="min-w-0">
+    <span className="inline-flex shrink-0" data-agent-role={role ?? undefined}>
+      <Badge size="md" title={chip.title}>
         <span className="truncate">{chip.label}</span>
       </Badge>
     </span>

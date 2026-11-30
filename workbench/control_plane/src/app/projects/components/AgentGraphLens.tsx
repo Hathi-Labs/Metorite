@@ -115,10 +115,9 @@ import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
-import { roleChip } from "../lib/runRole";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, StatePill, WORK_LINE_CLASS, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, HeadAge, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -580,7 +579,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
             )}
             <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
-            {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
+            {namesOnly ? null : <HeadAge state={s.state} age={age} />}
           </span>
           {namesOnly && node.folded && node.subsOpen !== undefined ? (
             teamParts && node.team ? (
@@ -608,14 +607,8 @@ export function GraphCard({ data }: { data: NodeData }) {
                 )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-                {/* AMR-5c: with no wait to say, the foot says the state, so it is never empty. A role chip
-                    stays whole before "Working", so a working orchestrator with a role shows the chip only. */}
-                {fact ? (
-                  <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
-                ) : s.state === "working" && roleChip(s.role) ? null : (
-                  <StatePill state={s.state} />
-                )}
-                <RoleChip role={s.role} whole={!fact} />
+                <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
+                <RoleChip role={s.role} />
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
@@ -882,11 +875,8 @@ function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): 
  * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
  */
 export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
-  const isLit = (edge: GraphEdge) => lit !== null && lit.has(edge.from) && lit.has(edge.to);
-  // AMR-5c: the lit lines come last, so a dim branch of a trunk never covers a lit one.
-  const ordered = lit === null ? graph.edges : [...graph.edges].sort((a, b) => Number(isLit(a)) - Number(isLit(b)));
-  return ordered.map((edge) => {
-    const on = isLit(edge);
+  return graph.edges.map((edge) => {
+    const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
     // A dispatch line into a card that waits on that dispatcher takes the baton style.
     const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
     const dashed = edge.kind === "baton" || edge.waits === true;
@@ -908,15 +898,7 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
       target: edge.to,
       ...handles,
       ...(custom
-        ? {
-            type: "agentLine",
-            data: {
-              label: edge.label ?? null,
-              loop: !route && edge.loop === true,
-              // AMR-5c: a dim or resting branch draws only its part of the trunk. A lit one draws its whole path.
-              points: route ? ((!on && route.trunk?.draw) || route.points) : null,
-            },
-          }
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null } }
         : {}),
       focusable: false,
       selectable: false,
