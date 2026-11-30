@@ -82,7 +82,7 @@ VIEW_FILTERS = {
     "tags": "tags",
 }
 _VIEW_FLAGS = ("unassigned", "overdue", "watching", "archived")
-INTAKE_ACTIONS = ("accept", "decline", "duplicate", "snooze")
+INTAKE_ACTIONS = ("accept", "decline", "duplicate", "snooze", "undo_duplicate")
 
 
 # ── Reads ────────────────────────────────────────────────────────────────────
@@ -807,7 +807,8 @@ async def triage_intake(
     """Decide one intake task. action is accept (onto the board, in status
     by NAME or the default lane), decline (archives it; unarchive_task
     restores), duplicate (of duplicate_of, another task id; this archives
-    it too), or snooze (until YYYY-MM-DD). The card names the task and the
+    it too), snooze (until YYYY-MM-DD), or undo_duplicate (puts a task that
+    was marked a duplicate back in the queue and removes its link). The card names the task and the
     decision."""
     verb = str(action or "").strip().lower()
     if verb not in INTAKE_ACTIONS:
@@ -837,6 +838,8 @@ async def triage_intake(
             return "snooze needs until, a date YYYY-MM-DD."
         body["until"] = when
         card["until"] = when
+    elif verb == "undo_duplicate":
+        card["note"] = "the task returns to the queue, and the duplicate link goes"
     else:
         card["note"] = "declining archives the task. Restore it from the archive to undo"
     titles = {
@@ -844,6 +847,7 @@ async def triage_intake(
         "decline": "Decline this task?",
         "duplicate": "Mark this task a duplicate?",
         "snooze": "Snooze this task?",
+        "undo_duplicate": "Undo the duplicate ruling?",
     }
     if not await _confirm(title=titles[verb], detail=card["task"], context=_fields_block(card)):
         return _not_confirmed()
@@ -854,6 +858,7 @@ async def triage_intake(
         "decline": f"/projects/intake/{tid}/decline",
         "duplicate": f"/projects/intake/{tid}/duplicate",
         "snooze": f"/projects/intake/{tid}/snooze",
+        "undo_duplicate": f"/projects/intake/{tid}/undo-duplicate",
     }
     row = (await post(paths[verb], body)) or {}
     merged = {**task, **(row.get("task") if isinstance(row.get("task"), dict) else row or {})}

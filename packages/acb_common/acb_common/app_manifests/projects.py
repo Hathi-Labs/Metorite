@@ -673,6 +673,8 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B", off_door=LATER),
+        Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B",
+              off_door=LATER),
         Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/notifications/read", "mark_notifications_read", "B",
               off_door=LATER),

@@ -984,6 +984,7 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
         {"task_id": UUID, "action": "decline"},
         {"task_id": UUID, "action": "duplicate", "duplicate_of": OTHER},
         {"task_id": UUID, "action": "snooze", "until": "2026-10-06"},
+        {"task_id": UUID, "action": "undo_duplicate"},
     ],
     "mark_notifications_read": [{"ids": OTHER}, {"all_unread": True}],
     # WS-46 P13 — several new tasks, one selection card, one confirmation card.

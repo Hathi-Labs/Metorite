@@ -708,7 +708,7 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B"),
     # WS-SF SF-4 (task 4310): the Undo of an attach on the Triage rail. The
     # app can undo it, so class B. SF-5 (task 4311) builds the chat tool.
-    Route("POST", "/projects/intake/{task_id}/undo-duplicate", "undo_intake_duplicate", "B"),
+    Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -795,8 +795,6 @@ PLANNED: dict[str, str] = {
     # WS-39 T-1 (2026-11-11) added the read of the teams of a member. The chat
     # and the MCP get it through the app door in T-6.
     "list_teams": "Metorite task 2537, T-6 the teams in the chat and over the MCP",
-    # WS-SF SF-4 (task 4310) built the undo route for the Triage rail.
-    "undo_intake_duplicate": "WS-SF SF-5 (Metorite task 4311), Accept and Undo in the chat",
     # ⚠️ `approve_task_archive` is NOT a chat tool, ever (EA3-40, D-OP-13). Its
     # route is class X with a reason, and `waiting_agent_requests` lists it.
     # WS-66 RM-3 (2026-10-25) built the seven reminder tools that RM-1 planned.
@@ -2289,7 +2287,7 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.decline": "triage_intake",
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
-    "intakeApi.undoDuplicate": "undo_intake_duplicate",
+    "intakeApi.undoDuplicate": "triage_intake",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
     "export.exportPath": "export_tasks",
 }
