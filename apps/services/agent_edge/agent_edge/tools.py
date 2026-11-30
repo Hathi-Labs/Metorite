@@ -1263,7 +1263,8 @@ REVIEW_TEXTS: Mapping[str, tuple[str, str]] = {
         ""),
     "[[REVIEW_CHECK]]": (
         ", or waiting_review when the project needs a person to accept agent"
-        " work: the task then moves to its review status",
+        " work: the task then moves to its review status. When the project needs"
+        " that review, the result also holds review, with the outcome and a note",
         ""),
 }
 
@@ -6545,10 +6546,10 @@ _SET_STATUS_INPUT: dict[str, Any] = {
 }
 
 #: WS-MCP SW-18a. The key of the review note on the result of
-#: ``set_task_status``. The gateway puts ``agent_review`` on the PATCH answer
-#: only when the review rule ran (the flag is on, the caller is an agent, the
-#: move is to done and the policy ``review_required`` holds). The key is
-#: absent otherwise.
+#: ``set_task_status`` and ``report_check``. The gateway puts ``agent_review``
+#: on the PATCH answer and on the Check answer only when the review rule ran
+#: (the flag is on, the caller is an agent, the move is to done and the policy
+#: ``review_required`` holds). The key is absent otherwise.
 REVIEW_KEY = "review"
 
 #: The outcome codes of ``agent_review.py`` and the fixed text of each. The
@@ -6565,12 +6566,15 @@ REVIEW_OUTCOME_TEXTS: Mapping[str, str] = {
         " done. Tell the member, so that a lead adds a review status."),
 }
 
-_SET_STATUS_OUTPUT: dict[str, Any] = _optional(_object({
-    "id": {"type": "string"}, "status": _STATUS_SCHEMA, "version": _NULLABLE_STRING,
-}), REVIEW_KEY, _object({
+#: The ``review`` key of the result of ``set_task_status`` and ``report_check``.
+_REVIEW_OUTPUT: dict[str, Any] = _object({
     "outcome": {"type": "string", "enum": list(REVIEW_OUTCOME_TEXTS)},
     "note": {"type": "string"},
-}))
+})
+
+_SET_STATUS_OUTPUT: dict[str, Any] = _optional(_object({
+    "id": {"type": "string"}, "status": _STATUS_SCHEMA, "version": _NULLABLE_STRING,
+}), REVIEW_KEY, _REVIEW_OUTPUT)
 
 
 def review_note(after: Any) -> dict[str, str] | None:
@@ -6699,7 +6703,7 @@ _REPORT_CHECK_INPUT: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_REPORT_CHECK_OUTPUT: dict[str, Any] = _object({
+_REPORT_CHECK_OUTPUT: dict[str, Any] = _optional(_object({
     "task_id": {"type": "string"},
     "result": {"type": "string", "enum": list(CHECK_RESULTS)},
     "last_run_at": _NULLABLE_STRING,
@@ -6708,7 +6712,7 @@ _REPORT_CHECK_OUTPUT: dict[str, Any] = _object({
                              {"type": "null"}]},
     "status_id": _NULLABLE_STRING,
     "version": _NULLABLE_STRING,
-})
+}), REVIEW_KEY, _REVIEW_OUTPUT)
 
 
 async def _report_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -6729,7 +6733,7 @@ async def _report_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(row, dict) or _id(row.get("task_id")) is None:
         raise ToolError(TEXT_BUSY)
     result, not_closed = row.get("result"), row.get("not_closed")
-    return {
+    answer: dict[str, Any] = {
         "task_id": str(row["task_id"]),
         "result": result if result in CHECK_RESULTS else str(args["result"]),
         "last_run_at": _str_or_none(row.get("last_run_at")),
@@ -6738,6 +6742,11 @@ async def _report_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "status_id": _id(row.get("status_id")),
         "version": _str_or_none(row.get("version")),
     }
+    # SW-18a: say why a pass landed in review, or why review did nothing.
+    note = review_note(row)
+    if note is not None:
+        answer[REVIEW_KEY] = note
+    return answer
 
 
 REPORT_CHECK = Tool(

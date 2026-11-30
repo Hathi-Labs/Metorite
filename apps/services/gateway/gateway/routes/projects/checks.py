@@ -17,7 +17,9 @@ An agent reads it from ``my_work``, runs it, and reports the result here.
   recorded, and the answer says why the task stayed open. SW-18a: when the
   project needs a person to accept agent work, a signed agent's pass moves
   the task to its review lane instead (``agent_review.redirect_for``), and
-  ``not_closed`` is :data:`WAITING_REVIEW`.
+  ``not_closed`` is :data:`WAITING_REVIEW`. The answer then holds
+  ``agent_review``, as the PATCH answer does, also when the set has no
+  review lane and the pass closed the task.
 
 The four columns are on ``pm_tasks`` (migration ``*_pm_tasks_check.sql``).
 ``tasks.py`` writes ``check_text`` through the create and the PATCH. This
@@ -36,7 +38,11 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user
 from acb_auth.agent_oauth import task_checks_enabled
 from fastapi import Depends, Header, HTTPException
-from gateway.routes.projects.agent_review import redirect_for, settle_after_move
+from gateway.routes.projects.agent_review import (
+    attach_review_outcome,
+    redirect_for,
+    settle_after_move,
+)
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
@@ -324,6 +330,7 @@ async def report_check(
         if after is None:
             raise HTTPException(status_code=409, detail=CHECK_CHANGED)
         not_closed: str | None = None
+        review = None
         if payload.result == CHECK_PASSED:
             not_closed = await _closing_refusal(db, user, after)
             done = None if not_closed else await _done_status(db, after)
@@ -360,6 +367,10 @@ async def report_check(
             "status_id": str(after.status_id),
             "version": wire(after.updated_at),
         }
+        # SW-18a: what the review rule did with the pass, only when it ran.
+        # So the agent learns that a project with no review lane let the
+        # pass close the task.
+        attach_review_outcome(answer, review)
 
     await emit("pm.task.updated", {"task_id": task_id})
     if moved is not None:

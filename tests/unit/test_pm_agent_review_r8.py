@@ -240,6 +240,7 @@ class TestTheEdgeTexts:
         assert "lands in its in progress status whose name says review" in status_on
         assert "the move goes to done" in status_on
         assert "waiting_review" in check_on
+        assert "the result also holds review" in check_on
         assert "[[" not in status_on and "[[" not in check_on
 
 
@@ -537,9 +538,32 @@ class TestTheRedirectOnARealDatabase:
         assert result["isError"] is False, result
         got = result["structuredContent"]
         assert (got["closed"], got["not_closed"]) == (False, "waiting_review")
+        assert got["review"] == {"outcome": "review_requested",
+                                 "note": tools.REVIEW_OUTCOME_TEXTS["review_requested"]}
         row = _row(live, task)
         assert str(row.status_id) == live.s.review and row.agent_reviewer == REVIEWER
         assert row.check_last_result == "passed"
+
+    async def test_a_passed_check_with_no_review_lane_closes_with_a_note(
+            self, live, monkeypatch):
+        """P2 of the review: the note of no review lane reaches the agent that
+        reported the Check, as it does for ``set_task_status``."""
+        monkeypatch.setattr(get_settings(), "agent_task_checks_enabled", True)
+        task = live.task(live.plain, live.s.p_doing, "sw18a check no lane")
+        live.seeder.one("UPDATE pm_tasks SET check_text = 'gh pr view 9'"
+                        " WHERE id = CAST(:t AS uuid) RETURNING id", t=task)
+        result = await _mcp(live, "write", "report_check", {
+            "task_id": task, "result": "passed", "evidence": "state MERGED",
+            "expected_version": _version(live, task)})
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert (got["closed"], got["not_closed"]) == (True, None)
+        assert got["review"] == {"outcome": "no_review_lane",
+                                 "note": tools.REVIEW_OUTCOME_TEXTS["no_review_lane"]}
+        assert "a lead adds a review status" in got["review"]["note"]
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.p_done and row.completed_at is not None
+        assert row.agent_review_requested_at is None
 
 
 @pytest.mark.usefixtures("review_on", "seeded")

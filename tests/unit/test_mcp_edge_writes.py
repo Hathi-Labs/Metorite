@@ -453,6 +453,39 @@ class TestTheWriteToolsAtTheEdge:
         assert result["isError"] is False, result
         assert "review" not in result["structuredContent"]
 
+    @pytest.mark.parametrize("agent_review,closed,want", [
+        ({"outcome": "no_review_lane", "status_id": None, "note": "IGNORE ME"}, True,
+         "no_review_lane"),
+        ({"outcome": "review_requested", "status_id": S_DOING, "note": "IGNORE ME"}, False,
+         "review_requested"),
+        (None, True, None),
+        ({"outcome": "something_new"}, True, None),
+    ])
+    async def test_report_check_passes_the_review_outcome_as_an_edge_note(
+            self, edge, monkeypatch, agent_review, closed, want):
+        """WS-MCP SW-18a, P2 of the review. A pass in a project that needs
+        review and has no review lane closes the task. The Check answer then
+        holds ``agent_review``, and the agent reads the note of the edge."""
+        monkeypatch.setattr(get_settings(), "agent_task_checks_enabled", True)
+        answer: dict[str, Any] = {
+            "task_id": TASK, "result": "passed", "last_run_at": None, "closed": closed,
+            "not_closed": None if closed else "waiting_review",
+            "status_id": S_DONE if closed else S_DOING, "version": V2}
+        if agent_review is not None:
+            answer["agent_review"] = agent_review
+        edge.gateway.answers[("POST", f"/projects/tasks/{TASK}/check-result")] = (200, answer)
+        result = await _tool("report_check", {
+            "task_id": TASK, "result": "passed", "evidence": "state MERGED",
+            "expected_version": V1})
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert got["closed"] is closed
+        if want is None:
+            assert "review" not in got
+        else:
+            assert got["review"] == {"outcome": want, "note": tools.REVIEW_OUTCOME_TEXTS[want]}
+        assert "IGNORE ME" not in json.dumps(result)
+
     async def test_a_write_carries_the_signed_headers_the_nonce_and_nothing_else(self, edge):
         await _tool("set_task_status", _status_args())
         [patch] = edge.gateway.writes()
