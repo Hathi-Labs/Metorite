@@ -61,7 +61,7 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
-from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer
+from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
 from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 
 #: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
@@ -505,7 +505,9 @@ _CARD_MUST_NAME["crm_map_conversion_field"] = "«Zone»"  # the new target of th
 
 # P-3f (task 3956): a business rule and a saved view. Each reads first.
 _WRITE_TOOLS += ["crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view"]
-_CALLS["crm_edit_rule"] = lambda: _M.crm_edit_rule("add", "Amounts are in lakh", scope="org")
+_CALLS["crm_edit_rule"] = lambda: said("save this for all: amounts are in lakh",
+                                       lambda: _M.crm_edit_rule("add", "Amounts are in lakh",
+                                                                scope="org"))
 _CALLS["crm_delete_rule"] = lambda: _M.crm_delete_rule("all-amounts-net-of-gst")
 _CALLS["crm_edit_view"] = lambda: _M.crm_edit_view("change", "deals", "Big pumps",
                                                    search="valve")

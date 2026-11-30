@@ -90,7 +90,9 @@ They pay nine CRM rows, and the CRM ceiling goes from 31 to 22. No rule and
 no view sends mail, assigns a person or runs by itself. But a rule steers each
 later answer of the AI, and a view can be shared. So a held chat drops the
 four writes (D169). A chat write of a rule or a view logs `chat` in the Change
-history, through `change_log.via_of`. Fences: `tests/unit/test_crm_rules_views_tools.py` and
+history, through `change_log.via_of`. A rule passes the member-words guard of
+CRM-Q33 before any card. The view read gives `can_admin`, so the chat refuses
+a share or a change that the route refuses with 403. Fences: `tests/unit/test_crm_rules_views_tools.py` and
 `tests/unit/test_crm_rules_views_tools_r8.py`.
 
 **PAR-11c (task 4014, rung 8) is BUILT, 2026-11-27, and it ships dark.** The

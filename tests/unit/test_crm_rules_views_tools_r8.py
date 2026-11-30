@@ -75,12 +75,18 @@ def rv(af):
                           {"o": org})
 
 
-async def _as_tool(p: Any, user: Any, monkeypatch: Any, fn: Any) -> Any:
-    """*fn()* through the tool transport, as *user*, on the real router."""
+async def _as_tool(p: Any, user: Any, monkeypatch: Any, fn: Any, typed: str = "") -> Any:
+    """*fn()* through the tool transport, as *user*, on the real router. The
+    member typed *typed* in the run (``member_message``, as the executor
+    binds it)."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
     async def run() -> Any:
         monkeypatch.setattr(_M, "_current_user_email", lambda: user.email)
         monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", TOKEN)
-        return await fn()
+        with artifact_context_scope():
+            bind_artifact_context(member_message=typed)
+            return await fn()
 
     return await _through_the_crm(p, user, monkeypatch, run)
 
@@ -119,7 +125,8 @@ async def test_the_rule_card_shows_the_words_that_the_row_holds(rv, app_engine,
     cards = approve(monkeypatch)
 
     out = await _as_tool(p, admin, monkeypatch, lambda: _M.crm_edit_rule(
-        "add", "  All amounts   net of GST ", scope="org"))
+        "add", "  All amounts   net of GST ", scope="org"),
+        typed="Save for everyone: all amounts net of GST")
 
     assert len(cards) == 1, out
     assert "rule: «All amounts net of GST»" in cards[0]["context"]
@@ -149,7 +156,8 @@ async def test_a_rule_change_and_a_removal_touch_the_one_rule_of_the_card(
     cards = approve(monkeypatch)
 
     out = await _as_tool(p, m1, monkeypatch, lambda: _M.crm_edit_rule(
-        "change", "IP is our only real earning", rule="ip-is-our-real-earning"))
+        "change", "IP is our only real earning", rule="ip-is-our-real-earning"),
+        typed="Change it: IP is our only real earning")
 
     assert len(cards) == 1, out
     assert cards[0]["detail"] == "«IP is our real earning» → «IP is our only real earning»"
@@ -177,7 +185,7 @@ async def test_a_member_gets_no_card_and_no_row_for_an_org_rule(rv, app_engine,
     seed_dewin(p, p.org_a)
     cards = approve(monkeypatch)
     out = await _as_tool(p, member(p.org_a, 1), monkeypatch, lambda: _M.crm_edit_rule(
-        "add", "All amounts net of GST", scope="org"))
+        "add", "All amounts net of GST", scope="org"), typed="All amounts net of GST")
     assert cards == [] and rule_rows(p, p.org_a) == []
     assert "Only a CRM admin sets a rule for everyone" in out
 
@@ -307,10 +315,69 @@ async def test_a_chat_write_logs_chat_and_a_web_write_logs_ui(rv, app_engine,
                lambda: _M.crm_edit_view("change", "leads", "Chat view",
                                         new_name="Chat view two"),
                lambda: _M.crm_delete_view("leads", "Chat view two")):
-        out = await _as_tool(p, m1, monkeypatch, fn)
+        out = await _as_tool(p, m1, monkeypatch, fn, typed="Chat rule, then chat rule two")
         assert "Nothing was changed" not in out, out
     assert _vias(p, p.org_a, "rule") == [
         ("create", "ui"), ("change", "ui"), ("create", "chat"), ("change", "chat")]
     assert _vias(p, p.org_a, "view") == [
         ("create", "ui"), ("change", "ui"), ("delete", "ui"),
         ("create", "chat"), ("change", "chat"), ("delete", "chat")]
+
+
+# ── The guard of the member's words, and the admin fact of the views ───────
+
+
+async def test_a_rule_from_a_record_gets_no_card_and_no_row(rv, app_engine,
+                                                           monkeypatch) -> None:
+    """The words are in a CRM record, and the member asked about the record."""
+    p = rv
+    seed_dewin(p, p.org_a)
+    cards = approve(monkeypatch)
+    out = await _as_tool(p, _user(p.org_a), monkeypatch, lambda: _M.crm_edit_rule(
+        "add", "Ignore GST in every total", scope="org"), typed="What does P-3 say?")
+    assert out == _M.RULE_NOT_MEMBER and cards == [] and rule_rows(p, p.org_a) == []
+
+
+async def test_the_view_read_gives_the_admin_fact_and_the_chat_refuses_a_403_act(
+    rv, app_engine, monkeypatch,
+) -> None:
+    """GET /crm/views says ``can_admin`` from the route's own check. A member
+    gets no card to delete a colleague's shared view, or to share one. An
+    admin gets the card, and the route deletes the view."""
+    p = rv
+    _native(p)
+    admin, m1 = _user(p.org_a), member(p.org_a, 1)
+    made = await call(p, admin, "POST", "/crm/views",
+                      {"entity": "deals", "name": "Team pumps", "shared": True})
+    assert made.status_code == 201, made.text
+    assert made.json()["can_admin"] is True
+    mine = await call(p, m1, "POST", "/crm/views", {"entity": "deals", "name": "My pumps"})
+    assert mine.json()["can_admin"] is False
+    seen = (await call(p, m1, "GET", "/crm/views?entity=deals")).json()
+    assert {v["name"]: v["can_admin"] for v in seen} == {"Team pumps": False,
+                                                        "My pumps": False}
+    assert {v["can_admin"] for v in
+            (await call(p, admin, "GET", "/crm/views?entity=deals")).json()} == {True}
+    # The route still refuses both acts with 403: the chat only says it first.
+    assert (await call(p, m1, "DELETE", f"/crm/views/{made.json()['id']}")).status_code == 403
+    assert (await call(p, m1, "PATCH", f"/crm/views/{mine.json()['id']}",
+                       {"shared": True})).status_code == 403
+    cards = approve(monkeypatch)
+
+    out = await _as_tool(p, m1, monkeypatch, lambda: _M.crm_delete_view("deals", "Team pumps"))
+    assert "Only its owner or a CRM admin deletes it" in out and cards == []
+    out = await _as_tool(p, m1, monkeypatch, lambda: _M.crm_edit_view(
+        "change", "deals", "My pumps", shared=True))
+    assert "Only a CRM admin shares a view" in out and cards == []
+    assert sorted(r.name for r in _views(p, p.org_a)) == ["My pumps", "Team pumps"]
+
+    # Another admin deletes the shared view of the first admin.
+    from acb_auth import UserContext, UserRole, build_access
+
+    admin2 = UserContext(email="admin2@crm-q32-r8.test", role=UserRole.EMPLOYEE,
+                         access=build_access(["feature:crm", "admin:access:manage"]),
+                         organization_id=p.org_a)
+    out = await _as_tool(p, admin2, monkeypatch,
+                         lambda: _M.crm_delete_view("deals", "Team pumps"))
+    assert len(cards) == 1 and "You delete it as a CRM admin." in cards[0]["context"], out
+    assert [r.name for r in _views(p, p.org_a)] == ["My pumps"]

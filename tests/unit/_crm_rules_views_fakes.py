@@ -37,7 +37,7 @@ VIEWS: list[dict[str, Any]] = [
     {"id": MY_VIEW, "entity": "deals", "name": "Big pumps", "owner_email": "sales@fracktal.in",
      "shared": False, "layout": "list", "filters": {"q": "pump"}, "sort": None,
      "columns": None, "pipeline_id": None, "position": 0, "mine": True,
-     "skipped_filters": [], "created_at": "2026-11-20T10:00:00+00:00",
+     "skipped_filters": [], "can_admin": False, "created_at": "2026-11-20T10:00:00+00:00",
      "updated_at": "2026-11-20T10:00:00+00:00"},
 ]
 
@@ -46,6 +46,17 @@ DIGESTS: dict[str, Any] = {"digests": [
      "text": "You won 3 deals this week.", "created_at": "2026-11-23T05:00:00+00:00",
      "stored_at": "2026-11-23T05:00:00+00:00"},
 ]}
+
+
+async def said(words: str, fn: Any) -> Any:
+    """``await fn()`` in a run whose member typed *words*. The executor binds
+    the same key for each run (``member_message``, CRM-Q29), and the guard of
+    a rule reads it (``crm_tools._member_words``)."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(member_message=words)
+        return await fn()
 
 
 def rules_views_answer(call: dict) -> Any:

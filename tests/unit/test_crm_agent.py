@@ -69,7 +69,7 @@ from tests.unit._crm_agent_fakes import (
     fake_gateway,
     load_agent_module,
 )
-from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer
+from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
 from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 
 _M = load_agent_module()
@@ -461,8 +461,8 @@ _INVOCATIONS: dict[str, Any] = {
         "key:Invoices:date", "Due Date"),
     # P-3f (task 3956): the business rules, the saved views and the digests.
     "crm_list_rules": lambda: _M.crm_list_rules(),
-    "crm_edit_rule": lambda: _M.crm_edit_rule("change", "All amounts net of tax",
-                                              rule="all-amounts-net-of-gst"),
+    "crm_edit_rule": lambda: said("Say all amounts net of tax", lambda: _M.crm_edit_rule(
+        "change", "All amounts net of tax", rule="all-amounts-net-of-gst")),
     "crm_delete_rule": lambda: _M.crm_delete_rule("ip-is-our-real-earning"),
     "crm_list_views": lambda: _M.crm_list_views("deals"),
     "crm_edit_view": lambda: _M.crm_edit_view("change", "deals", "Big pumps",

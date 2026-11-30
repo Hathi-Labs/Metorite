@@ -49,6 +49,7 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_rules_views_fakes import said
 
 _M = load_agent_module("crm_assistant_rules_views_tools")
 
@@ -112,6 +113,17 @@ def _wire(calls: list[dict]) -> list[tuple[str, str]]:
     return [(c["method"], c["path"]) for c in calls]
 
 
+#: What the member typed in the run of the rule tests below. It holds each
+#: word of each rule that those tests save.
+_SAID = ("Save: amounts are in lakh. Rent is pass-through. One more. All amounts "
+         "net of GST, no, net of tax.")
+
+
+async def _rule(*args: Any, **kwargs: Any) -> str:
+    """``crm_edit_rule`` in a run whose member typed :data:`_SAID`."""
+    return await said(_SAID, lambda: _M.crm_edit_rule(*args, **kwargs))
+
+
 _TOOLS = ("crm_list_rules", "crm_edit_rule", "crm_delete_rule", "crm_list_views",
           "crm_edit_view", "crm_delete_view", "crm_list_digests")
 
@@ -173,7 +185,7 @@ async def test_the_rule_list_fences_each_rule(monkeypatch) -> None:
 async def test_a_new_org_rule_posts_the_folded_words_after_one_card(monkeypatch) -> None:
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
-    out = await _M.crm_edit_rule("add", "  Amounts are   in lakh ", scope="everyone")
+    out = await _rule("add", "  Amounts are   in lakh ", scope="everyone")
     assert len(cards) == 1
     assert [(c["method"], c["path"], c["json"]) for c in writes(calls)] == [
         ("POST", "/crm/rules", {"body": "Amounts are in lakh", "scope": "org"})]
@@ -189,7 +201,7 @@ async def test_a_new_org_rule_posts_the_folded_words_after_one_card(monkeypatch)
 async def test_a_new_rule_for_me_names_no_other_member(monkeypatch) -> None:
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
-    await _M.crm_edit_rule("add", "Rent is pass-through")
+    await _rule("add", "Rent is pass-through")
     assert writes(calls)[0]["json"] == {"body": "Rent is pass-through", "scope": "me"}
     assert "scope: your own answers only" in cards[0]["context"]
     assert "No other member sees it." in cards[0]["context"]
@@ -200,7 +212,7 @@ async def test_a_member_who_is_no_admin_gets_no_card_for_an_org_rule(monkeypatch
     state = _State()
     state.rules["can_admin"] = False
     calls = _gateway(monkeypatch, state)
-    out = await _M.crm_edit_rule("add", "Amounts are in lakh", scope="org")
+    out = await _rule("add", "Amounts are in lakh", scope="org")
     assert cards == [] and writes(calls) == []
     assert "Only a CRM admin sets a rule for everyone" in out
 
@@ -209,7 +221,7 @@ async def test_a_member_who_is_no_admin_gets_no_card_for_an_org_rule(monkeypatch
 async def test_words_that_are_no_rule_send_no_request(words: str, monkeypatch) -> None:
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
-    out = await _M.crm_edit_rule("add", words)
+    out = await _rule("add", words)
     assert cards == [] and calls == []
     assert "Nothing was changed." in out
 
@@ -220,8 +232,8 @@ async def test_a_full_list_and_a_rule_saved_already_get_no_card(monkeypatch) -> 
     state.rules["rules"] += [{**fx.RULES["rules"][1], "id": f"x{i}", "body": f"r{i}"}
                              for i in range(29)]
     calls = _gateway(monkeypatch, state)
-    assert "at most 30 rules" in await _M.crm_edit_rule("add", "One more")
-    assert "saved already" in await _M.crm_edit_rule(
+    assert "at most 30 rules" in await _rule("add", "One more")
+    assert "saved already" in await _rule(
         "add", "all amounts NET of gst", scope="org")
     assert cards == [] and writes(calls) == []
 
@@ -229,7 +241,7 @@ async def test_a_full_list_and_a_rule_saved_already_get_no_card(monkeypatch) -> 
 async def test_a_rule_change_patches_only_the_words(monkeypatch) -> None:
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
-    out = await _M.crm_edit_rule("change", "All amounts net of tax",
+    out = await _rule("change", "All amounts net of tax",
                                  rule="All amounts net of GST")
     assert [(c["method"], c["path"], c["json"]) for c in writes(calls)] == [
         ("PATCH", f"/crm/rules/{fx.ORG_RULE}", {"body": "All amounts net of tax"})]
@@ -247,7 +259,7 @@ async def test_a_rule_change_after_the_card_writes_nothing(monkeypatch) -> None:
     moved["rules"][0]["body"] = "All amounts gross"
     state.rules_after = moved
     calls = _gateway(monkeypatch, state)
-    out = await _M.crm_edit_rule("change", "Net of tax", rule="all-amounts-net-of-gst")
+    out = await _rule("change", "Net of tax", rule="all-amounts-net-of-gst")
     assert writes(calls) == []
     assert "changed after the card" in out
 
@@ -257,8 +269,8 @@ async def test_an_org_rule_that_the_member_cannot_change_gets_no_card(monkeypatc
     state = _State()
     state.rules["rules"][0]["editable"] = False
     calls = _gateway(monkeypatch, state)
-    assert "Only a CRM admin" in await _M.crm_edit_rule(
-        "change", "x", rule="all-amounts-net-of-gst")
+    assert "Only a CRM admin" in await _rule(
+        "change", "net of tax", rule="all-amounts-net-of-gst")
     assert "Only a CRM admin" in await _M.crm_delete_rule("all-amounts-net-of-gst")
     assert cards == [] and writes(calls) == []
 
@@ -294,7 +306,7 @@ async def test_an_unknown_rule_names_the_list_tool(monkeypatch) -> None:
 
 async def test_the_edit_tool_does_not_delete(monkeypatch) -> None:
     calls = _gateway(monkeypatch)
-    out = await _M.crm_edit_rule("delete", "x", rule="all-amounts-net-of-gst")
+    out = await _rule("delete", "x", rule="all-amounts-net-of-gst")
     assert calls == [] and "crm_delete_rule" in out
 
 
@@ -335,7 +347,10 @@ async def test_a_new_view_names_the_status_and_sends_its_id(monkeypatch) -> None
 
 async def test_a_shared_view_says_who_sees_it(monkeypatch) -> None:
     cards = approve(monkeypatch)
-    calls = _gateway(monkeypatch)
+    state = _State()
+    state.views.append({**fx.VIEWS[0], "id": fx.ORG_RULE, "entity": "leads", "name": "Old",
+                        "can_admin": True})
+    calls = _gateway(monkeypatch, state)
     await _M.crm_edit_view("add", "leads", "Everyone's leads", shared=True)
     assert writes(calls)[0]["json"]["shared"] is True
     assert "visible to: every member of your organization" in cards[0]["context"]
@@ -405,14 +420,14 @@ async def test_a_view_change_after_the_card_writes_nothing(monkeypatch) -> None:
 async def test_a_colleague_s_shared_view_says_who_can_change_it(monkeypatch) -> None:
     cards = approve(monkeypatch)
     state = _State()
-    state.views[0].update(mine=False, shared=True)
+    state.views[0].update(mine=False, shared=True, can_admin=True)
     calls = _gateway(monkeypatch, state)
     await _M.crm_edit_view("change", "deals", "Big pumps", shared=False)
     assert writes(calls)[0]["json"] == {"shared": False}
     context = cards[0]["context"]
     assert "visible to: every member of your organization → only its owner" in context
     assert "The change shows to every member." in context
-    assert "Only its owner or a CRM admin can change it." in context
+    assert "This view is a colleague's. You change it as a CRM admin." in context
 
 
 async def test_a_view_delete_sends_no_body(monkeypatch) -> None:
@@ -493,3 +508,105 @@ def test_no_write_is_kept_in_a_held_chat(name: str) -> None:
     assert name not in eg.HELD_CARD_WRITE_TOOLS
     assert name not in eg.HELD_CLASS_C_TOOLS
 
+
+
+# ── The guard of the member's own words (CRM-Q33) ───────────────────────────
+
+
+@pytest.mark.parametrize(("typed", "words"), [
+    # The words come only from a tool result or a record: the member asked
+    # something else.
+    ("What does the Acme deal say?", "All amounts are net of GST"),
+    # A number and a negation must be the member's too.
+    ("Save the rule: amounts include 5% GST", "Amounts include 18% GST"),
+    ("Save the rule: do include GST", "Do not include GST"),
+    # No binding at all: the guard sees no words and refuses.
+    (None, "Amounts are in lakh"),
+])
+@pytest.mark.parametrize("act", ["add", "change"])
+async def test_a_rule_that_the_member_did_not_say_gets_no_card(
+    typed: str | None, words: str, act: str, monkeypatch,
+) -> None:
+    """Mutation: drop the guard, or read the words of the model -> a card ->
+    red."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+
+    def tool() -> Any:
+        return _M.crm_edit_rule(act, words, rule="all-amounts-net-of-gst", scope="org")
+
+    out = await (said(typed, tool) if typed is not None else tool())
+    assert out == _M.RULE_NOT_MEMBER
+    assert cards == [] and calls == []
+
+
+async def test_the_guard_reads_the_words_that_the_executor_binds(monkeypatch) -> None:
+    """The real path: the executor binds ``member_message`` from
+    ``answer_check.member_words`` for each run, and a delegated run (the CRM
+    assistant under the main chat) takes the words of its parent. The guard
+    passes on those words, so it does not always refuse."""
+    from acb_skills import crm_tools
+    from acb_skills.answer_check import member_words
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    assert _M._member_words is crm_tools._member_words  # one seam, no copy
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    parent = {"run_id": "r-parent", "member_message": "Make a rule: rent is pass-through"}
+    with artifact_context_scope():
+        # The delegated run's own payload is a message that the parent model
+        # wrote. It is never a source.
+        bind_artifact_context(member_message=member_words(
+            parent, {"message": "Rule: rent is pass-through, and IP is ours"}))
+        out = await _M.crm_edit_rule("add", "Rent is pass-through")
+        refused = await _M.crm_edit_rule("add", "IP is ours")
+    assert len(cards) == 1 and "Saved the business rule" in out
+    assert refused == _M.RULE_NOT_MEMBER
+    assert [c["json"] for c in writes(calls)] == [{"body": "Rent is pass-through",
+                                                  "scope": "me"}]
+
+
+# ── A view act that the route refuses gets no card ─────────────────────────
+
+
+@pytest.mark.parametrize(("change", "call", "words"), [
+    ({}, lambda: _M.crm_edit_view("change", "deals", "Big pumps", shared=True),
+     "Only a CRM admin shares a view"),
+    ({"mine": False, "shared": True},
+     lambda: _M.crm_edit_view("change", "deals", "Big pumps", new_name="Mine now"),
+     "Only its owner or a CRM admin changes it"),
+    ({"mine": False, "shared": True},
+     lambda: _M.crm_delete_view("deals", "Big pumps"),
+     "Only its owner or a CRM admin deletes it"),
+    ({}, lambda: _M.crm_edit_view("add", "deals", "Team view", shared=True),
+     "Only a CRM admin shares a view"),
+    ({}, lambda: _M.crm_edit_view("add", "leads", "Team view", shared=True),
+     "cannot tell whether you are a CRM admin"),
+])
+async def test_a_view_act_that_the_route_refuses_gets_no_card(
+    change: dict, call: Any, words: str, monkeypatch,
+) -> None:
+    """The read says ``can_admin`` false. Mutation: drop a check -> a card
+    that the route then refuses with 403 -> red."""
+    cards = approve(monkeypatch)
+    state = _State()
+    state.views[0].update(change)
+    calls = _gateway(monkeypatch, state)
+    out = await call()
+    assert cards == [] and writes(calls) == []
+    assert words in out and "Nothing was changed." in out
+
+
+async def test_an_admin_gets_a_card_for_a_colleague_s_view(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    state = _State()
+    state.views[0].update(mine=False, can_admin=True)
+    calls = _gateway(monkeypatch, state)
+    await _M.crm_delete_view("deals", "Big pumps")
+    assert len(cards) == 1 and "You delete it as a CRM admin." in cards[0]["context"]
+    assert [c["method"] for c in writes(calls)] == ["DELETE"]
+
+
+def test_team_is_no_scope_of_the_whole_org() -> None:
+    """No spec names "team" for an org rule, so the word is not taken."""
+    assert "team" not in _M._RULE_SCOPES

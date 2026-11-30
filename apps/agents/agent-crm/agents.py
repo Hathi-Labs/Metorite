@@ -74,7 +74,18 @@ from acb_common.tool_refusals import (
 # WS-53 CRM-C7: the twelve CRM read tools have ONE implementation, in
 # ``acb_skills.crm_tools``. Every other agent gets the same functions as the
 # ``crm`` skill family. This agent imports them and defines no second copy.
-from acb_skills.crm_tools import CRM_DETAIL_MAX, CRM_TOOLS, CRM_VOICE
+# P-3f (task 3956): the guard of CRM-Q33 that a business rule comes only from
+# the member's own words is ONE seam, with ``crm_propose_rule``: the run
+# context that the executor binds for each run (``member_message``), and the
+# test of every word, number and negation. This agent keeps no copy.
+from acb_skills.crm_tools import (
+    CRM_DETAIL_MAX,
+    CRM_TOOLS,
+    CRM_VOICE,
+    RULE_NOT_MEMBER,
+    _member_words,
+    member_said,
+)
 
 # H-236: the four writes carry ``open_world=True``. Per D-CRM-9 an agent write
 # queues for the live Zoho tenant when ``CRM_ZOHO_SYNC`` is on, so it can carry
@@ -6671,7 +6682,7 @@ _RULE_HIDDEN = re.compile(
 _RULE_SCOPES: dict[str, str] = {
     "me": "me", "mine": "me", "my": "me", "myself": "me", "you": "me",
     "org": "org", "organization": "org", "organisation": "org", "everyone": "org",
-    "all": "org", "team": "org", "company": "org",
+    "all": "org", "company": "org",
 }
 
 #: The first line of the card of a rule write.
@@ -6685,6 +6696,24 @@ _VIEW_NOTE = (
     "This changes a saved view of a CRM list. No record changes. Change "
     "history keeps it, with Undo."
 )
+
+#: The refusals before a card of an act that the view routes refuse with 403
+#: (``views.create_view``, ``patch_view_in``, ``delete_view_in``). The read
+#: gives ``can_admin`` from the route's own admin check, and the 403 stays
+#: the guard.
+_NO_SHARE = ("Only a CRM admin shares a view with everyone. Nothing was changed. "
+             "Save it for yourself instead.")
+_SHARE_LATER = ("This list has no saved view yet, so the chat cannot tell whether you "
+                "are a CRM admin. Nothing was changed. Save the view for yourself "
+                "first, then share it.")
+_NOT_YOURS = ("This view is a colleague's. Only its owner or a CRM admin {act} it. "
+              "Nothing was changed.")
+
+
+def _view_admin(rows: list[dict[str, Any]]) -> bool:
+    """True when the view read says that the caller is a CRM admin."""
+    return any(r.get("can_admin") is True for r in rows)
+
 
 #: The longest name of a view (``views.MAX_NAME``).
 _VIEW_NAME_MAX = 120
@@ -6803,6 +6832,10 @@ async def crm_edit_rule(action: str, words: str, rule: str = "", scope: str = "m
     if body is None:
         return (f"A rule is plain text of 1 to {_RULE_BODY_MAX} characters, with no "
                 "hidden mark. Nothing was changed.")
+    if not member_said(body, _member_words()):
+        # CRM-Q33: the words of a rule are the member's own, never a tool
+        # result or CRM data. So a record cannot steer the model into a card.
+        return RULE_NOT_MEMBER
     read = await _read_rules()
     plan, refusal = _rule_plan(act, body, read, rule, scope)
     if plan is None:
@@ -7170,6 +7203,8 @@ async def _view_add_plan(
     if _matches_by_name(rows, "name", wanted):
         return None, (f"{_first_up(noun)} has a view called {data(wanted)} already. "
                       "Nothing was changed. Use action='change' to change it.")
+    if shared and not _view_admin(rows):
+        return None, _NO_SHARE if rows else _SHARE_LATER
     filters, refusal = await _new_filters(scope, {}, search, status, include_converted)
     if filters is None:
         return None, refusal
@@ -7199,6 +7234,10 @@ async def _view_change_plan(
     row, refusal = _one_view(rows, wanted, noun)
     if row is None:
         return None, refusal
+    if not row.get("mine") and row.get("can_admin") is not True:
+        return None, _NOT_YOURS.format(act="changes")
+    if shared and not row.get("shared") and row.get("can_admin") is not True:
+        return None, _NO_SHARE
     title = str(row.get("name") or wanted)
     payload: dict[str, Any] = {}
     lines: dict[str, str] = {}
@@ -7240,7 +7279,7 @@ async def _view_change_plan(
         return None, f"The view {data(title)} has those values already. Nothing was changed."
     changed = ", ".join(k.removeprefix("field ").lower() for k in lines)
     who = ("" if row.get("mine") else
-           " This view is a colleague's. Only its owner or a CRM admin can change it.")
+           " This view is a colleague's. You change it as a CRM admin.")
     reach = (" The change shows to every member." if row.get("shared") or payload.get("shared")
              else "")
     return {
@@ -7265,6 +7304,8 @@ async def crm_delete_view(entity: str, name: str) -> str:
     row, refusal = _one_view(await _read_views(scope), _clean_view_name(name), noun)
     if row is None:
         return refusal
+    if not row.get("mine") and row.get("can_admin") is not True:
+        return _NOT_YOURS.format(act="deletes")
     title = str(row.get("name") or name)
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
@@ -7275,7 +7316,7 @@ async def crm_delete_view(entity: str, name: str) -> str:
             "view": data(title), "field List": noun, "visible to": _view_reach(row),
             "what changes": (f"The view goes for {_view_reach(row)}. No record changes."
                              + ("" if row.get("mine") else " This view is a colleague's. "
-                                "Only its owner or a CRM admin can delete it.")),
+                                "You delete it as a CRM admin.")),
         }, note=_VIEW_NOTE),
     )
     if not answer:

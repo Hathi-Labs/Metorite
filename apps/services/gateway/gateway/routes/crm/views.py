@@ -153,11 +153,16 @@ class ViewOut(BaseModel):
     #: their field is retired. The stored view keeps them, and they apply
     #: again after a restore. Without this, each load of the view gives 422.
     skipped_filters: list[str] = []
+    #: P-3f (task 3956): the caller holds ``admin:access:manage``, so the
+    #: routes let them share a view and change or delete a view of another
+    #: member. The same on each row. It is a fact for the chat card, and the
+    #: 403 of each write stays the guard.
+    can_admin: bool = False
     created_at: str | None = None
     updated_at: str | None = None
 
 
-def _wire(row: Any, me: str) -> ViewOut:
+def _wire(row: Any, me: str, admin: bool = False) -> ViewOut:
     def iso(value: Any) -> str | None:
         return value.isoformat() if value is not None else None
 
@@ -167,7 +172,7 @@ def _wire(row: Any, me: str) -> ViewOut:
         filters=row.filters or {}, sort=row.sort, columns=row.columns,
         pipeline_id=str(row.pipeline_id) if row.pipeline_id else None,
         position=int(row.position or 0),
-        mine=(row.owner_email or "").lower() == me,
+        mine=(row.owner_email or "").lower() == me, can_admin=admin,
         created_at=iso(row.created_at), updated_at=iso(row.updated_at),
     )
 
@@ -288,7 +293,8 @@ async def list_views(
             {"entity": entity, "me": me},
         )).fetchall()
         retired = await _retired_keys(db, entity)
-    return [_without_retired(_wire(r, me), retired) for r in rows]
+    admin = _is_admin(user)
+    return [_without_retired(_wire(r, me, admin), retired) for r in rows]
 
 
 async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
@@ -379,7 +385,7 @@ async def create_view(
             ladder=change_log.OWN, entity_id=str(row.id),
             after=_snapshot(row), private_to=_private_to(row),
         ), via=via)
-    return _wire(row, me)
+    return _wire(row, me, _is_admin(user))
 
 
 # ── Change history (CRM-M1) ─────────────────────────────────────────────────
@@ -435,7 +441,7 @@ async def patch_view(
     via = await _via(request)
     async with _tenant_session() as db:
         row = await patch_view_in(db, user, view_id, payload, via=via)
-    return _wire(row, me)
+    return _wire(row, me, _is_admin(user))
 
 
 async def patch_view_in(
