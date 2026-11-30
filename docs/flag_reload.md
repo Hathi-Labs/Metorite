@@ -874,6 +874,13 @@ Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
+Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
+§10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
+asks it at the start of each run, so a reload applies to the next run. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.
