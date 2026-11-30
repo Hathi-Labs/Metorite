@@ -47,6 +47,7 @@ GROUPS = frozenset({
     "mcp-door",       # a door for an outside agent only
     "card-answer",    # the answer to an agent request, given on the task card only
     "map-dock",       # a member act in the dock of the Agents map, until its chat tool exists
+    "map-read",       # a read of figures that only the Agents map draws
 })
 
 #: Where OP-6 ends. 28 routes, WS-64 OP-11 adds the My tasks Overview,
@@ -101,6 +102,9 @@ STAYS_X: dict[str, str] = {
     # SW-116 (task 4206): a job of a run is a child run with a job kind. Only
     # a signed agent reports one, through the edge tool `report_job`.
     "POST /projects/agent-runs/{run_id}/jobs": "mcp-door",
+    # SW-108b-1 (task 4152): the dispatch record of an orchestrator. Only a
+    # signed agent records one, through the edge tool `dispatch_task`.
+    "POST /projects/agent-runs/{run_id}/dispatches": "mcp-door",
     # SW-27a (task 861): an agent reserves a number through the MCP tool
     # reserve_number (SW-27b, task 3893). The chat has no need to.
     "POST /projects/nodes/{project_id}/sequences/{name}/reserve": "mcp-door",
@@ -112,6 +116,9 @@ STAYS_X: dict[str, str] = {
     # the Agents map. A member acts in the map dock. SW-62 item 5 builds the
     # chat tool and then moves the route out of class X.
     "POST /projects/agents/sessions/{node_id}/release": "map-dock",
+    # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
+    # figures of the Agents map read them (AMR-14).
+    "GET /projects/analytics/stage-times": "map-read",
 }
 
 #: Routes that later slices of OP-6 move out of class X. Each value is the slice.
@@ -189,11 +196,13 @@ def test_the_counts_the_spec_states() -> None:
     of the tasks CSV for the Export menu: 35 stay, and 40 in all. SW-62 item 4
     (task 4137) added the release of a session of the Agents map, a member
     act in the map dock until SW-62 item 5 gives the chat a tool: 36 stay, and
-    41 in all."""
-    assert len(STAYS_X) == 36
+    41 in all. WS-SF SF-9 (task 4317) added the stage times read of the Agents
+    map: 37 stay, and 42 in all. SW-108b-1 (task 4152) added the dispatch
+    record of an agent: 38 stay, and 43 in all."""
+    assert len(STAYS_X) == 38
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 41
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 43
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

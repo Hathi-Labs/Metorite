@@ -4,7 +4,7 @@ Integrations come from ``acb_skills``'s registry with a live availability
 probe, tools from the workflow tool registry, modules from the org module
 library. The palette can only offer what the platform has.
 
-**One AI step (WFC-2, D223 proposed, ``ai_studio.md`` §14).** The palette, the
+**One AI step (WFC-2, D223, ``ai_studio.md`` §14).** The palette, the
 search and the Copilot offer ONE agent step, "Ask Mira": the ``orchestrator``
 agent of the live registry, under a member label. No specialist and no dynamic
 agent is offered. The OFFER shrinks and the VALIDATION does not:

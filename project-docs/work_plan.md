@@ -205,8 +205,8 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-LL | **Learning loop**: each week Metorite reviews the agent sessions and the plan, learns, and changes the harness | 🟢 active · M2 | `specs/orchestration_playbook.md` §6c, §7a | Metorite: epic 2624 (MCP & External Agents), LL-0 to LL-13 = tasks 2625 to 2639 · until LL-3 ships a person runs the review each Monday |
 | WS-KIT | **Agent kit**: one neutral core and a pack for each coding agent (Claude Code, Codex, Copilot, Gemini) | 🟢 active · M2 | `specs/orchestration_playbook.md` §6a, §6b | Metorite: epic 2547, KIT-0 to KIT-9 · next KIT-0 (task 2548) |
 | WS-RC | **Rich email composer**: formatting, tables, images, and a faithful send | 🟢 active · M1 | `specs/email_app_master_plan.md`, new section (RC-0, task 2641) | Metorite: epic 2640 (My Email), RC-0 to RC-8 = tasks 2641 to 2649 |
-| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md`, planned (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · owner gate: task 666 (Meta Tech Provider review) |
-| WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | booking section of `specs/calendar_events_reminders.md`, planned (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), BK-0 to BK-14 = tasks 2676 to 2690 (not verified) · payments through task 1515 |
+| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md` (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · owner gate: task 666 (Meta Tech Provider review) |
+| WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | `specs/calendar_events_reminders.md` §13 (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), rows BK-1 to BK-8 in §13.10 · payments through task 1515 |
 | WS-KS | **Knowledge everywhere**: one shared read seam, a home article for each project, media, and MCP access with review | 🟢 active · M2 | `specs/knowledge_shared.md`, planned (KS-0, task 2714) | Metorite: epic 2713 (Knowledge), KS-0 to KS-16 = tasks 2714 to 2730 · D205.10 decided, D206.3 |
 | WS-CX | **CRM complete**: quotes, forecast, automation, AI on every part, the CRM through the MCP (D205.4) | 🟢 active · M2 | `specs/crm_complete.md`, planned (CRX-0, task 2733) · base `specs/crm_platform.md` | Metorite: epic 2732 (CRM), slices CRX-n · D205.5 and D205.7 decided, D206.4 · the Zoho cutover (tasks 806, 803) stays first |
 | WS-HX | **App harness**: setup items, nudges, insights and agent prompts declared in the app manifest | 🟢 active · M2 | contribution points in `specs/package_host.md`, planned (HX-0, task 2762) | Metorite: epic 2757 (Proactive Intelligence), HX-0 to HX-7 = tasks 2762 to 2769 · extends My Day, Reach and setup health, never a second engine |
@@ -4063,8 +4063,14 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > **Amended by D117 (2026-10-26) for conversational work.** Item 2 changes.
 > The one assistant loads each app's tools as a tool pack and does the work
 > itself. A dynamic sub-agent does the parallel work. A specialist agent stays
-> for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
-> stand.
+> for a scheduled job and an external agent (D223 removed "a workflow").
+> Items 1, 3 and 4 stand.
+
+> **Amended for CRM, Email and Projects (owner, 2026-11-30, RSA).** The
+> specialist assistants of these three apps retire, so item 2 no longer
+> holds for them. The one assistant holds their tools as packs.
+> `specs/one_assistant_context.md` §10 holds the audit, the slices and the
+> flag. **D242** is the decision record. It also amends item 3.
 
 **The question:** does the member talk to one assistant with specialists
 behind it, or to each specialist directly?
@@ -4606,6 +4612,8 @@ Owner decision, 2026-10-25, in chat: take the recommendations. Board: **WS-67**.
 
 > **Amendment (2026-11-14):** D223 removes "a workflow" from item 7. The owner confirmed it on task 3256.
 
+> **Amendment (2026-11-30):** D242 amends items 7 and 8 for the CRM, Email and Projects specialists. The owner retired them. Each caller of one moves to the orchestrator with packs, or stays with a reason.
+
 Owner decision, 2026-10-26, in chat. This is the OA-6 gate of D116. Board:
 **WS-67**. Owning spec: **`specs/one_assistant_context.md`**. It amends
 **D99** item 2 for conversational work.
@@ -4655,8 +4663,9 @@ even though we wanto to do majority of the work in a main agent
    spec §6. Their writes ask the member once, on one batch card.
 6. **The guards move with the tools.** The held-chat guard, the cards and
    the egress floor hold in the one assistant as they did in the specialist.
-7. **A specialist agent stays** for a scheduled job, a workflow and an
-   external agent.
+7. **A specialist agent stays** for a scheduled job and an external
+   agent. (D223 removed "a workflow" on 2026-11-14. A workflow offers one AI
+   step, Ask Mira.)
 8. **Measure before retirement.** OA-10 retires conversational delegation
    only after a measure of turns for other apps with the packs loaded, and
    of a fan-out to sub-agents.
@@ -6367,7 +6376,7 @@ The owner asked in chat on 2026-11-14 whether the workflow elements match the mo
 3. **A new node type, `ask_mira`,** takes a message and a list of packs. It is read only by default, it has a credit ceiling for each node, and it runs with no egress when nobody watches. It ships dark behind `WORKFLOW_ASK_MIRA_ORGS`.
    Item 3 is the plan for WFC-3, not a decision to build it. WFC-3 is HIGH, and it asks the owner on its own task before it builds.
 4. **The retirement of a legacy step at run time** is a separate step, and it needs the owner's OK (WFC-5).
-5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". `one_assistant_context.md` OA-10 item 4 and the catalog line of `ai_studio.md` follow when the owner confirms.
+5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". The owner confirmed D223 on 2026-11-14. So D117 item 7, `one_assistant_context.md` OA-10 and the catalog line of `ai_studio.md` §3 now say it (task 4373, 2026-11-30).
 
 **Answered by the owner on task 3256 (2026-11-14).** Q1 is this decision: yes. Q2 (a read only default), Q3 (which packs a node may use), Q4 (the credit ceiling) and Q7 (hide the integrations that have no action) take the recommendations that the task states.
 
@@ -6608,7 +6617,7 @@ Owner decision, 2026-11-29, in chat. The question stood on task 4291 (run `3fcdd
 ```
 
 1. **D237.1: a public report page, as rung F5.** Each project may turn on one "Report a problem" page on the one public door (D174.1). The page only writes. Its public reads are the similar bugs that an admin marked public and the status page of one report. A task has no audience today, so SF-17 adds a "public" mark with the audience words of KS-11. D-PM-14 still holds for public boards. Rows SF-15 to SF-20.
-2. **D237.2: GitHub issues, with a status comment back.** Metorite reads the issues of a repo that an admin opted in. It posts one comment at each step (triaged, in progress, live), and it closes the issue on Live. Write-back is a second opt-in. The comment holds no private task text. Metorite stays the plan of record. Rows SF-6 to SF-8.
+2. **D237.2: GitHub issues, with a status comment back.** Metorite reads the issues of a repo that an admin opted in. It posts one comment at each step (triaged, in progress, live), and it closes the issue on Live. Write-back is a second opt-in. The comment holds no private task text. Metorite stays the plan of record. Rows SF-6 to SF-8. **Amended 2026-11-29 (owner, chat):** a project may link to one repo, and a repo to one project (SF-7a, `software_factory.md` §4.2.1).
 3. **D237.3: duplicates by suggestion.** The triage verdict suggests, and a person accepts with one click. Only an exact key (the same issue, the same failure fingerprint) attaches with no person. This keeps D-PC-13. Rows SF-1 to SF-5.
 4. **D237.4: a declared "fixed" notice.** D174.2 covers a send that a manifest declares and an admin approves at publish. D237.4 extends it to one later send: the report page declares "your report is fixed", and an admin approves it at publish. It goes on Live, once, only to a reporter who confirmed the email and ticked "tell me when it is fixed". Every other send to a reporter still asks (D131.7, D175.3). Row SF-19.
 5. **D237.5: set-up help is advice only.** Metorite suggests the team, the topology, the machines and a paste-in for each person. It starts, stops and assigns nothing. Scheduling belongs to the harness, and WS-56 stays proposed. Rows SF-12 to SF-14.
@@ -6711,7 +6720,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
 11. **D241.11: a bot keeps the messages of a bound group (Q-group-3),** as channel events with the visibility of that channel. That visibility is the bound `group:<slug>` (D12). It keeps them for a retention period that the admin sets. Each task or decision that it finds is a suggestion that a member accepts (C21). This amends CH-TEAM-4 items 4 and 5 and its done-whens 5, 7 and 8.
 12. **D241.12: team groups run on the shared bot number of Metorite, for now (Q-group-4).** Q-CHT-3 stands. D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs. An org's own API number, with its own OBA, can come later.
 13. **D241.13: no record for a participant who maps to no member (Q-group-5).** The policy of a bound group never shows a record to such a participant. A join of that kind pauses the posts until an admin acts (D241.6 (d)).
-14. **D241.14: WhatsApp is the channel of the organization.** No "My WhatsApp" connects the WhatsApp of any person. D205.3 holds for a person, and the Message Manager inbox of a person stays on hold. WhatsApp in Metorite runs on org numbers, for sales, marketing, customer support, internal chats and coordination. The WS-FO apps and team bots are that channel. The "My WhatsApp" pane is live since 2026-10-08 (WA-C6, `workbench/control_plane/src/lib/nav.ts`, `specs/launch_surface.md` §2). This point does not change it. QW-4 of `specs/front_office_apps.md` §8.2 asks the owner what happens to it.
+14. **D241.14: WhatsApp is the channel of the organization.** No "My WhatsApp" connects the WhatsApp of any person. D205.3 holds for a person, and the Message Manager inbox of a person stays on hold. WhatsApp in Metorite runs on org numbers, for sales, marketing, customer support, internal chats and coordination. The WS-FO apps and team bots are that channel. The "My WhatsApp" pane (WA-C6, `workbench/control_plane/src/lib/nav.ts`, `specs/launch_surface.md` §2) was live from 2026-10-08 until D241.18. This point did not change it. D241.18 took it off the navigation on 2026-11-30.
 15. **D241.15: one bounded internal trial of an unofficial WhatsApp client (whatsmeow).** A team bot can then sit in existing WhatsApp groups of any size. The rules (`specs/front_office_apps.md` §2.7, TR1 to TR10):
     - It serves the team of Hathi Labs only. It binds to ONE configured org id and refuses every other org, so no customer can get it. A customer needs a further owner decision.
     - It runs on a dedicated company SIM, never on the number of a person.
@@ -6730,14 +6739,41 @@ The later points come from the comments of task 4414, which hold the owner's wor
     - QW-1: one number is the default. The setup wizard suggests a marketing number when the org turns broadcasts on.
     - QW-2: a purpose sees a summary and the open items of the history of another purpose with the same contact. The full history needs a grant.
     - QW-3: consent is per purpose. STOP stops marketing on all the numbers of the org, and service messages go on.
+18. **D241.18: the "My WhatsApp" pane leaves the navigation (QW-4).** On 2026-11-30 at about 13:25 UTC, the owner answered in chat: "Yes to the WhatsApp as well, to take it out of the integration navigation." Task 4535 holds the quote. The pane is `preview`, and its routes, API and tests stay. To stop the ingest of a person's connection, someone must first count those connections and send a notice.
 
 **Proposed, not decided.** The designs of the record blocks (C9, C8b, restricted files) and of the tap that opens the patient card stay proposed. Each one waits until its owning spec lands.
 
-This decision flips no flag, and it does not change the live "My WhatsApp" pane (QW-4 is open). It amends Q-CHT-6, CH-TEAM-4 items 4 and 5, the D24a and D24d rows, D122.2 and D206.1. Each amendment applies only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
+This decision flips no flag. D241.18 takes the "My WhatsApp" pane off the navigation. It amends Q-CHT-6, CH-TEAM-4 items 4 and 5, the D24a and D24d rows, D122.2 and D206.1. Each amendment applies only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
 
 **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D239 (AP-16, task 4346), and the branch `ppl-spec-mt-8fb5c672` held D240.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D241 entries exist. `tests/unit/test_doc_names_resolve.py` fails when the spec name does not resolve. `specs/front_office_apps.md` §2.7 and §9 name a planned test file for each rule. The rest is advisory until the rows of WS-FO build (R7).
+
+### D242 — The CRM, Email and Projects specialist assistants retire, and the one assistant keeps their tools as packs. It amends D99 items 2 and 3 and D117 items 7 and 8 (DECIDED for the direction, 2026-11-30. Questions RSA-Q1 to RSA-Q5 are OPEN)
+
+Owner directive, 2026-11-30, in chat. Board: **WS-67**, epic task 4547, audit task 4549 (RSA-1). Owning spec: **`specs/one_assistant_context.md`** §10.
+
+The owner wrote: "specialist assistants like CRM projects email should be removed, right? Again, we overrode that shape, and that is not needed anymore. We just load tools on the fly." Then the owner wrote: "go ahead, start building in your suggested order".
+
+1. **The three specialists retire.** `crm-assistant`, `email-assistant` and `projects-assistant` leave the chat path. Their tools stay as the tool packs of the one assistant. This amends D99 item 2 ("Specialists are tools") for these three apps only.
+2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands.
+3. **D117 item 7 changes.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each caller to the orchestrator with packs, or keeps it with a written reason.
+4. **D117 item 8 changes.** The proposed eval rule of §10.6 takes the place of the OA-8e gate, when the owner answers RSA-Q4 with yes. Until then, D117 item 8 stands.
+5. **D99 item 3 changes, when the owner answers RSA-Q2.** An old chat with a retired specialist opens on the one assistant.
+6. **It ships dark.** The flag is `SPECIALISTS_RETIRED_ORGS`, and it is empty by default. RSA-2 and RSA-2a build behind it. The flip is an owner act (§6.1, the RSA entry).
+7. **It deletes nothing before 7 days.** RSA-4 deletes the three agents after 7 days at `*` with zero runs of them.
+
+**The open questions.** All five are OPEN. The recommendation of each is in `specs/one_assistant_context.md` §10.9. No agent may take a recommendation as an answer.
+
+| # | Question | Status |
+|---|---|---|
+| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | OPEN |
+| RSA-Q2 | What does an old chat with a retired specialist do? | OPEN |
+| RSA-Q3 | May a WhatsApp turn write through the packs? | OPEN |
+| RSA-Q4 | Does the eval rule of §10.6 take the place of the OA-8e gate? | OPEN |
+| RSA-Q5 | Does a covered org keep the Projects specialist? | OPEN |
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
@@ -6981,6 +7017,20 @@ and one thing that cannot be written until a second person exists.
 > spends money (CLAUDE.md §3a rule 3). The grant `enforcement-flip` does not
 > cover it. `specs/project_management_app.md` §6.4 and §9.12.10 are the
 > authority, and H-240 is the open gap behind it.
+>
+> **WS-67 — `SPECIALISTS_RETIRED_ORGS`, the retirement of the CRM, Email and Projects specialists.**
+> *(Registered 2026-11-30 with D242. Gate id `enforcement-flip`.)* The flag removes
+> the three specialist tools from the chat of each org that it names. It changes
+> what each member of those orgs can do in chat, and it moves work that a
+> specialist did to the packs. To build RSA-2, RSA-2a and RSA-3 is AGENT-SAFE, and
+> each slice ships dark. **To set the flag on a box is an owner flip.** The grant
+> `enforcement-flip` does not cover it. The flip waits on the owner answers
+> RSA-Q1 to RSA-Q5 of D242. It also waits on the eval of
+> `specs/one_assistant_context.md` §10.6. The same applies to a `TOOL_PACKS` line that adds `crm-setup` or
+> `crm-mapping` (RSA-2a). RSA-4 deletes the agents. It starts only after 7 days
+> with the flag at `*` and zero runs of the three. `specs/one_assistant_context.md`
+> §10.8 is the authority. No plan-guard rule names this flag, so this text is the
+> only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

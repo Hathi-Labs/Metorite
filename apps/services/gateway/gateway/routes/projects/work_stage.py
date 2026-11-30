@@ -567,6 +567,153 @@ async def task_stages(db: Any, task_ids: Iterable[str], *,
     }
 
 
+# ── Stage entry times (WS-SF SF-9, software_factory.md §5.2) ────────────────
+
+#: SF-9. The basis of a time. ``record`` is a time that Metorite, GitHub or
+#: the release workflow wrote about the fact itself. ``claim`` is the time of a
+#: record that an agent reported (a sub-agent or a job). A flow figure uses
+#: ``record`` times only.
+TIME_BASES: tuple[str, ...] = ("record", "claim")
+#: SF-9. Why a time is null. No agent text reaches a reason.
+TIME_REASONS: tuple[str, ...] = (
+    "not tracked yet", "no release record", "no record", "claim only", "no event time",
+)
+#: The keys of one stage of the answer. For each of the two times, exactly one
+#: of the time and the reason is null, and the basis is set with the time.
+STAGE_TIME_KEYS: tuple[str, ...] = (
+    "stage", "entered_at", "entered_basis", "entered_reason",
+    "passed_at", "passed_basis", "passed_reason",
+)
+
+#: The first time that a run of each task started. No cap: the earliest run
+#: counts, so a newest-first cap would lose it. A child has no task, so only
+#: task runs match.
+_BUILD_START_SQL = f"""
+SELECT r.task_id, min(r.started_at) AS first_at
+  FROM pm_agent_runs r
+ WHERE r.task_id IS NOT NULL
+   AND r.task_id = ANY(CAST(:ids AS uuid[]))
+   AND r.organization_id = {BOUND_ORG_SQL}
+ GROUP BY r.task_id
+"""
+
+#: The first child (sub-agent or job) of each kind and name under the runs of
+#: each task. No cap. The read groups on the display columns and never filters
+#: on them: :func:`_child_stage` gives the stage in Python.
+_CHILD_FIRSTS_SQL = f"""
+SELECT p.task_id, c.job_kind, c.agent_label, min(c.created_at) AS first_at
+  FROM pm_agent_runs c
+  JOIN pm_agent_runs p ON p.id = c.parent_run_id
+   AND p.organization_id = {BOUND_ORG_SQL}
+ WHERE c.kind = 'child' AND p.task_id = ANY(CAST(:ids AS uuid[]))
+   AND c.organization_id = {BOUND_ORG_SQL}
+ GROUP BY p.task_id, c.job_kind, c.agent_label
+"""
+
+
+def _time(at: Any, reason: str = "no record", basis: str = "record") -> tuple[Any, Any, Any]:
+    """``(time, basis, reason)``. A time takes *basis*. No time takes *reason*."""
+    stamp = _iso(at)
+    return (stamp, basis, None) if stamp else (None, None, reason)
+
+
+def stage_times(
+    *, build_started: Any = None, child_firsts: Sequence[Any] = (),
+    refs: Sequence[Any] = (), releases: Sequence[Any] = (),
+) -> list[dict[str, Any]]:
+    """SF-9. The time that one task entered and passed each stage of
+    :data:`STAGES`. Pure, as :func:`work_stage`, and with the same rule: only
+    a GitHub record or the SW-72 record passes a stage.
+
+    *build_started* is the first start of a run of the task. *child_firsts* are
+    rows of :data:`_CHILD_FIRSTS_SQL` (``job_kind``, ``agent_label``,
+    ``first_at``). *refs* and *releases* are the rows of :func:`work_stage`.
+
+    Nothing is guessed. A time that no record proves is null with a reason of
+    :data:`TIME_REASONS`. The read never uses ``updated_at``,
+    ``checks_fetched_at`` or ``landing_at``, because each one is written again
+    later. An entry later than the pass reads null, "no record". So does a
+    ``record`` time that is later than the pass of a LATER stage, for example a
+    pull request that a person linked after its merge. So two ``record`` passes
+    never run backwards."""
+    firsts: dict[str, list[Any]] = {"verify": [], "review": [], "ci": [], "merge": []}
+    for child in child_firsts:
+        stage = _child_stage(child)
+        if stage is not None:
+            firsts[stage].append(_get(child, "first_at"))
+    live_prs, merged_prs = _pull_requests(refs)
+
+    entered: dict[str, tuple[Any, Any, Any]] = {}
+    passed: dict[str, tuple[Any, Any, Any]] = {}
+    for stage in ("audit", "preview"):
+        entered[stage] = passed[stage] = _time(None, "not tracked yet")
+    entered["build"] = _time(build_started)
+    passed["build"] = _time(_earliest(_get(r, "created_at") for r in live_prs))
+    for stage, found in firsts.items():
+        entered[stage] = _time(_earliest(found), basis="claim")
+    passed["verify"] = passed["review"] = _time(None, "claim only")
+    # GitHub says that the checks pass, and keeps no time of it.
+    passed["ci"] = _time(None, "no event time" if _ci(live_prs, [])["state"] == "passed"
+                         else "no record")
+    merged_at = [_get(r, "merged_at") for r in merged_prs]
+    if merged_prs and any(at is None for at in merged_at):
+        # The first merge is unknown while one merged reference holds no time.
+        passed["merge"] = _time(None, "no event time")
+    else:
+        passed["merge"] = _time(_earliest(merged_at))
+    merged_urls = {str(_get(r, "url")) for r in merged_prs if _get(r, "url")}
+    record = next((r for r in releases
+                   if {str(u) for u in (_get(r, "pull_requests") or ())} & merged_urls), None)
+    entered["release"] = entered["live"] = _time(None)
+    if record is None:
+        passed["release"] = passed["live"] = _time(None, "no release record")
+    else:
+        passed["release"] = _time(_get(record, "released_at"))
+        passed["live"] = _time(_get(record, "live_at"))
+
+    out = []
+    ceiling = float("inf")  # the earliest pass of the stages after this one
+    for stage in reversed(STAGES):
+        entry, end = entered[stage], passed[stage]
+        if end[0] and _sort_key(end[0]) > ceiling:
+            end = _time(None)
+        if entry[0] and (
+            (end[0] and _sort_key(entry[0]) > _sort_key(end[0]))
+            or (entry[1] == "record" and _sort_key(entry[0]) > ceiling)
+        ):
+            entry = _time(None)
+        if end[0]:
+            ceiling = min(ceiling, _sort_key(end[0]))
+        out.append(dict(zip(STAGE_TIME_KEYS, (stage, *entry, *end), strict=True)))
+    return out[::-1]
+
+
+async def task_stage_times(db: Any, task_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+    """SF-9. :func:`stage_times` of each task in *task_ids*, through the
+    session *db* of the bound tenant, in four reads for any number of tasks.
+    The caller passes only tasks that the member sees (D12). The runs and
+    their children are read only while the runs flag is on."""
+    ids = sorted({str(t) for t in task_ids if t})
+    if not ids:
+        return {}
+    starts: dict[str, Any] = {}
+    firsts: dict[str, list[Any]] = {}
+    if agent_runs_enabled():
+        for row in (await db.execute(text(_BUILD_START_SQL), {"ids": ids})).fetchall():
+            starts[str(_get(row, "task_id"))] = _get(row, "first_at")
+        for row in (await db.execute(text(_CHILD_FIRSTS_SQL), {"ids": ids})).fetchall():
+            firsts.setdefault(str(_get(row, "task_id")), []).append(row)
+    refs: dict[str, list[Any]] = {}
+    for row in (await db.execute(text(_REFS_SQL), {"ids": ids})).fetchall():
+        refs.setdefault(str(_get(row, "task_id")), []).append(row)
+    releases = await release_records(db, ids)
+    return {
+        t: stage_times(build_started=starts.get(t), child_firsts=firsts.get(t, []),
+                       refs=refs.get(t, []), releases=releases.get(t, []))
+        for t in ids
+    }
+
+
 async def attach_work_stage(
     db: Any, rows: list[dict[str, Any]], *, organization_id: str | None,
 ) -> list[dict[str, Any]]:

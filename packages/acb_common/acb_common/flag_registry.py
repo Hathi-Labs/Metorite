@@ -93,6 +93,20 @@ class FlagRegistry(BaseSettings):
     # test_agent_policies_r8.py::test_the_claim_scope_flag_is_not_read_by_the_store.
     agent_claim_scope_modes: str = ""
 
+    # ── Agents: the dispatch record (WS-MCP SW-108b-1, agent_coordination.md
+    #    §3.12.10, task 4152) ────────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the edge does not list `dispatch_task`, and
+    # `POST /projects/agent-runs/{run_id}/dispatches` answers 404 before any
+    # read. The route also needs AGENT_MAP_ORGS. SW-108b-2 makes the claim
+    # read the record under the same flag. The one reader is
+    # `acb_auth.agent_oauth.dispatch_record_allowed`. The gateway and the edge
+    # both read it, so both units need the same value. A SIGHUP reload applies
+    # a change in the gateway. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_run_dispatch_r8.py.
+    agent_dispatch_record_orgs: str = ""
+
     # ── Guidance for agents (WS-MCP SW-31a, agent_coordination.md SW-31) ────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1037,6 +1051,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # ── The write-back to GitHub issues (WS-SF SF-8a, software_factory.md §4.3) ─
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default (fail closed). The org must also pass
+    # `github_app.github_app_org_allowed`, and the repo must opt in. Off for
+    # an org: `github_writeback.enqueue_step` queues no job, and the handler
+    # of `github.writeback` sends nothing. The one reader is
+    # `gateway.github_writeback.writeback_org_listed`. A SIGHUP reload applies
+    # a change. On, Metorite posts comments on issues of a third party, so a
+    # flip is owner-only (CLAUDE.md §3a rule 3, `enforcement-flip`).
+    # Fence: tests/unit/test_github_writeback.py.
+    github_writeback_orgs: str = ""
+
     # WS-KG KG-20 (knowledge_graph.md §9). The organization ids whose Zoho
     # Books customers become graph nodes. A nightly job reads the customers
     # through `api_org_read.org_read` and writes `books_customer` edges of ids
@@ -1303,7 +1330,8 @@ class FlagRegistry(BaseSettings):
 
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
-    # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`). The same shape as
+    # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`,
+    # `factory_protocol`). The same shape as
     # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
     # default, keeps them dark. The edge and the gateway read it, at each call, through
     # `acb_auth.agent_oauth.playbook_allowed`. 🔴 A change on a box is gate
@@ -1691,6 +1719,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_tool_turn_budget.py.
     tool_turn_budget_orgs: str = ""
 
+    # ── The stored triage verdict (WS-SF SF-3b, task 4384) ─────────────────
+    #
+    # TRIAGE_VERDICT_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, a capture of an intake item and an
+    # edit of its text enqueue one `align.triage` job. The job stores one
+    # verdict row in `pm_alignment_findings` (software_factory.md §3.3b). Off,
+    # no SQL, no job and no model call. The model mode comes from
+    # `projects_decide_orgs`. The one reader is
+    # `gateway.routes.projects.flags.triage_verdict_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-ONLY,
+    # because the job spends credits. Fences:
+    # tests/unit/test_alignment_findings.py and
+    # tests/unit/test_alignment_findings_r8.py.
+    triage_verdict_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1767,6 +1810,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     github_app_orgs
+    github_writeback_orgs
     headless_turn_orgs
     held_class_c_orgs
     home_tools_orgs
@@ -1789,6 +1833,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     teams_orgs
     today_rule_orgs
     tool_search_orgs
+    triage_verdict_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     workflow_unattended_orgs

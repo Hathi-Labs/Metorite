@@ -46,8 +46,13 @@ and the E.164 phone and mobile (``graph.address_key``, ``graph.domain_key``,
 the one of KG-21 (``graph.org_default_code``). A key that
 ``graph.SHARED_KEY_MIN`` customers of one pass hold gives no row, and the
 form gives no row for a key that as many candidates hold. Two distinct
-candidates of one customer, over all its keys, give AMBIGUOUS rows. The tax id waits on
-SEM-22.
+candidates of one customer, over all its keys, give AMBIGUOUS rows.
+
+**The tax id (KG-21).** With the org on ``GRAPH_KEYS_ORGS``, the GSTIN of
+``gst_no`` gives a ``tax_id`` key (``graph.tax_id_keys``). The write meets it
+with the GSTIN of the tax id field that an admin certified in the CRM
+(``graph.company_tax_keys``, SEM-22). A company is the only target. With the
+org off the list, the pass keeps no tax id, and the rows are those of KG-20.
 
 **Who sees a node.** The pass checks no member, because no member asks.
 :func:`open_records` is the ``open`` reader of the ``connections`` source of
@@ -137,11 +142,17 @@ def pass_allowed(organization_id: str | None) -> bool:
 # ── The keys of one customer ────────────────────────────────────────────────
 
 
-def record_keys(contact: Any, default: graph.DefaultCode | None,
+#: The field of a Zoho Books contact that holds its GSTIN (the India edition).
+TAX_ID_FIELD = "gst_no"
+
+
+def record_keys(contact: Any, default: graph.DefaultCode | None, *, tax: bool = False,
                 ) -> tuple[str, set[tuple[str, str]]] | None:
     """The record key and the ``(kind, key)`` pairs of one contact of the
     answer, or ``None`` for a vendor, a contact of another shape or a bad id.
-    Pure. The pairs live in memory only."""
+    Pure. The pairs live in memory only. With *tax* (KG-21, the org on
+    ``GRAPH_KEYS_ORGS``), the GSTIN of :data:`TAX_ID_FIELD` gives ``tax_id``
+    keys by ``graph.tax_id_keys``."""
     if not isinstance(contact, dict) or contact.get("contact_type") != CUSTOMER:
         return None
     record = contact.get("contact_id")
@@ -162,6 +173,8 @@ def record_keys(contact: Any, default: graph.DefaultCode | None,
         value = contact.get(name)
         if isinstance(value, str):
             keys.update(("phone", k) for k in graph.e164_keys(value, default))
+    if tax:
+        keys.update(("tax_id", k) for k in graph.tax_id_keys(contact.get(TAX_ID_FIELD)))
     return record, keys
 
 
@@ -240,7 +253,7 @@ async def _connection_id(db: Any, org: str) -> str | None:
 
 
 async def read_customers(org: str, default: graph.DefaultCode | None,
-                         *, clock: Any = time.monotonic,
+                         *, clock: Any = time.monotonic, tax: bool = False,
                          ) -> tuple[dict[str, set[tuple[str, str]]], PassResult]:
     """Read the customers of *org*, page by page, with no session open.
 
@@ -276,7 +289,7 @@ async def read_customers(org: str, default: graph.DefaultCode | None,
             result.stopped = "bad_answer"
             return keys, result
         for contact in contacts:
-            found = record_keys(contact, default)
+            found = record_keys(contact, default, tax=tax)
             if found is not None:
                 record, pairs = found
                 keys.setdefault(record, set()).update(pairs)
@@ -302,7 +315,7 @@ async def run_pass(org: str, claim: queue.Claim | None = None,
     if connection is None:
         await _settle(org, claim, when)
         return PassResult(stopped="no_connection")
-    keys, result = await read_customers(org, default)
+    keys, result = await read_customers(org, default, tax=graph.keys_allowed(org))
     result.records = len(keys)
     # A partial pass writes NOTHING and deletes nothing (review of KG-20, P2).
     # The shared rule and the count of each customer need every customer, so a
@@ -445,6 +458,7 @@ __all__ = [
     "MAX_PAGES_PER_NIGHT",
     "NODE_KIND",
     "PASS_SECONDS",
+    "TAX_ID_FIELD",
     "PassResult",
     "connection_allowed",
     "open_records",

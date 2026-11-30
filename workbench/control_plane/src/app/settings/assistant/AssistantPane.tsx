@@ -85,10 +85,14 @@ import {
   saveAddress,
   saveCelebrations,
   saveKeepSummaries,
+  saveVoiceLanguage,
   saveLearning,
   saveStyle,
   styleLanguages,
   shortDate,
+  VOICE_LANGUAGES,
+  VOICE_LANGUAGE_LABELS,
+  type VoiceLanguage,
   sourceLabel,
   withoutArea,
   withoutInterview,
@@ -133,6 +137,8 @@ export interface PaneHandlers {
   onResetInterview: () => void;
   /** Save the birthday, the festival picks or the work-anniversary switch (PZ-43). */
   onCelebrations: (edit: Parameters<typeof mergeCelebrations>[1]) => Promise<boolean>;
+  /** The row "Voice input language" (VLANG-1). */
+  onVoiceLanguage?: (value: VoiceLanguage) => Promise<boolean>;
   /** The switch "Keep chat summaries" (PZ-35). */
   onKeepSummaries: (value: boolean) => Promise<boolean>;
   /** Ask to delete the summary of one chat. A confirm dialog follows (PZ-35). */
@@ -186,6 +192,8 @@ export interface AssistantPaneViewProps extends PaneHandlers {
   block?: BlockState;
   /** "Celebrations" (PZ-43). Without it, the section does not draw (the flag is off). */
   celebrations?: CelebrationsGate;
+  /** The language the member speaks to the chat mic. Missing means `auto`. */
+  voiceLanguage?: VoiceLanguage;
   /** "Recent chats". Without it, the section does not draw (the flag is off). */
   summaries?: SummariesView;
   confirmDeleteSummaries?: boolean;
@@ -604,7 +612,7 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
     <Section
       id="assistant-style"
       title="How the assistant answers"
-      description="Length, languages and up to five notes on your style."
+      description="Length, languages and up to five notes on your style. Also the language you speak to the microphone."
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Answer length">
@@ -616,6 +624,17 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
             disabled={busy}
             onChange={(x) => v.onStyle({ length: (x || null) as Style["length"] })}
           />
+        </Field>
+        <Field label="Voice input language">
+          <Choice
+            label="Voice input language"
+            value={v.voiceLanguage ?? "auto"}
+            values={VOICE_LANGUAGES}
+            labels={VOICE_LANGUAGE_LABELS}
+            disabled={v.busy.voice}
+            onChange={(x) => void v.onVoiceLanguage?.(x as VoiceLanguage)}
+          />
+          <RowError text={v.errors.voice} />
         </Field>
       </div>
       <LanguageList
@@ -1524,6 +1543,8 @@ export default function AssistantPane() {
   const [gate, setGate] = useState<SummaryGate>({ enabled: false, keep: true });
   // Celebrations (PZ-43): the flag of the organization and the festival list.
   const [celeb, setCeleb] = useState<CelebrationsGate>(celebrationsGate(null));
+  // The language of the chat mic (VLANG-1). It sits in `apps.chat`, beside the summaries switch.
+  const [voice, setVoice] = useState<VoiceLanguage>("auto");
   const [summaries, setSummaries] = useState<SummariesList>({ status: "loading" });
   const [summariesTry, setSummariesTry] = useState(0);
   const [confirmDeleteSummaries, setConfirmDeleteSummaries] = useState(false);
@@ -1584,6 +1605,7 @@ export default function AssistantPane() {
       setProfile(read.profile);
       setGate(read.gate);
       setCeleb(read.celebrations);
+      setVoice(read.voiceLanguage);
       setStatus("ready");
     } catch (e) {
       setLoadError(e instanceof ProfileError ? e.message : errorText("", 502));
@@ -1696,6 +1718,11 @@ export default function AssistantPane() {
       run("celebrations", async () =>
         setProfile(await saveCelebrations(mergeCelebrations(base.celebrations, edit))),
       ),
+    onVoiceLanguage: (value) =>
+      run("voice", async () => {
+        await saveVoiceLanguage(value);
+        setVoice(value);
+      }),
     onKeepSummaries: (value) =>
       run("summaries", async () => {
         await saveKeepSummaries(value);
@@ -1731,6 +1758,7 @@ export default function AssistantPane() {
       fallbackName={fallbackName}
       block={block}
       celebrations={celeb.enabled ? celeb : undefined}
+      voiceLanguage={voice}
       summaries={gate.enabled ? { keep: gate.keep, list: summaries } : undefined}
       confirmDeleteSummaryId={confirmDeleteSummaryId}
       onCancelDeleteSummary={() => setConfirmDeleteSummaryId(null)}
