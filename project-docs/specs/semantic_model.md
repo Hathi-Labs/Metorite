@@ -451,6 +451,9 @@ free SQL fails with a plausible wrong answer (dbt, 2026-04-07).
   the member did not name.
 - An answer from a verified query says so.
 - One follow-up question at most (CRM-Q33).
+- **"I cannot read this" (SEM-23, task 3780).** An answer can depend on a
+  field that the model does not explain. The chat then names the field, gives
+  no figure from it, and asks that one question.
 
 ---
 
@@ -560,7 +563,7 @@ D-SEM-7.
 | Integrations, the connection's panel | "What the chat reads" (CSY-9), plus "What Metorite learned": the draft as a diff, accept or reject each part, "Read it again", and the verified questions | `ConnectionSheet.tsx` |
 | CRM settings | "Your answers" (CRM-Q32) gains Measures and Verified questions, each with Undo | `SETTINGS_SECTIONS` |
 | Needs you | One item kind for the proposals of a source | `routes/shell/waiting.py` |
-| AI Studio | It reads the model. The "Use data from" step and the starters of I2 use the measures and verified queries. Studio has no editor of a model (D-SEM-4) | `ai_studio.md` §8.1 |
+| AI Studio | It reads the model. The "Use data from" step and the starters of I2 use the measures and verified queries. Studio has no editor of a model (D-SEM-4). It also shows the lessons of each source, read-only, with a link to approve them in Integrations (SEM-16b, task 3782) | `ai_studio.md` §8.1 |
 | Chat | "How I read this", "a verified question", and "Save as a verified question" for an admin | `crm_tools.py`, the save offer of F6a |
 
 ---
