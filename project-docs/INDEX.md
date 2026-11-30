@@ -141,8 +141,6 @@ limitations). Do not add product specs to `docs/`.
 
 | Spec (planned) | Epic and spec slice | Base spec now |
 |---|---|---|
-| Booking section of `specs/calendar_events_reminders.md` | WS-BK epic 2675, BK-0 task 2676 | `calendar_events_reminders.md` |
-| `whatsapp_bots.md` (new, in `specs`) | WS-WB epic task 2650, WB-0 task 2651 | `whatsapp_assistant_channel.md` |
 | `knowledge_shared.md` (new, in `specs`) | WS-KS epic 2713, KS-0 task 2714 | `knowledge_base.md` |
 | `crm_complete.md` (new, in `specs`) | WS-CX epic 2732, CRX-0 task 2733, and WS-CH epic 2758, SLH-0 task 2770 | `crm_platform.md` |
 | `crm_connectors.md` (new, in `specs`) | WS-MIR epic 2790, MIR-0 task 2791 | `crm_platform.md` §5 |
