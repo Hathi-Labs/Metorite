@@ -88,7 +88,11 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import parse_when
 from gateway.routes.projects.personal import stored_due
-from gateway.routes.projects.relations import delete_task_link, insert_task_link
+from gateway.routes.projects.relations import (
+    delete_task_link,
+    insert_task_link,
+    report_count,
+)
 from gateway.routes.projects.task_vectors import enqueue_embed
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -286,13 +290,7 @@ def _shape(task_row: Any, wrapper_row: Any) -> dict[str, Any]:
 # `source_task_id` is the intake item (the repeat) and whose
 # `target_task_id` is the known bug. It reads "source duplicates target".
 # The report count is DERIVED from it: no column, no table, no migration.
-
-#: The `duplicates` links that point AT one known bug. RLS and the tenant
-#: session bind the org, so the count never crosses a tenant.
-_REPORT_LINKS_SQL = (
-    "SELECT id FROM pm_task_links "
-    "WHERE link_type = 'duplicates' AND target_task_id = CAST(:bug AS uuid)"
-)
+# `relations.report_count` is the one count, and the relations read serves it.
 
 #: The one link that an attach wrote, found by its two ends and its type.
 _ATTACH_LINK_SQL = (
@@ -309,16 +307,6 @@ REPORTED_AGAIN_BODY = "Reported again"
 
 #: The longest reporter label that the bug's timeline keeps.
 MAX_REPORTER_LABEL = 80
-
-
-async def report_count(db: Any, bug_id: str) -> int:
-    """How many times the known bug was reported: 1 + its incoming links.
-
-    The 1 is the bug itself, the first report. Each `duplicates` link whose
-    TARGET is the bug adds one.
-    """
-    rows = (await db.execute(text(_REPORT_LINKS_SQL), {"bug": bug_id})).fetchall()
-    return 1 + len(rows)
 
 
 def reporter_label(wrapper: Any) -> str | None:

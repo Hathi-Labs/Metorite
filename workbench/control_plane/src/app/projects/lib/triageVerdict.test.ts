@@ -8,8 +8,11 @@ import {
   readVerdicts,
   rememberUndone,
   reportedLine,
+  candidateLabel,
+  reportsLine,
+  rungChip,
   shownVerdicts,
-  suggestedLine,
+  suggestedPlace,
   undoneKey,
   verdictLabel,
 } from "./triageVerdict";
@@ -117,9 +120,28 @@ describe("the words", () => {
     expect(reportedLine(3)).toBe("Reported 3 times");
   });
 
-  it("states the suggested rung of a new bug only", () => {
-    expect(suggestedLine(fresh)).toBe("Suggested rung 0");
-    expect(suggestedLine(dup)).toBeNull();
+  it("names the current reports of a known bug", () => {
+    expect(reportsLine(1)).toBe("1 report");
+    expect(reportsLine(2)).toBe("2 reports");
+  });
+
+  it("labels a candidate as '#N title'", () => {
+    expect(candidateLabel(42, "Login fails")).toBe("#42 Login fails");
+    expect(candidateLabel(null, "Login fails")).toBe("Login fails");
+  });
+
+  it("states the suggested place with only what reads", () => {
+    expect(suggestedPlace("Payments", "Checkout bugs")).toBe("Suggested: Payments > Checkout bugs");
+    expect(suggestedPlace("Payments", null)).toBe("Suggested: Payments");
+    expect(suggestedPlace(undefined, "Checkout bugs")).toBe("Suggested: Checkout bugs");
+    expect(suggestedPlace(null, undefined)).toBeNull();
+  });
+
+  it("gives rung 0 the danger tone and another rung the neutral tone", () => {
+    expect(rungChip(fresh)).toEqual({ word: "Rung 0", tone: "destructive" });
+    expect(rungChip({ ...fresh, suggested: { rung: 3 } })).toEqual({ word: "Rung 3", tone: "neutral" });
+    expect(rungChip({ ...fresh, suggested: {} })).toBeNull();
+    expect(rungChip(dup)).toBeNull();
   });
 });
 

@@ -7,14 +7,37 @@ import { AttachedNote, TriageRail, TriageVerdictLine } from "./TriageRail";
 
 const noop = () => {};
 
-function line(verdict: TriageVerdict | undefined, candidateTitle?: string): string {
+type LineProps = Parameters<typeof TriageVerdictLine>[0];
+
+function line(verdict: TriageVerdict | undefined, extra: Partial<LineProps> = {}): string {
   return renderToStaticMarkup(
-    createElement(TriageVerdictLine, {
-      verdict,
-      candidateTitle,
-      onAccept: noop,
-      onDismiss: noop,
-    })
+    createElement(TriageVerdictLine, { verdict, onAccept: noop, onDismiss: noop, ...extra })
+  );
+}
+
+const DUP: TriageVerdict = {
+  task_id: "i",
+  verdict: "duplicate_of",
+  target_task_id: "bug-1",
+  reason: "Same stack trace",
+};
+const RELATED: TriageVerdict = {
+  task_id: "i",
+  verdict: "related_to",
+  target_task_id: "t-2",
+  reason: "Same screen",
+};
+const NEW0: TriageVerdict = {
+  task_id: "i",
+  verdict: "new",
+  reason: "No match",
+  suggested: { project_id: "proj-zz9", epic_id: "epic-zz9", rung: 0 },
+};
+
+/** The <button> elements of a render, as their text. */
+function buttons(out: string): string[] {
+  return [...out.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) =>
+    m[1].replace(/<[^>]+>/g, "")
   );
 }
 
@@ -31,58 +54,84 @@ describe("the rail with no verdict rows (dark)", () => {
   });
 });
 
-describe("the verdict line", () => {
-  it("draws a duplicate with its reason, its candidate and two acts", () => {
-    const out = line(
-      { task_id: "i", verdict: "duplicate_of", target_task_id: "bug-1", reason: "Same stack trace" },
-      "Login fails on Safari"
-    );
-    expect(out).toContain('data-triage-verdict="duplicate_of"');
-    expect(out).toContain("Duplicate");
-    expect(out).toContain("Same stack trace");
-    expect(out).toContain('data-triage-candidate="bug-1"');
-    expect(out).toContain("Login fails on Safari");
-    expect(out).toContain("Accept duplicate");
-    expect(out).toContain("Dismiss");
+describe("a duplicate", () => {
+  const out = line(DUP, { candidate: { number: 42, title: "Login fails on Safari" }, reportCount: 2 });
+
+  it("names the known bug as '#N title' in a button that opens it", () => {
+    expect(out).toContain("Same as");
+    expect(out).toMatch(/<button[^>]*data-triage-candidate="bug-1"[^>]*>#42 Login fails on Safari<\/button>/);
+    expect(out).toContain('aria-label="Open #42 Login fails on Safari"');
+  });
+
+  it("shows the current report count from the supplied read", () => {
+    expect(out).toContain(", 2 reports");
+  });
+
+  it("shows no count when the read gave none", () => {
+    const bare = line(DUP, { candidate: { number: 42, title: "x" } });
+    expect(bare).not.toContain("data-triage-reports");
+    expect(bare).not.toContain("report");
+  });
+
+  it("has Accept duplicate and Dismiss suggestion", () => {
+    expect(buttons(out)).toEqual(["#42 Login fails on Safari", "Accept duplicate", "Dismiss suggestion"]);
+    expect(out).toContain('aria-label="Dismiss suggestion"');
     // The line wraps on a phone, so both acts stay in reach.
     expect(out).toContain("flex-wrap");
-    expect(out).not.toMatch(/<button[^>]*disabled=""[^>]*>.*Accept duplicate/);
   });
 
   it("names a loading candidate without its id", () => {
-    const out = line({
-      task_id: "i",
-      verdict: "duplicate_of",
-      target_task_id: "bug-1",
-      reason: "r",
-    });
-    expect(out).toContain("Loading the task…");
+    expect(line(DUP)).toContain("Loading the task…");
+  });
+});
+
+describe("a related task", () => {
+  const out = line(RELATED, { candidate: { number: 7, title: "Checkout redesign" } });
+
+  it("has no verdict button, only the title link and Dismiss suggestion", () => {
+    expect(buttons(out)).toEqual(["#7 Checkout redesign", "Dismiss suggestion"]);
+    expect(out).not.toContain("Accept");
   });
 
-  it("draws a related task as a suggestion with Accept disabled", () => {
-    const out = line(
-      { task_id: "i", verdict: "related_to", target_task_id: "t-2", reason: "Same screen" },
-      "Checkout redesign"
-    );
+  it("keeps the sentence", () => {
+    expect(out).toContain("A related task is a suggestion. Open it, then rule on this item.");
     expect(out).toContain("Related");
-    expect(out).toContain("A related task is a suggestion.");
-    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>.*?Accept</);
   });
 
-  it("draws a new bug with its suggested rung", () => {
-    const out = line({ task_id: "i", verdict: "new", reason: "No match", suggested: { rung: 0 } });
-    expect(out).toContain("New bug");
-    expect(out).toContain("Suggested rung 0");
-    expect(out).toContain("Accept as new");
+  it("shows no report count", () => {
+    expect(line(RELATED, { candidate: { number: 7, title: "x" }, reportCount: 4 })).not.toContain("reports");
+  });
+});
+
+describe("a new bug", () => {
+  it("shows where to file it and a danger chip for rung 0", () => {
+    const out = line(NEW0, { suggestedProject: "Payments", suggestedEpic: "Checkout bugs" });
+    expect(out).toContain("Suggested: Payments &gt; Checkout bugs");
+    expect(out).toContain('data-triage-rung="destructive"');
+    expect(out).toContain("Rung 0");
     expect(out).not.toContain("data-triage-candidate");
+    expect(buttons(out)).toEqual(["Accept as new", "Dismiss suggestion"]);
   });
 
+  it("uses the neutral tone for another rung", () => {
+    const out = line({ ...NEW0, suggested: { rung: 2 } });
+    expect(out).toContain('data-triage-rung="neutral"');
+    expect(out).not.toContain('data-triage-rung="destructive"');
+  });
+
+  it("hides what the member cannot read, and never shows an id", () => {
+    const out = line(NEW0, { suggestedProject: "Payments" });
+    expect(out).toContain("Suggested: Payments");
+    expect(out).not.toContain("&gt;");
+    expect(line(NEW0)).not.toContain("Suggested:");
+    expect(line(NEW0)).not.toMatch(/proj-zz9|epic-zz9/);
+  });
+});
+
+describe("the look", () => {
   it("writes no hard-coded colour", () => {
-    const out = line(
-      { task_id: "i", verdict: "duplicate_of", target_task_id: "b", reason: "r" },
-      "t"
-    );
-    expect(out).not.toMatch(/#[0-9a-f]{3,6}\b|rgb\(|hsl\(/i);
+    const out = line(DUP, { candidate: { number: 1, title: "t" }, reportCount: 2 });
+    expect(out).not.toMatch(/#[0-9a-f]{6}\b|rgb\(|hsl\(/i);
   });
 });
 

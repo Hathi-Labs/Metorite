@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 from gateway.routes.projects import intake as pm_intake
+from gateway.routes.projects import relations as pm_relations
 
 from tests.unit._projects_fakes import (
     FakeProjectsDB,
@@ -35,7 +36,7 @@ from tests.unit.test_projects_intake import (
 @pytest.fixture
 def db(monkeypatch: pytest.MonkeyPatch) -> FakeProjectsDB:
     fake = FakeProjectsDB()
-    bind_db(monkeypatch, fake, MODULES)
+    bind_db(monkeypatch, fake, (*MODULES, pm_relations))
     return fake
 
 
@@ -409,3 +410,24 @@ async def test_each_ruling_locks_the_wrapper_and_the_reads_do_not(db, events) ->
     await pm_intake.capture_intake(
         pm_intake.IntakeIn(project_id=str(project.id), title="Fresh"), user=USER)
     assert not any("FOR UPDATE" in st and "pm_intake" in st for st in db.statements[mark:])
+
+
+async def test_the_relations_read_serves_the_report_count(db, events) -> None:
+    """SF-4 rail ruling 2. The rail reads "N reports" from the relations
+    read. It counts every link that points at the bug, also one from an item
+    the reader cannot see, so the count is never low."""
+    project, _, triage, bug = _world(db)
+    first = _captured(db, project, triage, title="Once")
+    assert (await pm_relations.get_relations(str(bug.id), user=USER))["report_count"] == 1
+    await _attach(first, bug)
+    hidden = db.seed_project(name="Hidden", subject=None)
+    theirs = db.seed_status(hidden.id, name="To do", category="todo")
+    unseen = db.seed_task(hidden.id, theirs.id, title="Unseen report")
+    db.seed("pm_task_links", source_task_id=unseen.id, target_task_id=bug.id,
+            link_type="duplicates")
+    member = member_user("colleague@fracktal.in")
+
+    seen = await pm_relations.get_relations(str(bug.id), user=member)
+
+    assert seen["report_count"] == 3
+    assert str(unseen.id) not in {link["id"] for link in seen["links"]}

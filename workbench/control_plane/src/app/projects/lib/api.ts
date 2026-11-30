@@ -2467,6 +2467,9 @@ export const projectsApi = {
   summary: (nodeId: string) =>
     call<NodeSummary>(`nodes/${nodeId}/summary`),
 
+  /** One node the caller can see, or a 404. SF-4 reads a suggested project's name. */
+  node: (nodeId: string) => call<ProjectRow>(`nodes/${nodeId}`),
+
   /** The same shape one level up — every space the caller can see. */
   portfolio: () => call<NodeSummary>("summary"),
 

@@ -50,6 +50,11 @@ export interface Relations {
   progress: { done: number; total: number };
   links: RelatedTask[];
   blocked_by: RelatedTask[];
+  /**
+   * SF-4: 1 + the `duplicates` links that point AT this task, seen or not.
+   * Absent from an older gateway.
+   */
+  report_count?: number;
 }
 
 /**

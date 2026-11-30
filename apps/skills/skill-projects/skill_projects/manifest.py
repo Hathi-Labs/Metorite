@@ -2129,6 +2129,7 @@ UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
     "projectsApi.summary": "project_summary",
+    "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
     "projectsApi.createProject": "create_project",
     "projectsApi.patchProject": "update_project",

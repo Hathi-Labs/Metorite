@@ -2,7 +2,8 @@
 
 Spec: ``project-docs/specs/project_management_app.md`` §11.2 item 8, §11.14.
 
-    GET /projects/tasks/{task_id}/relations   → subtasks + links, both directions
+    GET /projects/tasks/{task_id}/relations   → subtasks + links, both directions,
+                                                and the report count (SF-4)
 
 *"`pm_task_links` and `parent_task_id` both exist, unreachable from the board.
 Data with no surface is a promise the product does not keep."*
@@ -328,6 +329,26 @@ def _is_uuid(value: Any) -> bool:
     return True
 
 
+#: WS-SF SF-4 (`software_factory.md` §3.4). The `duplicates` links that point
+#: AT one task: a report link runs from the repeat (`source_task_id`) to the
+#: known bug (`target_task_id`). RLS and the tenant session bind the org.
+_REPORT_LINKS_SQL = (
+    "SELECT id FROM pm_task_links "
+    "WHERE link_type = 'duplicates' AND target_task_id = CAST(:bug AS uuid)"
+)
+
+
+async def report_count(db: Any, bug_id: str) -> int:
+    """How many times a task was reported: 1 + its incoming `duplicates` links.
+
+    The 1 is the task itself, the first report. Each link whose TARGET is the
+    task adds one. It counts every link, seen or not, because it is a number
+    and names no task. The attach answers it, and the relations read serves it.
+    """
+    rows = (await db.execute(text(_REPORT_LINKS_SQL), {"bug": bug_id})).fetchall()
+    return 1 + len(rows)
+
+
 #: Subtasks, with the one status field the panel needs to draw progress.
 #:
 #: Visibility is applied to the CHILDREN, not inherited from the parent. A
@@ -439,6 +460,10 @@ async def get_relations(
             "progress": subtask_progress(children),
             "links": links,
             "blocked_by": blocked_by_open(blockers),
+            # SF-4: the Triage rail shows "N reports" beside a known bug.
+            # Additive (R6). `links` lists only the far ends the reader can
+            # see, so a count of those could be low. This one is not.
+            "report_count": await report_count(db, task_id),
         }
 
 
@@ -453,5 +478,6 @@ __all__ = [
     "drop_unseen_link_targets",
     "insert_task_link",
     "lock_block_graph",
+    "report_count",
     "subtask_progress",
 ]

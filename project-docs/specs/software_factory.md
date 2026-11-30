@@ -271,7 +271,8 @@ With no rows, the rail looks and acts as it did before.
 |---|---|
 | The attach: `attach: true` on `POST /projects/intake/{task_id}/duplicate`. It writes the `duplicates` link and one activity on the known bug, and it returns `report_count` | `routes/projects/intake.py` (`duplicate_intake`, `report_count`, `reporter_of`) |
 | The undo: `POST /projects/intake/{task_id}/undo-duplicate` | `routes/projects/intake.py` (`undo_duplicate_intake`) |
-| The verdict line, Accept, Dismiss and Undo | `src/app/projects/components/TriageRail.tsx` |
+| The verdict line, Accept, "Dismiss suggestion" and Undo | `src/app/projects/components/TriageRail.tsx` |
+| The report count on the relations read (`report_count`) | `routes/projects/relations.py` (`report_count`, `get_relations`) |
 | The verdict type, the stub read and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
 
 **The rules:**
@@ -310,6 +311,22 @@ With no rows, the rail looks and acts as it did before.
     route takes a project, an epic and a rung in one call. So the suggestion
     shows as words, and the member moves the task.
 17. A candidate that the member cannot open hides the verdict line (D12).
+18. A duplicate line reads "Same as #N title, 2 reports". The title opens
+    the known bug. The count is the CURRENT count, before this attach.
+19. The rail reads the count from `report_count` on
+    `GET /projects/tasks/{id}/relations`. It counts every report link, also
+    one from an item that the reader cannot see.
+20. When the count read fails, the line shows no count.
+21. A related line shows the title as a link that opens the task, and the
+    sentence. It has no Accept, because a related task is a suggestion only.
+22. A new-bug line shows "Suggested: Project > Epic" and a rung chip. The
+    rail reads the project name from `GET /projects/nodes/{id}`. It reads the
+    epic title from the task read.
+23. The line leaves out each name that the member cannot read. It never
+    shows an id.
+24. A rung 0 chip uses the danger tone of `Badge`. Another rung uses the
+    neutral tone.
+25. Each line has "Dismiss suggestion". The item row keeps Decline.
 
 **Gap, recorded and not fixed:** after an undo, the "Reported again" row on
 the bug keeps its old count. The live count is correct.

@@ -46,9 +46,12 @@ import {
   primaryAct,
   readVerdicts as readStubVerdicts,
   rememberUndone,
+  candidateLabel,
   reportedLine,
+  reportsLine,
+  rungChip,
   shownVerdicts,
-  suggestedLine,
+  suggestedPlace,
   verdictLabel,
   type ReadVerdicts,
   type TriageVerdict,
@@ -69,6 +72,12 @@ interface Props {
    * answers no rows. A test or a capture rig passes its own rows.
    */
   readVerdicts?: ReadVerdicts;
+}
+
+/** What the rail reads of a candidate or an epic. */
+export interface TaskBrief {
+  title: string;
+  number: number | null;
 }
 
 /** The note after an attach, with its Undo. */
@@ -99,11 +108,13 @@ export function TriageRail({
   const [hits, setHits] = useState<Hit[]>([]);
   const [snoozeDay, setSnoozeDay] = useState("");
   // SF-4. The verdict rows, the items whose line the member dismissed in this
-  // view, the titles of the candidates (null: the member cannot open it), and
+  // view, the reads behind each line (null: the member cannot read it), and
   // the last attach, which keeps its Undo until the next ruling.
   const [verdicts, setVerdicts] = useState<TriageVerdict[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
-  const [titles, setTitles] = useState<Record<string, string | null>>({});
+  const [tasks, setTasks] = useState<Record<string, TaskBrief | null>>({});
+  const [counts, setCounts] = useState<Record<string, number | null>>({});
+  const [projectNames, setProjectNames] = useState<Record<string, string | null>>({});
   const [attached, setAttached] = useState<Attached | null>(null);
   const [undoneTick, setUndoneTick] = useState(0);
 
@@ -145,22 +156,64 @@ export function TriageRail({
     [projectId, items, verdicts, dismissed, undoneTick]
   );
 
-  // The candidates whose title was asked for, so each is read once.
+  // Each read is asked once per id, keyed "<kind>:<id>".
   const asked = useRef(new Set<string>());
   useEffect(() => {
-    // The title of each candidate, read the way the task panel reads a task.
-    // A candidate the member cannot open answers 404, and its line stays
-    // hidden (D12): the rail never names a task the reader cannot see.
-    for (const verdict of shown.values()) {
-      const id = verdict.target_task_id;
-      if (!id || asked.current.has(id)) continue;
-      asked.current.add(id);
+    // The reads behind the lines, each the way the app already reads it. A
+    // task or project the member cannot read answers 404, and the line hides
+    // that part (D12): the rail never names, or ids, what the reader cannot see.
+    const once = (key: string) => {
+      if (asked.current.has(key)) return false;
+      asked.current.add(key);
+      return true;
+    };
+    const readTask = (id: string) => {
+      if (!once(`task:${id}`)) return;
       void projectsApi
         .task(id)
-        .then((row) => setTitles((t) => ({ ...t, [id]: row.title })))
-        .catch(() => setTitles((t) => ({ ...t, [id]: null })));
+        .then((row) =>
+          setTasks((t) => ({ ...t, [id]: { title: row.title, number: row.task_number ?? null } }))
+        )
+        .catch(() => setTasks((t) => ({ ...t, [id]: null })));
+    };
+    for (const verdict of shown.values()) {
+      const target = verdict.target_task_id;
+      if (target) readTask(target);
+      if (verdict.verdict === "duplicate_of" && target && once(`count:${target}`)) {
+        // The relations read serves `report_count`. With no number, no count shows.
+        void projectsApi
+          .relations(target)
+          .then((rel) =>
+            setCounts((c) => ({
+              ...c,
+              [target]: typeof rel.report_count === "number" ? rel.report_count : null,
+            }))
+          )
+          .catch(() => setCounts((c) => ({ ...c, [target]: null })));
+      }
+      if (verdict.verdict === "new") {
+        const pid = verdict.suggested?.project_id;
+        if (pid && once(`project:${pid}`)) {
+          void projectsApi
+            .node(pid)
+            .then((row) => setProjectNames((n) => ({ ...n, [pid]: row.name })))
+            .catch(() => setProjectNames((n) => ({ ...n, [pid]: null })));
+        }
+        const epic = verdict.suggested?.epic_id;
+        if (epic) readTask(epic);
+      }
     }
   }, [shown]);
+
+  function forgetCount(targetId: string) {
+    // An attach or an Undo moves the count of this bug, so read it again.
+    asked.current.delete(`count:${targetId}`);
+    setCounts((c) => {
+      const next = { ...c };
+      delete next[targetId];
+      return next;
+    });
+  }
 
   useEffect(() => {
     // The duplicate picker rides the existing search surface — same ranking,
@@ -222,9 +275,10 @@ export function TriageRail({
       setAttached({
         taskId: item.id,
         targetId,
-        targetTitle: titles[targetId] ?? null,
+        targetTitle: tasks[targetId]?.title ?? null,
         count: res.report_count ?? null,
       });
+      forgetCount(targetId);
       await load();
       onResolved?.();
     } catch (err) {
@@ -242,6 +296,7 @@ export function TriageRail({
       // An undone attach is remembered, so the same pair is never offered again.
       rememberUndone({ projectId, taskId: note.taskId, targetId: note.targetId });
       setUndoneTick((n) => n + 1);
+      forgetCount(note.targetId);
       setAttached(null);
       await load();
       onResolved?.();
@@ -366,11 +421,16 @@ export function TriageRail({
                   const verdict = shown.get(item.id);
                   const target = verdict?.target_task_id;
                   // D12: a candidate the reader cannot open hides the line.
-                  if (!verdict || (target && titles[target] === null)) return null;
+                  if (!verdict || (target && tasks[target] === null)) return null;
+                  const pid = verdict.suggested?.project_id;
+                  const epic = verdict.suggested?.epic_id;
                   return (
                     <TriageVerdictLine
                       verdict={verdict}
-                      candidateTitle={target ? (titles[target] ?? undefined) : undefined}
+                      candidate={target ? (tasks[target] ?? undefined) : undefined}
+                      reportCount={target ? (counts[target] ?? undefined) : undefined}
+                      suggestedProject={pid ? (projectNames[pid] ?? undefined) : undefined}
+                      suggestedEpic={epic ? (tasks[epic]?.title ?? undefined) : undefined}
                       busy={acting}
                       onOpenCandidate={target ? () => onOpenTask?.(target) : undefined}
                       onAccept={() => {
@@ -472,8 +532,13 @@ export function TriageRail({
 
 interface VerdictLineProps {
   verdict: TriageVerdict | undefined;
-  /** The candidate's title. Undefined while it loads. */
-  candidateTitle?: string;
+  /** The candidate's number and title. Undefined while it loads. */
+  candidate?: TaskBrief;
+  /** The CURRENT report count of a known bug. Undefined: no count shows. */
+  reportCount?: number;
+  /** The names of the suggested project and epic, when the member can read them. */
+  suggestedProject?: string;
+  suggestedEpic?: string;
   busy?: boolean;
   onOpenCandidate?: () => void;
   onAccept: () => void;
@@ -481,13 +546,21 @@ interface VerdictLineProps {
 }
 
 /**
- * SF-4: the verdict line of one item. The verdict word, the reason, the
- * candidate, one primary Accept and a secondary Dismiss. It wraps on a
- * narrow screen, so both buttons stay in reach. No verdict draws nothing.
+ * SF-4: the verdict line of one item.
+ *
+ * - A duplicate reads "Same as #N title, 2 reports", with Accept duplicate.
+ * - A related task shows its title as a link and a sentence, with no Accept.
+ * - A new bug shows "Suggested: Project > Epic" and a rung chip, with Accept as new.
+ *
+ * Each has "Dismiss suggestion". It wraps on a narrow screen, so the buttons
+ * stay in reach. No verdict draws nothing.
  */
 export function TriageVerdictLine({
   verdict,
-  candidateTitle,
+  candidate,
+  reportCount,
+  suggestedProject,
+  suggestedEpic,
   busy = false,
   onOpenCandidate,
   onAccept,
@@ -496,7 +569,8 @@ export function TriageVerdictLine({
   if (!verdict) return null;
   const label = verdictLabel(verdict.verdict);
   const act = primaryAct(verdict);
-  const place = suggestedLine(verdict);
+  const place = verdict.verdict === "new" ? suggestedPlace(suggestedProject, suggestedEpic) : null;
+  const rung = rungChip(verdict);
   const target = verdict.target_task_id;
   return (
     <div
@@ -508,29 +582,45 @@ export function TriageVerdictLine({
       </Badge>
       <span className="min-w-0 break-words text-muted-foreground">{verdict.reason}</span>
       {target ? (
-        <button
-          type="button"
-          onClick={onOpenCandidate}
-          className="min-w-0 max-w-full truncate rounded-md text-left text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-triage-candidate={target}
-        >
-          {candidateTitle ?? "Loading the task…"}
-        </button>
+        <span className="flex min-w-0 max-w-full items-center gap-1">
+          {verdict.verdict === "duplicate_of" ? (
+            <span className="shrink-0 text-muted-foreground">Same as</span>
+          ) : null}
+          <button
+            type="button"
+            onClick={onOpenCandidate}
+            className="min-w-0 truncate rounded-md text-left text-primary underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-triage-candidate={target}
+            aria-label={candidate ? `Open ${candidateLabel(candidate.number, candidate.title)}` : undefined}
+          >
+            {candidate ? candidateLabel(candidate.number, candidate.title) : "Loading the task…"}
+          </button>
+          {verdict.verdict === "duplicate_of" && reportCount !== undefined ? (
+            <span className="shrink-0 text-muted-foreground" data-triage-reports>
+              {`, ${reportsLine(reportCount)}`}
+            </span>
+          ) : null}
+        </span>
       ) : null}
-      {place ? <span className="text-muted-foreground">{place}</span> : null}
+      {place ? <span className="min-w-0 break-words text-foreground">{place}</span> : null}
+      {rung ? (
+        <span data-triage-rung={rung.tone}>
+          <Badge tone={rung.tone}>{rung.word}</Badge>
+        </span>
+      ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        {act.kind === "none" ? null : (
+          <Button variant="primary" size="sm" icon="Check" loading={busy} onClick={onAccept}>
+            {act.kind === "attach" ? "Accept duplicate" : "Accept as new"}
+          </Button>
+        )}
         <Button
-          variant="primary"
+          variant="secondary"
           size="sm"
-          icon="Check"
-          loading={busy}
-          disabled={act.kind === "none"}
-          onClick={onAccept}
+          onClick={onDismiss}
+          aria-label="Dismiss suggestion"
         >
-          {act.kind === "attach" ? "Accept duplicate" : act.kind === "accept_new" ? "Accept as new" : "Accept"}
-        </Button>
-        <Button variant="secondary" size="sm" onClick={onDismiss}>
-          Dismiss
+          Dismiss suggestion
         </Button>
       </div>
       {act.kind === "none" ? (

@@ -179,9 +179,34 @@ export function reportedLine(count: number): string {
   return count === 1 ? "Reported once" : `Reported ${count} times`;
 }
 
-/** The suggested place of a `new` verdict, as words, or null. */
-export function suggestedLine(verdict: TriageVerdict): string | null {
+/** "2 reports" beside a known bug: its CURRENT count, before this attach. */
+export function reportsLine(count: number): string {
+  return count === 1 ? "1 report" : `${count} reports`;
+}
+
+/** "#12 Login fails". A task with no number shows its title alone. */
+export function candidateLabel(number: number | null | undefined, title: string): string {
+  return number === null || number === undefined ? title : `#${number} ${title}`;
+}
+
+/**
+ * "Suggested: Payments > Checkout bugs". Each part shows only when the
+ * member can read it, so the line never shows an id. Null when neither reads.
+ */
+export function suggestedPlace(
+  projectName: string | null | undefined,
+  epicTitle: string | null | undefined
+): string | null {
+  const parts = [projectName, epicTitle].filter((p): p is string => !!p);
+  return parts.length ? `Suggested: ${parts.join(" > ")}` : null;
+}
+
+/** The rung chip of a `new` verdict, or null when the verdict names none. */
+export function rungChip(
+  verdict: TriageVerdict
+): { word: string; tone: "destructive" | "neutral" } | null {
   const rung = verdict.suggested?.rung;
   if (verdict.verdict !== "new" || rung === undefined || rung === null) return null;
-  return `Suggested rung ${rung}`;
+  // Rung 0 is a leak, data loss or a broken live feature (D211): the danger tone.
+  return { word: `Rung ${rung}`, tone: rung === 0 ? "destructive" : "neutral" };
 }
