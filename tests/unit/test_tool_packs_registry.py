@@ -606,17 +606,18 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     orchestrator does not hold it. Mutation: add a tool the owner lacks, or
     drop one of the 10 -> red."""
     scope = _crm_own_tool_scope()
-    # 47: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
+    # 55: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
     # crm_create_pipeline of CRM-M3a, the two set-up writes of CRM-M2e (task
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
     # task 3953), the six tools of the setup questions (CRM-M2h, task 3955),
-    # the two deletes and the order of the set-up (task 3994), and the Undo of
-    # a dismissal, the clear of a pick and the change of an answer (P-3e, task
-    # 3955). 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 = 50. The owner chooses the pack
-    # of a tool, so those twenty-five are in no pack yet: with the 12 shared
-    # reads, 37 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 = 37).
-    assert len(scope) == 50, "non-vacuity: the owner declares 50 tools"
+    # the two deletes and the order of the set-up (task 3994), the Undo of a
+    # dismissal, the clear of a pick and the change of an answer (P-3e, task
+    # 3955), and the eight tools of the Field studio and the lead conversion map
+    # (task 3952). 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 = 58. The owner chooses
+    # the pack of a tool, so those thirty-three are in no pack yet: with the 12
+    # shared reads, 45 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 = 45).
+    assert len(scope) == 58, "non-vacuity: the owner declares 58 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -630,7 +631,11 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
         "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses"}
     assert scope - set(family["tools"]) >= {
         "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer"}
-    assert len(scope - set(family["tools"])) == 37
+    assert scope - set(family["tools"]) >= {
+        "crm_field_layout", "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+        "crm_delete_field_section", "crm_order_fields", "crm_conversion_mapping",
+        "crm_map_conversion_field"}
+    assert len(scope - set(family["tools"])) == 45
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
