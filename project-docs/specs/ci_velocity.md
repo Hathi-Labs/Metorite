@@ -1600,16 +1600,24 @@ commit as `bad`. On a GitHub runner, the kernel refuses the same connect at
 once. The probe also used Python 3.13, and CI
 uses 3.12. `scripts/ci_pc/run_suite.sh` names the same hazard.
 
-**The change.** `scripts/probe_present_tests.sh` does three things:
+**The change.** `scripts/probe_present_tests.sh` does five things:
 
 - It sets `UV_PYTHON=3.12`. With the default pytest command, it runs
   `uv sync` once on the host, because the namespace has no network.
 - It runs the collection and the test run in a private network namespace
   with `lo` up (`PROBE_NETNS_CMD`, default `unshare -rn`). The pytest
   command is `uv run --no-sync python -m pytest`.
+- It runs the tests as the real user, not as root. `unshare -r` makes the
+  caller root, so a nested `unshare --user` maps the real uid and gid back.
+  CI runs as a normal user. As root, a test reads a mode-000 file, and a
+  test that skips for root always passes. Then a bisect ends as "cannot judge".
 - It fails closed. It first runs `true` in the wrapper. When that fails, or
   the sync fails, it exits 3 ("cannot judge"). No test runs on the shared
   network. A pytest exit inside the namespace stands: 0 is good, 1 is bad.
+- It writes a marker. Each call starts a new namespace, and a later
+  `unshare` can fail under load with exit 1. So the wrapper writes a marker
+  file right before it starts the command. When the marker is not there
+  after a call, the helper exits 3, and it never reads the exit as `bad`.
 
 **Acceptance.**
 
@@ -1617,16 +1625,21 @@ uses 3.12. `scripts/ci_pc/run_suite.sh` names the same hazard.
   `test_every_studio_turn_passes_on_the_pack_arm`.
 - A probe cannot reach a port of the host.
 - A probe that cannot start its namespace is `skip`, and never `bad`.
+- The tests in the probe run as the real user, not as root.
 
 **The fences.** `tests/unit/test_probe_present_tests.py` and
 `tests/unit/test_bisect_main.py` hold them:
 
 - F1: a wrapper that fails gives exit 3, and pytest does not run.
+- A wrapper that fails on the collection call or the run call gives exit 3,
+  not 1. The marker shows that pytest did not start.
 - F2: the collection and the run both go through the wrapper, with
   `UV_PYTHON=3.12`. A test that fails still gives exit 1, and a pass gives 0.
 - F3 is advisory (R7). It skips where `unshare -rn` fails, as on GitHub
   runners and in Docker. Through the real wrapper, the kernel refuses a
-  connect to a listening host port within 1 s.
+  connect to a listening host port in less than one second. The test runs as the
+  real uid and gid, and it cannot read a mode-000 file. F3 also skips when
+  the test process runs as root.
 - F4: the bisect reads a probe with no namespace as `(skip)`, not `(bad)`.
 
 **The box step after the merge.** The coordinator moves
