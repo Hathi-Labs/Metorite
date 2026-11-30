@@ -820,6 +820,16 @@ each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
 
+`SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
+org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
+a text or a task. With the flag off, it answers 404 with no SQL and no embed
+call. `*` lists every org, and the default is empty. The vector half also
+needs `TASK_VECTORS_ORGS`.
+
+Its one reader is
+`gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
@@ -942,16 +952,6 @@ Its one reader is
 `gateway.routes.projects.flags.task_vectors_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`). The job also
 needs `JOB_QUEUE`.
-
-`SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
-org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
-a text or a task. With the flag off, it answers 404 with no SQL and no embed
-call. `*` lists every org, and the default is empty. The vector half also
-needs `TASK_VECTORS_ORGS`.
-
-Its one reader is
-`gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
-change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
