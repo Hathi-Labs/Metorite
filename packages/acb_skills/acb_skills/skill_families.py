@@ -763,8 +763,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "The authority page and the updates of a project, and the "
             "contract of an epic: read the pinned pages, pin or unpin one, "
-            "read, post or delete an update, set the contract of an epic, and "
-            "list or answer the questions that agents put to the member."
+            "read, post or delete an update, set the contract of an epic, "
+            "list or answer the questions that agents put to the member, and "
+            "find the tasks most like a report."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the "
@@ -774,6 +775,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "remove a pin. It also holds the tools to read the updates of a "
             "project, to post one with the health that the member picks, and "
             "to delete one, and the tool that sets the contract of an epic. "
+            "It also holds the read that finds the known tasks most like a "
+            "report (\"is this a known bug?\"). "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
@@ -782,6 +785,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_questions",
             "answer_agent_question",
             "delete_project_update",
+            "find_similar_tasks",
             "list_project_updates",
             "pin_authority",
             "post_project_update",

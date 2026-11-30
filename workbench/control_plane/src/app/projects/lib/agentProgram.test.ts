@@ -13,6 +13,8 @@ import { NO_DATA } from "./agentMap";
 import {
   FACT_WORDS,
   MACHINES_MAX,
+  MACHINE_NAME_MAX,
+  stripMachineName,
   PROGRAM_WORDS,
   type ProgramGroup,
   factText,
@@ -202,6 +204,24 @@ describe("the program strip with data", () => {
     const health = group(programStrip(waits.sessions, batonBoard(waits.sessions, NOW), { nowMs: NOW }), "health");
     expect(factText(fact(health, "orch")!)).toBe("Orchestrator live");
     expect(fact(health, "orch")!.tone).toBeUndefined();
+  });
+
+  it("cuts a long machine name to 24 letters and an ellipsis, with the whole name in the tip (AMR-20)", () => {
+    const base = model.sessions[0];
+    const long = "build-farm-eu-west-2-node-17.internal.example.company.com";
+    const sessions = [
+      { ...base, id: "a", host: long },
+      { ...base, id: "b", host: "metorite-home" },
+    ];
+    const health = group(programStrip(sessions, batonBoard(sessions, NOW), { nowMs: NOW }), "health");
+    const cut = fact(health, `machine:${long}`)!;
+    expect(cut.label).toBe(`${long.slice(0, MACHINE_NAME_MAX)}…`);
+    expect([...cut.label].length).toBe(MACHINE_NAME_MAX + 1);
+    expect(cut.title).toBe(long);
+    const short = fact(health, "machine:metorite-home")!;
+    expect(short.label).toBe("metorite-home");
+    expect(short.title).toBeUndefined();
+    expect(stripMachineName("x".repeat(MACHINE_NAME_MAX))).toBe("x".repeat(MACHINE_NAME_MAX));
   });
 
   it("caps the machines and says how many more", () => {

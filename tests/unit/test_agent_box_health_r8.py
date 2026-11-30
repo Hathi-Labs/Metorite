@@ -47,6 +47,27 @@ Mutations (R7), each turns the named test red. ``D`` is
   ``test_consent_and_the_token_answer_never_grant_the_runner_scope`` and
   ``test_mcp_edge_coverage.py::test_the_box_runner_scope_covers_only_its_named_pairs``.
 
+The "Done when" items of SW-77b (the read and "offline"), each with its
+tests:
+
+9. A member reads the boxes of the member's own connections only
+   (``TestTheRead.test_a_member_reads_only_own_boxes``).
+10. A holder of ``data:org:read`` reads every box of the org
+    (``test_the_holder_of_org_read_reads_every_box_of_the_org``).
+11. Org B's boxes never show, in either case (the two tests above, and
+    ``test_org_b_reads_only_its_own_box``).
+12. A fixed clock cuts "offline" at 3 minutes: false at 179 s, true at 181 s
+    (``TestOffline``).
+13. With the flag off, the read answers 404 and the tool is not listed. A
+    runner token gets 403 (``TestTheReadGates``).
+
+Mutations of SW-77b (R7). ``B`` is ``gateway/routes/box_health.py``.
+
+* M4. ``B`` ``_MACHINES_SQL``: drop the member filter (``OR member_email =
+  :member`` reads ``OR true``). ``test_a_member_reads_only_own_boxes``.
+* M5. ``B`` ``_MACHINES_SQL``: drop the offline cut (``offline`` reads
+  ``false``). ``test_a_fixed_clock_cuts_offline_at_three_minutes``.
+
 Run::
 
     eval "$(bash scripts/dev_db.sh --export)"
@@ -59,6 +80,7 @@ import dataclasses
 import json
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -99,6 +121,10 @@ OAUTH_CLIENT = "https://client.example/meta.json"
 DOMAIN = "boxhealth.test"
 OWNER_A = f"owner-a@{DOMAIN}"
 MEMBER_B = f"member-b@{DOMAIN}"
+#: SW-77b. A second member of org A, and a holder of ``data:org:read``.
+MEMBER_A2 = f"member-a2@{DOMAIN}"
+ADMIN_A = f"admin-a@{DOMAIN}"
+MACHINES = agent_oauth.BOX_MACHINES_ROUTE
 RUNNER = agent_oauth.BOX_RUNNER
 
 _APP_ROLE = "acb_app_boxhealth"
@@ -398,6 +424,8 @@ def world():
                            "VALUES (:id, :s, :s)"), {"id": oid, "s": slug})
     a, b = w._Seeder(eng, org_a), w._Seeder(eng, org_b)
     a.member(OWNER_A, ["feature:projects"])
+    a.member(MEMBER_A2, ["feature:projects"])
+    a.member(ADMIN_A, ["feature:projects", "data:org:read"])
     b.member(MEMBER_B, ["feature:projects"])
     runner = (RUNNER,)
     write = ("projects:read", "projects:write")
@@ -412,7 +440,13 @@ def world():
             ("oauth_a_runner", a, OWNER_A, (*write, RUNNER), None, "1 day"),
             ("box_revoked", a, OWNER_A, runner, "revoked-box", "1 day"),
             ("box_expired", a, OWNER_A, runner, "expired-box", "-1 minute"),
-            ("box_b", b, MEMBER_B, runner, "b-box", "1 day")):
+            ("box_b", b, MEMBER_B, runner, "b-box", "1 day"),
+            # SW-77b: a box of a second member of org A, and the read
+            # connections of the members.
+            ("box_a2", a, MEMBER_A2, runner, "a2-box", "1 day"),
+            ("read_a2", a, MEMBER_A2, ("projects:read",), None, "1 day"),
+            ("read_admin_a", a, ADMIN_A, ("projects:read",), None, "1 day"),
+            ("read_b", b, MEMBER_B, ("projects:read",), None, "1 day")):
         ws.c[name], ws.tok[name] = _connection(seeder, member, scopes, box=box, live=live)
         ws.org[name] = seeder.org
     with eng.begin() as c:
@@ -763,6 +797,214 @@ class TestUntrustedValues:
                 f" VALUES (CAST(:c AS uuid), :m, {value})"),
                 {"c": live.c["box_a"], "m": OWNER_A})
         assert _rows(live) == []
+
+
+# ── SW-77b: the read and "offline" ──────────────────────────────────────────
+
+
+def _seed_row(world, name: str, member: str, *, at: str = "now()",
+              note: str | None = None) -> None:
+    """One row of the machine record for the box connection *name*, written
+    by the admin with its org, so a test sets ``reported_at`` itself."""
+    with world.admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+            f" reported_at, sessions, quota_state, account_note) VALUES (CAST(:o AS uuid),"
+            f" CAST(:c AS uuid), :m, {at}, 2, 'ok', :n)"),
+            {"o": world.org[name], "c": world.c[name], "m": member, "n": note})
+
+
+async def _person_get(world, email: str, path: str = MACHINES) -> httpx.Response:
+    """One GET of a signed-in person, through the internal token."""
+    from gateway.main import app as gateway_app
+
+    async def go() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.get(path, headers={
+                "Authorization": f"Bearer {INTERNAL}", "X-User-Email": email})
+    return await _in_scope(world, go)
+
+
+def _boxes(r: httpx.Response) -> dict[str, dict[str, Any]]:
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["offline_after_s"] == 180 and body["truncated"] is False
+    return {m["connection_id"]: m for m in body["machines"]}
+
+
+@pytest.fixture
+def three_boxes(live):
+    """A box of OWNER_A and of MEMBER_A2 in org A, and a box of org B."""
+    _seed_row(live, "box_a", OWNER_A, note="secret note of a")
+    _seed_row(live, "box_a2", MEMBER_A2)
+    _seed_row(live, "box_b", MEMBER_B)
+    return live
+
+
+@_DB_GATE
+class TestTheRead:
+    """Done when 9 to 11."""
+
+    async def test_a_member_reads_only_own_boxes(self, three_boxes):
+        live = three_boxes
+        assert set(_boxes(await _person_get(live, OWNER_A))) == {live.c["box_a"]}
+        assert set(_boxes(await _person_get(live, MEMBER_A2))) == {live.c["box_a2"]}
+        out = _ok(await _call(live, "read_a2", "list_agent_machines"))
+        assert [m["connection_id"] for m in out["machines"]] == [live.c["box_a2"]]
+        assert out["machines"][0]["member"] == MEMBER_A2
+
+    async def test_the_holder_of_org_read_reads_every_box_of_the_org(self, three_boxes):
+        live = three_boxes
+        assert set(_boxes(await _person_get(live, ADMIN_A))) == {
+            live.c["box_a"], live.c["box_a2"]}
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        assert {m["connection_id"] for m in out["machines"]} == {
+            live.c["box_a"], live.c["box_a2"]}
+        assert live.c["box_b"] not in {m["connection_id"] for m in out["machines"]}
+
+    async def test_org_b_reads_only_its_own_box(self, three_boxes):
+        live = three_boxes
+        assert set(_boxes(await _person_get(live, MEMBER_B))) == {live.c["box_b"]}
+        out = _ok(await _call(live, "read_b", "list_agent_machines"))
+        assert [m["connection_id"] for m in out["machines"]] == [live.c["box_b"]]
+
+    async def test_the_read_carries_the_record_and_no_note(self, live):
+        """The real writer, then the real read. ``account_note`` stays out."""
+        _ok(await _call(live, "box_a", **GOOD_BODY))
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert "account_note" not in row
+        assert row["member_email"] == OWNER_A and row["offline"] is False
+        assert (row["mem_free_mb"], row["disk_free_mb"], row["load_1m"], row["sessions"]) == (
+            4096, 81920, 1.25, 3)
+        assert (row["sign_in_state"], row["account_state"], row["quota_state"]) == (
+            "signed_in", "rate_limited", "near_limit")
+        assert row["ci_lane_busy"] is True and row["leases"] == {"database": 2, "port": 1}
+        assert row["idle_counts"] == GOOD_BODY["idle_counts"]
+        out = _ok(await _call(live, "oauth_a", "list_agent_machines"))
+        (box,) = out["machines"]
+        assert "account_note" not in box and "until 14:00" not in json.dumps(out)
+        assert box["leases"] == {"database": 2, "port": 1} and box["load_1m"] == 1.25
+
+    async def test_a_query_cannot_widen_the_read(self, three_boxes):
+        """R5: the route reads no input. A query that names an org, a member
+        or ``all`` changes nothing."""
+        live = three_boxes
+        path = (f"{MACHINES}?organization_id={live.org_b}&member_email={MEMBER_A2}"
+                "&all=true")
+        assert set(_boxes(await _person_get(live, OWNER_A, path))) == {live.c["box_a"]}
+
+
+@_DB_GATE
+class TestOffline:
+    """Done when 12: a fixed clock cuts "offline" at 3 minutes."""
+
+    async def test_a_fixed_clock_cuts_offline_at_three_minutes(self, live, monkeypatch):
+        fixed = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
+        monkeypatch.setattr(box_health, "_fixed_now", fixed)
+        for name, age in (("box_a", 179), ("box_a2", 181)):
+            _seed_row(live, name, OWNER_A if name == "box_a" else MEMBER_A2,
+                      at=f"CAST('{(fixed - timedelta(seconds=age)).isoformat()}'"
+                         " AS timestamptz)")
+        boxes = _boxes(await _person_get(live, ADMIN_A))
+        assert boxes[live.c["box_a"]]["offline"] is False
+        assert boxes[live.c["box_a2"]]["offline"] is True
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        offline = {m["connection_id"]: m["offline"] for m in out["machines"]}
+        assert offline == {live.c["box_a"]: False, live.c["box_a2"]: True}
+
+    async def test_exactly_three_minutes_is_not_yet_offline(self, live, monkeypatch):
+        """"Older than 3 minutes" is strict: a row of exactly 180 s is online
+        (verifier finding 3: a `<=` would pass every other test)."""
+        fixed = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
+        monkeypatch.setattr(box_health, "_fixed_now", fixed)
+        _seed_row(live, "box_a", OWNER_A,
+                  at=f"CAST('{(fixed - timedelta(seconds=180)).isoformat()}' AS timestamptz)")
+        boxes = _boxes(await _person_get(live, ADMIN_A))
+        assert boxes[live.c["box_a"]]["offline"] is False
+
+    async def test_the_cap_cuts_the_list_and_says_so(self, live, monkeypatch):
+        """Verifier finding 2 (R7): with a cap of 1 and two boxes, the read
+        returns one box and `truncated: true`, through the route and the tool."""
+        monkeypatch.setattr(agent_oauth, "BOX_MACHINES_MAX", 1)
+        _seed_row(live, "box_a", OWNER_A)
+        _seed_row(live, "box_a2", MEMBER_A2)
+        r = await _person_get(live, ADMIN_A)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert len(body["machines"]) == 1 and body["truncated"] is True
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        assert len(out["machines"]) == 1 and out["truncated"] is True
+        monkeypatch.setattr(agent_oauth, "BOX_MACHINES_MAX", 2)
+        body = (await _person_get(live, ADMIN_A)).json()
+        assert len(body["machines"]) == 2 and body["truncated"] is False
+
+    async def test_the_database_clock_decides_in_production(self, live):
+        assert box_health._fixed_now is None
+        _seed_row(live, "box_a", OWNER_A, at="now() - interval '10 seconds'")
+        _seed_row(live, "box_a2", MEMBER_A2, at="now() - interval '10 minutes'")
+        boxes = _boxes(await _person_get(live, ADMIN_A))
+        assert boxes[live.c["box_a"]]["offline"] is False
+        assert boxes[live.c["box_a2"]]["offline"] is True
+
+
+@_DB_GATE
+class TestTheReadGates:
+    """Done when 13: the flag and the runner token."""
+
+    async def test_the_flag_off_answers_404_and_hides_the_tool(self, three_boxes, monkeypatch):
+        live = three_boxes
+        monkeypatch.setattr(get_settings(), "agent_box_health_orgs", live.org_b)
+        assert (await _person_get(live, ADMIN_A)).status_code == 404
+        assert (await _signed(live, "read_admin_a", "GET", MACHINES)).status_code == 404
+        assert "list_agent_machines" not in _listed(
+            await _mcp(live, "read_admin_a", "tools/list", {}))
+        assert _error(await _call(live, "read_admin_a", "list_agent_machines")) == (
+            tools.TEXT_BOX_HEALTH_OFF)
+        # Org B is on the list, so its member still reads its box.
+        assert set(_boxes(await _person_get(live, MEMBER_B))) == {live.c["box_b"]}
+        assert "list_agent_machines" in _listed(await _mcp(live, "read_b", "tools/list", {}))
+
+    async def test_a_runner_token_gets_403(self, three_boxes):
+        live = three_boxes
+        signed = await _signed(live, "box_a", "GET", MACHINES)
+        assert signed.status_code == 403
+        assert signed.json()["detail"] == agent_oauth.BOX_RUNNER_ONLY_CODE
+        r = await _call(live, "box_a", "list_agent_machines")
+        assert r.status_code == 403
+        assert 'error="insufficient_scope"' in r.headers.get("www-authenticate", "")
+        assert "list_agent_machines" not in _listed(await _mcp(live, "box_a", "tools/list", {}))
+
+
+def test_the_edge_keeps_each_value_in_its_shape() -> None:
+    """The edge drops a value out of its shape, and passes no note."""
+    out = tools.agent_machines({"machines": [{
+        "connection_id": "not-an-id", "member_email": "x\ny", "reported_at": "soon",
+        "offline": "yes", "mem_free_mb": "1", "load_1m": True, "sessions": 2.5,
+        "sign_in_state": "admin", "quota_state": "ok", "ci_lane_busy": "true",
+        "account_note": "secret", "leases": {"BAD KEY": 1, "port": -1, "db": 2},
+        "idle_counts": {"S9": {"did": 1, "would": 1}, "S1": {"did": "1", "would": 3}},
+    }], "truncated": False})
+    (box,) = out["machines"]
+    assert "account_note" not in box and "secret" not in json.dumps(out)
+    assert box["connection_id"] is None and box["reported_at"] is None
+    assert box["offline"] is False and box["mem_free_mb"] is None
+    assert box["load_1m"] is None and box["sessions"] is None
+    assert box["sign_in_state"] is None and box["quota_state"] == "ok"
+    assert box["ci_lane_busy"] is None and box["leases"] == {"db": 2}
+    assert box["idle_counts"] == {"S1": {"did": 0, "would": 3}}
+    assert isinstance(box["member"], dict)
+    assert set(box) == set(tools.LIST_AGENT_MACHINES.output_schema["properties"][
+        "machines"]["items"]["properties"])
+
+
+def test_the_read_tool_is_a_read_that_a_runner_never_covers() -> None:
+    tool = tools.LIST_AGENT_MACHINES
+    assert tool.required_scope == agent_oauth.PROJECTS_READ and tool.method == "GET"
+    assert tool.box is False and tool.box_read is True
+    assert ("GET", MACHINES) in agent_oauth.MCP_ROUTES
+    assert ("GET", MACHINES) not in agent_oauth.BOX_WRITE_ROUTES
+    assert not tools._covered(tool, frozenset({RUNNER}))
 
 
 def test_the_lookup_of_a_box_carries_its_credential() -> None:
