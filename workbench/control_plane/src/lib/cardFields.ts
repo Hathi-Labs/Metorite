@@ -148,6 +148,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "icon_slot": { label: "Icon colour" },
   "impact": { label: "Impact" },
   "important": { label: "Important", kind: "flag" },
+  // WS-CRM P-3e (task 3955): the answer in use that a change replaces.
+  "in use now": { label: "In use now" },
   "into": { label: "Into", kind: "tag" },
   "is_default": { label: "Default", kind: "flag" },
   "is_epic": { label: "Epic", kind: "flag" },
@@ -173,6 +175,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "name": { label: "Name" },
   // SP-8a: a check that a save adds to, or removes from, an epic contract.
   "new check N": { label: "New check", plural: "New checks" },
+  // WS-CRM P-3e (task 3955): the answer that a change of an answer in use writes.
+  "new answer": { label: "New answer" },
   "next copy": { label: "Next copy" },
   "next_action": { label: "Next action" },
   "no longer the default": { label: "No longer the default" },
@@ -287,6 +291,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "with parent N": { label: "With parent", plural: "With parent" },
   // SP-8a: the track that owns an epic.
   "workstream": { label: "Workstream" },
+  // WS-CRM P-3e (task 3955): the member's own pick that a clear removes.
+  "your pick": { label: "Your pick" },
 };
 
 /**

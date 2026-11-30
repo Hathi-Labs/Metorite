@@ -701,6 +701,7 @@ def test_five_ceilings_are_above_p0() -> None:
     # 3109) took the integrations below their baseline (22 to 4).
     # PAR-3 (task 3105) took Knowledge below its baseline (17 to 15).
     # PAR-11 part a (task 4012) took the chat below its baseline (28 to 19).
+    # PAR-11 part c (task 4014) took it from 19 to 11.
     assert up == ["calendar", "settings", "studio"]
 
 

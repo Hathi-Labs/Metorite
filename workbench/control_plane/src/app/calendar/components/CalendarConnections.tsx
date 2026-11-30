@@ -77,6 +77,7 @@ import {
   SYNC_NOTES,
   SYNC_TITLE,
 } from "../lib/connectGuide";
+import { productName } from "@/lib/brand";
 
 const SECTION_CLS =
   "mb-1.5 mt-3 border-t border-border pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/80";
@@ -345,7 +346,7 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
       )}
       {list.connections.length === 0 && offer.length > 0 && (
         <p className="mb-2 text-[11px] text-muted-foreground">
-          Bring your Google or Outlook events into Calendar. Metorite writes your timed tasks to a calendar named Metorite.
+          Bring your Google or Outlook events into Calendar. {productName()} writes your timed tasks to a calendar named {productName()}.
         </p>
       )}
       <AlsoSyncCalendar className="mb-2" />

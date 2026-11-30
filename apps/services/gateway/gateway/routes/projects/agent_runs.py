@@ -1325,8 +1325,12 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             ),
             "connection_id": wire(row.connection_id),
             # SW-7: the MCP session key, so `my_work` keeps this session's
-            # runs. The key alone is no credential: the edge verifies the HMAC
-            # of the session id before it signs a key in (spec §12.5).
+            # runs. The key alone is no credential: it binds only together
+            # with the member and the connection of the signed call. On
+            # 2025-11-25 the edge verifies the HMAC of the session id before
+            # it signs a key in (spec §12.5). On 2026-07-28 a bearer can name
+            # its own key through the header Metorite-Session (EA-3c-5, spec
+            # §12.5a), so the key has the trust of that bearer only.
             "session_key": getattr(row, "session_key", None),
             "client_via": row.client_via,
             # EA-13d: the curated name and the verified host of the stamp, for

@@ -14,6 +14,7 @@
 // (a PUT answers 422), so they get no control.
 
 import { mcpName, type Connection } from "./connections";
+import { productName } from "@/lib/brand";
 
 export type AccessMode = "everyone" | "chosen" | "admins";
 
@@ -147,12 +148,12 @@ export function unmatchedRules(
 // ── Words ─────────────────────────────────────────────────────────────────
 
 export const UNREADABLE_ALL =
-  "Metorite cannot read the stored access rules. So only members who manage integrations " +
-  "can use each integration. This screen cannot repair it. Ask Metorite support.";
+  `${productName()} cannot read the stored access rules. So only members who manage integrations ` +
+  `can use each integration. This screen cannot repair it. Ask ${productName()} support.`;
 
 export const LOAD_FAILED = "Could not read who can use each integration.";
 
-export const SAVE_FAILED = "Metorite could not save the rule. Try again.";
+export const SAVE_FAILED = `${productName()} could not save the rule. Try again.`;
 
 export const RULE_FACTS =
   "Members who manage integrations can always use it. A rule only limits access, and a change " +
@@ -286,10 +287,10 @@ export function changedText(now: AccessItem): string {
 
 /** The words of the confirm that stopped on a changed rule. */
 export const CLEAR_CHANGED =
-  "This rule changed, so Metorite saved nothing. Cancel, then look at the rule again.";
+  `This rule changed, so ${productName()} saved nothing. Cancel, then look at the rule again.`;
 
 export const RULE_GONE =
-  "Metorite cannot find this rule now, so it saved nothing. Open this page again.";
+  `${productName()} cannot find this rule now, so it saved nothing. Open this page again.`;
 
 export function saveLabel(mode: AccessMode, groups: readonly string[], people: readonly string[]): string {
   return emptyChoice(mode, groups, people) ? "Save as admins only" : "Save";
@@ -392,7 +393,7 @@ export function clearCopy(item: AccessItem): { title: string; body: string; conf
   return {
     title: `Set ${item.service} to Everyone?`,
     body:
-      "Metorite removes the stored rule. If this integration comes back, " +
+      `${productName()} removes the stored rule. If this integration comes back, ` +
       "each member whose role allows it can use it. You cannot restore this rule from this screen.",
     confirmLabel: "Set to Everyone",
   };

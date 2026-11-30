@@ -13,6 +13,7 @@
   "python": {
     "safety": [
       "tests/unit/test_agent_config_runtime.py",
+      "tests/unit/test_agent_deps_first_party.py",
       "tests/unit/test_agent_edge_deploy.py",
       "tests/unit/test_answer_claims.py",
       "tests/unit/test_api_call_egress.py",
@@ -24,6 +25,7 @@
       "tests/unit/test_api_templates.py",
       "tests/unit/test_aroh_sql_test_script.py",
       "tests/unit/test_assistant_profile_concern_r8.py",
+      "tests/unit/test_brand_layer.py",
       "tests/unit/test_byok_disabled.py",
       "tests/unit/test_caddy_auth_gate.py",
       "tests/unit/test_card_act.py",
@@ -145,6 +147,7 @@
       "tests/unit/test_semantic_shape_only.py",
       "tests/unit/test_sent_record.py",
       "tests/unit/test_service_identity_and_webhook_auth.py",
+      "tests/unit/test_session_secret_readers_refuse_default.py",
       "tests/unit/test_skill_dry_run.py",
       "tests/unit/test_skill_repair.py",
       "tests/unit/test_skill_runs.py",
@@ -208,6 +211,7 @@
       "workbench/control_plane/src/app/signin/signin.test.ts",
       "workbench/control_plane/src/app/signup/signup.test.ts",
       "workbench/control_plane/src/components/rawControls.test.ts",
+      "workbench/control_plane/src/lib/brand.test.ts",
       "workbench/control_plane/src/lib/chatResume.test.ts",
       "workbench/control_plane/src/lib/e2eGate.test.ts",
       "workbench/control_plane/src/lib/emailOtpAdapter.test.ts",
@@ -219,6 +223,7 @@
       "workbench/control_plane/src/lib/theme/fieldFocus.test.ts",
       "workbench/control_plane/src/lib/theme/motion.test.ts",
       "workbench/control_plane/src/lib/uiGates.test.ts",
+      "workbench/operator_console/src/lib/brand.test.ts",
       "workbench/operator_console/src/lib/catalog.test.ts",
       "workbench/operator_console/src/lib/route_gate.test.ts"
     ],
@@ -527,6 +532,7 @@
       "tests/unit/test_task_check_r8.py",
       "tests/unit/test_task_edit_card_r8.py",
       "tests/unit/test_task_routes_per_org_r8.py",
+      "tests/unit/test_task_vectors_r8.py",
       "tests/unit/test_team_scope_isolation_r8.py",
       "tests/unit/test_teams_read_model_r8.py",
       "tests/unit/test_tool_failure_tasks_r8.py",
