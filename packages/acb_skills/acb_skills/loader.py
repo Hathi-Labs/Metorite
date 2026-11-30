@@ -1195,7 +1195,9 @@ def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
     hit = _cache_get(_CHECKED_SOURCES, key)
     if hit is not None:
         return hit
-    result = wrapper_env.check(text, refuse=mode == "enforce")
+    # Enforce upgrades each known shape and turns off the rest. Shadow
+    # upgrades the auto-sync wrappers only, and leaves the rest as it is.
+    result = wrapper_env.check(text, refuse=mode == "enforce", auto_sync_only=mode != "enforce")
     new_text = result.text
     _log_wrappers(agent_name, agents_file, result.upgraded, result.refused, mode=mode)
     if mode == "enforce" and (result.upgraded or result.refused):

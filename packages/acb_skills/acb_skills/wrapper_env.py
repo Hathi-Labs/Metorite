@@ -198,6 +198,34 @@ class _Unit:
         match = _WRAPPER_DOC.match(doc or "")
         return match.group("skill") if match else "?"
 
+    @property
+    def auto_sync(self) -> bool:
+        return _is_auto_sync(self.node)
+
+
+def _is_auto_sync(node: ast.AST | None) -> bool:
+    """True for a function that the auto-sync of the loader wrote.
+
+    Every template version in the git history of ``_sync_new_skills`` (shape
+    A, the two forms of shape B, and the current one) writes two marks. One is
+    the docstring ``Run <stem> (<skill>). Pass CLI args as strings.``. The
+    other is the pair of lines ``import asyncio as _a`` and
+    ``_d = _P(__file__).parent.resolve()``. One mark is enough, so a person
+    may edit the docstring or the imports and the function is still seen. A
+    function with neither mark is not an auto-sync wrapper.
+    """
+    if not isinstance(node, _DEFS):
+        return False
+    if _WRAPPER_DOC.match(ast.get_docstring(node, clean=False) or ""):
+        return True
+    nodes = list(ast.walk(node))
+    alias = any(isinstance(n, ast.Import) and any(a.name == "asyncio" and a.asname == "_a"
+                                                  for a in n.names) for n in nodes)
+    here = any(isinstance(n, ast.Assign) and len(n.targets) == 1
+               and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "_d"
+               and ast.unparse(n.value) == "_P(__file__).parent.resolve()" for n in nodes)
+    return alias and here
+
 
 def _own_nodes(root: ast.AST) -> list[ast.AST]:
     """Each node that runs in the scope of *root*, in the order of the text.
@@ -244,6 +272,7 @@ class _Analysis:
         self.own: dict[int, list[ast.AST]] = {}
         # The cache holds a fail-closed value while its entry is in work, so a
         # cycle (``a = b`` and ``b = a``) ends at once.
+        self._reads: dict[tuple[str, int], bool] = {}
         self._resolved: dict[tuple[int, int], frozenset[str]] = {}
         self._build(self.module)
 
@@ -477,6 +506,43 @@ class _Analysis:
                     return None
         return bindings
 
+    def reads_only(self, name: str, bindings: list[_Binding]) -> bool:
+        """True when no load of the variable can change its keys.
+
+        A load may be the ``env=`` of a spawn, or an operand that a known form
+        of the whole env copies: a ``**`` unpack, ``dict(...)``, ``.copy()``,
+        ``copy.copy(...)`` or ``|``. Any other load (a subscript store, a
+        method, an alias, an argument) can add a key, and an upgrade would lose
+        it. So the name is not upgraded.
+        """
+        key = (name, id(bindings))
+        if key not in self._reads:
+            self._reads[key] = all(
+                self._copy_or_env(node, scope)
+                for scope in self.scopes for node in self.own[id(scope)]
+                if isinstance(node, ast.Name) and node.id == name
+                and isinstance(node.ctx, ast.Load) and self.lookup(name, scope) is bindings
+            )
+        return self._reads[key]
+
+    def _copy_or_env(self, node: ast.Name, scope: _Scope) -> bool:
+        parent = self.parent.get(node)
+        outer = self.parent.get(parent) if parent is not None else None
+        if isinstance(parent, ast.keyword):
+            return (parent.arg == "env" and isinstance(outer, ast.Call)
+                    and self.spawn_kind(outer, scope) is not None)
+        if isinstance(parent, ast.Dict):
+            return any(k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True))
+        if isinstance(parent, ast.BinOp):
+            return isinstance(parent.op, ast.BitOr)
+        if isinstance(parent, ast.Attribute):
+            return (parent.attr == "copy" and isinstance(outer, ast.Call) and outer.func is parent
+                    and not outer.args and not outer.keywords)
+        if isinstance(parent, ast.Call) and parent.args[:1] == [node] and len(parent.args) == 1:
+            callee = self.resolve(parent.func, scope)
+            return callee == {"builtin:dict"} or (bool(callee) and callee <= {f"fn:{c}" for c in _COPIES})
+        return False
+
     def whole_extras(self, expr: ast.AST, scope: _Scope, depth: int = 0) -> list[tuple[str, str]] | None:
         """The extras of a known form of the whole env, as source text, when
         each one is an allowed value. ``None`` for any other form."""
@@ -493,7 +559,7 @@ class _Analysis:
             b = bindings[0]
             if b.kind == "import":
                 return [] if b.symbol in _ENVIRON else None
-            if b.kind == "assign" and b.value is not None:
+            if b.kind == "assign" and b.value is not None and self.reads_only(expr.id, bindings):
                 return self.whole_extras(b.value, b.scope, depth + 1)
             return None
         if isinstance(expr, ast.Dict):
@@ -656,6 +722,8 @@ class _Plan:
         return self.units[key]
 
     def _spawn(self, unit: _Unit, call: ast.Call, kind: str, scope: _Scope) -> None:
+        if not unit.first_line:
+            unit.first_line = call.lineno
         if kind == "no_env":
             _refuse(unit, "a spawn that takes no env= gets the whole env", call)
             return
@@ -812,16 +880,20 @@ class GateResult:
     refused: list[Refusal]
 
 
-def check(text: str, *, refuse: bool = False) -> GateResult:
+def check(text: str, *, refuse: bool = False, auto_sync_only: bool = False) -> GateResult:
     """Give each spawn in *text* the ``child_env`` env.
 
     An old template shape or a known form of the whole env is upgraded. A
-    unit that no edit puts on the allowlist goes to ``refused``. By default it
-    stays as it is: that is the shadow mode of the gate. With
-    ``refuse=True`` its body becomes a ``raise``, for the in-memory import
-    only. A module-level spawn cannot take a stub, so it stays, and the gate
-    refuses the agent in enforce mode. Each byte outside a changed unit stays
-    the same. Text that does not parse comes back as it is.
+    unit that no edit puts on the allowlist goes to ``refused``. With
+    ``refuse=True`` (the enforce mode of the gate) its body becomes a
+    ``raise``, for the in-memory import only. Else it stays as it is. A
+    module-level spawn cannot take a stub, so it stays, and the gate refuses
+    the agent in enforce mode.
+
+    With ``auto_sync_only=True`` (the shadow mode) only an auto-sync wrapper
+    (``_is_auto_sync``) is upgraded. Each other unit with an issue goes to
+    ``refused`` and stays as it is. Each byte outside a changed unit stays the
+    same. Text that does not parse comes back as it is.
     """
     tree = _parse(text)
     if tree is None:
@@ -830,6 +902,12 @@ def check(text: str, *, refuse: bool = False) -> GateResult:
     before = {k for k, u in plan.units.items() if u.refuse is not None or u.edits}
     fixed = [u for u in plan.units.values() if u.refuse is None and u.edits]
     refused = [u for u in plan.units.values() if u.refuse is not None]
+    if auto_sync_only:
+        for unit in [u for u in fixed if not u.auto_sync]:
+            _refuse(unit, "a spawn gets the whole env, and shadow mode rewrites only "
+                          "auto-sync wrappers", None)
+            fixed.remove(unit)
+            refused.append(unit)
     # Each upgrade must hold alone: it parses, it clears its own unit, and it
     # adds no new issue anywhere.
     for unit in list(fixed):

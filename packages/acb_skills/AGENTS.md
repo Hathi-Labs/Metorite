@@ -18,9 +18,11 @@ not write a second copy of that seam. A bare test file name is under
    - Task 691 (H-281): the import gate puts each process spawn in `agents.py` on an env allowlist, in memory only. `wrapper_env.py` is the ONE check, with no I/O. Fence: `test_old_wrapper_upgrade.py`.
    - Nothing rewrites a clone. An old wrapper stays on disk until a person edits it, and the gate protects each load. `_sync_new_skills` stays as it is on main.
    - `AGENT_ENV_GATE` sets the mode, and `settings.agent_env_gate_mode` is its one reader. `shadow` is the default, and an unknown value reads as `shadow` with a warning.
-   - In `shadow` the gate leaves a function off the allowlist as it is. It logs `loader.wrapper_would_refuse` with the path, the function, the line and the reason, and it never fails the load.
-   - In `enforce` that function raises and starts no process, and a module-level spawn fails the load. The owner turns `enforce` on in the env file of the gateway, then restarts it (grant `enforcement-flip`).
-   - Both modes upgrade an old template shape: a spawn with no `env=`, `env=None` or a known form of `os.environ`.
+   - `shadow` rewrites only an auto-sync wrapper: a function with the template docstring, or with both `import asyncio as _a` and `_d = _P(__file__).parent.resolve()`.
+   - In `shadow` each other function with a spawn off the allowlist stays byte for byte. That includes a spawn with no `env=`, `env=None` or a copy of `os.environ`. The gate logs `loader.wrapper_would_refuse` with the path, the function, the line and the reason, and it never fails the load.
+   - `enforce` upgrades each known shape in any function: a spawn with no `env=`, `env=None` or a known form of `os.environ`. It turns off each other function, and a module-level spawn that no edit fits fails the load.
+   - The gate upgrades a name only when no load of it can add a key. Each load must be `env=` of a spawn, or an operand that a whole-env form copies. A later key, an update, an alias or another use puts the name off the allowlist.
+   - The owner turns `enforce` on in the env file of the gateway, then restarts it (grant `enforcement-flip`).
    - The receiver of a call decides if it is a spawn. The receivers are `subprocess`, `os`, `pty`, `asyncio`, `anyio` and `pexpect`, under any alias, and a partial of a spawn. A method of another object is never a spawn.
    - A function that starts no process, and hands no spawn or spawn module on as a value, never changes. A spawn module passed as a value is off the allowlist.
    - A spawn passes only on the allowlist. Its `env=` is a `child_env(...)` call at the spawn, or a name that the same function sets once from such a call. That name has no use but `env=`.

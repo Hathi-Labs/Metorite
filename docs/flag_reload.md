@@ -47,14 +47,16 @@ A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
 with a process spawn whose `env=` is off the allowlist (task 691,
-`box_hardening.md` §5 BH-1). `shadow` is the default. It leaves the function
-as it is, and it logs `loader.wrapper_would_refuse` with the path, the
-function, the line and the reason. `enforce` turns the function off, and a
-module-level spawn fails the load. Both modes upgrade the old auto-sync
-wrappers. It is not a `*_ORGS` or `*_MODES` key. The gateway reads it through
-its cached settings, so set the value in the env file and restart the unit.
-A flip to `enforce` is the grant `enforcement-flip`, and only after the owner
-has read the shadow lines.
+`box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the
+wrappers that the auto-sync of the loader wrote. Each other function stays as
+it is, and the gate logs `loader.wrapper_would_refuse` with the path, the
+function, the line and the reason.
+
+`enforce` upgrades each known shape and turns off each other function. A
+module-level spawn that no edit fits then fails the load. It is not a
+`*_ORGS` or `*_MODES` key, so set the value in the env file of the gateway and
+restart the unit. A flip to `enforce` is the grant `enforcement-flip`, after
+the owner has read the shadow lines.
 
 `AGENT_LENSES_ORGS` opens the new Agents view of Projects
 (`agent_coordination.md` §5.12, AMR-1). For each listed org, the Agents canvas

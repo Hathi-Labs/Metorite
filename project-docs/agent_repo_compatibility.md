@@ -290,8 +290,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from acb_common.child_env import child_env
-
 # ── Paths ─────────────────────────────────────────────────────────────────────
 AGENT_DIR   = Path(__file__).parent.resolve()
 PROMPTS_DIR = AGENT_DIR / ".github" / "prompts"
@@ -317,6 +315,11 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 async def _run(args: list[str]) -> str:
     """Run a script as a subprocess. Raises RuntimeError on non-zero exit."""
+    # Import the seam here, as the auto-sync template does: agents.py runs in
+    # the gateway, so acb_common imports there, and a local test of the
+    # module itself does not need it.
+    from acb_common.child_env import child_env
+
     result = await asyncio.to_thread(
         subprocess.run, args,
         capture_output=True, text=True,
@@ -425,7 +428,7 @@ __all__ = ["build_agents", "build_agent", "SYSTEM_PROMPT"]
 - `tools=[...]` must not be empty — an agent with no tools only apologises.
 - Every tool must be `async def` and return `str`. Raise `RuntimeError` on failure.
 - Use `sys.executable`, not `"python"`, in all subprocess calls.
-- Pass `env=child_env()` at each subprocess call (`from acb_common.child_env import child_env`). You may use a name for the env only when the code sets it once from `child_env(...)` and uses it for nothing but `env=`. An extra name goes in `child_env(extra={"NAME": "value"})`, with a string constant or one read of a constant name from `os.environ`. The loader turns off any other env (task 691).
+- Pass `env=child_env()` at each subprocess call. Import it inside the function that spawns (`from acb_common.child_env import child_env`), as the auto-sync template does. You may use a name for the env only when the code sets it once from `child_env(...)` and uses it for nothing but `env=`. An extra name goes in `child_env(extra={"NAME": "value"})`, with a string constant or one read of a constant name from `os.environ`. The loader turns off any other env (task 691).
 - A script finds `.tmp/scripts/` with a `sys.path` line of its own. Do not set `PYTHONPATH`.
 - Import `GitHubCopilotAgent` and `PermissionHandler` **inside** `build_agent()` — they are injected at runtime by Metorite and not available during local import/testing.
 - `on_permission_request` must be `PermissionHandler.approve_all`.

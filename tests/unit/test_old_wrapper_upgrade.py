@@ -1225,7 +1225,10 @@ def test_shadow_never_refuses_the_whole_agent(
 
 
 #: The old template shapes and the known whole-env forms: shadow upgrades them.
-SHADOW_UPGRADES = {"shape A": OLD_A, "shape B": OLD_B, **{f"hidden: {k}": v for k, v in HIDDEN.items()}}
+SHADOW_UPGRADES = {
+    "shape A": OLD_A, "shape B": OLD_B,
+    **{f"hidden: {k}": v for k, v in HIDDEN.items() if k != "a hand-written sync spawn"},
+}
 
 
 @pytest.mark.parametrize("shape", list(SHADOW_UPGRADES), ids=list(SHADOW_UPGRADES))
@@ -1291,6 +1294,98 @@ def test_the_canonical_template_passes_the_gate_in_enforce_mode() -> None:
     assert "env=child_env()" in block and "os.environ.copy()" not in block
     assert wrapper_env.check(block, refuse=True) == wrapper_env.GateResult(block, [], [])
     assert [t for t, _r in wrapper_env.unsafe_spawns(block.replace("env=child_env()", "env=None"))] == ["_run"]
+
+
+# ── round 9: shadow rewrites only the auto-sync wrappers ────────────────────
+
+#: An auto-sync wrapper with a hand edit. One mark of the template is enough,
+#: so both modes still upgrade it.
+AUTO_SYNC = {
+    "shape A": OLD_A,
+    "shape B": OLD_B,
+    "an edited docstring, the alias kept": OLD_A.replace(
+        '"""Run env_dump (probe). Pass CLI args as strings."""', '"""Dump the env names."""'
+    ),
+    "an edited alias, the docstring kept": HIDDEN["asyncio as aio"],
+    "a class staticmethod": HIDDEN["a class staticmethod"],
+}
+
+
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+@pytest.mark.parametrize("shape", list(AUTO_SYNC), ids=list(AUTO_SYNC))
+def test_an_auto_sync_wrapper_is_upgraded_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: None, shape: str, mode: str
+) -> None:
+    monkeypatch.setattr(loader, "agent_env_gate_mode", lambda: mode, raising=False)
+    tail = TAIL.replace(", env_dump]", ", Probe.env_dump]") if "class" in shape else TAIL
+    agent_dir = _clone(tmp_path, AUTO_SYNC[shape], tail=tail)
+    text = loader._safe_agents_source("probe", agent_dir / "agents.py")
+    assert wrapper_env.unsafe_spawns(text) == []
+    names = _env_names(_load_tools(agent_dir, f"t691z{mode}")["env_dump"])
+    assert SECRET not in names and "BH1_CANARY_SECRET" not in names and "PATH" in names
+
+
+#: The verifier's shapes for round 8: a name that takes a key after its copy.
+#: An upgrade to child_env would lose that key, so enforce refuses them.
+LATER_KEY = {
+    "a copy with a later key": _env_tool(
+        "    e = os.environ.copy()\n    e['PYTHONPATH'] = '/x691'\n"
+    ),
+    "a copy and an update": _env_tool("    e = os.environ.copy()\n    e.update({'A691': '1'})\n"),
+    "a module ENV with a later key": (
+        "\nimport os as _o2\nENV = dict(_o2.environ)\nENV['A691'] = '1'\n" + _env_tool("", env="ENV")
+    ),
+    "an auto-sync wrapper with a later key": OLD_A.replace(
+        "    _r = await", "    _env['PYTHONPATH'] = '/x691'\n    _r = await"
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", list(LATER_KEY), ids=list(LATER_KEY))
+def test_enforce_refuses_a_name_with_a_later_key(
+    tmp_path: Path, secret: None, shape: str
+) -> None:
+    wrapper = LATER_KEY[shape]
+    assert wrapper_env.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[1:] == (
+        [], [("env_dump", wrapper_env.check(HEAD + wrapper + TAIL).refused[0].skill)]
+    )
+    with pytest.raises(RuntimeError, match=WRAPPER_OFF):
+        _env_names(_load_tools(_clone(tmp_path, wrapper), "t691aa")["env_dump"])
+
+
+#: Each shape that shadow leaves byte for byte. It is not an auto-sync
+#: wrapper, or no upgrade fits it. The real child runs as it does today.
+SHADOW_UNCHANGED = {
+    **{f"later key: {k}": v for k, v in LATER_KEY.items()},
+    "a hand-written spawn with env=os.environ": HIDDEN["a hand-written sync spawn"],
+    "a hand-written spawn with no env=": _env_tool("", env="None").replace(",\n                          env=None)", ")"),
+    "a hand-written spawn with env=None": _env_tool("", env="None"),
+    "a hand-written copy of os.environ": _env_tool("", env="os.environ.copy()"),
+    "a module partial with env=os.environ": PARTIALS["module partial, env=os.environ"],
+    "an auto-sync wrapper with both marks gone": OLD_A.replace(
+        '"""Run env_dump (probe). Pass CLI args as strings."""', '"""Dump the env names."""'
+    ).replace("asyncio as _a", "asyncio as aio").replace("_a.to_thread", "aio.to_thread"),
+}
+
+
+@pytest.mark.parametrize("shape", list(SHADOW_UNCHANGED), ids=list(SHADOW_UNCHANGED))
+def test_shadow_leaves_a_shape_as_it_is_and_logs_it(
+    tmp_path: Path, shadow: list[tuple[str, dict[str, object]]], secret: None, shape: str
+) -> None:
+    """A real load and a real call in shadow. The text is byte for byte, the
+    gate logs one would-refuse line, and the child runs as it does today."""
+    agent_dir = _clone(tmp_path, SHADOW_UNCHANGED[shape])
+    path = agent_dir / "agents.py"
+    assert loader._safe_agents_source("probe", path) == path.read_text(encoding="utf-8")
+    would = [k for e, k in shadow if e == "loader.wrapper_would_refuse"]
+    # One line for each function with an issue: the tool, and the module
+    # code of a partial when there is one.
+    assert ("env_dump", str(path)) in [(k["tool"], k["path"]) for k in would]
+    assert {k["tool"] for k in would} <= {"env_dump", "<module>"}
+    assert not any(e == "loader.wrapper_env_upgraded" for e, _k in shadow)
+    # The function runs as it is: the child gets the env that the code gives.
+    names = _env_names(_load_tools(agent_dir, "t691ab")["env_dump"])
+    assert "PATH" in names and SECRET in names
 
 
 # ── the fence (R7) ──────────────────────────────────────────────────────────

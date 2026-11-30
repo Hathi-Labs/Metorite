@@ -27,16 +27,22 @@ in `HANDOFF.md`.
 **H-281 (task 691), the env allowlist.** The import gate of the loader puts
 each process spawn in an agent's `agents.py` on an allowlist, in memory. The
 `env=` is a `child_env(...)` call at the spawn, or a name that the same
-function sets once from one and uses only as `env=`. The gate upgrades the old
-auto-sync template shapes in both modes. In `AGENT_ENV_GATE=shadow`, the
-default, it logs `loader.wrapper_would_refuse` for each other function off
-the allowlist, and it leaves that function as it is.
+function sets once from one and uses only as `env=`.
 
-The owner turns on `enforce` in the env file of the gateway, and then restarts
-the unit (grant `enforcement-flip`). In `enforce` the gate turns off each
-function off the allowlist. The cost: a hand-written helper that builds an env
-is off the allowlist. The clones are NOT rewritten, so the H-281 box grep
-finds the old lines until a person edits them.
+In `AGENT_ENV_GATE=shadow`, the default, the gate rewrites only the wrappers
+that the auto-sync of the loader wrote. It knows one by the template
+docstring, or by the two lines `import asyncio as _a` and
+`_d = _P(__file__).parent.resolve()`. Each other function off the allowlist
+stays byte for byte, and the gate logs `loader.wrapper_would_refuse` for it.
+
+In `enforce` the gate upgrades each known shape in any function: no `env=`,
+`env=None`, or a form of `os.environ` with no key added later. It turns off
+each other function. The owner turns on `enforce` in the env file of the
+gateway and restarts the unit (grant `enforcement-flip`).
+
+The cost: a hand-written helper that builds an env is off the allowlist. The
+clones are NOT rewritten, so the H-281 box grep finds the old lines until a
+person edits them.
 
 **BH-2 full is MERGED and enforced.** The staged drop-in ran on the box for a
 24 h soak before the merge. The gateway journal held 0 EROFS and 0 EACCES
