@@ -33,7 +33,9 @@ transaction, at the ``own`` level of the ladder. The row of a private view is
 private to its owner (``private_to``), so the Change history never shows it to
 another member, an admin too. The Undo goes through the helper of the route,
 with its owner checks: a create goes, a change goes back, and a deleted view
-comes back with its id and its owner.
+comes back with its id and its owner. A write that the CRM assistant sent logs
+``via`` ``chat`` (``change_log.via_of``, P-3f, task 3956), and each other one
+logs ``ui``. An Undo logs ``ui``, as before.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ import re
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request, Response
 from gateway.routes.crm import change_log
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
@@ -80,6 +82,11 @@ MAX_CUSTOM_FILTERS = 20
 MAX_CUSTOM_OPTIONS = 50
 
 CORE_ENTITIES = ("leads", "deals", "contacts", "organizations")
+
+#: The header of ``GET /crm/views`` that says whether the caller holds
+#: ``admin:access:manage`` (``1`` or ``0``), so may share a view and change or
+#: delete the view of another member (P-3f, task 3956).
+ADMIN_HEADER = "X-CRM-Admin"
 #: A generic Zoho module list is a view scope too: ``module:<api_name>``
 #: (CRM-U8). The name rule is the one of the URL grammar (``MODULE_NAME``).
 MODULE_ENTITY = re.compile(r"module:[A-Za-z][A-Za-z0-9_]{0,99}")
@@ -271,6 +278,7 @@ async def _load(db: Any, view_id: str, me: str) -> Any:
 
 @router.get("/views", response_model=list[ViewOut])
 async def list_views(
+    response: Response,
     entity: str = Depends(_entity_query),
     user: UserContext = Depends(get_current_user),
 ) -> list[ViewOut]:
@@ -286,6 +294,11 @@ async def list_views(
             {"entity": entity, "me": me},
         )).fetchall()
         retired = await _retired_keys(db, entity)
+    # P-3f (task 3956): the admin fact, once for the whole answer. The body
+    # is a JSON array that the client and the sandbox door read, so the fact
+    # goes in a header, and the body keeps its shape. It is a fact for the
+    # chat card. The 403 of each write stays the guard.
+    response.headers[ADMIN_HEADER] = "1" if _is_admin(user) else "0"
     return [_without_retired(_wire(r, me), retired) for r in rows]
 
 
@@ -318,9 +331,17 @@ def _without_retired(view: ViewOut, retired: frozenset[str]) -> ViewOut:
     })
 
 
+async def _via(request: Request | None) -> str:
+    """``chat`` when the CRM assistant sent this write, else ``ui``
+    (``change_log.via_of``, P-3f, task 3956). FastAPI always passes the
+    request. A direct call of the route function has none and logs ``ui``."""
+    return await change_log.via_of(request) if request is not None else change_log.VIA_UI
+
+
 @router.post("/views", response_model=ViewOut, status_code=201)
 async def create_view(
     payload: ViewIn, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> ViewOut:
     """Create a view. It is private unless an admin asks for ``shared``."""
     me = actor(user).lower()
@@ -332,6 +353,7 @@ async def create_view(
         payload.entity, payload.layout, payload.sort, payload.columns,
         payload.pipeline_id,
     )
+    via = await _via(request)
     async with _tenant_session() as db:
         if pipeline:
             # CRM-M4a repair 1: a deals view names a deal pipeline only. The
@@ -367,7 +389,7 @@ async def create_view(
             summary=f"Saved the view {quoted(row.name)}",
             ladder=change_log.OWN, entity_id=str(row.id),
             after=_snapshot(row), private_to=_private_to(row),
-        ))
+        ), via=via)
     return _wire(row, me)
 
 
@@ -417,17 +439,19 @@ def _view_summary(row: Any, before: dict[str, Any], after: dict[str, Any]) -> st
 @router.patch("/views/{view_id}", response_model=ViewOut)
 async def patch_view(
     view_id: str, payload: ViewPatch, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> ViewOut:
     """Change a view. The owner may, and so may an admin (on a view they can see)."""
     me = actor(user).lower()
+    via = await _via(request)
     async with _tenant_session() as db:
-        row = await patch_view_in(db, user, view_id, payload)
+        row = await patch_view_in(db, user, view_id, payload, via=via)
     return _wire(row, me)
 
 
 async def patch_view_in(
     db: Any, user: Any, view_id: str, payload: ViewPatch,
-    *, undoes: str | None = None,
+    *, undoes: str | None = None, via: str = change_log.VIA_UI,
 ) -> Any:
     """The body of ``PATCH /crm/views/{id}``, in the caller's transaction.
     Returns the row. The route and the Undo of a change both call it, with
@@ -502,22 +526,25 @@ async def patch_view_in(
             summary=_view_summary(row, before, after),
             ladder=change_log.OWN, entity_id=str(row.id),
             before=before, after=after, private_to=_private_to(row, updated),
-        ), undoes=undoes)
+        ), via=via, undoes=undoes)
     return updated
 
 
 @router.delete("/views/{view_id}")
 async def delete_view(
     view_id: str, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> dict[str, str]:
     """Delete a view. The owner may, and so may an admin."""
+    via = await _via(request)
     async with _tenant_session() as db:
-        row = await delete_view_in(db, user, view_id)
+        row = await delete_view_in(db, user, view_id, via=via)
     return {"deleted": str(row.id)}
 
 
 async def delete_view_in(
     db: Any, user: Any, view_id: str, *, undoes: str | None = None,
+    via: str = change_log.VIA_UI,
 ) -> Any:
     """The body of ``DELETE /crm/views/{id}``, in the caller's transaction.
     Returns the row that went. The route and the Undo of a create both call
@@ -537,7 +564,7 @@ async def delete_view_in(
         summary=f"Deleted the view {quoted(row.name)}",
         ladder=change_log.OWN, entity_id=str(row.id),
         before=_snapshot(row, owner=True), private_to=_private_to(row),
-    ), undoes=undoes)
+    ), via=via, undoes=undoes)
     return row
 
 

@@ -21,7 +21,7 @@ mail shows the mailbox line on its card. P8 is open. P10 is BUILT (2026-10-23, a
 sends a chat file to a task.** Written
 2026-10-05.
 
-**AP-10a BUILT, dark, not merged (task 4371, PR 1940, 2026-11-29). PR 1944 is closed as replaced.** The chat
+**AP-10a MERGED, dark (task 4371, `547a2c2f1`, PR 1940). PR 1944 is closed as replaced.** The chat
 tools `ask_person` and `withdraw_ask` close gap G25 (§3.3). They pay the two
 Projects debt rows that AP-9a added. The Projects debt of `chat_parity.py` is
 7, and its ceiling is 7, the P-0 baseline.

@@ -829,7 +829,6 @@ async def show_in_app(path: str, why: str) -> dict:
             Plan work, boards and tasks, and your own list of tasks.
             /calendar: Plan your days and time-block tasks.
             /email (also /email?email=<id>): Read and answer mail.
-            /whatsapp: Your WhatsApp conversations.
             /crm: Deals, contacts and accounts.
             /people: The company directory. /people/me: your own profile.
             /knowledge: The company wiki and its search.
