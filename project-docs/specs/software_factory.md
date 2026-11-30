@@ -328,6 +328,11 @@ With no rows, the rail looks and acts as it did before.
     neutral tone.
 25. Each line has "Dismiss suggestion". The item row keeps Decline.
 
+**Privacy of the count:** `report_count` is a number only. It includes
+report links from items that the reader cannot see. It names no task and no
+person. The `links` list of the same read shows only the tasks that the reader
+can see (D12).
+
 **Gap, recorded and not fixed:** after an undo, the "Reported again" row on
 the bug keeps its old count. The live count is correct.
 

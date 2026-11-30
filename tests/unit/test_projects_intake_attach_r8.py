@@ -20,6 +20,9 @@ the member, through the internal bearer. It proves on Postgres:
 * the undo of a merged item is 422
 * the undo keeps a hand-made link after a plain ruling, and after an attach
   that reused it (SF-4 review, P2-3)
+* the relations read serves ``report_count``: it counts a report from an item
+  that the reader cannot see, while ``links`` leaves that item out. A task
+  with no report link reads 1, and each organization reads its own count
 
 Run, on a PRIVATE database::
 
@@ -66,6 +69,7 @@ SECRET = "Payroll export shows the salary of each board member"
 
 
 EVE = "eve@mcpwrites.test"  # an active member of the second organization
+ANN = "ann@mcpwrites.test"  # a member of the first organization with a grant on the team
 
 
 async def _send_as(live, who: str, method: str, path: str,
@@ -315,3 +319,71 @@ class TestTheAttachOnARealDatabase:
         (row,) = _q(live, "SELECT i.status FROM pm_intake i"
                           " WHERE i.task_id = CAST(:t AS uuid)", t=item)
         assert row.status == "pending"
+
+    async def test_the_relations_read_counts_every_report_and_lists_only_seen_links(
+            self, live):
+        """SF-4 rail ruling 2. The rail reads "N reports" from this key."""
+        s = live.seeder
+        bug = _bug(live, "sf4 rel bug")
+        seen_item = await _capture(live, "sf4 rel seen item")
+        assert (await _attach(live, seen_item, bug)).status_code == 200
+        # A project private to Ann. The member who reads the bug cannot see it.
+        private = s.project(f"SF4 ann only {uuid.uuid4().hex[:6]}", in_space=True)
+        s.one("DELETE FROM pm_project_grants WHERE project_id IN (CAST(:p AS uuid),"
+              " CAST(:r AS uuid)) AND subject = :m RETURNING project_id",
+              p=private, r=s.root(private), m=w.MEMBER)
+        s.one("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+              " organization_id) VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid))"
+              " RETURNING project_id", p=private, s=ANN, a=w.OWNER, o=live.org)
+        made = await _send_as(live, ANN, "POST", "/projects/intake",
+                              {"project_id": private, "title": "sf4 rel private item"})
+        assert made.status_code == 201, made.text
+        hidden_item = made.json()["task"]["id"]
+        attached = await _send_as(live, ANN, "POST",
+                                  f"/projects/intake/{hidden_item}/duplicate",
+                                  {"duplicate_of_task_id": bug, "attach": True})
+        assert attached.status_code == 200, attached.text
+        assert attached.json()["report_count"] == 3
+
+        read = await t._send(live, "GET", f"/projects/tasks/{bug}/relations", signed=None)
+
+        assert read.status_code == 200, read.text
+        body = read.json()
+        assert body["report_count"] == 3
+        listed = {(link["id"], link["link_type"], link["direction"]) for link in body["links"]}
+        assert listed == {(seen_item, "duplicates", "incoming")}
+        assert hidden_item not in read.text
+
+        plain = _bug(live, "sf4 rel no reports")
+        none = await t._send(live, "GET", f"/projects/tasks/{plain}/relations", signed=None)
+        assert none.status_code == 200, none.text
+        assert none.json()["report_count"] == 1
+
+    async def test_each_organization_reads_its_own_report_count(self, live):
+        (org2,) = [r.organization_id for r in _q(
+            live, "SELECT organization_id::text AS organization_id FROM app_user"
+                  " WHERE email = :e", e=EVE)]
+        other = w._Seeder(live.admin, org2)
+        other.number = 950_000
+        project = other.project(f"SF4 org two rel {uuid.uuid4().hex[:6]}", in_space=True)
+        other.one("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                  " organization_id) VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid))"
+                  " RETURNING project_id", p=project, s=EVE, a=w.OWNER, o=org2)
+        todo = other.status(project, "To do", "todo", 0)
+        bug2, repeat2 = (other.task(project, todo, f"sf4 org two {n}") for n in ("bug", "repeat"))
+        other.one("INSERT INTO pm_task_links (source_task_id, target_task_id, link_type,"
+                  " created_by) VALUES (CAST(:s AS uuid), CAST(:t AS uuid), 'duplicates', :a)"
+                  " RETURNING id", s=repeat2, t=bug2, a=w.OWNER)
+        # Org one has its own reports, which org two must never count.
+        bug1 = _bug(live, "sf4 org one rel")
+        item1 = await _capture(live, "sf4 org one rel item")
+        assert (await _attach(live, item1, bug1)).status_code == 200
+
+        read = await _send_as(live, EVE, "GET", f"/projects/tasks/{bug2}/relations")
+
+        assert read.status_code == 200, read.text
+        assert read.json()["report_count"] == 2
+        mine = await t._send(live, "GET", f"/projects/tasks/{bug1}/relations", signed=None)
+        assert mine.json()["report_count"] == 2
+        assert (await _send_as(live, EVE, "GET",
+                               f"/projects/tasks/{bug1}/relations")).status_code == 404
