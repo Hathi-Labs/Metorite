@@ -2,6 +2,10 @@
 
 > **Dated 2026-11-11, ON HOLD (D205.3).** The inbox and ingest direction waits. The transport, the webhook and Embedded Signup are the base of WS-WB. WB-0 (task 2651) writes the bots spec.
 
+> **Amended 2026-11-30 by D241.14 and D241.15 (owner).** No "My WhatsApp" connects the WhatsApp of a person, and the inbox of a person stays on hold. WhatsApp in Metorite is the channel of the organization, on org numbers. D241.15 amends the founder decision below ("official WhatsApp Business Platform only", "unofficial linked-device routes dropped") for one bounded internal trial only.
+
+> **The trial (D241.15).** The trial is for the team of Hathi Labs, on a company SIM, in a separate service. It reuses nothing of the retired bridge of §12 ("One official way in"): not its env file, its secret, its ingest or the `wa_*` tables. `front_office_apps.md` §2.7 holds its rules. The owner decided QW-4 (D241.18, 2026-11-30, `front_office_apps.md` §8.2). The "My WhatsApp" pane of WA-C6 is now `preview`.
+
 > **Product:** Metorite · **Feature:** WhatsApp channel vertical (channel #2, after email)
 > **Created:** 2026-07-23 · **Revised:** 2026-07-23 (v3 — calm-UI pass grounded in a prior-art
 > study; v2 — official WhatsApp Business Platform only, per founder decision; unofficial
@@ -921,7 +925,7 @@ Each slice is one PR. Each one ships dark where it changes behaviour.
 | **WA-C4** | The Graph version comes from one setting, at the current version. Keep `expires_in`. Mark an account `reauth_needed` when Meta refuses its token | AGENT-SAFE | One constant, read by all four sites. A 190 error from Meta moves the account to `reauth_needed`, and the UI offers Reconnect |
 | **WA-C5** | **Chat over the messages** inside `/whatsapp`, through the one shared chat rail that Projects uses. No second chat seam | AGENT-SAFE | A member asks "who is waiting on me" in the rail, and the WhatsApp assistant answers from their own chats only |
 | **WA-C0** | **Meta Tech Provider setup** (§12.5) | **OWNER-GATE** | The app ID, the app secret, the Embedded Signup configuration ID and the verify token are on the box. The owner's own number connects through the popup |
-| **WA-C6** | Promote WhatsApp from `preview` to `live` (`launch_surface.md` §2 and `nav.ts`) | **OWNER-GATE** (H-21) | **DONE 2026-10-08, by owner decision.** The owner promoted it before the one-week soak. The pane is "My WhatsApp", and Email is "My Email", so a later shared team inbox gets its own name |
+| **WA-C6** | Promote WhatsApp from `preview` to `live` (`launch_surface.md` §2 and `nav.ts`) | **OWNER-GATE** (H-21) | **DONE 2026-10-08, by owner decision.** The owner promoted it before the one-week soak. The pane is "My WhatsApp", and Email is "My Email", so a later shared team inbox gets its own name. **Reversed on 2026-11-30 (D241.18, QW-4, task 4535):** the pane is `preview` again (`launch_surface.md` §2) |
 
 **One official way in (owner decision, 2026-10-08).** The connect screen no longer offers the personal-number QR route. It breaks WhatsApp's terms and can get a number banned. A member on plain WhatsApp moves the number to the free WhatsApp Business app first, which keeps the chats, and then connects it here. The bridge code, its routes and its systemd unit are still in the tree, switched off. Retiring them is a follow-up.
 

@@ -16,9 +16,13 @@
 #                      Default (CIV-31e): bash <this dir>/probe_present_tests.sh "$@",
 #                      by the absolute path of the running checkout, because the
 #                      probed commit can be older than the helper. The helper
-#                      runs uv run python -m pytest -x -q -p no:cacheprovider -- <ids>,
+#                      runs uv run --no-sync python -m pytest -x -q -p no:cacheprovider -- <ids>,
 #                      and it leaves out each id that is not in the probed tree.
 #                      When no id is in the tree, the commit is good.
+#                      CIV-31g: the helper runs pytest in a private network
+#                      namespace with lo up, and with Python 3.12, as CI does.
+#                      There a closed loopback port refuses at once. When the
+#                      namespace does not start, the helper exits 3 (skip).
 #                      Exit 0 = good, 1 = bad. Any other code = the commit
 #                      cannot be judged. The search skips it, as `git bisect skip` does.
 #   BISECT_TIMEOUT_S   Limit of one probe in seconds. Default 1800.

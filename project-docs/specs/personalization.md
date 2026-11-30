@@ -387,12 +387,17 @@ into `apps.<app>`. A bool key takes a bool, and a time takes `HH:MM` from
 brief's keys are the first: `enabled`, `brief_time` and `closeout_time`.
 
 **The chat's keys.** `chat.summaries` is "Keep chat summaries" (PZ-35).
-`chat.follow_up_suggestions` is "Show follow-up suggestions" (task 4002), off by
-default (Ishaan, 2026-11-26). While it is off, the web chat draws no "Follow up"
-pill and sends no request to `/api/chat/suggestions`. The starter pills of an
-empty chat stay. Settings → Assistant holds the switch, and the PUT above writes
-it also while the profile flag is off. Fences:
-`src/lib/followUpPref.test.ts` and `e2e/chat-starter-pills.spec.ts`.
+
+`chat.follow_up_suggestions` was "Show follow-up suggestions" (task 4002). Task
+4419 (owner, 2026-11-30) removed the switch, the `useFollowUps` gate and the "Follow
+up" pills. The chat now asks `/api/chat/suggestions` for each member, once for each
+finished answer. The top follow-up shows as gray text in the empty box (see
+`chat_first_surface.md` §4.6).
+
+R6: the gateway still accepts a stored or sent
+`follow_up_suggestions` key and ignores it, so an old client gets no 400. A later
+release removes the key. Fences: `src/lib/chatGhost.test.ts` and
+`e2e/chat-starter-pills.spec.ts`.
 
 A member with no `user_settings` row gets one on the first write, with the
 calendar seed, as `prefs.py` does.
@@ -3950,7 +3955,7 @@ Paths in *Data today* are under `infra/postgres/` unless they start with
 | My Email | `email.signature` | member | A signature is set | **No data.** No signature column exists. Task 1959 designs signatures. This item waits for it | The signature design of task 1959 | waits |
 | My Email | `email.organized_share` | member | 80% or more of last week's mail got a rule | `email_executed_rules` at `19_email_automation.sql:70` and `email_messages` at `17_email_accounts.sql:39`. Counts only | `suggest_email_rules` | B |
 | My Email | `email.reply_rules` | member | An enabled rule with `system_type` `REPLY_ZERO` | `19_email_automation.sql:25` (column `system_type`) | The rule proposal card | B |
-| My WhatsApp | `wa.account` | member | A `wa_accounts` row with `sync_status` `live` and `initial_sync_done` true | `102_whatsapp.sql:22` | A link to the WhatsApp page. Meta sign-up is a browser flow | A |
+| My WhatsApp | `wa.account` | member | A `wa_accounts` row with `sync_status` `live` and `initial_sync_done` true | `102_whatsapp.sql:22` | **Do not build.** Withdrawn on 2026-11-30 (D241.14, QW-4): no app connects the WhatsApp of a person | none |
 | My WhatsApp | `wa.mira_link` | member | A `whatsapp_member_links` row with `status` `active` and `is_current` true | `235_whatsapp_member_links.sql:46` | The link flow in Settings. The code step needs the member's phone | A |
 | Shell | `push.allowed` | member | One `push_subscriptions` row for the member that has not ended | `306_push_subscriptions.sql:37`. **A denied prompt leaves no server row**, so "denied" and "never asked" look the same | The prompt of OB-8, from the browser | A |
 | Calendar | `calendar.connected` | member | An external calendar is connected | **No data.** `apps/services/gateway/gateway/routes/tasks/calendar.py:56` says the list is empty until a `calendar_accounts` table exists. No such table exists | None until the sync is built | waits |

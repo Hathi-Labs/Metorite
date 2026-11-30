@@ -41,7 +41,6 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import { ACCESS_KEY, clearAccessRule } from "../lib/accessSave";
 import * as api from "../lib/api";
 import {
-  APP_LABEL,
   appPills,
   connectDialogCopy,
   consentReturn,
@@ -59,6 +58,7 @@ import {
   type HeldSwitches,
   type McpSwitches,
   type StatusFilter,
+  openAppLabel,
 } from "../lib/connections";
 import {
   ACCESS_WAIT_MS,
@@ -202,7 +202,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         variant: "error",
         title: fail.title,
         action: href
-          ? { label: `Open in ${APP_LABEL[open.owning_app]}`, onClick: () => router.push(href) }
+          ? { label: openAppLabel(open.owning_app), onClick: () => router.push(href) }
           : undefined,
       });
     } finally {

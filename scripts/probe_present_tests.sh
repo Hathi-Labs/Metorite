@@ -38,11 +38,35 @@
 #   - One limit. An id whose file is not in the tree passes with no pytest
 #     run, also when the conftest does not load.
 #
+# CIV-31g: the probe runs as CI does. The box is not a GitHub runner. On the
+# box, a connect to a CLOSED loopback port hangs, and it is not refused. A test
+# that falls back to localhost:5432 then waits on many 10 s connects, and the
+# pytest timeout fails it. A good commit then read "bad" (2026-11-30, 5 times).
+#   - Each pytest call runs in a private network namespace with lo up
+#     ($PROBE_NETNS_CMD). There, a closed loopback port refuses at once, as on
+#     a GitHub runner, and no test can reach a service of the host.
+#   - The tests run as the real user, not as root. "unshare -r" makes the
+#     caller root, so the default wrapper then maps the real uid and gid back
+#     in a nested user namespace. Root reads a mode-000 file, and a test that
+#     skips for root always passes. CI runs as a normal user.
+#   - The Python is 3.12 (UV_PYTHON), as in pr-check. With the default pytest
+#     command, the helper syncs the venv once on the host first, because the
+#     namespace has no network. The pytest calls then use uv run --no-sync.
+#   - Fail closed. The helper first runs "true" in the wrapper. When that
+#     fails (unshare is refused, or lo does not come up), the helper exits 3,
+#     and no test runs on the shared network. A failed sync exits 3 too.
+#   - The marker. Each call writes a marker file inside the wrapper, right
+#     before it starts the command. When the marker is not there after a call,
+#     the wrapper failed before pytest (a later unshare can fail under load).
+#     The helper then exits 3, and the exit of the wrapper is never read as 1.
+#
 # Exit codes:
 #   0  every id is absent (a test that is not in the tree cannot fail), or
 #      pytest passed the ids that are present
 #   1  pytest failed a present id
 #   2  no test id is given
+#   3  CIV-31g: the private network, the sync or a wrapper call failed
+#      before pytest started
 #   *  any other code of pytest: the caller cannot judge the commit
 #
 # Exit 0 does not always mean that a test ran. CIV-31f: auto_revert.py reads
@@ -52,13 +76,34 @@
 #
 # Environment:
 #   PROBE_PYTEST_CMD  the pytest command, as shell text. The helper adds the
-#                     arguments after it. Default: uv run python -m pytest
+#                     arguments after it. Default: uv run --no-sync python -m pytest
+#   PROBE_NETNS_CMD   CIV-31g: the wrapper of each pytest call, as shell text.
+#                     The helper adds the command after it. Default:
+#                     unshare -rn sh -c 'ip link set lo up && exec unshare
+#                     --user --map-user=<uid> --map-group=<gid> "$@"' sh
+#                     The helper puts the marker step between the wrapper and
+#                     the command.
+#   PROBE_SYNC_CMD    CIV-31g: the sync on the host, before the first pytest
+#                     call. Default: uv sync when PROBE_PYTEST_CMD is not set,
+#                     else ":" (no sync).
 #
 # Stdout: the output of pytest. Stderr: the absent ids and the notes.
 # Fence: tests/unit/test_probe_present_tests.py.
 set -uo pipefail
 
-PYTEST_CMD="${PROBE_PYTEST_CMD:-uv run python -m pytest}"
+PYTEST_CMD="${PROBE_PYTEST_CMD:-uv run --no-sync python -m pytest}"
+# CIV-31g: a private loopback and Python 3.12, as on a GitHub runner.
+# shellcheck disable=SC2016  # "$@" expands in the inner sh, not here.
+# The nested unshare maps the real uid and gid back, so no test runs as root.
+probe_uid="$(id -u)"
+probe_gid="$(id -g)"
+NETNS_CMD="${PROBE_NETNS_CMD:-unshare -rn sh -c 'ip link set lo up && exec unshare --user --map-user=${probe_uid} --map-group=${probe_gid} \"\$@\"' sh}"
+if [ -z "${PROBE_PYTEST_CMD:-}" ]; then
+  SYNC_CMD="${PROBE_SYNC_CMD:-uv sync}"
+else
+  SYNC_CMD="${PROBE_SYNC_CMD:-:}"
+fi
+export UV_PYTHON=3.12
 
 # CIV-31f: the two absent notes are a contract with
 # scripts/home_server/auto_revert.py (PROBE_ABSENT_NOTE and PROBE_ALL_ABSENT
@@ -71,8 +116,52 @@ ALL_ABSENT_NOTE="ALL_ABSENT: every test id is absent from this tree. A test that
 
 note() { echo "probe_present_tests: $*" >&2; }
 
-# run_pytest <args>: the pytest command with the given arguments.
-run_pytest() { eval "$PYTEST_CMD"' "$@"'; }
+# CIV-31g: the marker step. It runs inside the wrapper, and it writes the
+# marker ($1) right before it starts the command.
+# shellcheck disable=SC2016  # "$@" and "$1" expand in the inner sh.
+MARK_SH=': > "$1" && shift && exec "$@"'
+mark_dir="$(mktemp -d "${TMPDIR:-/tmp}/probe-mark.XXXXXX")" || {
+  echo "probe_present_tests: CANNOT_JUDGE: no temp dir for the marker." >&2
+  exit 3
+}
+trap 'rm -rf "$mark_dir"' EXIT
+
+# in_ns <marker> <command text> <args>: the command with the given arguments,
+# in the private network, after the marker step.
+in_ns() {
+  local mark="$1" cmd="$2"
+  shift 2
+  rm -f "$mark"
+  eval "$NETNS_CMD sh -c \"\$MARK_SH\" probe-mark \"\$mark\" $cmd"' "$@"'
+}
+
+# check_mark <marker> <exit code>: exit 3 when the wrapper did not reach the
+# command. Its exit code is not the exit code of pytest.
+check_mark() {
+  if [ ! -e "$1" ]; then
+    note "CANNOT_JUDGE: the private network failed before pytest started (exit ${2}). The probe cannot judge this commit."
+    exit 3
+  fi
+}
+
+# CIV-31g: prepare once, before the first pytest call. Fail closed: exit 3,
+# and no test runs on the shared network of the host.
+prepared=0
+prepare() {
+  [ "$prepared" -eq 0 ] || return 0
+  prepared=1
+  local rc=0
+  eval "$SYNC_CMD" >&2 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    note "CANNOT_JUDGE: the sync on the host exited ${rc}. No test runs."
+    exit 3
+  fi
+  in_ns "$mark_dir/check" true >&2 || rc=$?
+  if [ "$rc" -ne 0 ] || [ ! -e "$mark_dir/check" ]; then
+    note "CANNOT_JUDGE: the private network did not start (exit ${rc}). No test runs on the shared network."
+    exit 3
+  fi
+}
 
 if [ "$#" -eq 0 ]; then
   note "no test id is given."
@@ -107,8 +196,10 @@ for id in "$@"; do
 done
 
 if [ "${#files[@]}" -gt 0 ]; then
+  prepare
   rc=0
-  out="$(run_pytest --collect-only -q -p no:cacheprovider -- "${files[@]}")" || rc=$?
+  out="$(in_ns "$mark_dir/collect" "$PYTEST_CMD" --collect-only -q -p no:cacheprovider -- "${files[@]}")" || rc=$?
+  check_mark "$mark_dir/collect" "$rc"
   out="${out//$'\r'/}"
   # The node id lines: the text before "::" is one of the collected files.
   # listed[<file>] marks a file that gave at least one node id line.
@@ -157,5 +248,8 @@ if [ "${#present[@]}" -eq 0 ]; then
   exit 0
 fi
 
-set -- -x -q -p no:cacheprovider -- "${present[@]}"
-eval "exec $PYTEST_CMD"' "$@"'
+prepare
+rc=0
+in_ns "$mark_dir/run" "$PYTEST_CMD" -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
+check_mark "$mark_dir/run" "$rc"
+exit "$rc"
