@@ -64,6 +64,11 @@ failed step. The call goes through the same gate, so the card, the grant and
 the error text do not change. A name that no server of the run lists keeps the
 unknown-tool answer. Fence: `test_mcp_tool_autoload.py`.
 
+**Task 3849 is BUILT, 2026-11-30, with no flag.** A cut fold of the native
+session keeps each untrusted frame whole. The exact spill footer of the ref of
+the call sits after the END line (§3.5). Fences: `test_fold_keeps_frames_whole.py`,
+`test_mcp_result_untrusted_frame.py`.
+
 **CSY-8 (task 3408) is BUILT, 2026-11-20, with no flag.** Each chat call of
 `McpPermissionGate` adds one to `mcp-use:<server>:<date>`, with a TTL of 8
 days. Each left-out turn adds one to `mcp-left-out:<server>:<reason>:<date>`, for an org with
@@ -439,10 +444,31 @@ then call it". The chat needs that recipe.
   Function failed.". The map of `failure_log.mcp_error_code` decides this. The connect
   path of rule 9 (`_watch_status` and the two marks) does not change. Fence:
   `test_mcp_tool_error_text.py`.
-- **What sits after the END line.** Of the lines after a server's answer,
-  only the compute marker, in its exact shape, sits after the END line. With
-  `TOOL_RESULT_SPILL` `on`, the spill footer sits inside the frame. This is a
-  known limit, and task 3849 follows it up.
+- **What sits after the END line** (task 3849). Two lines of Metorite can
+  sit after the END line: the spill footer, then the compute marker in its
+  exact shape. `SpillToolResults` records the ref that it wrote for the call
+  (`tool_result_spill.recording_spill`). The frame lifts a last line only when
+  it is exactly the footer of that ref, with ASCII numbers of at most 15
+  digits (`is_spill_footer`). Any other line that looks like a footer stays
+  inside. The error text of task 3896 has its own `Next:` line after the END
+  line, and the gate writes it. Fence: `test_mcp_result_untrusted_frame.py`.
+- **A fold keeps each frame whole** (task 3849). With `MAF_NATIVE_SESSIONS`
+  on, MAF folds an older tool group into one message and cuts it at 4,096
+  characters. `native_session_store.FramedToolResultCompactionStrategy`
+  closes each block that the cut leaves open, inside the cap. If no room is
+  left, it cuts back to before the block. This covers each frame kind of
+  `acb_skills.untrusted`, not only the MCP frame. Fence:
+  `test_fold_keeps_frames_whole.py`.
+- **The rule of a split marker** (task 3849). A cut that ends in `<<<` and a
+  part of a marker of a label of `untrusted.FRAME_LABELS` loses that part.
+  Any other tail stays as MAF cut it, such as a bare `<<<`, `<<<EOF` or a git
+  conflict line. A bare `<<<` opens no block. So a cut fold with no open
+  block and no such split marker is MAF's fold, byte for byte. A fold that
+  differs from MAF's never ends in `<`, also after the cut moves back. A new
+  frame label joins `FRAME_LABELS`. Else `untrusted._label` refuses it at its
+  first call, and the static fence fails too. The fence follows a helper that
+  passes a label from its caller, such as `people_tools._block`. On
+  2026-11-30 the set holds 107 labels.
 - **What the frame does not cover.** A Copilot agent's repo `.mcp.json`
   server and the gateway's Studio preview client (`connections/mcp_tools.py`)
   get no frame.

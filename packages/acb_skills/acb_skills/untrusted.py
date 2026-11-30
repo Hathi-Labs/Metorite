@@ -72,9 +72,11 @@ from collections import Counter
 from dataclasses import dataclass
 
 __all__ = [
+    "FRAME_LABELS",
     "MARKER_LINE_RE",
     "TOKEN_BYTES",
     "UntrustedFrame",
+    "close_cut_blocks",
     "collapse",
     "defang_trusted",
     "frame_untrusted",
@@ -83,6 +85,7 @@ __all__ = [
     "neutralise",
     "neutralised_pattern",
     "new_token",
+    "open_blocks",
     "restore_cut_paste",
 ]
 
@@ -402,6 +405,156 @@ def neutralised_pattern(text: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
+#: A marker of this module anywhere in a text: at the start of a line, glued
+#: to other text, or inside a JSON string, where a new line is ``\n``.
+_MARKER_ANYWHERE_RE = re.compile(r"<<<(END )?([A-Z][A-Z ]{0,38}[A-Z]) ([0-9a-f]{16})>>>")
+#: Each label of a block that the tree writes (task 3849). Only a split
+#: marker of one of these labels goes from the end of a cut text
+#: (:func:`close_cut_blocks`). Any other tail stays as it was. Every
+#: ``wrap``, ``open_line``, ``close_line`` and ``frame_untrusted`` passes its
+#: label through :func:`_label`, which refuses a label that is not here. So
+#: a new label raises at its first call. The static fence
+#: ``test_each_frame_label_of_the_tree_is_known`` finds most of them sooner.
+FRAME_LABELS: frozenset[str] = frozenset({
+    "AGENT ANSWER", "AGENT AVATARS", "AGENT CONFIG", "AGENT CONNECTIONS",
+    "AGENT REGISTRY", "AGENT SKILLS", "AI COST", "API SETUP PROPOSAL",
+    "APP CARD", "APP REQUESTS", "ATTACHMENT TEXT", "BRIEF", "BRIEF CLAIMS",
+    "CALENDAR", "CALENDAR EVENTS", "CHAT FILE", "CHAT FILES", "CHAT LIST",
+    "CHAT NAME", "CHAT TOPIC", "CHAT TOPICS", "CHECK", "COMPUTE STDERR",
+    "COMPUTE STDOUT", "COPILOT INSTRUCTIONS", "CRM NOTE", "DRAFT",
+    "EARLIER THREAD", "EMAIL", "EMAIL HEAD", "FILE HISTORY", "FILES",
+    "FOLDERS", "FORWARDED EMAIL", "GATHERED CONTEXT", "GITHUB ACCOUNT",
+    "GLOSSARY", "HOME CARD", "HOME FEED", "HOME SETTINGS", "IMAGE", "INCOMING",
+    "INSIGHTS", "INTEGRATIONS CONNECTIONS", "INTEGRATIONS PLUGINS",
+    "INTEGRATIONS SERVICES", "KNOWLEDGE PAGE", "LABELS", "LATEST MESSAGE",
+    "MAIL TASK", "MCP ERROR", "MCP RESULT", "MCP TOOL LIST", "MEETING",
+    "MEETINGS", "MEMBER ACCESS", "MESSAGES", "MODULE TEST", "MUTATION QUEUE",
+    "MY PEOPLE ROW", "NEEDS YOU", "NOTES SETTINGS", "OFFICE ACTIVITY",
+    "OFFICE ROSTER", "OPEN WORK", "ORGANIZATION GROUPS",
+    "ORGANIZATION MEMBERS", "PAST REPLIES", "PASTED TEXT", "PEOPLE DIRECTORY",
+    "QUICK FIND", "REACH PREVIEW", "REPLIED EMAIL", "ROLES AND RIGHTS",
+    "RUN HISTORY", "SEARCH", "SEAT HOLDERS", "SENT", "SENT EXAMPLES",
+    "SKILL DESCRIPTION", "SKILL FAMILIES", "SKILL INSTRUCTIONS", "SOURCE",
+    "STUDIO APPROVALS", "STUDIO PACKAGES", "STUDIO RECORD HISTORY",
+    "STUDIO RECORDS", "STUDIO TOOL GAPS", "STUDIO VIEW", "STUDIO VIEW CARD",
+    "STUDIO VIEWS", "STUDIO WORKFLOW", "STUDIO WORKFLOW CARD",
+    "STUDIO WORKFLOWS", "SUB AGENT ITEMS", "THREAD", "TOOL RESULT", "WEB PAGE",
+    "WORK SCHEDULE", "WORKFLOW CARD", "WORKFLOW HELPER", "WORKFLOW MODULE",
+    "WORKFLOW PARTS", "WORKFLOW PROBLEMS", "WORKFLOW RUN", "WORKFLOW RUNS",
+    "WORKFLOW STEPS",
+})
+#: The open and END forms of each label, which a split marker can start.
+_MARKER_HEADS: tuple[str, ...] = tuple(
+    sorted({*FRAME_LABELS, *(f"END {label}" for label in FRAME_LABELS)}))
+#: The longest split marker: the brackets, ``END``, a label, a space, the
+#: token and two closing brackets.
+_SPLIT_MAX = 3 + 4 + 40 + 1 + 2 * TOKEN_BYTES + 2
+_SPLIT_TOKEN_RE = re.compile(r"[0-9a-f]{0,16}>{0,2}")
+#: The label that :meth:`UntrustedFrame.note` and :meth:`UntrustedFrame.paste_note`
+#: name in a sentence. No block of the tree has it, so the scan skips it.
+_NOTE_LABEL = "NAME"
+
+
+def open_blocks(text: str) -> list[tuple[str, str]]:
+    """``(label, token)`` of each block that *text* opens and does not close,
+    outermost first (task 3849).
+
+    Unlike the line scan of ``tool_result_spill._open_frames``, it finds a
+    marker anywhere. MAF's fold glues a marker to the name of the tool or to
+    the next result. A JSON value holds a marker with ``\\n``.
+
+    It counts only a label of :data:`FRAME_LABELS`, because no frame can
+    have another label (:func:`_label`). So it skips the label ``NAME`` of
+    the note. An END marker pops the stack down to its own block. An END
+    marker of no open block counts for nothing."""
+    stack: list[tuple[str, str]] = []
+    for match in _MARKER_ANYWHERE_RE.finditer(str(text or "")):
+        ends, label, token = match.groups()
+        if label not in FRAME_LABELS:
+            continue
+        if not ends:
+            stack.append((label, token))
+        elif (label, token) in stack:
+            while stack and stack.pop() != (label, token):
+                pass
+    return stack
+
+
+def _split_marker_at(text: str) -> int | None:
+    """Where a split marker starts at the end of *text*, or None.
+
+    A split marker starts with ``<<<``, and no ``<`` comes before it. Then
+    comes a part of an open or END form of a label of :data:`FRAME_LABELS`.
+    One letter of it is enough. After a whole label, a space, a part of the
+    token and at most two ``>`` can follow. These are not split markers: a
+    bare ``<<<`` and a longer run of ``<``. A label that the tree does not
+    write is not one either, such as ``<<<EOF`` or ``<<<ABC 12``."""
+    at = text.rfind("<<<", max(0, len(text) - _SPLIT_MAX))
+    if at < 0 or (at > 0 and text[at - 1] == "<"):
+        return None
+    rest = text[at + 3:]
+    if not rest:
+        return None
+    for head in _MARKER_HEADS:
+        if head.startswith(rest):
+            return at
+        if rest.startswith(head + " ") and _SPLIT_TOKEN_RE.fullmatch(rest[len(head) + 1:]):
+            return at
+    return None
+
+
+def _settled(part: str, head: str) -> str:
+    """*part*, a cut of *head*, with no split marker and no run of ``<`` at
+    its end. A run of ``<`` stays only when *part* is all of *head* and
+    opens no block. Then a head with no change stays byte for byte."""
+    while True:
+        split = _split_marker_at(part)
+        if split is not None:
+            part = part[:split]
+            continue
+        if part.endswith("<") and (part != head or open_blocks(part)):
+            part = part.rstrip("<")
+            continue
+        return part
+
+
+def close_cut_blocks(head: str, limit: int) -> str:
+    """*head*, the head of a cut text, made to hold each of its blocks whole
+    in at most *limit* characters (task 3849).
+
+    1. A split marker at the end goes (:func:`_split_marker_at`). It is
+       ``<<<`` and then a part of a marker of a label of
+       :data:`FRAME_LABELS`. Any other tail of the head as it came stays.
+    2. A head that changes must not end in ``<``. Remove a run of ``<`` at
+       the end when the head opens a block or the cut moved back. A cut that
+       moved back can stop just after the ``<<<`` of a real marker. Do steps
+       1 and 2 again until the head is stable.
+    3. Give each block that the rest opens and does not close its END line.
+       Each END line has a line of its own, innermost first. One new line
+       follows them.
+    4. When those END lines do not fit in *limit*, the cut moves back. A
+       head that cannot hold a whole block holds no block.
+
+    A head that opens no block and ends in no split marker comes back as it
+    is, byte for byte. Its tail can be ``<<<EOF``, ``<<<<<<< HEAD`` or a
+    bare ``<<<``, because none of them opens a block. The caller puts its
+    own text, such as a truncation mark, after the result."""
+    text = str(head or "")
+    cut = min(len(text), max(0, int(limit)))
+    while cut > 0:
+        part = _settled(text[:cut], text)
+        ends = [UntrustedFrame(token).close_line(label)
+                for label, token in reversed(open_blocks(part))]
+        tail = ""
+        if ends:
+            lead = "" if part.endswith("\n") else "\n"
+            tail = lead + "\n".join(ends) + "\n"
+        if len(part) + len(tail) <= limit:
+            return part + tail
+        cut = min(cut - 1, len(part) - 1, limit - len(tail))
+    return ""
+
+
 def has_marker_shape(text: str) -> bool:
     """True when *text* holds three brackets in a run, in any form.
 
@@ -508,6 +661,17 @@ def _label(label: str) -> str:
     if not _LABEL_RE.match(value):
         raise ValueError(
             f"a frame label is 2 to 40 capital letters and spaces: {label!r}")
+    if value == _NOTE_LABEL:
+        # Task 3849: the note names NAME, so open_blocks skips that label.
+        raise ValueError(f"the label {_NOTE_LABEL} belongs to the note")
+    if value not in FRAME_LABELS:
+        # Task 3849: fail closed. The cut of a fold knows only the labels of
+        # FRAME_LABELS. It would not cut the split marker of another label,
+        # and it would not close a block of that label, so a block could
+        # stay open after a fold.
+        raise ValueError(
+            f"the frame label {value!r} is not known: add the label to "
+            "untrusted.FRAME_LABELS")
     return value
 
 
