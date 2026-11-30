@@ -13,7 +13,7 @@ else in §3 to §8 is built.
 
 **SF-3b (task 4384) is BUILT, dark behind `TRIAGE_VERDICT_ORGS`
 (2026-11-30).** It stores the triage verdict in the shared findings store
-`pm_alignment_findings`, migration 550 (§3.3b).
+`pm_alignment_findings` (§3.3b).
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -458,7 +458,7 @@ over the MCP.
 ### 3.3b The stored verdict in the shared findings store (SF-3b, task 4384)
 
 **Status: BUILT, dark (2026-11-30). HIGH: a migration, a new table (R5) and
-money.** The flag `TRIAGE_VERDICT_ORGS` ships empty. Migration 550 creates
+money.** The flag `TRIAGE_VERDICT_ORGS` ships empty. One migration creates
 the table. The job finds candidates through an injected finder in the R8
 test, because `Candidate.of` does not yet read a real SF-2 row. A separate
 fix of `verdict.py` closes that gap. This section sits after §3.5.

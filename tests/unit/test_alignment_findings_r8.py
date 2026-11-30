@@ -34,9 +34,9 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
 
 * M1. ``triage.read_sql``: drop the ``task_visibility_clause(vis, 't')``
   line. ``test_r8_a_private_item_never_reaches_another_member`` goes red.
-* M2. ``550_pm_alignment_findings.sql``: drop ``FORCE ROW LEVEL SECURITY``.
+* M2. the migration ``*_pm_alignment_findings.sql``: drop ``FORCE ROW LEVEL SECURITY``.
   ``test_r8_force_rls_one_policy_and_a_replay_changes_nothing`` goes red.
-* M3. ``550_pm_alignment_findings.sql``: drop ``target_task_id`` from the
+* M3. the migration ``*_pm_alignment_findings.sql``: drop ``target_task_id`` from the
   trigger. ``test_r8_the_trigger_refuses_each_cross_org_key`` and
   ``test_every_pm_key_has_a_guard`` of ``test_pm_fk_same_org_r8.py`` go red.
 * M4. ``triage._BLOCKING_STATES``: drop ``dismissed``.

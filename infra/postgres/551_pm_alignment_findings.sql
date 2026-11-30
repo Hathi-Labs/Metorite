@@ -1,5 +1,5 @@
 -- ============================================================================
--- 550_pm_alignment_findings.sql — the one shared findings store of ALN.
+-- 551_pm_alignment_findings.sql — the one shared findings store of ALN.
 --
 -- What: one new table, `pm_alignment_findings`. Each row is one finding of a
 --       check on one task. SF-3b writes the first check kind,
@@ -28,7 +28,8 @@
 -- <table>_org_fk`, because generated phase 3 adds that name.
 -- `target_task_id` cascades and is not SET NULL: a SET NULL would break the
 -- kind CHECK of a `duplicate_of` or `related_to` row.
--- The number is taken at build time (R1). Booked 550 on 2026-11-30. Check it
+-- The number is taken at build time (R1). Booked 550 on 2026-11-30, and 551
+-- after AROH-1c took 550 on main. Check it
 -- again at merge.
 -- Pinned by tests/unit/test_alignment_findings_r8.py, which finds this file by
 -- CONTENT, never by number (R1).
