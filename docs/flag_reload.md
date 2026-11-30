@@ -164,6 +164,17 @@ The check is shadow only, and it never changes the answer (D-HRD-6).
 of each run, so a reload applies to the next run. A flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`CHAT_CONTINUE_ORGS` turns on "continue a held chat in a fresh chat"
+(`one_assistant_context.md` §9, WT-1, WT-1b and WT-2). For each listed org,
+`POST /chat/sessions/{id}/continue` answers, and a held turn offers the pill.
+The carry gets the stranger frame when it matches a stored mail of the member.
+
+`*` lists every org, and the default is empty. Empty means the route answers
+404 and no pill shows. Its one reader is
+`acb_common.chat_continue_flag.continue_allowed`, and it fails closed. The
+route and the tool layer ask it at each call, so a reload applies at once. The
+flip is WT-5, and it stays OWNER-GATE (`enforcement-flip`, owner-only).
+
 `CHAT_DRAFT_CHOICE_ORGS` turns on the draft choice of the chat (`email_app_master_plan.md`
 §18.13, tasks 3977 and 3978). For each listed org, a trash of a draft in the chat reads
 Drafts first. Each matching draft is a row on the card, and the member picks. The answer
