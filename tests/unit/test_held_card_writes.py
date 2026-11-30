@@ -59,7 +59,8 @@ MY_TASKS_CORE = REPO / "apps" / "skills" / "skill-my-tasks" / "skill_my_tasks" /
 PA = "projects-assistant"
 CRM = "crm-assistant"
 PROJECT_PACKS = ("projects", "projects-plan", "projects-structure", "projects-bulk",
-                 "projects-reminders", "projects-reports", "projects-authority", "projects-cycles")
+                 "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
+                 "projects-waiting")
 
 # ── 1. The table ────────────────────────────────────────────────────────────
 
@@ -110,13 +111,16 @@ KEPT_CRM = frozenset({
 #: an answer in use is a PUT that changes what each total of the org reads.
 #: Task 3952: the retire of a field and the delete of a section are class C,
 #: and the order of a form and the lead conversion map act on a whole form or
-#: on the whole map of the org.
+#: on the whole map of the org. P-3f (task 3956): a business rule steers each
+#: later answer of the AI, and an org rule reaches each member. A view can be
+#: shared with each member, and a delete is class C.
 OFF_CRM = frozenset({
     "crm_approve_mapping_plan", "crm_accept_best_guesses", "crm_rerun_analysis",
     "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
     "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
     "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
     "crm_map_conversion_field",
+    "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but
@@ -142,6 +146,8 @@ OFF_PROJECTS = frozenset({
     # SW-43c: the member's own answer to an agent. Mail that a held chat read
     # must not steer the answer that an agent acts on.
     "change_agent_answer",
+    # WS-AP AP-10a: an ask reaches a person, so a held chat does not hold it.
+    "ask_person", "withdraw_ask",
 })
 
 #: The class A Projects tools that write a file of the chat. They stay.

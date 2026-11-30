@@ -1965,12 +1965,31 @@ def test_header_and_sections_are_optional_and_old_pages_are_unchanged():
     assert validate_manifest(_with_pages(_page(header={"text": "Hello."}))) == []
 
 
+#: A manifest with one page, and no `header` or `sections`. A literal, so no shared fixture moves a pin.
+_NO_HEADER: dict = {
+    "studio": 1,
+    "id": "plain",
+    "name": "Plain",
+    "purpose": "Show one note.",
+    "views": [{"id": "note", "block": "markdown"}],
+    "pages": [{"id": "main", "cells": [{"view": "note"}]}],
+}
+#: The hash of `_NO_HEADER` as the store keeps it.
+_NO_HEADER_HASH = "606e95e7f90fb60b8182e4cb147c0e7c5e790e1b554627e67bc4ac193be6ee39"
+#: The hash of the parsed page of `_NO_HEADER`, with each default of `PageDef` and `CellDef` filled in.
+_NO_HEADER_PAGE_HASH = "6e3df06fe5cbbd773fee2edf04c563de5d07458b6fe638b1ea545f17b7ef3f0b"
+
+
 def test_the_manifest_hash_does_not_change_without_the_new_keys():
+    """STU-AF7b. Both values are pinned. The first fails when the hash adds a key or changes its
+    text form. The second fails when a default of a page or a cell changes, and when a page gets a
+    new key. Change a pin only for a change that you want."""
     from acb_common.studio_manifest import manifest_hash
 
-    d = _with_pages(_page())
-    assert "header" not in json.dumps(d) and "sections" not in json.dumps(d)
-    assert manifest_hash(d) == manifest_hash(copy.deepcopy(d))
+    assert validate_manifest(_NO_HEADER) == []
+    assert manifest_hash(_NO_HEADER) == _NO_HEADER_HASH
+    page = Manifest.model_validate(_NO_HEADER).pages[0]
+    assert manifest_hash(page.model_dump(mode="json")) == _NO_HEADER_PAGE_HASH
 
 
 def test_a_page_holds_one_of_tabs_cells_or_sections():
@@ -2039,6 +2058,27 @@ def test_count_label_cap_is_forty(n, ok):
 def test_header_text_and_titles_refuse_blank_and_control_characters(bad):
     assert _at(_with_pages(_page(header={"text": bad})), "$.pages[0].header.text")
     assert _at(_with_pages(_sections_page(_psec(title=bad))), "$.pages[0].sections[0].title")
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "a\x00b", "a\nb", "a\tb", "a\x1bb", "a\x7fb", "a\x85b"])
+def test_a_count_label_refuses_blank_and_control_characters(bad):
+    count = {"object": "visit", "label": bad}
+    d = _with_pages(_page(header={"text": "Hi.", "count": count}))
+    one(d, "$.pages[0].header.count.label", contains="blank" if not bad.strip() else "control character")
+
+
+@pytest.mark.parametrize("good", ["visits", "open visits", "visites r\u00e9gl\u00e9es", None])
+def test_a_count_label_takes_plain_text_or_nothing(good):
+    count = {"object": "visit", "label": good}
+    assert validate_manifest(_with_pages(_page(header={"text": "Hi.", "count": count}))) == []
+
+
+def test_a_header_count_with_no_list_action_stays_valid():
+    """STU-AF7b. A2 gives no refusal here: publish and rollback run A2 on stored manifests.
+    The browser warns the author (`draftProblems.test.ts`)."""
+    d = _with_pages(_page(header={"text": "Hi.", "count": {"object": "visit"}}))
+    assert not [a for a in d["actions"] if a["uses"] == "object:visit.list"]
+    assert validate_manifest(d) == []
 
 
 def test_a_header_count_names_a_declared_object():

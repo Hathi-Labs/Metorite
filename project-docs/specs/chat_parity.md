@@ -13,7 +13,7 @@ who is no admin gets "Only an admin of your organization opens Organisation."
 The Organisation page reads `?tab=` once (`orgTab.ts`), so the chat lands on
 Members & roles. `acb_skills/chat_parity.py` gains `APP_PAGE`: the live page of
 each app, for an act that has no chat tool yet. `None` marks an app with no
-live pane (notes, memory, agents). PAR-1c (task 3677, Done) gave the chat and
+live pane (notes, memory, agents, and whatsapp since 2026-11-30, QW-4). PAR-1c (task 3677, Done) gave the chat and
 the sidebar one admin right for the page: `admin:members:read`.
 
 **PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no
@@ -77,6 +77,23 @@ The four last writes are four new entries of `_LISTED_WRITES`, by the owner
 answer of task 3994. They pay nine CRM rows, and the CRM ceiling goes from 40
 to 31, after P-3e of task 3955. These routes log no Change history row. Fences:
 `tests/unit/test_crm_studio_tools.py` and `tests/unit/test_crm_studio_tools_r8.py`.
+
+**P-3f, task 3956 (the CRM business rules, saved views and digests) is
+BUILT, 2026-11-30, in review, with no flag and no migration.** The
+CRM agent gets seven tools. `crm_list_rules`, `crm_list_views` and
+`crm_list_digests` read. `crm_edit_rule` adds or changes a rule, and
+`crm_edit_view` saves or changes a view. `crm_delete_rule` and
+`crm_delete_view` are two new entries of `_LISTED_WRITES`, by the owner
+answer of task 3994. Each write shows one card first.
+
+They pay nine CRM rows, and the CRM ceiling goes from 31 to 22. No rule and
+no view sends mail, assigns a person or runs by itself. But a rule steers each
+later answer of the AI, and a view can be shared. So a held chat drops the
+four writes (D169). A chat write of a rule or a view logs `chat` in the Change
+history, through `change_log.via_of`. A rule passes the member-words guard of
+CRM-Q33 before any card. The view read gives the admin fact in one header, so the chat refuses
+a share or a change that the route refuses with 403. Fences: `tests/unit/test_crm_rules_views_tools.py` and
+`tests/unit/test_crm_rules_views_tools_r8.py`.
 
 **PAR-11c (task 4014, rung 8) is BUILT, 2026-11-27, and it ships dark.** The
 new pack `chat-files` of `org-admin` holds four tools in
@@ -767,7 +784,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
 | email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
-| crm | 74 | 31 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9) |
+| crm | 74 | 22 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
 | people | 19 | 19 | P-5 | 3114 |
@@ -976,7 +993,7 @@ PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
 took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
-to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
+to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
 3963 took notes to 45, and task 4117 took it to 41. P-5b-5 took people to 5.
@@ -985,12 +1002,12 @@ took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 173, the sum of its
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 164, the sum of its
 rows on 2026-11-30. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
-3994 and 3952.
+3994, 3952 and 3956.
 
-The rows of the table add up to 412 in the P-0 column and to 346 in the
+The rows of the table add up to 412 in the P-0 column and to 337 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
 they do not change.
 
@@ -1169,7 +1186,7 @@ at build. Each of these rungs ends in a demo task, and the table names it.
 | 4 | Email, then Calendar and Tasks | P-2, P-1 | 3111 and 3918, then 3112, 3922 and 3923 | 3904 | 2 and 5 (email 14 before P-2a, P-2b and P-2c. Calendar and Tasks 14 before P-1a, 11 before P-1b) | Production said "I can't" on 2026-11-09. Three most-used actions are here. |
 | 5 | The shell, then Workflows | P-7, P-6 | 3903 (cut from 3115) | 3905 | 7 (PAR-8b built) and 0 (PAR-8a built) | Four most-used actions are here. |
 | 6 | WhatsApp, then Notes | P-4 | 3113 | 3906 | 25 and 51 | Two most-used actions are here. |
-| 7 | People and Memory, then CRM | P-5b, P-3 | 3114, 3678 | 3907 | 10 (24 before P-5b-1) and 31 (72 before tasks 3951, 3954, 3953, 3955, 3994 and 3952) | People and CRM each hold one of the most-used actions. |
+| 7 | People and Memory, then CRM | P-5b, P-3 | 3114, 3678 | 3907 | 10 (24 before P-5b-1) and 22 (72 before tasks 3951, 3954, 3953, 3955, 3994, 3952 and 3956) | People and CRM each hold one of the most-used actions. |
 | 8 | Chat threads, Custom Apps, Agent Registry, AI Studio | P-7, P-6, P-9 | 3115 | 3908 | 79 | No evidence of demand yet. |
 
 - **Rung 4.** The three actions are mail search, a task from an email and the

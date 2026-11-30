@@ -185,6 +185,22 @@ export function consoleAccess(access: Access): ConsoleAccess {
 
 // ── The side panel ────────────────────────────────────────────────────────
 
+/**
+ * The words of the button that opens a row's `setup_href`. No page sends a
+ * member into the WhatsApp app (D241.18, QW-4). The gateway sends the owner of
+ * a number to the API keys view, so the button names that act.
+ */
+export function openAppLabel(app: OwningApp): string {
+  return app === "whatsapp" ? "Disconnect in API keys" : `Open in ${APP_LABEL[app]}`;
+}
+
+/** Who manages a member connection. A WhatsApp number names no app (D241.18). */
+export function managesLine(row: Pick<Connection, "owner" | "owning_app">): string {
+  const who = row.owner || "The owner";
+  if (row.owning_app === "whatsapp") return `${who} manages this connection.`;
+  return `${who} manages this connection in ${APP_LABEL[row.owning_app]}.`;
+}
+
 export interface PanelPlan {
   /** "Open in CRM". Null when the row has no `setup_href`, or the console owns it. */
   openLabel: string | null;
@@ -232,25 +248,25 @@ export function reconnectHref(row: Connection): string | null {
 }
 
 export function panelPlan(row: Connection, canManage: boolean): PanelPlan {
-  const app = APP_LABEL[row.owning_app];
   const connect = mcpConnect(row, canManage);
   const switches = row.kind === "mcp" && mcpName(row) !== null ? (canManage ? "edit" : "view") : null;
   // MCP-C2 review (P2): the gateway refuses the key on an OAuth row, so the
   // tick there is disabled, with a line that says why.
   const oauth = switches !== null && mcpActsThroughOAuth(row);
   return {
-    openLabel: row.setup_href && row.owning_app !== "integrations" ? `Open in ${app}` : null,
+    openLabel: row.setup_href && row.owning_app !== "integrations" ? openAppLabel(row.owning_app) : null,
     href: row.setup_href,
     // An MCP consent replaces the link: it would only open this page again.
-    reconnect: Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null,
+    // A WhatsApp row offers no "Connect again": no page connects one (D241.18).
+    reconnect:
+      Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp",
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
     test: canManage && row.kind === "mcp" && mcpName(row) !== null,
     alwaysConfirm: switches,
     readOnlyKey: oauth ? "view" : switches,
     readOnlyKeyNote: oauth ? READ_ONLY_KEY_OAUTH_NOTE : null,
-    memberNote:
-      row.scope === "member" ? `${row.owner || "The owner"} manages this connection in ${app}.` : null,
+    memberNote: row.scope === "member" ? managesLine(row) : null,
     connect,
     actsAs: actsAsLine(row),
   };
@@ -791,7 +807,7 @@ export function disconnectFailure(
 ): { title: string; href: string | null } {
   if (err?.code === "member_connection") {
     return {
-      title: `${row.owner || "The owner"} manages this connection in ${APP_LABEL[row.owning_app]}.`,
+      title: managesLine(row),
       href: err.setupHref || row.setup_href,
     };
   }
@@ -849,6 +865,15 @@ export function appOwnedTile(service: string): (typeof APP_OWNED_TILES)[string] 
   return Object.prototype.hasOwnProperty.call(APP_OWNED_TILES, service)
     ? APP_OWNED_TILES[service]
     : undefined;
+}
+
+/**
+ * Whether the API keys view draws the tile of `service`. No app offers a person
+ * a new WhatsApp connection (D241.14, QW-4). So the WhatsApp tile draws only
+ * while the member holds a connected number, and its panel only disconnects.
+ */
+export function tileDrawn(service: string, configured: boolean): boolean {
+  return service !== "whatsapp" || configured;
 }
 
 const LIVE: ReadonlySet<ConnectionStatus> = new Set(["connected", "configured"]);

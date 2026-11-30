@@ -7,6 +7,8 @@ dark. SF-3b stores it later.
 
 **The flow** (:func:`triage_verdict`):
 
+0. With the feature not ``off``, it makes the vector of the item text with
+   ``similar.query_vector``, before any session. See **The vector** below.
 1. One session. It resolves the visibility of the ITEM's member
    (``core.resolve_visibility_for``), never of the payer. It runs the SF-2
    finder as that member. It keeps only the candidates that
@@ -33,9 +35,30 @@ No column holds it. ``get_plan`` suggests no project and no rung: it orders
 the slices under one root. So the verdict reads the rung from the tag of the
 epic that the model picks.
 
-**SF-2.** ``gateway.routes.projects.similar.find_similar_tasks`` is not on
-main yet. :func:`default_finder` imports it lazily. When it is missing, the
-finder yields no candidate and logs once for each call.
+**SF-2.** The finder is ``gateway.routes.projects.similar.find_similar_tasks``.
+:func:`default_finder` and :func:`default_query_vector` import it lazily. When
+it is missing, the finder yields no candidate and logs once for each call, and
+no vector is made. :meth:`Candidate.of` reads the row of ``similar``: the
+``project`` and the ``status`` are mappings with a ``name``, and ``reporters``
+is a count. It drops a row that it cannot read, and logs the key.
+
+**The call to SF-2.** A TEXT search: ``text``, ``source``, ``source_ref``,
+``limit`` and ``vector``. Never ``task_id``. A search by a task needs a stored
+vector, and a fresh capture has none (``capture_intake`` sets no type, so SF-1
+makes no vector for it). SF-2 also refuses a source beside a ``task_id``. A
+text search leaves nothing out, so the read asks for one row more when the item
+has a task, and :func:`visible_candidates` drops that task.
+
+**The vector.** The embed runs with no session open, and only while the feature
+is not ``off``, so ``off`` sends no embed call. The org is the bound tenant.
+``similar.query_vector`` makes no call for an org off ``TASK_VECTORS_ORGS``.
+The call runs in ``job_member_scope`` of *payer*, or of *member* with no payer.
+So one person pays for the embed and for the model call, as
+``task_vectors`` binds its payer. A payer that is not an address gets no embed
+call, so no call goes out with no member. An embed that fails, or that no door
+answers, gives no vector, and the exact and the lexical layers still run. An exact-key
+hit still costs that one embed call, because the vector comes before the one
+session. No caller of this module serves an outside agent (AD-11).
 
 Fence: ``tests/unit/test_triage_verdict.py``. Eval: ``evals/triage_verdict/``.
 """
@@ -90,50 +113,85 @@ _RUNG_TAG = re.compile(r"^\s*rung\s+(\d)\s*$", re.IGNORECASE)
 
 @dataclass(frozen=True)
 class Candidate:
-    """One SF-2 candidate, in the shape of the proposed
-    ``find_similar_tasks`` answer (``software_factory.md`` §3.2)."""
+    """One SF-2 candidate (``software_factory.md`` §3.2). ``project`` and
+    ``status`` hold the NAMES, and ``reporters`` is the count of SF-2."""
 
     task_id: str
     number: int | None
     title: str
     project: str
     status: str
-    reporters: tuple[str, ...] = ()
+    reporters: int = 1
     match: str = "similar"
     score: float = 0.0
 
     @classmethod
     def of(cls, row: Any) -> Candidate | None:
-        """A candidate from a dataclass, an object or a mapping. None when
-        the row has no task id or an unknown match."""
-        def get(key: str) -> Any:
-            return row.get(key) if isinstance(row, Mapping) else getattr(row, key, None)
+        """A candidate from one row of ``similar.find_similar_tasks``, or from
+        a candidate. None for a row that it cannot read. It never raises, and
+        the log line names the key, never a value."""
+        if isinstance(row, cls):
+            return row
+        try:
+            if not isinstance(row, Mapping):
+                return _bad_row("row")
+            task_id, number = row.get("task_id"), row.get("number")
+            title, match = row.get("title"), row.get("match")
+            project, status = _name(row.get("project")), _name(row.get("status"))
+            reporters, score = row.get("reporters"), row.get("score")
+            bad = [key for key, ok in (
+                ("task_id", isinstance(task_id, str) and bool(task_id)),
+                ("number", number is None or _is_int(number)),
+                ("title", isinstance(title, str)),
+                ("project", project is not None),
+                ("status", status is not None),
+                ("reporters", _is_int(reporters)),
+                ("match", isinstance(match, str) and match in MATCHES),
+                ("score", _is_int(score) or isinstance(score, float)),
+            ) if not ok]
+            if bad:
+                return _bad_row(",".join(bad))
+            return cls(task_id=task_id, number=number, title=title, project=project,
+                       status=status, reporters=reporters, match=match, score=float(score))
+        except Exception as exc:  # a row that breaks a read is no candidate
+            return _bad_row(type(exc).__name__)
 
-        task_id, match = get("task_id"), get("match")
-        if not task_id or match not in MATCHES:
-            return None
-        number = get("number")
-        score = get("score")
-        return cls(
-            task_id=str(task_id),
-            number=number if isinstance(number, int) and not isinstance(number, bool) else None,
-            title=str(get("title") or ""), project=str(get("project") or ""),
-            status=str(get("status") or ""),
-            reporters=tuple(str(r) for r in (get("reporters") or ())),
-            match=str(match),
-            score=float(score) if isinstance(score, int | float) and not isinstance(score, bool)
-            else 0.0,
-        )
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _name(value: Any) -> str | None:
+    """The ``name`` of the ``project`` or ``status`` mapping of a row."""
+    name = value.get("name") if isinstance(value, Mapping) else None
+    return name if isinstance(name, str) else None
+
+
+def _bad_row(keys: str) -> None:
+    _log.warning("align.triage_verdict.bad_row", keys=keys)
 
 
 class SimilarFinder(Protocol):
     """The SF-2 read: ``find_similar_tasks(db, vis, *, text, task_id, source,
-    source_ref, limit)``. It returns only tasks that ``vis`` can open."""
+    source_ref, limit, vector)``. It returns only tasks that ``vis`` can open."""
 
     def __call__(self, db: Any, vis: Any, *, text: str | None = None,
                  task_id: str | None = None, source: str | None = None,
-                 source_ref: str | None = None,
-                 limit: int = CANDIDATE_LIMIT) -> Awaitable[Sequence[Any]]: ...
+                 source_ref: str | None = None, limit: int = CANDIDATE_LIMIT,
+                 vector: Sequence[float] | None = None) -> Awaitable[Sequence[Any]]: ...
+
+
+#: ``similar.query_vector(org, user, words)``: the vector of a text, or None.
+QueryVectorFn = Callable[[str | None, Any, str], Awaitable[Sequence[float] | None]]
+
+
+@dataclass(frozen=True)
+class _Embedder:
+    """The caller that ``query_vector`` reads. It reads ``agent`` only, and a
+    verdict serves no outside agent."""
+
+    email: str
+    agent: None = None
 
 
 @dataclass(frozen=True)
@@ -509,11 +567,50 @@ async def _no_candidates(db: Any, vis: Any, **_: Any) -> list[Candidate]:
     return []
 
 
+async def _no_vector(org: str | None, user: Any, words: str) -> None:
+    return None
+
+
+def default_query_vector() -> QueryVectorFn:
+    """``similar.query_vector``, with the text cut as the SF-2 route cuts it.
+    No vector when ``routes/projects/similar.py`` is missing."""
+    try:
+        from gateway.routes.projects import similar
+    except ImportError:
+        return _no_vector
+    make = getattr(similar, "query_vector", None)
+    if make is None:
+        return _no_vector
+
+    async def query_vector(org: str | None, user: Any, words: str) -> Any:
+        return await make(org, user, words.strip()[:similar.QUERY_CHARS])
+
+    return query_vector
+
+
+async def _item_vector(make: QueryVectorFn, words: str, payer: str) -> Sequence[float] | None:
+    """The vector of the item text, billed to *payer*, or None. Call it with no
+    session open. A *payer* that is not an address gets no call. A failure is
+    no vector, never no verdict."""
+    if "@" not in payer:
+        return None
+    from acb_common._log import job_member_scope
+
+    from gateway.db import current_tenant
+
+    try:
+        with job_member_scope(payer, app=MODULE_SLUG, agent=FEATURE):
+            return await make(current_tenant(), _Embedder(payer), words)
+    except Exception as exc:
+        _log.warning("align.triage_verdict.embed_failed", error_type=type(exc).__name__)
+        return None
+
+
 def default_finder() -> SimilarFinder:
     """The SF-2 read, imported here and nowhere else in this module. A finder
     that yields no candidate when ``routes/projects/similar.py`` is missing."""
     try:
-        from gateway.routes.projects import similar  # type: ignore[attr-defined]
+        from gateway.routes.projects import similar
     except ImportError:
         return _no_candidates
     find = getattr(similar, "find_similar_tasks", None)
@@ -539,34 +636,44 @@ async def triage_verdict(
     resolve: Callable[[Any, str], Awaitable[Any]] | None = None,
     ask: AskFn | None = None, mode: Callable[[str], str] | None = None,
     default_project_id: str | None = None, limit: int = CANDIDATE_LIMIT,
+    query_vector: QueryVectorFn | None = None,
 ) -> Verdict | None:
     """The verdict of *item*, or None. Never raises.
 
     *member* is the member of the item, and the finder and each read run as
-    that member. *payer* pays for the model call, the member by default. The
-    caller takes both from stored rows, never from request input (R5). The
-    bound tenant is the caller's (``tenant_session``).
+    that member. *payer* pays for the embed call and for the model call, the
+    member by default. The caller takes both from stored rows, never from
+    request input (R5). The bound tenant is the caller's (``tenant_session``),
+    and the caller holds no session open.
     """
     from gateway import decide_features as df
     from gateway.db import tenant_session
     from gateway.routes.projects.core import resolve_visibility_for
 
     finder = finder or default_finder()
+    query_vector = query_vector or default_query_vector()
     open_session = open_session or tenant_session
     resolve = resolve or resolve_visibility_for
     ask = ask or df.ask
     mode = mode or df.mode_for
     try:
+        asking = mode(FEATURE) != "off"
+        # No session is open here. The embed door is never called inside one.
+        vector = (await _item_vector(query_vector, item.text, payer or member)
+                  if asking else None)
         async with open_session() as db:
             vis = await resolve(db, member)
+            # The item's own task can be a hit, so ask for one row more.
             found = await finder(db, vis, text=item.text, source=item.source,
-                                 source_ref=item.source_ref, limit=limit)
-            cands = await visible_candidates(
-                db, vis, [c for c in (Candidate.of(r) for r in found) if c], item.task_id)
+                                 source_ref=item.source_ref, vector=vector,
+                                 limit=limit + 1 if item.task_id else limit)
+            cands = (await visible_candidates(
+                db, vis, [c for c in (Candidate.of(r) for r in found) if c],
+                item.task_id))[:limit]
             exact = decide_skip(cands)
             if exact is not None:
                 return exact
-            if mode(FEATURE) == "off":
+            if not asking:
                 return None
             projects = await visible_projects(db, vis, default_project_id)
             epics = await visible_open_epics(db, vis)

@@ -46,6 +46,8 @@ EA-19b adds the box stamp ``mcp:box:<slug>-<8 hex>`` (spec §10.9), and
 SW-77a adds the box scope :data:`BOX_RUNNER`, its pairs
 :data:`BOX_WRITE_ROUTES`, the rules of the heartbeat body, and
 :func:`box_health_allowed`, the one reader of ``agent_box_health_orgs``.
+SW-108b-1 adds :func:`dispatch_record_allowed`, the one reader of
+``agent_dispatch_record_orgs``.
 
 **The app door (MCP-P1a, spec §19).** The app scopes come from
 ``acb_common.app_manifests`` (:data:`APP_SCOPES`), and :func:`covered_scopes`
@@ -395,6 +397,14 @@ RUN_ASK_FOR_MAX = 254
 #: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
 #: maps it to one fixed text, and no text echoes the input.
 RUN_ASK_FOR_REFUSED = "ask_for_refused"
+#: WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch
+#: record"). The codes of the two coded refusals of
+#: ``POST /projects/agent-runs/{run_id}/dispatches``. The 403 is a run that
+#: is not the caller's own: another member, client, connection or session.
+#: The 409 is an own run that ended. ONE copy for both units, and the edge
+#: maps each code to one fixed text.
+RUN_DISPATCH_NOT_OWN = "dispatch_run_not_own"
+RUN_DISPATCH_NOT_OPEN = "dispatch_run_not_open"
 
 
 def answer_change_enabled() -> bool:
@@ -416,6 +426,19 @@ def task_checks_enabled() -> bool:
     ``tools/list``. So both units need the same value.
     """
     return bool(get_settings().agent_task_checks_enabled)
+
+
+def agent_review_enabled() -> bool:
+    """True when ``agent_review_enabled`` is on (SW-18a).
+
+    The ONE reader of the flag, for both units. While it is false, the
+    gateway answers 404 on the approve route (``POST /projects/tasks/{id}/
+    agent-review``), and an agent's move to done goes to done whatever the
+    policy ``review_required`` says. The edge leaves the review sentences and
+    the review note out of its tool texts and results. So both units need the
+    same value.
+    """
+    return bool(get_settings().agent_review_enabled)
 
 
 @functools.lru_cache(maxsize=16)
@@ -794,6 +817,24 @@ def box_health_allowed(organization_id: object) -> bool:
     if org is None:
         return False
     orgs = _parse_orgs(str(get_settings().agent_box_health_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def dispatch_record_allowed(organization_id: object) -> bool:
+    """True when ``agent_dispatch_record_orgs`` allows *organization_id*
+    (SW-108b-1).
+
+    The ONE reader of ``AGENT_DISPATCH_RECORD_ORGS``, for both units. It keeps
+    the dispatch record dark: the edge hides ``dispatch_task`` for an
+    organization that it refuses, and the gateway route answers 404 before
+    any read. The shape and the parser are those of ``agent_box_health_orgs``,
+    and the default is empty. The caller passes the organization of the
+    session or of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_dispatch_record_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1336,6 +1377,9 @@ REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_i
 #: ``record_outside_decision``. An agent records a decision that its member
 #: made outside Metorite, on its OWN awaiting run. It writes an agent
 #: ``response`` and never a ``prompt``, and it refuses a typed request.
+#: SW-25 adds no write route: `add_task_link` takes the types `relates_to`
+#: and `affects` and a `note` over the SW-16a POST. The route checks both
+#: ends. Its one read, ``GET /projects/affects-notes``, is in MCP_ROUTES.
 #: SW-16a adds the link pair: the POST and the DELETE of a task link, the
 #: routes of ``add_task_link`` and ``remove_task_link``. The route checks that
 #: the member sees BOTH tasks. SW-16b owns the write fence for these routes.
@@ -1422,6 +1466,12 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # open run of the same member and connection. Class X in the chat
     # manifest: only a signed agent sends it, and a person gets 422.
     ("POST", "/projects/agent-runs/{run_id}/jobs"),
+    # WS-MCP SW-108b-1: `dispatch_task`. The orchestrator records a task that
+    # it gives out from its own open run. Class X in the chat manifest: only
+    # a signed agent sends it, and a person gets 403. Dark behind
+    # AGENT_DISPATCH_RECORD_ORGS, which the gateway and the edge both read,
+    # and AGENT_MAP_ORGS, which only the gateway reads.
+    ("POST", "/projects/agent-runs/{run_id}/dispatches"),
     # WS-MCP SW-32: `set_run_plan`. It replaces the plan of the agent's own
     # run, and it writes one `action` activity as a heartbeat.
     ("PUT", "/projects/agent-runs/{run_id}/plan"),
@@ -1546,6 +1596,10 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # WS-39 TPL-1a: `list_templates`. It answers 404 while
     # `PROJECTS_TEMPLATES_ORGS` does not hold the org.
     ("GET", "/projects/templates"),
+    # WS-MCP SW-25: the unread affects notes of the tasks that `my_work`
+    # holds. A read. BOTH ends pass the visibility clause of the member, and
+    # the route never marks a note read.
+    ("GET", "/projects/affects-notes"),
     # WS-MCP SW-113 (agent_coordination.md §3.12.7 rule 12): `get_agent_map`.
     # The edge sends `shape=map` only. The route answers 404 while
     # `AGENTS_VIEW_ORGS` or `AGENT_MAP_ORGS` does not hold the org, and for a
@@ -2094,6 +2148,7 @@ __all__ = [
     "actor_via_for",
     "advertised_resource_scopes",
     "advertised_scopes",
+    "agent_review_enabled",
     "allowed_orgs",
     "ascii_host",
     "authorization_redirect",

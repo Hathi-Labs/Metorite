@@ -85,6 +85,9 @@ WRITES = ("GET /api/agent/mutations/{}/diff", "DELETE /api/agent/mutations/{}/de
           "DELETE /api/agent/{}", "PATCH /api/agent/{}",
           "POST /api/agent/mutations/{}/remutate", "POST /api/agent/mutations/{}/{}",
           "POST /api/agent/register", "POST /api/agent/{}/pull", "PUT /api/agent/{}/skills")
+#: MCAP-3 (task 4490): the machine list of the Agents map. It stays DEBT until MCAP-4
+#: (task 4491) gives the chat a read of the machines.
+MACHINE_ROWS = ("GET /api/agent-machines",)
 
 
 # ── the fake gateway ─────────────────────────────────────────────────────────
@@ -546,7 +549,8 @@ async def test_a_long_list_of_the_form_says_how_many_went(gw: Gateway) -> None:
 
 def test_a_long_block_is_cut_with_a_clear_mark() -> None:
     """Mutation: drop the cap of the text -> red."""
-    block, _frame = ar._block("LONG BLOCK", ["y" * 30000])
+    # Task 3849: a frame takes only a label of untrusted.FRAME_LABELS.
+    block, _frame = ar._block("AGENT CONFIG", ["y" * 30000])
     inside = _block_text(block)
     assert len(inside) <= ar.MAX_BLOCK_CHARS + len(ar.CUT_MARK) + 10
     assert inside.endswith(ar.CUT_MARK.format(limit=ar.MAX_BLOCK_CHARS))
@@ -906,14 +910,15 @@ def test_the_owner_builds_the_seven_tools() -> None:
 
 def test_the_rows_of_the_agent_registry_have_their_decision() -> None:
     """The 11 rows are COVERED by these tools, the 9 writes stay DEBT for task
-    4018, and the ceiling equals the debt rows. Mutation: leave a row in DEBT,
+    4018, the machine list stays DEBT for task 4491, and the ceiling equals the
+    debt rows. Mutation: leave a row in DEBT,
     or keep the old ceiling -> red."""
     for row in ROWS:
         assert cp.COVERED.get(row) in NAMES, row
         assert row not in cp.DEBT and row not in cp.EXEMPT, row
     assert sorted(k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "agents") == \
-        sorted(WRITES)
-    assert cp.DEBT_CEILING["agents"] == len(WRITES) == 10
+        sorted(WRITES + MACHINE_ROWS)
+    assert cp.DEBT_CEILING["agents"] == len(WRITES) + len(MACHINE_ROWS) == 11
     assert "Paid by task 3970" in (REPO / "packages/acb_skills/acb_skills/chat_parity.py"
                                    ).read_text(encoding="utf-8")
     assert {3970, 4018} <= set(cp.WAVES["P-6"][2])

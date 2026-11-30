@@ -1,5 +1,5 @@
 /**
- * WFC-2 fence (task 3256, D223 proposed): the palette offers ONE AI step,
+ * WFC-2 fence (task 3256, D223): the palette offers ONE AI step,
  * Ask Mira, and no specialist agent. A dropped Ask Mira node takes the label
  * "Ask Mira", never the runtime name `orchestrator`.
  *
