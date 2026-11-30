@@ -15854,31 +15854,45 @@ read main at `7cd65dff59`.
   `test_with_the_held_card_switch_on_only_the_email_sends_join`).
 - The branch kept `send_email` away from the grandchild of a covered Projects run. On main that
   holds only with `EMAIL_HELD_CARD_SEND` off. With it on, `egress.is_egress_tool` keeps a
-  card-bound send in a covered chain too, behind the held card. That is the rule of §21 as the
-  code reads. This audit found no test of the switch on in a covered chain.
+  card-bound send in a covered chain too, behind the held card.
+- The code does this on purpose: rule 4 of the `egress.py` module docstring says it. §21 speaks
+  only of a held chat, so it does not decide a covered chain. `agent_sandbox.md` says that a
+  covered run holds no tool that reaches outside. The two do not agree. No owner decision and no
+  test covers the switch on in a covered chain.
 
-**Item 5, the open guard.** `egress.egress_call_view` shows each recipient, URL field, subject
-and attachment name whole, or it gives no card. It cuts the other arguments at
-`CALL_OTHER_CHARS` (600) with "…". A yes then runs the whole call. So a member can approve text
-that the card did not show, such as a long `web_search` query. The branch refused such a call.
-The cut is the design of WAC-P4, and
-`test_every_recipient_and_attachment_shows_first_on_whatsapp_and_the_web` pins it. So the reason
-to drop it is that a change needs an owner decision. Risk 2 of §12.3.13.8.1 names the same cut
-for a proposal that waits on the owner.
+**Item 5, the open guard.** `egress.egress_call_view` shows whole each argument whose name is a
+key field or an attachment field, or it gives no card. It joins all other arguments, sorted by
+name, and cuts them at `CALL_OTHER_CHARS` (600) with "…". A yes then runs the whole call.
+
+- A long `web_search` query shows only its first 600 characters, and no later guard exists for it.
+- `run_workflow` is the worse case. `workflow` is not a key field and sorts after `payload_json`.
+  With a long payload, the card does not show which workflow runs. A destination under another
+  name, such as `recipient`, hides the same way. This audit did not trace the approval step inside
+  a workflow.
+- A mail recipient, a web address and an attachment name do not hide. A mail send has its own
+  card, which shows the whole mail.
+- The web card and the WhatsApp Confirm use this one builder. On the web it is live with no switch.
+  On WhatsApp it needs writes on.
+
+The branch refused such a call. The cut is the design of WAC-P4, and
+`test_every_recipient_and_attachment_shows_first_on_whatsapp_and_the_web` pins it. So a change
+needs an owner decision, and task 2126 asks for it. Risk 2 of §12.3.13.8.1 names the same cut for a
+proposal that waits on the owner.
 
 **The guard that this audit adds.** `tests/unit/test_mail_handoff_incident.py` reads the strings
 of `apps/` and `packages/` that match its pattern of "no card here" or "go to the app". Each one
-must name what a WhatsApp member gets, in `NO_CARD_TEXTS`. A new text fails until a person names
-it. A stale entry fails too. The pattern also reads the incident's own words. It reads only some
-wordings, so "Use Share in that chat" passes with no entry.
+must name what a WhatsApp member gets, in `NO_CARD_TEXTS`.
+
+A new text fails until a person names it, and a stale entry fails too. The pattern also reads the
+incident's own words. It reads only some wordings, so "Use Share in that chat" passes with no entry.
 
 **Findings of the text trace (2026-11-30).** A WhatsApp member cannot do these acts. The owner
 rule of 2026-10-10 says that a channel changes delivery, never function. Nothing here is fixed.
 
-- A WhatsApp turn loads only the read tools of a pack, so it holds no write of these. They are a
-  task from a mail, who is in a chat, and the chat files. They are also the Note Taker setup, the
-  own row in People, the work schedule, the send of the own brief, and the save or build of a
-  workflow or module.
+- A WhatsApp turn loads only the read tools of a pack. So it cannot make a task from a mail, or
+  change who is in a chat or what its files are.
+- For the same reason it cannot set up the Note Taker, change the own People row or work schedule,
+  send the own brief, or save or build a workflow or a module.
 - A WhatsApp run denies the card of a CRM setup answer, of the sandbox network and of a Home
   layout. It also denies each Home write that must ask.
 - A WhatsApp run gets no Excel file.
