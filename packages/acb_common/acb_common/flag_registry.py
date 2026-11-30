@@ -908,6 +908,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
+    # organization ids whose CRM admin may certify one text field of the
+    # companies as the identifier term `tax_id` (`semantic_model.md` §10.2).
+    # The grammar is the one of `crm_orgs`. Default empty means NO
+    # organization (fail closed): the open questions offer no tax id
+    # question, and `routes/crm/questions.certified_tax_id_field` returns
+    # None with no SQL. An org also needs `crm_questions_orgs`. The one reader
+    # is `gateway.routes.crm.flags.tax_id_term_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
+    crm_tax_id_term_orgs: str = ""
+
     # ── The per-feature `decide` modes (WS-17 EM-T5, CP-13e) ────────────────
     #
     # `decide_feature_modes` holds `feature=mode` pairs with a comma between
