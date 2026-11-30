@@ -1051,7 +1051,11 @@ show nothing new. No new flag and no new migration exist.
 - A repo links to one project at most, and a project to one repo at most. A
   second link answers 409, and the refusal names no project and no repo.
 - A link does not turn on the issues of the repo. A link of a repo with no
-  intake project sets the intake project to the linked one.
+  intake project sets the intake project to the linked one, but only when the
+  issues of the repo are off.
+- With the issues on, only the opt-in picks the intake project. A repo whose
+  intake project was deleted makes no task until an admin picks one. So a link
+  never moves the issue text.
 - An unlink keeps each task and the intake project, so issues still arrive. It
   stops only the default.
 - A delete of the linked project clears the link. Tasks in other projects stay.

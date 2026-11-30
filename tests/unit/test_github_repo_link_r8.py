@@ -303,6 +303,19 @@ def test_c1_a_link_fills_an_empty_intake_of_a_stored_repo(world) -> None:
     assert (str(row.intake_project_id), row.issues_enabled) == (w.s.queue["id"], False)
 
 
+def test_c1_a_link_never_picks_the_intake_of_a_repo_with_issues_on(world) -> None:
+    """The intake project was deleted and the issues stay on. A link must not
+    steer the next issue, so only the opt-in picks the intake."""
+    w = world
+    opt_in(w, intake=None)
+    assert link(w, w.s.queue["id"]).status_code == 200
+    row = stored(w)
+    assert (row.intake_project_id, str(row.linked_project_id), row.issues_enabled) == (
+        None, w.s.queue["id"], True)
+    send(w, "opened", issue())
+    assert tasks_in(w, w.s.queue["id"]) == [] and tasks_in(w) == []
+
+
 def test_c1_the_same_link_again_is_ok(world) -> None:
     w = world
     assert link(w, w.s.queue["id"]).status_code == 200
@@ -563,7 +576,7 @@ def test_c4_the_list_names_an_archived_linked_project(world) -> None:
 
 def test_c5_an_unlink_keeps_the_tasks_and_the_intake(world) -> None:
     w = world
-    opt_in(w, intake=None)
+    opt_in(w, intake=w.s.queue["id"])
     assert link(w, w.s.queue["id"]).status_code == 200
     send(w, "opened", issue(1))
     (first,) = tasks_in(w, w.s.queue["id"])

@@ -455,8 +455,9 @@ async def _create(
     """One new task, or ``None`` when another writer claimed the issue first.
 
     Every refusal comes BEFORE the claim, so a refused issue leaves no row."""
-    # A linked repo with no intake project takes the linked one (§4.2.1).
-    project = await _load_project(db, org, repo.intake_project_id or repo.linked_project_id)
+    # Only the intake project takes an issue (§4.2.1). A deleted intake project
+    # never moves the issues to the linked one, so a link cannot steer them.
+    project = await _load_project(db, org, repo.intake_project_id)
     refusal = intake_refusal(project)
     if refusal is not None:
         _log.info("github.issues.intake_skipped", reason=refusal, repo_id=key["r"],
@@ -961,7 +962,8 @@ _DROP_OLD_LINK_SQL = (
 #: one, or has one of another installation. Zero rows means that the repo has
 #: another link. It never turns issues on: a new row is off, and a row of
 #: another installation loses its opt-in. A row with no intake project takes
-#: the linked one.
+#: the linked one only when its issues are off after this write. With the issues
+#: on, only the opt-in picks the place of the issue text, so a link never does.
 _LINK_SQL = (
     "INSERT INTO pm_github_repos (organization_id, repo_id, installation_id, full_name, "
     "linked_project_id, intake_project_id) "
@@ -970,7 +972,8 @@ _LINK_SQL = (
     "installation_id = EXCLUDED.installation_id, full_name = EXCLUDED.full_name, "
     "linked_project_id = EXCLUDED.linked_project_id, "
     "intake_project_id = COALESCE(pm_github_repos.intake_project_id, "
-    "  EXCLUDED.intake_project_id), "
+    f"  CASE WHEN pm_github_repos.issues_enabled AND NOT ({_MOVED}) THEN NULL "
+    "  ELSE EXCLUDED.intake_project_id END), "
     f"issues_enabled = pm_github_repos.issues_enabled AND NOT ({_MOVED}), "
     f"enabled_at = CASE WHEN {_MOVED} THEN NULL ELSE pm_github_repos.enabled_at END, "
     f"enabled_by = CASE WHEN {_MOVED} THEN NULL ELSE pm_github_repos.enabled_by END, "
