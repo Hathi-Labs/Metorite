@@ -7066,6 +7066,8 @@ STUDIO_WORKFLOW_WRITE_TOOLS = (studio_workflow_publish, studio_workflow_live)
 #   ``_must_ask`` says so (a chat that read outside mail), as a pause does.
 #   Only ``approved`` sends the write. A tool that reads a record before its
 #   card reads it again after ``approved``, and sends nothing when it changed.
+# * A change by the helper that adds a NEW AI step that is not Ask Mira gets
+#   no card and no save (WFC-2c, D223), as in the editor Copilot.
 # * A text that a member or a model wrote (a name, an error, an output, a step
 #   id, the code of a module, the words of the Copilot) reaches the model in
 #   ONE ``UntrustedFrame`` block. The card fences each value in « ».
@@ -7152,6 +7154,15 @@ _WFA_BUILD_NOTE = ("The block holds the words of the workflow helper and the nam
                    "modules that it added. A model wrote them.")
 _WFA_MODULES_STAY = (" The helper added {count} code modules to the library before the card. "
                      "They stay there.")
+#: The agents that a NEW AI step may name (WFC-2, D223). A package cannot
+#: import the gateway, so this is a copy of ``catalog.OFFERED_AGENTS``, and the
+#: fence holds the two equal.
+WORKFLOW_OFFERED_AGENTS: frozenset[str] = frozenset({"orchestrator"})
+#: The refusal of a change by the helper that adds an AI step that is not
+#: Ask Mira (WFC-2c). No card shows, and nothing is saved to the workflow.
+_WFA_RETIRED_STEP = ("The helper added an AI step that does not use Ask Mira. A new AI step "
+                     "must use Ask Mira, because the other assistants are retired. Nothing was "
+                     "saved to the workflow. Ask again for an Ask Mira step.")
 #: The first line of each card. ``card_body`` puts it first.
 _WFA_NOTE = {
     "run": ("Approve to start one run now. Each step of the workflow runs, and a step can "
@@ -7866,6 +7877,40 @@ async def studio_workflow_build(workflow_id: str, instruction: str) -> dict[str,
         return _refusal(str(exc))
 
 
+def _wfa_agent_refs(graph: Any) -> set[tuple[str, str]]:
+    """The ``(node id, agent name)`` of each agent node of a graph. It is the
+    rule of ``copilot._agent_refs``, and the fence holds the two equal."""
+    refs: set[tuple[str, str]] = set()
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or node.get("type") != "agent":
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        config = data.get("config") if isinstance(data.get("config"), dict) else {}
+        name = str(config.get("agent") or "").strip()
+        if name:
+            refs.add((str(node.get("id") or ""), name))
+    return refs
+
+
+def _wfa_new_retired_steps(graph: Any, stored: Any, issues: list[Any]) -> int:
+    """The count of NEW AI steps of *graph* that do not name Ask Mira (WFC-2c).
+
+    The editor Copilot refuses such a step (``copilot.retired_agent_issues``),
+    and the chat must refuse it too, because ``PUT /workflows/{id}`` accepts
+    it. A step that *stored* holds with the same id and the same agent stays,
+    so a change of an old workflow still works. The check uses the draft that
+    the tool read, and the second read proves that the draft did not change.
+    A ``retired_agent`` issue of the helper counts too.
+    """
+    kept = _wfa_agent_refs(stored)
+    found = {ref for ref in _wfa_agent_refs(graph)
+             if ref[1] not in WORKFLOW_OFFERED_AGENTS and ref not in kept}
+    flagged = {str(i.get("node_id") or "") for i in issues
+               if isinstance(i, dict) and i.get("code") == "retired_agent"}
+    return len({node_id for node_id, _name in found} | flagged)
+
+
 def _created_names(found: Any) -> list[str]:
     return [_member_text(m.get("name"), MAX_MODULE_NAME_CHARS)
             for m in (found if isinstance(found, list) else []) if isinstance(m, dict)]
@@ -7906,6 +7951,8 @@ async def _build_after_cards(wid: str, words: str) -> dict[str, Any]:
         return _result(True, [], [], id=wid, changed=False, helper=shown["block"],
                        note=shown["note"] + " The helper gave no new steps, so nothing was "
                        "saved." + stay)
+    if _wfa_new_retired_steps(graph, data.get("graph"), issues):
+        return _refusal(_WFA_RETIRED_STEP + stay, new_module_count=len(created))
     rows = [*_wfa_name_rows("Workflow", data.get("name"), token),
             ("before", f"Steps now: {_wfa_counts_line(data.get('graph'))}."),
             ("after", f"Steps after: {_wfa_counts_line(graph)}."),

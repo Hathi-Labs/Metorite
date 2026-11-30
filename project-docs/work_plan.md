@@ -4062,8 +4062,8 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > **Amended by D117 (2026-10-26) for conversational work.** Item 2 changes.
 > The one assistant loads each app's tools as a tool pack and does the work
 > itself. A dynamic sub-agent does the parallel work. A specialist agent stays
-> for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
-> stand.
+> for a scheduled job and an external agent (D223 removed "a workflow").
+> Items 1, 3 and 4 stand.
 
 **The question:** does the member talk to one assistant with specialists
 behind it, or to each specialist directly?
@@ -4654,8 +4654,9 @@ even though we wanto to do majority of the work in a main agent
    spec §6. Their writes ask the member once, on one batch card.
 6. **The guards move with the tools.** The held-chat guard, the cards and
    the egress floor hold in the one assistant as they did in the specialist.
-7. **A specialist agent stays** for a scheduled job, a workflow and an
-   external agent.
+7. **A specialist agent stays** for a scheduled job and an external
+   agent. (D223 removed "a workflow" on 2026-11-14. A workflow offers one AI
+   step, Ask Mira.)
 8. **Measure before retirement.** OA-10 retires conversational delegation
    only after a measure of turns for other apps with the packs loaded, and
    of a fan-out to sub-agents.
@@ -6366,7 +6367,7 @@ The owner asked in chat on 2026-11-14 whether the workflow elements match the mo
 3. **A new node type, `ask_mira`,** takes a message and a list of packs. It is read only by default, it has a credit ceiling for each node, and it runs with no egress when nobody watches. It ships dark behind `WORKFLOW_ASK_MIRA_ORGS`.
    Item 3 is the plan for WFC-3, not a decision to build it. WFC-3 is HIGH, and it asks the owner on its own task before it builds.
 4. **The retirement of a legacy step at run time** is a separate step, and it needs the owner's OK (WFC-5).
-5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". `one_assistant_context.md` OA-10 item 4 and the catalog line of `ai_studio.md` follow when the owner confirms.
+5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". The owner confirmed D223 on 2026-11-14. So D117 item 7, `one_assistant_context.md` OA-10 and the catalog line of `ai_studio.md` §3 now say it (task 4373, 2026-11-30).
 
 **Answered by the owner on task 3256 (2026-11-14).** Q1 is this decision: yes. Q2 (a read only default), Q3 (which packs a node may use), Q4 (the credit ceiling) and Q7 (hide the integrations that have no action) take the recommendations that the task states.
 
