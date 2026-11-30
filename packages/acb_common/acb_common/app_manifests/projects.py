@@ -516,6 +516,9 @@ PROJECTS_DOOR = App(
         # ── calendar.py · search.py · export.py · delta.py ──
         Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
+        # WS-SF SF-2: the typed tool find_similar_tasks serves it. Off the
+        # sandbox door, because a text search by a member makes an embed call.
+        Route("GET", "/projects/search/similar", "find_similar_tasks", "A", off_door=TYPED),
         Route("GET", "/projects/search/refs", "", "X", reason=_REFS),
         Route("GET", "/projects/export/tasks.csv", "export_tasks", "A", off_door=EXPORT),
         Route("GET", "/projects/export/tasks.xlsx", "", "X", reason=_SPREADSHEET),

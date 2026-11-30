@@ -33,6 +33,7 @@
  */
 
 import { createElement, useContext } from "react";
+import dynamic from "next/dynamic";
 
 import { EntityIndexContext } from "@/components/ChatEntityPill";
 import FencedText from "@/components/FencedText";
@@ -59,11 +60,20 @@ import StudioBoard from "@/components/studio/StudioBoard";
 import StudioChart from "@/components/studio/StudioChart";
 import StudioGallery from "@/components/studio/StudioGallery";
 import StudioStat from "@/components/studio/StudioStat";
+import StudioFlowLoading from "@/components/studio/StudioFlowLoading";
+import { isFlowNode, parseFlowSource } from "@/lib/studio/flowModel";
 import { parseAggregate } from "@/lib/studio/aggregateModel";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { TypedActionButton } from "@/lib/studio/TypedActionButton";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { type AccentHue, accentForHue } from "@/lib/statusAccent";
+
+// STU-D8: the Process flow draws on a Studio page only (it needs a door), so the graph code, with
+// `@xyflow/react` and its style sheet, loads on that page alone and never rides in the chat bundle.
+const StudioFlow = dynamic(() => import("@/components/studio/StudioFlow"), {
+  ssr: false,
+  loading: () => <StudioFlowLoading />,
+});
 
 // ─── Schema ────────────────────────────────────────────────────────────────
 
@@ -254,6 +264,10 @@ function Node({
   const props = (node.props ?? {}) as Record<string, unknown>;
   // With a door, a bound node draws its loading, empty and error states, so
   // it is not "empty" for want of rows.
+  // The Process flow reads a workflow, not a package object, so it does not go through the door
+  // (STU-D8). It draws on a Studio page only: chat has no door.
+  const flowSource = door && isFlowNode(type, props) ? parseFlowSource(props.source) : null;
+  if (flowSource) return <StudioFlow source={flowSource} />;
   if (door && bindsSource(type, props)) {
     return (
       <BoundSource node={node} door={door} onAction={onAction} answered={answered}
