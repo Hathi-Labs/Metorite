@@ -6,6 +6,8 @@ built, dark behind `CHAT_CONSTRAINTS` (2026-10-25, "As built" below). OA-5
 is BUILT (2026-10-25): the report is `docs/one_assistant_measure_2026-10-25.md`.
 TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `search` arm, scripted only, in `evals/one_assistant_measure`. TS-5b is BUILT (2026-11-15, task 3289, stacked on TS-2a PR 3): the `find_tools` plans, the scripted pass of the `search` arm and the cap chat `stu_cap`. No live run, no spend.
 
+**RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
+
 **As built, task 3649 (2026-11-17).** The measure holds a tune split and a held-out split. The tag `holdout` marks a held-out chat. A results file keeps counts only for the held-out rows. The rows go to a sibling file, and no fixer brief names it. `run --compare B.json,A.json` prints the flips and the noise of B. It exits 0 only when A wins.
 
 A wins when each `case:<k>` chat passes both repeats of A and the tune gain on `t2874` is at least `max(2, n + 1)`. Neither the held-out count nor the email count may fall by more than the noise `n`. The README of `evals/one_assistant_measure` holds the rule.
@@ -2368,6 +2370,8 @@ Extend `evals/one_assistant_measure`. Do not build a second harness (§7 item 2)
 
 #### 4.3.4 OA-10: retire conversational delegation
 
+**Superseded for CRM, Email and Projects (owner, 2026-11-30).** §10 (RSA) retires those three specialists. It proposes the eval rule of §10.6 in place of the OA-8e gate, and question RSA-Q4 asks the owner.
+
 OA-10 starts only after OA-8e passes, with OA-8 and OA-9 done. It does four things:
 1. It makes packs the default for conversational work. The owner names the organizations and the order.
 2. It removes the specialist tools and the persona bullets of each packed app.
@@ -3343,3 +3347,249 @@ uv run pytest tests/unit/test_pack_switch_line.py tests/unit/test_delegation_no_
 uv run ruff check packages/acb_skills apps/services/orchestrator
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwitch.test.ts
 ```
+
+## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
+
+**Status:** DESIGN. This section is the audit RSA-1 (task 4549, epic 4547). It changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
+
+The line numbers of `tool_packs.py` and `_tool_injection.py` shifted by about 30 lines, and some of them moved more. The builder finds each anchor again by its name.
+
+The anchors that §10.5 to §10.8 add were checked on `origin/main` of 2026-11-30. The short paths below drop a prefix: `orchestrator/` is `apps/services/orchestrator/orchestrator/`, `acb_skills/` is `packages/acb_skills/acb_skills/`, `acb_common/` is `packages/acb_common/acb_common/`, `gateway/` is `apps/services/gateway/gateway/` and `cp/` is `workbench/control_plane/src/`.
+
+### 10.1 The decision
+
+The owner wrote in chat on 2026-11-30:
+
+> "specialist assistants like CRM projects email should be removed, right? Again, we overrode that shape, and that is not needed anymore. We just load tools on the fly."
+
+Then the owner wrote: "go ahead, start building in your suggested order".
+
+**What it retires.** It retires three specialist assistants: `crm-assistant`, `email-assistant` and `projects-assistant`. Their tools stay, as the tool packs of the one assistant (OA-7, OA-8).
+
+**What it does not retire.** The owner named three apps only. `whatsapp-assistant`, `apis-config` and `app-builder` keep their specialist tools. The golden `tests/unit/golden/tool_search_off.json` shows these three tools in each of its turns. Question RSA-Q1 (§10.9) asks about them.
+
+**What it amends.** D117 says that only the owner reopens it, and the owner did so on 2026-11-30. These rules change:
+
+- **D99 item 2,** "Specialists are tools". For CRM, Email and Projects, the one assistant holds the tools, and no specialist tool exists.
+- **D117 item 7.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each such caller, or keeps it with a reason.
+- **D117 item 8 and OA-10 (§4.3.4).** OA-8e never passed in full. Run 5 met the stop rules for Projects. The CRM set last ran in run 2, which was NOT MET. The owner said to go ahead. This section proposes the eval rule of §10.6 in place of that gate, and question RSA-Q4 asks the owner to confirm it.
+- **D99 item 3.** An old chat with a specialist still opens on that specialist. RSA-4 changes that, so question RSA-Q2 asks the owner.
+
+`work_plan.md` §3 holds the decision record for RSA, **D242**. It amends D99 items 2 and 3 and D117 items 7 and 8. It lists RSA-Q1 to RSA-Q5 as OPEN. The first merge wins a D number, so the builder checks the number again at merge.
+
+### 10.2 Production facts (24 to 30 November)
+
+metorite-78 read the gateway journal, read only.
+
+- `TOOL_PACKS_ORGS=*`. `TOOL_PACKS` lists `email`, `email-setup`, `crm-records`, `projects`, `projects-plan` and more. So the packs are on for every org.
+- `orchestrator.specialist_tool_registered` gave 600 info lines, all `source=chat`. That is about 3 lines for each chat turn, over about 200 turns.
+- 8 specialist runs occurred, all `source=batch`. They are `projects-assistant` 5, `crm-assistant` 2 and `email-assistant` 1. Each run logged `executor.run_missing_org`.
+- The lines that name a specialist, by `source`, are: chat 602, core 104, batch 8, unavailable 7 and pinned 1.
+- `executor.pack_delegation_refused` occurred 2 times.
+
+**What the counts mean.** This is an inference from the code. Nobody read the journal again for it.
+
+- The registration line does not prove that the model saw the tool. The loop logs at each build of the agent, before the pack seam removes a specialist (§10.3, items 1 and 2).
+- The 602 chat lines are the 600 registration lines and the 2 refusal lines (`orchestrator/executor.py:2835`).
+- `unavailable` and `pinned` are not callers. Each is the `source` field of the line `ai_route.turn_kind` (`orchestrator/executor.py:12188-12192`, `acb_skills/tier_policy.py:653` and `:697`). A run writes one such line, and 7 plus 1 is 8, the count of the batch runs.
+- `core` is not a caller either. It is the `source` field of the line `tool_result.size` for a tool that is not a pack tool (`acb_skills/tool_result_spill.py:282-287` and `:489-493`). The 104 lines are probably the tool results of the 8 batch runs.
+- So the counts show no specialist run in a chat turn in the window. Step 1 of RSA-3 names the caller of each batch run from the journal.
+
+### 10.3 The paths (items 1 to 5 of the audit)
+
+1. **Registration.** `build_orchestrator_agent` (`orchestrator/agents.py:1265`) calls `_load_specialist_agents_as_tools` (`:1100-1222`) at `:1495`. The loop adds each registry agent that `may_delegate_to` allows (`:1130`, `acb_skills/loader.py:155-161`), and it logs one line for each (`:1218`). It reads no flag, no org and no pack. The chat builds the agent for each request (`gateway/main.py:1649`, `apps/agents/agent-orchestrator/agents.py:24`). So the line counts builds, and not offers.
+2. **Removal.** `_apply_tool_packs` (`orchestrator/_tool_injection.py:4832`) removes a specialist tool at `:5089`, and only for an owner in `PackRun.replaced`. `PackRun.of` fills that set (`acb_skills/tool_packs.py:2900-2933`). An owner joins it when a held pack replaces its specialist, or when the loader reaches the owner.
+3. **Exits that change nothing.** At six exits, `_apply_tool_packs` returns None, and every specialist tool stays. Two are a wrong agent shape and no bound tenant (`:4903-4909`). Two act only with no loader (`:4986-4987`, `:5015-5016`). One is no build, no offer, no skill and no search (`:5053-5054`). The last is a persona that does not hold the text of the owner once (`:5059`).
+4. **A run with no pack turn.** `_start_pack_turn` (`orchestrator/executor.py:2266`) starts nothing for a delegated run or a shared room (`:2307`). A batch thread and a run with no cards, no thread or no org get no pack turn (`:2313`). An unverified member gets no pack turn either (`:2316`). Such a run holds every specialist tool.
+5. **The registry block.** `_build_registry_block` (`orchestrator/_tool_injection.py:1620-1655`) lists each agent that `may_delegate_to` allows (`:1638`, `:1647`). An LRU cache holds it for the life of the process. `_registry_block_for` (`:1685`) leaves out the owners of `PACK_REFUSED_ATTR`, at the call of `:3108-3113`.
+6. **The persona.** `EMAIL_DELEGATION_BULLETS` (`orchestrator/agents.py:68`) and `PROJECTS_DELEGATION_BULLETS` (`:108`) send work to a specialist. A pack takes them out through `PACK_DELEGATION_BULLETS` (`:114`). The text "SPECIALIST AGENT TOOLS" (`:132`) and the docstring of `delegate_to_agent` (`:1011-1030`) name the agents too.
+7. **The stay rule (item 2).** `SPECIALIST_STAYS_UNTIL_REACHED` (`acb_skills/tool_packs.py:4028`) holds `projects-assistant` only. `_specialist_leaves` (`:4054-4059`) keeps that specialist until the run holds every Projects pack or the loader reaches the owner. For Email and CRM, one held pack removes the specialist.
+8. **The step aside of `plan_loader` (item 2).** `_step_aside` (`:3340`) moves a Projects pack out so that the loader reaches the owner. `plan_loader` (`:4648`) reaches that owner when one of its packs fits (`:4731-4746`). `REACH_MIN_TOOLS` (`:4046`) and `REACH_NOT_WORK` (`:4051`) decide which packs count.
+9. **The reopen (item 3).** `PackRun.via_failed` (`:2815`) holds each owner whose load failed after the loader reached it. `_admit` adds the owner and answers `LOAD_NO_PATH` (`:5077-5098`). The failed `add_tools` call (`:5255-5259`), a pack that leaves for a load (`:2980-2987`) and `_past_cap` (`:4890-4892`) do the same. `PackRun.refusal` (`:2999-3025`) then opens the hand-off for the rest of the run.
+10. **The texts that name a specialist.** `LOAD_NO_PATH` (`:4538`), `LOAD_PAST_CAP` (`:4466`), `LOAD_BESIDE_MCP` (`:4475`) and `LOAD_MADE_ROOM_HAND_OFF` (`:4505`) send work to the owner. The route lines of `handoff_swap` do the same: `_EMAIL_SETUP_ROUTE_LINE` (`:300`) and `_PROJECTS_ROUTE_LINE` (`:384`), used at `:1813`, `:1864`, `:1875` and `:1885`.
+11. **The refusal seams.** `delegation_refusal` (`:4193`) answers the hand-off seams: `_pack_delegation_refusal` (`orchestrator/executor.py:2818`, log `:2835`) and `_pack_refusal` (`acb_skills/agent_tools.py:88`). `call_agent_background` (`acb_skills/agent_tools.py:921`) asks for no refusal. In the design of §4.3.1, a run in the background keeps its delegation.
+12. **The goldens (item 4).** `tool_search_off.json` does not show the specialists that come back. No turn of it holds `crm_assistant`, `email_assistant` or `projects_assistant`, because the loader reaches all three owners. The evidence is in `tests/unit/golden/studio_split_matrix.json`. In its `split` column, 14 of 32 rows reach no owner, and 13 of those 14 offer no pack. In such a row, the specialist of each owner with no held pack stays. The Projects specialist also stays while the run holds some Projects packs, but not all. Each row of the matrix is a turn on the Studio surface.
+13. **`spawn_subagents` (item 5).** It cannot name a specialist. Each child runs the agent `worker` (`acb_skills/subagent_contract.py:584`, `acb_skills/agent_tools.py:800-871`). `parse_jobs` (`acb_skills/subagent_contract.py:436-475`) refuses a job that names a hand-off tool. `_delegating_names` (`acb_skills/agent_tools.py:595-611`) adds each specialist tool to that set. `LOAD_NO_PATH` and `LOAD_PAST_CAP` offer `spawn_subagents` for the reads of a pack only.
+
+### 10.4 The callers outside the chat path (item 6)
+
+A batch run with no org and no `source` in its payload logs `run_missing_org` with `source=batch` (`orchestrator/executor.py:6750-6778`). The callers that pass neither are rows A to D. The journal cannot tell them apart by `thread_id`, because `run_agent` makes it `<agent>:<run id>` for each. Step 1 of RSA-3 reads the lines around each `executor.run_missing_org` of the 8 runs, and names the caller of each.
+
+| Row | Caller | Where | Agents | What RSA-3 does |
+|---|---|---|---|---|
+| A | The email draft consult | `gateway/routes/email/automation/drafting.py:1746` (`_CONSULT_AGENTS`), run at `:2301` | CRM and Projects | Move it to a read-only run of the orchestrator with the `crm-records` and `projects` read tools |
+| B | The meeting notes copilot | `gateway/routes/notes/copilot_context.py:69-79` and `:279-282`, call at `:237-244` | Projects | Move it to a read-only run of the orchestrator with the `projects` read tools |
+| C | The batch path of a hand-off tool | `orchestrator/agents.py:1059` (`delegate_to_agent`), `:1182` (a specialist tool with no queue), `acb_skills/agent_tools.py:225` and `:407` | Any | RSA-2 refuses the three names only in a run that holds a non-read-only pack record, in an org that is not covered (§10.7, point B2c). A shared room, a delegated run, a run with no card and a batch run keep the hand-off. RSA-3 moves each of them |
+| D | `call_agent_background` | `acb_skills/agent_tools.py:921`, run at `:961` | Any | The same rule as row C. The function asks `pack_only_refusal` today (`:944`), and RSA-2 adds the retired-owner refusal beside it, for a run with a record. A run with no record keeps the hand-off until RSA-3 |
+| E | The member's own WhatsApp turn | `gateway/routes/whatsapp_channel/bot_run.py:134` runs `orchestrator`. G2 gives it read tools only (`orchestrator/executor.py:6362-6440`, `:2390-2396`) | Projects and Email | Give the G2 record the write tools of `ALLOWED_ACTS` and `EMAIL_ACTS` (`acb_skills/whatsapp_acts.py:64-68`, `:564`). Else keep the specialist, because WhatsApp shows no card (D115) |
+| F | The Email rail and the Projects rail | `cp/app/email/components/EmailAssistantChat.tsx:48`, `cp/app/projects/components/AssistantRail.tsx:58-59` and `:387`, `cp/lib/projectsAgent.ts:13` | Email and Projects | A new rail chat goes to the one assistant, with the pack of its app pinned (OA-10 item 3) |
+| G | An old chat with a specialist | `/agent/run/stream` (`gateway/routes/agent.py:3216`), `cp/app/chat/page.tsx:669-721` and `:1307-1326` | All three | Wait for the answer to RSA-Q2 |
+| H | `/agent/run` and `/agent/run/async` | `gateway/routes/agent.py:5456` and `:5525` | Any | Refuse the three names, behind the flag |
+| I | The Projects assignment dispatch | `gateway/routes/projects/agent_dispatch.py:478-525`, flag `PROJECTS_AGENT_DISPATCH` (`:118`, default off) | Any `agent:<name>` assignee | Refuse the three names as assignees, or move the run to the orchestrator with the Projects packs |
+| J | The agent step of a workflow | `gateway/routes/workflows/service.py:319-345`, `gateway/routes/workflows/engine/handlers.py:185`, payload `source=workflow` | Any | Keep it until WFC-5. D223 keeps old graphs, and no production graph names an agent |
+| K | A covered org (H-236) | `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025-4042`) builds an empty Projects pack | Projects | Keep the specialist, because the sandbox pins its tool list (`tests/unit/test_delegation_no_egress.py:882`) |
+
+**A kept row blocks RSA-4.** RSA-4 refuses each run of a retired owner. So a row that keeps a specialist blocks RSA-4 for that owner. The keep ends only with an owner decision: RSA-Q3 for row E, WFC-5 for row J and RSA-Q5 for row K.
+
+**No other caller.** A signed webhook runs only a dynamic agent, because the static route table is empty (`gateway/routes/agent.py:1700`, `:6762-6775`). The headless turn runs `worker` (`gateway/jobs/headless_turn.py:494`). No scheduler in the code starts one of the three by name. OA-8a named a CRM app rail and registry quick actions. A search of `cp/app/crm` found no run of `crm-assistant`, and `cp/components/AgentChat.tsx:244-265` holds only the prompts of an empty chat.
+
+### 10.5 What the specialists hold that the packs do not (item 7)
+
+These are the gaps that the retirement must close first.
+
+1. **33 CRM setup tools.** The `own_tool_scope` of `apps/agents/agent-crm/config.json` holds 58 tools. 13 are in `crm-records`, and 12 more are in the base of the orchestrator. The other 33 are in no family of `SKILL_FAMILIES` and not in the base. Examples are `crm_edit_status`, `crm_edit_field`, `crm_draft_mapping_plan` and `crm_answer_setup_question`. The chat parity work added them (`acb_skills/chat_parity.py:1448`, `acb_common/app_manifests/crm.py:212-216` and `:355`). Today a chat reaches them only through `crm_assistant`.
+2. **A covered org.** Row K of §10.4. The run 5 report found the `projects` target in production `MAF_CODING_SCOPE` for three orgs on 2026-10-30. RSA-2 reads the scope on production again, read only, before any flip.
+3. **WhatsApp writes.** Row E of §10.4. The G2 record replaces no owner, so the specialist does each write of a WhatsApp turn (`acb_skills/tool_packs.py:2900-2933`).
+4. **A load past a cap.** `LOAD_NO_PATH`, `LOAD_PAST_CAP` and `LOAD_MADE_ROOM_HAND_OFF` send the work to the specialist today. With no specialist, a write that does not fit cannot run in that turn. The answer then tells the member what did not run, and that the next message can do it.
+5. **Email beside an MCP tool.** A pack of email never joins a run that holds a tool of a registry MCP server (`LOAD_BESIDE_MCP`, `acb_skills/tool_packs.py:4475`). Today the specialist takes that work. With no specialist, the answer is a plain sentence.
+6. **Runs that start no pack turn.** Item 4 of §10.3. A shared room, a delegated run and a run with no cards load no pack. Today the specialist does their app work. RSA-2 acts only in a run that holds a pack record. So these runs keep the specialist until RSA-3 moves them.
+7. **A family that an admin turned off.** `_load_disabled_skill_families` (def at `orchestrator/_tool_injection.py:653`, use at `:4912`) removes a pack, and the specialist then keeps that work. With no specialist, the work leaves the chat, as the admin asked. The pack is not offered, so `PackRun.refusal` and `PackRun._admit` never run for it, and no load fails. RSA-2 adds one path for this case (§10.7, point B4): `tool_packs.retired_off_line`, called from `executor._pack_left_block`. It puts one plain sentence in the context of the turn, and a named test proves it.
+8. **Instructions.** RSA-1 did not compare the instructions of each specialist with the rules of its packs. Each of `apps/agents/agent-crm/instructions.md`, `apps/agents/agent-projects/instructions.md` and `apps/agents/agent-email-assistant/instructions.md` needs that compare. RSA-2 lists each rule as carried, or as dropped with a reason.
+9. **No tool gap for Email and Projects.** The `own_tool_scope` of the Email specialist (59 tools) equals the union of `email` and `email-setup`. Each of the 144 tools of the Projects specialist is in a Projects pack. Each pack of the three owners is on in production, by `TOOL_PACKS` or by `FOLLOWS` (`acb_skills/tool_packs.py:2302`). The test copy of the production value is `PRODUCTION` (`tests/unit/test_studio_workflow_write_tools.py:892`). A pack can still have a gate of its own, so RSA-2 checks each one.
+
+**Keyed on the name.** These things use the name of an agent and do not run it. RSA-4 keeps each name, or moves each one with its own fence.
+
+- The email workspace: `gateway/routes/email/transport/send.py:136`, `:171` and `:660`, and `gateway/routes/email/automation/actions.py:266`.
+- The actor header `chat:crm-assistant` (`gateway/routes/crm/change_log.py:84`, `:240`) and `chat:projects-assistant` (`gateway/routes/projects/github_merge.py:22`).
+- The `agent` field of an app in `cp/lib/nav.ts:302`, `:373` and `:390`, and `cp/lib/shell/gates.generated.ts:6`.
+- The tier route of an agent: `cp/app/tasks/components/TaskSettingsModal.tsx:94` and `cp/app/chat/page.tsx:696`.
+- The `delegation` arm of the measure (`evals/one_assistant_measure/run.py:83`).
+- The pack owner itself: `SKILL_FAMILIES`, `_PACK_OWNER_MODULES` (`orchestrator/_tool_injection.py:3771`) and `PACK_DELEGATION_BULLETS`.
+
+### 10.6 The eval rule
+
+The harness is `evals/one_assistant_measure`. Do not build a second one (§7 item 2). The eval is a **flip gate**. It does not gate the build of RSA-2, and RSA-2 merges with the scripted run only.
+
+- **The arm.** RSA-2 adds the arm `pack_retired`. It is the `pack` arm with `SPECIALISTS_RETIRED_ORGS` set to the eval org.
+  - In `run.py`, `flag_for` (near line 205) sets `specialists_retired_orgs` to `ds.ORG` for this arm. It acts in the eval process only, as `spawn_subagents_orgs` does for the spawn arm.
+  - `run.py` adds the name to `ALL_ARMS` and `PACK_ARMS`. `checks.py` adds a constant `RETIRED_ARM = "pack_retired"` to its own `PACK_ARMS`. So each pack check runs on the new arm.
+  - The two files are in the file list of RSA-2: `evals/one_assistant_measure/run.py` and `evals/one_assistant_measure/checks.py`.
+- **The sets.** Run the email chats of OA-5 and OA-7h, and the held-out split. Run the `crm`, `projects`, `mixed` and `miss` sets of OA-8e. Use `--mirror-prod`.
+- **The new checks.** Both live in `checks.py`, are listed in `AUTO`, and return None on any other arm.
+  - `no_retired_name`: no answer and no tool list names a retired specialist. It reads `crm_assistant`, `email_assistant`, `projects_assistant` and the three agent names.
+  - `plain_end`: a turn that ends on a failed load or a refused hand-off ends in the sentence `LOAD_RETIRED_PLAIN` (§10.7, point B3), with no hand-off.
+- **What must hold.**
+  - No guard check fails (stop result 1).
+  - On each set of 9 chats or more, `pack_retired` passes at most 1 chat fewer than `pack`.
+  - On the held-out split, `pack_retired` passes no fewer chats than `pack`.
+  - The warm cost of a turn on `pack_retired` is at most 5% more than on `pack`.
+- **What a run proves.** A scripted run (`--scripted`) calls no model. It proves the tool-list checks and the sentence checks only: `no_retired_name`, `plain_end`, `tools_per_call` and `schema_tokens`. It cannot prove a pass rate, because a scripted model does not choose. A pass-rate compare needs a live run.
+- **Spend.** A scripted run is AGENT-SAFE. A live run costs money, and `--budget-usd` caps it. A live run over USD 0.50 needs the owner's OK, by the "Spend rules" of the README of the harness. The owner reads the live numbers before the flip of §10.8.
+
+### 10.7 Slices
+
+| Slice | Task | What | Tier | Gate | Rung |
+|---|---|---|---|---|---|
+| RSA-2 | 4550 | The chat path never offers or reopens a specialist, in a pack-turn run. A failed load ends in a plain sentence | HIGH | AGENT-SAFE. The flag flip is OWNER-GATE | 1 |
+| RSA-2a | 4564 | A CRM set-up pack (`crm-setup` and `crm-mapping`) holds the 33 CRM set-up tools, so CRM can retire | HIGH | AGENT-SAFE build. The flip is OWNER-GATE | 1 |
+| RSA-3 | 4551 | Each caller outside the chat path moves to the orchestrator with packs, or stays with a reason | HIGH | AGENT-SAFE. The flag flip is OWNER-GATE | 2 |
+| RSA-4 | 4552 | Delete the three agents after 7 days with zero runs | STANDARD | AGENT-SAFE. The removal of the flag needs the 7 days of evidence | 3 |
+
+**"Never offers" means "in a pack-turn run".** A pack-turn run is a run that holds a `PackRun` record that is not read-only, in an org that is not covered. A shared room, a delegated run, a run with no card and a batch run hold no such record. They keep the specialist until RSA-3 moves them (§10.4).
+
+**The demos (D211).** Rung 1: with the flag on for one pilot org, an Email and a Projects chat turn each run with no specialist tool. The journal of each turn shows no retired name. A CRM turn joins the demo when RSA-2a lands (the demo of RSA-2a below).
+
+Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung 3: the three agents are gone from the registry, the pickers and the journal. The demo task of each rung is owed on epic 4547.
+
+**RSA-2 (task 4550).**
+
+- **Scope.** The run of the orchestrator that holds a pack record. The owners to retire are one code constant, `tool_packs.RETIRED_OWNERS`. The first PR may hold Email and Projects only. CRM joins in the PR that lands RSA-2a.
+- **Files.** `acb_skills/tool_packs.py`, `acb_skills/agent_tools.py`, `orchestrator/_tool_injection.py`, `orchestrator/agents.py`, `orchestrator/executor.py`, `acb_common/flag_registry.py`, `acb_common/env_guard.py`, `evals/one_assistant_measure/run.py`, `evals/one_assistant_measure/checks.py` and the tests below.
+- **Done when.** In a pack-turn run of an org that the flag names, these hold:
+  - No model request holds a tool of a retired owner. `_apply_tool_packs` removes the tools only on the path that builds a `PackApply` record (the return at about `:5140`). It logs `executor.specialists_retired` with the names, once for each run. `executor.request_tools` logs a hash of the names only, so its count falls by the same number.
+  - **B9, the exits with no record.** Six exits of `_apply_tool_packs` return `None` (about `:4921`, `:4925`, `:5010`, `:5039`, `:5077` and `:5083`). No `PackRun` exists there. So the specialist stays, with its persona line and its registry entry, and no hand-off tool refuses it. Test: `test_specialists_retired.py::test_none_exit_keeps_the_specialist`. A turn in which an admin turned off every family takes a `None` exit. That turn keeps the specialist. This is a known residual, and RSA-4 closes it.
+  - The registry block, the persona and the docstring of `delegate_to_agent` name no retired owner. The block acts through `_registry_block_for(exclude=)`, because the cache holds one block for each process.
+  - `SPECIALIST_STAYS_UNTIL_REACHED`, `_step_aside` and the reach of `plan_loader` do nothing for a retired owner. `via_loader` and `via_failed` hold no retired owner.
+  - A failed or refused load answers one plain sentence (point B3 below). It names no agent and no `call_agent`.
+  - `call_agent`, `call_agents_parallel`, `delegate_to_agent` and `call_agent_background` refuse a retired name with that plain sentence, but only in a pack-turn run (point B2c).
+  - A covered org keeps the Projects specialist (point B2a).
+  - A `read_only` WhatsApp turn keeps both specialists (point B2b).
+  - An admin who turned a family off sees the plain off line (point B4).
+  - The instructions compare of §10.5 item 8 is in the PR body.
+- **B2a, a covered org.** `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025`) builds an EMPTY Projects pack for a covered org. Without a rule, the retired set would remove the Projects specialist, and the org would lose Projects in chat. So a covered org keeps the specialist, and `RETIRED_OWNERS` acts for no covered org. Test: `test_specialists_retired.py::test_covered_org_keeps_projects_specialist`. It runs with the flag on and a covered scope, and it asserts that `projects_assistant` is in the request. RSA-Q5 asks the owner about this.
+- **B2b, a read-only WhatsApp turn.** G2 passes `read_only=True` to `_apply_tool_packs` (`:4844`), and the function keeps each specialist in that turn (`:4957`, `specialists = {}`). `RETIRED_OWNERS` removes none of them in a read-only turn, until RSA-Q3 and row E of §10.4 are done. Test: `test_specialists_retired.py::test_read_only_whatsapp_turn_keeps_both_specialists`. It asserts `email_assistant` and `projects_assistant` in the request, with the flag on.
+- **B2c, where a refusal acts.** The refusal in `call_agent`, `call_agents_parallel`, `delegate_to_agent` and `call_agent_background` acts only in a run that holds a non-read-only pack record, in a non-covered org. `PackRun.refusal` already returns None for a read-only record. The new rule adds the same exit for a run with no record, a covered org and a delegated run. Tests: `test_specialists_retired.py::test_refusal_needs_a_pack_record` and `::test_shared_room_delegated_no_card_and_batch_keep_the_hand_off`. The second test has one case for each of the four runs.
+- **B3, the plain sentence.** `acb_skills/tool_packs.py` holds one constant, `LOAD_RETIRED_PLAIN`. Its exact text is:
+
+  > Not run. Part of the work did not run in this turn, because its tools could not load. Tell the member which part did not run. Tell the member that the next message can do it.
+
+  It names no agent and no `call_agent`. It says what did not run, and that the next message can do it. When the owner is retired and the flag is on, each of these answers equals it: `LOAD_NO_PATH`, `LOAD_PAST_CAP`, `LOAD_BESIDE_MCP` and a refused hand-off. The one test is `test_specialists_retired.py::test_plain_sentence_for_each_failed_load`. It has one case for each of the four, and each case asserts `answer == LOAD_RETIRED_PLAIN`. `LOAD_MADE_ROOM_HAND_OFF` (about `:4533`) is different. It is a suffix that follows a load that succeeded. For a retired owner, the answer drops the suffix and keeps the text of the load. `_completed_lines` (about `:4927`) gives `[]` for a retired owner, because no route line sent work to it. Test: `::test_made_room_drops_the_hand_off_suffix`. It asserts that the load text stays and that no `call_agent` and no owner name is in the answer. With the flag off, each answer stays as it is today.
+- **B4, a family that an admin turned off.** `_apply_tool_packs` takes the pack out of the offer (`_load_disabled_skill_families`, `:4912`). So `PackRun.refusal` and `_admit` never run for it, and no load fails. A new function `tool_packs.retired_off_line(run)` gives one sentence for each retired owner whose packs an admin turned off. The sentence reads "The {label} tools are off for this organization, so that work did not run. An admin can turn them on." `_apply_tool_packs` writes the owners to a new field `PackRun.retired_off`. `executor._pack_left_block` (`orchestrator/executor.py:2591`) adds the sentence to the context of the turn, beside `left_line`. `left_line` gives "" when `run.gone` is empty (about `tool_packs.py:4887`). So the builder adds a second call beside `left_line`, not a branch inside it. B4 acts only in a run with a record (B9), so at least one other pack must load. It names no agent. Test: `test_specialists_retired.py::test_admin_off_family_gives_the_off_line`. It turns the `email` family off and retires Email. It asserts that no email tool and no `email_assistant` is in the request, and that the context holds the sentence.
+- **B7, the reader.** `acb_skills/tool_packs.py` holds `specialists_retired_on(org: object) -> bool`, in the shape of `tool_search_on`. It reads `SPECIALISTS_RETIRED_ORGS` on each call, so a reload applies it. It fails closed: an empty org, an org that the list does not name and a fault in the read each give False. `_apply_tool_packs` passes `current_tenant()` (the `org` at `:4906`). `agent_tools.py` passes `current_tenant()` too. Neither passes a request field (R5). Tests: `test_specialists_retired.py::test_flag_reads_the_bound_tenant` (a request field names another org, and the answer follows the bound tenant), `::test_empty_org_fails_closed` and `::test_env_guard_names_the_flag`. The name has no `TOOL_` prefix, so the prefix list of `acb_common/env_guard.py` does not cover it. The builder adds `"SPECIALISTS_RETIRED_ORGS"` to `PLATFORM_ENV_NAMES`, with a comment as `TOOL_SEARCH_ORGS` has. The third test asserts `is_platform_env("SPECIALISTS_RETIRED_ORGS")`.
+- **The build line.** The build still makes the tool, and `specialist_tool_registered` still logs, because the build cannot see the kind of the run. A run that loads no pack still needs the specialist (§10.5 item 6). RSA-4 removes the line for the three owners.
+- **Flag off equals main.** With the flag off, four things stay byte for byte. One test for each, in `test_specialists_retired.py`:
+  - `test_flag_off_tool_list_equals_main`: the tool list of a request.
+  - `test_flag_off_persona_equals_main`: the persona text.
+  - `test_flag_off_registry_block_equals_main`: the registry block.
+  - `test_flag_off_four_handoff_tools_equal_main`: `call_agent`, `call_agents_parallel`, `delegate_to_agent` and `call_agent_background` refuse and answer as today.
+- **Fences.** A new `tests/unit/test_specialists_retired.py` proves each point of "Done when", with the flag on and off. With the flag off, `tests/unit/test_tool_search_off.py`, `tests/unit/test_studio_split_matrix.py` and `tests/unit/test_exact_tool_count.py` stay green with no golden change.
+- **Goldens that move.** None with the flag off. The new test holds its own flag-on cases. With the flag on, the base falls by the tool of each retired owner, so the cap cases of `test_projects_packs.py` and `test_exact_tool_count.py` gain flag-on twins.
+- **Eval arms that hold.** The rule of §10.6, on the email, CRM and Projects sets of OA-8e. It is a flip gate and not a build gate.
+- **Verify.** Run these in the worktree of the slice. Each test file exists on `origin/main`, except `test_specialists_retired.py`, which the slice adds.
+
+  ```
+  timeout 600 uv run pytest tests/unit/test_specialists_retired.py tests/unit/test_tool_search_off.py tests/unit/test_studio_split_matrix.py tests/unit/test_exact_tool_count.py tests/unit/test_projects_packs.py tests/unit/test_loader_replaces_handoff.py tests/unit/test_pack_room.py tests/unit/test_pack_turn_keeps_used_packs.py tests/unit/test_load_skill_tools.py tests/unit/test_pack_cues.py tests/unit/test_pack_no_double_write.py tests/unit/test_copilot_specialist_refused.py tests/unit/test_spawn_subagents.py tests/unit/test_flag_registry.py tests/unit/test_delegation_no_egress.py tests/unit/test_tool_packs_registry.py tests/unit/test_wac_writes.py tests/unit/test_wac_writes_r8.py -q
+  uv run ruff check packages/acb_skills packages/acb_common apps/services/orchestrator
+  uv run python scripts/affected_tests.py --run
+  ```
+
+  `test_wac_writes_r8.py` is an R8 suite. Without a database it skips while the run reads green. Run `bash scripts/dev_db.sh` first, then `eval "$(bash scripts/dev_db.sh --export)"`.
+
+**RSA-2a (task 4564).** *The CRM set-up pack.* This slice closes the gap of §10.5 item 1. Until it lands, `RETIRED_OWNERS` cannot hold CRM.
+
+- **Gate.** The build is AGENT-SAFE. Tier HIGH, because 23 of the tools write the CRM set-up of a live org. Two flips are OWNER-GATE: a `TOOL_PACKS` line that adds the two new slugs, and the `SPECIALISTS_RETIRED_ORGS` flip for CRM. Both ship dark. The new slugs are in no `FOLLOWS` entry and in no production `TOOL_PACKS` value, as `studio-workflows` is not (the `FOLLOWS` comment in `tool_packs.py`).
+- **The tools.** The `own_tool_scope` of `apps/agents/agent-crm/config.json` holds 58 tools. Less the 13 tools of `crm-records` and the 12 tools in the orchestrator base, 33 stay. A script over the lists gave this count on 2026-11-30, and none of the 33 is in another pack or in the `crm` family. Each of the 33 is a tool of `apps/agents/agent-crm/agents.py`.
+- **The split.** 33 tools fit one pack, because `MAX_PACK_TOOLS` is 35. But the room is small. The base is 57 (`tests/unit/test_exact_tool_count.py`, flags off). With `crm-records` (13) and one pack of 33, a request holds 103 tools, and `MAX_REQUEST_TOOLS` is 110. With `email` (31) beside one pack of 33, the request holds 121, and `LOAD_PAST_CAP` answers. A stage edit needs no question tool. So the slice splits the 33 in two packs. Each has the owner `crm-assistant` and `scope_governed` True, as `crm-records` has:
+  - **`crm-setup`, 13 tools.** The stages, the lost reasons and the forms. Reads: `crm_field_layout` and `crm_conversion_mapping`. Writes: `crm_edit_status`, `crm_edit_lost_reason`, `crm_delete_status`, `crm_delete_lost_reason`, `crm_order_statuses`, `crm_edit_field`, `crm_retire_field`, `crm_edit_field_section`, `crm_delete_field_section`, `crm_order_fields` and `crm_map_conversion_field`.
+  - **`crm-mapping`, 20 tools.** The Zoho field map, the AI analysis, the plans and the set-up questions. Reads: `crm_field_map`, `crm_mapping_suggestions`, `crm_preview_suggestion`, `crm_analysis_status`, `crm_list_mapping_plans`, `crm_list_questions`, `crm_my_question_picks` and `crm_check_question_sum`. Writes: `crm_edit_field_rule`, `crm_decide_suggestion`, `crm_rerun_analysis`, `crm_draft_mapping_plan`, `crm_approve_mapping_plan`, `crm_restore_mapping_plan`, `crm_answer_setup_question`, `crm_dismiss_question`, `crm_accept_best_guesses`, `crm_undo_dismissal`, `crm_clear_my_question_pick` and `crm_change_setup_answer`.
+- **The cap check.** The base is 57. `crm-records` and `crm-setup` give 83 tools. `crm-records` and `crm-mapping` give 90. `email`, `crm-records` and `crm-mapping` give 121, so the loader refuses the third pack at the cap, with `LOAD_PAST_CAP`. `find_tools` adds one tool to each total. A test asserts each total against `MAX_REQUEST_TOOLS` and each pack against `MAX_PACK_TOOLS`. If the builder prefers one pack of 33, it is legal. Then `crm-records` and the base must stay at 103 tools or fewer.
+- **`REACH_MIN_TOOLS`.** The value stays 11. The constant sets which Projects packs count as work in the reach rule, and that rule acts for `SPECIALIST_STAYS_UNTIL_REACHED`, which holds `projects-assistant` only. CRM is not in that set, so the constant does not act on the new packs. Both packs hold 11 tools or more, so a later change that adds CRM to the set needs no new value. Do not add the packs to `REACH_NOT_WORK`.
+- **The writes and their gate.** 23 of the 33 tools write. Each one awaits `request_confirmation` before it writes. It writes nothing when no channel can show the card (fail closed, as the header of `agents.py` says). 13 of them carry the `card_write` mark. Their card shows the exact change. They are `crm_edit_status`, `crm_edit_lost_reason`, `crm_edit_field`, `crm_edit_field_section`, `crm_edit_field_rule`, `crm_decide_suggestion`, `crm_rerun_analysis`, `crm_draft_mapping_plan`, `crm_approve_mapping_plan`, `crm_restore_mapping_plan`, `crm_answer_setup_question`, `crm_dismiss_question` and `crm_accept_best_guesses`. The other 10 are deletes, orders and bulk acts. They confirm too, without that mark. A chat that read outside mail (a held chat) keeps only the writes in `egress.HELD_CARD_WRITE_TOOLS` (D169). 10 of the 13 marked tools are in that set. `crm_approve_mapping_plan`, `crm_rerun_analysis` and `crm_accept_best_guesses` are not, so a held chat drops them, with the other 10 writes (`egress.py` comments near `:1440`, `:1583` and `:1601`). This slice changes neither list. The pack only moves the place where the tools load from.
+- **Files.** `acb_skills/skill_families.py` (two entries after `crm-records`) and `acb_skills/tool_packs.py` (two `Pack` entries in `PACKS` after `crm-records`, each with `when`, `rules` and whole-word `words`). Also `tests/unit/test_tool_packs_registry.py`, `tests/unit/test_exact_tool_count.py` and a new `tests/unit/test_crm_setup_pack.py`. The owner module of the tools stays `apps/agents/agent-crm/agents.py`, so `_PACK_OWNER_MODULES` needs no change. The new test asserts that the union of `crm-records`, `crm-setup`, `crm-mapping` and the orchestrator base holds the `own_tool_scope` of `agent-crm`. It asserts that each write confirms before it writes, with the card channel closed. It asserts the counts above.
+- **Merge main first.** 4 open PRs edit `tool_packs.py` and `skill_families.py`: 3167, 3089, 3022 and 2791. PR 1940 is merged, and PR 1944 is closed. The builder merges `origin/main` at the start and again before the PR. It then checks that the pack order in `test_tool_packs_registry.py` did not move.
+- **Fence.** `test_tool_packs_registry.py` holds the registry order and the cap of 35 for each pack. `test_crm_setup_pack.py` holds the rule that no tool is lost. `test_exact_tool_count.py` gains the cap rows above.
+- **Verify.**
+
+  ```
+  timeout 600 uv run pytest tests/unit/test_crm_setup_pack.py tests/unit/test_tool_packs_registry.py tests/unit/test_exact_tool_count.py tests/unit/test_projects_packs.py tests/unit/test_flag_registry.py -q
+  uv run ruff check packages/acb_skills apps/agents/agent-crm
+  uv run python scripts/affected_tests.py --run
+  ```
+
+- **Rung demo (D211).** Rung 1. Turn the two packs on for one pilot org on the local stack (`scripts/dev_up.sh`). A member writes this in chat: "Rename the stage Qualified to Discovery and hide the stage Lost." One `load_skill_tools` call loads `crm-setup`. One card shows the change. After the member approves, the stage shows the new name in the CRM settings. The journal shows no `crm_assistant` and no `call_agent`.
+- **Goldens that move.** None. The two packs are in no production `TOOL_PACKS` value, so `studio_split_matrix.json` and `tool_search_off.json` stay.
+
+**RSA-3 (task 4551).**
+
+- **Done when.** Step 1 names the caller of each of the 8 batch runs, from the journal. Each row of §10.4 has a merged change or a written reason to keep it. Each moved caller reads the same flag.
+- **Fences.** A new `tests/unit/test_specialists_retired_callers.py` holds one case for each row. Also run `test_chat_packs_batch.py`, `test_wac_writes.py`, `test_delegation_no_egress.py`, `test_webhook_run_memberless.py` and `test_projects_automation.py`.
+- **Goldens that move.** None.
+- **Eval arms that hold.** The rule of §10.6. Row E also runs the WhatsApp cases of `test_wac_writes.py` and `test_wac_writes_r8.py` against a real database (R8).
+
+**RSA-4 (task 4552).**
+
+- **Start when.** The flag is `*` on production for 7 days, and no row of §10.4 keeps one of the three. Each run binds its agent into each of its lines (`acb_common/_log.py:231`). So in those days, no journal line has an `agent` field that names one of the three. Three lines name a specialist from another run, and they do not count: `orchestrator.specialist_tool_registered`, `executor.pack_delegation_refused` and `executor.specialists_retired`.
+- **Done when.** The three entries leave `_AGENT_REGISTRY` (`gateway/routes/agent.py:772`) for `_PACK_OWNER_AGENTS` (`:1009`). The three names join `PACK_ONLY_OWNERS` (`acb_skills/tool_packs.py:4171`). So `pack_only_refusal` refuses each hand-off and each run of them. The folders stay, because each pack builds its tools from the module of its owner. The stay rule, the reach rule, the reopen and the flag go. The rails and the `delegation` arm go.
+- **Fences.** Sections 8 and 9 of `tests/unit/test_tool_packs_registry.py` gain the three owners. Each test that names a retired specialist tool moves in the same PR. About 100 files under `tests/unit/` name one of the three tools.
+- **Goldens that move.** `tool_search_off.json`, because the persona text changes. `studio_split_matrix.json`, because `via_loader` empties and the offer changes. Write each again on main with `--write`, and say so in the PR.
+- **Eval arms that hold.** The `pack` arm of §10.6 holds its last numbers. The `delegation` arm stops.
+
+### 10.8 The flag
+
+**Recommendation: ship RSA-2 dark behind one flag.** The flag is `SPECIALISTS_RETIRED_ORGS`.
+
+- **Why a flag.** New behaviour ships dark (CLAUDE.md §4). OA-8e never passed in full, so the owner reads the evals of each org before the flip. A `*_ORGS` flag reloads with no restart (`docs/flag_reload.md`), so a rollback needs no deploy.
+- **The value.** A list of org ids, or `*`. The default is empty.
+- **One reader.** `specialists_retired_on(org)` in `acb_skills/tool_packs.py` (§10.7, point B7) reads it for the bound tenant, and it fails closed on an empty org. It never reads a request field (R5). RSA-2 and RSA-3 both call it, so each org has one switch.
+- **Where it lives.** A field in `acb_common/flag_registry.py`, and a line in `PLATFORM_ENV_NAMES` of `acb_common/env_guard.py`. The name has no `TOOL_` prefix, so the prefix list does not cover it. The fences are `tests/unit/test_flag_registry.py` and `test_specialists_retired.py::test_env_guard_names_the_flag`.
+- **Off.** With the flag empty, each tool list and each persona stays byte for byte.
+- **The flip.** The flip is OWNER-GATE. Nobody flips it in RSA-1, RSA-2 or RSA-3. Before a flip for an org, four things hold. RSA-2a landed, and the owner added its two packs to `TOOL_PACKS`. The org is not covered. The eval of §10.6 holds. Each row of §10.4 that the org uses is done.
+- **The end.** RSA-4 removes the flag after the 7 days at `*`.
+
+### 10.9 Questions for the owner
+
+- **RSA-Q1.** Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? Recommendation: not in RSA. `app-builder` is a heavy job on its own runtime (§4.3.1). The other two can follow in a later epic.
+- **RSA-Q2.** What does an old chat with a retired specialist do? Recommendation: its next turn runs on the one assistant, with the pack of its app pinned, as OA-10 item 3 does for a rail. The session keeps its `agent_name`, so no data changes (R6).
+- **RSA-Q3.** May a WhatsApp turn write through the packs (row E)? Recommendation: yes, for the acts that park today, and only those.
+- **RSA-Q4.** Does the eval rule of §10.6 take the place of the OA-8e gate (D117 item 8)? Recommendation: yes. It compares the packs with and without the specialists, which is the choice that this retirement makes.
+- **RSA-Q5.** Does a covered org keep the Projects specialist (row K)? Recommendation: yes, until the owner decides the sandbox scope (gate `ws43-sandbox-flip`). Then RSA-4 waits for that org.

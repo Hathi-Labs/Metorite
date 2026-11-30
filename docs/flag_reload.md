@@ -45,6 +45,19 @@ default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
 The policy store does not read it until SW-46 (`agent_policies.FLAGS_NOT_YET`).
 A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
+with a process spawn whose `env=` is off the allowlist (task 691,
+`box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the
+wrappers that the auto-sync of the loader wrote. Each other function stays as
+it is, and the gate logs `loader.wrapper_would_refuse` with the path, the
+function, the line and the reason.
+
+`enforce` upgrades each known shape and turns off each other function. A
+module-level spawn that no edit fits then fails the load. It is not a
+`*_ORGS` or `*_MODES` key, so set the value in the env file of the gateway and
+restart the unit. A flip to `enforce` is the grant `enforcement-flip`, after
+the owner has read the shadow lines.
+
 `AGENT_LENSES_ORGS` opens the new Agents view of Projects
 (`agent_coordination.md` §5.12, AMR-1). For each listed org, the Agents canvas
 draws the Board, Graph and List lenses, and a phone gets one level per screen.
@@ -649,6 +662,14 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GITHUB_WRITEBACK_ORGS` lets Metorite post one comment at each step of a
+GitHub issue, and close the issue at Live (`software_factory.md` §4.3, SF-8a).
+Empty is off, the default. Its one reader is
+`gateway.github_writeback.writeback_org_listed`. The org must also pass
+`GITHUB_APP_ORGS`, and the repo must opt in. Off, nothing queues a job, and the
+handler of `github.writeback` sends nothing. A reload applies a change. The
+flip is owner-only (`enforcement-flip`), because it writes to a third party.
+
 `GRAPH_CONNECTION_ORGS` turns the Zoho Books customers of each listed org
 into graph nodes (`knowledge_graph.md` §9, KG-20). Each night one job reads the
 customers through `org_read`, and writes `books_customer` edges that hold ids
@@ -852,6 +873,21 @@ needs `TASK_VECTORS_ORGS`.
 Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
+the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
+names the app loads the pack of its skill and the record tools that it needs.
+`*` lists every org, and the default is empty, so no turn reads an app skill.
+Its one reader is `gateway.routes.studio.flags.app_skills_allowed`, and each
+turn of a member with Studio asks it once. The read also needs `STUDIO_ORGS` and the tool pack
+switches. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
+The flip of `STUDIO_APP_SKILLS_ORGS` also needs `APP_REQUESTS_ORGS` and
+`AGENT_ACCESS_ENABLED`. With either off, `_drop_studio_writes_unless_requests`
+drops `studio_record_create`. Then each of the five create-only templates fails
+with `tool_absent` and gives no pack. They are `expense_claims`, `hiring`,
+`purchase_requests`, `spares` and `support_desk`.
 
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves

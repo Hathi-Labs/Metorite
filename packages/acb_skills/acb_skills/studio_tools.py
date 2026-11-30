@@ -2242,15 +2242,18 @@ def _shown(value: Any) -> str:
     return _shown_count(value)[0]
 
 
-def _hidden_rows(counts: list[tuple[str, int]]) -> list[tuple[str, str]]:
+_HIDDEN_TAIL = "They are saved. Remove them in Studio."
+
+
+def _hidden_rows(counts: list[tuple[str, int]],
+                 tail: str = _HIDDEN_TAIL) -> list[tuple[str, str]]:
     """One short row that counts the hidden characters of each text, or none.
     The card drops them, and the store keeps them, so the card says both
-    (review round 3). A short row is never cut."""
+    (review round 3). A short row is never cut. *tail* ends the row."""
     parts = [f"{n} in the {field}" for field, n in counts if n]
     if not parts:
         return []
-    return [("hidden", f"Hidden characters: {', '.join(parts)}. They are saved. "
-                       "Remove them in Studio.")]
+    return [("hidden", f"Hidden characters: {', '.join(parts)}. {tail}")]
 
 
 def _smuggled(texts: list[tuple[str, Any]]) -> list[str]:
@@ -8615,6 +8618,15 @@ _VIEW_SHARED_SPEC = ("Who reads the spec: every member who opens this app reads 
                      "read.")
 _VIEW_UNSHARED_SPEC = ("Who reads the spec: the view will be private, so only you read its name "
                        "and filter.")
+#: Task 4393: a delete publishes nothing, so its card says so.
+_VIEW_DELETED_SPEC = ("Who reads the spec: no member after the delete. The view, its name and "
+                      "its filter go.")
+#: Task 4393: a delete or an unshare that changes no name and no spec only takes
+#: a value away from the members. So the card names such a value in these words,
+#: and the act goes on after approved. Every other write refuses (fail-closed).
+_VIEW_VALUE_LONG_SHOWN = "(a value that is too long to show on the card)"
+_VIEW_VALUE_HIDDEN_SHOWN = "(a value with hidden characters that the card does not show)"
+_VIEW_HIDDEN_GONE = "They go with the view."
 
 
 def _spec_leaves(value: Any) -> list[str]:
@@ -8640,14 +8652,33 @@ def _view_value_text(value: Any) -> str:
         value, ensure_ascii=False, separators=(",", ":"), default=repr)
 
 
-def _view_spec_rows(spec: Any, private_after: bool = False) -> list[tuple[str, str]]:
+def _view_value_shown(raw: Any, removal: bool) -> tuple[str, int]:
+    """One filter value for the card, and its count of hidden characters. A
+    value over :data:`MAX_VIEW_CARD_VALUE` raises :class:`_Refused`. For a
+    *removal* (:func:`_view_removal`), such a value, or one with a character of
+    :data:`_SMUGGLE_BLOCKS`, shows as words, and never raw (task 4393)."""
+    text = _view_value_text(raw)
+    if removal and _smuggled([("value", text)]):
+        return _VIEW_VALUE_HIDDEN_SHOWN, 0
+    value, hidden = _shown_count(text)
+    if len(value) <= MAX_VIEW_CARD_VALUE + 2:
+        return value, hidden
+    if removal:
+        return _VIEW_VALUE_LONG_SHOWN, 0
+    raise _Refused(_VIEW_VALUE_TOO_LONG)
+
+
+def _view_spec_rows(spec: Any, private_after: bool = False, *, deleted: bool = False,
+                    removal: bool = False) -> list[tuple[str, str]]:
     """The rows of a spec that EVERY member of the app reads (a shared view):
     each condition as ``«field» op «value»``, the sort, the layout and the
     columns, and one line that says who reads them (*private_after*: an unshare,
-    so only the owner reads them after it). The value shows whole
-    (:func:`_shown_count`) and hidden characters are counted. Raise
-    :class:`_Refused` for a value over :data:`MAX_VIEW_CARD_VALUE`."""
-    who = _VIEW_UNSHARED_SPEC if private_after else _VIEW_SHARED_SPEC
+    so only the owner reads them after it. *deleted*: a delete, so no member
+    reads them after it). The value shows whole (:func:`_shown_count`) and
+    hidden characters are counted. :func:`_view_value_shown` decides a value
+    that is too long, by *removal*."""
+    who = (_VIEW_DELETED_SPEC if deleted
+           else _VIEW_UNSHARED_SPEC if private_after else _VIEW_SHARED_SPEC)
     if not isinstance(spec, dict) or not spec:
         return [("spec", "Spec: no filter, no sort, the default layout and columns."),
                 ("spec", who)]
@@ -8658,9 +8689,7 @@ def _view_spec_rows(spec: Any, private_after: bool = False) -> list[tuple[str, s
         field, in_field = _shown_count(cond.get("field"))
         line = f"Filter {i + 1}: {field} {_clip(_visible(cond.get('op')), 12)}"
         if "value" in cond:
-            value, in_value = _shown_count(_view_value_text(cond["value"]))
-            if len(value) > MAX_VIEW_CARD_VALUE + 2:
-                raise _Refused(_VIEW_VALUE_TOO_LONG)
+            value, in_value = _view_value_shown(cond["value"], removal)
             line += f" {value}"
             counts["filter value"] += in_value
         counts["filter field"] += in_field
@@ -8676,27 +8705,30 @@ def _view_spec_rows(spec: Any, private_after: bool = False) -> list[tuple[str, s
         shown = [_shown_count(c) for c in spec["columns"]]
         counts["columns"] = sum(n for _, n in shown)
         rows.append(("columns", "Columns: " + " ".join(t for t, _ in shown)))
-    return [*rows, *_hidden_rows(list(counts.items()))]
+    tail = _VIEW_HIDDEN_GONE if deleted else _HIDDEN_TAIL
+    return [*rows, *_hidden_rows(list(counts.items()), tail)]
 
 
 def _view_card_rows(
     act: str, obj: str, name: Any, shared_after: bool, current: dict[str, Any] | None,
-    body: dict[str, Any], shared_touch: bool = False,
+    body: dict[str, Any], shared_touch: bool = False, removal: bool = False,
 ) -> list[tuple[str, str]]:
     """The rows of the card: the view, the object, who reads it, and what
     changes. The name shows inside « » and a hidden character is counted.
     A write that touches a shared view (*shared_touch*: it was shared, or it is
     after) shows the spec whole through :func:`_view_spec_rows`, because every
-    member reads it. That is the spec of the body, else the CURRENT spec."""
+    member reads it. That is the spec of the body, else the CURRENT spec.
+    *removal* is :func:`_view_removal`."""
     shown, hidden = _shown_count(name)
+    tail = _VIEW_HIDDEN_GONE if act == "delete" else _HIDDEN_TAIL
     rows: list[tuple[str, str]] = [("view", f"View: {shown}"), ("object", f"Object: {obj}"),
-                                   *_hidden_rows([("name", hidden)])]
+                                   *_hidden_rows([("name", hidden)], tail)]
     was = current.get("shared") is True if current else False
     now_spec = body["spec"] if "spec" in body else (current or {}).get("spec")
     if act == "delete":
         rows.append(("who", _VIEW_WHO[was]))
         if shared_touch:
-            rows += _view_spec_rows(now_spec)
+            rows += _view_spec_rows(now_spec, deleted=True, removal=removal)
         return rows
     if act == "save":
         rows.append(("who", _VIEW_WHO[shared_after]))
@@ -8710,7 +8742,8 @@ def _view_card_rows(
         new, new_hidden = _shown_count(body["name"])
         rows += [("rename", f"New name: {new}"), *_hidden_rows([("new name", new_hidden)])]
     if shared_touch:
-        rows += _view_spec_rows(now_spec, private_after=was and not shared_after)
+        rows += _view_spec_rows(now_spec, private_after=was and not shared_after,
+                                removal=removal)
     elif "spec" in body:
         rows.append(("spec", _view_spec_line(body["spec"])))
     if "position" in body:
@@ -8805,22 +8838,37 @@ def _view_done(act: str, reply: _Reply, asked: dict[str, Any]) -> dict[str, Any]
                    note=frame.note(_VIEW_DONE[act] + " The block holds the name."))
 
 
+def _view_removal(act: str, body: dict[str, Any], current: dict[str, Any] | None) -> bool:
+    """True for a delete, and for an unshare that sends no name and no spec
+    (task 4393). Such a write only takes the name and the values away from the
+    members, and publishes no text. So a held chat does not refuse its hidden
+    characters, and a long value does not stop its card."""
+    if act == "delete":
+        return True
+    was = bool(current and current.get("shared") is True)
+    return (act == "update" and was and body.get("shared") is False
+            and not {"name", "spec"} & body.keys())
+
+
 async def _view_ask(
     act: str, obj: str, body: dict[str, Any], current: dict[str, Any] | None, touch: bool,
 ) -> dict[str, Any] | str:
     """Show the ONE card of a write and wait. The decision ``approved``, or the
     result that ends the call: a smuggle refusal, a card that does not fit, or
-    any other decision."""
+    any other decision. A removal (:func:`_view_removal`) gets no smuggle
+    refusal, and its card shows each hidden character as a count or as words."""
     was = bool(current and current.get("shared") is True)
     after = body.get("shared", was)
     name = body.get("name") if act == "save" else (current or {}).get("name")
     shown_spec = body["spec"] if "spec" in body else (current or {}).get("spec")
-    held = await _smuggle_refusal([("name", name), ("new name", body.get("name")),
-                                   *(_view_spec_texts(shown_spec) if touch else [])])
-    if held is not None:
-        return held
+    removal = _view_removal(act, body, current)
+    if not removal:
+        held = await _smuggle_refusal([("name", name), ("new name", body.get("name")),
+                                       *(_view_spec_texts(shown_spec) if touch else [])])
+        if held is not None:
+            return held
     try:
-        rows = _view_card_rows(act, obj, name, after, current, body, touch)
+        rows = _view_card_rows(act, obj, name, after, current, body, touch, removal)
         context = await _card(
             _VIEW_SHARE_NOTE if (after and not was) else _VIEW_NOTE[act], rows, _VIEW_WONT_FIT)
     except _Refused as exc:
@@ -8847,10 +8895,9 @@ async def _view_write(
         current = _view_find(first, vid)
         if current is None:
             return _refusal(_VIEW_GONE)
-        if current.get("shared") is True and current.get("mine") is not True:
-            return _view_viewer()
     was = bool(current and current.get("shared") is True)
-    # A share, an unshare, or a write of a shared view: only the package owner.
+    # A share, an unshare, or a write of a shared view: only the package owner,
+    # whoever saved the view (``mine``). The route checks the package owner too.
     touch = bool(was or body.get("shared", was))
     if touch:
         refused = await _view_owner_problem(pid)
