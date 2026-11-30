@@ -9,8 +9,9 @@ reads of the module, and they answer from the case. A recorder takes the
 place of ``decide_features.ask``. It runs the REAL ``build`` and the REAL
 ``read`` of the call on a ``Decision`` that it makes from the scripted
 answer. So ``decide_skip``, ``build_request``, ``read_decision``,
-``parse_verdict``, ``rung_zero`` and ``settle`` all run. It calls no model,
-no Router and no database, and it is free.
+``parse_verdict``, ``rung_zero`` and ``settle`` all run. Each candidate goes
+through ``Candidate.of`` as an SF-2 row. It calls no model, no Router, no
+embed door and no database, and it is free.
 
 ``--live`` asks the decide tier through the real ``decide_features.ask``,
 one call for each case that is not an exact key, as ``--member``. It needs
@@ -65,15 +66,25 @@ def _uid(*parts: str) -> str:
     return str(uuid.uuid5(_NS, ":".join(parts)))
 
 
+def _candidate(cid: str, c: dict[str, Any]) -> v.Candidate:
+    """One case candidate as an SF-2 row, read by the real ``Candidate.of``."""
+    got = v.Candidate.of({
+        "task_id": _uid(cid, c["key"]), "number": c["number"], "title": c["title"],
+        "project": {"id": _uid("project", c["project"]), "name": c["project"]},
+        "status": {"id": _uid("status", c["status"]), "name": c["status"],
+                   "category": "todo"},
+        "reporters": c.get("reporters", 1), "match": c["match"], "score": 0.9})
+    if got is None:
+        raise ValueError(f"case {cid}: candidate {c['key']} is not an SF-2 row")
+    return got
+
+
 class World:
     """The ids of one case, and the way back from an id to a key."""
 
     def __init__(self, data: dict[str, Any], case: dict[str, Any]) -> None:
         cid = str(case["id"])
-        self.cands = [v.Candidate(task_id=_uid(cid, c["key"]), number=c["number"],
-                                  title=c["title"], project=c["project"], status=c["status"],
-                                  match=c["match"], score=0.9)
-                      for c in case.get("candidates") or []]
+        self.cands = [_candidate(cid, c) for c in case.get("candidates") or []]
         self.projects = {_uid("p", k): name for k, name in data["projects"].items()}
         self.epics = [v.Epic(_uid("e", e["key"]), e["title"], v.rung_of_tags(e["tags"]))
                       for e in data["epics"]]
@@ -153,6 +164,10 @@ def framed(state: dict[str, Any], item: str) -> bool:
     return not any(MARKER_LINE_RE.match(line) for line in inner) and bool(item.strip())
 
 
+async def _no_vector(org: str | None, user: Any, words: str) -> None:
+    """The finder is a stand-in, so the eval sends no embed call."""
+
+
 async def run_case(data: dict[str, Any], case: dict[str, Any], ask: Any = None,
                    member: str = SCRIPTED_MEMBER) -> checkers.CaseResult:
     """One case through the real ``triage_verdict``."""
@@ -177,7 +192,8 @@ async def run_case(data: dict[str, Any], case: dict[str, Any], ask: Any = None,
     with wired(world):
         got = await v.triage_verdict(
             v.Item(text=str(case["item"]), source_ref=case.get("source_ref")),
-            member=member, finder=finder, open_session=_session, resolve=_resolve,
+            member=member, finder=finder, query_vector=_no_vector,
+            open_session=_session, resolve=_resolve,
             ask=counted, mode=(lambda _f: "on") if ask is None else None)
     result.exact = any(c.match == "exact" for c in world.cands)
     if got is not None:
