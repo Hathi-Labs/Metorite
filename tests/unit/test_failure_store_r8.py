@@ -50,6 +50,7 @@ from acb_common import failure_log as fl
 from acb_common.db import bind_tenant, release_tenant
 from sqlalchemy import text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
@@ -111,6 +112,9 @@ def world(promoted, app_engine):  # noqa: F811
     body = _migration().replace("acb_app", _APP_ROLE)
     with p.admin_engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
         cur.execute(body)
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(p.admin_engine)
     org_c = str(uuid.uuid4())
     with p.admin_engine.begin() as c:
         c.execute(text("INSERT INTO organization (id, slug, display_name) "
