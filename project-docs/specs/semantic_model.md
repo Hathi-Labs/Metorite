@@ -32,8 +32,9 @@ by name counts the one stored name that its words mean. SEM-8c (task 4349)
 is BUILT, dark: a saved question matches by the words of every script. SEM-22
 (task 4247) is BUILT, dark behind `CRM_TAX_ID_TERM_ORGS`: an admin certifies a
 text field of the companies as `tax_id`, and
-`routes/crm/questions.certified_tax_id_field` reads it. Nothing else is
-built.**
+`routes/crm/questions.certified_tax_id_field` reads it. SEM-3b is BUILT and
+live. SEM-6, the scripted eval of the CRM rungs, is BUILT in
+`evals/semantic/`. Nothing else is built.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
 owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
@@ -43,7 +44,8 @@ D-CSY-3 and D-CSY-4 stay open. The owner answered D-CSY-1 with yes on
 So rungs 1 and 2 are ACTIVE. The
 slices of rung 3 that need no D-CSY answer are ACTIVE too. SEM-14 is ACTIVE
 since D-CSY-1 is yes. SEM-14 still waits for CSY-1 (task 3400, merged) to be used. Verified against `origin/main` at `f4c6ff08f`
-(2026-11-18).
+(2026-11-18). The SEM-13c anchors of §10.8 were checked at `e310a67d17`
+(2026-11-30).
 
 **Names.** The workstream is **WS-SEM**, and its slice prefix is **SEM-n**.
 Neither name occurred on `main` before this spec (R2). This spec takes no
@@ -646,15 +648,17 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-10** | 2 | Measures and Verified questions in "Your answers", with Undo | CRM settings UI | STANDARD UI · captures before merge | `SEMANTIC_MODEL_ORGS` | Vitest of the section (new) | SEM-8, SEM-9 |
 | **SEM-11** | 2 | The weekly counts of refusal codes go to the failure store | a job on the queue | STANDARD · AGENT-SAFE | none | `test_semantic_refusal_feed.py` (new) | SEM-4, TOF-2a (task 3416) |
 | **SEM-12** | 3 | The connection model table, its one writer and `shape_only`, and a partial unique index, so one connection has at most one approved version (review) | a migration (number at build time), `connections/semantic_model.py`, and the one `shape_only` function in `crm_sync/catalogue.py`. The body, the writer, the flag, the migration shape and the file list are in §10.4 | HIGH (migration, tenancy) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (new: org B cannot read org A, org B cannot name the connection of org A, cascade on delete, one approved version), `test_semantic_shape_only.py` (new), `test_flag_reload.py`, `test_tenant_coverage.py`, `test_tenancy_boundary.py`. The mutation of each is in §14 | D-SEM-2, SEM-7 (PR 2599, task 3737) |
-| **SEM-13** | 3 | The profiler of §4.2: discover, shape reads with no member, decide, draft. **Split (audit, 2026-11-19, task 3743)** into SEM-13a, SEM-13b and SEM-13c, the three rows below. This row is the umbrella, and it holds no code of its own | `connections/`, `decide_features.py` (see the three rows) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | The fences of the three rows. No class B or C tool is called, a tool that says destructive or not idempotent is refused, the caps hold, no value is stored. The sealed eval of review gap 5 is in SEM-13c | SEM-12 |
+| **SEM-13** | 3 | The profiler of §4.2: discover, shape reads with no member, decide, draft. **Split (audit, 2026-11-19, task 3743)** into SEM-13a, SEM-13b and SEM-13c, the rows below. A second audit (2026-11-30, task 3837) moved the key map to SEM-13d and the trigger to SEM-13e. This row is the umbrella, and it holds no code of its own | `connections/`, `decide_features.py` (see the rows below) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | The fences of the rows below. No class B or C tool is called, a tool that says destructive or not idempotent is refused, the caps hold, no value is stored. The sealed eval of review gap 5 is in SEM-13c | SEM-12 |
 | **SEM-13a** | 3 | The profiler, first slice (task 3835): steps 1, 2 and 4 of §4.2, with no decide call and an empty `ai` section. No caller. The scope, the decision on approval and the code anchors are in §10.5 | `gateway/connections/profiler.py` (new), `gateway/connections/mcp_tools.py` (a no-member call entry and a live list read that also gives the input schemas), `tests/unit/test_connection_profiler.py` (new), `tests/unit/test_connection_semantic_model_r8.py` (one case) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler.py` (new, a fake lister and a fake caller, no network), `test_connection_semantic_model_r8.py` (one profiler draft case). These stay green: `test_studio_mcp_tools.py`, `test_studio_live_preview.py`, `test_studio_preview_sends_nothing.py`, `test_studio_mcp_approvals.py`, and the R8 files `test_studio_live_preview_r8.py` and `test_studio_mcp_approvals_r8.py`. The mutation of each is in §14 | SEM-12 (built) |
 | **SEM-13b** | 3 | **BUILT dark (task 3836).** The profiler, step 3 of §4.2: the decide step. A `connection.` prefix and the feature `connection.map_model`, with its own day counter. The payer is the `connected_by` member. The `ai` section gets the chosen closed words. The decisions, the state, the questions, the cost and the code anchors are in §10.7 | `gateway/decide_features.py` (a new `Prefix`), `gateway/connections/profiler.py`, `gateway/connections/profiler_decide.py` (new), `crm_sync/map_pipeline.py` (a `namespace` keyword only) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, and the mode of `connection.map_model` | `test_connection_profiler.py` (extended, with the decide call faked), `test_decide_seam.py`, `test_connection_semantic_model_r8.py` (one case). The mutation of each is in §14 | SEM-13a |
-| **SEM-13c** | 3 | The profiler, last slice (task 3837): step 0 of §4.2 (the trigger), a map from a normalised key back to the source field, and **review gap 5**: a scripted profiler eval with synthetic servers, split into a tune set and a sealed held-out set, with a baseline. Two notes of the SEM-13a review: the caller must retry with a backoff after `stopped:limited`. Two sources can give one entity name, and their records merge, for example a tool `invoices` and a key `invoices`, or `list-invoices` and `list_invoices`. The result is a less exact draft with no value. SEM-13c or SEM-15 owns the repeated or merged draft. **From SEM-13b (§10.7):** the caller compares the digest with the LATEST draft too, or reuses its `ai` section. Else each rerun with no approved version spends again. The caller does not retry at once after `refused:model:*`, because the run spent its requests. A `failed:*` run spent nothing, and a retry spends only when it reaches the decide. A retry after `stopped:*` spends nothing | `evals/semantic/profiler/` (new), the trigger, the key map | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | The scripted eval (new), with its sealed held-out set. It reuses `splits.py` and `compare.py` of task 3649 after they merge. On 2026-11-19, `git ls-tree -r origin/main --name-only` holds neither file, so no text cites them as on `main` | SEM-13b, task 3649 on `main` |
+| **SEM-13c** | 3 | The scripted profiler eval (task 3837): **review gap 5**, with synthetic servers, split into a tune set and a sealed held-out set, with a committed baseline. No model arm and no live eval. The scope and the checks are in §10.8 | `evals/semantic/profiler/` (new), `tests/unit/test_profiler_eval_scripted.py` (new) | LOW (eval only). An edit under `apps/services/`, under `packages/` or of `splits.py` or `compare.py` makes it HIGH, and the build stops | none | `test_profiler_eval_scripted.py`. It reuses `splits.py` and `compare.py` of task 3649, which are on `main` since `8e421b4abb` (PR 2589) | SEM-13b |
+| **SEM-13d** (task 4508) | 3 | A map from a normalised key of the body back to the source field. **Not ready: it needs a design section first.** The raw name has no place in the body today (§10.4), and a raw name can hold a figure that §10.5 drops (rule 6). The design says where the map lives, what reads it (SEM-15 or the read tool) and its fence | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-13c |
+| **SEM-13e** (task 4509) | 3 | The trigger: step 0 of §4.2 (connect, a changed tool list, a week, "Read it again"). **Not ready: it needs a design section first**, because the gateway has no handler of a changed tool list. Its notes from the earlier reviews: the caller retries with a backoff after `stopped:limited`. It compares the digest with the LATEST draft too, or reuses the `ai` section of that draft, else each rerun with no approved version spends again. It does not retry at once after `refused:model:*`. A `failed:*` run spent nothing, and a retry after `stopped:*` spends nothing. Two sources can give one entity name, and their records merge (`invoices` and `list-invoices`). SEM-13e or SEM-15 owns that merged or repeated draft. The demo of task 4166 needs this slice and SEM-15 | to design | HIGH (third-party data, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design: a fence that a rerun spends nothing | SEM-13b |
 | **SEM-14** | 3 | The model's summary is one input of `server_brief`, with its own header and cap, stable for a version | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
 | **SEM-15** | 3 | An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
 | **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409) |
 | **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550) |
-| **SEM-18** (task 4184) | 3 | **Company intelligence rung 3 (task 4166, D235.4).** A value profile of an outside SQL database or API: for each column, stats only (the share of nulls, the count of distinct values, the length range and the type of each pattern), never a row and never a value. The stats go into the draft beside the shape of SEM-13a | `gateway/connections/profiler.py`, `gateway/connections/semantic_model.py` (the draft body) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right stats, and no value of the fixture appears in the draft. The caps of §4.2 hold | SEM-13c |
+| **SEM-18** (task 4184) | 3 | **Company intelligence rung 3 (task 4166, D235.4).** A value profile of an outside SQL database or API: for each column, stats only (the share of nulls, the count of distinct values, the length range and the type of each pattern), never a row and never a value. The stats go into the draft beside the shape of SEM-13a | `gateway/connections/profiler.py`, `gateway/connections/semantic_model.py` (the draft body) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right stats, and no value of the fixture appears in the draft. The caps of §4.2 hold | SEM-13b |
 | **SEM-19** (task 4185) | 3 | Joins that the data confirms. The profiler proposes a join from the keys and the names, and keeps it only when a count in SQL shows that the keys overlap above a floor. A join that the data does not confirm stays a question for the admin, never a part of the model | `gateway/connections/profiler.py`, `profiler_decide.py` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join with a full overlap is kept, and a join of two unrelated columns is dropped | SEM-18 |
 | **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4) | `gateway/connections/profiler_decide.py`, `crm_sync/terms.py` | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from the one list of `knowledge_graph.md` §3.1a, and a table that fits none stays unmapped | SEM-19 |
 | **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
@@ -1599,6 +1603,68 @@ says otherwise.
 
 ---
 
+### 10.8 SEM-13c in detail: the scripted profiler eval
+
+The audit of 2026-11-30 (task 3837) gave this slice its scope. It covers
+review gap 5 and nothing else.
+
+**What it does.** It runs `profiler.profile` on synthetic MCP servers through
+fake seams. The servers are split into a tune set and a sealed held-out set. A
+baseline is in the repo. The mode of `connection.map_model` stays `off`, so
+step 3 asks nothing.
+
+**The files**, all new, in `evals/semantic/profiler/`:
+- `__init__.py` and `__main__.py`
+- `servers.py`, the tune servers
+- `servers_holdout.py`, the held-out servers, with the tag `holdout`. A brief
+  for a repair never names this file.
+- `world.py`, the fake seams, in the shape of the fixture of
+  `tests/unit/test_connection_profiler.py`
+- `checks.py`, pure checks with no I/O
+- `run.py`, with `--check`, `--scripted --out X.json` and
+  `--compare B.json,A.json`
+- `README.md`: what the eval proves, and what it does not prove
+- `baseline.json` and `baseline.holdout.json`, written by `splits.save`
+
+The test is `tests/unit/test_profiler_eval_scripted.py`.
+
+**Not in this slice:** the trigger (SEM-13e), the key map (SEM-13d), a model
+arm, any live eval, and any edit under `apps/services/` or `packages/`. It
+edits neither `splits.py` nor `compare.py`.
+
+**Done when:**
+- **A1.** `--check` passes. The sets hold 8 tune servers or more, and 4
+  held-out servers or more. `splits.check_unique_ids` passes.
+  `evals.semantic.questions.looks_real` refuses no string. Each server states
+  its expected outcome, its entity keys and its field `key:type` pairs.
+- **A2.** Across both sets, the servers cover each rule of §10.5 once or more:
+  a class B tool, `destructiveHint` true, `idempotentHint` false, an
+  unapproved or changed tool, a keyed read, a wrapper result, a dashed tool
+  name, a key with a figure (left out), `Custom_Field_10` with `int64`, a
+  result over 64 KB, and a plan over 20 calls. They also cover the two merge
+  cases of the SEM-13a review: a tool `invoices` beside a key `invoices`, and
+  `list-invoices` beside `list_invoices`. The expected shape of each merge case
+  is the merged draft of today, with no value.
+- **A3.** Each row has `scenario`, `split`, `tags`, `arm`, `repeat`, `turn`
+  and `checks`. The checks are `outcome`, `entities`, `fields`, `left_out`,
+  `no_forbidden_call` and `no_value`. `splits.save`, `splits.load` and
+  `compare.compare` read the rows with no change to those files.
+- **A4.** `--scripted --out X.json` writes `X.json`. That file holds no row, no
+  server id and no planted value of a held-out server. It holds the `sealed`
+  counts. `X.holdout.json` holds the rows.
+- **A5.** A new scripted run of two repeats gives the same tune check results
+  and the same `sealed` counts as the committed baseline.
+- **A6.** A mutation test turns off the hint check in a new run.
+  `compare.compare(baseline, mutated, t_tag=..., arm=...)` then returns
+  `EXIT_LOSS`. The unchanged code returns `EXIT_WIN`.
+- **A7.** Nothing reaches a network or a model. The run replaces
+  `mcp_tools._sdk_list`, `mcp_tools._sdk_call` and `acb_llm.decide` with
+  functions that raise. Each `Profile` of the run has `requests == 0`.
+- **A8.** No planted value of any server shows in a draft body, in `X.json` or
+  on the console line of a held-out server.
+
+---
+
 ## 11. The WS-CSY planner's ten rules, mapped
 
 | Rule | What it says | Where this design meets it |
@@ -1762,6 +1828,13 @@ uv run pytest tests/unit/test_crm_questions_chat_r8.py tests/unit/test_waiting_s
 uv run pytest tests/unit/test_crm_tax_id_term.py tests/unit/test_crm_questions.py \
   tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py -q
 uv run pytest tests/unit/test_crm_tax_id_term_r8.py -p no:xdist -rs -q
+
+# SEM-13c (hermetic, no database and no model)
+uv run python -m evals.semantic.profiler --check
+uv run python -m evals.semantic.profiler --scripted --out /tmp/profiler_eval.json
+uv run pytest tests/unit/test_profiler_eval_scripted.py tests/unit/test_connection_profiler.py \
+  tests/unit/test_one_assistant_measure_split.py tests/unit/test_semantic_eval_scripted.py \
+  tests/unit/test_decide_seam.py -q
 ```
 
 **The SEM-12 fences (R7).** Each test names the mutation that must turn it red.
