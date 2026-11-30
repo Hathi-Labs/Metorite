@@ -722,6 +722,9 @@ R8 test needs it. It returns the open `triage_verdict` row of the task, or
 1. The subject passes `core.task_visibility_clause` for `vis`.
 2. A `target_task_id` passes the same clause. Else the read returns `None`.
 3. A suggested project or epic that `vis` cannot see comes back as `None`.
+   So does a rung from 1 to 9, because it comes from the `Rung N` tag of
+   that epic. Rung 0 comes only from the closed flags of the item, never
+   from an epic, so it stays.
 4. A row whose `content_hash` is not the hash of the task text now gives
    `None`. So the read never shows a stale verdict.
 5. A `shadow` row reaches no member (`project_alignment.md` §4.3). The read
@@ -1325,5 +1328,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
 | SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |
 | SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds now |
+| SF-3b: `TRIAGE_VERDICT_ORGS` spends credits, so `scripts/flag_flip.py` refuses an agent flip (`OWNER_ONLY_FLAGS`) | `tests/unit/test_flag_flip.py` | Binds now |
+| SF-3b: a failed enqueue never fails the capture or the edit (the savepoint) | `test_r8_a_failed_enqueue_leaves_the_capture_and_the_edit_intact` in `tests/unit/test_alignment_findings_r8.py` | Binds now |
 | SF-3b: the job declares its effect | `tests/unit/test_job_effects_fence.py` | Binds now |
 | SF-3b: an import knows the table | `tests/unit/test_import_discard_tables.py` | Binds now |

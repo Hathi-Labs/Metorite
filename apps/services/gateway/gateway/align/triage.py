@@ -43,7 +43,9 @@ Each step below stops before any model call:
 **The read** (:func:`read_triage_finding`). One SQL statement. The subject
 passes ``core.task_visibility_clause``, and so does a ``target_task_id``, or
 the read answers None. A suggested project or epic that the member cannot
-see comes back as None. A row whose hash is not the hash of the task text now
+see comes back as None. So does a rung from 1 to 9, because it comes from
+the ``Rung N`` tag of that epic. Rung 0 comes only from the closed flags of
+the item (``verdict.settle``), never from an epic, so it stays. A row whose hash is not the hash of the task text now
 answers None, so the read never shows a stale verdict. A ``shadow`` row
 reaches only a caller that passes ``include_shadow=True``: a test or an eval.
 
@@ -449,6 +451,17 @@ def read_sql(vis: Any, *, include_shadow: bool = False) -> str:
     )
 
 
+def _seen_rung(row: Any) -> int | None:
+    """The rung that the reader may see. A rung from 1 to 9 is the ``Rung N``
+    tag of the suggested epic (``verdict.read_decision``), so it shows only
+    with that epic. Rung 0 comes only from the closed flags of the item
+    (``verdict.settle``): ``clamp_rung`` drops a 0 from an epic tag."""
+    rung = row.suggested_rung
+    if rung is None:
+        return None
+    return rung if rung == 0 or row.epic_seen else None
+
+
 async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
                               include_shadow: bool = False) -> TriageFinding | None:
     """The open verdict of the item *task_id* that the member of *vis* may
@@ -475,7 +488,7 @@ async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
         target_task_id=row.target_task_id,
         suggested_project_id=row.suggested_project_id if row.project_seen else None,
         suggested_epic_id=row.suggested_epic_id if row.epic_seen else None,
-        suggested_rung=row.suggested_rung, reason=row.reason, origin=row.origin,
+        suggested_rung=_seen_rung(row), reason=row.reason, origin=row.origin,
         score=float(row.score) if row.score is not None else None,
         visibility=str(row.visibility), raised_at=row.raised_at,
         surfaced_at=row.surfaced_at,

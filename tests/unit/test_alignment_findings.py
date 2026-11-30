@@ -42,7 +42,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_common import get_settings
-from gateway.align import trigger, triage
+from gateway.align import triage, trigger
 from gateway.align import verdict as v
 from gateway.jobs import daily_cap, queue, worker
 from gateway.routes.projects import intake, tasks

@@ -43,6 +43,10 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_a_dismissed_row_blocks_a_second_model_call`` goes red.
 * M5. ``trigger.triage_enabled``: answer True with the flag off.
   ``test_r8_the_flag_off_makes_no_job_and_no_call`` goes red.
+* M6. ``triage._seen_rung``: return the rung always.
+  ``test_r8_a_hidden_suggestion_comes_back_as_none`` goes red.
+* M7. ``trigger.enqueue_triage``: drop ``db.begin_nested()``.
+  ``test_r8_a_failed_enqueue_leaves_the_capture_and_the_edit_intact`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -62,7 +66,7 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_common import get_settings
 from acb_common.db import tenant_session
-from gateway.align import trigger, triage
+from gateway.align import triage, trigger
 from gateway.align import verdict as v
 from gateway.jobs import worker
 from gateway.routes.projects import core
@@ -507,12 +511,18 @@ def test_r8_a_hidden_suggestion_comes_back_as_none(w: Any) -> None:
                         content_hash=trigger.content_hash(SimpleNamespace(
                             title="Known bug of A", description=None)),
                         suggested_project_id=w.own["id"], suggested_epic_id=epic,
-                        visibility="live"))
+                        suggested_rung=3, visibility="live"))
     mine = _read(p, w.a, w.known_a)
     assert mine.suggested_project_id == w.own["id"] and mine.suggested_epic_id == epic
+    assert mine.suggested_rung == 3, "the owner sees the epic, so the rung of its tag"
     theirs = _read(p, w.c, w.known_a)
     assert theirs is not None
     assert theirs.suggested_project_id is None and theirs.suggested_epic_id is None
+    assert theirs.suggested_rung is None, "a rung 1 to 9 is the tag of the hidden epic"
+    # Rung 0 comes from the closed flags of the item, never from an epic, so it stays.
+    _exec(p, "UPDATE pm_alignment_findings SET suggested_rung = 0")
+    assert _read(p, w.c, w.known_a).suggested_rung == 0
+    assert _read(p, w.a, w.known_a).suggested_rung == 0
 
 
 def test_r8_a_shadow_row_reaches_only_include_shadow(w: Any) -> None:
@@ -619,3 +629,29 @@ def test_r8_a_payer_who_left_spends_nothing(w: Any) -> None:
 def test_r8_a_task_id_that_is_not_a_uuid_never_reads(w: Any) -> None:
     assert _read(w.p, w.a, "not-a-uuid") is None
     assert _read(w.p, w.a, str(uuid.uuid4())) is None
+
+
+# ── 6. A failed enqueue ──────────────────────────────────────────────────────
+
+
+def test_r8_a_failed_enqueue_leaves_the_capture_and_the_edit_intact(
+        w: Any, monkeypatch: Any) -> None:
+    """A real Postgres error inside the savepoint of ``enqueue_triage``. The
+    capture and the edit still commit. Without the savepoint, the next
+    statement of the request fails with InFailedSqlTransaction."""
+    p = w.p
+
+    async def broken(db: Any, *args: Any, **kwargs: Any) -> Any:
+        await db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(trigger.queue, "enqueue", broken)
+    item = _capture(w, w.a, w.team_a, f"Kept {uuid.uuid4().hex}")
+    assert _q(p, "SELECT status FROM pm_intake WHERE task_id = CAST(:t AS uuid)",
+              t=item) == [("pending",)]
+    assert _q(p, "SELECT count(*) FROM pm_activities WHERE task_id = CAST(:t AS uuid) "
+                 "AND body = 'Captured to intake'", t=item) == [(1,)]
+    edited = _call(p, w.a, "PATCH", f"/projects/tasks/{item}", {"title": "Second title"})
+    assert edited.status_code == 200, edited.text
+    assert _q(p, "SELECT title FROM pm_tasks WHERE id = CAST(:t AS uuid)",
+              t=item) == [("Second title",)]
+    assert _jobs(p, p.org_a) == []
