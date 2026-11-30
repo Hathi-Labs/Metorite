@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from acb_common._log import get_run_context
+from acb_common.db import bind_tenant, release_tenant
 from acb_llm import BooleanAnswer, ChoiceAnswer, Decision
 from acb_skills.untrusted import UntrustedFrame
 from gateway.align import verdict as v
@@ -182,7 +184,7 @@ class Session:
 def run(monkeypatch):
     """A wired run: fake readers that need the open session, and a fake ask."""
     session = Session()
-    calls: dict[str, Any] = {"ask": [], "finder": [], "resolve": []}
+    calls: dict[str, Any] = {"ask": [], "finder": [], "resolve": [], "embed": []}
 
     async def resolve(db, email):
         assert session.open
@@ -205,7 +207,14 @@ def run(monkeypatch):
     monkeypatch.setattr(v, "visible_projects", visible_projects)
     monkeypatch.setattr(v, "visible_open_epics", visible_open_epics)
 
-    def make(cands, answer=None, *, reply=None, mode="on"):
+    async def embed(org, user, words):
+        assert not session.open, "a session is open during the embed call"
+        calls["embed"].append((org, user.email, user.agent, words,
+                               get_run_context().get("user")))
+        return [0.5]
+
+    def make(cands, answer=None, *, reply=None, mode="on", query_vector=embed,
+             item_task_id=T2):
         async def finder(db, vis, **kw):
             assert session.open
             calls["finder"].append((vis.email, kw))
@@ -220,8 +229,9 @@ def run(monkeypatch):
 
         async def go(**kw):
             return await v.triage_verdict(
-                v.Item(text="Login fails", task_id=T2), member=MEMBER,
-                finder=finder, open_session=session.factory(), resolve=resolve,
+                v.Item(text="Login fails", task_id=item_task_id), member=MEMBER,
+                finder=finder, query_vector=query_vector,
+                open_session=session.factory(), resolve=resolve,
                 ask=ask, mode=lambda _f: mode, **kw)
         return go
 
@@ -276,19 +286,155 @@ async def test_a_leak_gets_rung_zero_over_the_epic_rung(run) -> None:
     assert got.rung == 3
 
 
+# ── The vector of the item ─────────────────────────────────────────────────
+
+
+@pytest.fixture
+def tenant():
+    token = bind_tenant(P1)
+    yield P1
+    release_tenant(token)
+
+
+async def test_the_embed_runs_first_with_no_session_and_bills_the_payer(run, tenant) -> None:
+    """The fake embed asserts that no session is open."""
+    await run.make([cand(T1)], _decision("dup_c1"))(payer=PAYER)
+    assert run.calls["embed"] == [(tenant, PAYER, None, "Login fails", PAYER)]
+    kw = run.calls["finder"][0][1]
+    assert kw["vector"] == [0.5] and kw["text"] == "Login fails" and "task_id" not in kw
+    assert get_run_context().get("user") != PAYER  # the scope ends with the call
+    await run.make([cand(T1)], _decision("dup_c1"))()
+    assert run.calls["embed"][1][1::3] == (MEMBER, MEMBER)
+
+
+async def test_the_mode_off_sends_no_embed_call(run, tenant) -> None:
+    got = await run.make([cand(T1, match="exact")], mode="off")()
+    assert got.origin == "exact"
+    assert await run.make([cand(T1)], _decision("dup_c1"), mode="off")() is None
+    assert run.calls["embed"] == [] and run.calls["ask"] == []
+    assert [kw["vector"] for _, kw in run.calls["finder"]] == [None, None]
+
+
+async def test_a_failed_embed_still_gives_a_verdict(run) -> None:
+    async def broken(org, user, words):
+        raise RuntimeError("the door is down")
+
+    got = await run.make([cand(T1)], _decision("dup_c1"), query_vector=broken)()
+    assert got.task_id == T1 and run.calls["finder"][0][1]["vector"] is None
+
+
+async def test_a_payer_that_is_no_person_gets_no_embed_call(run) -> None:
+    got = await run.make([cand(T1)], _decision("dup_c1"))(payer="agent:builder")
+    assert got.task_id == T1 and run.calls["embed"] == []
+    assert run.calls["finder"][0][1]["vector"] is None
+
+
+async def test_the_items_own_task_takes_no_place(run) -> None:
+    """One row more for an item with a task, and the candidates stay capped."""
+    many = [cand(f"{n:08d}-0000-0000-0000-000000000000", number=n) for n in range(1, 8)]
+    await run.make(many, _decision("new"))(limit=3)
+    assert run.calls["finder"][0][1]["limit"] == 4
+    assert list(run.calls["ask"][0][2][0]["candidates"]) == ["c1", "c2", "c3"]
+    await run.make(many, _decision("new"), item_task_id=None)(limit=3)
+    assert run.calls["finder"][1][1]["limit"] == 3
+
+
+# ── The SF-2 row ───────────────────────────────────────────────────────────
+
+
+def sf2_row(task_id: str = T1, match: str = "similar", reporters: int = 3) -> dict[str, Any]:
+    """A row as ``similar._row`` itself builds it."""
+    from gateway.routes.projects import similar
+
+    found = SimpleNamespace(
+        task_id=task_id, task_number=7, title="Login fails", project_id=P1,
+        project_name="Web board", status_id=E1, status_name="In review",
+        category="in_progress", reporters=reporters)
+    return similar._row(found, match, 0.8)
+
+
+def test_a_real_sf2_row_parses() -> None:
+    from gateway.routes.projects import similar
+
+    row = sf2_row()
+    assert tuple(row) == similar.ROW_KEYS
+    got = v.Candidate.of(row)
+    assert got == v.Candidate(T1, 7, "Login fails", "Web board", "In review",
+                              reporters=3, match="similar", score=0.8)
+    assert v.Candidate.of(got) is got
+    assert v.Candidate.of({**row, "number": None}).number is None
+    text_ = v.build_request("x", [got], {}, []).state["candidates"]["c1"]
+    assert "#7 Login fails (status In review, project Web board)" in text_
+    assert P1 not in text_ and "{" not in text_
+
+
+class _Broken(dict):
+    def get(self, *_: Any) -> Any:
+        raise RuntimeError("bad row")
+
+
+@pytest.mark.parametrize("change", [
+    {"task_id": ""}, {"task_id": None}, {"number": "7"}, {"title": None},
+    {"project": "Web"}, {"project": {"id": P1}}, {"project": None},
+    {"status": "todo"}, {"status": {"name": 4}}, {"reporters": ["a@x.test"]},
+    {"reporters": None}, {"reporters": True}, {"match": "bogus"}, {"match": []},
+    {"score": "high"}, {"score": 10**400},
+])
+def test_a_row_that_cannot_be_read_is_dropped_and_logged(change, monkeypatch) -> None:
+    logged: list[tuple[str, dict]] = []
+    monkeypatch.setattr(v, "_log", SimpleNamespace(
+        warning=lambda event, **kw: logged.append((event, kw))))
+    assert v.Candidate.of({**sf2_row(), **change}) is None
+    assert [e for e, _ in logged] == ["align.triage_verdict.bad_row"]
+    assert "Login fails" not in json.dumps(logged)
+
+
+@pytest.mark.parametrize("row", [None, 42, "row", SimpleNamespace(task_id=T1), _Broken()])
+def test_a_thing_that_is_no_row_never_raises(row: Any) -> None:
+    assert v.Candidate.of(row) is None
+
+
 # ── SF-2, lazily ───────────────────────────────────────────────────────────
 
 
-async def test_the_lazy_adapter_yields_nothing_when_similar_is_missing(monkeypatch) -> None:
+def _no_similar(monkeypatch) -> None:
+    import gateway.routes.projects as projects_pkg
+
     monkeypatch.setitem(sys.modules, "gateway.routes.projects.similar", None)
+    monkeypatch.delattr(projects_pkg, "similar", raising=False)
+
+
+async def test_the_lazy_query_vector_is_none_when_similar_is_missing(monkeypatch) -> None:
+    _no_similar(monkeypatch)
+    assert await v.default_query_vector()(P1, SimpleNamespace(agent=None), "x") is None
+
+
+async def test_the_lazy_query_vector_calls_sf2_with_the_clipped_text(monkeypatch) -> None:
+    from gateway.routes.projects import similar
+
+    seen: list[tuple] = []
+
+    async def query_vector(org, user, words):
+        seen.append((org, user, words))
+        return [1.0]
+
+    monkeypatch.setattr(similar, "query_vector", query_vector)
+    long = "  " + "p" * (similar.QUERY_CHARS + 50)
+    assert await v.default_query_vector()(P1, "u", long) == [1.0]
+    assert seen == [(P1, "u", "p" * similar.QUERY_CHARS)]
+
+
+async def test_the_lazy_adapter_yields_nothing_when_similar_is_missing(monkeypatch) -> None:
+    _no_similar(monkeypatch)
     finder = v.default_finder()
     assert await finder(None, None, text="x") == []
 
 
 async def test_the_lazy_adapter_reads_sf2_when_it_lands(monkeypatch) -> None:
+    rows = [sf2_row(T1, "exact"), {**sf2_row(T2), "match": "bogus"}]
+
     async def find_similar_tasks(db, vis, **kw):
-        return [{"task_id": T1, "match": "exact", "number": 3, "title": "t"},
-                {"task_id": T2, "match": "bogus"}]
+        return rows
 
     module = SimpleNamespace(find_similar_tasks=find_similar_tasks)
     monkeypatch.setitem(sys.modules, "gateway.routes.projects.similar", module)
