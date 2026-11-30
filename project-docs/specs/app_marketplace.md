@@ -114,13 +114,15 @@ repository bundle (versioned, reviewed)
 | File | Holds |
 |---|---|
 | `<id with _>.json` | The manifest, as today. Its `id`, `name` and `purpose` are the id, the name and the summary of the listing |
-| `store/<id with _>.json` | The listing: `version` (semantic, such as `1.0.0`), `publisher` (`metorite` in stage 1), `category`, `description`, `support`, `data_statement`, `licence`, `locked` (component keys) and `standard` (true for a standard app) |
+| `store/<id with _>.json` | The listing: `version` (semantic, such as `1.0.0`), `publisher` (`metorite` in stage 1), `category`, `description`, `support`, `data_statement`, `licence`, `locked` and `deprecated` (component keys) and `standard` (true for a standard app) |
 | `store/presets.json` | Each preset: `id`, `name`, `purpose` and the list of listing ids, in install order |
-| `store/versions.lock.json` | For each listing: each released version and its `studio_manifest.manifest_hash` |
+| `store/versions.lock.json` | For each listing and each released version: the `studio_manifest.manifest_hash`, the component keys (§9.2) and the deprecated keys |
 
 The new files sit in `store/`. The test `test_the_files_equal_the_registry` reads `*.json` in the registry folder only, so it stays true.
 
 **`store/presets.json` is the preset registry of `building_blocks.md` §4.2.** It starts with the apps. A later slice adds the settings, the templates, the setup items and the CRM labels of D238.6 to the same file.
+
+MKT-1 lists one template, `field-visits`, at version `1.0.0`, so each fence has a real case. FO-21 adds the clinic listings.
 
 A template with no listing file stays a template. The route `POST /studio/packages/from-template` stays as it is. It makes a private copy with no origin.
 
@@ -144,7 +146,7 @@ A listing shows no price.
 
 1. **A released version never changes.** A change to a manifest needs a new version. The lock file holds the old hash.
 2. **A version rises.** The new version is higher than each released version of that listing.
-3. **Deprecate before removal.** A listing file marks a field deprecated for one version before a later version removes it. This mirrors R6.
+3. **Deprecate before removal.** A version removes a component only when the version before it lists the key in `deprecated`. The lock file holds both lists, so the test needs no old manifest. This mirrors R6.
 4. **A removed listing keeps its installs.** The page says that the app is no longer listed. No update comes.
 5. **A listing passes the validator and the action catalog.** It holds no colour, no pixel size and no credential (`ai_studio.md` §1.2).
 
@@ -154,11 +156,17 @@ A listing shows no price.
 
 ## 6. The install (MKT-6)
 
+### 6.0 The read routes (MKT-6)
+
+1. `GET /studio/store` lists each listing with its state in this company.
+2. `GET /studio/store/{listing_id}` gives the facts of §5.2 and the state. It gives the consent and its hash for the version that an install would use. That is the bundle version, or the live version of the linked app (§6.5).
+3. Each member with `feature:studio` reads them. The chat tool `studio_store_list` calls them.
+
 ### 6.1 The route
 
 `POST /studio/store/{listing_id}/install` with the body `{"scope": "org"}` or `{"scope": "group:<slug>"}`, the listing `version` and the `consent_hash`. The member and the company come from the session (R5).
 
-The route checks in this order. A refusal writes nothing.
+The route checks in this order. A refusal writes nothing. MKT-6 adds the flag `MARKETPLACE_ORGS`.
 
 1. The switches `STUDIO_ORGS`, `PACKAGE_HOST_ORGS` and `MARKETPLACE_ORGS`. A company outside one gets 404, and no session opens.
 2. The right `studio:publish`. A miss is 403 `forbidden`.
@@ -193,7 +201,7 @@ Today an organization install needs an approved version. The publisher and the o
 **The default (MKT-Q5, recommended and open):** the review of Metorite approves a version when its `manifest_hash` is a released hash of the lock file.
 
 1. `studio/packages_store.py` gains one review move, `bundle`, from `auto` to `approved`. It stays the one writer of `review_status`.
-2. The move computes `manifest_hash` of the stored version manifest. It takes no hash from the request. The column `bundle_sha256` of `app_versions` is not canonical, so no rule reads it here.
+2. The move computes `manifest_hash` of the stored version manifest. It must equal the lock hash of the listing and version of this origin. It takes no hash from the request. The column `bundle_sha256` of `app_versions` is not canonical, so no rule reads it here.
 3. The move writes one `app_audit` row, op `package.review`. It holds the actor, the source `bundle`, the listing, the version and the hash.
 4. A version with another hash gets no bundle approval. It needs the J2 approval of another holder of `studio:publish` (D180).
 5. MKT-6 adds the amendment line to `package_host.md` §6.2 in the same pull request.
@@ -217,15 +225,19 @@ The new table `package_origin` is tenant-scoped, with ENABLE and FORCE row level
 
 One partial unique index keeps one `linked` origin for each listing in a company. MKT-3 adds nullable columns for the base of one undo step.
 
-**A store act works for a departed owner.** The member purge keeps the app row with the owner's address. Every package store read and write filters on the owner. So a store act reads the owner from the `apps` row under the row lock, and passes it to the store. The store writes `published_by` with the member who acts. So J2 still refuses a self-approval by that member and by the owner.
+**A store act works for a departed owner.** The member purge keeps the app row with the owner's address. Every package store read and write filters on the owner. So a store act reads the owner from the `apps` row and passes it to the store.
 
-The store acts are: a further install (§6.5), uninstall, export, update, undo and detach. Each one needs a `linked` origin and `studio:publish`. Each one changes the owner check of its route for that app only.
+1. A publish or an install reads the owner under the row lock that it takes already. The uninstall takes no `apps` row lock (§8.2), so it reads the owner with a plain read.
+2. Today `publish_version` and `update_manifest` use one `member` for the owner filter and for `published_by`. MKT-6 adds an `actor` argument. The filter keeps the owner, and `published_by` takes the actor.
+3. So J2 still refuses a self-approval by the actor and by the owner.
+
+The store acts are: a further install (§6.5), uninstall, restore, export, update, undo and detach (§9.1). Each one needs a `linked` origin and `studio:publish`. Each one changes the owner check of its route for that app only.
 
 ### 6.5 A further install of a linked app
 
 One company holds one linked app for each listing. A later install of the listing installs that app and creates no new app.
 
-1. An install at a scope that already holds the app is 409 `already_installed`.
+1. An install at a scope that already holds the app is 409 `already_installed`. `store_origin.py` asks `store.install_at_scope` first, because `keep_scope_install` moves an existing install.
 2. Else the route installs the live version at the asked scope, with the consent of that version. An unapproved version answers 202, as path A does.
 3. An app with no install shows as "not installed" in the store. A snapshot of §8 can put its values back.
 
@@ -235,19 +247,20 @@ So an uninstall never blocks a new install.
 
 `POST /studio/store/presets/{preset_id}/install` takes one scope and one consent hash for each listing. It runs the writes of §6.2 for each listing, in the preset order, in one session. A refusal on any listing writes nothing. The page shows one consent screen with each app on it.
 
-A listing that needs another listing (`needs: {"package": ...}`) installs the other one first. A cycle is a registry error, and MKT-1 refuses it.
+A listing that needs another listing (`needs: [{"package": "<listing id>"}]`, `package_host.md` §5.2 step 4) installs the other one first. A cycle is a registry error, and MKT-1 refuses it.
 
 ## 7. The setup wizard (MKT-6b)
 
 **One setup status.** `gateway/setup_status.py` is the one function (D196, `personalization.md` §18). The wizard adds no second status and no second table. The fields of a check follow `personalization.md` §18.5.
 
 1. A manifest declares its items in `contributes.setup`. Each item has an `item` id, a `scope` (`member` or `org`), a `why` line, a `kind` and a `target`.
-2. The kinds are `connection`, `record` and `core`. The registry derives the `measure`, the `target` and the `fix` of §18.5 from the kind. The weight is 1.
-3. `connection` is done when the connection of that name is met for the scope. `record` is done when the named object holds one record. `core` points at a step id of the setup registry.
+2. The kinds are `connection`, `record` and `core`. Each item becomes a row shaped as `setup_status.Step`. It holds the id, the app, the feature `studio` and a `done_sql`. The registry holds no other field of §18.5 today, so MKT-6b adds none.
+3. `connection` counts the `integration_connections` rows of that name for the scope. `record` counts one record of the named object. `core` uses the `done_sql` of the named step of `REGISTRY`.
 4. The settings of an app are a settings object of the app. A `record` item links to its form, and the member saves it there. So the wizard asks for each setting and writes nothing itself.
 5. The check id is `<package id>.<item>`, and the app is `/apps/<package id>`. The claim key is `<package id>:<item>`, so two apps never clash.
 6. `setup_status` adds the items of the installs that the viewer sees. The static `REGISTRY` stays as it is. It reads counts and settings only, never content.
 7. The page `/studio/store/setup/<app id>` draws the items in the manifest order, with the state of each one. No item is written by hand for one app.
+8. The claims of a store install name the page as their `setup_href`. So the setup row of PKG-6b opens the wizard. An open item alone never sets `needs_setup`.
 
 `setup` is a new contribution point. The migration widens the CHECK `package_contribution_point` of `324_package_registry.sql` from 13 points to 14 (expand only). The same slice adds it to `CONTRIBUTION_POINTS`, to `package_host.md` §4 and to its fences (`test_package_registry_r8.py`, `test_studio_field_claims.py`).
 
@@ -259,7 +272,7 @@ PKG-8e removes one install row (`package_host.md` §5.3). The claims and the ext
 
 ### 8.2 The snapshot (MKT-7)
 
-1. `studio_app.remove_scope_install` writes a snapshot between `store.install_at_scope` and `store.remove_install`, in the same transaction. Each uninstall writes one, of a store app or not.
+1. `studio_app.remove_scope_install` writes a snapshot between `store.install_at_scope` and `store.remove_install`, in the same transaction. Each uninstall by the route writes one, of a store app or not. The expiry of a private install writes none, as today.
 2. `package_uninstall` holds one row for each uninstall. It holds the app id, the scope, the version and who removed it. `purge_after` is 30 days later.
 3. `package_uninstall_value` holds the extension values: the record kind, the record id, the field key, the field type and the value.
 4. **Neither table has a foreign key to `apps` or `package_install`.** The uninstall holds the install lock and no row lock on `apps`. A key check against `apps` could then wait for a publish that waits for the same lock. A key to `package_install` would delete the snapshot at the removal.
@@ -283,13 +296,14 @@ Within 30 days, `POST /studio/packages/{id}/install` with `from_snapshot: "<snap
 `GET /studio/packages/{id}/export?object=<name>&format=json` or `format=csv`.
 
 1. **Reach first.** The owner may export an app of their own. A holder of `studio:publish` may export a linked app. Each other caller gets 404.
-2. The export reads one object through `query_records` as the member who asks, so row rules apply (C8). It pages with the limits of `query_records`.
-3. One request holds at most 50,000 records of one object. A larger object takes more requests with an `offset`.
-4. It leaves out each restricted field of C9, and each field whose sensitivity it cannot read. The patient copy of FO-16 is the one named exception for restricted data, and this export does not use it.
-5. A CSV text cell that starts with `=`, `+`, `-`, `@`, a tab or a return gets a quote prefix. A number cell stays a number.
-6. It lists each file of a record by name and id. The file bytes are a later slice.
-7. It holds no extension value of a host record. Those values stay in the snapshot and return with a restore.
-8. Each export writes one `app_audit` row, op `package.export`, with the counts and no content.
+2. `query_records` cannot page an export: a page holds at most 100 records, and an offset stops at 10,000. So MKT-7b adds one keyset read to `objects_store`, ordered by record id.
+3. The keyset read uses the row rule and the hidden-key code of `query_records` (C8). So the export has no second visibility rule. It reads as the member who asks.
+4. It reads pages of at most 500 records after a record id. One request holds at most 50,000 records, and the answer names the next id.
+5. It leaves out each restricted field of C9, and each field whose sensitivity it cannot read. The patient copy of FO-16 is the one named exception for restricted data, and this export does not use it.
+6. A CSV text cell that starts with `=`, `+`, `-`, `@`, a tab or a return gets a quote prefix. A number cell stays a number.
+7. It lists each file of a record by name and id. The file bytes are a later slice.
+8. It holds no extension value of a host record. Those values stay in the snapshot and return with a restore.
+9. Each export writes one `app_audit` row, op `package.export`, with the counts and no content.
 
 The uninstall answer and the store page offer the export.
 
@@ -299,9 +313,11 @@ The uninstall answer and the store page offer the export.
 
 While the origin is `linked`, `update_manifest`, `publish_version` and `rollback` of the package store refuse a call with 409 `store_app`. The two choices show: change it with an overlay, or detach it.
 
-1. The keyword `store_act` lets a call pass. Only `gateway/studio/store_origin.py` passes it, and a source test holds that rule.
+1. The keyword `store_act` lets a call pass. Only `gateway/studio/store_origin.py` passes it. A source test in `test_store_install.py` holds that rule.
 2. So the IDE, the chat tool `studio_save` and a template create meet the same refusal in the store.
-3. A detach sets the origin to `detached`. After that the app edits like any other app, and it gets no more updates.
+3. MKT-6 builds `POST /studio/store/installed/{app_id}/detach`, with the chat tool `studio_store_detach`. It sets the origin to `detached`, for a holder of `studio:publish`.
+4. After a detach the owner edits the app like any other app, and it gets no more updates.
+5. Until MKT-2 ships, detach is the one way to change a linked app.
 
 ### 9.2 Components
 
@@ -385,7 +401,7 @@ The store is a page of AI Studio (MKT-Q6, recommended and open). It adds no side
 | `needs` | The setup row of PKG-6b shows an unfinished setup. MKT-3 adds `store_upgrades` for a holder of `studio:publish`: an app with an update or a clash |
 | `cards` | None |
 | `agent` | The one assistant, Mira, through the chat tools below |
-| Chat tools | `studio_store_list` (read) and `studio_store_install` (MKT-6). `studio_store_uninstall` (MKT-7) and `studio_store_update` (MKT-3). Each write shows one card |
+| Chat tools | `studio_store_list` (read), `studio_store_install` and `studio_store_detach` (MKT-6). `studio_store_uninstall` (MKT-7) and `studio_store_update` (MKT-3). Each write shows one card |
 
 A member with no `studio:publish` reads the store and sees "Ask an admin to install". The page mounts no palette, bell, assistant rail or ⌘K listener.
 
@@ -424,16 +440,16 @@ A need that only one app has becomes a contribution point for every app (`buildi
 | Id | Rung | Tier | What | Depends on | Gate | Done when | Fence | Task |
 |---|---|---|---|---|---|---|---|---|
 | MKT-0 | 6 | LOW | This spec, the index entry and the amended-by lines | D207 | AGENT-SAFE | The doc fences pass | the doc fences | 2820 |
-| MKT-1 | 6 | STANDARD | The bundle registry: the `store/` files, presets, the lock file and `list_listings` (§5) | none | AGENT-SAFE | Each listing has a version and a lock hash. A changed manifest with an old version fails the test. A dependency cycle fails | `test_studio_bundles.py` (new), `test_studio_templates.py` | 4518 |
+| MKT-1 | 6 | STANDARD | The bundle registry: the `store/` files, presets, the lock file, `list_listings` and the listing `field-visits` (§5) | none | AGENT-SAFE | Each listing has a version and a lock hash. A changed manifest with an old version fails the test. So does a removal with no deprecation. A dependency cycle fails | `test_studio_bundles.py` (new), `test_studio_templates.py` | 4518 |
 | MKT-15 | 6 | STANDARD | The capability parity test (§12, rules 1 to 4) | MKT-1 | AGENT-SAFE | A listing with an unknown action fails the test. So does a Studio source file that names a listing id | `test_app_capability_parity.py` (new) | 4519 |
-| MKT-6 | 6 | HIGH | The store install, the origin table, the bundle approval, the list and install chat tools, the lock of a linked draft, the further install (§6, §9.1) | MKT-1, PKG-8b (done) | AGENT-SAFE build. MKT-Q5 before merge | A fresh company installs one listing in one step, with no private install. An install at the same scope is 409. A member with no right is 403. Company B reads no row of company A. A linked app refuses a draft write by the owner | `test_store_install.py` and `test_store_install_r8.py` (new), `test_tenant_coverage.py`, `test_chat_parity.py`, `test_studio_route_gate.py` | 4520 |
+| MKT-6 | 6 | HIGH | The read routes, the store install, the origin table, the bundle approval, the lock of a linked draft, detach, the further install, the flag and the chat tools (§6, §9.1) | MKT-1, PKG-8b (done) | AGENT-SAFE build. MKT-Q5 before merge | A fresh company installs one listing in one step, with no private install. An install at the same scope is 409. A member with no right is 403. Company B reads no row of company A. A linked app refuses a draft write by the owner. After a detach the owner saves a draft | `test_store_install.py` and `test_store_install_r8.py` (new), `test_studio_package_routes.py`, `test_tenant_coverage.py`, `test_chat_parity.py`, `test_studio_route_gate.py`, `test_flag_registry.py` | 4520 |
 | MKT-6b | 6 | HIGH | The setup items and the wizard page (§7) | MKT-6, task 1341 (done) | AGENT-SAFE | An install shows each setup item with its state. A met connection reads done, and a saved settings record reads done. `setup_status` stays the one function | `test_setup_status_source.py`, `test_package_registry_r8.py`, `test_store_setup_r8.py` (new) | 4521 |
 | MKT-4 | 6 | HIGH | Presets and dependencies: one step installs a set (§6.6) | MKT-6 | AGENT-SAFE | One call installs a test preset of two listings. A refusal of the second one writes nothing | `test_store_install_r8.py` | 4522 |
-| MKT-7 | 6 | HIGH | The uninstall snapshot and the restore (§8.2, §8.3), and the chat tool `studio_store_uninstall` | MKT-6, PKG-8e (done) | AGENT-SAFE | An uninstall keeps the records and the values. A restore brings the values back. A deleted host record leaves no snapshot value. An expired snapshot goes with no flag | `test_studio_package_uninstall_r8.py` (widened), `test_package_field_values.py`, `test_chat_parity.py` | 4523 |
-| MKT-7b | 6 | HIGH | The export (§8.4) | MKT-6, C9 (task 1417) | AGENT-SAFE | A member with no reach gets 404. The export holds no restricted field and no formula cell. A role rule hides its rows | `test_store_export_r8.py` (new) | 4532 |
+| MKT-7 | 6 | HIGH | The uninstall snapshot and the restore (§8.2, §8.3), and the chat tool `studio_store_uninstall` | MKT-6, PKG-8e (done) | AGENT-SAFE | An uninstall keeps the records and the values. A restore brings the values back. A deleted host record leaves no snapshot value. An expired snapshot goes with no flag | `test_studio_package_uninstall_r8.py` (widened), `test_package_field_values.py`, `test_package_field_value_host_delete.py`, `test_chat_parity.py` | 4523 |
+| MKT-7b | 6 | HIGH | The export and its keyset read (§8.4) | MKT-6, C9 (task 1417) | AGENT-SAFE | A member with no reach gets 404. An export of 20,000 records holds each one. It holds no restricted field and no formula cell. A role rule hides the same rows as in a view | `test_store_export_r8.py` (new) | 4532 |
 | MKT-5 | 6 | STANDARD | The store page, the listing page, the consent screen of J6b and the shell jobs (§5.2, §11) | MKT-1, MKT-6, J6b (task 1426). MKT-Q6 default | AGENT-SAFE. D145 preview first | A member reads a listing with its computed facts. An admin installs from the page, after the consent screen. Four captures | `seams.test.ts`, `test_shell_manifests.py`, `test_shell_intent.py` | 4524 |
 | MKT-2 | 7 | HIGH | The component overlay of a linked app, and the label change of `sync_objects` (§9.3) | MKT-6 | AGENT-SAFE | A new field and a new label show after the J2 approval. An operation on a locked component is refused. Company B reads no operation | `test_app_overlay_r8.py` (new) | 4531 |
-| MKT-3 | 7 | HIGH | The three-way merge, the update preview, apply and undo, and the needs kind (§9.4, §9.5) | MKT-6, MKT-2 | AGENT-SAFE | A publisher change and an overlay change both show after an update. A same-property change holds that part. A removed field stays held. An undo publishes the old screens and keeps the new fields. It also meets the done-when of K2 (`ai_studio.md`) | `test_studio_merge.py` (new), `test_store_update_r8.py` (new) | 4525 |
+| MKT-3 | 7 | HIGH | The three-way merge, the update preview, apply and undo, and the needs kind (§9.4, §9.5) | MKT-6, MKT-2 | AGENT-SAFE | A publisher change and an overlay change both show after an update. A same-property change holds that part. A removed field stays held. An undo publishes the old screens and keeps the new fields. It also meets the done-when of K2 (`ai_studio.md`) | `test_studio_merge.py` (new), `test_store_update_r8.py` (new), `test_chat_parity.py` | 4525 |
 | MKT-14 | 7 | STANDARD | "Standard apps" in All apps: turn one on with the install of §6 (D207.7) | MKT-6, MKT-15 | AGENT-SAFE. D145 preview first | A company turns on a standard app from All apps, with no store visit | `test_app_capability_parity.py`, `seams.test.ts` | 4526 |
 | MKT-8 | Later | HIGH | The private catalog of one company (§10) | MKT-6 | AGENT-SAFE | A holder lists an approved app, and a second holder installs it for the listed group. A member outside the group sees nothing. Company B sees no listing | `test_private_catalog_r8.py` (new) | 4527 |
 
@@ -457,9 +473,9 @@ Each slice runs the commands of its fences, and the affected tests.
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 timeout 600 uv run pytest tests/unit/test_studio_bundles.py tests/unit/test_studio_templates.py -q
 timeout 600 uv run pytest tests/unit/test_app_capability_parity.py -q
-timeout 900 uv run pytest tests/unit/test_store_install.py tests/unit/test_store_install_r8.py tests/unit/test_studio_package_install_r8.py -q
+timeout 900 uv run pytest tests/unit/test_store_install.py tests/unit/test_store_install_r8.py tests/unit/test_studio_package_install_r8.py tests/unit/test_studio_package_routes.py tests/unit/test_flag_registry.py -q
 timeout 600 uv run pytest tests/unit/test_store_setup_r8.py tests/unit/test_setup_status_source.py tests/unit/test_package_registry_r8.py tests/unit/test_studio_field_claims.py -q
-timeout 900 uv run pytest tests/unit/test_studio_package_uninstall_r8.py tests/unit/test_package_field_values.py tests/unit/test_store_export_r8.py -q
+timeout 900 uv run pytest tests/unit/test_studio_package_uninstall_r8.py tests/unit/test_package_field_values.py tests/unit/test_package_field_value_host_delete.py tests/unit/test_store_export_r8.py -q
 timeout 900 uv run pytest tests/unit/test_studio_merge.py tests/unit/test_store_update_r8.py tests/unit/test_app_overlay_r8.py -q
 timeout 600 uv run pytest tests/unit/test_tenant_coverage.py tests/unit/test_studio_route_gate.py tests/unit/test_chat_parity.py tests/unit/test_shell_manifests.py tests/unit/test_shell_intent.py -q
 timeout 2400 uv run python scripts/affected_tests.py --run
@@ -534,4 +550,4 @@ The research could not check most vendor pages. This spec cites no vendor rule a
 
 ## Changelog
 
-- **2026-11-30, MKT-0 (task 2820).** First version, with the fixes of the spec audit. The audit moved MKT-2 out of PKG-16, split the export into MKT-7b, and set the one-session install, the base manifest of the origin and the store acts.
+- **2026-11-30, MKT-0 (task 2820).** First version, with the fixes of the spec audit and of the verifier. MKT-2 left PKG-16, and the export became MKT-7b. The install runs in one session, and the origin holds the base manifest.
