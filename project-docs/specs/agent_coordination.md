@@ -20,7 +20,7 @@
 
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
-**AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, the orchestrator outside the project, §3.12.8) is built, 2026-11-28, on branch `amr5b-mt-d7ef1c56-context-orchestrator`. The visual review and the owner preview are open.**
+**AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, §3.12.8) is merged, 2026-11-28 (PR 2971), with its owner preview open, and SW-107c P8 amends it.**
 
 **SW-62 item 4 (task 4137, the release of a session on the Agents map) is built and dark behind `AGENT_BULK_RELEASE_ORGS`, 2026-11-28, on branch `sw62-mt-1ac1acca`. The owner preview is open. Items 1 to 3 and 5 of SW-62 are open.**
 **AMR-9 (task 4227, the delivery rail and the baton) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr9-mt-605b1df1-baton-rail`. The visual review and the owner preview are open.**
@@ -61,7 +61,7 @@
 
 **Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. **SW-114c (the session fallback of `report_subagent`, task 4212) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-29 (PR 3049, f7554d94f3), with no migration. The live check on a laptop with OAuth is open.** **SW-116b (the lanes report their jobs, task 4223) is built, not merged, 2026-11-29. The release job is deferred.**
 
-**ORCH-0 (task 4145) amended the map on 2026-11-28 (§3.12.10).** It names the four causes of "No orchestrator", the orchestrator rule, the dispatch record, the node lifetime and the topologies. The rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115 are new (tasks 4151 to 4154, 4136), and SW-59 is amended (task 4135). Nothing of it is built.
+**ORCH-0 (task 4145) amended the map on 2026-11-28 (§3.12.10).** It names the four causes of "No orchestrator", the orchestrator rule, the dispatch record, the node lifetime and the topologies. The rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115 are new (tasks 4151 to 4154, 4136), and SW-59 is amended (task 4135). **SW-59a, SW-114b and SW-115 are built, and SW-107d (task 4511), SW-108b and SW-108c are open. SW-107c (the node lifetime, task 4151) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-30, not merged, with no migration.**
 
 **SW-110 (task 3631): the half for child runs is built and dark behind `AGENT_MAP_ORGS`, 2026-11-23, with no migration. The machine heartbeat card is not built, because it waits on SW-77 (task 1923).**
 
@@ -3139,10 +3139,41 @@ They keep their own gates.
 #### SW-107c · A dispatcher node stays while its lanes run
 
 - **Metorite task.** 4151.
-- **Scope.** §3.12.10, "Node lifetime". The plain map (`_MAP_SESSIONS_SQL`, `_MAP_LINES_SQL`) and the summary (`_MAP_SUMMARY_SQL`, `_MAP_SUMMARY_LINES_SQL`) also list the session node of a run in `seen` that an open listed run names as `dispatched_by_run_id`. The node takes its facts and its state from its newest run. Its `last_at` is the end of that run, and it counts no open run. The read takes one step and never walks the chain. Add no second route and no second `seen` text.
-- **Done when.** R8: an orchestrator run that is released, stopped or completed, with one open lane, keeps its node and its line on both reads. With no open lane, the node leaves the plain map, and the summary rule of AMR-4 holds. A viewer who cannot see the dispatcher run gets no node and no line. Org B sees nothing of org A.
-- **Fence.** `tests/unit/test_agent_map_r8.py` (a new class `TestTheDispatcherStays`). The probe of task 4145 (`released`, `completed`, `in_progress`) is its first case.
+- **Scope.** §3.12.10, "Node lifetime". Backend only, in `agent_summary.py`. It adds no migration, no route, no key of `MAP_SESSION_KEYS`, no change to the SQL of a line, no edge change and no client change. Add no second `seen` text.
+  - **P1, the keep rule.** A kept node is the session node (`_NODE_SQL`) of a run D. Four conditions hold. D is in `seen` in the scope of the read. An open lane run L names D in `dispatched_by_run_id`. The node of L is listed after the cap. The node of D has no open run, and the existing rule does not list it. On the summary, that rule is the `HAVING` of AMR-4. Open means a status of `AGENT_RUN_OPEN_STATUSES`, and a quiet open lane counts. D can have any ended status, at any age, also past `MAP_ENDED_WINDOW_S`. The rule takes one step, so a kept node never keeps another node.
+  - **P2, the read.** The ids come from `dispatched_by_run_id` of the open runs of the listed nodes. The keep read (`_MAP_KEEP_SQL`) reads those runs through the ONE `seen` text, with `{only}` set to `_THESE_RUNS`, as `_MAP_DISPATCHERS_SQL` does. It never scans or hashes the ended runs of the org. Each read adds at most one statement.
+  - **P3, the facts.** They come from the newest named run D, by `COALESCE(ended_at, last_activity_at) DESC, id DESC`: the person, the name, the client, the machine, the model, the role and the topology. `last_at` is the end of that run. `run_count` and `quiet_count` are 0, and `quiet_last_at` is null. The node adds nothing to `count` or `total_runs`. It counts as one session of its person in `people`.
+  - **P4, the state.** The rule of `_summary_state` for a node with no open run: `failed` when the newest named run failed, else `done`. It adds no state word, because the client drops a word that it does not know.
+  - **P5, order and caps.** The kept nodes come after every node with an open run: the failed ones first, then the done ones, the newest end first. They count against `MAP_SESSIONS_MAX` (the plain map) and `MAP_SUMMARY_SESSIONS_MAX` (the summary and the tree). On the tree they also count in the room of `MAP_TREE_NODES_MAX`. A kept node that does not fit sets `truncated`, and on the tree it counts in `truncated_counts.sessions`.
+  - **P6, the lines.** The kept nodes join `:nodes` of `_MAP_LINES_SQL` and `_MAP_SUMMARY_LINES_SQL`. A line keeps the kind of the lane at `to` (SW-115), and `_teams` names the kept node as the team of its lane. A kept node has no run row, no task, no sub-agent and no job, and the tree gives it no child row.
+  - **P7, `session=`.** The same keep rule in the scope of `project_id`, so the id stays the same opaque id. The answer has one session row by P3 and P4. `runs` holds the runs of the node in `cur` and the named runs D, each once, in `_CUR_RUN_ORDER`, at most `MAP_RUNS_MAX`. `children` is as before, `lines` is empty and `count` is 0. `can_release` follows the existing rule, so it is false with no open run. A node that fails the rule, or that the viewer cannot see, gives the empty map.
+  - **P8, AMR-5b.** In the summary of a project, step 2 resolves a dispatcher run outside the scope through the wide `seen`. When step 3 does not list its node, and an open listed lane names the run, step 3 still makes its context row (`MAP_CONTEXT_KEYS`). `_MAP_DISPATCHERS_SQL` also gives `agent_label` and the person for it, and `context_project` can be null. A ref of an ended lane keeps the rule of AMR-5b. The plain map of a project gets no context row (cause 1, task 4111).
+  - **P9, the edge.** `get_agent_map` reads the plain map. It needs no change, because no key is new.
+- **Done when.** R8, in a real database:
+  1. An orchestrator run D ends as released, stopped, or completed 2 days ago. One open lane names that run as its dispatcher. The plain map, the summary and the tree list the node of D in the state `done`, with `run_count` 0. Its `last_at` is the end of the run. Each read gives the line from that node to the lane, with the kind of the lane. The `team` of the lane is that node.
+  2. The same with D `failed`: the state is `failed`.
+  3. With D `in_progress`, the read is as before, with no second node.
+  4. The lane ends. The plain map lists no node of D. The summary lists it only by the rule of AMR-4. A released D gives no node.
+  5. A viewer who cannot see the task of D gets no node, no line and no context row. The lane stays a root, and `truncated` does not change.
+  6. Org B sees nothing of org A.
+  7. `session=<node of D>` gives the P7 answer. A viewer who cannot see D gets the empty map.
+  8. D is released and outside the project. The lane is open and inside it. The summary of the project gives one context row and one line. A hidden D gives neither.
+  9. With `MAP_SESSIONS_MAX` set low, a kept node that does not fit sets `truncated`. It never displaces a node that has an open run.
+  10. Through the edge, `agent_map()` keeps the node with the state `done`.
+  11. A statement test proves that the keep read selects its runs by id, never by a scan of ended runs.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (the class `TestTheDispatcherStays`). The probe of task 4145 (`released`, `completed`, `in_progress`) is its first case.
 - **Risk.** HIGH (a visibility read across the organization, as SW-102). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-107, AMR-4.
+- **Rung.** The owner demo of §3.12.10: "every lane has its orchestrator on the map, also after the orchestrator's run ends". The data is this row. SW-107d keeps the node on the canvas.
+- **As built (task 4151), 2026-11-30.** `_MAP_SESSIONS_SQL` and `_MAP_SUMMARY_SQL` give `refs` for each listed node. The keep read is `_MAP_KEEP_SQL` with `_keep_only`. `_kept_nodes` applies the rule. In the summary of a project, a node that step 3 of AMR-5b lists stays a context row. The keep rule does not take it, because the context row names the project where the node works now. The scoped plain map has no step 3, so it keeps such a node. `session=` runs the summary read and the keep read only when the summary does not list the node. That path has two more statements, and it does not apply the context rule of AMR-5b. The amended AMR-5b case is `test_a_dispatcher_that_the_map_of_everyone_does_not_list`. No migration.
+
+#### SW-107d · A dispatcher node with an open lane does not fold
+
+- **Metorite task.** 4511.
+- **Scope.** §3.12.10, "Node lifetime", the client half. A `done` or `failed` session that is the `from` of a line to a lane not in `ENDED_LANE` does not fold. The fold test is `isEnded` in `workbench/control_plane/src/app/projects/lib/agentScale.ts` (about line 94). `ENDED_LANE` is in `agentMap.ts`. It adds no read and no key.
+- **Done when.** A kept node of SW-107c stays on the canvas while its lane runs. It folds when the lane ends.
+- **Fence.** `agentScale.test.ts`, and a visual review.
+- **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** SW-107c.
+- **Rung.** The owner demo: "every lane has its orchestrator on the map".
 
 #### SW-108b · The dispatch record
 
@@ -3491,6 +3522,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-114 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py`, and `node --test` on the hook tests |
 | SW-114b | `node --test .claude/hooks/subagent-report.test.mjs` |
 | SW-107c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py` |
+| SW-107d | `npx vitest run src/app/projects/lib/agentScale.test.ts` in `workbench/control_plane`, then `visual-review` |
 | SW-108b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_dispatch_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_label_fence.py` |
 | SW-108c | None. The text is advisory (R7) |
 | SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip |
@@ -3710,3 +3742,4 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-21.** The agent-autoloop research for task 2506 (SW-0d). It adds §3.13, a hop limit in SW-95, retry in SW-78 and the row SW-38. It adds no code.
 - **2026-11-28, night.** SW-119 for task 4226. It adds the row "SW-119 · The system stages of SW-71, read (as built)" and one status line. It adds the read `work_stage.py`.
 - **2026-11-29.** SW-72 for task 4251, the first half. It rewrites the row SW-72: the box holds the key, the route only stores, and the read derives the stages. It folds the planned SW-119 row into the built names and repairs its verify row. It adds migration 538, the route `POST /releases`, the read `release_records` and the workflow job `release-record`.
+- **2026-11-30.** SW-107c for task 4151. It rewrites the row SW-107c with the pins P1 to P9 and eleven R8 cases. It adds the row SW-107d (task 4511) and its verify row. It amends AMR-5b by P8, and it repairs the status lines of AMR-5b and ORCH-0. It adds the keep read in `agent_summary.py` and no migration.
