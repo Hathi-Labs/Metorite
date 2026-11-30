@@ -41,6 +41,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.encoders import jsonable_encoder
 
 pytest.importorskip("sqlalchemy")
 
@@ -118,7 +119,9 @@ class _Dispatch:
         else:
             raise AssertionError(f"no route for {method} {path}")
         body = got if status < 300 else {"detail": got}
-        return httpx.Response(status, json=body, request=httpx.Request(method, "http://x"))
+        # FastAPI turns a datetime of the handler's answer into text before the wire. A direct
+        # call has no such layer, so this does the same (the owner check reads the package).
+        return httpx.Response(status, json=jsonable_encoder(body), request=httpx.Request(method, "http://x"))
 
 
 class _Card:
