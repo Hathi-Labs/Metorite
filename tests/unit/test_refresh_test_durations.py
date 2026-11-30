@@ -46,3 +46,15 @@ def test_pick_artifact_takes_the_newest_live_green_run() -> None:
     verdict = {1: "success", 2: "failure", 4: "success"}
     assert mod.pick_artifact(arts, verdict.get)["workflow_run"]["id"] == 4
     assert mod.pick_artifact(arts, lambda _r: "failure") is None
+
+
+def test_the_body_states_the_recorded_and_measured_totals() -> None:
+    # CIV-4e-1: 128 min recorded against 226 min measured is a stale file.
+    old = {"tests/a.py::t": 128 * 60.0}
+    new = {"tests/a.py::t": 200 * 60.0, "tests/b.py::t": 26 * 60.0}
+    line = mod.totals_line(old, new)
+    assert line == "recorded total 128.0 min, measured total 226.0 min, measured / recorded = 1.77"
+
+
+def test_the_ratio_of_an_empty_file_is_not_a_number() -> None:
+    assert mod.totals_line({}, {"tests/a.py::t": 60.0}).endswith("measured / recorded = n/a")

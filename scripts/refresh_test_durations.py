@@ -45,6 +45,17 @@ def render(data: dict[str, float]) -> str:
     return json.dumps(dict(sorted(data.items())), indent=0) + "\n"
 
 
+def totals_line(old: dict[str, float], new: dict[str, float]) -> str:
+    """CIV-4e-1 (task 4495). The recorded total of the file, the measured total
+    of the run, and their ratio. A ratio far from 1 shows a stale file."""
+    recorded, measured = sum(old.values()), sum(new.values())
+    ratio = f"{measured / recorded:.2f}" if recorded > 0 else "n/a"
+    return (
+        f"recorded total {recorded / 60:.1f} min, measured total {measured / 60:.1f} min, "
+        f"measured / recorded = {ratio}"
+    )
+
+
 def pick_artifact(artifacts: list[dict], conclusion_of) -> dict | None:
     """The newest live artifact whose run ended in success."""
     live = [a for a in artifacts if not a.get("expired")]
@@ -101,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     added, removed = len(merged.keys() - old.keys()), len(old.keys() - merged.keys())
     note = (
         f"run {art['workflow_run']['id']} ({art['created_at']}): "
-        f"{added} entries added, {removed} removed, {len(merged)} in all"
+        f"{added} entries added, {removed} removed, {len(merged)} in all. "
+        f"{totals_line(old, new)}"
     )
     text = render(merged)
     if DURATIONS.exists() and DURATIONS.read_text(encoding="utf-8") == text:
