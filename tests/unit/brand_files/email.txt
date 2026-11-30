@@ -1,0 +1,13 @@
+src/app/email/components/ConnectEmptyState.tsx
+src/app/email/components/ImapConnectForm.tsx
+src/app/email/components/automation/BulkUnsubscribeView.tsx
+src/app/email/components/automation/ai-settings/CopyRulesDialog.tsx
+src/app/email/components/automation/ai-settings/RulesTab.tsx
+src/app/email/lib/autoRunNotice.ts
+src/app/email/lib/connect.ts
+src/app/email/lib/draftSave.ts
+src/app/email/lib/mailboxSettings.ts
+src/app/email/lib/onboarding.ts
+src/app/email/lib/reconnectBanner.ts
+src/app/email/lib/storage.ts
+src/app/email/oauth/callback/page.tsx

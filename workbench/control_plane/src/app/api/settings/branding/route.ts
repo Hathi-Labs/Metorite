@@ -28,6 +28,7 @@ import {
   unauthenticated,
   gatewayFetch,
 } from "@/lib/gateway";
+import { productName } from "@/lib/brand";
 
 // Resolves the signed-in member, so it can never be statically evaluated.
 export const dynamic = "force-dynamic";
@@ -116,7 +117,7 @@ export async function PUT(req: NextRequest): Promise<NextResponse> {
   }
   const darkStyle = fields.darkStyle ?? "same";
   if (typeof darkStyle !== "string" || !DARK_STYLES.has(darkStyle)) {
-    return NextResponse.json({ detail: "That dark-mode style is not one Metorite knows." }, { status: 400 });
+    return NextResponse.json({ detail: `That dark-mode style is not one ${productName()} knows.` }, { status: 400 });
   }
   // The square mark (owner, 2026-11-01): optional, checked for shape here and
   // for its image at the gateway.
