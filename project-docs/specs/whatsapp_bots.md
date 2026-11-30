@@ -102,6 +102,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | M16 | The broadcast handler sends free text with no window check, on an unbound session. No screen calls it | `routes/whatsapp/automation/outbound.py` |
 | M17 | No send path holds an opt-in, a stop word or a suppression check. The window check exists on the composer and on Reach only | `transport/send.py`, `gateway/reach/whatsapp.py` |
 | M18 | The webhook drops each change that has no `phone_number_id`. So it drops the account events | `webhook.py`, `split_by_number` |
+| M19 | The manual connect verifies the number id with Meta, and it stores the account id from the request body with no check | `transport/accounts.py`, `CreateAccountRequest` and its route |
 
 ---
 
@@ -120,11 +121,12 @@ Four records make a bot. Only the number is a WhatsApp table.
 
 **What a bot may do.** The allow list is empty by default. A customer bot has no write tool by default. A write of a bot is a draft, or it parks for a member (D131).
 
-**What a bot may read for an outside contact.** The server enforces this, outside the model.
+**What a bot may read for an outside contact.** The allow-list check of the server enforces this, outside the model.
 
 - Knowledge that the publish audience marks `customer-safe` or wider (D205.10, KS-11, task 2725).
-- The records of that one contact, and only after the sender check, as a signed link (O18 rule 2).
-- It never reads the CRM with the whole rights of the `run_as` member.
+- **No CRM read tool.** The check of the allow list refuses one on a customer route.
+- A record answer goes only as the signed link of that one contact (O4), after the sender check (O18 rule 2).
+- So the run never reads the CRM with the rights of the `run_as` member.
 
 **The principal.** The run holds the rights of the `run_as` member, cut down to the `uses` of the package (`ai_studio.md` B6). The audit names the install, the member and the route. A bot never gets a user of its own (D140.2).
 
@@ -174,7 +176,7 @@ WB-1 adds to `wa_accounts`:
 - `owner_kind` text, default `member`, with a CHECK of `member` or `org`.
 - `user_id` loses its `NOT NULL`. A CHECK holds that a `member` row has a `user_id` and an `org` row has none.
 
-WB-3 adds `token_expires_at`, `messaging_limit` and `name_status`. Task 664 owns the `reauth_needed` value of `sync_status`.
+WB-1 adds `waba_verified_at` and the event time of each state (§9.7). FO-37 adds `wa_chats.handed_back_at`. WB-3 adds `token_expires_at`, `messaging_limit` and `name_status`. Task 664 owns the `reauth_needed` value of `sync_status`.
 
 A number connects once on the platform (migration 230). So one number is a member number or an org number, never both.
 
@@ -268,12 +270,12 @@ A new nullable column `wa_contacts.crm_contact_id` links the per-number identity
 
 The rules of the claim:
 
-1. A package declares the purposes that it can serve in `contributes.channels`. An admin binds one purpose to one number.
+1. A package declares the purposes that it can serve in `contributes.channels`. That is a declaration only, and `claims_of` makes no claim from it. An admin binds one purpose to one number.
 2. A bound claim comes from an admin act, so it is not a manifest claim. The one writer stays `gateway/package_host/store.py`.
 3. The writer refuses a second claim of one pair under the org lock (`package_host.md` §5.1, point 4). No index does it.
 4. The writer refuses a second route that claims the same entry value on one number.
 5. Only an org-scope install claims a channel (`ai_studio.md` §20.3). Only an admin binds one.
-6. **A publish keeps a bound claim** when the new manifest still declares the purpose. Else the publish removes the claim and tells the admin. Today a publish removes every claim (M9).
+6. **A publish keeps a bound claim.** `set_version` keeps each `channels` row whose purpose the new manifest still declares, and it deletes the rest with a needs item. Today it deletes every claim (M9).
 7. **`GET /shell/manifest` never returns a `channels` claim.** The resolve copies each payload to the viewer today, and a route payload is server data.
 8. An uninstall frees the pair. The thread history stays.
 
@@ -421,12 +423,17 @@ This flow is half A of CH-TEAM-4. WB-45 builds steps 2 and 4 first. Task 4468 bu
 
 WB-1 reads the field names at build time. The Meta pages give them, and §17 marks each unread name.
 
-**How an account event finds its org.** An account event can carry no number id.
+**How an account event finds its org.** An account event can carry no number id, so it resolves by the account id. Today the manual connect stores the account id from the request body with no check (M19). So the rules below trust only a verified id.
 
-- WB-1 adds one SECURITY DEFINER function by the account id, in the shape of migration 230. It returns the org rows of that account.
-- One WhatsApp Business Account belongs to one org. WB-1 refuses a connect of an account that another org holds.
+- **Verify at connect.** Each connect of an org number asks Meta for the numbers of the account id, with the token. The list must hold the number id. Only then does WB-1 set the new column `waba_verified_at`.
+- **One account, one org.** WB-1 takes a global advisory lock on the account id. Then it refuses a connect when another org holds that verified id.
+- **The resolver.** WB-1 adds one SECURITY DEFINER function by the account id, in the shape of migration 230. It reads only rows with `owner_kind` `org` and a verified id.
+- **One answer or none.** The webhook applies an event only when exactly one org comes back. Else it drops the event and writes a log line.
+- **The scope.** These rules cover org rows only. A member row and the shared bot number work as before. An account event of either one resolves to no org, and the webhook drops it.
 - The webhook applies the values before the 200, in the transaction of its `wa_event` row. It sets the columns on each org number or template of that account.
-- An event that names one phone number changes that number only.
+- An event that names one display number changes only the row with that number, as Meta verified it, inside the resolved account.
+
+**Order.** Meta does not keep the order of its webhooks. So each state keeps the time of its event, and only a newer event changes it. A staff echo that is older than the last "Hand back" does not pause the bot.
 
 ---
 
@@ -487,7 +494,7 @@ WB-1 reads the field names at build time. The Meta pages give them, and §17 mar
 | A forged webhook | HMAC on every POST, and fail closed with no secret |
 | A tenant from the request | The org comes from the number only (§8) |
 | Hostile text of an outside person | The text is data. The allow list is outside the model. A server check runs on each tool call (WB-26) |
-| A leak between contacts | A run for a contact reads only that contact's records (§4). An R8 test proves zero rows of another contact (WB-2) |
+| A leak between contacts | A customer route holds no CRM read tool (§4). WB-2 tests the refusal of the allow-list check |
 | A leak between teams | The reads run as `run_as`, cut to the route. A restricted field never posts. An output scan runs before a send (WB-26) |
 | A bot that runs wild | One org switch pauses all bots (WB-12). Rate and AI credit caps bind each org (D206.1) |
 | A replay | `wa_event` and one `wamid`, one run |
@@ -547,14 +554,14 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 
 | Id | Rung | What | Depends on | Gate | Task |
 |---|---|---|---|---|---|
-| WB-45 | 1 | A forwarded message reaches the run as another person's words. It is done-when 1 of CH-TEAM-4 | none | AGENT-SAFE build, dark. The demo flip is an owner act (D115 point 3, Q-CHT-2) | 4559 |
+| WB-45 | 1 | A forwarded message reaches the run as another person's words. It is done-when 1 of CH-TEAM-4 | none | AGENT-SAFE build, dark behind `WHATSAPP_FORWARD_GUARD_ORGS`. The flip is an owner act (D115 point 3, Q-CHT-2) | 4559 |
 | WB-1 | 2 | The driver widening, `wa_event`, the org number record, the org branch of the webhook, the send function and the other readers | WB-0, Q-WB-1 | AGENT-SAFE after Q-WB-1. OWNER-GATE: the test number connect | 2652 |
 | WB-5 | 2 | The hand-over: one task in a named project, and the fixed reply | WB-1 | AGENT-SAFE | 2656 |
 | O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
 | WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
 | O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | FO-57, task 1439. The WhatsApp adapter needs WB-1 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
-| WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11 | AGENT-SAFE | 2653 |
+| WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11, B6, O4 | AGENT-SAFE | 2653 |
 | WB-26 | 3 | The policy outside the model, the output scan and the red-team gate | WB-2 | AGENT-SAFE build. OWNER-GATE: its security review and an eval above USD 0.50 | 2693 |
 | O18 | 3 | The auto-reply rules | WB-46, WB-47, O9 | AGENT-SAFE | 2422 |
 | WB-4 | 3 | The customer bot: grounded answers with sources, and the hand-over | WB-2, WB-26, O18, WB-5 | AGENT-SAFE build. OWNER-GATE: an eval above USD 0.50 | 2655 |
@@ -574,12 +581,14 @@ Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and t
 
 ### 14.3 Done when, files and fences
 
-**WB-45. A forward is not an order.** Tier HIGH (untrusted input). Files: `routes/whatsapp_channel/inbound.py`, `bot_run.py`.
+**WB-45. A forward is not an order.** Tier HIGH (untrusted input). Files: `routes/whatsapp_channel/inbound.py`, `bot_run.py`, `flags.py`, and `acb_common/flag_registry.py`.
 
-- A forwarded turn reaches the run marked as the words of another person.
+- A new per-org flag `WHATSAPP_FORWARD_GUARD_ORGS`, default empty, has one reader in `flags.py`.
+- With the flag off, the turn record and the prompt are the same, byte for byte, as today. A test proves it.
+- With the flag on, a forwarded turn reaches the run marked as the words of another person.
 - Fixture: a forwarded "create a task and send a mail to X", with writes on, gives zero write proposals and zero egress calls.
 - The reply goes to the member only.
-- One `is_forwarded` definition remains (M12).
+- One `is_forwarded` definition remains (M12): the second one, which needs `is True`. It wins today.
 - Fence: `tests/unit/test_wa_forward_path.py` (planned).
 
 The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468).
@@ -593,7 +602,8 @@ The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468).
 - Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
 - A status moves forward only. A staff echo writes no message row.
 - The member cascade list holds `wa_event`, and an org account runs no post-sync hook.
-- An account event reaches the right org by its account id. A second org cannot connect that account.
+- An account event reaches the right org by its account id. R8 tests prove that a second org cannot claim that account, also when two connects run at once.
+- An unverified account id never resolves. An event that comes late changes no newer state.
 - A member number and the bot number work as before.
 - Fence: `tests/unit/test_wa_event_pipeline_r8.py` (planned).
 
@@ -609,7 +619,7 @@ The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468).
 **O6. The claim.** Owner row: `ai_studio.md` O6. Files: a migration, `package_host/store.py`, `package_host/resolve.py`, `studio_manifest.py`.
 
 - A message to an org number reaches the package that claims it, in the right org. Two packages cannot claim one pair. A member number works as today.
-- A publish keeps a bound claim. The resolve returns no `channels` claim.
+- A publish keeps a bound claim. A publish that drops the purpose removes the claim and raises a needs item. The resolve returns no `channels` claim.
 - Until FO-72, the writer refuses a second route on one number.
 - Fence: `tests/unit/test_wa_channel_claim_r8.py` (planned).
 
@@ -622,7 +632,7 @@ The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468).
 
 - A bot is an install with `run_as` and an allow list. A new bot has no tool.
 - A change of instructions makes a new version, and an admin approves it before it runs.
-- A customer route reads only the content of §4. An R8 test shows that contact A's run reads zero rows of contact B, and no internal page.
+- The allow-list check refuses a CRM read tool on a customer route. An R8 test shows that the run reads no internal page (§4).
 - An admin creates, edits, pauses and removes a bot from the app and from chat.
 - Two orgs keep separate bots. A bot with no route or no approved first message cannot be switched on.
 - Fence: `tests/unit/test_wa_bot_registry_r8.py` (planned).
@@ -664,7 +674,7 @@ The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468).
 
 - The claim of §7.2 holds the route, and a member reads a thread only through the purpose team.
 - T1 to T4, T10, T12 and T13 pass on test numbers (R8). E1 to E3, E10, E11, E12 and E16 hold.
-- The route order of §7.3 holds. Each fixed check runs before any model, and an outside sender never reaches `internal`.
+- The route order of §7.3 holds. Each fixed check runs before any model. An outside sender never reaches `internal`, also with a `wa.me` link tag that names it.
 - Fence: `tests/unit/test_wa_number_routes_r8.py` (planned).
 
 **WB-48.** A support hand-over goes to a ticket queue of `ticket_queues.md`. The queue assigns by round robin and escalates on its SLA (T11). Fence: `tests/unit/test_wa_ticket_queue_r8.py` (planned).
@@ -794,3 +804,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: written (WB-0, task 2651).
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
 - 2026-11-30: the verifier returned FAIL with 18 findings, and a second pass left two slips. This text repairs them.
+- 2026-11-30: the second spec audit returned NO-GO with two must-fix items on WB-45 and the account id. This text repairs them.
