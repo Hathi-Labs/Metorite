@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import math
+import uuid
 from collections.abc import Iterable
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -52,6 +53,7 @@ from gateway.routes.projects.core import (
     COMPLETED_CATEGORY,
     REPORTABLE_STATUSES,
     STARTED_CATEGORY,
+    Page,
     _tenant_session,
     load_visible_project,
     reader_day_start,
@@ -75,6 +77,7 @@ from gateway.routes.projects.report_scope import (
     subject_params,
     with_subject,
 )
+from gateway.routes.projects.work_stage import task_stage_times
 from gateway.routes.tasks.core import can_read_hr_fields
 from gateway.work_schedule import (
     load_policy,
@@ -1681,6 +1684,64 @@ def history_where(scope_sql: str, vis: Any) -> str:
         f" AND ({task_visibility_clause(vis, 't')})"
         f" AND ({triage_exclusion_clause('t')})"
     )
+
+
+#: SF-9. The largest row offset that the stage times read sends.
+_MAX_OFFSET = 2**62
+
+
+@router.get("/analytics/stage-times")
+async def stage_times_of_tasks(
+    project_id: str | None = None,
+    include_subtree: bool = True,
+    page: Page = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """WS-SF SF-9 (``software_factory.md`` §5.2). When each task of a scope
+    entered and passed each stage of SW-119, derived at read time. It stores
+    nothing. With no ``project_id``, the scope is the portfolio of the caller,
+    as for each read of this module.
+
+    The scope is the one of Throughput (:func:`history_where`): the node and
+    its subtree, the visibility of the caller (D12), no triage, and archived
+    tasks too. The newest task comes first. ``work_stage.stage_times`` owns the
+    rules of each time.
+
+    Dark: while ``AGENT_MAP_ORGS`` leaves out the caller's organization, the
+    answer is 404 before any read. The org comes from the session (R5)."""
+    from gateway.routes.projects.agent_summary import agent_map_allowed
+
+    if not agent_map_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if project_id is not None:
+        # An id that is not a uuid names no project. Without this check the
+        # database refuses the cast, and the answer is a 500.
+        try:
+            project_id = str(uuid.UUID(project_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Project not found") from exc
+    # A page past the last one is empty. The cap keeps the offset in a bigint.
+    offset = min((page.page - 1) * page.page_size, _MAX_OFFSET)
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        where = history_where(await scope_clause(db, vis, project_id, include_subtree), vis)
+        params: dict[str, Any] = {**vis.params, **scope_params(project_id)}
+        total = (await db.execute(
+            text(f"SELECT count(*) FROM pm_tasks t WHERE {where}"), params)).scalar()
+        ids = [str(r.id) for r in (await db.execute(
+            text(f"SELECT t.id FROM pm_tasks t WHERE {where}"
+                 " ORDER BY t.created_at DESC, t.id LIMIT :limit OFFSET :offset"),
+            {**params, "limit": page.page_size, "offset": offset},
+        )).fetchall()]
+        times = await task_stage_times(db, ids)
+    return {
+        "project_id": project_id,
+        "include_subtree": include_subtree,
+        "total": int(total or 0),
+        "page": page.page,
+        "page_size": page.page_size,
+        "rows": [{"task_id": t, "stages": times.get(t, [])} for t in ids],
+    }
 
 
 @router.get("/analytics/throughput")
