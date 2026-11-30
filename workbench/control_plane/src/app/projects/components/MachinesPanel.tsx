@@ -1,0 +1,245 @@
+"use client";
+
+/**
+ * The Machines panel of the Agents map (MCAP-3, task 4490,
+ * `agent_coordination.md` §3.12.19).
+ *
+ * One row for each machine that reports: the label, the owner, three thin bars
+ * (CPU, RAM used, disk busy), the quota chip, the agent count and "Room for N".
+ * A row click picks the machine, and the map lights its agents.
+ *
+ * The panel is the shared `Modal`, as the details dock of the map is: a side
+ * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
+ * (D87 to D89).
+ *
+ * ⚠️ Every figure is untrusted display data of the box. A figure that the box
+ * does not report reads "Not reported", and a bar with no figure draws no fill.
+ * The tone of a bar comes from `machineTone` (`lib/agentTree.ts`), the one rule.
+ */
+import Button from "@/components/ui/Button";
+import Badge from "@/components/ui/Badge";
+import Modal from "@/components/ui/Modal";
+import { Skeleton } from "@/components/ui/Skeleton";
+
+import {
+  type AgentMachine,
+  MACHINES_COPY,
+  MACHINES_EMPTY,
+  MACHINES_READ_FAILED,
+  MACHINES_TITLE,
+  MACHINE_NOT_REPORTED,
+  machineName,
+  offlineWords,
+  quotaChip,
+  ramUsedPct,
+  roomWords,
+  sortMachines,
+  toneAccent,
+} from "../lib/agentMachines";
+import { machineTone } from "../lib/agentTree";
+import type { MachinesRead } from "../lib/useAgentMachines";
+
+/** One thin bar. The fill takes the tone of its figure. A missing figure draws an empty track. */
+export function MachineBar({
+  label,
+  pct,
+  muted,
+}: {
+  label: string;
+  pct: number | null;
+  muted?: boolean;
+}) {
+  const value =
+    pct === null ? null : Math.max(0, Math.min(100, Math.round(pct)));
+  const tone = machineTone(value);
+  const fill = toneAccent(tone)?.dot ?? "bg-primary";
+  const text = value === null ? MACHINE_NOT_REPORTED : `${value}%`;
+  return (
+    <span
+      className="flex min-w-0 flex-1 flex-col gap-0.5"
+      data-machine-bar={label}
+      data-machine-tone={value === null ? "none" : tone}
+    >
+      <span className="flex items-baseline justify-between gap-1 text-[10px] text-muted-foreground">
+        <span>{label}</span>
+        <span
+          className={
+            tone === "ok" || value === null
+              ? ""
+              : (toneAccent(tone)?.text ?? "")
+          }
+        >
+          {text}
+        </span>
+      </span>
+      <span
+        role="progressbar"
+        aria-label={`${label} ${text}`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={value ?? undefined}
+        className="h-1 w-full overflow-hidden rounded-full bg-muted"
+      >
+        {value === null ? null : (
+          <span
+            className={`block h-full rounded-full ${fill} ${muted ? "opacity-50" : ""}`}
+            style={{ width: `${value}%` }}
+          />
+        )}
+      </span>
+    </span>
+  );
+}
+
+function MachineRow({
+  machine,
+  picked,
+  nowMs,
+  ownerName,
+  onPick,
+}: {
+  machine: AgentMachine;
+  picked: boolean;
+  nowMs: number;
+  ownerName: string;
+  onPick: () => void;
+}) {
+  const quota = quotaChip(machine.quota_state);
+  const off = machine.offline;
+  return (
+    <li>
+      <Button
+        variant="ghost"
+        size="none"
+        selected={picked}
+        aria-pressed={picked}
+        data-machine-row={machine.connection_id}
+        data-machine-offline={off ? "" : undefined}
+        layout="flex w-full flex-col items-stretch gap-2 rounded-lg p-2 text-left"
+        onClick={onPick}
+      >
+        <span
+          className={`flex min-w-0 flex-col gap-0.5 ${off ? "opacity-60" : ""}`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+              {machineName(machine)}
+            </span>
+            {off ? (
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {offlineWords(machine, nowMs)}
+              </span>
+            ) : (
+              <Badge tone={quota.warn ? "warning" : "neutral"} size="sm">
+                {quota.text}
+              </Badge>
+            )}
+          </span>
+          <span className="truncate text-xs text-muted-foreground">
+            {ownerName}
+          </span>
+        </span>
+        <span className={`flex items-start gap-2 ${off ? "opacity-60" : ""}`}>
+          <MachineBar label="CPU" pct={machine.cpu_pct ?? null} muted={off} />
+          <MachineBar label="RAM" pct={ramUsedPct(machine)} muted={off} />
+          <MachineBar
+            label="Disk busy"
+            pct={machine.disk_busy_pct ?? null}
+            muted={off}
+          />
+        </span>
+        <span
+          className={`flex items-center justify-between gap-2 text-xs text-muted-foreground ${off ? "opacity-60" : ""}`}
+        >
+          <span data-machine-agents="">
+            {machine.sessions === null
+              ? MACHINE_NOT_REPORTED
+              : `${machine.sessions} ${machine.sessions === 1 ? "agent" : "agents"}`}
+          </span>
+          <span data-machine-room="" className="text-foreground">
+            {roomWords(machine)}
+          </span>
+        </span>
+      </Button>
+    </li>
+  );
+}
+
+export interface MachinesPanelProps {
+  open: boolean;
+  onClose: () => void;
+  read: MachinesRead;
+  phone: boolean;
+  nowMs: number;
+  nameOf: (email: string) => string;
+  /** The `connection_id` of the picked machine. */
+  pickedId: string | null;
+  onPick: (machine: AgentMachine) => void;
+  onRetry: () => void;
+}
+
+/** The rows, or the words of the loading, the failure and the empty state. The panel puts it in the `Modal`. */
+export function MachinesBody({
+  read,
+  nowMs,
+  nameOf,
+  pickedId,
+  onPick,
+  onRetry,
+}: Omit<MachinesPanelProps, "open" | "onClose" | "phone">) {
+  const rows = read.kind === "ready" ? sortMachines(read.data.machines) : [];
+  return (
+    <div data-machines-panel="" className="min-h-0 flex-1 overflow-y-auto p-3">
+      {read.kind === "loading" ? (
+        <div className="flex flex-col gap-2" aria-busy="true">
+          <Skeleton className="h-20 w-full" />
+          <Skeleton className="h-20 w-full" />
+        </div>
+      ) : read.kind === "error" ? (
+        <div role="alert" className="flex flex-col items-start gap-2">
+          <p className="text-sm text-foreground">{MACHINES_READ_FAILED}</p>
+          <Button size="sm" variant="ghost" onClick={onRetry}>
+            Read again
+          </Button>
+        </div>
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{MACHINES_EMPTY}</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {rows.map((m) => (
+            <MachineRow
+              key={m.connection_id}
+              machine={m}
+              picked={pickedId === m.connection_id}
+              nowMs={nowMs}
+              ownerName={nameOf(m.member_email)}
+              onPick={() => onPick(m)}
+            />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function MachinesPanel({
+  open,
+  onClose,
+  phone,
+  ...body
+}: MachinesPanelProps) {
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={MACHINES_TITLE}
+      description={MACHINES_COPY}
+      placement={phone ? "sheet" : "end"}
+      size="md"
+    >
+      <MachinesBody {...body} />
+    </Modal>
+  );
+}
+
+export default MachinesPanel;

@@ -64,7 +64,7 @@ import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentenc
 import { isActive } from "../lib/agentScale";
 import { machineChip, machineSessions } from "../lib/agentTree";
 import { waitingText } from "../lib/agentRuns";
-import { WINDOW_ABOVE } from "../lib/agentScale";
+import { WINDOW_ABOVE, sessionNodeId } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
 import { useWindowedList } from "../lib/windowedList";
 import { workPath } from "../lib/agentWorkPath";
@@ -111,11 +111,30 @@ export function selectedSessionId(selection: LensSelection | null): string | nul
 export function selectionNodeId(selection: LensSelection | null): string | null {
   if (!selection) return null;
   if (selection.kind === "session") return `s:${selection.id}`;
-  // AMR-20 review P3: a machine has no node by default, so no node lights. The dock names the machine.
+  // AMR-20 review P3: a machine has no node of its own, so this ring lights none.
+  // MCAP-3: `selectionNodeIds` lights the nodes of its agents, while the Machines panel shows it.
   if (selection.kind === "machine") return null;
   if (selection.kind === "context") return `c:${selection.id}`;
   if (selection.kind === "root") return ROOT_ID;
   return `p:${selection.person}`;
+}
+
+/**
+ * MCAP-3 (task 4490). The nodes that a selection lights as a set. A machine
+ * selection lights the cards of its agents (`machineSessions`), and only while
+ * the Machines panel shows that machine (`panelShows`). Any other selection
+ * lights the one node of `selectionNodeId`, or none.
+ */
+export function selectionNodeIds(
+  model: LensModel,
+  selection: LensSelection | null,
+  panelShows: boolean,
+): ReadonlySet<string> {
+  if (selection?.kind === "machine") {
+    return panelShows ? new Set(machineSessions(model.sessions, selection.key).map((s) => sessionNodeId(s.id))) : new Set();
+  }
+  const id = selectionNodeId(selection);
+  return id ? new Set([id]) : new Set();
 }
 
 /** The title of a selection, or `null` when it left the map. */

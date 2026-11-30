@@ -79,6 +79,7 @@ import {
   subsNodeId,
   toggleFold,
   scopeTopologyCounts,
+  sessionsOfMachine,
   topologySessions,
   treeNodeCount,
   wholeTree,
@@ -121,12 +122,15 @@ import {
   stepStop,
 } from "../lib/agentScale";
 import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentSessionReads";
-import { AgentDetails, type LensSelection, machineSelection, selectedSessionId, selectionNodeId, selectionTitle } from "./AgentDetails";
+import { AgentDetails, type LensSelection, machineSelection, selectedSessionId, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
 import { AgentsOutline } from "./AgentsOutline";
 import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
+import { MachinesPanel } from "./MachinesPanel";
+import { type AgentMachine, machinesButtonText } from "../lib/agentMachines";
+import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
 const MODES: readonly ModeOption<MapMode>[] = [
   { id: "active", icon: "Activity", label: "Active", title: "Needs you, failed, working and waiting" },
@@ -284,6 +288,8 @@ export interface AgentLensesProps {
    * the page reads the kept choice itself.
    */
   onModeChange?: (mode: MapMode) => void;
+  /** MCAP-3: a test gives the machine read. Without it the view reads `/api/agent-machines`. */
+  machinesRead?: MachinesRead;
 }
 
 export function AgentLenses({
@@ -302,6 +308,7 @@ export function AgentLenses({
   viewerEmail,
   readSession,
   onModeChange,
+  machinesRead,
 }: AgentLensesProps) {
   const nowMs = useNowMs(nowGiven);
   const narrow = useMedia(PHONE_QUERY);
@@ -328,6 +335,11 @@ export function AgentLenses({
    * no choice of it: the switch of the old map (SW-106) kept none either.
    */
   const [byMachine, setByMachine] = useState(false);
+  /** MCAP-3: the Machines panel, and the machine that its row picked. A 404 of the read hides every part of it. */
+  const ownMachines = useAgentMachines(machinesRead === undefined);
+  const machines = machinesRead ? { read: machinesRead, reload: ownMachines.reload } : ownMachines;
+  const [machinesOpen, setMachinesOpen] = useState(false);
+  const [machineId, setMachineId] = useState<string | null>(null);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const signedIn = useAccess().access.email;
@@ -842,6 +854,43 @@ export function AgentLenses({
   );
   const truncated = (shown ?? map).truncated ? <p className="px-3 py-2 text-xs text-muted-foreground">{MAP_TRUNCATED_COPY}</p> : null;
 
+  // MCAP-3: the Machines panel. A 404 of the read ("off") hides the button and the panel with no error.
+  const machinesShown = machines.read.kind === "ready" || machines.read.kind === "error";
+  const machinesCount = machines.read.kind === "ready" ? machines.read.data.machines.length : null;
+  const pickMachine = (m: AgentMachine) => {
+    setMachineId(m.connection_id);
+    const on = sessionsOfMachine(model.sessions, m);
+    setSelection(on.length > 0 ? machineSelection(on[0]) : null);
+  };
+  const machinesButton = machinesShown ? (
+    <Button
+      variant="secondary"
+      size="sm"
+      icon="Server"
+      selected={machinesOpen}
+      data-agent-machines-button=""
+      onClick={() => {
+        setMachinesOpen(true);
+        if (machines.read.kind === "error") machines.reload();
+      }}
+    >
+      {machinesButtonText(machinesCount)}
+    </Button>
+  ) : null;
+  const machinesPanel = machinesShown ? (
+    <MachinesPanel
+      open={machinesOpen}
+      onClose={() => setMachinesOpen(false)}
+      read={machines.read}
+      phone={phone}
+      nowMs={nowMs}
+      nameOf={nameOf}
+      pickedId={machineId}
+      onPick={pickMachine}
+      onRetry={machines.reload}
+    />
+  ) : null;
+
   if (phone) {
     // AMR-7: the phone keeps Active or All. All draws the whole map as an outline.
     const modes = (
@@ -853,6 +902,7 @@ export function AgentLenses({
           label={MODE_SWITCH_LABEL}
         />
         {cue}
+        {machinesButton ? <span className="ml-auto">{machinesButton}</span> : null}
       </div>
     );
     if (shape) {
@@ -877,6 +927,7 @@ export function AgentLenses({
           />
           {truncated}
           {sheet}
+          {machinesPanel}
         </div>
       );
     }
@@ -901,6 +952,7 @@ export function AgentLenses({
         />
         {truncated}
         {sheet}
+        {machinesPanel}
       </div>
     );
   }
@@ -983,6 +1035,7 @@ export function AgentLenses({
                 <span className={MODE_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
               </label>
             ) : null}
+            {machinesButton}
             <div className="min-w-16 max-w-64 flex-1 basis-16">
               <Input
                 inputSize="sm"
@@ -1069,6 +1122,7 @@ export function AgentLenses({
             model={model}
             options={options}
             selectedId={selectionNodeId(selection)}
+            selectedIds={selectionNodeIds(model, selection, machinesOpen)}
             nowMs={nowMs}
             subs={openSubs}
             actions={actions}
@@ -1097,6 +1151,7 @@ export function AgentLenses({
       ) : (
         sheet
       )}
+      {machinesPanel}
     </div>
   );
 }

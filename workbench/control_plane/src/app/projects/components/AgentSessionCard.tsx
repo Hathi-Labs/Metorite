@@ -147,8 +147,11 @@ export const machineChipLabel = (label: string): string => `Open the machine ${l
  * or "Machine not named". With `onOpen`, it is a button that opens the card of
  * the machine, and its click never opens the card that holds it.
  *
- * ⚠️ No machine state reaches the map read yet: the heartbeat read of SW-77b
- * (task 4289) is not built. So the chip has no warning tone.
+ * ⚠️ The chip has no machine state yet, and so no warning tone. The map read
+ * holds none. The machine read of SW-77b (`GET /agent-machines`) is built, and
+ * the Machines panel (MCAP-3, `useAgentMachines`) uses it. The chip hover card
+ * and the chip tone come with MCAP-2 (task 4398), which matches a card to a
+ * machine with `hostLabelMatches` in `lib/agentTree.ts`.
  */
 export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "host" | "hostKind" | "hostSource">; onOpen?: () => void }) {
   const chip = machineChip(session);

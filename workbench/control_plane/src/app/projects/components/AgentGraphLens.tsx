@@ -1357,6 +1357,8 @@ export interface AgentGraphLensProps {
   /** What the map shows: the scope, the switch, the find and the folds. */
   options: Omit<GraphOptions, "unit" | "subs">;
   selectedId: string | null;
+  /** MCAP-3: more nodes that the selection lights, the agents of a machine of the Machines panel. */
+  selectedIds?: ReadonlySet<string>;
   nowMs: number;
   /** The one session whose sub-agents show. */
   subs?: GraphOptions["subs"];
@@ -1371,6 +1373,7 @@ export function AgentGraphLens({
   model,
   options,
   selectedId,
+  selectedIds,
   nowMs,
   subs = null,
   actions,
@@ -1461,7 +1464,7 @@ export function AgentGraphLens({
         className: NODE_MOVE,
         data: {
           node,
-          selected: selectedId === node.id,
+          selected: selectedId === node.id || (selectedIds?.has(node.id) ?? false),
           dim: lit !== null && !lit.has(node.id),
           nowMs,
           nameOf: options.nameOf,
@@ -1487,7 +1490,7 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
+    [graph, selectedId, selectedIds, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
   );
   const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
   return (
