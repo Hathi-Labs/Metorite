@@ -1059,6 +1059,16 @@ class FlagRegistry(BaseSettings):
     # a flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
     graph_keys_orgs: str = ""
+    # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
+    # holders of `knowledge:manage` reach the graph review routes: the
+    # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
+    # restore. `*` is each org. Empty, the default, means no organization:
+    # each route answers 404. The one reader is
+    # `gateway.kb_entities.graph.review_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE: a flip is gate `enforcement-flip`, and the screen
+    # of KG-23b needs owner preview first. Fences:
+    # tests/unit/test_kg_link_confirm.py, test_kg_link_confirm_r8.py.
+    graph_review_orgs: str = ""
     # WS-KG CI-R1b (knowledge_graph.md §8 and §9.1). The organization ids
     # whose company search also reads the stored edges of `kb_links` in the
     # related step, each neighbour opened again as the member. `*` is each org.
@@ -1441,6 +1451,21 @@ class FlagRegistry(BaseSettings):
     # agent. `acb_auth.agent_oauth.sequence_marks_allowed` is the one reader.
     # 🔴 A change on a box is gate `enforcement-flip`.
     sequence_marks_orgs: str = ""
+
+    # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
+    #
+    # SIMILAR_TASKS_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, `GET /projects/search/similar`
+    # answers the tasks most like a text or a task: the same capture source,
+    # the SF-1 vector and the plain-text search, inside the member's
+    # visibility. Off, the route answers 404 with no SQL and no embed call.
+    # The flag gates the route, not the read. The vector half also needs
+    # TASK_VECTORS_ORGS. The one reader is
+    # `gateway.routes.projects.flags.similar_tasks_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_similar_tasks.py and
+    # tests/unit/test_similar_tasks_r8.py.
+    similar_tasks_orgs: str = ""
 
     # ── Dynamic sub-agents of the one assistant (WS-67 OA-9b, D117) ─────────
     #

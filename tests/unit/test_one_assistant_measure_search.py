@@ -310,7 +310,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     # STU-J2b-3a (task 3090): four approval tools in studio-approvals (41 to 45).
     # The pack has the owner of studio, so its tools belong to the builder too.
     assert "studio_approve" in names
-    assert len(names) == 45
+    # STU-AF10b-3 (task 3292): the one view tool in studio-views (45 to 46).
+    assert "studio_view_manage" in names
+    assert len(names) == 46
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA
@@ -330,6 +332,8 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
         | frozenset(SKILL_FAMILIES["studio-apps"]["tools"])
         # STU-J2b-3a: the dark approval pack of the same owner.
         | frozenset(SKILL_FAMILIES["studio-approvals"]["tools"])
+        # STU-AF10b-3: the dark view pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-views"]["tools"])
     )
     assert pack.STUDIO not in pack.OWNERS  # no specialist, no config.json
 

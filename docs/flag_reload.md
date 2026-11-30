@@ -650,6 +650,15 @@ one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
 
+`GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
+(`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
+reads the candidate sets of the AMBIGUOUS links, confirms one candidate, and
+removes or restores a link. `*` lists every org, and the default is empty.
+Empty answers 404 on each route. Its one reader is
+`gateway.kb_entities.graph.review_allowed`. A reload applies a change at the
+next request. The flip is AGENT-SAFE under the `enforcement-flip` grant. The
+screen of KG-23b needs owner preview first.
+
 `GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
 of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
 the related step reads the edges of the best hits, and each app opens a
@@ -818,6 +827,16 @@ reader is `acb_auth.agent_oauth.sequence_marks_allowed`. The gateway asks it at
 each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
+
+`SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
+org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
+a text or a task. With the flag off, it answers 404 with no SQL and no embed
+call. `*` lists every org, and the default is empty. The vector half also
+needs `TASK_VECTORS_ORGS`.
+
+Its one reader is
+`gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves

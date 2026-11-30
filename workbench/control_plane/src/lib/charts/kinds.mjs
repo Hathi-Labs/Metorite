@@ -99,12 +99,13 @@ function date(v, what) {
 /**
  * @typedef {{ mode?: "dark" | "light", scale?: number, footer?: boolean,
  *   font?: string, interactive?: boolean, animate?: boolean, maxHeight?: number,
- *   numbering?: "indian" | "international" }} Opts
+ *   numbering?: "indian" | "international", mark?: string }} Opts
  * `font` is the page's own font list (the web chat, where next/font renames
  * Geist). `interactive` adds the tooltip a live chart shows on hover.
  * `maxHeight` is a card's height cap, in pixels (see {@link chartOption}).
  * `numbering` is the viewer's number system. It wins over the spec's own
  * `numbering` field, and with neither a chart draws in lakh and crore.
+ * `mark` is the brand word on an image. With none, it is "Metorite".
  */
 
 const DAY = 86400000;
@@ -177,7 +178,7 @@ function base(spec, opts, c) {
     // The brand mark sits top right, clear of a legend at the foot.
     graphic: opts.footer === false ? [] : [{
       type: "text", right: c.u(56), top: c.u(58),
-      style: { text: "Metorite", fill: c.t.faint, fontWeight: 500, fontSize: c.u(22), fontFamily: c.t.font },
+      style: { text: opts.mark || "Metorite", fill: c.t.faint, fontWeight: 500, fontSize: c.u(22), fontFamily: c.t.font },
     }],
   };
 }

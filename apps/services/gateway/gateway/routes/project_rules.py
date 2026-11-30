@@ -92,6 +92,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends, HTTPException, Query
 from gateway.db import tenant_session as _tenant_session
@@ -127,7 +128,7 @@ STATES: tuple[str, ...] = ("proposed", "active", "retired")
 LEVELS: tuple[str, ...] = ("soft", "hard")
 
 AGENT_WRITE_REFUSED = (
-    "An agent connection cannot change the rules of a project. A lead does it in Metorite."
+    branded("An agent connection cannot change the rules of a project. A lead does it in Metorite.")
 )
 ARCHIVED_REFUSED = "This project is archived, so its rules cannot change."
 RETIRED_REFUSED = "This rule is retired, so it cannot change. Write a new rule."
