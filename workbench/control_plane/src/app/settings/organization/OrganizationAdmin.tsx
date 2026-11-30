@@ -1105,7 +1105,7 @@ function PurgeDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
+      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Icon name="Trash2" size={15} className="text-destructive" />
           Delete {member.display_name || member.email} permanently?
@@ -1123,10 +1123,8 @@ function PurgeDialog({
           <li>
             Connected accounts and their stored credentials — mailbox, WhatsApp
             number, task workspace. Everything mirrored from them goes with the
-            account: the whole mailbox, the whole WhatsApp history with its
-            event log, and every task and project that came from the task
-            workspace. A WhatsApp number of the organization has no owner, so
-            it stays.
+            account: the whole mailbox, the whole WhatsApp history and event
+            log, and every task and project that came from the task workspace.
           </li>
           <li>Their private chat sessions, and any sign-in request on record</li>
           <li>Their personal settings, and what the assistant remembered about them</li>

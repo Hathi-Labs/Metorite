@@ -341,6 +341,58 @@ async def test_an_org_message_writes_one_event_and_one_message_and_a_replay_adds
     assert acct not in hook_calls
 
 
+async def test_a_failed_message_write_leaves_no_ledger_row_and_the_resend_writes_all(
+    granted, app_engine, monkeypatch,  # noqa: F811
+):
+    """wa-org-number-one-transaction: the ledger and the messages commit together.
+
+    A ledger row that outlives a failed message write loses the message for
+    ever, because the resend reads as a repeat. Postgres refuses a NUL byte in
+    a text column, so the second message fails after both ledger inserts.
+    """
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    pnid, first, second = _pnid(), _wamid(), _wamid()
+    acct = _seed_org_number(p.admin_engine, org=p.org_a, pnid=pnid)
+
+    def _two(body: str) -> bytes:
+        return _batch([_message_change(pnid, first, "one"),
+                       _message_change(pnid, second, body)])
+
+    resp = await _post(p.app_url, _two("bad \x00 byte"))
+
+    assert resp.status_code == 500, resp.text
+    assert _events(p.admin_engine, acct) == []
+    assert _count(p.admin_engine, "wa_messages", acct) == 0
+
+    resp = await _post(p.app_url, _two("two"))
+
+    assert resp.status_code == 200, resp.text
+    assert len(_events(p.admin_engine, acct)) == 2
+    assert _count(p.admin_engine, "wa_messages", acct) == 2
+
+
+async def test_a_replay_with_a_changed_body_writes_no_message(
+    granted, app_engine, monkeypatch,  # noqa: F811
+):
+    """wa-org-number-replay: a known event id never reaches the message write."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    pnid, wamid = _pnid(), _wamid()
+    acct = _seed_org_number(p.admin_engine, org=p.org_a, pnid=pnid)
+
+    for body in ("the first body", "a changed body"):
+        resp = await _post(p.app_url, _batch([_message_change(pnid, wamid, body)]))
+        assert resp.status_code == 200, resp.text
+
+    rows = _admin_all(
+        p.admin_engine,
+        "SELECT body_text FROM wa_messages WHERE account_id = CAST(:a AS uuid)",
+        a=acct)
+    assert [r.body_text for r in rows] == ["the first body"]
+    assert len(_events(p.admin_engine, acct)) == 1
+
+
 async def test_one_wamid_on_two_numbers_makes_two_events_and_each_org_sees_its_own(
     granted, app_engine, real_hooks, monkeypatch,  # noqa: F811
 ):

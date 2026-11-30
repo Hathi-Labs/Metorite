@@ -27,9 +27,11 @@
 -- Expand only (R6): the new column has a default, so each old row reads
 --   `member` and Postgres rewrites no row. DROP NOT NULL widens the column.
 --   Old code writes a `user_id` on each INSERT, so each CHECK passes on its
---   rows. Each CHECK is added NOT VALID and then validated, and VALIDATE
---   takes only SHARE UPDATE EXCLUSIVE. `wa_event` is a new table that no old
---   code names.
+--   rows. Each CHECK is added NOT VALID and then validated. The file is one
+--   transaction, so the ACCESS EXCLUSIVE lock of ADD COLUMN holds until
+--   COMMIT, and VALIDATE runs under it. `wa_accounts` holds one row for each
+--   connected number, so the scan is short. `wa_event` is a new table that no
+--   old code names.
 -- Idempotent: ADD COLUMN IF NOT EXISTS, a CHECK only while `pg_constraint`
 --   lacks its name, CREATE TABLE IF NOT EXISTS, CREATE INDEX IF NOT EXISTS
 --   and an RLS block guarded on relforcerowsecurity. A second run changes
