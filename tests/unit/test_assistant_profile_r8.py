@@ -451,7 +451,7 @@ async def test_the_follow_up_setting_is_stored_for_one_member_of_one_org(db) -> 
         assert (await _get_apps(db.org_a, user))["chat"] == unset
         await _put(db.org_a, user, "apps", {"chat": {"summaries": False}})
         answer = await _put(db.org_a, user, "apps",
-                            {"chat": {"follow_up_suggestions": True, "voice_language": "auto"}})
+                            {"chat": {"follow_up_suggestions": True}})
         assert answer["apps"]["chat"] == on
         assert (await _get_apps(db.org_a, user))["chat"] == on
         assert (await _get_apps(db.org_a, _member(other)))["chat"] == unset
@@ -459,7 +459,7 @@ async def test_the_follow_up_setting_is_stored_for_one_member_of_one_org(db) -> 
         with _tenant(db.org_a):
             await _ap().delete_assistant_profile(user=user)
         assert (await _get_apps(db.org_a, user))["chat"] == on
-        await _put(db.org_a, user, "apps", {"chat": {"follow_up_suggestions": False, "voice_language": "auto"}})
+        await _put(db.org_a, user, "apps", {"chat": {"follow_up_suggestions": False}})
         assert (await _get_apps(db.org_a, user))["chat"] == {
             "summaries": False, "follow_up_suggestions": False, "voice_language": "auto"}
     [(org, stored)] = _stored(db, email)

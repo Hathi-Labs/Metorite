@@ -5,7 +5,7 @@ field ``language``. This module holds the closed list, and the map from one
 value to the parameters of each vendor. The Console imports no tenant
 package, so it keeps its own copy of the list.
 ``tests/unit/test_voice_language.py`` fails when the copy and
-``acb_common.assistant_profile.VOICE_LANGUAGES`` differ.
+``VOICE_LANGUAGES`` of the profile module of ``acb_common`` differ.
 
 **An unknown value is ignored**, as ``auto``: a client that sends a wrong
 code still gets a transcript, and the vendor never sees the wrong code.
@@ -26,7 +26,7 @@ __all__ = [
 
 AUTO = "auto"
 
-#: The closed list. Keep it equal to ``acb_common.assistant_profile``.
+#: The closed list. Keep it equal to ``VOICE_LANGUAGES`` of ``acb_common``.
 VOICE_LANGUAGES: tuple[str, ...] = (
     "auto", "en-IN", "hi-IN", "hinglish", "ta-IN", "te-IN", "bn-IN", "mr-IN",
     "kn-IN", "ml-IN", "gu-IN", "pa-IN",
