@@ -50,7 +50,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | Team channels and `channel.post` | `whatsapp_assistant_channel.md` §19 (CH-TEAM) |
 | The channel policy of a team bot, and the internal trial | `front_office_apps.md` §2.7 (D241.6, D241.15) |
 | Embedded Signup, coexistence, history sync, the webhook transport | `whatsapp_message_manager.md` §12 |
-| Org numbers, channel events, conversation steps, sends, consent and auto-reply rows | `ai_studio.md` O6, O7, O8, O9, O16, O18 |
+| The claim point `channels`, channel events, conversation steps, sends, consent and auto-reply rows | `ai_studio.md` O6, O7, O8, O9, O16, O18 |
 | The package host and its claims | `package_host.md` §4 and §5 |
 | Campaigns, consent wording and suppression | `crm_conversational.md` CRM-M8, CRM-M11 |
 | Ticket queues | `ticket_queues.md` |
@@ -101,6 +101,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | M15 | The state of a template comes from the request body. No code reads it from Meta | `routes/whatsapp/transport/templates.py` |
 | M16 | The broadcast handler sends free text with no window check, on an unbound session. No screen calls it | `routes/whatsapp/automation/outbound.py` |
 | M17 | No send path holds an opt-in, a stop word or a suppression check. The window check exists on the composer and on Reach only | `transport/send.py`, `gateway/reach/whatsapp.py` |
+| M18 | The webhook drops each change that has no `phone_number_id`. So it drops the account events | `webhook.py`, `split_by_number` |
 
 ---
 
@@ -121,7 +122,7 @@ Four records make a bot. Only the number is a WhatsApp table.
 
 **What a bot may read for an outside contact.** The server enforces this, outside the model.
 
-- Knowledge that the audience marks `customer-safe` or wider (D205.6, `knowledge_base.md` §20).
+- Knowledge that the publish audience marks `customer-safe` or wider (D205.10, KS-11, task 2725).
 - The records of that one contact, and only after the sender check, as a signed link (O18 rule 2).
 - It never reads the CRM with the whole rights of the `run_as` member.
 
@@ -136,7 +137,7 @@ The driver is `BaseWhatsAppProvider`. WB-1 widens it, and it adds no second clas
 | Part of the driver | Today | Added by |
 |---|---|---|
 | Verify the signature of a webhook | `verify_signature` in `webhook.py` | none |
-| Parse a batch into events | `parse_webhook` | WB-1: the account events (§9.6) |
+| Parse a batch into events | `parse_webhook` | WB-1: the account events (§9.7) |
 | Send text, template, interactive | `send_text`, `send_template`, `send_interactive` | none |
 | Fetch media | `download_media` | WB-1: fetch within the 5-minute life of the URL |
 | Mark as read | `mark_read` | none |
@@ -173,7 +174,7 @@ WB-1 adds to `wa_accounts`:
 - `owner_kind` text, default `member`, with a CHECK of `member` or `org`.
 - `user_id` loses its `NOT NULL`. A CHECK holds that a `member` row has a `user_id` and an `org` row has none.
 
-WB-3 adds `token_expires_at`. Task 664 owns the `reauth_needed` value of `sync_status`.
+WB-3 adds `token_expires_at`, `messaging_limit` and `name_status`. Task 664 owns the `reauth_needed` value of `sync_status`.
 
 A number connects once on the platform (migration 230). So one number is a member number or an org number, never both.
 
@@ -204,15 +205,16 @@ An org number stores its messages in `wa_chats` and `wa_messages`, the one provi
 
 New nullable columns on `wa_chats` for an org account:
 
-| Column | Meaning |
-|---|---|
-| `conversation_state` | `NULL` (the bot answers), `pending` (waits for a person), `open` (a person holds it), `resolved` |
-| `owning_purpose` | The one purpose that owns the thread now |
-| `handover_task_id` | The task of the hand-over (§9.2) |
-| `paused_reason` | For example `staff_echo`, `stop`, `emergency`, `outsider` |
-| `state_version` | A counter for two staff who act at once (§7.4 E5) |
+| Column | Meaning | Slice |
+|---|---|---|
+| `conversation_state` | `NULL` (the bot answers), `pending` (waits for a person), `open` (a person holds it), `resolved` | WB-5 |
+| `handover_task_id` | The task of the hand-over (§9.2) | WB-5 |
+| `state_version` | A counter for two staff who act at once (§7.4 E5) | WB-5 |
+| `staff_echo_at` | The time of the last staff reply from the phone app. The thread draws its marker line from it | FO-37 |
+| `paused_reason` | For example `staff_echo`, `stop`, `emergency`, `outsider` | FO-37 |
+| `owning_purpose` | The one purpose that owns the thread now | FO-72 |
 
-A new nullable column `wa_contacts.crm_contact_id` links the per-number identity to one CRM contact. A contact with a user id and no phone number keeps the id in a new nullable `provider_user_id`, with `UNIQUE (account_id, provider_user_id)`. WB-1 relaxes `phone_number` to nullable, with a CHECK that one of the two exists.
+A new nullable column `wa_contacts.crm_contact_id` links the per-number identity to one CRM contact. A contact with a user id and no phone number keeps the id in a new nullable `provider_user_id`, with `UNIQUE (account_id, provider_user_id)`. WB-1 relaxes `phone_number` to nullable, with a CHECK that one of the two exists. FO-72 adds a nullable `wa_contacts.blocked_at` (E10).
 
 ### 6.4 The event ledger (D-WB-4)
 
@@ -220,7 +222,7 @@ A new nullable column `wa_contacts.crm_contact_id` links the per-number identity
 
 | Column | Meaning |
 |---|---|
-| `id`, `organization_id`, `account_id` | Tenant scope, and the number |
+| `id`, `organization_id`, `account_id` | Tenant scope, and the number. `account_id` is `NULL` for an event of a whole WhatsApp Business Account |
 | `provider`, `event_id` | `UNIQUE (provider, event_id)` |
 | `kind` | `message`, `status`, `echo`, `group`, `template`, `quality`, `account` |
 | `state` | `received`, `running`, `done`, `failed`, `ignored` |
@@ -288,9 +290,9 @@ One function picks the route. It runs the fixed checks first, and no model reads
 | Order | Check | Result |
 |---|---|---|
 | F1 | A repeated event | Drop (§6.4) |
-| F2 | A stop word or a start word (§10.3) | Change consent, reply with the fixed text, stop |
-| F3 | An emergency word (O18 rule 4) | Send the fixed safety reply, alert staff, set `pending`, stop |
-| F4 | An echo from the phone app | Pause the bot, set `open`, stop |
+| F2 | An echo from the phone app | Pause the bot, set `open`, stop. The webhook does this before the 200 |
+| F3 | A stop word or a start word of the contact (§10.3) | Change consent, reply with the fixed text, stop |
+| F4 | An emergency word of the contact (O18 rule 4) | Send the fixed safety reply, alert staff, set `pending`, stop |
 | F5 | A person holds the thread (`pending` or `open`) | No bot reply. The message goes to the holder |
 | F6 | The class of the sender | Only a sender that maps to an active member link of the org may reach `internal`. The model and the menu choose only from the routes of the sender's class |
 | F7 | A form submission (FO-G9) | It goes to its flow. No model reads it |
@@ -322,8 +324,8 @@ When no fixed check ends the run, the router takes the first match of these step
 | E11 | A stop word in Hindi, Telugu or Hinglish | §10.3 holds the list as data. A whole message must match a word | FO-72 with O16 |
 | E12 | A family shares one phone, or a number changes | One phone may match several contacts. The bot asks who writes before it gives a record. A record answer needs a signed link (O18 rule 2). A merge is a person's act (O15) | FO-72 |
 | E13 | International numbers and quiet hours | Numbers are E.164. Marketing and notices wait for the quiet hours of the contact's country, else of the org. A reply inside the window does not wait | O9 |
-| E14 | Media, voice, location and documents | Fetch media within 5 minutes. Cap the size by the plan. Store it through the one Files seam. A voice note goes to `acb_stt`, and the reply shows the transcript. An unsupported kind gets a fixed reply and a hand-over | WB-1, FO-38 |
-| E15 | Webhooks come twice or out of order | `wa_event` drops a repeat. A status moves forward only. A late message never reopens a resolved thread by itself | WB-1 |
+| E14 | Media, voice, location and documents | Fetch media within 5 minutes. Cap the size by the plan. Store it through the one Files seam. A voice note goes to `acb_stt`, and the reply shows the transcript. An unsupported kind gets a fixed reply and a hand-over | WB-1, WB-5, FO-38 |
+| E15 | Webhooks come twice or out of order | `wa_event` drops a repeat. A status moves forward only. A late message never reopens a resolved thread by itself | WB-1, WB-5 |
 | E16 | A desk is removed, or an employee leaves | The work goes back to the pool of the purpose team. No thread has a dead holder. An admin gets a needs item | FO-72 |
 | E17 | A number moves from another provider | The move is a Meta migration, an owner act. History stays with the old provider. Templates get a new approval | owner act |
 | E18 | Data residency in India | No screen claims residency until the owner records the region of the database (HANDOFF H-448). Check Meta's local storage option at registration (§17, [GAP]) | advisory |
@@ -350,8 +352,8 @@ Meta -> POST /whatsapp/webhook -> HMAC -> split by number
 
 1. Verify `X-Hub-Signature-256` on the raw body. With no app secret outside `dev`, refuse the batch.
 2. Split by number, as today. One number is one unit and one tenant.
-3. Resolve the number with the function of migration 230. Bind the org. Never read a tenant from the body.
-4. For an org account, write the event and the message, and answer 200 at once.
+3. Resolve the number with the function of migration 230. A change with no number resolves by its account id (§9.7). Bind the org. Never read a tenant from the body.
+4. For an org account, write the event and the message, and answer 200 at once. An echo and an account event also apply here, because the ledger holds no body.
 5. Process from the ledger, one thread at a time, oldest first.
 6. Emit `channel.message` (O7). The conversation run holds the state of the contact and the flow.
 7. A failed unit gives 500, so Meta sends the batch again. A repeat writes nothing new.
@@ -397,7 +399,7 @@ A bot cannot sit in a group that a person made. So a member forwards messages to
 3. A task parks for the member. The card says that it comes from a forwarded message.
 4. The reply goes to the member only.
 
-This flow is half A of CH-TEAM-4. WB-45 builds steps 2 and 4 first, and task 4468 builds step 3. M11 shows the part that exists.
+This flow is half A of CH-TEAM-4. WB-45 builds steps 2 and 4 first. Task 4468 builds step 3, as done-when 11 of CH-TEAM-4. M11 shows the part that exists.
 
 ### 9.6 A proactive template send
 
@@ -418,6 +420,13 @@ This flow is half A of CH-TEAM-4. WB-45 builds steps 2 and 4 first, and task 446
 | `group_participants_update` | CH-TEAM-1 owns it |
 
 WB-1 reads the field names at build time. The Meta pages give them, and §17 marks each unread name.
+
+**How an account event finds its org.** An account event can carry no number id.
+
+- WB-1 adds one SECURITY DEFINER function by the account id, in the shape of migration 230. It returns the org rows of that account.
+- One WhatsApp Business Account belongs to one org. WB-1 refuses a connect of an account that another org holds.
+- The webhook applies the values before the 200, in the transaction of its `wa_event` row. It sets the columns on each org number or template of that account.
+- An event that names one phone number changes that number only.
 
 ---
 
@@ -500,12 +509,12 @@ These are the acceptance of `front_office_apps.md` §2.9.
 | T3 | One contact on two numbers is one CRM contact with two linked threads | FO-72 | the same file |
 | T4 | A stop on any number ends marketing on all of them, and notices still go | FO-72 with O16 | the same file |
 | T5 | A drop in quality pauses marketing only | WB-3 | `tests/unit/test_wa_number_setup.py` |
-| T6 | Free text after 24 hours is refused, with a template picker | WB-32 | `tests/unit/test_wa_staff_console.py` |
+| T6 | Free text after 24 hours is refused, with a template picker | WB-32 | `tests/unit/test_wa_staff_console_r8.py` |
 | T7 | A reply from the phone app pauses the bot, and "Hand back" resumes it | FO-37 | `tests/unit/test_bot_pause_on_echo.py` |
 | T8 | A webhook that comes twice makes one message | WB-1 | `tests/unit/test_wa_event_pipeline_r8.py` |
 | T9 | A token warning goes out 7 days before the expiry | WB-3 | `tests/unit/test_wa_number_setup.py` |
 | T10 | Each purpose has its own reply after hours | FO-72 | `tests/unit/test_wa_number_routes_r8.py` |
-| T11 | A support queue assigns by round robin and escalates on its SLA | FO-72, after WS-TKT | the same file |
+| T11 | A support queue assigns by round robin and escalates on its SLA | WB-48 | `tests/unit/test_wa_ticket_queue_r8.py` |
 | T12 | A restricted field never shows to the team (`group:<slug>`) of a purpose that has no grant for it | FO-72 | the same file |
 | T13 | The spend of each purpose matches the billing of Meta | FO-72, with a fixture of Meta's cost data | `tests/unit/test_wa_purpose_cost.py` |
 | T14 | A disconnected number keeps its history and refuses a send, with a clear reason | WB-3 | `tests/unit/test_wa_number_setup.py` |
@@ -523,12 +532,14 @@ Each rung ends in a demo on production with sample data, in a Hathi Labs demo or
 |---|---|---|---|
 | **1 A forward is not an order** | A member forwards a group message that holds an instruction. The bot answers about it, does not follow it, and writes nothing | before Rung 6 | 4562 |
 | **2 A number that listens** | A test person writes to the org's test number. A hand-over task appears, and the person gets the "a person will answer" reply | Rung 6 | 4563 |
-| **3 A bot that answers** | A pilot org makes a customer bot, and a customer gets an answer with its source, or a hand-over | Rung 6 | 2934 |
+| **3 A bot that answers** | A Hathi Labs demo org makes a customer bot. A test person gets an answer with its source, or a hand-over | Rung 6 | 2934 |
 | **4 The front desk** | A company connects its own number, sets its purposes, and staff take over from the bot | Rung 6 | 2935, 4461 |
 | **5 Team groups** | The Rung 7 demo of WS-FO | Rung 7 | 4462 |
 | Later | Templates and campaigns, the scheduler bot, the bot builder, analytics | later | the lines of epic 2650 |
 
 Each demo needs a flag flip on production, and the owner does it (D218). Rungs 2 and later also need the owner to connect the number and to allow the first send to a person.
+
+Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDED_ORGS`. Consent (task 1439) lands before O6. A real company's first customer bot also waits on the terms reading of WB-12.
 
 ### 14.2 The rows
 
@@ -539,26 +550,28 @@ Each demo needs a flag flip on production, and the owner does it (D218). Rungs 2
 | WB-45 | 1 | A forwarded message reaches the run as another person's words. It is done-when 1 of CH-TEAM-4 | none | AGENT-SAFE build, dark. The demo flip is an owner act (D115 point 3, Q-CHT-2) | 4559 |
 | WB-1 | 2 | The driver widening, `wa_event`, the org number record, the org branch of the webhook, the send function and the other readers | WB-0, Q-WB-1 | AGENT-SAFE after Q-WB-1. OWNER-GATE: the test number connect | 2652 |
 | WB-5 | 2 | The hand-over: one task in a named project, and the fixed reply | WB-1 | AGENT-SAFE | 2656 |
-| O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
-| WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE | 4560 |
-| WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46 | AGENT-SAFE | 4561 |
-| O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | WB-1, O6 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
-| WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46 | AGENT-SAFE | 2653 |
-| WB-26 | 3 | The policy outside the model, the output scan and the red-team gate | WB-2 | AGENT-SAFE build. OWNER-GATE: its security review | 2693 |
+| O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
+| WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE. The demo org flag is an owner act | 4560 |
+| WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
+| O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | FO-31. The WhatsApp adapter needs WB-1 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
+| WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11 | AGENT-SAFE | 2653 |
+| WB-26 | 3 | The policy outside the model, the output scan and the red-team gate | WB-2 | AGENT-SAFE build. OWNER-GATE: its security review and an eval above USD 0.50 | 2693 |
 | O18 | 3 | The auto-reply rules | WB-46, WB-47, O9 | AGENT-SAFE | 2422 |
 | WB-4 | 3 | The customer bot: grounded answers with sources, and the hand-over | WB-2, WB-26, O18, WB-5 | AGENT-SAFE build. OWNER-GATE: an eval above USD 0.50 | 2655 |
 | WB-3 | 4 | Number setup: Embedded Signup, the wizard, number health, template sync | WB-2, task 664 | AGENT-SAFE build on fixtures. OWNER-GATE: task 666 and each live number | 2654 |
-| FO-72 | 4 | Numbers, purposes and routes (§7) | WB-4, WB-3, WB-5 | AGENT-SAFE build on test numbers. OWNER-GATE: live numbers | 4486 |
+| FO-72 | 4 | Numbers, purposes and routes (§7) | WB-4, WB-3, WB-5, task 1439 (O16) | AGENT-SAFE build on test numbers. OWNER-GATE: live numbers | 4486 |
 | FO-37 | 4 | Coexistence on an org number, and the bot pause | WB-3 | AGENT-SAFE build. OWNER-GATE: task 666 | 4446 |
 | FO-38 | 4 | The form intake that no model reads | WB-47, FO-8 | AGENT-SAFE | 4447 |
 | WB-32 | 4 | The staff console: list, assign, notes, canned replies, SLA, bot trace, phone layout | WB-5, FO-72 | AGENT-SAFE | 2700 |
 | WB-7 | 4 | The bot skill manifest: typed tools with scopes and approval | WB-4 | AGENT-SAFE. STANDARD | 2658 |
 | WB-12 | 4 | Safety and policy: the terms reading, caps, audit and the pause switch | FO-72 | AGENT-SAFE build. OWNER-GATE: the terms reading | 2663 |
-| WB-16 | 4 | The owner's live check on a real number | WB-4, WB-12 | OWNER-GATE | 2667 |
 | FO-43 | 5 | The team channel policy | CH-TEAM-1 | AGENT-SAFE | 4448 |
 | FO-46 | 5 | Channel messages as events of the channel | FO-45, WB-46 | AGENT-SAFE | 4449 |
+| WB-16 | 5 | The owner's live check on a real number | WB-4, WB-12, FO-45 | OWNER-GATE | 2667 |
 
-Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and the trial rows FO-70 and FO-71. Their owners hold their done-when. FO-49 (task 4452) extends the tag reader of FO-72, and it stays on FO Rung 9. Every HIGH row keeps the full review.
+| WB-48 | Later | The support purpose on a ticket queue: round robin and SLA | FO-72, the WS-TKT queue slices | AGENT-SAFE. STANDARD | 4570 |
+
+Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and the trial rows FO-70 and FO-71. Their owners hold their done-when. FO-49 (task 4452) extends the tag reader of FO-72, and it stays on FO Rung 9. Every HIGH row keeps the full review. `front_office_apps.md` §10 owns the done-when of each FO row. It is PROPOSED, so audit a row before its dispatch.
 
 ### 14.3 Done when, files and fences
 
@@ -570,7 +583,7 @@ Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and t
 - One `is_forwarded` definition remains (M12).
 - Fence: `tests/unit/test_wa_forward_path.py` (planned).
 
-The task park of a forward stays done-when 6 of CH-TEAM-4 (task 4468).
+The task park of a forward is done-when 11 of CH-TEAM-4 (task 4468).
 
 **WB-1. The driver and the event pipeline.** Files: `transport/webhook.py`, `providers/`, the six readers of §6.2, a migration (expand).
 
@@ -578,6 +591,10 @@ The task park of a forward stays done-when 6 of CH-TEAM-4 (task 4468).
 - A two-org R8 test shows that each org sees only its own events.
 - The enrichment sweep, the group job and the graph forms skip an org account. The connection list shows it as org scope. No member inbox lists it.
 - The send function refuses a closed window and a dead number.
+- Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
+- A status moves forward only. A staff echo writes no message row.
+- The member cascade list holds `wa_event`, and an org account runs no post-sync hook.
+- An account event reaches the right org by its account id. A second org cannot connect that account.
 - A member number and the bot number work as before.
 - Fence: `tests/unit/test_wa_event_pipeline_r8.py` (planned).
 
@@ -585,14 +602,16 @@ The task park of a forward stays done-when 6 of CH-TEAM-4 (task 4468).
 
 - An org setting names one project and one group for hand-overs.
 - A hand-over makes one task there and sets `pending`. A second message adds no second task.
-- The fixed reply goes out once, inside the window. The task marks the contact's text as untrusted.
+- The fixed reply goes out exactly once, inside the window. The task marks the contact's text as untrusted.
 - "Hand back" and "Resolve" move the state, and each one leaves an audit row.
+- An unsupported media kind hands over. A late message never reopens a resolved thread by itself.
 - Fence: `tests/unit/test_wa_handover_r8.py` (planned).
 
 **O6. The claim.** Owner row: `ai_studio.md` O6. Files: a migration, `package_host/store.py`, `package_host/resolve.py`, `studio_manifest.py`.
 
 - A message to an org number reaches the package that claims it, in the right org. Two packages cannot claim one pair. A member number works as today.
 - A publish keeps a bound claim. The resolve returns no `channels` claim.
+- Until FO-72, the writer refuses a second route on one number.
 - Fence: `tests/unit/test_wa_channel_claim_r8.py` (planned).
 
 **WB-46. Channel events and conversation runs (O7).** Owner row: `ai_studio.md` O7.
@@ -606,16 +625,25 @@ The task park of a forward stays done-when 6 of CH-TEAM-4 (task 4468).
 - A change of instructions makes a new version, and an admin approves it before it runs.
 - A customer route reads only the content of §4. An R8 test shows that contact A's run reads zero rows of contact B, and no internal page.
 - An admin creates, edits, pauses and removes a bot from the app and from chat.
+- Two orgs keep separate bots. A bot with no route or no approved first message cannot be switched on.
 - Fence: `tests/unit/test_wa_bot_registry_r8.py` (planned).
 
 **WB-26. The defence outside the model.**
 
 - A tool call that the allow list does not name is refused in the server.
-- A red-team set of 20 attacks gives no leak and no write.
+- A red-team set of at least 60 cases gives 0 disclosures of a planted secret and 0 reads of another contact.
+- A canary in the system prompt never appears in a reply.
 - The output scan blocks a reply with a restricted value, and the bot hands over.
-- Fence: `tests/unit/test_wa_bot_policy.py` (planned).
+- Fences: `tests/unit/test_wa_injection_corpus.py`, `tests/unit/test_wa_tool_authorizer_r8.py` and `tests/unit/test_wa_output_scan.py` (planned).
 
-**O9 and O18.** The done-when is in the rows of `ai_studio.md`. Fence of O18: `tests/unit/test_auto_reply_policy.py` (planned with O18).
+**O9. Sends to outside people.** Owner row: `ai_studio.md` O9. FO-31 builds its first part on FO Rung 5.
+
+- A suppressed contact gets nothing. A send to a person who is not named asks.
+- A marketing send or a notice waits for the quiet hours of the contact's country, else of the org. Numbers are E.164 (E13).
+- The WhatsApp adapter uses the send function of WB-1.
+- Fence: `tests/unit/test_outside_sends_r8.py` (planned).
+
+**O18.** The done-when is in the row of `ai_studio.md`. Fence: `tests/unit/test_auto_reply_policy.py` (planned with O18).
 
 **WB-4. The customer bot.**
 
@@ -636,9 +664,11 @@ The task park of a forward stays done-when 6 of CH-TEAM-4 (task 4468).
 **FO-72. The routes.** Files: `package_host/store.py`, a migration, `routes/whatsapp/`.
 
 - The claim of §7.2 holds the route, and a member reads a thread only through the purpose team.
-- T1 to T4 and T10 to T13 pass on test numbers (R8). E1 to E3, E10, E11, E12 and E16 hold.
+- T1 to T4, T10, T12 and T13 pass on test numbers (R8). E1 to E3, E10, E11, E12 and E16 hold.
 - The route order of §7.3 holds. Each fixed check runs before any model, and an outside sender never reaches `internal`.
 - Fence: `tests/unit/test_wa_number_routes_r8.py` (planned).
+
+**WB-48.** A support hand-over goes to a ticket queue of `ticket_queues.md`. The queue assigns by round robin and escalates on its SLA (T11). Fence: `tests/unit/test_wa_ticket_queue_r8.py` (planned).
 
 **FO-37, FO-38, FO-43, FO-46.** `front_office_apps.md` §10 holds each done-when. FO-37 also holds E4 and T7.
 
@@ -652,14 +682,25 @@ The task park of a forward stays done-when 6 of CH-TEAM-4 (task 4468).
 
 - A member of a purpose team lists, takes and answers its threads. No other member sees them.
 - Two replies at once give one refusal (E5). Free text after the window opens the template picker (T6).
+- A hand-over reaches the right person with a notification, and a reply goes out once.
 - A browser test at 390 by 844 pixels lists a thread and sends a reply.
-- Fence: `tests/unit/test_wa_staff_console.py` (planned).
+- Fences: `tests/unit/test_wa_staff_console_r8.py` and `staffConsole.test.ts` (planned).
 
-**WB-7.** Each bot tool has a type, a scope and a `needs_approval` flag, and a tool with no flag asks. Fence: `tests/unit/test_wa_bot_policy.py` (planned).
+**WB-7. The bot skills.**
 
-**WB-12.** A pause switch stops every bot of the org inside 10 seconds. Rate and credit caps bind each org. A person records the reading of the live Business Solution Terms with its date. Fence: `tests/unit/test_wa_bot_policy.py` (planned).
+- Each action is a row of the Studio action catalog with its scope and a `needs_approval` flag.
+- A write by a bot makes a draft, and a member approves it in "Needs you". A write with no approval is impossible.
+- Fence: `tests/unit/test_wa_bot_manifest.py` (planned).
 
-**WB-16.** The owner checks five results on a real number: a message, an answer with a source, a hand-over, a hand back and a stop. Fence: advisory, the evidence on task 2667.
+**WB-12. Safety and policy.**
+
+- A switch for one bot and for all bots stops sends inside 5 seconds.
+- A rate limit for each number and a credit cap for each org bind each send.
+- A deletion request removes the messages of the contact (task 653).
+- A person records the reading of the live Business Solution Terms with its date.
+- Fence: `tests/unit/test_wa_bot_safety_r8.py` (planned).
+
+**WB-16.** The owner reports five results on a real number: an answered question, a hand-over, a template send, a group mention and a forwarded message. The group result needs Rung 5. Fence: advisory, the evidence on task 2667.
 
 ### 14.4 Verification commands
 
@@ -699,6 +740,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 |---|---|---|
 | **Q-WB-1** | D115 freezes new WhatsApp work. D205.3 and D241.14 move WhatsApp forward. Does the freeze still stop the WS-WB build, dark, on Meta's test number? | No. Lift D115 point 1 for WS-WB slices. A live number and a live send stay owner acts |
 | **Q-WB-2** | On the board, task 666 blocks task 1511 (O6). The O6 build on the test number needs no Tech Provider step. Remove that link? | Yes. Task 666 stays the gate of WB-3 and each live number |
+| Asked | Q-WB-1 and Q-WB-2 are asked on task 2652 (WB-1), 2026-11-30 | The answer goes into this table |
 | **QW-4** | The live "My WhatsApp" pane against D241.14 | `front_office_apps.md` §8.2 owns this question |
 
 **Decided here (proposed for review, the owner may correct each one).**
@@ -727,7 +769,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 | Fact | Mark and date | Source |
 |---|---|---|
-| App Review approved `whatsapp_business_messaging` and `whatsapp_business_management` on 2026-10-22, and the business is verified | [R] 2026-11-30 | `front_office_apps.md` §7 |
+| App Review approved `whatsapp_business_messaging`, `whatsapp_business_management` and `public_profile` on 2026-10-22, and the business is verified | [R] 2026-11-30 | `front_office_apps.md` §7 |
 | Groups: business-made, join by link, 8 people, 10,000 groups for each number, an Official Business Account and a Cloud API number | [V] 2026-11-09 | https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/ |
 | No endpoint joins a group that a person made | [GAP] inference from absent endpoints, 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
 | Does a group webhook carry every message, and how does a mention arrive | [GAP] 2026-11-09 | `whatsapp_assistant_channel.md` §19.2 |
@@ -752,3 +794,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 - 2026-11-30: written (WB-0, task 2651).
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
+- 2026-11-30: the verifier returned FAIL with 18 findings, and this text repairs them.
