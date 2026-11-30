@@ -276,8 +276,8 @@ _MAILBOX_SQL = (
 )
 
 _WHATSAPP_SQL = (
-    "SELECT id, user_id, phone_number, display_name, provider, sync_status, "
-    "last_synced_at FROM wa_accounts ORDER BY created_at"
+    "SELECT id, user_id, owner_kind, phone_number, display_name, provider, "
+    "sync_status, last_synced_at FROM wa_accounts ORDER BY created_at"
 )
 
 _MAIL_PROVIDERS = {"gmail": "gmail", "microsoft": "outlook", "imap": "imap"}
@@ -312,14 +312,18 @@ def _mailbox_row(r: Any) -> Row:
 
 def _whatsapp_row(r: Any, user: UserContext) -> Row:
     failed = r.sync_status == "error"
-    owner = str(r.user_id) if r.user_id else None
+    # WS-WB WB-1a (whatsapp_bots.md §6.2): an org number has no member owner.
+    # It lists at org scope, with no owner and no link into a member's inbox.
+    # Always on, with no flag. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+    org_number = getattr(r, "owner_kind", None) == "org"
+    owner = str(r.user_id) if r.user_id and not org_number else None
     return Row(
         id=f"whatsapp:{r.id}",
         kind="whatsapp",
         provider="whatsapp",
         label=str(r.display_name or r.phone_number),
         owning_app="whatsapp",
-        scope="member",
+        scope="org" if org_number else "member",
         owner=owner,
         status="error" if failed else "connected",
         last_sync_at=_iso(r.last_synced_at),

@@ -1123,8 +1123,10 @@ function PurgeDialog({
           <li>
             Connected accounts and their stored credentials — mailbox, WhatsApp
             number, task workspace. Everything mirrored from them goes with the
-            account: the whole mailbox, the whole WhatsApp history, and every
-            task and project that came from the task workspace.
+            account: the whole mailbox, the whole WhatsApp history with its
+            event log, and every task and project that came from the task
+            workspace. A WhatsApp number of the organization has no owner, so
+            it stays.
           </li>
           <li>Their private chat sessions, and any sign-in request on record</li>
           <li>Their personal settings, and what the assistant remembered about them</li>

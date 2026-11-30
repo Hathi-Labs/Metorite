@@ -483,6 +483,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - `acts.py` needs `WHATSAPP_ASSISTANT_WRITES` (default OFF). A Confirm runs the stored call once, with no model.
    - `acts.code_hash` refuses an empty or public `gateway_session_secret`. Then no reply code is made or matched. Each reader of the secret refuses the values in `acb_auth.member_proof.PUBLIC_DEFAULT_SECRETS`. Fence: `test_session_secret_readers_refuse_default.py`.
    - Fences: `test_wac_link_code.py`, `test_wac_link_table.py`, `test_wac_bot_run_r8.py`, `test_wac_writes_r8.py`.
+   - **The org numbers of the inbox webhook** (WS-WB WB-1a, `whatsapp_bots.md` §8). `routes/whatsapp/org_events.py` is the ONE writer of `wa_event` and the one reader of `WHATSAPP_BOTS_ORGS`. The webhook reads `owner_kind` after the bind. An org number writes its ledger rows and messages in the one bound transaction, and it runs no post-sync hook. ⚠️ An org row has no `user_id`. Each member route filters on `user_id`, and the sweep, the group job and the graph forms filter on `owner_kind = 'member'` with no flag. Fence: `test_wa_event_pipeline_r8.py`.
 19. routes/shell/ -- **The shell's own routes** (`navigation_shell.md`, `my_day_feed.md`).
    - `state.py` is the only writer of `my_day_card_state`. Its POST takes the member from the session. Fence: `test_my_day_state_r8.py`.
    - `cache.enabled` is the one reader of `MY_DAY_CACHE`. A request with `user.agent` set reads and stores nothing. A write that changes the feed bumps a version after its commit. Fence: `test_my_day_cache_r8.py`.
