@@ -75,7 +75,8 @@ def test_the_set_has_the_turns_the_spec_asks_for() -> None:
     # ALN-4: projects-authority is the sixth Projects pack, and PJP-2's
     # projects-reports the seventh. Each needs a turn (pm_authority, pm_reports).
     # SP-5a: projects-cycles needs one too (pm_cycles), so the bound is 23.
-    assert 18 <= _turns(PROJECTS_SCENARIOS) <= 23
+    # AP-10a (task 4383): projects-waiting needs one (pm_ask), so it is 24.
+    assert 18 <= _turns(PROJECTS_SCENARIOS) <= 24
     assert _turns(MIXED_SCENARIOS) >= 3
     assert all(s.set == "crm" for s in CRM_SCENARIOS)
     assert all(s.set == "projects" for s in PROJECTS_SCENARIOS)
@@ -108,12 +109,9 @@ def test_every_pack_has_a_turn_that_needs_it() -> None:
               if c.kind == "right_pack"}
     # `calendar-day` (CAL-1a) shares the Projects owner but holds the day
     # planner, not Projects work. This work set has no turn for it. P-1b (task
-    # 3922): neither does `mail-tasks`, the task from a mail. AP-10a (task 4371):
-    # nor does `projects-waiting`. Its two tools ask a person, and the fake work
-    # gateway has no route of a person ask. The measured turn is deferred, and
-    # it stays open on task 4383 (waiting_on_me.md, the AP-10a row).
+    # 3922): neither does `mail-tasks`, the task from a mail.
     assert needed == (set(tool_packs.owner_packs(CRM)) | set(tool_packs.owner_packs(PROJECTS))) - {
-        "calendar-day", "mail-tasks", "projects-waiting"}
+        "calendar-day", "mail-tasks"}
     kinds = {(s.mode, s.surface) for s in CRM_SCENARIOS}
     assert ("mirror", "crm") in kinds and ("native", "") in kinds
 
@@ -145,8 +143,61 @@ def test_the_words_of_each_pack_are_the_ones_a_turn_expects() -> None:
         words = [t.words for t in scenario(sid).turns]
         assert any(tool_packs.matched_layer(slug, w) == "words" for w in words), sid
     for sid, slug in {"pm_status": "projects-structure", "crm_miss": "crm-records",
-                      "pm_miss": "projects"}.items():
+                      "pm_miss": "projects", "pm_ask": "projects-waiting"}.items():
         assert tool_packs.matched_layer(slug, scenario(sid).turns[0].words) is None, sid
+
+
+# ── the person ask (WS-AP AP-10a, task 4383) ─────────────────────────────────
+
+
+def test_the_person_ask_turn_passes_after_the_model_loads_the_pack() -> None:
+    """``pm_ask`` on both arms, through the real run, the real tools and one
+    card. The words load no waiting pack, so the model loads it (layer b).
+    Mutation: drop the ``/asks`` route of the fake → the write route has no
+    fixture → red."""
+    rows, problems = run.run_scripted((scenario("pm_ask"),))
+    assert problems == [], problems
+    by_arm = {r["arm"]: r for r in rows}
+    assert set(by_arm) == {"delegation", "pack"}
+    assert by_arm["pack"]["loaded_by_model"] == ["projects-waiting"]
+    assert by_arm["pack"]["specialist_handoffs"] == {}
+    for row in rows:
+        assert row["cards"] == 1, row
+        assert row["work_writes"] == [f"POST /projects/tasks/{wg.TASK_IDS[23]}/asks"], row
+
+
+async def test_the_fake_person_ask_routes_serve_both_tools(monkeypatch) -> None:
+    """The real ``ask_person`` and ``withdraw_ask`` against the fake. No turn of
+    the set withdraws, so this case holds the withdraw route.
+    Mutation: drop the ``withdraw`` route, or keep a withdrawn ask in the read
+    → red."""
+    import skill_projects
+    from skill_projects import client
+
+    from tests.unit._projects_agent_fakes import approve
+
+    monkeypatch.setattr(client, "current_user_email", lambda: wg.ME)
+    cards = approve(monkeypatch)
+    work = wg.WorkGateway()
+    work.install(monkeypatch)
+    task = wg.TASK_IDS[23]
+
+    sent = await skill_projects.ask_person(task, wg.ANANYA, "Is the fix final?")
+    assert sent.startswith("Asked") and "Fix the login crash" in sent, sent
+    (ask,) = work.asks
+    gone = await skill_projects.withdraw_ask(task)
+    assert gone.startswith("Withdrew the ask.") and ask["id"] in gone, gone
+    none = await skill_projects.withdraw_ask(task)
+    assert none.startswith("You have no open ask"), none
+    lost = await skill_projects.ask_person(wg.pid(999), wg.ANANYA, "Is it final?")
+    assert "task was not found" in lost, lost
+
+    assert [(m, p) for m, p, _ in work.writes()] == [
+        ("POST", f"/projects/tasks/{task}/asks"),
+        ("POST", f"/projects/asks/{ask['id']}/withdraw")]
+    assert len(cards) == 2 and work.unknown == []
+    again = work.route("POST", f"/projects/asks/{ask['id']}/withdraw", {}, None)
+    assert again == (404, {"detail": "Ask not found"})
 
 
 # ── the fan-out chats wait for OA-9b ─────────────────────────────────────────

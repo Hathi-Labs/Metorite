@@ -226,6 +226,8 @@ class WorkGateway:
         self.calls: list[tuple[str, str, Any]] = []
         self.unknown: list[str] = []
         self._made = 900
+        #: The person asks that the member made in this chat (WS-AP AP-10a).
+        self.asks: list[dict[str, Any]] = []
 
     # ── the transport ────────────────────────────────────────────────────────
 
@@ -468,7 +470,13 @@ class WorkGateway:
         rest = path[len("/projects/"):].strip("/")
         parts = rest.split("/")
         if method == "GET":
+            if rest == "decisions":
+                return self._task_asks(str(params.get("task_id") or ""))
             return self._projects_read(rest, parts, params)
+        if method == "POST" and parts[0] == "tasks" and parts[2:] == ["asks"]:
+            return self._ask(parts[1], body or {})
+        if method == "POST" and parts[0] == "asks" and parts[2:] == ["withdraw"]:
+            return self._withdraw(parts[1])
         if method == "POST" and rest == "my/tasks" and isinstance(body, dict):
             self._made += 1
             return {"id": pid(self._made), "task_number": 900 + self._made - 900,
@@ -500,6 +508,47 @@ class WorkGateway:
             row = next((s for s in STATUSES if s["id"] == parts[1]), {})
             return {**row, **(body or {})}
         return None
+
+    # ── the person asks (WS-AP AP-10a, task 4383) ────────────────────────────
+    #
+    # The three routes of ``ask_person`` and ``withdraw_ask``, in the shapes of
+    # ``gateway/routes/projects/decisions.py``. Both wait flags are on here. The
+    # 404 words are the ones of the gateway, because the tools read them.
+
+    def _open_asks(self, task: str) -> list[dict[str, Any]]:
+        return [a for a in self.asks if a["subject_id"] == task and not a["closed_reason"]]
+
+    def _task_asks(self, task: str) -> Any:
+        """``GET /projects/decisions?task_id=``: the open asks of the member."""
+        if task not in TASK_IDS.values():
+            return 404, {"detail": "Task not found"}
+        asks = self._open_asks(task)
+        return {"decisions": [],
+                "waiting_on": [{"decider": a["decider"], "expires_at": a["expires_at"],
+                                "source": "person"} for a in asks],
+                "asks": [{k: a[k] for k in ("id", "decider", "due_at", "created_at")}
+                         for a in asks]}
+
+    def _ask(self, task: str, body: dict[str, Any]) -> Any:
+        """``POST /projects/tasks/{id}/asks``: one open ask, 201."""
+        if task not in TASK_IDS.values():
+            return 404, {"detail": "Task not found"}
+        self._made += 1
+        row = {"id": pid(self._made), "subject_id": task, "asked_by": ME, "source": "person",
+               "decider": str(body.get("addressee") or "").lower(),
+               "question": body.get("question"), "due_at": body.get("due_at"),
+               "created_at": "2026-10-28T09:00:00Z", "expires_at": "2026-11-11T09:00:00Z",
+               "closed_reason": None}
+        self.asks.append(row)
+        return 201, {"decision": dict(row)}
+
+    def _withdraw(self, ask: str) -> Any:
+        """``POST /projects/asks/{id}/withdraw``: close one open ask."""
+        row = next((a for a in self.asks if a["id"] == ask and not a["closed_reason"]), None)
+        if row is None:
+            return 404, {"detail": "Ask not found"}
+        row["closed_reason"] = "withdrawn"
+        return {"decision": dict(row)}
 
     def _projects_read(self, rest: str, parts: list[str], params: dict[str, Any]) -> Any:
         if rest == "tree":
