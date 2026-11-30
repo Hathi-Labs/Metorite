@@ -395,8 +395,8 @@ def test_the_skill_bodies_read_the_same_withheld_scope(monkeypatch, tmp_path) ->
 
 # ── 5. No branch puts a shell tool back ────────────────────────────────────
 
-def test_the_no_match_fallback_cannot_restore_a_shell_tool(monkeypatch) -> None:
-    """With nothing in scope, injection falls back to the whole chain."""
+def _shell_only_chain(monkeypatch) -> None:
+    """The platform chain holds two shell tools and nothing else."""
     async def run_script(path: str, args: str = "") -> str:
         return ""
 
@@ -406,10 +406,55 @@ def test_the_no_match_fallback_cannot_restore_a_shell_tool(monkeypatch) -> None:
     # It takes the agent name since WS-45 S1 (the `decide` engine).
     monkeypatch.setattr(ti, "_collect_injectable_platform_tools",
                         lambda *_a, **_k: [run_script, code_task])
+
+
+def _slug_config(slug: str) -> dict[str, Any]:
+    """The config of a shared registry agent, or of the personal coach."""
+    return dict(_PERSONAL_COACH) if slug == "coach" else _config(slug)
+
+
+#: Task 3856: a shared agent, and a personal one. Before D129 (task 808) a
+#: personal agent kept its shell tools, so only the personal case goes red
+#: when one consumer reads a divergent, pre-D129 set.
+_IN_SCOPE_SLUGS = pytest.mark.parametrize("slug", ["crm-assistant", "coach"])
+
+
+@_IN_SCOPE_SLUGS
+def test_the_no_match_fallback_cannot_restore_a_shell_tool(monkeypatch, slug: str) -> None:
+    """With nothing in scope, injection falls back to the whole chain. The
+    final ``_drop_withheld`` alone takes the shell tools out again. Mutation
+    c4 (task 3856): a pre-D129 set at that call only, and ``coach`` goes red."""
+    _shell_only_chain(monkeypatch)
     agent = _FakeNativeAgent()
-    ti._inject_agent_tools([agent], tool_scope=None, agent_name="crm-assistant",
-                           agent_config=_config("crm-assistant"))
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name=slug,
+                           agent_config=_slug_config(slug))
     assert not (_native_names(agent) & SHELL_TOOLS)
+
+
+@_IN_SCOPE_SLUGS
+def test_the_pack_base_names_read_the_d129_withheld_set(monkeypatch, slug: str) -> None:
+    """``_pack_base_names`` counts the tools of a run for the pack cap and the
+    skill packs. It reads ``_withheld_shell_tools`` on its own, so it needs its
+    own fence. Mutation c3 (task 3856): a pre-D129 source there only, and
+    ``coach`` goes red."""
+    _shell_only_chain(monkeypatch)
+    names = ti._pack_base_names(
+        _FakeNativeAgent(), agent_name=slug, tool_scope=None,
+        agent_config=_slug_config(slug), disabled=frozenset(),
+    )
+    assert not (names & SHELL_TOOLS), sorted(names & SHELL_TOOLS)
+    assert ti._withheld_shell_tools(slug, _slug_config(slug)) == SHELL_TOOLS
+
+
+def test_the_pack_base_names_keep_the_root_agents_shell_tools(monkeypatch) -> None:
+    """The control for the test above: the same chain, for the root agent
+    that D85 leaves alone. It proves the fallback put the names back."""
+    _shell_only_chain(monkeypatch)
+    names = ti._pack_base_names(
+        _FakeNativeAgent(), agent_name="metorite", tool_scope=None,
+        agent_config=None, disabled=frozenset(),
+    )
+    assert {"run_script", "code_task"} <= names, sorted(names)
 
 
 # ── 6. Every executor call site threads the config ─────────────────────────
@@ -760,15 +805,22 @@ def test_a_metorite_session_never_loads_file_hooks() -> None:
 
 # ── 7f. The self-heal hint and the integrations prose ──────────────────────
 
-def test_the_self_heal_hint_offers_install_dependency_only_to_a_holder() -> None:
+def test_the_self_heal_hint_offers_install_dependency_only_to_a_host_installer() -> None:
+    """The hint reads the self-heal gate. Task 3856: a covered run holds
+    ``install_dependency``, but its install must go to the broker, so the
+    host hint does not offer it. That run is told to ask an admin."""
     from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 
-    for value, offered in ((True, False), (None, False), (False, True)):
+    for name, value, offered in (
+        ("metorite", True, False), ("metorite", None, False), ("metorite", False, True),
+        ("crm-assistant", False, False),  # a covered run (D130)
+    ):
         with artifact_context_scope():
-            bind_artifact_context(**({} if value is None else {"shell_tools_withheld": value}))
+            bind_artifact_context(agent_name=name, **(
+                {} if value is None else {"shell_tools_withheld": value}))
             text = executor._missing_dependency_message("t", ImportError("no pandas"), "pandas")
-        assert ("install_dependency" in text) is offered, (value, text)
-        assert ("ask an admin" in text) is not offered, (value, text)
+        assert ("install_dependency" in text) is offered, (name, value, text)
+        assert ("ask an admin" in text) is not offered, (name, value, text)
 
 
 def test_an_agent_without_the_coding_section_still_reads_about_integrations() -> None:
@@ -1231,3 +1283,385 @@ def test_a_github_copilot_agent_never_reaches_tier_2(monkeypatch, tmp_path) -> N
     the label alone sends a run down Tier 1.5, which always returns."""
     seen = _drive_tier2(monkeypatch, tmp_path, "task-manager", _config("task-manager"))
     assert "client" not in seen, seen
+
+
+# ── 8. Task 3848: the self-heal and an agent's own shell tools ─────────────
+#
+# Two host paths that the injected-tool seam did not reach (§7.9).
+#
+# * The executor's dependency self-heal called ``install_dependency`` on the
+#   host for every run. It now asks ``_run_may_install_dependency``, which
+#   reads the ``shell_tools_withheld`` binding. Mutation: drop the
+#   ``not _run_may_install_dependency()`` branch at the install site, and the
+#   withheld Tier 2 test goes red. Bind ``False`` for a personal agent, and
+#   its ``personal`` case goes red (D129).
+# * Task 3856: a covered run (D130) binds ``shell_tools_withheld=False`` but
+#   still installs nothing on the host, because the broker must run its
+#   install. The gate also asks ``_d85_leaves_alone`` of the bound
+#   ``agent_name``. Mutation: read the binding alone again, and the covered
+#   Tier 2 test goes red. The root ``metorite`` agent still installs.
+# * ``_drop_withheld`` filters injected tools only. An agent's OWN tool named
+#   like a shell tool now leaves a withheld run (``_drop_own_shell_tools``).
+#   Mutation: remove its call, and the own-tool tests go red. Skip it for a
+#   personal agent, and the ``personal`` case goes red (D129). Make the
+#   platform ``run_command`` exemption ``False``, and the app-builder test
+#   goes red.
+# * The drop walks every slot of ``_tool_pool_slots``: a list, a tuple that
+#   a real ``GitHubCopilotAgent`` keeps, and the legacy Copilot
+#   ``_default_options["tools"]``. Skip one slot shape, and its real-Copilot
+#   or legacy test goes red.
+
+def test_the_install_answer_reads_the_binding_and_fails_closed(monkeypatch) -> None:
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    # The package exports a function of the same name, so take the module.
+    write_artifact = sys.modules["acb_skills.write_artifact"]
+    for value, allowed in ((True, False), (False, True), (None, False), ("no", False)):
+        with artifact_context_scope():
+            bind_artifact_context(agent_name="metorite", **(
+                {} if value is None else {"shell_tools_withheld": value}))
+            assert executor._run_may_install_dependency() is allowed, value
+    # Task 3856: an open binding installs only for an agent that D85 leaves
+    # alone. A covered shared or personal run reads False, and so does a
+    # binding with no agent name.
+    for name in ("crm-assistant", "coach", None, ""):
+        with artifact_context_scope():
+            bind_artifact_context(shell_tools_withheld=False, **(
+                {} if name is None else {"agent_name": name}))
+            assert executor._run_may_install_dependency() is False, name
+    # A frame with no run binding at all.
+    with artifact_context_scope():
+        write_artifact._RUN_ARTIFACT_CONTEXT.set(None)
+        assert executor._run_may_install_dependency() is False
+
+    def _boom() -> Any:
+        raise RuntimeError("the reader failed")
+
+    monkeypatch.setattr(write_artifact, "artifact_context", _boom)
+    assert executor._run_may_install_dependency() is False
+
+
+class _SelfHealTier2Agent(_Tier2Agent):
+    """A Tier 2 agent whose turn calls its own tool, which fails its import
+    once. The shim wraps the entries of ``tools`` in place."""
+
+    def __init__(self, calls: list[str], bound: list[Any] | None = None) -> None:
+        super().__init__()
+
+        async def needs_pkg() -> str:
+            from acb_skills.write_artifact import artifact_context
+
+            calls.append("call")
+            if bound is not None:  # the D85 flag this run bound
+                bound.append(artifact_context().get("shell_tools_withheld"))
+            if len(calls) == 1:
+                raise ModuleNotFoundError("No module named 'pkgx'", name="pkgx")
+            return "pkgx is ready"
+
+        self.tools = [needs_pkg]
+
+    async def run(self, *_a: Any, **_k: Any) -> Any:
+        import contextlib
+        from types import SimpleNamespace
+
+        tool_fn = next(t for t in self.tools if getattr(t, "__name__", "") == "needs_pkg")
+        with contextlib.suppress(ImportError):
+            await tool_fn()
+        return SimpleNamespace(text="done", messages=[])
+
+
+#: A personal agent that no registry row names, as in sections 7g and 7i.
+_PERSONAL_COACH: dict[str, Any] = {"name": "coach", "sharing": {"instancing": "personal"}}
+
+
+def _drive_self_heal(
+    monkeypatch, tmp_path, *, covered: bool, personal: bool = False,
+    root: bool = False, bound: list[Any] | None = None,
+) -> tuple[list[str], list[str], str]:
+    import copilot
+    from acb_skills import dep_tools
+
+    installs: list[str] = []
+
+    async def _fake_install(packages: str) -> str:
+        installs.append(packages)
+        return f"Installed {packages}"
+
+    class _FakeConnection:
+        @classmethod
+        def for_stdio(cls, path: Any = None, args: Any = None) -> Any:
+            return object()
+
+    class _FakeClient:
+        def __init__(self, **kw: Any) -> None:
+            pass
+
+    monkeypatch.setattr(dep_tools, "install_dependency", _fake_install)
+    monkeypatch.setattr(copilot, "RuntimeConnection", _FakeConnection)
+    monkeypatch.setattr(copilot, "CopilotClient", _FakeClient)
+    if covered:
+        monkeypatch.setattr(ti, "_sandbox_covers", _cover_only("crm-assistant", ORG_A))
+    calls: list[str] = []
+    if root:
+        # The first-party gate is switched off here, as in section 7h.
+        # test_root_agent_first_party.py fences that gate.
+        async def _allowed(_name: str) -> None:
+            return None
+
+        monkeypatch.setattr(executor, "_assert_may_run_agent", _allowed)
+        slug = "metorite"
+        cfg = json.loads((REPO / "config.json").read_text(encoding="utf-8"))
+    else:
+        slug, cfg = ("coach", _PERSONAL_COACH) if personal else (
+            "crm-assistant", _config("crm-assistant"))
+    _loader(monkeypatch, tmp_path, _SelfHealTier2Agent(calls, bound), cfg, slug)
+    frames = _run_stream(slug)
+    results = [f for f in frames if "TOOL_CALL_RESULT" in f]
+    return installs, calls, "\n".join(results)
+
+
+@pytest.mark.filterwarnings("ignore:coroutine .*run.* was never awaited:RuntimeWarning")
+@pytest.mark.parametrize("personal", [False, True], ids=["shared", "personal"])
+def test_a_withheld_run_never_installs_a_missing_module(
+    monkeypatch, tmp_path, personal: bool,
+) -> None:
+    """crm-assistant is shared, so its run binds ``shell_tools_withheld=True``.
+    A personal agent binds it too, since D129 (task 808). The gate also reads
+    the agent name since task 3856, so ``bound`` pins the flag itself."""
+    bound: list[Any] = []
+    installs, calls, results = _drive_self_heal(
+        monkeypatch, tmp_path, covered=False, personal=personal, bound=bound)
+    assert bound == [True], f"the run bound shell_tools_withheld={bound}"
+    assert installs == [], f"the self-heal installed {installs} on the host"
+    assert calls == ["call"], "the tool ran again with no install"
+    assert "ask an admin" in results, results
+    assert "install_dependency" not in results, results
+
+
+@pytest.mark.filterwarnings("ignore:coroutine .*run.* was never awaited:RuntimeWarning")
+def test_a_covered_run_never_installs_on_the_host(monkeypatch, tmp_path) -> None:
+    """Task 3856: a cover binds ``shell_tools_withheld=False``, so the run
+    holds ``install_dependency``. The broker must run that install, not the
+    host, so the host self-heal stays shut and the run asks an admin."""
+    bound: list[Any] = []
+    installs, calls, results = _drive_self_heal(
+        monkeypatch, tmp_path, covered=True, bound=bound)
+    assert bound == [False], f"the cover did not take effect: {bound}"
+    assert installs == [], f"the self-heal installed {installs} on the host"
+    assert calls == ["call"], "the tool ran again with no install"
+    assert "ask an admin" in results, results
+
+
+@pytest.mark.filterwarnings("ignore:coroutine .*run.* was never awaited:RuntimeWarning")
+def test_the_root_agent_keeps_the_self_heal(monkeypatch, tmp_path) -> None:
+    """The control: the root agent that D85 leaves alone installs once, then
+    retries."""
+    bound: list[Any] = []
+    installs, calls, results = _drive_self_heal(
+        monkeypatch, tmp_path, covered=False, root=True, bound=bound)
+    assert bound == [False, False], bound
+    assert installs == ["pkgx"], installs
+    assert calls == ["call", "call"], calls
+    assert "pkgx is ready" in results, results
+
+
+def test_the_root_agent_binds_an_open_install() -> None:
+    """The root dev agent withholds nothing, so its self-heal stays open."""
+    assert ti._withheld_shell_tools("metorite", None) == frozenset()
+
+
+def _named(name: str, *, kind: str = "callable") -> Any:
+    """An agent's own tool called *name*, in one of three shapes."""
+    async def _fn() -> str:
+        return name
+
+    _fn.__name__ = name
+    if kind == "function_tool":
+        from agent_framework import tool
+        return tool(_fn, name=name)
+    if kind == "dict":
+        return {"type": "function", "function": {"name": name}}
+    return _fn
+
+
+def _own_names(pool: list[Any]) -> list[str]:
+    return [ti._tool_name(t) for t in pool]
+
+
+def _own_shell_pool() -> list[Any]:
+    from acb_skills import code_tools, sandbox_tools
+
+    ti._collect_injectable_platform_tools(None)  # registers the host tools
+    _store, broker = sandbox_tools.app_builder_session_parts()
+    return [
+        _named("run_script"),
+        _named("code_task", kind="function_tool"),
+        _named("install_dependency", kind="dict"),
+        _named("run_command", kind="function_tool"),   # a repo's own, on the host
+        code_tools.run_script,                         # the platform's HOST tool
+        broker[0],                                     # the broker's run_command
+        _named("my_report"),
+    ]
+
+
+@pytest.mark.parametrize("personal", [False, True], ids=["shared", "personal"])
+def test_a_withheld_run_drops_an_own_tool_named_like_a_shell_tool(personal: bool) -> None:
+    """A personal agent loses its own shell-named tools too (D129)."""
+    slug, cfg = ("coach", _PERSONAL_COACH) if personal else (
+        "crm-assistant", _config("crm-assistant"))
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = _own_shell_pool()
+    broker_tool = agent.default_options["tools"][5]
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name=slug, agent_config=cfg)
+    pool = agent.default_options["tools"]
+    names = _own_names(pool)
+    assert not ({"run_script", "code_task", "install_dependency"} & set(names)), names
+    # The only run_command left is the broker's own (app-builder's harness).
+    assert names.count("run_command") == 1, names
+    assert any(t is broker_tool for t in pool), "the broker's run_command left"
+    assert "my_report" in names, names
+
+
+@pytest.mark.filterwarnings("ignore::Warning")
+def test_app_builder_keeps_the_broker_run_command() -> None:
+    """app-builder is shared and uncovered, so D85 withholds all four names.
+    Its REAL harness agent (§7.8) still holds the broker's ``run_command``."""
+    from orchestrator.code_session import build_app_builder_agent
+
+    cfg = _config("app-builder")
+    assert ti._withheld_shell_tools("app-builder", cfg) == SHELL_TOOLS
+    agent = build_app_builder_agent(instructions="Build the app.", model="tier-balanced")
+
+    def _own(a: Any) -> list[str]:
+        return [ti._tool_name(t) for _lbl, pool in ti._own_tool_pools(a) for t in pool]
+
+    assert "run_command" in _own(agent), "the harness holds no run_command to keep"
+    ti._inject_agent_tools([agent], tool_scope=cfg.get("tool_scope") or None,
+                           agent_name="app-builder", agent_config=cfg)
+    assert "run_command" in _own(agent), "D85 took the broker's run_command away"
+
+
+def test_a_withheld_copilot_agent_drops_its_own_shell_tool() -> None:
+    agent = _FakeCopilotAgent()
+    agent._tools = [_named("run_script"), _named("my_report")]
+    ti._inject_agent_tools(
+        [agent], tool_scope=None, agent_name="task-manager",
+        agent_config=_config("task-manager"),
+    )
+    names = _own_names(agent._tools)
+    assert "run_script" not in names and "my_report" in names, names
+
+
+def _real_copilot(shape: str) -> Any:
+    """A REAL ``GitHubCopilotAgent``, the class the executor runs, with an
+    own ``run_script`` in one pool shape: ``list`` (``tools=``) or ``tuple``
+    (``default_options={"tools": (...)}``, which the SDK keeps as a tuple)."""
+    from agent_framework_github_copilot import GitHubCopilotAgent
+
+    if shape == "list":
+        return GitHubCopilotAgent(
+            instructions="x", tools=[_named("run_script"), _named("my_report")],
+        )
+    return GitHubCopilotAgent(
+        instructions="x", tools=[_named("my_report")],
+        default_options={"tools": (_named("run_script"),)},
+    )
+
+
+def _session_tool_names(agent: Any) -> list[str]:
+    """The tool names that the agent's next Copilot session gets."""
+    kwargs = agent._build_session_kwargs(False, {})
+    return [getattr(t, "name", None) or ti._tool_name(t) for t in kwargs.get("tools") or []]
+
+
+class _LegacyCopilotShape:
+    """The legacy Copilot shape that the injector also fills: ``_tools`` and
+    ``_default_options["tools"]``, with no public ``default_options``."""
+
+    def __init__(self) -> None:
+        self.name = "legacy"
+        self._tools: list[Any] = [_named("my_report")]
+        self._default_options: dict[str, Any] = {"tools": [_named("run_script")]}
+
+
+@pytest.mark.filterwarnings("ignore::Warning")
+@pytest.mark.parametrize("shape", ["list", "tuple"])
+@pytest.mark.parametrize("case", ["withheld", "root"])
+def test_a_real_copilot_session_holds_no_own_shell_tool(shape: str, case: str) -> None:
+    """The verifier's finding: a tuple pool kept ``run_script`` in the
+    session. ``_build_session_kwargs`` is what the SDK sends."""
+    slug, cfg = ("task-manager", _config("task-manager")) if case == "withheld" else (
+        "metorite", None)
+    agent = _real_copilot(shape)
+    assert "run_script" in _session_tool_names(agent), "the probe holds no run_script"
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name=slug, agent_config=cfg)
+    names = _session_tool_names(agent)
+    assert "my_report" in names, names
+    if case == "withheld":
+        assert "run_script" not in names, (shape, names)
+    else:
+        assert "run_script" in names, (shape, names)
+
+
+@pytest.mark.parametrize("case", ["withheld", "root"])
+def test_the_legacy_copilot_pool_loses_its_own_shell_tool(case: str) -> None:
+    slug, cfg = ("task-manager", _config("task-manager")) if case == "withheld" else (
+        "metorite", None)
+    agent = _LegacyCopilotShape()
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name=slug, agent_config=cfg)
+    names = [ti._tool_name(t) for pool in ti._run_tool_pools(agent) for t in pool]
+    assert "my_report" in names, names
+    assert ("run_script" in names) is (case == "root"), (case, names)
+
+
+def test_a_tuple_pool_that_cannot_change_fails_closed() -> None:
+    class _Frozen:
+        name = "frozen"
+
+        @property
+        def tools(self) -> tuple[Any, ...]:
+            return (_named("run_script"),)
+
+    with pytest.raises(ti.ToolPoolUnwritable):
+        ti._drop_own_shell_tools([_Frozen()], "crm-assistant", SHELL_TOOLS)
+
+
+@pytest.mark.parametrize("case", ["covered", "root"])
+def test_a_run_that_holds_the_shell_tools_keeps_its_own(monkeypatch, case: str) -> None:
+    """A run that D85 leaves alone keeps its own tools. The case is the root
+    agent and not a personal agent, because task 808 extends D85 to those."""
+    cfg: dict[str, Any] | None = _config("crm-assistant")
+    slug = "crm-assistant"
+    if case == "covered":
+        monkeypatch.setattr(ti, "_sandbox_covers", _cover_only("crm-assistant", ORG_A))
+        monkeypatch.setattr(executor, "_current_run_org", lambda: ORG_A)
+    else:
+        cfg, slug = None, "metorite"
+    assert ti._withheld_shell_tools(slug, cfg) == frozenset()
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = [_named("run_script"), _named("run_command")]
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name=slug, agent_config=cfg)
+    names = _own_names(agent.default_options["tools"])
+    assert {"run_script", "run_command"} <= set(names), (case, names)
+
+
+def test_the_broker_only_name_is_the_shell_tool_that_is_not_a_host_tool() -> None:
+    from acb_skills.sandbox_tools import _HOST_SHELL_TOOLS
+
+    assert ti._BROKER_ONLY_SHELL_TOOLS == SHELL_TOOLS - _HOST_SHELL_TOOLS
+
+
+def test_list_integrations_names_a_script_tool_only_to_a_holder() -> None:
+    import asyncio
+
+    from acb_skills.integration_tools import list_integrations
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    for run_tools, named in ((frozenset(), False), (frozenset({"run_script"}), True)):
+        with artifact_context_scope():
+            bind_artifact_context(integrations=["zoho-crm"], run_tools=run_tools)
+            out = asyncio.run(list_integrations())
+        assert ("run_script" in out) is named, (run_tools, out)
+        assert "code_task" not in out, out
+    doc = list_integrations.__doc__ or ""
+    assert "run_script" not in doc and "code_task" not in doc, doc
