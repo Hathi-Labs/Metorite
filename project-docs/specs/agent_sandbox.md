@@ -4564,8 +4564,9 @@ migration. `sandbox_capabilities.py` and its digest do not change.
   choice. When the always-on base leaves no two places, neither goes in,
   because the cap of 110 wins.
 
-Done-when 12 to 15, 24, 34 and 35 pass on the fake broker. The docker half
-of 12 and 14 runs in the `sandbox-docker` job. The R8 half of 24 is
+Done-when 12 to 15, 24, 34 and 35 pass. The docker half of 12 and 14
+passed on the home box (2026-11-30), and it runs in the `sandbox-docker`
+job. The R8 half of 24 is
 `test_app_versions_files_r8.py::test_the_run_reads_only_the_live_files_of_the_member`.
 Done-when 25, the demo on the dev stack, is open (task 4230).
 
