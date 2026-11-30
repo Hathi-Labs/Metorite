@@ -1651,6 +1651,81 @@ def test_the_broker_only_name_is_the_shell_tool_that_is_not_a_host_tool() -> Non
     assert ti._BROKER_ONLY_SHELL_TOOLS == SHELL_TOOLS - _HOST_SHELL_TOOLS
 
 
+# Task 4375: the follow-ups of the 3096 review.
+#
+# * ``_drop_own_shell_tools`` matched by name only. A repo can wrap a platform
+#   host shell callable under another name. Mutation: drop the identity match
+#   in ``_own_shell_refusal``, and both renamed cases go red.
+# * ``_pack_base_names`` counted an agent's own shell-named tools before the
+#   drop. Mutation: count the own pools with no refusal test, and
+#   ``test_the_pack_base_names_skip_an_own_shell_tool`` goes red.
+
+
+def _renamed(case: str) -> Any:
+    from acb_skills import code_tools, dep_tools
+    from agent_framework import tool
+
+    if case == "add_pkg":
+        return tool(dep_tools.install_dependency, name="add_pkg")
+    return tool(code_tools.run_script, name="runner")
+
+
+@pytest.mark.parametrize("case", ["add_pkg", "runner"])
+def test_a_renamed_host_shell_tool_leaves_a_withheld_run(monkeypatch, case: str) -> None:
+    """A repo tool ``tool(install_dependency, name="add_pkg")`` or
+    ``tool(run_script, name="runner")`` is the host shell under a new name.
+    The registry starts empty, as in the first run of a gateway, so the drop
+    must record the host callables itself."""
+    import weakref
+
+    from acb_skills import egress
+
+    monkeypatch.setattr(egress, "_PLATFORM_CALLABLES", weakref.WeakKeyDictionary())
+    renamed = _renamed(case)
+    assert ti._tool_name(renamed) == case
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = [renamed, _named(case), _named("my_report")]
+    ti._drop_own_shell_tools([agent], "crm-assistant", SHELL_TOOLS)
+    pool = agent.default_options["tools"]
+    assert not any(t is renamed for t in pool), _own_names(pool)
+    # A repo's own tool of the same name, with its own callable, stays.
+    assert _own_names(pool) == [case, "my_report"], _own_names(pool)
+
+
+@pytest.mark.parametrize("case", ["add_pkg", "runner"])
+def test_the_root_agent_keeps_a_renamed_host_shell_tool(case: str) -> None:
+    """The control: a run that holds the shell tools drops nothing."""
+    renamed = _renamed(case)
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = [renamed]
+    ti._inject_agent_tools([agent], tool_scope=None, agent_name="metorite", agent_config=None)
+    assert any(t is renamed for t in agent.default_options["tools"])
+
+
+def test_the_pack_base_names_skip_an_own_shell_tool(monkeypatch) -> None:
+    """An agent that ships its own ``run_script`` loses it before the run, so
+    the base count must not hold it. The root agent's control keeps it."""
+    _shell_only_chain(monkeypatch)
+
+    def _agent() -> _FakeNativeAgent:
+        agent = _FakeNativeAgent()
+        agent.default_options["tools"] = [
+            _named("run_script"), _renamed("runner"), _named("my_report")]
+        return agent
+
+    names = ti._pack_base_names(
+        _agent(), agent_name="crm-assistant", tool_scope=None,
+        agent_config=_config("crm-assistant"), disabled=frozenset(),
+    )
+    assert "my_report" in names, sorted(names)
+    assert not ({"run_script", "runner"} & names), sorted(names)
+    root = ti._pack_base_names(
+        _agent(), agent_name="metorite", tool_scope=None,
+        agent_config=None, disabled=frozenset(),
+    )
+    assert {"run_script", "runner", "my_report"} <= root, sorted(root)
+
+
 def test_list_integrations_names_a_script_tool_only_to_a_holder() -> None:
     import asyncio
 
