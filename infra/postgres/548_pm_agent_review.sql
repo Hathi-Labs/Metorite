@@ -1,12 +1,13 @@
 -- ============================================================================
--- 512_pm_agent_review.sql - the wait of agent work for a person
+-- 548_pm_agent_review.sql - the wait of agent work for a person
 -- (WS-MCP SW-18a, Metorite task 349)
 -- ============================================================================
 -- Spec: project-docs/specs/agent_coordination.md SW-18a · R1 · R5 · R6.
 --
--- R1: the builder booked 408 on 2026-11-11. On 2026-11-27 origin/main held
---   511 as its highest file, and the lane booked 512. So this file is 512.
---   Check the number again at merge (scripts/premerge.sh).
+-- R1: the builder booked 408 on 2026-11-11, and the lane booked 512 on
+--   2026-11-27. On 2026-11-30 origin/main held 541 as its highest file, and
+--   the lane booked 548 (~/lanes/migration-numbers.tsv, task 349). So this
+--   file is 548. Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: an outside agent can move a task to done (EA-6f). SW-18a lets a lead
 --   say that the agent work of a project waits for a person first. Then an
