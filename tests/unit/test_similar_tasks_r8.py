@@ -96,6 +96,9 @@ DOMAIN = "sf2-r8.test"
 A, C, E, B = (f"{n}@{DOMAIN}" for n in ("owner-a", "member-c", "assignee-e", "owner-b"))
 WORDS = "pump leaks plant seven"
 TITLE = "Pump leaks at plant seven"
+#: The steps of a walk, written here and not read from ``similar.MAX_HOPS``, so
+#: a change of the cap turns the chain test red.
+HOPS = 5
 
 
 # ── Seeds, as the superuser ──────────────────────────────────────────────────
@@ -596,16 +599,17 @@ def test_r8_a_duplicate_of_a_duplicate_maps_to_the_final_original(w: Any) -> Non
     _intake(w, later, ref="<msg-61d>", status="duplicate", duplicate_of=merged)
     rows = _rows(w, w.c, q="nothing alike", source="email", source_ref="<msg-61d>")
     assert _ids(rows) == [known] and rows[0]["reporters"] == 5
-    # A chain of MAX_HOPS + 1 steps ends on an archived capture: no row.
+    # A chain of HOPS + 1 steps ends on an archived capture: no row.
     head = known
-    for n in range(similar.MAX_HOPS + 1):
+    for n in range(HOPS + 1):
         link = _untyped(w, w.team_a, f"Long chain {n}")
         _intake(w, link, ref=f"<msg-long-{n}>", status="duplicate", duplicate_of=head)
         head = link
     assert _rows(w, w.c, q="nothing alike", source="email",
-                 source_ref=f"<msg-long-{similar.MAX_HOPS}>") == []
+                 source_ref=f"<msg-long-{HOPS}>") == []
     assert _ids(_rows(w, w.c, q="nothing alike", source="email",
-                      source_ref=f"<msg-long-{similar.MAX_HOPS - 1}>")) == [known]
+                      source_ref=f"<msg-long-{HOPS - 1}>")) == [known]
+    assert similar.MAX_HOPS == HOPS, "the spec says 5 steps"
 
 
 def test_r8_each_step_of_a_pointer_is_under_the_clause(w: Any) -> None:
