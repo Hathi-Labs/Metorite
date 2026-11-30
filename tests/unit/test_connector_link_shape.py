@@ -211,6 +211,112 @@ def test_the_two_mcp_clients_build_no_client_of_their_own(rel: str) -> None:
     assert calls, f"{rel} no longer calls outbound_guard.mcp_client"
 
 
+@pytest.mark.parametrize(("stored", "link"), [
+    ("link", True), (" LINK ", True), ("Link\n", True),
+    ("links", False), ("http-sse", False), ("", False), (None, False),
+])
+def test_is_link_ignores_case_and_spaces_only(stored: Any, link: bool) -> None:
+    from gateway.connections import mcp, store
+
+    conn = store.Connection(
+        id=str(uuid.uuid4()), organization_id=str(uuid.uuid4()), provider="mcp:tally",
+        owning_app="integrations", scope_kind="org", member_email=None, status="connected",
+        provider_meta={"transport": stored}, scopes=(), connected_by=None,
+        last_sync_at=None, last_error=None, created_at=None, updated_at=None)
+    assert mcp._is_link(conn) is link
+
+
+# ── Only the approval writes a ``link`` row (AST, no database) ──────────────
+
+#: The production files that may call ``mcp.save_link``. Empty today: the
+#: approve route of the pairing slice (LNK-1) adds its own file here, in the
+#: pull request that adds the call.
+SAVE_LINK_CALLERS: frozenset[str] = frozenset()
+#: The one file that may put the transport ``link`` into a row.
+LINK_WRITER = "apps/services/gateway/gateway/connections/mcp.py"
+
+
+def _production_files(word: str) -> list[tuple[str, str]]:
+    """(path, source) of each production Python file that holds *word*."""
+    out: list[tuple[str, str]] = []
+    for top in ("apps", "packages", "scripts"):
+        for path in sorted((ROOT / top).rglob("*.py")):
+            rel = path.relative_to(ROOT).as_posix()
+            if ("/tests/" in rel or path.name.startswith("test_") or "/node_modules/" in rel
+                    or "/.venv/" in rel):
+                continue
+            src = path.read_text(encoding="utf-8", errors="replace")
+            if word in src:
+                out.append((rel, src))
+    return out
+
+
+def _save_link_calls(src: str) -> list[int]:
+    """The lines of each call of ``save_link``, by name or as an attribute."""
+    return [n.lineno for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call) and (
+        (isinstance(n.func, ast.Attribute) and n.func.attr == "save_link")
+        or (isinstance(n.func, ast.Name) and n.func.id == "save_link"))]
+
+
+def _is_link_value(node: ast.AST | None) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value.strip().lower() == "link"
+    name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+    return name == "LINK_TRANSPORT"
+
+
+def _link_writes(src: str) -> list[int]:
+    """The lines that put the transport ``link`` into a mapping: a dict key, a
+    ``transport=`` keyword, or ``meta["transport"] = ...``. A compare that reads
+    a row, such as ``srv.transport == "link"``, is not a write."""
+    found: list[int] = []
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, ast.Dict):
+            found += [n.lineno for k, v in zip(n.keys, n.values, strict=True)
+                      if isinstance(k, ast.Constant) and k.value == "transport"
+                      and _is_link_value(v)]
+        elif isinstance(n, ast.keyword) and n.arg == "transport" and _is_link_value(n.value):
+            found.append(n.value.lineno)
+        elif isinstance(n, ast.Assign) and _is_link_value(n.value):
+            found += [n.lineno for t in n.targets if isinstance(t, ast.Subscript)
+                      and isinstance(t.slice, ast.Constant) and t.slice.value == "transport"]
+    return found
+
+
+def test_only_the_allowed_files_call_save_link() -> None:
+    calls = {rel: lines for rel, src in _production_files("save_link")
+             if (lines := _save_link_calls(src)) and rel not in SAVE_LINK_CALLERS}
+    assert calls == {}, f"save_link has a caller off the allow list: {calls}"
+
+
+def test_no_file_but_the_store_writer_puts_link_into_a_row() -> None:
+    writes = {rel: lines for rel, src in _production_files("transport")
+              if rel != LINK_WRITER and (lines := _link_writes(src))}
+    assert writes == {}, f"a file outside {LINK_WRITER} writes the transport link: {writes}"
+
+
+@pytest.mark.parametrize("planted", [
+    "await mcp.save_link(db, org, name='t', connected_by='a', connector={})",
+    "from gateway.connections.mcp import save_link\nawait save_link(db, org)",
+])
+def test_the_save_link_fence_sees_a_planted_call(planted: str) -> None:
+    assert _save_link_calls(f"async def f():\n    {planted.replace(chr(10), chr(10) + '    ')}\n")
+
+
+@pytest.mark.parametrize("planted", [
+    "store.save_no_secret(db, org, p, a, provider_meta={'transport': 'link'}, connected_by=x)",
+    "store.save_headers(db, org, p, a, {}, provider_meta={'transport': mcp.LINK_TRANSPORT})",
+    "meta = dict(old, transport=' Link ')",
+    "meta['transport'] = LINK_TRANSPORT",
+])
+def test_the_link_write_fence_sees_a_planted_write(planted: str) -> None:
+    assert _link_writes(planted)
+
+
+def test_the_link_write_fence_lets_a_reader_compare() -> None:
+    assert _link_writes("ok = srv.transport == 'link' or meta.get('transport') == LINK_TRANSPORT") == []
+
+
 # ── R8: the store writer, two orgs, the app role ────────────────────────────
 
 
@@ -299,6 +405,82 @@ async def test_r8_a_replace_keeps_the_id_and_drops_a_blob(ns) -> None:  # noqa: 
     row = _registry(ns, ns.org_a)[name]
     assert row["credentials_encrypted"] is None
     assert row["provider_meta"]["label"] == "renamed"
+
+
+def _set_meta(p: Any, org: str, name: str, extra: dict[str, Any]) -> None:
+    """Merge *extra* into the row, as the admin. It stands for a key that a
+    later writer or an old release left on the row."""
+    import json
+
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE integration_connections SET provider_meta = provider_meta || "
+            "CAST(:m AS jsonb) WHERE organization_id = CAST(:o AS uuid) AND provider = :p"),
+            {"o": org, "p": f"mcp:{name}", "m": json.dumps(extra)})
+
+
+@_DB_GATE
+async def test_r8_a_re_pair_keeps_what_an_admin_set(ns) -> None:  # noqa: F811
+    """The rule of ``save`` (MCP-NC1 review, F7): a re-pair never turns a stored
+    "always confirm" off, and it keeps the description, the scope, the label
+    and any other key. It drops a ``url`` and an ``auth`` key."""
+    name = _name("repair")
+    admin = _user(ADMIN_A, ns.org_a)
+    await _approve(ns.org_a, name, label="Tally Pune")
+    for body in ({"read_only_key": False}, {"always_confirm": True, "description": "Books"}):
+        res = await _call(admin, "PATCH", f"/integrations/mcp/{name}", body)
+        assert res.status_code == 200, res.text
+    _set_meta(ns, ns.org_a, name, {"agent_scope": ["agent-x"], "csy_note": "kept",
+                                   "url": URL_A, "auth": "oauth"})
+
+    from acb_common.db import tenant_session
+    from gateway.connections import mcp
+
+    async with tenant_session(ns.org_a) as db:
+        await mcp.save_link(db, ns.org_a, name=name, connected_by=ADMIN_A,
+                            connector={**CONNECTOR, "machine": "NEW-PC"})
+    meta = _registry(ns, ns.org_a)[name]["provider_meta"]
+    assert meta["always_confirm"] is True and meta["read_only_key"] is False
+    assert meta["description"] == "Books" and meta["agent_scope"] == ["agent-x"]
+    assert meta["label"] == "Tally Pune" and meta["csy_note"] == "kept"
+    assert "url" not in meta and "auth" not in meta
+    assert meta["transport"] == "link" and meta["connector"]["machine"] == "NEW-PC"
+
+
+@_DB_GATE
+async def test_r8_a_re_pair_never_turns_both_switches_on(ns) -> None:  # noqa: F811
+    """A damaged row holds both switches true. It reads as "always confirm",
+    so the re-pair keeps that and turns the read-only key off."""
+    name = _name("both")
+    await _approve(ns.org_a, name)
+    _set_meta(ns, ns.org_a, name, {"always_confirm": True, "read_only_key": True})
+    await _approve(ns.org_a, name)
+    meta = _registry(ns, ns.org_a)[name]["provider_meta"]
+    assert (meta["always_confirm"], meta["read_only_key"]) == (True, False)
+
+
+@_DB_GATE
+async def test_r8_a_pairing_clears_no_ask_of_a_member(ns, monkeypatch) -> None:  # noqa: F811
+    """The row ends ``needs_reconnect``, and the customer may still refuse the
+    company name. So a new row and a re-pair delete no ask (WS-STU I8b-1a).
+    A URL register in the same org still clears, so the spy is not blind."""
+    from acb_common import get_settings
+    from gateway.connections import attention, mcp
+
+    cleared: list[str] = []
+
+    async def _spy(_db: Any, _org: str, provider: str) -> int:
+        cleared.append(provider)
+        return 0
+
+    monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "*", raising=False)
+    monkeypatch.setattr(attention, "clear_on_connect", _spy)
+    name, url_name = _name("asks"), _name("asks-url")
+    await _approve(ns.org_a, name)
+    await _approve(ns.org_a, name)
+    assert cleared == []
+    await mcp.save(ns.org_a, name=url_name, url=URL_A, headers={}, connected_by="r8")
+    assert cleared == [f"mcp:{url_name}"]
 
 
 @_DB_GATE

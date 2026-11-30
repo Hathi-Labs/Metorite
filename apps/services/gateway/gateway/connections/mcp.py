@@ -110,6 +110,11 @@ LINK_CONNECTOR_KEYS = frozenset({
     "kind", "machine", "version", "domain", "notice_version", "notice_accepted_at",
 })
 
+#: The switches of a NEW ``link`` row (§3.8.3). A re-pair keeps the stored ones.
+_LINK_NEW: dict[str, Any] = {"always_confirm": False, "read_only_key": True}
+#: The keys that a ``link`` row never holds. :func:`save_link` drops them.
+_LINK_DROPPED = frozenset({"url", "auth"})
+
 #: The lock of one server name of one org, for the length of the transaction
 #: (LNK-1a). :func:`store.lock_row` cannot lock a row that does not exist yet,
 #: so without this lock a URL register and a pairing approval of a new name
@@ -1064,10 +1069,17 @@ async def save_link(
     :class:`LinkNameTaken`, and that row stays as it was. A ``link`` row of
     that name is replaced in place, so its id stays.
 
-    The row has the transport ``link``, no ``url`` key and no blob. The
-    read-only key is on, "always confirm" is off, and the agent scope is
-    ``*``. ``connector`` holds the keys of :data:`LINK_CONNECTOR_KEYS` only. The
-    status is ``needs_reconnect`` until the program polls the link (§3.8.6).
+    The row has the transport ``link``, no ``url`` key and no blob.
+    ``connector`` holds the keys of :data:`LINK_CONNECTOR_KEYS` only. The
+    status is ``needs_reconnect`` until the program polls the link (§3.8.6),
+    so the write clears no ask of a member.
+
+    A new row gets the read-only key on, "always confirm" off and the agent
+    scope ``*``. A re-pair keeps what an admin set, as :func:`save` does
+    (MCP-NC1 review, F7). The stored keys stay, such as the description, the
+    agent scope and the label when *label* is empty. The two switches keep
+    the state that the one parse reads now, so a stored "always confirm"
+    stays on, and the two are never both on. Only ``url`` and ``auth`` go.
     """
     if not NAME_RE.match(name or ""):
         raise ValueError("the MCP server name does not match the name rule")
@@ -1080,19 +1092,24 @@ async def save_link(
     locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
     if locked is not None and not _is_link(locked[0]):
         raise LinkNameTaken(name)
-    meta: dict[str, Any] = {
-        "label": label or name,
-        "transport": LINK_TRANSPORT,
-        "agent_scope": ["*"],
-        "always_confirm": False,
-        "read_only_key": True,
-        "connector": {str(k): str(v) for k, v in connector.items()},
-    }
+    old = dict(locked[0].provider_meta or {}) if locked is not None else dict(_LINK_NEW)
+    meta: dict[str, Any] = {k: v for k, v in old.items() if k not in _LINK_DROPPED}
+    meta.update(
+        label=label or str(old.get("label") or name),
+        transport=LINK_TRANSPORT,
+        agent_scope=list(_scope(old.get("agent_scope"))),
+        # The one parse of each switch: a stored "always confirm" stays on,
+        # and ``_read_only_key`` reads false while it is on.
+        always_confirm=_always_confirm(old),
+        read_only_key=_read_only_key(old, oauth=False),
+        connector={str(k): str(v) for k, v in connector.items()},
+    )
     # The upsert keeps the id of a row that exists, and sets the blob to NULL,
-    # so no header of an old row stays.
+    # so no header of an old row stays. The row ends ``needs_reconnect``, so
+    # it clears no ask of a member.
     conn = await store.save_no_secret(
         db, org, provider_for(name), OWNING_APP,
-        provider_meta=meta, connected_by=connected_by,
+        provider_meta=meta, connected_by=connected_by, clear_asks=False,
     )
     waiting = await store.set_status(db, org, conn.id, store.STATUS_NEEDS_RECONNECT, None)
     if waiting is None:  # the row of this transaction always exists
