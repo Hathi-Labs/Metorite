@@ -729,6 +729,14 @@ by D15/D16) — read their banners before citing either.
     Fence: `tests/unit/test_llm_call_credentials.py`. ⚠️ This does not close §6 (f). The
     `/v1` door still binds no tenant, and its credential scope is task 569, an owner
     decision.
+    🆕 **Status 2026-11-30 (task 4382, H-43b): the three review items of task 625 are
+    built.** The first-boot seed is gone. It copied the env provider keys into the store
+    of the sole organization, so with BYOK on a rotated platform key did not reach that
+    organization. `provider_key` keeps a miss for 60 s per `(org, provider)`, and a
+    `put` or `delete` clears it. The litellm verb fence covers rerank, moderation, the
+    retry, batch and image-edit verbs, and a `getattr` call. R8 fence:
+    `tests/unit/test_provider_key_r8.py`. ⚠️ Before BYOK turns on, an operator must
+    still delete the `llm` rows that the old seed and migration 158 wrote.
   - **D58.3 — do NOT adopt LiteLLM Proxy as the billing or entitlement plane.** Its
     headline features — virtual keys, team budgets, spend logs, rate limits — **duplicate
     `llm_api_key`, `credit_ledger`, `usage_event`, `model_rate_card` and

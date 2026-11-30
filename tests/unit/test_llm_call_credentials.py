@@ -57,6 +57,8 @@ Mutations this file catches (each one red):
 * m6. ``AssemblyAISTT.transcribe`` uses ``api_key()``, not ``resolve_api_key()``.
 * m7. The ``/v1`` door drops ``call_credentials``, or reads the env key.
 * m8. The prewarm drops ``call_credentials``, or reads the env key.
+* m9. Restore the first-boot seed in ``client._ensure_keys_loaded`` (task 4382).
+* m10. Key the miss cache by provider alone, or keep a miss after ``put``.
 """
 from __future__ import annotations
 
@@ -158,7 +160,6 @@ def _set_byok(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
 @pytest.fixture()
 def clean_process(monkeypatch: pytest.MonkeyPatch):
     """No provider key in ``os.environ`` or in litellm, before and after."""
-    import acb_llm.client as client
     import litellm
     from acb_common.settings import get_settings
 
@@ -166,7 +167,6 @@ def clean_process(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv(env, raising=False)
     for attr in _LITELLM_ATTRS:
         monkeypatch.setattr(litellm, attr, None, raising=False)
-    monkeypatch.setattr(client, "_keys_loaded", False)
     saved = dict(os.environ)
     yield
     # A leaked write must not reach the next test.
@@ -318,6 +318,110 @@ class TestNoTenant:
         await _start_with_one_org_then_add_a_second(store)
         await _complete_as(_ORG_A)
         assert calls[-1].get("api_key") == _KEY_A
+
+
+class TestNoFirstBootSeed:
+    """Task 4382 (H-43b): no platform env key is copied into an org's store.
+
+    A seeded copy wins over the env with BYOK on. A rotated platform key then
+    left the sole org on the old key, and its calls looked BYOK-served.
+    """
+
+    async def test_the_startup_hook_writes_no_row(self, store, byok_on, platform) -> None:
+        from acb_llm.client import _ensure_keys_loaded
+
+        store.rows.clear()
+        store.executed = 0
+        await _ensure_keys_loaded()
+        assert store.rows == {}, "the startup hook seeded the store from the env"
+        assert store.executed == 0
+
+    async def test_a_rotated_platform_key_reaches_the_next_call(
+        self, store, calls, byok_on, platform, monkeypatch,
+    ) -> None:
+        from acb_llm.client import _ensure_keys_loaded
+
+        store.rows.clear()  # the sole org brought no key
+        await _ensure_keys_loaded()
+        await _complete_as(None)
+        monkeypatch.setenv(_ENV, "sk-test-rotated-0010")
+        await _complete_as(None)
+        assert [c.get("api_key") for c in calls] == [_PLATFORM, "sk-test-rotated-0010"]
+
+    def test_the_lifespan_writes_no_provider_key_into_the_store(self) -> None:
+        """The gateway lifespan held a second copy of the seed."""
+        source = _read(ROOT / "apps/services/gateway/gateway/main.py")
+        tree = ast.parse(source)
+        life = next(
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
+        )
+        puts = [
+            n.lineno for n in ast.walk(life)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "put"
+        ]
+        assert puts == [], f"the gateway lifespan writes the key store at {puts}"
+        assert "PROVIDER_ENV_VARS" not in ast.get_source_segment(source, life)
+
+
+class TestTheMissCache:
+    """Task 4382 (H-43b): ``provider_key`` keeps a miss per ``(org, provider)``.
+
+    ``keep_miss=True`` is the flag that ``provider_key`` passes. A ``put``
+    ends the miss at once.
+    """
+
+    async def test_a_second_miss_reads_no_sql(self, store) -> None:
+        store.executed = 0
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        assert store.executed == 1
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        assert store.executed == 1, "the second miss read the store again"
+
+    async def test_a_miss_of_one_org_never_answers_for_another(self, store) -> None:
+        store.rows.pop((_ORG_A, "deepseek"))
+        assert await store.get("deepseek", organization_id=_ORG_A, keep_miss=True) == ""
+        assert await store.get("deepseek", organization_id=_ORG_B, keep_miss=True) == _KEY_B
+
+    async def test_a_put_after_a_miss_is_seen_at_once(self, store) -> None:
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        await store.put("openai", "sk-test-put-0011", organization_id=_ORG_A)
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == "sk-test-put-0011"
+
+    async def test_a_miss_ends_after_the_ttl(self, store, monkeypatch) -> None:
+        import acb_llm.key_store as key_store
+
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        store.rows[(_ORG_A, "openai")] = "sk-test-other-process-0012"
+        later = key_store.time.monotonic() + key_store.MISS_TTL_S + 1
+        # Only the key store's clock moves. The real ``time`` module stays.
+        monkeypatch.setattr(key_store, "time", types.SimpleNamespace(monotonic=lambda: later))
+        assert await store.get(
+            "openai", organization_id=_ORG_A, keep_miss=True,
+        ) == "sk-test-other-process-0012"
+
+    async def test_no_sole_org_is_kept_and_a_sole_org_is_not(self, store) -> None:
+        store.org_count = 1
+        store.executed = 0
+        assert await store._resolve_org(None, keep_none=True) == _ORG_B
+        assert await store._resolve_org(None, keep_none=True) == _ORG_B
+        assert store.executed == 2, "a sole org was kept, so it can outlive org #2"
+        store.org_count = 2
+        assert await store._resolve_org(None, keep_none=True) == ""
+        assert await store._resolve_org(None, keep_none=True) == ""
+        assert store.executed == 3, "the fail-closed answer was not kept"
+
+    async def test_an_integration_read_keeps_no_miss(self, store) -> None:
+        """Only the model-call path keeps a miss. A plain ``get`` sees a new row."""
+        assert await store.get("zoho-crm:client_id", organization_id=_ORG_A) == ""
+        store.rows[(_ORG_A, "zoho-crm:client_id")] = "zoho-test-0013"
+        assert await store.get("zoho-crm:client_id", organization_id=_ORG_A) == "zoho-test-0013"
+        store.org_count = 2
+        store.executed = 0
+        await store._resolve_org(None)
+        await store._resolve_org(None)
+        assert store.executed == 2
 
 
 # ── Every direct site ───────────────────────────────────────────────────────
@@ -529,7 +633,11 @@ async def _run(rec: _Recorder, site: Any, org: str | None) -> list[str | None]:
 
 
 async def _warm_latch() -> None:
-    """Run the once-per-process seed now, so a later count sees calls only."""
+    """Run the startup hook now, so a later count sees calls only.
+
+    Since task 4382 the hook does nothing. It stays here so that a restored
+    seed would show in the counts of the tests that call it.
+    """
     from acb_llm.client import _ensure_keys_loaded
 
     await _ensure_keys_loaded()
@@ -925,12 +1033,20 @@ def _read(path: Path) -> str:
 
 
 #: The litellm call verbs. A ``Router`` holds keys in its model list, so it is
-#: a verb too: each one outside the Console Router is a finding.
+#: a verb too: each one outside the Console Router is a finding. Task 4382
+#: (H-43b) added the rerank, moderation, retry, batch and image-edit verbs.
+#: Each name is a real attribute of the installed litellm, and each one sends
+#: a provider key.
 _LITELLM_VERBS = frozenset({
     "completion", "acompletion", "atranscription", "transcription",
     "embedding", "aembedding", "aresponses", "responses",
     "atext_completion", "text_completion", "image_generation",
     "aimage_generation", "speech", "aspeech", "Router",
+    "rerank", "arerank", "moderation", "amoderation",
+    "completion_with_retries", "acompletion_with_retries",
+    "batch_completion", "batch_completion_models",
+    "batch_completion_models_all_responses",
+    "image_edit", "aimage_edit", "image_variation", "aimage_variation",
 })
 #: A bare call of one of these names counts even with no litellm import in the
 #: module, because the name is litellm's own and a re-export can carry it.
@@ -1178,8 +1294,27 @@ def _is_cred_call(node: ast.AST | None) -> bool:
     return isinstance(node, ast.Call) and _func_name(node.func) in _CRED_FUNCS
 
 
+def _getattr_verb(f: ast.AST, al: _Aliases) -> str | None:
+    """The verb of ``getattr(<litellm alias>, <name>)``, the callee of a call.
+
+    Task 4382 (H-43b). A constant name counts when it is a verb. A name that
+    is not a constant counts as ``<dynamic>``, because it can be any verb.
+    """
+    if not (isinstance(f, ast.Call) and isinstance(f.func, ast.Name)
+            and f.func.id == "getattr" and len(f.args) >= 2
+            and al.is_litellm(f.args[0])):
+        return None
+    name = f.args[1]
+    if isinstance(name, ast.Constant):
+        return name.value if name.value in _LITELLM_VERBS else None
+    return "<dynamic>"
+
+
 def _verb_name(call: ast.Call, al: _Aliases) -> str | None:
     f = call.func
+    got = _getattr_verb(f, al)
+    if got is not None:
+        return got
     if isinstance(f, ast.Name):
         if f.id in al.verbs:
             return al.verbs[f.id]
@@ -1279,8 +1414,42 @@ class TestEveryLitellmCallNamesItsKey:
             f"import litellm as ll\nasync def f(m):\n    return ll.{verb}(model=m)",
             f"from litellm import {verb} as x\nasync def f(m):\n    return x(model=m)",
             f"from litellm import {verb}\nasync def f(m):\n    return {verb}(model=m)",
+            f"import litellm\nasync def f(m):\n    return getattr(litellm, '{verb}')(model=m)",
+            f"import litellm as ll\nasync def f(m):\n    return getattr(ll, '{verb}')(model=m)",
         ):
             assert _unkeyed_verb_calls(ast.parse(source)) == [3], source
+
+    @pytest.mark.parametrize("source", [
+        pytest.param(
+            "import litellm\nasync def f(m, v):\n    return await getattr(litellm, v)(model=m)",
+            id="getattr-dynamic-name"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n    return await getattr(litellm, 'arerank')(model=m, api_key=None)",
+            id="getattr-api-key-none"),
+    ])
+    def test_a_getattr_call_shape_is_seen(self, source: str) -> None:
+        assert len(_unkeyed_verb_calls(ast.parse(source))) == 1
+
+    @pytest.mark.parametrize("source", [
+        pytest.param(
+            "import litellm\nasync def f(m, k):\n    return await getattr(litellm, 'arerank')(model=m, api_key=k)",
+            id="getattr-keyed"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n    return getattr(litellm, 'get_model_info')(m)",
+            id="getattr-not-a-verb"),
+        pytest.param(
+            "import litellm\ncost = getattr(litellm, 'model_cost', None)",
+            id="getattr-not-called"),
+    ])
+    def test_a_getattr_that_is_not_an_unkeyed_verb_passes(self, source: str) -> None:
+        assert _unkeyed_verb_calls(ast.parse(source)) == []
+
+    @pytest.mark.parametrize("verb", sorted(_LITELLM_VERBS))
+    def test_each_verb_is_a_real_litellm_name(self, verb: str) -> None:
+        """A misspelt verb would guard nothing, so each one must exist."""
+        import litellm
+
+        assert hasattr(litellm, verb), f"litellm has no {verb!r}"
 
     @pytest.mark.parametrize("source", [
         pytest.param(

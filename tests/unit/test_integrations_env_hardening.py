@@ -392,7 +392,8 @@ def _key_store(monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]):
     ks = ProviderKeyStore()
     migrated: list[str] = []
 
-    async def _get(provider: str, organization_id: str | None = None) -> str:
+    async def _get(provider: str, organization_id: str | None = None, **_: Any) -> str:
+        # `**_` takes `keep_miss`, which `provider_key` passes (task 4382).
         return rows.get(provider, ("", ""))[0]
 
     async def _get_by_type(
