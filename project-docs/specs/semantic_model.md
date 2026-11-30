@@ -2097,9 +2097,11 @@ names its mutation.
 ### 10.10 SEM-13e in detail: the trigger
 
 **Status.** SEM-13e-1 is BUILT, dark, with no caller (task 4576). SEM-13e-2
-and SEM-13e-3 are a design, not built. Its file and line anchors match the
-code of `f7c5f60f88` (2026-11-30). It adds no D-number and no migration. The SEM-13e
-rows of §10.2 and the SEM-13e blocks of §14 point here. Paths are under
+and SEM-13e-3 are a design, not built.
+
+The file and line anchors of this section match the code of `f7c5f60f88`
+(2026-11-30). It adds no D-number and no migration. The SEM-13e rows of
+§10.2 and the SEM-13e blocks of §14 point here. Paths are under
 `apps/services/gateway/gateway/` unless they say otherwise.
 
 **What it does.** SEM-13e starts the profiler of §10.5 and §10.7 (step 0 of
