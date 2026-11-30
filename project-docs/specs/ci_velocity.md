@@ -23,6 +23,8 @@ CIV-33e are BUILT.
 
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
+**CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
+The CIV-32 repair round now works across a merge of main.
 
 **CIV-30 is BUILT on 2026-11-13** (task 3055, branch
 `civ30-green-pointer-mt-b1b2dd41`). HIGH tier. When the batch of a push
@@ -512,6 +514,7 @@ test of the group must pass before the merge.
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
 
 **Status: CIV-4e-1 is BUILT (2026-11-30).** Branch `civ4e-mt-58dbaa7c`, task 4495.
+**CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
 The other slices are open. HIGH tier, because the slices touch the merge gate.
 
 **The measurement (2026-11-30).** The audit read the jobs API for 25 pr-check runs.
@@ -546,7 +549,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | 4e-2 | 1 | AGENT-SAFE, HIGH | pytest-xdist in each shard, with one database for each worker. R8 work |
 | 4e-3 | 1 | AGENT-SAFE | CIV-9: one template database for the R8 files (the row above) |
 | 4e-4 | 2 | AGENT-SAFE | Each FULL shard gets its own file list. Collection goes from 3.3 min to 0.5 min |
-| 4e-5 | 2 | AGENT-SAFE | A sharper selection. The CIV-32 repair works across a merge of main |
+| 4e-5 | 2 | AGENT-SAFE | **BUILT 2026-11-30** (task 4501). A sharper selection. The CIV-32 repair works across a merge of main |
 | 4e-6 | – | OWNER-GATE (money) | A paid runner plan or larger runners |
 | 4e-7 | – | OWNER-GATE (D176 tier change) | Move the two 50,000-row perf tests of `test_studio_objects_batch_r8.py` (558 s and 286 s) to the batch and release tier |
 
@@ -555,7 +558,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 - The required contexts of branch protection. `scripts/home_server/merge_bot.sh`
   reads them in `load_required` (line 367).
 - The shard job name "Unit tests (shard N)". `scripts/ci_unit_guard.py` matches
-  it with `SHARD_JOB` and `_SHARD_NAME` (lines 458 and 459).
+  it with `SHARD_JOB` and `_SHARD_NAME` (lines 468 and 469).
 - The artifacts `junit-shard-N`, `gate-meta` and `test-durations`.
 - The batch shards of `unit-batch.yml` take the name "Unit batch (shard N/8)".
   That name must never match `_SHARD_NAME`.
@@ -597,6 +600,51 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 `tests/unit/test_refresh_test_durations.py`.
 **Verify:** `uv run pytest tests/unit/test_scanner_budget.py tests/unit/test_refresh_test_durations.py -q`,
 and `gitleaks detect` over the diff of the next refresh PR gives no finding.
+
+**CIV-4e-5 as built.**
+
+- The cause. On 2026-11-30, the repair step of 12 of 25 pr-check runs gave
+  the full selection. Its reason was "a merge commit sits between the old head
+  and the new head" (`scripts/ci_unit_guard.py`).
+- `gate-meta` now records three values of the merge that a run tests: the
+  base, the head and the tree.
+- With no merge commit between the old head and the new head, the repair works
+  as CIV-32 built it.
+- With a merge commit there, the repair compares the two tested trees.
+  `git merge-tree` rebuilds the old tree from the old base and the old head.
+  The rebuilt tree must equal the tree that the old run recorded. The new tree
+  is the tree of HEAD.
+- The set is each file that failed in the old run, plus the reach of each file
+  that differs between the two trees. The tree diff holds the PR's change and
+  main's move, so the repair reads no other diff.
+- Why not the diff from the old head to the new head. It can miss a file. Main
+  changed `f` before the old run, and the PR's merge kept the PR's `f`. No head
+  diff names `f`, and main's move does not name it. But the tested `f` changed.
+  A fence holds this case.
+- The head diff also holds each file that main changed before the old run.
+  The old run tested those files already. The tree diff leaves them out, so the
+  set stays small.
+- The repair gives the full selection when any of these is true:
+  - the new head does not descend from the old head (a force-push or a rebase),
+  - the old run recorded no tree (a run from before this slice),
+  - the rebuilt tree is not the recorded tree,
+  - the tree diff selects the full suite by the rules of `affected_tests.py`,
+  - a git command fails, or git is older than 2.38.
+- **What a repair round skips.** It skips a test file that passed in the old
+  run, when no file that differs between the two tested trees reaches it. A
+  change since the old run, from the PR or from main, never makes it skip a
+  test that the change reaches.
+- The saving is a target, not a measurement: about 3 to 5 min at p50. A run
+  from before this slice records no tree. So the first push after the merge of
+  this slice gets the full selection. The `gate-meta` artifact expires after 7
+  days.
+
+**Fences.** `tests/unit/test_ci_unit_guard.py`. The tests use real git
+repositories with an old head, a merge of main and a new head. They cover the
+fallbacks: a rebase, no recorded tree, a wrong tree, a conflict and a git error.
+**Verify:** `uv run pytest tests/unit/test_ci_unit_guard.py -q`. Then open the
+"Unit test selection" summary of a pr-check run after a merge of main. It
+reads "repair mode" and "tested trees".
 
 ### CIV-4c · Every R8 skip of a release runs in the R8 gate (HIGH: deploy path)
 
@@ -1260,7 +1308,7 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 | CIV-38 | 3063 | 0 | LOW | The quality numbers and the rollback rule |
 | CIV-30 | 3055 | 1 | HIGH | The green pointer. A release ships green. CIV-30c BUILT 2026-11-14 (task 3121): the status `green/main` marks a batch when GitHub refuses the ref, and a slot run picks at its slot (§8.7) |
 | CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on`. CIV-31g (task 3056, 2026-11-30): the probe runs in a private loopback with Python 3.12, as CI does (§8.8) |
-| CIV-32 | 3057 | 2 | STANDARD | **BUILT 2026-11-13.** A repair round tests what failed and what the fix reaches (`ci_unit_guard.py repair`) |
+| CIV-32 | 3057 | 2 | STANDARD | **BUILT 2026-11-13.** A repair round tests what failed and what the fix reaches (`ci_unit_guard.py repair`). CIV-4e-5 BUILT 2026-11-30 (task 4501): across a merge of main, the round compares the two tested trees |
 | CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
 | CIV-34 | 3059 | 2 | STANDARD | Conflict rules in the merge bot, tested on the merged tree. CIV-34a BUILT 2026-11-14 (§8.9): the rules, the checks on the merged tree, and the trailer. The fix round of the PR 2266 review (same day) removed `rerere`, `rebuild` and the markdown `union`, and added the ref checks and the `ls-remote` check. CIV-34b (a model proposal) is open |
 | CIV-35 | 3060 | 2 | LOW | A proposal: review depth by file class. It needs an owner decision |
