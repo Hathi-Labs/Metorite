@@ -37,7 +37,7 @@
 
 **AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
 
-**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. Nothing is built.**
+**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 551, the capacity fields and the reporter. MCAP-2 to MCAP-5 are not built.**
 
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
@@ -1314,7 +1314,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
-**Status: PLANNED, 2026-11-30.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 551), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 to MCAP-5 wait for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
 
 **The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
 
@@ -1375,6 +1375,16 @@ A field that the OS cannot give is sent as null, and the server accepts null for
 - **The label.** `host_label` comes from `MACHINE_LABEL` in the env file. If it is absent, the reporter uses the system host name only when that name holds no `\`, `/` or `@`. Otherwise it uses the closed OS word (`linux`, `windows` or `macos`). The match of rule 4 reads it.
 - **The one-channel rule.** The reporter and its helpers never name `agent_box_health`. The fence `test_one_channel_writes_the_machine_record` scans `scripts/` too, and the MCAP-1 PR adds the new migration to its allowed set, which the test finds by content.
 - **The hostile fixture.** A test of `collect()` gets a hostile process list and a path. It proves that only numbers and closed words come out.
+
+**MCAP-1 as built (task 4489, 2026-11-30).** The build differs from the text above in five points:
+
+- The three percent columns are `NUMERIC(5, 2)`, not `REAL`. A `REAL` column reads 12.3 back as 12.300000190734863. `load_1m` is `NUMERIC` too.
+- `host_label` and `reporter_version` hold 1 or more characters. An empty label cannot match a run, because `agent_host` holds 1 to 60 characters.
+- The edge schema does not hold `room_for` and `room_limit`. The brief of MCAP-1 left them to MCAP-4. So MCAP-4 adds them to `_MACHINE_SCHEMA` and `machine()` in `tools.py`, or the edge drops them.
+- The reporter tries at most once in each minute of the clock, also after a failure. A gap of 60 seconds would skip a report when the timer starts a little early.
+- The install helpers are static files, so they cannot prompt. Each header holds the step that sets `MACHINE_LABEL`. MCAP-5 does the step.
+
+The reporter also counts the processes named `claude` as `sessions`, and only the count leaves. The Windows ACL check refuses an ACL that names SYSTEM or the administrators. So MCAP-5 sets an ACL that names only the user (`icacls` with `/inheritance:r`).
 
 **MCAP-2: the hover card on the host chip (task 4398, AMR-20b).**
 
