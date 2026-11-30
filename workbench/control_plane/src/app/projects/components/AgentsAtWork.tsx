@@ -15,6 +15,10 @@
  * ⚠️ **Dark means absent.** While the read answers 404, 401 or 403, the
  * toggle and the section draw nothing at all.
  *
+ * ⚠️ **Withdrawn from the surface** (AMR-21, task 4379). The page mounts no
+ * part of the lens. The Agents tab is the one door. `useAgentMap` and
+ * `usePhone` here still serve that tab.
+ *
  * It extends the Agents panel of SW-8 and SW-51 when they land. Until then it
  * is a minimal section of Projects. The chips come from `statusAccent.ts`.
  */

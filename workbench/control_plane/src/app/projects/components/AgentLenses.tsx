@@ -29,6 +29,12 @@
  * machine card in the dock. The switch "Group by machine" puts the machine
  * level back, and "N machines" of the scale group turns it on.
  *
+ * AMR-21 (task 4379): under All, the desktop has a switch "Map | List" beside
+ * Active and All. List draws the whole map as the foldable outline
+ * (`AgentsOutline`), with the same folds, Find, selection and details dock.
+ * The choice stays for each account (`lib/agentMapLayout.ts`). Map is the
+ * default. The phone keeps its outline and shows no switch.
+ *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
  * panel, of the question card or of the session details ("Release all runs",
  * SW-62 item 4), and each keeps its own route.
@@ -38,6 +44,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
+import { chatScope } from "@/lib/sessions";
 import Icon from "@/components/Icon";
 import { type ModeOption, ModeSwitch } from "@/components/ModeSwitch";
 import Button from "@/components/ui/Button";
@@ -50,6 +57,7 @@ import { Switch } from "@/components/ui/Switch";
 import { agentMapApi, questionsApi } from "../lib/api";
 import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
 import { QUESTIONS_COPY } from "../lib/agentQuestions";
+import { DEFAULT_LAYOUT, type MapLayout, readLayout, writeLayout } from "../lib/agentMapLayout";
 import {
   FOLDS_KEPT_MAX,
   type MapPrefs,
@@ -133,6 +141,14 @@ const MODES: readonly ModeOption<MapMode>[] = [
   { id: "all", icon: "Layers", label: "All", title: "Idle and done too" },
 ];
 export const MODE_SWITCH_LABEL = "Agents shown";
+/** AMR-21. The two ways the desktop draws the whole map, under All. */
+export const MAP_WORD = "Map";
+export const LIST_WORD = "List";
+export const LAYOUT_SWITCH_LABEL = "Draw the agents as";
+const LAYOUTS: readonly ModeOption<MapLayout>[] = [
+  { id: "map", icon: "Network", label: MAP_WORD, title: "The map of cards and lines" },
+  { id: "list", icon: "ListTree", label: LIST_WORD, title: "The same tree as a list that folds" },
+];
 export const PEOPLE_LABEL = "People";
 export const ME = "Me";
 /** The value of the "Me" option of the People filter. */
@@ -284,6 +300,8 @@ export interface AgentLensesProps {
    * the page reads the kept choice itself.
    */
   onModeChange?: (mode: MapMode) => void;
+  /** AMR-21: a test fixes Map or List. Absent, the kept choice of the account applies. */
+  initialLayout?: MapLayout;
 }
 
 export function AgentLenses({
@@ -302,6 +320,7 @@ export function AgentLenses({
   viewerEmail,
   readSession,
   onModeChange,
+  initialLayout,
 }: AgentLensesProps) {
   const nowMs = useNowMs(nowGiven);
   const narrow = useMedia(PHONE_QUERY);
@@ -330,12 +349,33 @@ export function AgentLenses({
   const [byMachine, setByMachine] = useState(false);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
-  const signedIn = useAccess().access.email;
+  const { access } = useAccess();
+  const signedIn = access.email;
   const me = viewerEmail ?? signedIn;
+  /**
+   * AMR-21: Map or List, kept for each account (`<email>|<orgId>`). A new
+   * account reads its own choice on this render, so no account sees another's.
+   */
+  const accountScope = chatScope(me, access.organization?.id);
+  const [layout, setLayout] = useState<MapLayout>(initialLayout ?? DEFAULT_LAYOUT);
+  const [layoutRead, setLayoutRead] = useState<string | null>(null);
+  if (initialLayout === undefined && accountScope && layoutRead !== accountScope) {
+    setLayoutRead(accountScope);
+    setLayout(readLayout(accountScope));
+  }
+  const pickLayout = useCallback(
+    (next: MapLayout) => {
+      setLayout(next);
+      writeLayout(accountScope, next);
+    },
+    [accountScope],
+  );
   // AMR-7: All on the canvas is the whole map, from the tree read. Active keeps the summary.
   const treeOn = mode === "all";
   // The canvas draws the whole map. The phone draws it as the outline (AMR-7 item 10).
   const whole = treeOn && !phone;
+  // AMR-21: List is the outline on the desktop, under All only. Active keeps its summary map.
+  const listOn = whole && layout === "list";
   // AMR-7: under All the page reads only the tree (`detail=tree`), which holds the
   // whole summary. An answer with no `cut` is not a tree: the tree did not load.
   const shown = map;
@@ -608,6 +648,19 @@ export function AgentLenses({
     // AMR-7: a machine node (Group by machine) opens the details of its person.
     else if (node.kind === "machine") setSelection({ kind: "person", person: node.person });
   }, []);
+  /**
+   * AMR-21: a chevron of the List. It is the fold of the canvas: a fold that
+   * hides the open session closes its details, as on the canvas.
+   */
+  const onOutlineFold = useCallback(
+    (id: string, deep: boolean) => {
+      if (!shape) return;
+      const next = toggleFold(treeFolds, shape, id, deep);
+      keepFolds(next);
+      if (isFolded(next, id)) dropSelection((s) => hiddenBy(shape, id).has(s.id));
+    },
+    [shape, treeFolds, keepFolds, dropSelection],
+  );
   /** AMR-20: the host chip of a card opens the card of its machine in the dock. */
   const onMachine = useCallback((s: LensSession) => setSelection(machineSelection(s)), []);
   /** Unfolds the way to a session, selects it and centres its card. */
@@ -967,6 +1020,18 @@ export function AgentLenses({
             />
             {cue}
             {whole ? (
+              // AMR-21: Map or List, under All only. The phone shows no switch.
+              <span className="flex shrink-0" data-agent-layout-switch={layout}>
+                <ModeSwitch
+                  modes={LAYOUTS}
+                  mode={layout}
+                  onPick={pickLayout}
+                  label={LAYOUT_SWITCH_LABEL}
+                  labelClass={MODE_WORD}
+                />
+              </span>
+            ) : null}
+            {whole ? (
               <div role="group" aria-label="Folds of the map" className="flex items-center gap-0.5" data-agent-tree-folds="">
                 <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
                   <span className={MODE_WORD}>{COLLAPSE_ALL}</span>
@@ -1064,6 +1129,25 @@ export function AgentLenses({
               Show all {inScope.length}
             </Button>
           </div>
+        ) : listOn && shape ? (
+          // AMR-21: the whole map as the outline, at full width. The toolbar
+          // above holds its Find and its folds, so it draws no tools of its own.
+          // Fit, zoom, the legend and the minimap belong to the canvas only.
+          <AgentsOutline
+            tree={shape}
+            folds={treeFolds}
+            subs={treeSubs}
+            failed={treeFailed}
+            find={find}
+            onFind={setFind}
+            onFold={onOutlineFold}
+            onCollapseAll={() => foldTo(FOLDED_TREE)}
+            onExpandAll={() => keepFolds(OPEN_TREE)}
+            onOpenSession={openSession}
+            nameOf={nameOf}
+            tools={false}
+            selectedId={selected}
+          />
         ) : (
           <AgentGraphLens
             model={model}

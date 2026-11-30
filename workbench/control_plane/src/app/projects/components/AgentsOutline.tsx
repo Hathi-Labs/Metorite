@@ -17,6 +17,11 @@
  * its name and its state. A tap opens the sheet, which lists every child and
  * the link of each job.
  *
+ * AMR-21 (task 4379): the desktop draws it too, under List. The toolbar of the
+ * map then holds Find, "Collapse all", "Expand all" and "Group by machine", so
+ * the outline draws no row of its own tools (`tools`). The row of the open
+ * session is selected, as its card is on the canvas (`selectedId`).
+ *
  * AMR-8 (task 4209): a team is one level. Its orchestrator row, or the row of
  * a team of one, shows the chip of its topology.
  *
@@ -88,6 +93,13 @@ export interface AgentsOutlineProps {
   onExpandAll: () => void;
   onOpenSession: (session: LensSession) => void;
   nameOf: (email: string) => string;
+  /**
+   * AMR-21: false when the toolbar of the map holds Find, "Collapse all" and
+   * "Expand all" (the desktop List). The outline then draws no row of tools. Default true.
+   */
+  tools?: boolean;
+  /** AMR-21: the session that the details show. Its orchestrator or agent row is selected. */
+  selectedId?: string | null;
   /** AMR-20: "Group by machine". Absent: the outline offers no switch. */
   byMachine?: boolean;
   onByMachine?: (next: boolean) => void;
@@ -207,24 +219,26 @@ function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
 }
 
 export function AgentsOutline(props: AgentsOutlineProps) {
-  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf } = props;
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null } = props;
   const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
   return (
     <section aria-label={OUTLINE_LABEL} data-agent-outline="" className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-2">
-      <div className="flex items-center gap-1 pb-2">
-        <div className="min-w-0 flex-1">
-          <Input
-            inputSize="sm"
-            icon="Search"
-            value={find}
-            onChange={(e) => onFind(e.target.value)}
-            placeholder="Find"
-            aria-label={OUTLINE_FIND_LABEL}
-          />
+      {tools ? (
+        <div className="flex items-center gap-1 pb-2">
+          <div className="min-w-0 flex-1">
+            <Input
+              inputSize="sm"
+              icon="Search"
+              value={find}
+              onChange={(e) => onFind(e.target.value)}
+              placeholder="Find"
+              aria-label={OUTLINE_FIND_LABEL}
+            />
+          </div>
+          <Button variant="ghost" size="icon-sm" icon="ChevronsDownUp" aria-label={OUTLINE_COLLAPSE} onClick={props.onCollapseAll} />
+          <Button variant="ghost" size="icon-sm" icon="ChevronsUpDown" aria-label={OUTLINE_EXPAND} onClick={props.onExpandAll} />
         </div>
-        <Button variant="ghost" size="icon-sm" icon="ChevronsDownUp" aria-label={OUTLINE_COLLAPSE} onClick={props.onCollapseAll} />
-        <Button variant="ghost" size="icon-sm" icon="ChevronsUpDown" aria-label={OUTLINE_EXPAND} onClick={props.onExpandAll} />
-      </div>
+      ) : null}
       <div className="flex items-center gap-2 pb-1">
         <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-agent-outline-total="">
           {rollupText(tree.sessions)}
@@ -246,16 +260,19 @@ export function AgentsOutline(props: AgentsOutlineProps) {
             row.kind === "orch" || row.kind === "agent" || row.kind === "sub" || row.kind === "job" || row.kind === "subrest" ? row.session : null;
           // A tap on a person or a machine folds it. A tap on an agent opens its sheet.
           const press = session ? () => onOpenSession(session) : () => onFold(foldId, false);
+          // AMR-21: the row of the open session, as its card is selected on the canvas.
+          const picked = (row.kind === "orch" || row.kind === "agent") && selectedId !== null && row.session.id === selectedId;
           return (
             <li
               key={row.id}
               role="treeitem"
               aria-level={row.depth + 1}
-              aria-selected={false}
+              aria-selected={picked}
               aria-expanded={foldable ? !folded : undefined}
               data-agent-outline-row={row.kind}
               data-agent-fade={row.fade}
-              className={`flex min-h-9 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}`}
+              data-agent-outline-selected={picked ? "" : undefined}
+              className={`flex min-h-9 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}${picked ? " bg-primary/10" : ""}`}
             >
               <span className="flex w-6 shrink-0 justify-center">
                 {foldable ? <Chevron folded={folded} name={rowName(row, nameOf)} onFold={(deep) => onFold(foldId, deep)} /> : null}

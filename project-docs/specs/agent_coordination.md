@@ -37,6 +37,8 @@
 
 **AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
 
+**AMR-21 (task 4379, one of each in the project toolbar, §3.12.19) is built, 2026-11-30, client only, on branch `amr21-mt-58816337-one-of-each`. It stacks on AMR-20. The robot lens button of Agents at work (AGA-8) leaves the page, and the desktop map gets "Map | List" under All, dark behind `AGENT_LENSES_ORGS`. It amends §3.12.8 and §3.12.13 rule 10 by delegated decision (metorite-78). The captures and the owner preview are open.**
+
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
 **SW-104 (the machine and the model on each run) is built, 2026-11-21 (task 3625). migration 470.**
@@ -912,7 +914,7 @@ of agent graph view as well, in addition to the timeline, list, board, etc.
 
 #### 3.12.8 The map and the phone view (AMR-1 to AMR-3 and AMR-5)
 
-The owner approved two mockups on 2026-11-26: a new Agents view, and a simpler phone view. The new view replaces the map of SW-103 on the Agents canvas of a project. The lens of Agents at work keeps that map. The flag `AGENT_LENSES_ORGS` keeps the new view dark.
+The owner approved two mockups on 2026-11-26: a new Agents view, and a simpler phone view. The new view replaces the map of SW-103 on the Agents canvas of a project. The lens of Agents at work kept that map until AMR-21 withdrew the lens from the surface (§3.12.19). The flag `AGENT_LENSES_ORGS` keeps the new view dark.
 
 **Owner, 2026-11-27 (task 4097).** The view had too many options. The owner asked for one map of everyone's work, with a few filters and the same data.
 
@@ -1161,6 +1163,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
     - An orchestrator's own sub-agents are a count on its row. Its sheet lists them.
     - The ended fold stays folded on the phone, because the phone has no "Ended (N)" pill.
     - Under Active, the level view of §3.12.9 does not change.
+    - *Amended by AMR-21 (task 4379), a delegated decision of metorite-78.* The desktop draws the same outline under All when the member picks List (§3.12.19). The phone keeps the outline only, and it shows no "Map | List" switch.
 11. **One pure layout function.** `layoutGraph` places the whole map too, with no layout library (§3.12.4 rule 6). `lib/agentTree.ts` holds the tree, the folds, the rollups, the counts and the find path.
 
 **The ended fold.** The "Ended (N)" pill of AMR-10 applies on the whole map too, and it starts folded. So a done session draws only when the member opens the pill. An idle session of the last 24 hours draws at once.
@@ -1309,6 +1312,41 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 - **The heartbeat card.** The machine card of SW-110 (task 3631) is not built. AMR-20 draws a small machine card from the map read in its place. SW-110 replaces its Health row with memory, load, sessions and the time of the last report.
 
 **Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level by default`), `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`.
+
+#### 3.12.19 One of each in the project toolbar (AMR-21, task 4379, 2026-11-30)
+
+**The ask.** The owner wrote on 2026-11-29: "Needs attention" shows twice, and the other agents view can go, because the agents graph shows agents at work. The owner also asked for the foldable list on the desktop. metorite-78 decided the details, under the owner delegation of 2026-11-27. This section amends §3.12.8 and §3.12.13 rule 10.
+
+**The rules.**
+
+1. **One Needs attention.** The toolbar tab is the one door (HDR-1, `data-attention-toggle`). It carries the count, and the page presses it while the lens is open. The project header draws no count chip. The phone has one door too: the count above the board (`data-attention-open`).
+2. **One Agents.** The Agents tab (SW-112) is the one door to the agents. The robot lens button of Agents at work (AGA-8) leaves the toolbar, also where the tab is not offered. The lens code stays and nothing mounts it, as D49 did for the Centers. The page reads no agents overview for it.
+3. **Map | List.** Under All, the desktop toolbar has a second switch beside Active and All. It is the shared `ModeSwitch`. Map draws the canvas. List draws the whole map as the outline (`AgentsOutline`) at full width.
+4. **List is under All only.** The outline draws the tree of All, and Active draws a summary that has no outline. So under Active the switch does not show, and the summary map draws. The kept choice comes back when the member picks All again.
+5. **The same tree.** List takes THE tree of the canvas (`wholeTree`) and its folds (`TreeFolds`). Find, "Group by machine", the scale group, the station filter and the ended pill apply to it too. A fold that hides the open session closes its details.
+6. **The same details.** A click on a row opens the same details dock as a click on its card. The outline selects the row of the open session. A row keeps the words of the phone outline. The host chip of a card (§3.12.18) stays on the canvas.
+7. **The toolbar holds the tools.** Under List, the outline draws no Find, "Collapse all", "Expand all" or "Group by machine" of its own. Fit, zoom, the legend and the minimap belong to the canvas, so they do not show.
+8. **Kept for each account.** The choice stays in `localStorage` under `cc-agents-map-layout:<email>|<orgId>`, the member scope of `chatScope` (`lib/agentMapLayout.ts`). The shell keys its own copies by the same scope. A sign-out clears the key. Map is the default.
+9. **The phone.** The phone keeps the outline under All and its own tools, and it shows no "Map | List" switch.
+
+**Where the lens of Agents at work went.** The lens read `GET /projects/agents/overview`, one row for each agent. The map reads the same route with `shape=map`, one card for each session of the project. The table holds each thing that the lens showed.
+
+| The lens showed | The Agents map shows it |
+|---|---|
+| A row for each agent: the name | A card for each session, with its name. |
+| The label, such as "shared by Metorite" | Not shown. |
+| The job of the agent | Not shown. The card shows the task of its run. |
+| The state: working, idle or waiting on a person | The state of the session on the card, and Active or All. |
+| The last error, with its next step | The Failed state on the card, and the run panel of the task in the details dock. The next step is not shown. |
+| The last run: when, and its outcome | "Last event" in the details dock, and the state of the run. |
+| The count of runs | "Quiet runs" and the task list in the details dock. No total of runs. |
+| "Recent runs": the last 40 runs, with outcome, start, run time, task and error | The task list of the session in the details dock. No run time and no outcome list. |
+| The SW-103 map (the List and Map switch of the lens) | The Agents canvas draws SW-103 when `AGENT_LENSES_ORGS` is off. |
+| Every agent of the organization | Only the sessions of the project subtree. |
+
+**What waits.** Each gap of the table is not in this slice. These are the label, the job, the next step of an error, a run time and outcome list, and an agent with no session. A member of an organization where the map read is dark lost the lens and sees no agents view in Projects. A later slice decides where each gap goes.
+
+**Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts`, and the AMR-21 tests in `components/compactChrome.test.ts`.
 
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
 
@@ -2877,6 +2915,16 @@ They keep their own gates.
 - **Review fixes, 2026-11-30.** The chip keeps "Machine not named" whole. A tree line that crosses a node gets a route, and so does a dispatch line from a context card. No card lights for a machine.
 - **Decisions of metorite-78, 2026-11-30.** The person rollup counts no "Machine not named" group, as the strip. The Health line cuts a long machine name, with the whole name in its tip.
 
+#### AMR-21 · One of each in the project toolbar
+
+- **Metorite task.** 4379. Epic 321. Decision: metorite-78, under the owner delegation of 2026-11-27.
+- **Scope.** §3.12.19. One Needs attention door, one Agents door, and "Map | List" on the desktop map under All.
+- **Non-goals.** No read, no write and no migration. The lens code of AGA-8 stays. The gaps of the table in §3.12.19 are not in this slice.
+- **Done when.** Vitest pins the page with no attention chip and no robot button, and one attention door on the phone. It pins the outline under List and the canvas under Map. It pins the choice through the account key, with no leak to another account. The phone shows the outline and no switch. tsc, eslint and the projects vitest pass.
+- **Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts` and `components/compactChrome.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. List is dark behind `AGENT_LENSES_ORGS`. The robot button leaves at the merge. D145 owner preview. **Depends on.** AMR-20.
+- **Built, 2026-11-30.** Rules 1 to 9 of §3.12.19 are built, client only.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -3271,6 +3319,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-8 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_run_plan.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-12 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then `visual-review` of the five cases of step 1 |
 | AMR-20 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map with "Group by machine" off and on, and of the machine card |
+| AMR-21 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib` and eslint on the changed files in `workbench/control_plane`, then captures of the toolbar, the map under List and under Map, and the phone outline |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -3486,6 +3535,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-29, the work path.** Task 4229. It adds §3.12.15, the row AMR-11 and its verify row. The slice is built and dark. `session=` gives the task of each handoff line.
 - **2026-11-29, the arrows of the map.** Task 4292. It adds §3.12.17, the row AMR-12 and its verify row, and it changes the label rules of §3.12.16 rule 5. The slice is built, client only, and dark.
 - **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
+- **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.19, the row AMR-21 and its verify row. It amends §3.12.8 and §3.12.13 rule 10. The slice is built, client only. The robot lens button leaves at the merge, and List is dark.
 - **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.
