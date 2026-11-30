@@ -22,7 +22,7 @@ transport, so no test reads this machine or reaches a network. The rules:
 * **Token rule 4.** One JSON-RPC ``tools/call`` of ``report_box_health``,
   a bearer header, a timeout of 10 s, no redirect, and at most one try in a
   minute (``TestTokenRuleFour``).
-* **The label** (rule B6, ``TestTheLabel``).
+* **The label** (§3.12.19, "The label": ``TestTheLabel``).
 * **The install helpers** hold no token, no path to a token value and no
   ``--token``, and never name the table (``TestTheHelpers``).
 
@@ -33,13 +33,21 @@ Run::
 
 from __future__ import annotations
 
+import http.server
 import importlib.util
+import inspect
 import io
 import json
 import logging
+import os
 import plistlib
 import re
+import ssl
+import stat
 import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -106,7 +114,7 @@ def _reading(**over: Any) -> Any:
         disk_total_bytes=500_000 * MIB,
         disk_free_bytes=200_000 * MIB,
         disk_busy_ms={"/dev/mapper/alice-secret": 1000.0, "sda": 5000.0},
-        process_names=HOSTILE_NAMES,
+        processes=HOSTILE_NAMES,
     )
     base.update(over)
     return mhr.Reading(**base)
@@ -173,7 +181,14 @@ class TestNumbersOnly:
     def test_the_fake_psutil_reading_keeps_names_on_the_machine(self) -> None:
         """The psutil reader passes the names to collect, and collect keeps
         only their count of sessions."""
-        procs = [SimpleNamespace(info={"name": n}) for n in HOSTILE_NAMES]
+
+        def refused() -> str:
+            raise PermissionError("a process of another user")
+
+        procs = [
+            SimpleNamespace(info={"name": n}, exe=refused, cmdline=lambda: ["claude"])
+            for n in HOSTILE_NAMES
+        ]
         fake = SimpleNamespace(
             virtual_memory=lambda: SimpleNamespace(total=8 * 1024 * MIB, available=1024 * MIB),
             disk_usage=lambda path: SimpleNamespace(total=100_000 * MIB, free=40_000 * MIB),
@@ -205,9 +220,16 @@ class TestNumbersOnly:
             "   8       0 sda 1 2 3 4 5 6 7 8 9 4321 11\n", encoding="utf-8"
         )
         (root / "loadavg").write_text("0.75 0.50 0.25 1/100 999\n", encoding="utf-8")
-        for pid, name in ((1, "systemd"), (2, "claude"), (3, "bash /home/alice/x")):
+        for pid, name, cmdline in (
+            (1, "systemd", b"/sbin/init"),
+            (2, "claude", b"claude\x00--resume\x00abc"),
+            (3, "bash /home/alice/x", b"bash"),
+            # An Electron child of a desktop build: not a session.
+            (4, "claude", b"/opt/Claude/claude\x00--type=renderer"),
+        ):
             (root / str(pid)).mkdir()
             (root / str(pid) / "comm").write_text(name + "\n", encoding="utf-8")
+            (root / str(pid) / "cmdline").write_bytes(cmdline)
         reading = mhr.read_from_proc(root=root, disk_path=str(tmp_path), sleep=lambda s: None)
         assert reading.mem_total_bytes == 16384000 * 1024
         assert reading.mem_free_bytes == 4096000 * 1024
@@ -256,7 +278,7 @@ class TestTheBounds:
         assert mhr.OS_WORDS == agent_oauth.BOX_OS_WORDS
         assert mhr.HOST_LABEL_MAX == agent_oauth.BOX_HOST_LABEL_MAX
         assert mhr.REPORTER_VERSION_MAX == agent_oauth.BOX_REPORTER_VERSION_MAX
-        assert mhr._CONTROL.pattern == agent_oauth.BOX_NOTE_CONTROL
+        assert mhr.TEXT_REFUSED_CATEGORIES == agent_oauth.BOX_TEXT_REFUSED_CATEGORIES
         assert 1 <= len(mhr.REPORTER_VERSION) <= mhr.REPORTER_VERSION_MAX
         assert tools.REPORT_BOX_HEALTH.name == mhr.TOOL
 
@@ -331,7 +353,7 @@ class TestTheBounds:
         )
 
 
-# ── The label (rule B6) ─────────────────────────────────────────────────────
+# ── The label (§3.12.19, "The label") ───────────────────────────────────────
 
 
 class TestTheLabel:
@@ -351,6 +373,129 @@ class TestTheLabel:
     def test_a_bad_env_label_falls_back(self) -> None:
         assert mhr.choose_label("VJ\nPC", "metorite-home", "linux") == "metorite-home"
         assert mhr.choose_label("x" * 61, "a@b", "linux") == "linux"
+
+    @pytest.mark.parametrize(
+        "spoof",
+        [
+            "VJ\u202ePC",  # a right-to-left override
+            "\u200bVJ PC",  # a zero-width space
+            "VJ PC\ufeff",  # a zero-width no-break space
+            "VJ\u00adPC",  # a soft hyphen
+            "VJ\u2066PC\u2069",  # a bidi isolate
+            "VJ\U000e0001PC",  # a language tag, above U+FFFF
+        ],
+    )
+    def test_a_format_character_is_refused_too(self, spoof: str) -> None:
+        """A format character (Cf) can make one label look like another on
+        the map. The label refuses it, as it refuses a control character."""
+        assert mhr.text_refused(spoof)
+        assert mhr.choose_label(spoof, "metorite-home", "linux") == "metorite-home"
+        assert mhr.choose_label(None, spoof, "linux") == "linux"
+        payload = mhr.collect(_reading(), {}, now=NOW, label=spoof)
+        assert payload["host_label"] == "linux"
+        assert not mhr.text_refused("VJ PC") and not mhr.text_refused("Büro-PC 2")
+
+
+# ── Sessions: null when unknown, and never the desktop app ─────────────────
+
+#: The Claude desktop app on Windows (MSIX): one main process and seven
+#: Electron children. None is an agent session.
+_WINDOWS_DESKTOP = [
+    mhr.Proc(
+        "claude.exe",
+        "C:\\Program Files\\WindowsApps\\Claude_0.14.10.0_x64__pzs8sxrjxfjjc\\app\\claude.exe",
+        '"C:\\Program Files\\WindowsApps\\Claude_0.14.10.0_x64__pzs8sxrjxfjjc\\app\\claude.exe"',
+    ),
+    *[
+        mhr.Proc(
+            "claude.exe",
+            "C:\\Program Files\\WindowsApps\\Claude_0.14.10.0_x64__pzs8sxrjxfjjc\\app\\claude.exe",
+            f'"claude.exe" --type={kind} --user-data-dir=C:\\Users\\alice\\AppData',
+        )
+        for kind in (
+            "gpu-process",
+            "utility",
+            "utility",
+            "renderer",
+            "renderer",
+            "renderer",
+            "crashpad-handler",
+        )
+    ],
+]
+
+
+class TestSessions:
+    def test_no_process_list_sends_sessions_null(self, tmp_path: Path) -> None:
+        """§3.12.19 rule 3: a value that the box does not know is null, never
+        zero. The standard-library reader has no process list."""
+        payload = _payload(processes=None)
+        assert payload["sessions"] is None
+        assert "sessions" not in mhr.rpc_body(payload)["params"]["arguments"]
+        reading = mhr.read_from_stdlib("windows", str(tmp_path))
+        assert reading.processes is None
+        assert mhr.collect(reading, {}, now=NOW, label="x")["sessions"] is None
+        # An empty list is a known zero.
+        assert _payload(processes=[])["sessions"] == 0
+
+    def test_the_desktop_app_is_not_a_session(self) -> None:
+        """The fixture of a Windows PC and a Mac with the desktop app and the
+        command line tool. Only the tool counts."""
+        cli = [
+            mhr.Proc("claude.exe", "C:\\Users\\alice\\.local\\bin\\claude.exe", "claude --resume"),
+            mhr.Proc("claude.exe", "C:\\Users\\alice\\.local\\bin\\claude.exe", "claude"),
+            mhr.Proc("claude", "/Users/alice/.local/bin/claude", "claude -p hi"),
+        ]
+        desktop = [
+            *_WINDOWS_DESKTOP,
+            # The older per-user install of the desktop app on Windows.
+            mhr.Proc(
+                "claude.exe",
+                "C:\\Users\\alice\\AppData\\Local\\AnthropicClaude\\app-0.9.3\\claude.exe",
+                "claude.exe",
+            ),
+            # The macOS app: its main process is "Claude", in its bundle.
+            mhr.Proc("Claude", "/Applications/Claude.app/Contents/MacOS/Claude", ""),
+            mhr.Proc("Claude", "", ""),
+            mhr.Proc("claude", "/Applications/Claude.app/Contents/Resources/claude", ""),
+        ]
+        assert len(_WINDOWS_DESKTOP) == 8
+        assert [mhr.is_session(p) for p in cli] == [True, True, True]
+        assert not any(mhr.is_session(p) for p in desktop)
+        payload = _payload(processes=[*desktop, *cli])
+        assert payload["sessions"] == 3
+        text = json.dumps(payload)
+        for leak in ("WindowsApps", "alice", "--type", "Claude.app", "resume"):
+            assert leak not in text, leak
+
+    def test_the_psutil_reader_reads_path_and_command_line_for_a_session_name_only(
+        self,
+    ) -> None:
+        asked: list[str] = []
+
+        def proc(name: str, exe: str, cmdline: list[str]) -> Any:
+            def read_exe() -> str:
+                asked.append(name)
+                return exe
+
+            return SimpleNamespace(info={"name": name}, exe=read_exe, cmdline=lambda: cmdline)
+
+        procs = [
+            proc("claude.exe", _WINDOWS_DESKTOP[1].exe, ["claude.exe", "--type=renderer"]),
+            proc("claude.exe", "C:\\Users\\a\\.local\\bin\\claude.exe", ["claude"]),
+            proc("chrome.exe", "C:\\chrome.exe", ["chrome", "--type=renderer"]),
+        ]
+        fake = SimpleNamespace(
+            virtual_memory=lambda: SimpleNamespace(total=8 * 1024 * MIB, available=1024 * MIB),
+            disk_usage=lambda path: SimpleNamespace(total=1000 * MIB, free=500 * MIB),
+            cpu_times=_FakeTimes(),
+            disk_io_counters=lambda perdisk: {},
+            process_iter=lambda attrs: iter(procs),
+            cpu_count=lambda logical: 4,
+        )
+        reading = mhr.read_with_psutil(fake, "windows", "C:\\", sleep=lambda s: None)
+        assert asked == ["claude.exe", "claude.exe"]
+        assert mhr.collect(reading, {}, now=NOW, label="x")["sessions"] == 1
 
 
 # ── Token rule 1: the POSIX mode ────────────────────────────────────────────
@@ -772,6 +917,319 @@ class TestTokenRuleFour:
         assert not (tmp_path / "s.json").exists()
 
 
+# ── The error text itself holds no token (fix round, item 7) ───────────────
+
+
+class TestTheErrorText:
+    @pytest.mark.parametrize(
+        "raises,text",
+        [
+            (
+                urllib.error.URLError(f"no route {TOKEN}"),
+                "The call did not reach Metorite (URLError).",
+            ),
+            (OSError(f"socket {TOKEN}"), "The call did not reach Metorite (OSError)."),
+            (TimeoutError(f"timed out {TOKEN}"), "The call did not reach Metorite (TimeoutError)."),
+            (
+                ConnectionResetError(f"reset {TOKEN}"),
+                "The call did not reach Metorite (ConnectionResetError).",
+            ),
+            (
+                urllib.error.HTTPError(URL, 401, f"Bearer {TOKEN}", {}, None),  # type: ignore[arg-type]
+                "Metorite answered HTTP 401.",
+            ),
+        ],
+    )
+    def test_each_transport_failure(self, raises: BaseException, text: str) -> None:
+        with pytest.raises(mhr.SendFailed) as failed:
+            mhr.send(URL, TOKEN, _payload(), opener=_opener(raises=raises))
+        assert str(failed.value) == text
+        assert TOKEN not in str(failed.value) and "S3cr3t" not in str(failed.value)
+
+    def test_an_answer_that_echoes_the_token(self) -> None:
+        echo = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "isError": True,
+                "content": [{"type": "text", "text": f"bad token {TOKEN}"}],
+            },
+        }
+        with pytest.raises(mhr.SendFailed) as failed:
+            mhr.send(URL, TOKEN, _payload(), opener=_opener(echo))
+        assert str(failed.value) == "Metorite refused the report: bad token [token]"
+        rpc = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": TOKEN}}
+        with pytest.raises(mhr.SendFailed) as failed:
+            mhr.send(URL, TOKEN, _payload(), opener=_opener(rpc))
+        assert str(failed.value) == "Metorite refused the call (JSON-RPC error -32001)."
+
+
+# ── The opener: no redirect, TLS checks, no proxy for a local URL (items 4, 8)
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    seen: list[tuple[str, str | None]]
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    """A local MCP stand-in. ``/redirect`` answers 307 to ``/other``."""
+
+    server: _Server
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.server.seen.append((self.path, self.headers.get("Authorization")))
+        if self.path == "/redirect":
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/other")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = json.dumps(_OK).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: Any) -> None:
+        return None
+
+
+@pytest.fixture
+def local_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
+    """A server on 127.0.0.1, and a dead proxy in the environment. A request
+    that went through the proxy would fail."""
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    server = _Server(("127.0.0.1", 0), _Handler)
+    server.seen = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestTheOpener:
+    def test_a_local_url_uses_no_proxy(self, local_server: _Server) -> None:
+        """``http_proxy`` points at a dead port, yet the call lands: the
+        bearer never went to a proxy in clear text."""
+        url = f"http://127.0.0.1:{local_server.server_port}/mcp"
+        assert mhr.send(url, TOKEN, _payload()) == "2026-11-30T10:00:00+00:00"
+        assert local_server.seen == [("/mcp", f"Bearer {TOKEN}")]
+
+    def test_the_real_opener_refuses_a_redirect(self, local_server: _Server) -> None:
+        url = f"http://127.0.0.1:{local_server.server_port}/redirect"
+        with pytest.raises(mhr.SendFailed) as failed:
+            mhr.send(url, TOKEN, _payload())
+        assert str(failed.value) == "Metorite answered HTTP 307."
+        assert [path for path, _ in local_server.seen] == ["/redirect"]
+
+    def test_tls_checks_stay_on_and_each_redirect_handler_refuses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("https_proxy", "http://proxy.example:3128")
+        for url in (URL, "http://localhost:8787/mcp"):
+            opener = mhr.build_opener(url)
+            redirects = [
+                h for h in opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+            ]
+            assert redirects and all(isinstance(h, mhr._NoRedirect) for h in redirects)
+            (https,) = [h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler)]
+            context = https._context  # type: ignore[attr-defined]
+            assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+        # A local URL: ``ProxyHandler({})`` replaces the proxy of the
+        # system, and with no proxy it adds no handler at all.
+        for local_url in ("http://[::1]:8787/mcp", "http://127.0.0.1/mcp", "http://localhost/x"):
+            handlers = mhr.build_opener(local_url).handlers
+            assert not [h for h in handlers if isinstance(h, urllib.request.ProxyHandler)]
+        (remote,) = [
+            h for h in mhr.build_opener(URL).handlers if isinstance(h, urllib.request.ProxyHandler)
+        ]
+        # An https call keeps the proxy of the system: the proxy sees a TLS tunnel only.
+        assert remote.proxies.get("https") == "http://proxy.example:3128"  # type: ignore[attr-defined]
+        text = _SCRIPT.read_text(encoding="utf-8")
+        assert "CERT_NONE" not in text and "_create_unverified_context" not in text
+        assert "check_hostname = False" not in text
+
+
+# ── The env file encoding (item 3) ──────────────────────────────────────────
+
+
+class TestTheEnvEncoding:
+    def test_a_utf8_bom_of_powershell_reads(self, tmp_path: Path) -> None:
+        path = _env_file(tmp_path)
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        env = mhr.read_env(path, "linux", mode=0o600)
+        assert env == {
+            "METORITE_MCP_URL": URL,
+            "METORITE_BOX_TOKEN": TOKEN,
+            "MACHINE_LABEL": "VJ PC",
+        }
+
+    @pytest.mark.parametrize(
+        "encode",
+        [
+            lambda text: text.encode("utf-16"),  # with a BOM, as Set-Content -Encoding Unicode
+            lambda text: b"\xff\xfe" + text.encode("utf-16-le"),
+            lambda text: b"\xfe\xff" + text.encode("utf-16-be"),
+            lambda text: text.replace("VJ PC", "Büro").encode("cp1252"),
+        ],
+    )
+    def test_a_file_that_is_not_utf8_is_refused(
+        self,
+        tmp_path: Path,
+        encode: Any,
+        caplog: pytest.LogCaptureFixture,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = _env_file(tmp_path)
+        path.write_bytes(encode(path.read_text(encoding="utf-8")))
+        with pytest.raises(mhr.Refusal) as refused:
+            mhr.read_env(path, "linux", mode=0o600)
+        assert str(refused.value) == "Save machine-health.env as UTF-8."
+        caplog.set_level(logging.INFO, logger="machine_health_report")
+        code = mhr.main(
+            [],
+            word="linux",
+            env=path,
+            state_file=tmp_path / "s.json",
+            clock=lambda: NOW,
+            reader=lambda word: _reading(),
+            env_reader=lambda p, word: mhr.read_env(p, word, mode=0o600),
+            sender=lambda *a: "",
+        )
+        assert code == mhr.EXIT_REFUSED
+        assert "Save machine-health.env as UTF-8." in _no_token(caplog, capsys)
+
+
+# ── The deadline of the whole run (item 5) ──────────────────────────────────
+
+
+class TestTheDeadline:
+    def _kwargs(self, tmp_path: Path, reader: Any) -> dict[str, Any]:
+        return {
+            "word": "linux",
+            "env": _env_file(tmp_path / "cfg"),
+            "state_file": tmp_path / "s.json",
+            "clock": lambda: NOW,
+            "reader": reader,
+            "env_reader": lambda p, word: mhr.read_env(p, word, mode=0o600),
+            "sender": lambda *a: "2026-11-30T10:00:00+00:00",
+        }
+
+    def test_a_hung_run_ends_at_the_deadline(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="machine_health_report")
+        fired = threading.Event()
+        codes: list[int] = []
+
+        def exit_fn(code: int) -> None:
+            codes.append(code)
+            fired.set()
+
+        def hung(word: str) -> Any:
+            assert fired.wait(10), "the watchdog never fired"
+            return _reading()
+
+        started = time.monotonic()
+        mhr.main([], deadline_s=0.3, exit_fn=exit_fn, **self._kwargs(tmp_path, hung))
+        assert codes == [mhr.EXIT_FAILED]
+        assert time.monotonic() - started < 5
+        assert "The run passed its deadline of 0.3 s. The script stops." in caplog.text
+
+    def test_a_run_in_time_cancels_the_watchdog(self, tmp_path: Path) -> None:
+        codes: list[int] = []
+        code = mhr.main(
+            [],
+            deadline_s=0.3,
+            exit_fn=codes.append,
+            **self._kwargs(tmp_path, lambda word: _reading()),
+        )
+        assert code == mhr.EXIT_OK
+        time.sleep(0.6)
+        assert codes == []
+
+    def test_the_default_is_45_s_and_the_real_exit(self) -> None:
+        params = inspect.signature(mhr.main).parameters
+        assert mhr.DEADLINE_S == 45 and params["deadline_s"].default == 45
+        assert params["exit_fn"].default is os._exit
+
+
+# ── The state file and the log file (items 11, 13) ──────────────────────────
+
+
+class TestTheStateFile:
+    def test_a_unique_temp_then_an_atomic_replace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        made: list[str] = []
+        real = tempfile.mkstemp
+
+        def spy(*args: Any, **kwargs: Any) -> tuple[int, str]:
+            handle, name = real(*args, **kwargs)
+            made.append(name)
+            return handle, name
+
+        monkeypatch.setattr(mhr.tempfile, "mkstemp", spy)
+        path = tmp_path / "state" / "s.json"
+        mhr.save_state(path, {"v": 1})
+        mhr.save_state(path, {"v": 2})
+        assert len(set(made)) == 2
+        assert all(Path(name).parent == path.parent for name in made)
+        assert json.loads(path.read_text(encoding="utf-8")) == {"v": 2}
+        assert [p.name for p in path.parent.iterdir()] == ["s.json"]
+
+    def test_a_failed_replace_leaves_no_temp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(*args: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(mhr.os, "replace", fail)
+        path = tmp_path / "s.json"
+        with pytest.raises(OSError):
+            mhr.save_state(path, {"v": 1})
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits")
+    def test_the_file_is_600_in_a_700_folder(self, tmp_path: Path) -> None:
+        path = tmp_path / "new" / "s.json"
+        mhr.save_state(path, {"v": 1})
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+    def test_the_log_file_takes_the_lines_and_never_the_token(self, tmp_path: Path) -> None:
+        log = tmp_path / "logs" / "machine-health.log"
+
+        def echo(url: str, token: str, payload: Any) -> str:
+            raise mhr.SendFailed(mhr._redact(f"echo {token}"))
+
+        try:
+            code = mhr.main(
+                ["--debug", "--log-file", str(log)],
+                word="linux",
+                env=_env_file(tmp_path / "cfg"),
+                state_file=tmp_path / "s.json",
+                clock=lambda: NOW,
+                reader=lambda word: _reading(),
+                env_reader=lambda p, word: mhr.read_env(p, word, mode=0o600),
+                sender=echo,
+            )
+        finally:
+            mhr._setup_logging(False)  # close the file
+        assert code == mhr.EXIT_FAILED
+        text = log.read_text(encoding="utf-8")
+        assert "machine-health: POST https://mcp.metorite.test/mcp" in text
+        assert "echo [token]" in text and TOKEN not in text
+
+
 # ── The install helpers ─────────────────────────────────────────────────────
 
 _HELPER_FILES = (
@@ -814,22 +1272,54 @@ class TestTheHelpers:
             unit
         )
         assert "Type=oneshot" in unit
+        assert "UMask=0077\n" in unit
         assert "OnUnitActiveSec=1min" in timer
+        # The env file is made under umask 077, never written and then chmodded.
+        assert "(umask 077 && mkdir -p <the folder> && touch <the file>)" in unit
+        assert "Never write the file\n#      first and chmod it later" in unit
 
-    def test_the_windows_task_runs_each_minute(self) -> None:
+    def test_the_windows_task(self) -> None:
+        """A time trigger each minute (not only at logon), a principal for the
+        user who registers it, a visible task, and a log file for pyw.exe."""
         ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
-        root = ET.parse(_HELPERS / "metorite-machine-health.xml").getroot()
-        assert root.findtext(".//t:Repetition/t:Interval", namespaces=ns) == "PT1M"
+        text = (_HELPERS / "metorite-machine-health.xml").read_text(encoding="utf-8")
+        root = ET.fromstring(text.encode("utf-8"))
+        triggers = root.find("t:Triggers", ns)
+        assert triggers is not None
+        assert [t.tag.split("}")[1] for t in triggers] == ["TimeTrigger"]
+        assert root.findtext(".//t:TimeTrigger/t:Repetition/t:Interval", namespaces=ns) == "PT1M"
+        assert root.findtext(".//t:TimeTrigger/t:Repetition/t:Duration", namespaces=ns) is None
+        assert root.findtext(".//t:TimeTrigger/t:Enabled", namespaces=ns) == "true"
+        # The UserId rule: the file holds a placeholder, and the register step
+        # puts in the domain and the name of the user who runs it.
+        assert root.findtext(".//t:Principal/t:UserId", namespaces=ns) == "METORITE_CURRENT_USER"
+        assert root.findtext(".//t:Principal/t:LogonType", namespaces=ns) == "InteractiveToken"
+        assert root.findtext(".//t:Principal/t:RunLevel", namespaces=ns) == "LeastPrivilege"
+        assert (
+            ".Replace(\n           'METORITE_CURRENT_USER', \"$env:USERDOMAIN\\$env:USERNAME\")"
+            in (text)
+        )
+        assert root.findtext(".//t:Settings/t:Hidden", namespaces=ns) == "false"
+        assert root.findtext(".//t:Settings/t:ExecutionTimeLimit", namespaces=ns) == "PT1M"
         assert root.findtext(".//t:Exec/t:Command", namespaces=ns) == "pyw.exe"
         arguments = root.findtext(".//t:Exec/t:Arguments", namespaces=ns) or ""
-        assert arguments.endswith('machine_health_report.py"')
-        assert root.findtext(".//t:RunLevel", namespaces=ns) == "LeastPrivilege"
+        assert arguments == (
+            '-3 "%LOCALAPPDATA%\\Metorite\\machine_health_report.py" --log-file'
+            ' "%LOCALAPPDATA%\\Metorite\\machine-health.log"'
+        )
+        # The ACL step, word for word, before the step that writes the env file.
+        acl = 'icacls "%APPDATA%\\Metorite" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"'
+        assert acl in text
+        assert text.index(acl) < text.index("2. Write the env file")
 
     def test_the_launchd_agent_runs_each_minute(self) -> None:
         with (_HELPERS / "com.metorite.machine-health.plist").open("rb") as fh:
             plist = plistlib.load(fh)
         assert plist["StartInterval"] == 60
         assert plist["ProgramArguments"][-1].endswith('machine_health_report.py"')
+        assert plist["ProgramArguments"][-1].startswith("umask 077; exec ")
+        log = "METORITE_HOME/Library/Logs/Metorite/machine-health.log"
+        assert plist["StandardOutPath"] == log and plist["StandardErrorPath"] == log
 
     def test_the_reporter_never_names_the_table(self) -> None:
         """The one-channel rule of SW-77a: the reporter reaches the record

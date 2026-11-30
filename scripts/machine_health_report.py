@@ -36,7 +36,17 @@ token is a box token with the scope ``box:runner`` only. The owner mints it
 
 **The label.** ``MACHINE_LABEL`` from the env file. With none, the host name
 of the system, but only when it holds no ``\\``, ``/`` or ``@``. Otherwise
-the OS word.
+the OS word (§3.12.19, "The label"). A label refuses a control character
+(Cc) and a format character (Cf), such as a bidi override.
+
+**Sessions.** The count of the processes named ``claude`` or ``claude.exe``.
+The Claude desktop app does not count: a process under its install folder,
+a process named ``Claude`` (macOS) and an Electron child (``--type=``) are
+left out. The names, paths and command lines stay on the machine, and only
+the count leaves. With no process list, ``sessions`` is null, never zero.
+
+**The deadline.** A watchdog ends the whole run after 45 seconds, DNS too,
+so a hung run never blocks the next start of the timer.
 
 **The peaks.** A small state file keeps the samples of the last 15 minutes,
 for ``mem_free_min_15m_mb`` and ``cpu_pct_peak_15m``. It keeps the CPU and
@@ -54,6 +64,7 @@ Run::
     python3 scripts/machine_health_report.py            # one report
     python3 scripts/machine_health_report.py --dry-run  # print it, send nothing
     python3 scripts/machine_health_report.py --debug    # one report, more lines
+    python3 scripts/machine_health_report.py --log-file PATH  # lines to a file
 
 The install helpers are in ``scripts/machine_health/``. MCAP-5 installs
 them, because an install on a live machine is an owner act.
@@ -64,15 +75,22 @@ Fence: ``tests/unit/test_machine_health_report.py``.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import json
 import logging
+import logging.handlers
 import math
 import os
 import re
 import socket
+import ssl
 import stat
 import sys
+import tempfile
+import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -99,6 +117,11 @@ COUNTER_MAX_AGE_S = 300
 SAMPLES_MAX = 60
 #: The short CPU sample when no fresh counter is in the state file.
 CPU_SAMPLE_S = 0.25
+#: The deadline of the whole run, DNS included. The timer starts the next
+#: run after 60 seconds, so a run that hangs ends before then.
+DEADLINE_S = 45
+#: ``--log-file``: the most bytes of the file, and one old copy.
+LOG_FILE_MAX_BYTES = 1_000_000
 
 # ── The copies of the server bounds ─────────────────────────────────────────
 # ``acb_auth.agent_oauth`` holds the one copy (``BOX_*``). This file runs on a
@@ -113,14 +136,28 @@ PCT_MAX = 100
 OS_WORDS: tuple[str, ...] = ("linux", "windows", "macos")
 HOST_LABEL_MAX = 60
 REPORTER_VERSION_MAX = 20
-#: The control characters (the Unicode class Cc). A label with one is refused.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-#: A host name with one of these is not a label (rule B6 of §3.12.19).
+#: The Unicode categories that a label refuses: control (Cc) and format (Cf).
+#: A copy of ``agent_oauth.BOX_TEXT_REFUSED_CATEGORIES``.
+TEXT_REFUSED_CATEGORIES: tuple[str, ...] = ("Cc", "Cf")
+#: A host name with one of these is not a label (§3.12.19, "The label").
 _NOT_IN_A_HOST_LABEL = ("\\", "/", "@")
 
 #: The process names that count as one agent session each. Only the count
 #: leaves the machine. A name is compared after a trim and a case fold.
 SESSION_NAMES: tuple[str, ...] = ("claude", "claude.exe")
+#: The Claude desktop app is not an agent session. On Windows it runs
+#: ``claude.exe`` from one of these folders, and on macOS from its app bundle.
+#: The parts are compared in lower case, with ``/`` for each separator.
+DESKTOP_APP_PATH_PARTS: tuple[str, ...] = (
+    "/windowsapps/claude_",
+    "/anthropicclaude/",
+    "/claude.app/",
+)
+#: The name of the main process of the desktop app on macOS. Case counts:
+#: the command line tool is ``claude``.
+DESKTOP_APP_NAMES: tuple[str, ...] = ("Claude",)
+#: An Electron child process of the desktop app holds this in its command line.
+ELECTRON_CHILD_FLAG = "--type="
 
 #: The keys of the env file that the script reads. It ignores any other key.
 ENV_KEYS: tuple[str, ...] = ("METORITE_MCP_URL", "METORITE_BOX_TOKEN", "MACHINE_LABEL")
@@ -466,14 +503,36 @@ def read_env(
         )
     else:
         check_posix_mode(path, mode)
-    return parse_env(path.read_text(encoding="utf-8"))
+    return parse_env(decode_env(path.read_bytes()))
 
 
-# ── The label (rule B6) ─────────────────────────────────────────────────────
+#: The text that refuses an env file that is not UTF-8.
+TEXT_ENV_NOT_UTF8 = "Save machine-health.env as UTF-8."
+
+
+def decode_env(raw: bytes) -> str:
+    """The text of the env file. UTF-8, with or without the BOM that
+    ``Set-Content -Encoding UTF8`` of PowerShell 5.1 writes. A UTF-16 file
+    (``FF FE`` or ``FE FF``) or bytes that are not UTF-8 get one clear line."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise Refusal(TEXT_ENV_NOT_UTF8)
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise Refusal(TEXT_ENV_NOT_UTF8) from None
+
+
+# ── The label (§3.12.19, "The label") ───────────────────────────────────────
+
+
+def text_refused(value: str) -> bool:
+    """True when *value* holds a control (Cc) or a format (Cf) character. A
+    format character, such as a bidi override, could spoof a label."""
+    return any(unicodedata.category(c) in TEXT_REFUSED_CATEGORIES for c in value)
 
 
 def _good_label(value: str) -> bool:
-    return 1 <= len(value) <= HOST_LABEL_MAX and not _CONTROL.search(value)
+    return 1 <= len(value) <= HOST_LABEL_MAX and not text_refused(value)
 
 
 def choose_label(setting: str | None, host_name: str, word: str) -> str:
@@ -494,6 +553,16 @@ def choose_label(setting: str | None, host_name: str, word: str) -> str:
 
 
 # ── The readings ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Proc:
+    """One process that may be an agent session. It stays on the machine.
+    ``exe`` and ``cmdline`` are empty when the OS does not give them."""
+
+    name: str
+    exe: str = ""
+    cmdline: str = ""
 
 
 @dataclass(frozen=True)
@@ -519,8 +588,10 @@ class Reading:
     #: The busy time of each disk since boot, in milliseconds. The names
     #: stay in the state file of the machine and never leave it.
     disk_busy_ms: Mapping[str, float] = field(default_factory=dict)
-    #: The names of the processes. Only their count of sessions leaves.
-    process_names: Sequence[str] = ()
+    #: The processes that may be sessions, each a :class:`Proc` or a bare
+    #: name. ``None`` means "no process list", and ``sessions`` is then null,
+    #: never zero (§3.12.19 rule 3). Only the count of sessions leaves.
+    processes: Sequence[Proc | str] | None = None
 
 
 def _finite(value: Any) -> float | None:
@@ -554,11 +625,33 @@ def _int_in(value: Any, low: int, high: int) -> int | None:
     return value if low <= value <= high else None
 
 
-def count_sessions(names: Sequence[Any]) -> int:
-    """The count of agent sessions in *names*. Only this count leaves."""
-    wanted = set(SESSION_NAMES)
-    found = sum(1 for n in names if isinstance(n, str) and n.strip().lower() in wanted)
-    return min(found, SESSIONS_MAX)
+def is_session_name(name: Any) -> bool:
+    """True when *name* is the name of the agent command line tool."""
+    return isinstance(name, str) and name.strip().lower() in SESSION_NAMES
+
+
+def is_session(proc: Proc | str) -> bool:
+    """True when *proc* is an agent session. The Claude desktop app is not
+    one: its install folder, its macOS name ``Claude`` and its Electron
+    children (``--type=``) are left out."""
+    if isinstance(proc, str):
+        proc = Proc(name=proc)
+    if not isinstance(proc, Proc) or not is_session_name(proc.name):
+        return False
+    if proc.name.strip() in DESKTOP_APP_NAMES:
+        return False
+    path = (proc.exe or "").replace("\\", "/").lower()
+    if any(part in path for part in DESKTOP_APP_PATH_PARTS):
+        return False
+    return ELECTRON_CHILD_FLAG not in (proc.cmdline or "")
+
+
+def count_sessions(processes: Sequence[Proc | str] | None) -> int | None:
+    """The count of agent sessions, or ``None`` with no process list. Only
+    this count leaves the machine."""
+    if processes is None:
+        return None
+    return min(sum(1 for p in processes if is_session(p)), SESSIONS_MAX)
 
 
 def _counter(state: Mapping[str, Any], now: float) -> tuple[float, float] | None:
@@ -643,7 +736,7 @@ def collect(
         "mem_free_mb": mem_free,
         "disk_free_mb": _mb(reading.disk_free_bytes),
         "load_1m": None if load is None else round(load, 2),
-        "sessions": count_sessions(reading.process_names),
+        "sessions": count_sessions(reading.processes),
         "mem_total_mb": _mb(reading.mem_total_bytes),
         "mem_free_min_15m_mb": min(mems) if mems else None,
         "cpu_count": _int_in(reading.cpu_count, CPU_COUNT_MIN, CPU_COUNT_MAX),
@@ -728,10 +821,15 @@ def read_with_psutil(
         busy_ms = getattr(counter, "busy_time", None)
         if busy_ms is not None:
             disks[str(name)] = float(busy_ms)
-    names: list[str] = []
+    processes: list[Proc] = []
     for proc in psutil.process_iter(["name"]):
         info = getattr(proc, "info", None) or {}
-        names.append(str(info.get("name") or ""))
+        name = str(info.get("name") or "")
+        if not is_session_name(name):
+            continue
+        # Only for a process with the name of a session: its path and its
+        # command line tell the desktop app apart. They stay here.
+        processes.append(Proc(name=name, exe=_safe(proc.exe), cmdline=_safe(proc.cmdline)))
     load = None
     if word != "windows" and hasattr(os, "getloadavg"):
         load = os.getloadavg()[0]
@@ -749,8 +847,25 @@ def read_with_psutil(
         disk_total_bytes=usage.total,
         disk_free_bytes=usage.free,
         disk_busy_ms=disks,
-        process_names=names,
+        processes=processes,
     )
+
+
+def _safe(read: Callable[[], Any]) -> str:
+    """The value of *read* as text, or ``""`` when the OS refuses it (a
+    process of another user, or one that ended). A list is joined."""
+    try:
+        value = read()
+    except Exception:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return " ".join(str(v) for v in value)
+    return "" if value is None else str(value)
+
+
+def _proc_cmdline(entry: Path) -> str:
+    """The command line of a ``/proc/<pid>`` entry. It stays here."""
+    return (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
 
 
 def _proc_cpu(root: Path) -> tuple[float | None, float | None]:
@@ -786,13 +901,23 @@ def read_from_proc(
             parts = line.split()
             if len(parts) >= 13 and parts[12].isdigit():
                 disks[parts[2]] = float(parts[12])
-    names: list[str] = []
+    processes: list[Proc] = []
     for entry in root.iterdir():
-        if entry.name.isdigit():
-            try:
-                names.append((entry / "comm").read_text(encoding="utf-8").strip())
-            except OSError:
-                continue
+        if not entry.name.isdigit():
+            continue
+        try:
+            name = (entry / "comm").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not is_session_name(name):
+            continue
+        processes.append(
+            Proc(
+                name=name,
+                exe=_safe(functools.partial(os.readlink, entry / "exe")),
+                cmdline=_safe(functools.partial(_proc_cmdline, entry)),
+            )
+        )
     total_disk = free_disk = None
     if hasattr(os, "statvfs"):
         vfs = os.statvfs(disk_path)
@@ -813,13 +938,14 @@ def read_from_proc(
         disk_total_bytes=total_disk,
         disk_free_bytes=free_disk,
         disk_busy_ms=disks,
-        process_names=names,
+        processes=processes,
     )
 
 
 def read_from_stdlib(word: str, disk_path: str) -> Reading:
     """The few readings of the standard library, on Windows or macOS with no
-    ``psutil``. Each other value goes as null."""
+    ``psutil``. Each other value goes as null. With no process list,
+    ``processes`` stays ``None``, so ``sessions`` is null and never zero."""
     import shutil
 
     usage = shutil.disk_usage(disk_path)
@@ -866,11 +992,19 @@ def load_state(path: Path) -> dict[str, Any]:
 
 
 def save_state(path: Path, state: Mapping[str, Any]) -> None:
-    """Write the state file whole: a temp file, then a replace."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(state), encoding="utf-8")
-    os.replace(temp, path)
+    """Write the state file whole. A new folder gets mode 700. The temp file
+    has a unique name and mode 600 (``mkstemp``), and an atomic replace puts
+    it in place, so two runs never write one temp file."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(state))
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
 
 
 # ── The transport (token rule 4) ────────────────────────────────────────────
@@ -883,9 +1017,28 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def build_opener(url: str) -> urllib.request.OpenerDirector:
+    """The opener of the one POST.
+
+    * :class:`_NoRedirect` refuses each redirect.
+    * TLS checks the certificate and the host name (the default context).
+    * A local ``http`` address (``localhost``, ``127.0.0.1`` or ``::1``) uses
+      no proxy, so an ``http_proxy`` never reads the bearer in clear text.
+      An ``https`` address keeps the proxy of the system. A proxy then sees
+      only a TLS tunnel and the host name, and some networks allow no other
+      way out."""
+    handlers: list[urllib.request.BaseHandler] = [
+        _NoRedirect(),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    ]
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host in _LOCAL_HOSTS:
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
 def _open(request: urllib.request.Request, timeout: float) -> Any:
-    opener = urllib.request.build_opener(_NoRedirect)
-    return opener.open(request, timeout=timeout)
+    return build_opener(request.full_url).open(request, timeout=timeout)
 
 
 def rpc_body(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -953,7 +1106,9 @@ def send(
         texts = [
             str(p.get("text", ""))[:200] for p in result.get("content") or [] if isinstance(p, dict)
         ]
-        raise SendFailed("Metorite refused the report: " + " ".join(texts))
+        # The answer is text of the server. Redact it here too, so the
+        # error text itself never holds the token.
+        raise SendFailed(_redact("Metorite refused the report: " + " ".join(texts)))
     content = result.get("structuredContent") or {}
     return str(content.get("reported_at") or "")
 
@@ -961,15 +1116,43 @@ def send(
 # ── The run ─────────────────────────────────────────────────────────────────
 
 
-def _setup_logging(debug: bool) -> None:
-    """One handler to the stderr of this run. Each line comes from
-    :func:`_say`, so it is redacted already."""
+def _setup_logging(debug: bool, log_file: str | None = None) -> None:
+    """One handler for the lines of this run: stderr, or *log_file*. Each
+    line comes from :func:`_say`, so it is redacted already. ``pyw.exe`` of
+    the Windows task has no console, so the task passes ``--log-file``. The
+    file keeps at most :data:`LOG_FILE_MAX_BYTES` and one old copy."""
     for old in list(_LOG.handlers):
         _LOG.removeHandler(old)
-    handler = logging.StreamHandler(sys.stderr)
+        old.close()
+    handler: logging.Handler
+    if log_file:
+        Path(log_file).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            log_file, maxBytes=LOG_FILE_MAX_BYTES, backupCount=1, encoding="utf-8"
+        )
+    else:
+        handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(logging.Formatter("%(asctime)s machine-health: %(message)s"))
     _LOG.addHandler(handler)
     _LOG.setLevel(logging.DEBUG if debug else logging.INFO)
+
+
+def _watchdog(deadline_s: float, exit_fn: Callable[[int], Any]) -> threading.Timer:
+    """End the whole run after *deadline_s* seconds, with :data:`EXIT_FAILED`.
+    A thread, not ``signal.alarm``: Windows has no alarm, and a DNS call in C
+    does not always wake for a signal. ``os._exit`` ends the process even
+    when the main thread waits in a call."""
+
+    def expire() -> None:
+        _say(logging.ERROR, f"The run passed its deadline of {deadline_s:g} s. The script stops.")
+        for handler in _LOG.handlers:
+            handler.flush()
+        exit_fn(EXIT_FAILED)
+
+    timer = threading.Timer(deadline_s, expire)
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def _redacted_url(url: str) -> str:
@@ -1024,9 +1207,16 @@ def run(
     return EXIT_OK
 
 
-def main(argv: Sequence[str] | None = None, **for_a_test: Any) -> int:
-    """Parse *argv* and do one run. Each line goes through :func:`_say`, and
-    no error leaves as a traceback. *for_a_test* goes to :func:`run`."""
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    deadline_s: float = DEADLINE_S,
+    exit_fn: Callable[[int], Any] = os._exit,
+    **for_a_test: Any,
+) -> int:
+    """Parse *argv* and do one run within *deadline_s*. Each line goes
+    through :func:`_say`, and no error leaves as a traceback. *exit_fn* and
+    *for_a_test* (for :func:`run`) are for a test."""
     parser = argparse.ArgumentParser(
         description="Send the health of this machine to Metorite (MCAP-1). The env"
         f" file is {env_path(os_word())}."
@@ -1037,8 +1227,13 @@ def main(argv: Sequence[str] | None = None, **for_a_test: Any) -> int:
         action="store_true",
         help="Print the report and send nothing. No token is needed.",
     )
+    parser.add_argument(
+        "--log-file",
+        help="Write the lines to this file, not to stderr. Never the token.",
+    )
     args = parser.parse_args(argv)
-    _setup_logging(args.debug)
+    _setup_logging(args.debug, args.log_file)
+    timer = _watchdog(deadline_s, exit_fn)
     try:
         return run(debug=args.debug, dry_run=args.dry_run, **for_a_test)
     except Refusal as exc:
@@ -1050,6 +1245,8 @@ def main(argv: Sequence[str] | None = None, **for_a_test: Any) -> int:
     except Exception as exc:
         _say(logging.ERROR, f"The report failed ({type(exc).__name__}).")
         return EXIT_FAILED
+    finally:
+        timer.cancel()
 
 
 if __name__ == "__main__":
