@@ -80,6 +80,16 @@ move raises :class:`ToolPersistRefused`, and the caller's transaction then
 writes nothing. ``acb_skills.user_tool_build`` is the one caller, after a
 smoke pass, a good first run and the gates of decisions 16, 19 and 20.
 
+**The read of a stored tool (SBX-5b4, task 4295).** ``agent_sandbox.md``
+§12.6 decisions 14 and 15. :func:`live_tool_files` reads the files of the
+live version of ONE package of the member, with its status and its pause,
+in one statement. The statement filters on the bound org and on
+``owner_email``, so a package of another member or org answers None.
+``run_tool`` of ``acb_skills.user_tool_build`` calls it, and so does the
+reuse sentence of ``orchestrator/tool_gap_path.py``. ``run_tool`` refuses a
+paused package, an archived package and a live version with no files, and
+it checks the hash of the files again before each run.
+
 **The approval for the org (J2, PKG-11b-2).** The owner decided on
 2026-11-07 (task 2174) that ``app_versions.review_status`` records it, and
 that this store writes it. ``package_host.md`` §6.2 holds the rules.
@@ -315,6 +325,19 @@ _LIVE_HAS_FILES_SQL = (
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
     "AND v.version = :v"
+)
+
+#: The live files of ONE package of the member (SBX-5b4, §12.6 decision 15).
+#: Both tables name the bound org, and ``owner_email`` names the member, so a
+#: package of another member or org gives no row. A package with no live
+#: version gives a row with NULL files.
+_LIVE_FILES_SQL = (
+    "SELECT a.id::text, a.status, a.paused_at IS NOT NULL, a.live_version, "
+    "v.files, v.files_sha256 "
+    "FROM apps a LEFT JOIN app_versions v ON v.app_id = a.id "
+    f"AND v.version = a.live_version AND v.organization_id = {_BOUND_ORG} "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = :m AND a.id = CAST(:id AS uuid)"
 )
 
 #: One page of versions, newest first (STU-A5): at most ``:limit``, each older
@@ -1207,6 +1230,40 @@ async def get_version(db: Any, member: str, package_id: str,
     row = (await db.execute(text(_VERSION_GET_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": version})).first()
     return None if row is None else _version(row)
+
+
+@dataclass(frozen=True)
+class LiveToolFiles:
+    """The live version of one package of the member, for a run of a stored
+    tool (SBX-5b4). ``files`` and ``files_sha256`` are as the row holds
+    them, or None when the package has no live version or the live version
+    has no files. The caller checks the hash (§12.6 decision 14)."""
+
+    package_id: str
+    status: str
+    paused: bool
+    version: int | None
+    files: Any = None
+    files_sha256: str | None = None
+
+
+async def live_tool_files(db: Any, member: str, package_id: str) -> LiveToolFiles | None:
+    """The live files of the package *package_id* of *member*, or None (§12.6
+    decision 15). A package of another member or of another org, and an App
+    Workshop app, answer None. *db* is a session that the caller opened with
+    ``tenant_session(org)``, with the org of the run binding. *member* is
+    the member of the run binding, never a tool argument (R5)."""
+    row = (await db.execute(text(_LIVE_FILES_SQL), {
+        "m": _member(member), "id": _package_id(package_id)})).first()
+    if row is None:
+        return None
+    files = row[4]
+    if isinstance(files, str | bytes):
+        files = json.loads(files)
+    return LiveToolFiles(
+        package_id=str(row[0]), status=str(row[1]), paused=bool(row[2]),
+        version=None if row[3] is None else int(row[3]), files=files,
+        files_sha256=None if row[5] is None else str(row[5]))
 
 
 # --- the approval for the org (J2, PKG-11b-2) --------------------------------

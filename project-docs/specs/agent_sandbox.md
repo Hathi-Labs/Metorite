@@ -518,7 +518,7 @@ reading.
 | SBX-2 | Built, dark behind `SANDBOX_DOOR_ORGS` (task 3801, merged 2026-11-26, `209884bac`). Migration 503 | `SANDBOX_ROUTES` in `acb_common/app_manifests`. `acb_auth/sandbox_capabilities.py`. `tests/unit/test_sandbox_capability.py` |
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
-| SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 built dark on branch `mt-8f1cf6fa-sbx5b3`, not merged (task 4294). SBX-5b4 and SBX-5c not built. §12.6 holds the spec, the split and the done-when 1 to 35 (tasks 3804, 4231, 4232, 4293 to 4295) | `user_tool_build.py` (the first run and the persist), `packages_store.persist_tool`, `acb_auth/sandbox_door_faults.py` |
+| SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 built dark on branch `mt-6abe26dc-sbx5b4`, not merged (task 4295): `run_tool`, reuse and the injection. SBX-5c not built. §12.6 holds the spec, the split and the done-when 1 to 35 (tasks 3804, 4231, 4232, 4293 to 4295) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.live_tool_files`, `acb_auth/sandbox_door_faults.py` |
 | SBX-6 | Not built | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
 | SBX-7 | Not built | No `sandbox` row in `task_catalog` (`git grep` of the SQL) |
@@ -3650,7 +3650,10 @@ SBX-4b2:
     get the tool. Only the agent `orchestrator`, not delegated, in a pack
     turn, gets it. `build_tool` has its own room under the cap of 110 tools.
     `test_user_tool_injection.py::test_build_tool_reaches_only_the_orchestrator`
-    and `::test_build_tool_has_its_own_room_under_the_cap`.
+    and `::test_build_tool_has_its_own_room_under_the_cap`. (Amended by
+    SBX-5b4, §12.6 decision 15.) The room rule is now done-when 34 of §12.6,
+    `::test_run_and_build_keep_their_places_at_the_cap`, which replaces the
+    second test.
 36b. The card waits `sandbox_approval_timeout_seconds`, and the gap checks
     run again after the approval.
     `test_user_tool_build.py::test_the_card_waits_the_setting_and_checks_again`.
@@ -4542,6 +4545,30 @@ Done-when 23 tests `stored_files`, the hash check that `run_tool` of
 SBX-5b4 calls. The build card no longer says that Metorite saves nothing.
 `sandbox_capabilities.py` and its digest do not change.
 
+SBX-5b3 merged later (`9622a1a2a0`).
+
+SBX-5b4 (task 4295) is built dark on branch `mt-6abe26dc-sbx5b4`, not
+merged (2026-11-30). It adds `run_tool`, `start_run`,
+`packages_store.live_tool_files`, the reuse sentence `SAY_RUN` and the
+count of the two tools in the base. It adds no flag, no route and no
+migration. `sandbox_capabilities.py` and its digest do not change.
+
+- `run_tool` has the gate of `build_tool` and no card. The member
+  approved the scopes on the build card, and `tool.json` holds them.
+- A run persists nothing. So it reads no mark, no 5xx count and no
+  package check. Those gate a persist only (decisions 8, 10, 19 and 20).
+- The run step and the end of `start_run` each revoke the `run` phase.
+- The reuse sentence names `run_tool` only for a package of the member
+  that is not paused or archived, and whose live version has files.
+- With the gate open, the two tools count in the base before the first
+  choice. When the always-on base leaves no two places, neither goes in,
+  because the cap of 110 wins.
+
+Done-when 12 to 15, 24, 34 and 35 pass on the fake broker. The docker half
+of 12 and 14 runs in the `sandbox-docker` job. The R8 half of 24 is
+`test_app_versions_files_r8.py::test_the_run_reads_only_the_live_files_of_the_member`.
+Done-when 25, the demo on the dev stack, is open (task 4230).
+
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
 
@@ -5121,6 +5148,7 @@ GitHub, and a skip there fails it. Done-when 25 runs on the dev stack
 | — | `tests/unit/test_user_tool_registry.py` | Done when 10 of SBX-5b (R8, in `must_run`) |
 | — | `tests/unit/test_studio_packages_store.py` | Done when 21 and 22 of SBX-5b |
 | — | `tests/unit/test_user_tool_injection.py` | Done when 24 and 34 of SBX-5b |
+| SBX-F30 | `tests/unit/test_app_versions_files_r8.py` | The R8 half of done when 24 of SBX-5b: the store read of `run_tool` |
 | — | `tests/unit/test_tool_gap_detection.py` | Done when 35 of SBX-5b |
 
 ---

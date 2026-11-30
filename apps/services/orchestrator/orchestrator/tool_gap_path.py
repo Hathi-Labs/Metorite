@@ -35,7 +35,10 @@ i. The log line :data:`GAP_EVENT`, with no need text.
 j. The fixed sentence of the outcome (:func:`sentence`). The ``no_match``
    sentence holds the id of the new row, so the model can pass it to
    ``build_tool`` (SBX-4b2, task 4049, §12.4 decision 12). No other sentence
-   holds it.
+   holds it. SBX-5b4 (task 4295, §12.6 decision 17): when the reuse pick is
+   a stored tool of the member (:func:`runnable_tool`, read in the session
+   of step h), the sentence is :data:`SAY_RUN`. It names ``run_tool`` and
+   the ``pkg:`` id. Else it is :data:`SAY_REUSE`.
 
 **What the model sees** (decision 8): the need, ids and fixed sentences only.
 No text that a member wrote in a package reaches the decide context or the
@@ -94,6 +97,10 @@ CATEGORY_QUESTION = (
 SAY_EXISTING = "A tool that you hold may do this: {name}. Call it."
 SAY_REUSE = ("A saved AI Studio app of this organization may do this ({ref}). Tell the "
              "member, so they can open it in AI Studio.")
+#: SBX-5b4 (§12.6 decision 17): the reuse sentence of a stored tool, a package
+#: of the member whose live version has files.
+SAY_RUN = ("A saved tool of this member may do this ({ref}). Call run_tool with "
+           "package_id {ref} and the inputs of this request. Do not build a new tool.")
 SAY_COMPOSE = ("AI Studio actions can do this with no new tool: {ids}. Offer the member a "
                "Studio skill or workflow of these actions.")
 SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the member that no "
@@ -287,14 +294,17 @@ def candidates_of(
 
 
 def sentence(decision: Decision, candidates: Sequence[str], rows: Sequence[str], *,
-             gap_id: str) -> str:
+             gap_id: str, runnable: bool = False) -> str:
     """The fixed sentence of the outcome, filled with ids only. Only the
     ``no_match`` sentence holds *gap_id*, the id of the row. A *gap_id* that
-    is not a UUID raises ``ValueError`` there, so no other text gets in."""
+    is not a UUID raises ``ValueError`` there, so no other text gets in.
+    *runnable* says that the picked package is a stored tool of the member
+    (:func:`runnable_tool`), and then the reuse sentence names ``run_tool``."""
     if decision.outcome == "existing":
         return SAY_EXISTING.format(name=decision.name)
     if decision.outcome == "reuse":
-        return SAY_REUSE.format(ref=f"{PKG}{decision.app_id}")
+        ref = f"{PKG}{decision.app_id}"
+        return (SAY_RUN if runnable else SAY_REUSE).format(ref=ref)
     if decision.outcome == "compose":
         return SAY_COMPOSE.format(ids=", ".join(rows[:CANDIDATES_MAX]))
     if decision.outcome == "no_match":
@@ -302,6 +312,21 @@ def sentence(decision: Decision, candidates: Sequence[str], rows: Sequence[str],
     if candidates:
         return SAY_UNSURE.format(ids=", ".join(candidates))
     return SAY_UNSURE_EMPTY
+
+
+async def runnable_tool(db: Any, member: str, app_id: str | None) -> bool:
+    """True when *app_id* is a stored tool that ``run_tool`` can run for
+    *member*: a package of the member, not paused, not archived, whose live
+    version has files (SBX-5b4, §12.6 decisions 15 and 17). It reads in the
+    caller's session, so RLS binds the read. ``run_tool`` checks each rule
+    again, and the hash too, on its call."""
+    from gateway.studio import packages_store
+
+    if not app_id:
+        return False
+    live = await packages_store.live_tool_files(db, member, app_id)
+    return bool(live is not None and live.status != "archived" and not live.paused
+                and live.version is not None and live.files is not None)
 
 
 async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
@@ -348,16 +373,20 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     decision = decide_outcome(pick, packages=[h.app_id for h in hits], tools=tools,
                               composable=bool(rows))
     candidates = candidates_of(decision, hits, tools, rows)
-    # h. The record, in its own session.
+    # h. The record, in its own session. SBX-5b4: for a reuse pick, the same
+    # session reads whether the package is a stored tool of the member.
+    runnable = False
     async with tenant_session() as db:
         gap_id = await gaps_store.record_gap(
             db, member=member, thread_id=thread, run_id=run, need=need, category=category,
             candidates=candidates, answer=decision.answer, outcome=decision.outcome,
             app_id=decision.app_id)
+        if gap_id is not None and decision.outcome == "reuse":
+            runnable = await runnable_tool(db, member, decision.app_id)
     if gap_id is None:
         return None
     # i. The log line: no need text.
     _log.info(GAP_EVENT, org=org, member=member, run=run, category=category,
               answer=decision.answer, outcome=decision.outcome)
     # j. The fixed sentence. Only the no_match sentence holds the gap id.
-    return sentence(decision, candidates, rows, gap_id=gap_id)
+    return sentence(decision, candidates, rows, gap_id=gap_id, runnable=runnable)

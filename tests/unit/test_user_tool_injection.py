@@ -22,6 +22,10 @@ What this proves:
 5. The org, the member, the thread and the run come from the run context
    only. The hook takes the query and the live list, and nothing else.
 
+SBX-4b2 adds the gate of ``build_tool``. SBX-5b4 (task 4295, §12.6
+done-when 24 and 34) adds ``run_tool`` under the same gate, and the count
+of the two tools in the base at the cap.
+
 Mutations (R7), each red here: remove ``_studio_member_open`` from the hook;
 pass the hook while the flag is off (``make_gap_hook`` returns ``gap_hook``
 always).
@@ -303,26 +307,25 @@ async def _run_turn(agents: list[Any], *, agent_name: str = "orchestrator",
     return _names(agents)
 
 
-@pytest.mark.parametrize("off", [
+#: The gate cases of SBX-F7 (§12.4 done-when 29 and 30): open, each switch
+#: off, and each run that is no web pack turn of the orchestrator.
+GATE_CASES: list[Any] = [
     {}, {"maf_coding_scope": ""}, {"maf_coding_scope": f"tools:{OTHER_ORG}"},
     {"maf_coding_scope": f"code_task:{PACK_ORG}"}, {"sandbox_door_orgs": ""},
     {"sandbox_door_orgs": OTHER_ORG}, {"user_tool_find_enabled": False},
     {"sandbox_egress_enabled": False}, {"tool_search_orgs": ""},
     "delegated", "whatsapp", "no_pack", "no_chat", "no_egress",
-], ids=lambda o: o if isinstance(o, str) else ("open" if not o else "-".join(
-    f"{k}={v or 'off'}"[:40] for k, v in o.items())))
-async def test_build_tool_reaches_only_the_gated_run(
-        staging_shape, orchestrator, store, monkeypatch, off) -> None:  # noqa: F811
-    """§12.4 done-when 29 and 30 (SBX-F7, the build half). Only the web pack
-    turn of the orchestrator, with the four switches on for the org of the
-    binding, holds ``build_tool``. A scope with no ``tools:<org>``, or of
-    another org, an org off ``SANDBOX_DOOR_ORGS``, each other switch off, a
-    delegated run, the WhatsApp pack turn of ``_start_pack_turn``, a chat
-    turn with no pack, a run with no chat and a ``no_egress`` run do not get
-    it. Non-vacuity: the open case holds it.
+]
 
-    Mutations: drop one switch from ``_build_tool_withheld``, or add the
-    tool in a read-only (WhatsApp) turn -> red."""
+
+def _gate_id(o: Any) -> str:
+    return o if isinstance(o, str) else ("open" if not o else "-".join(
+        f"{k}={v or 'off'}"[:40] for k, v in o.items()))
+
+
+async def _offered(monkeypatch: Any, orchestrator: list[Any], off: Any) -> list[str]:  # noqa: F811
+    """The names of the orchestrator's own list after the real pack step and
+    injection, for the gate case *off*."""
     _build_on(monkeypatch, **(off if isinstance(off, dict) else {}))
     monkeypatch.setattr(ex, "_verified_run_member", lambda: PACK_MEMBER)
     monkeypatch.setattr(tp, "packs_on", lambda org: EVERY_PACK)
@@ -338,20 +341,32 @@ async def test_build_tool_reaches_only_the_gated_run(
         else:
             monkeypatch.setattr(tp, "packs_on", lambda org: frozenset())
         assert ex._start_pack_turn(**start) is None, "no pack turn, so no build_tool"
-        names = _names(orchestrator)
-        assert "build_tool" not in names
-        return
+        return _names(orchestrator)
     if off == "whatsapp":
         task = ex._start_pack_turn(**start, whatsapp=True)
         assert task is not None, "the WhatsApp pack turn starts"
         task.cancel()
         with pytest.raises((asyncio.CancelledError, Exception)):
             await task
-        names = await _run_turn(orchestrator, read_only=True)
-        assert "build_tool" not in names
-        return
+        return await _run_turn(orchestrator, read_only=True)
     ctx = _run_ctx(no_egress=True) if off == "no_egress" else None
-    names = await _run_turn(orchestrator, run_ctx=ctx)
+    return await _run_turn(orchestrator, run_ctx=ctx)
+
+
+@pytest.mark.parametrize("off", GATE_CASES, ids=_gate_id)
+async def test_build_tool_reaches_only_the_gated_run(
+        staging_shape, orchestrator, store, monkeypatch, off) -> None:  # noqa: F811
+    """§12.4 done-when 29 and 30 (SBX-F7, the build half). Only the web pack
+    turn of the orchestrator, with the four switches on for the org of the
+    binding, holds ``build_tool``. A scope with no ``tools:<org>``, or of
+    another org, an org off ``SANDBOX_DOOR_ORGS``, each other switch off, a
+    delegated run, the WhatsApp pack turn of ``_start_pack_turn``, a chat
+    turn with no pack, a run with no chat and a ``no_egress`` run do not get
+    it. Non-vacuity: the open case holds it.
+
+    Mutations: drop one switch from ``_build_gate_open``, or add the tool
+    in a read-only (WhatsApp) turn -> red."""
+    names = await _offered(monkeypatch, orchestrator, off)
     assert ("build_tool" in names) is (off == {}), (off, sorted(names)[:5])
     if off == {}:
         assert names.count("build_tool") == 1
@@ -388,32 +403,38 @@ async def test_build_tool_reaches_only_the_orchestrator(
     _build_on(monkeypatch)
     assert "build_tool" not in CONFIG["tool_scope"]
     for agent in (None, "orchestrator", "crm-assistant"):
-        assert "build_tool" not in {ti._tool_name(t)
-                                    for t in ti._collect_injectable_platform_tools(agent)}
+        injectable = {ti._tool_name(t) for t in ti._collect_injectable_platform_tools(agent)}
+        assert "build_tool" not in injectable and "run_tool" not in injectable
     names = await _run_turn(orchestrator, agent_name="crm-assistant",
-                            tool_scope=["build_tool", "web_search"])
-    assert "build_tool" not in names
+                            tool_scope=["build_tool", "run_tool", "web_search"])
+    assert "build_tool" not in names and "run_tool" not in names
     with _tenant():
         token = ti._BUILD_ROOM.set(True)
         try:
+            both = {"build_tool", "run_tool"}
             assert ti._build_tool_withheld(
-                "crm-assistant", _run_ctx(), pack_turn=True) == {"build_tool"}
+                "crm-assistant", _run_ctx(), pack_turn=True) == both
             assert ti._build_tool_withheld("orchestrator", _run_ctx(), pack_turn=True) == set()
             assert ti._build_tool_withheld(
-                "orchestrator", _run_ctx(), pack_turn=False) == {"build_tool"}
+                "orchestrator", _run_ctx(), pack_turn=False) == both
         finally:
             ti._BUILD_ROOM.reset(token)
 
 
-async def test_build_tool_has_its_own_room_under_the_cap(
+async def test_run_and_build_keep_their_places_at_the_cap(
         staging_shape, orchestrator, store, monkeypatch) -> None:  # noqa: F811
-    """§12.4 done-when 36a (audit B2). ``build_tool`` takes the place after
-    the packs and ``compute_run``, and no other: the base count never holds
-    it, a base at the cap leaves it out, and a turn with it never sends more
-    than the cap.
+    """SBX-5b done-when 34 (§12.6 decision 15, blocker 11). With the gate
+    open, ``build_tool`` and ``run_tool`` each count one place in the base
+    before the first choice, so at the cap of 110 the turn keeps both and
+    drops the lowest-ranked other tool: the last pack, then
+    ``compute_run``. The base of the agent never holds them, and a turn
+    never sends more than the cap. Only a base of always-on tools with no
+    two places left leaves both out (the cap wins).
 
-    Mutations: count the tool in the base, or set the room before
-    ``compute_run`` takes its place -> red."""
+    Mutations: drop the count of the two from the base, or set the room
+    after ``compute_run`` takes its place (the rule of §12.4), or let one of
+    the two go in alone -> red."""
+    from acb_skills.skill_families import SKILL_FAMILIES
     from orchestrator import sandbox_broker
 
     _build_on(monkeypatch)
@@ -421,19 +442,12 @@ async def test_build_tool_has_its_own_room_under_the_cap(
     base = ti._pack_base_names(orchestrator[0], agent_name="orchestrator",
                                tool_scope=list(CONFIG["tool_scope"]), agent_config=CONFIG,
                                disabled=frozenset())
-    assert "build_tool" not in base
+    assert "build_tool" not in base and "run_tool" not in base
     names = await _run_turn(orchestrator)
-    assert "build_tool" in names
+    assert "build_tool" in names and "run_tool" in names
     loader = 1 if ex._pack_loader_offer(orchestrator[0]) else 0
     finder = 1 if ex._pack_finder(orchestrator[0]) is not None else 0
     assert len(names) + loader + finder <= tp.MAX_REQUEST_TOOLS
-    # A base at the cap leaves no place: the tool goes, and no pack does.
-    monkeypatch.setattr(ti, "_pack_base_count", lambda *a, **k: tp.MAX_REQUEST_TOOLS)
-    fresh = await _fresh_orchestrator(monkeypatch)
-    names = await _run_turn(fresh)
-    assert "build_tool" not in names and ti._BUILD_ROOM.get() is False
-    # One place left: compute_run takes it, and build_tool gets none. Two
-    # places: each gets one. The plan line of the real apply finds the base.
     plans: list[dict[str, Any]] = []
     real_info = ti._log.info
 
@@ -443,26 +457,90 @@ async def test_build_tool_has_its_own_room_under_the_cap(
         real_info(event, **kw)
 
     monkeypatch.setattr(ti._log, "info", keep)
-    from acb_skills.skill_families import SKILL_FAMILIES
-
-    cap, seen = tp.MAX_REQUEST_TOOLS, set()
+    cap, seen, kept_at_cap = tp.MAX_REQUEST_TOOLS, set(), False
     for n in range(cap, 40, -1):
         monkeypatch.setattr(ti, "_pack_base_count", lambda *a, _n=n, **k: _n)
-        names = await _run_turn(await _fresh_orchestrator(monkeypatch))
+        fresh = await _fresh_orchestrator(monkeypatch)
+        names = await _run_turn(fresh)
         plan = plans[-1]
         planned = plan["planned_tools"]
         reserve = max((len(SKILL_FAMILIES[x]["tools"]) for x in plan["offered"]
                        if planned + len(SKILL_FAMILIES[x]["tools"]) <= cap), default=0)
         compute = ti._COMPUTE_ROOM.get()
         build = ti._BUILD_ROOM.get()
+        # The two are in the base of the plan: the base the test set, the
+        # finder, the two, and the load tool when the plan counts it.
+        assert plan["base_tools"] - n - finder in (2, 3), (n, plan)
+        assert build is (planned <= cap), (n, plan)
         assert compute is (planned + reserve + 1 <= cap), (n, plan)
-        assert build is (planned + reserve + int(compute) + 1 <= cap), (n, plan)
-        assert ("build_tool" in names) is build
+        assert ("build_tool" in names) is build and ("run_tool" in names) is build, (n, names)
+        loader = 1 if ex._pack_loader_offer(fresh[0]) else 0
+        sent = len(names) + loader + int(ex._pack_finder(fresh[0]) is not None)
+        if build:
+            assert sent <= cap, (n, sent)
+        # At the cap: both stay, and compute_run (the lowest place) goes.
+        if build and not compute and planned == cap:
+            kept_at_cap = True
         seen.add((compute, build))
-    assert {(True, False), (True, True), (False, False)} <= seen, seen
+    assert kept_at_cap, "no base fills the cap with the two kept"
+    assert {(True, True), (False, True), (False, False)} <= seen, seen
 
 
 async def _fresh_orchestrator(monkeypatch) -> list[Any]:
     from orchestrator.agents import build_orchestrator_agent
 
     return [build_orchestrator_agent(with_history=False)]
+
+
+# ── 7. SBX-5b4: run_tool has the gate of build_tool (§12.6 decision 15) ────
+
+from tests.unit.test_user_tool_build import (  # noqa: E402
+    chat,  # noqa: F401  (a fixture)
+    check_run_refusal,
+    engine,  # noqa: F401  (a fixture)
+    stored_tool,  # noqa: F401  (a fixture)
+)
+
+#: The package cases of done-when 24: each refuses at the call.
+PACKAGE_CASES = ["other_org", "other_member", "paused", "archived", "no_files", "gate_off"]
+
+
+@pytest.fixture
+def gate_world(request: pytest.FixtureRequest) -> Any:
+    """The world of one case: the pack harness for an ``offer`` case, or
+    ``stored_tool`` of ``test_user_tool_build.py`` for a ``call`` case. A
+    sync fixture fetches it, so the context variables of ``chat`` bind and
+    reset in one context."""
+    from types import SimpleNamespace
+
+    kind = request.param
+    if kind == "offer":
+        for name in ("staging_shape", "store"):
+            request.getfixturevalue(name)
+        return SimpleNamespace(kind=kind, orchestrator=request.getfixturevalue("orchestrator"))
+    return SimpleNamespace(kind=kind, w=request.getfixturevalue("stored_tool"))
+
+
+@pytest.mark.parametrize(("gate_world", "case"), [
+    *(pytest.param("offer", off, id=f"offer-{_gate_id(off)}") for off in GATE_CASES),
+    *(pytest.param("call", case, id=f"call-{case}") for case in PACKAGE_CASES),
+], indirect=["gate_world"])
+async def test_run_tool_has_the_gate_of_build_tool(gate_world: Any, monkeypatch, case) -> None:
+    """SBX-5b done-when 24 (§12.6 decision 15). ``run_tool`` is offered only
+    where ``build_tool`` is offered: in each gate case of SBX-F7, the turn
+    holds both or neither, and the open case holds each once. At the call,
+    a package of another org, of another member, a paused one, an archived
+    one or one with no files refuses, and so does a gate that is off at the
+    call. Nothing then acquires, mints or runs. The R8 half of the store
+    read is ``test_app_versions_files_r8.py::test_the_run_reads_only_the_live_files_of_the_member``.
+
+    Mutations: offer ``run_tool`` outside ``_build_tool_withheld``, or drop
+    the paused, the archived or the member check -> red."""
+    if gate_world.kind == "call":
+        await check_run_refusal(gate_world.w, monkeypatch, case)
+        return
+    names = await _offered(monkeypatch, gate_world.orchestrator, case)
+    assert ("run_tool" in names) is ("build_tool" in names) is (case == {}), (
+        case, sorted(names)[:5])
+    if case == {}:
+        assert names.count("run_tool") == 1 and names.count("build_tool") == 1

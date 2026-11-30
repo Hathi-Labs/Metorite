@@ -21,6 +21,8 @@ What this proves, with fakes at each seam (``tests/unit/_tool_gap_fakes.py``):
    holds the gap id, and no other answer holds it. ``set_gap_outcome`` takes
    ``declined`` or ``build_failed`` only, in one guarded UPDATE. A bad id
    runs no statement. The R8 half is ``test_user_tool_registry.py``.
+8. SBX-5b4 (task 4295, §12.6 done-when 35): for a ``pkg:`` pick of a stored
+   tool of the member, the reuse sentence names ``run_tool`` and the id.
 
 Mutations (R7), each red here: map ``compose`` to ``no_match`` in
 ``decide_outcome``; call the hook when ``ranked`` is not empty; drop the
@@ -490,6 +492,60 @@ def test_the_no_match_sentence_takes_a_uuid_only() -> None:
     for decision in (tgp.Decision("unsure", "unsure"), tgp.Decision("compose", "compose"),
                      tgp.Decision("tool", "existing", name="read_note")):
         assert gap not in tgp.sentence(decision, ["tool:x"], ["knowledge.search"], gap_id=gap)
+
+
+# ── SBX-5b4: the reuse sentence of a stored tool (§12.6 decision 17) ──────
+
+
+def _live(**over: Any) -> Any:
+    from gateway.studio.packages_store import LiveToolFiles
+
+    values: dict[str, Any] = {"package_id": PKG, "status": "live", "paused": False,
+                              "version": 1, "files": {"main.py": "x"},
+                              "files_sha256": "a" * 64}
+    values.update(over)
+    return LiveToolFiles(**values)
+
+
+@pytest.mark.parametrize("case", ["stored", "no_files", "no_version", "paused", "archived",
+                                  "other_member", "not_reuse"])
+async def test_reuse_of_a_stored_tool_names_run_tool(monkeypatch, case) -> None:
+    """SBX-5b done-when 35 (§12.6 decision 17). For a ``pkg:`` pick whose
+    package is a stored tool of the member (live, not paused, not archived,
+    and its live version has files), the reuse sentence names ``run_tool``
+    and the ``pkg:`` id, and no word of the need. The read runs in the
+    session of the record (step h), with the member of the run. Each other
+    package keeps ``SAY_REUSE``, and a pick that is not a reuse reads no
+    package.
+
+    Mutations: give ``SAY_RUN`` for a package with no files, or read the
+    package with a member that is not of the run -> red."""
+    stored = {"stored": _live(), "no_files": _live(files=None, files_sha256=None),
+              "no_version": _live(version=None, files=None, files_sha256=None),
+              "paused": _live(paused=True), "archived": _live(status="archived"),
+              "other_member": None, "not_reuse": _live()}[case]
+    pick = "none" if case == "not_reuse" else f"pkg:{PKG}"
+    world = fk.install(monkeypatch, hits=[fk.hit(PKG)],
+                       picks={"answer": (pick, 0.95), "category": ("documents", 0.95)})
+    if stored is not None:
+        world.tool_files[(fk.MEMBER, PKG)] = stored
+    else:
+        world.tool_files[("other@gaps.test", PKG)] = _live()
+    with fk.in_run():
+        told = await tgp.gap_hook(fk.NEED, [])
+    assert told
+    if case == "not_reuse":
+        assert world.tool_reads == []
+        assert "run_tool" not in told
+        return
+    assert world.tool_reads == [(fk.MEMBER, PKG, 1)], "one read, in the record session"
+    assert fk.NEED not in told
+    if case == "stored":
+        assert told == tgp.SAY_RUN.format(ref=f"pkg:{PKG}")
+        assert "run_tool" in told and f"pkg:{PKG}" in told
+    else:
+        assert told == tgp.SAY_REUSE.format(ref=f"pkg:{PKG}")
+        assert "run_tool" not in told
 
 
 class _Db:
