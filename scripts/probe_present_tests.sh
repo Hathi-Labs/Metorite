@@ -72,8 +72,13 @@
 #   - The helper writes NOT_PASSED_NOTE for such ids. auto_revert.py reads it
 #     as it reads the absent notes: the answer is "absent", never "pass".
 #   - Fail closed. When the JSON is not there or does not parse, the helper
-#     exits 3. A green run with no result is not a pass. The plugin writes
-#     the JSON only when it loaded, so a plugin that did not load exits 3.
+#     exits 3. A green run with no result is not a pass.
+#   - The loaded mark. In pytest_configure, the plugin writes the file
+#     $PROBE_OUTCOME_FILE.loaded. When that file is not there after the run,
+#     the plugin did not load, and the helper exits 3 for each exit of
+#     pytest. A -p module that pytest cannot import makes pytest exit 1, and
+#     that 1 is not a fail of a test. Examples: python -E, a wrapper that
+#     clears the env, or a temp dir path with ":" in it.
 #
 # CIV-31g: the probe runs as CI does. The box is not a GitHub runner. On the
 # box, a connect to a CLOSED loopback port hangs, and it is not refused. A test
@@ -226,6 +231,14 @@ _seen = set()
 _deselected = []
 _items = None
 _reports = {}
+
+
+def pytest_configure(config):
+    # The loaded mark: the helper reads an exit of pytest only when it is here.
+    path = os.environ.get("PROBE_OUTCOME_FILE")
+    if path:
+        with open(path + ".loaded", "w", encoding="utf-8") as out:
+            out.write("loaded\n")
 
 
 def pytest_itemcollected(item):
@@ -415,6 +428,12 @@ export PROBE_OUTCOME_FILE="$outcome"
 export PYTHONPATH="${mark_dir}${PYTHONPATH:+:${PYTHONPATH}}"
 in_ns "$mark_dir/run" "$PYTEST_CMD" -p "$PLUGIN_NAME" -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
 check_mark "$mark_dir/run" "$rc"
+# CIV-31h: with no loaded mark, the plugin did not load. Then an exit of 1 is
+# an import error of the plugin, not a fail of a test.
+if [ ! -e "${outcome}.loaded" ]; then
+  note "CANNOT_JUDGE: the pytest plugin of the helper did not load (pytest exit ${rc}). The probe cannot judge this commit."
+  exit 3
+fi
 [ "$rc" -eq 0 ] || exit "$rc"
 
 # CIV-31h: exit 0 is not a pass of each id. Read the result of each one.

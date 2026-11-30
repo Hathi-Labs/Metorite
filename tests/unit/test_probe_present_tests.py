@@ -594,7 +594,21 @@ def test_civ31h_a_green_run_with_no_result_is_cannot_judge(
     )
     assert "1 passed" in got.stdout, got.stdout + got.stderr
     assert got.returncode == 3, got.stdout + got.stderr
-    assert "cannot read the run result" in got.stderr
+    if outcome_mode == "missing":
+        assert "plugin of the helper did not load" in got.stderr
+    else:
+        assert "cannot read the run result" in got.stderr
+
+
+@pytest.mark.parametrize("test_id", ["test_a.py::test_ok", "test_a.py::test_bad"])
+def test_civ31h_a_plugin_that_does_not_load_is_cannot_judge(tmp_path: Path, test_id: str) -> None:
+    """The diff-review of PR 3194. python -E drops PYTHONPATH, so pytest cannot
+    import the plugin, and it exits 1. That 1 is no fail of a test. With no
+    loaded mark, the helper exits 3, for a pass and for a fail."""
+    root = tree(tmp_path, {"test_a.py": PASSING + "\n\ndef test_bad():\n    assert False\n"})
+    got = probe(tmp_path, root, test_id, PROBE_PYTEST_CMD='"$PY" -E -m pytest')
+    assert got.returncode == 3, got.stdout + got.stderr
+    assert "plugin of the helper did not load" in got.stderr
 
 
 def test_civ31h_no_python_to_read_the_result_is_cannot_judge(tmp_path: Path) -> None:

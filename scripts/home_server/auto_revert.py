@@ -2530,22 +2530,25 @@ def decide(cfg: Config, ledger: Ledger, result: dict[str, Any], rep: Report) -> 
             f"vacuous={'yes' if case.vacuous else 'no'} "
             f"task_id={case.task_id or case.task_why} Task: {case.task_ref}.",
         )
-        # CIV-31h: `on` posts the comment only after the hand-over, and only a
-        # verified revert PR gets one (open_revert). So dry prints it only then.
+        # CIV-31h: `on` posts the comment only after the hand-over, only for a
+        # verified revert PR, and only on a culprit PR (open_revert). So dry
+        # prints it only then.
         verified = verify_line(case).startswith("VERIFY: PASS")
         if not verified:
             rep.fact(
                 "`on` would post no comment on the culprit's PR: the revert PR is not "
                 "verified, so `on` stops before the hand-over, and a person acts."
             )
+        elif not case.pr:
+            rep.fact("`on` would post no comment: the culprit has no PR.")
         rep.block(
             "The PR that `on` would open",
             f'Branch: {case.branch}\n\nTitle: Revert "{case.subject}"\n\n{pr_body(case)}',
         )
-        if verified:
+        if verified and case.pr:
             rep.block(
                 "The comment that `on` would post",
-                f"On PR {case.pr or 'none'}:\n\n{pr_comment(case, '(the new PR)')}",
+                f"On PR {case.pr}:\n\n{pr_comment(case, '(the new PR)')}",
             )
         rep.block("The task that `on` opens again after the merge", reopen_preview(cfg, case))
         return f"WOULD REVERT {case.culprit[:12]} (dry: nothing written to GitHub or main)."

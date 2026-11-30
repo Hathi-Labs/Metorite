@@ -765,7 +765,7 @@ owner has not installed the timer.
 - `scripts/home_server/systemd/metorite-bisect-poll.{service,timer}` are unit
   files. Nobody installed them.
 - Fence: `tests/unit/test_bisect_main.py` (22 tests, a fixture repo and a
-  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (38 tests).
+  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (40 tests).
   The second file holds the absent rule, the rule for each file, the CR and
   the exact match. It also holds one bisect with the default probe, the
   private network, and the run result of CIV-31h.
@@ -1515,7 +1515,8 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
   - **dry and the comment** (CIV-31h). `on` comments on the culprit's PR only
     after the hand-over, and a vacuous case gets no hand-over. So the dry
     report prints "The comment that `on` would post" only when the verify
-    line starts with `VERIFY: PASS`. Else it says that `on` posts no comment.
+    line starts with `VERIFY: PASS` and the culprit has a PR. Else it says
+    that `on` posts no comment, and why.
   - **The run record** (CIV-31h). The helper writes a small pytest plugin in
     its temp dir, and the run loads it with `-p`. The temp dir belongs to the
     real user, so the plugin loads in the private network. The module name
@@ -1538,7 +1539,14 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     has no report and is no pass. A test that a class takes from a base
     class in another file has the node id of the class. So the id of the
     file owns it.
-  - **The limits that stay** (CIV-31h):
+  - **The loaded mark** (CIV-31h). In `pytest_configure`, the plugin writes a
+    mark file beside its record. When the mark is not there after the run,
+    the plugin did not load. Then the helper exits 3 for each exit of pytest.
+    pytest exits 1 when it cannot import a `-p` module, and that 1 is not a
+    fail of a test. `python -E`, a wrapper that clears the env, and a temp
+    dir path with `:` are such cases. Before this mark, the helper passed the
+    1 on as `fail`. Then a recheck of an open revert PR read "main is still
+    red" after a fix landed.
     - An id whose file is not in the tree is `absent` with no pytest run,
       also when the conftest does not load.
     - An id that the `-m` filter deselects is `absent` when its file gives

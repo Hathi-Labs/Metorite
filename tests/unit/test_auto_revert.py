@@ -2961,6 +2961,23 @@ def test_civ31h_a_skipped_test_on_the_parent_is_no_proof(tmp_path: Path, mode: s
     box.assert_clean()
 
 
+def test_civ31h_dry_shows_no_comment_when_the_culprit_has_no_pr(box: Box) -> None:
+    """The diff-review of PR 3194. `on` comments only on a culprit PR. With no
+    PR, dry printed "On PR none". Now it prints no comment block, and says why."""
+    box.result(line=f"FIRST_BAD {box.sha[104]} change number 104 PR=none")
+    got = box.run("dry")
+    assert got.returncode == 0, got.stderr
+    lines = box.lines()
+    assert len(lines) == 1 and " WOULD-REVERT " in lines[0], lines
+    assert "pr=none" in lines[0]
+    report = box.report()
+    assert "VERIFY: PASS" in report
+    assert "The comment that `on` would post" not in report and "On PR none" not in report
+    assert "`on` would post no comment: the culprit has no PR." in report
+    assert box.gh_writes() == []
+    box.assert_clean()
+
+
 def test_civ31h_the_revert_message_states_only_what_was_proven() -> None:
     """P3: build_and_prove makes the revert commit before the proof runs on it.
     So the message never says that the failed tests pass on the revert tree.
