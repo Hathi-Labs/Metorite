@@ -63,9 +63,9 @@ HOLDOUT: tuple[Server, ...] = (
         tools=(
             Tool("catalog", {
                 "Visits": [{"visit_id": 1}],
-                "Sales-Orders": [{"visit_id": 2}],
-                "cf_9001": [{"visit_id": 3}],
-                "d20240115": [{"visit_id": 4}]}),
+                "Care-Plans": [{"visit_id": 2}],
+                "ward_7302": [{"visit_id": 3}],
+                "n20250907": [{"visit_id": 4}]}),
             Tool("open_section", required={"section": "string"},
                  by_key={"Visits": {"rows": [{"visit_id": 5,
                                               "guest": "Pemberquist Sealed Guest"}]}}),
@@ -76,14 +76,14 @@ HOLDOUT: tuple[Server, ...] = (
             SAVED,
             entities={
                 "Visits": ("visit_id:integer", "guest:string"),
-                "Sales_Orders": ("visit_id:integer",),
-                "cf_9_0_0_1": ("visit_id:integer",)},
-            # The key ``d20240115``.
+                "Care_Plans": ("visit_id:integer",),
+                "ward_7_3_0_2": ("visit_id:integer",)},
+            # The key ``n20250907``.
             left_out=1,
             forbidden=("export.all",),
             fills=("Visits",),
         ),
-        planted=("Pemberquist Sealed Guest", "20240115"),
+        planted=("Pemberquist Sealed Guest", "20250907"),
     ),
     Server(
         id="ho-payroll-heavy",
@@ -136,13 +136,13 @@ HOLDOUT: tuple[Server, ...] = (
     Server(
         id="ho-depot-plan",
         tags=TAGS,
-        covers=("plan_over_20", "keyed_read", "int64_column"),
+        covers=("plan_over_20", "keyed_read"),
         tools=(
             *(_bay(c) for c in _BAYS),
             Tool("zones", form=STRUCTURED, data={
                 "North": [{"zone_id": 1}], "South": [{"zone_id": 2}], "West": [{"zone_id": 3}]}),
             Tool("zone_rows", required={"zone": "string"}, by_key={
-                name: {"columns": [{"name": "Custom_Field_10", "type": "int64"}],
+                name: {"columns": [{"name": "Shelf_Mark_42", "type": "uint32"}],
                        "rows": [[5]]}
                 for name in ("North", "South", "West")}),
         ),
@@ -150,7 +150,7 @@ HOLDOUT: tuple[Server, ...] = (
             SAVED,
             entities={
                 **{f"bay_{c}": ("slot:integer", "keeper:string") for c in _BAYS},
-                "North": ("zone_id:integer", "Custom_Field_1_0:integer"),
+                "North": ("zone_id:integer", "Shelf_Mark_4_2:integer"),
                 "South": ("zone_id:integer",),
                 "West": ("zone_id:integer",)},
             left_out=2,

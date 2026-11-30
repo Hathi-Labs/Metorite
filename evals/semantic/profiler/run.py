@@ -8,14 +8,26 @@
 ``X.holdout.json`` through ``splits.save``. ``--compare`` reads two such pairs
 with ``compare.compare``. ``--check`` imports no gateway code and runs no
 profile.
+
+**The seal.** A server is held out when its id is in ``servers_holdout.py``,
+whatever its tags say. A held-out server shows as its position only. Its run
+writes no print, log or warning. A fault of its run becomes
+:class:`HeldOutFailure`, which holds the type of the error and the position. A
+fault of a tune run keeps its full detail.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+import io
+import logging
+import warnings
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
+
+from structlog.testing import capture_logs
 
 from evals.one_assistant_measure import compare, splits
 from evals.semantic.profiler import checks
@@ -28,6 +40,26 @@ REPEATS = 2
 
 EXIT_PASS, EXIT_FAIL, EXIT_NO_GO = 0, 1, 2
 
+#: What a line says in place of the id of a held-out server.
+HELD = "held-out server"
+
+
+class HeldOutFailure(RuntimeError):
+    """A run on a held-out server failed. The text holds the position of the
+    server and the type of the error only."""
+
+
+def held_position(server: checks.Server) -> int | None:
+    """The position of *server* in the held-out module, from 1, or None for a
+    tune server. The id decides, never a tag."""
+    return next((n for n, held in enumerate(HOLDOUT, start=1) if held.id == server.id), None)
+
+
+def label(server: checks.Server) -> str:
+    """The name of *server* in a line: its id, or its held-out position."""
+    position = held_position(server)
+    return server.id if position is None else f"{HELD} #{position}"
+
 
 def problems() -> list[str]:
     """Each fault of the two server sets, one line each. A held-out server has
@@ -37,7 +69,7 @@ def problems() -> list[str]:
         splits.check_unique_ids(every)
     except ValueError:
         return ["a server id is used by two servers"]
-    return [message if server is None else f"{splits.label(server)}: {message}"
+    return [message if server is None else f"{label(server)}: {message}"
             for server, message in checks.check_set(SERVERS, HOLDOUT)]
 
 
@@ -50,39 +82,81 @@ def check() -> int:
     print(f"server sets whole: {len(SERVERS)} tune, {len(HOLDOUT)} held-out, "
           f"{len(checks.RULES)} rules covered")
     for server in (*SERVERS, *HOLDOUT):
-        print(f"  {splits.label(server)}: {len(server.tools)} tools")
+        detail = f"{len(server.tools)} tools" if held_position(server) is None else "whole"
+        print(f"  {label(server)}: {detail}")
     return EXIT_PASS
 
 
-def replay(repeats: int = REPEATS) -> tuple[dict[str, Any], list[Any]]:
-    """``(results, profiles)`` of *repeats* runs of each server. Each profile
-    is the ``Profile`` of one run. It raises ``NetworkReached`` when a run
-    reached a network or a model, so no result of such a run is written."""
+@contextmanager
+def _muted() -> Iterator[None]:
+    """No print, log or warning of the block reaches a console or a report."""
+    before = logging.root.manager.disable
+    sink = io.StringIO()
+    with redirect_stdout(sink), redirect_stderr(sink), warnings.catch_warnings(), capture_logs():
+        warnings.simplefilter("ignore")
+        logging.disable(logging.CRITICAL)
+        try:
+            yield
+        finally:
+            logging.disable(before)
+
+
+def _run_one(server: checks.Server) -> tuple[Any, Any, dict[str, bool]]:
     from evals.semantic.profiler import world
 
+    with world.open_world(server) as seen:
+        out = seen.profile()
+    breaches = seen.breaches(out)
+    if breaches:
+        raise world.NetworkReached(", ".join(breaches))
+    return out, seen, checks.check_run(server, out.outcome, out.left_out, seen.calls, seen.bodies)
+
+
+def observe(server: checks.Server) -> tuple[Any, Any, dict[str, bool]]:
+    """``(profile, world, checks)`` of one run on *server*. It raises
+    ``NetworkReached`` for a tune run that reached a network or a model. Each
+    fault of a held-out run raises :class:`HeldOutFailure`."""
+    # The import logs. It runs before the mute, and it reads no server.
+    from evals.semantic.profiler import world  # noqa: F401
+
+    position = held_position(server)
+    if position is None:
+        return _run_one(server)
+    try:
+        with _muted():
+            return _run_one(server)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:  # the message can hold a held-out value
+        kind = type(exc).__name__
+    # Outside the ``except`` block, so the new error keeps no trace of the old.
+    raise HeldOutFailure(f"{HELD} #{position} raised {kind}")
+
+
+def replay(repeats: int = REPEATS) -> tuple[dict[str, Any], list[tuple[int, str | None]]]:
+    """``(results, sent)`` of *repeats* runs of each server. *sent* holds the
+    ``requests`` and the ``decide`` reason of the ``Profile`` of each run. It
+    raises ``NetworkReached`` or :class:`HeldOutFailure`, so no result of a
+    failed run is written."""
     rows: list[dict[str, Any]] = []
-    profiles: list[Any] = []
+    sent: list[tuple[int, str | None]] = []
     for repeat in range(1, repeats + 1):
         for server in (*SERVERS, *HOLDOUT):
-            with world.open_world(server) as seen:
-                out = seen.profile()
-            breaches = seen.breaches(out)
-            if breaches:
-                raise world.NetworkReached(", ".join(breaches))
-            profiles.append(out)
+            out, _seen, results = observe(server)
+            sent.append((out.requests, out.decide))
             rows.append({
                 "scenario": server.id,
-                "split": splits.split_of(server),
+                # The module of the server decides the split, never its tags.
+                "split": splits.TUNE if held_position(server) is None else splits.HOLDOUT,
                 "tags": list(server.tags),
                 "arm": ARM,
                 "repeat": repeat,
                 "turn": 1,
-                "checks": checks.check_run(server, out.outcome, out.left_out, seen.calls,
-                                           seen.bodies),
+                "checks": results,
             })
     # The header holds no id, no hash and no date: ``seal`` copies it to the
     # public file.
-    return {"eval": "profiler_scripted", "repeats": repeats, "rows": rows}, profiles
+    return {"eval": "profiler_scripted", "repeats": repeats, "rows": rows}, sent
 
 
 def _report(rows: list[dict[str, Any]]) -> bool:
@@ -93,8 +167,8 @@ def _report(rows: list[dict[str, Any]]) -> bool:
         mine = [r for r in rows if r["scenario"] == server.id]
         total = sum(len(r["checks"]) for r in mine)
         failed = [name for r in mine for name, ok in r["checks"].items() if not ok]
-        line = f"{splits.label(server)}: {total - len(failed)} of {total} checks pass"
-        if failed and splits.split_of(server) == splits.TUNE:
+        line = f"{label(server)}: {total - len(failed)} of {total} checks pass"
+        if failed and held_position(server) is None:
             line += f" (fails: {', '.join(sorted(set(failed)))})"
         print(line)
         passed_all = passed_all and not failed
@@ -109,8 +183,8 @@ def scripted(out: Path) -> int:
     from evals.semantic.profiler.world import NetworkReached
 
     try:
-        data, _profiles = replay()
-    except NetworkReached as exc:
+        data, _sent = replay()
+    except (NetworkReached, HeldOutFailure) as exc:
         print(f"NO-GO: {exc}")
         return EXIT_NO_GO
     out.parent.mkdir(parents=True, exist_ok=True)

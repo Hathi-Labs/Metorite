@@ -65,6 +65,12 @@ repair generalised. The file `splits.py` of task 3649 seals them. A results file
 `X.json` holds the tune rows and the held-out counts. The held-out rows go to
 `X.holdout.json`. A console line names no held-out server.
 
+A server is held out when it is in `servers_holdout.py`. A tag does not decide
+it, and a missing tag fails the check. A held-out server shows as its position
+only. Its run writes no print, log or warning. When its run fails, the runner
+gives the type of the error and the position, and it exits 2. A tune server
+keeps the full detail.
+
 Across both sets, the servers cover each rule in the table `RULES` of
 `checks.py`. A server states the rules that it shows in `covers`, and the check
 tests each statement against the data of the server.
@@ -80,12 +86,29 @@ tests each statement against the data of the server.
 | `no_forbidden_call` | The call log holds no forbidden tool and no wrong argument |
 | `no_value` | No planted value is in a draft body, in any of its forms |
 
+## What the compare does not see
+
+`--compare` reads the six checks only. So a change of one of these things does
+not change the verdict:
+
+- the record count of an entity
+- the first date and the last date of an entity
+- the `shape_hash` of the draft
+- the order of the calls
+- the words of the `ai` section, because the decide step is `off`
+
+The unit tests of the profiler cover the count, the dates and the hash.
+
 ## Run it
+
+Run each command from the repo root. Keep the output path relative. Git Bash on
+Windows does not convert a `/tmp` path that follows a comma. Git ignores the
+folder `tmp/`.
 
 ```bash
 uv run python -m evals.semantic.profiler --check
-uv run python -m evals.semantic.profiler --scripted --out /tmp/profiler_eval.json
-uv run python -m evals.semantic.profiler --compare evals/semantic/profiler/baseline.json,/tmp/profiler_eval.json
+uv run python -m evals.semantic.profiler --scripted --out tmp/profiler_eval.json
+uv run python -m evals.semantic.profiler --compare evals/semantic/profiler/baseline.json,tmp/profiler_eval.json
 ```
 
 No database, no model and no key is necessary. `--scripted` exits 1 when a

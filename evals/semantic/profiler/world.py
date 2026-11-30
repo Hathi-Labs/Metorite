@@ -150,7 +150,7 @@ def _approvals(server: Server) -> dict[tuple[str, str], str]:
     return out
 
 
-@dataclass
+@dataclass(repr=False)
 class World:
     """What one run did on the fake seams."""
 

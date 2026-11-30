@@ -1044,8 +1044,9 @@ does not change the shape. `save_draft` takes it, because `_HASH` allows 16 to
 
 So an unchanged shape gives the same hash. `profile` reads
 `semantic_model.read_approved`, and it saves no draft when the approved
-`shape_hash` is the same. SEM-13c owns a repeated draft of a shape that nobody
-approved yet. Fences in `test_connection_profiler.py`:
+`shape_hash` is the same. SEM-13e or SEM-15 owns a repeated draft of a shape
+that nobody approved yet (the SEM-13e row of §10.2). Fences in
+`test_connection_profiler.py`:
 `test_the_same_shape_gives_the_same_hash` (other values and counts),
 `test_a_changed_shape_gives_a_new_hash` and
 `test_an_approved_shape_with_the_same_hash_saves_no_draft`.
@@ -1580,7 +1581,7 @@ each new run, within the 40 requests of one day.
 - One run asks about the first 12 entities of the body order only. The
   next run asks about the same entities again.
 - `shadow` logs counts and request ids only, and writes no answer. So a
-  run in `shadow` gives little to judge. SEM-13c, or the review of the
+  run in `shadow` gives little to judge. SEM-13e, or the review of the
   flip, must plan for that.
 
 **The code anchors (verified against the branch of SEM-13a at `c79cd1a33`,

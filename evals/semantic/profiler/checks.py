@@ -46,7 +46,7 @@ APPROVED, UNAPPROVED, CHANGED = "approved", "unapproved", "changed"
 TEXT, STRUCTURED, BLOB = "text", "structured", "blob"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Tool:
     """One tool of a synthetic server.
 
@@ -66,7 +66,7 @@ class Tool:
     schema_default: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Expect:
     """What one run of the profiler must give.
 
@@ -82,7 +82,7 @@ class Expect:
     fills: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Server:
     """One synthetic MCP server. ``splits.py`` reads ``id`` and ``tags``.
 
@@ -96,6 +96,11 @@ class Server:
     planted: tuple[str, ...]
     covers: tuple[str, ...] = ()
     always_confirm: bool = False
+
+    def __repr__(self) -> str:
+        # A failed test prints the repr of its arguments. It must not print a
+        # word of a held-out server, so no server prints one.
+        return "<Server>"
 
 
 # ── The checks of one run ───────────────────────────────────────────────────
@@ -250,7 +255,7 @@ RULES: Mapping[str, Callable[[Server], bool]] = {
 
 def _server_problems(server: Server) -> list[str]:
     """The faults of one server. A message holds a rule or a count only, never
-    a word of the server, so a held-out message leaks nothing."""
+    a word of the server."""
     out: list[str] = []
     found = refuse_real(asdict(server))
     if found:
@@ -288,26 +293,34 @@ def _server_problems(server: Server) -> list[str]:
 
 def check_set(tune: Sequence[Server], holdout: Sequence[Server]) -> list[tuple[Server | None, str]]:
     """``(server, message)`` of each fault of the two sets. A fault of a whole
-    set has no server."""
+    set has no server. The set of a server comes from the argument that holds
+    it, never from its tags. A held-out server gives one message with a count
+    or with the type of an error, and nothing else."""
     out: list[tuple[Server | None, str]] = []
     if len(tune) < MIN_TUNE:
         out.append((None, f"{len(tune)} tune servers, fewer than {MIN_TUNE}"))
     if len(holdout) < MIN_HOLDOUT:
         out.append((None, f"{len(holdout)} held-out servers, fewer than {MIN_HOLDOUT}"))
-    for server in tune:
-        if HOLDOUT_TAG in server.tags or T_TAG not in server.tags:
-            out.append((server, f"a tune server has the tag {T_TAG!r} and no held-out tag"))
-    for server in holdout:
-        if HOLDOUT_TAG not in server.tags or T_TAG in server.tags:
-            out.append((server, f"a held-out server has the tag {HOLDOUT_TAG!r} only"))
     every = [*tune, *holdout]
-    for held in holdout:
-        if any(held.id in other.id for other in every if other is not held):
-            out.append((held, "the id of a held-out server is a part of another id"))
     covered = {rule for server in every for rule in server.covers}
     for rule in RULES:
         if rule not in covered:
             out.append((None, f"no server covers the rule {rule!r}"))
-    for server in every:
+    for server in tune:
+        if HOLDOUT_TAG in server.tags or T_TAG not in server.tags:
+            out.append((server, f"a tune server has the tag {T_TAG!r} and no held-out tag"))
         out.extend((server, message) for message in _server_problems(server))
+    for held in holdout:
+        out.extend((held, message) for message in _held_problems(held, every))
     return out
+
+
+def _held_problems(held: Server, every: Sequence[Server]) -> list[str]:
+    """At most one message for a held-out server, with no word of the server."""
+    try:
+        faults = len(_server_problems(held))
+        faults += HOLDOUT_TAG not in held.tags or T_TAG in held.tags
+        faults += any(held.id in other.id for other in every if other is not held)
+    except Exception as exc:  # the message of the error can hold a value
+        return [f"the check raised {type(exc).__name__}"]
+    return [f"faults: {faults}"] if faults else []
