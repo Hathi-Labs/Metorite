@@ -1322,19 +1322,17 @@ _STUDIO_VIEWS_RULES = """STUDIO VIEW TOOL. You hold studio_view_manage, the tool
 - Never name a tool to the member. Say what it does in product words.
 """
 
-#: The words of the ``studio-views`` pack (STU-AF10b-3). Each names a view and an
-#: act on it, or a view of a Studio app. A bare "view" or "share" is out: a record,
-#: a task and a file use them too. "saved view" is out: the Projects pack
-#: ``projects-structure`` owns it.
+#: The words of the ``studio-views`` pack (STU-AF10b-3). Each puts a Studio word
+#: beside the view word. A bare "view" or "share" is out: a record, a task and a
+#: file use them too. An act on "the view" alone is out too (task 4393): "delete
+#: the view Overdue" and "save this view of my calendar" are of other apps.
+#: "saved view" is out: the Projects pack ``projects-structure`` owns it.
 _STUDIO_VIEWS_WORDS = (
-    "studio view", "studio views", "view of my studio app", "views of my studio app",
+    "studio view", "studio views", "studio app view", "studio app views",
+    "view of my studio app", "views of my studio app",
     "view of the studio app", "views of the studio app",
-    "save this view", "save the view", "save a view", "save my view",
-    "share this view", "share the view", "share my view",
-    "unshare the view", "unshare this view", "unshare my view",
-    "delete this view", "delete the view", "delete my view",
-    "rename the view", "rename this view", "rename my view",
-    "make the view private", "make this view private", "make my view private",
+    "view in my studio app", "views in my studio app",
+    "view in the studio app", "views in the studio app",
 )
 
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of
