@@ -412,6 +412,11 @@ const WRITE: readonly string[] = [
   "crm_answer_setup_question",
   "crm_dismiss_question",
   "crm_accept_best_guesses",
+  // WS-CRM P-3e (task 3955): the Undo of a dismissal, the clear of a pick and a
+  // change of an answer in use.
+  "crm_undo_dismissal",
+  "crm_clear_my_question_pick",
+  "crm_change_setup_answer",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

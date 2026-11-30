@@ -141,6 +141,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "GITHUB_COPILOT_TOKEN",
     # Runtime settings of the deployment.
     "LOG_LEVEL", "LOG", "LLM_USAGE_AUDIT", "PROJECTS_IMPORT",
+    # AROH-3 (task 4240): the brand of the whole deployment. Only the
+    # operator sets it, at build time for the Next apps.
+    "BRAND",
     "AGENTS_CLONE_DIR", "GITHUB_INSTALLATION_ID", "GITHUB_ORG",
     "GITHUB_BOT_NAME", "GITHUB_BOT_EMAIL", "GITHUB_PAT",
     # H-363: the read credential of the agent clones. Only the operator sets it.
@@ -358,6 +361,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sweep for an org. A tenant must not open it for another org, so only the
     # operator writes it.
     "GRAPH_KEYS_ORGS",
+    # WS-KG KG-23a: GRAPH_REVIEW_ORGS opens the graph review routes, which
+    # confirm and remove the links of an org. A tenant must not open it for
+    # another org, so only the operator writes it.
+    "GRAPH_REVIEW_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
@@ -693,6 +700,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-MDC CC-5a: FOCUS_LOG_ORGS opens the focus-session log for an org,
     # so a tenant that set it could open the log for every org on the box.
     "FOCUS_LOG_",
+    # SF-1 (task 4307): TASK_VECTORS_ORGS opens the task embeddings for an org,
+    # so a tenant that set it could open them for every org on the box.
+    "TASK_VECTORS_",
     # WS-OB GD-5a: GUIDE_ORGS opens the tour's entries for an org, so a
     # tenant that set it could open them for every org on the box.
     "GUIDE_",

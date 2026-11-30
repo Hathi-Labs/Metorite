@@ -41,9 +41,10 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import { captureToast, namedTimeToday, skippedTimeReason, type NamedTime } from "./captureTime";
 import { runReminderAct } from "./reminderOpen";
+import { productName } from "@/lib/brand";
 
 const TOAST_KEY = "my-day-capture";
-const LOAD_FAILED = "Metorite could not load your Inbox. Try again.";
+const LOAD_FAILED = `${productName()} could not load your Inbox. Try again.`;
 
 let loading: Promise<void> | null = null;
 /** Load the task store once. A demo store (no gateway) writes nothing, so it fails loudly. */
@@ -160,7 +161,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
         timeout: 8000,
       });
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "Metorite could not file it. Try again.");
+      setError(err instanceof Error && err.message ? err.message : `${productName()} could not file it. Try again.`);
     } finally {
       setBusy(false);
     }

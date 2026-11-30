@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The client of the skill routes (STU-F2b). One thin layer over
  * `/api/studio/*`, the BFF proxy of the gateway `/studio` routes of F2a.
@@ -160,7 +162,7 @@ export function listCatalogActions(): Promise<Reply<{ actions: CatalogAction[] }
  */
 export const SKILLS_OFF_COPY = {
   message: "Skills are not open for your organization yet.",
-  hint: "Metorite turns them on for your organization soon. Your apps and workflows work as before.",
+  hint: `${productName()} turns them on for your organization soon. Your apps and workflows work as before.`,
 } as const;
 
 export type SkillsView =

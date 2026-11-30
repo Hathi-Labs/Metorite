@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The project tree of an agent grant, as pure decisions (WS-55 EA-17b).
  *
@@ -337,13 +339,13 @@ export function projectsProblem(
   extraLeftOut = 0,
 ): string | null {
   if (mode === "all") return null;
-  if (!tree) return "Metorite has not listed your projects yet.";
+  if (!tree) return `${productName()} has not listed your projects yet.`;
   if (tree.nodes.length === 0 && tree.truncated) {
     return TOO_LONG_NOTICE;
   }
   if (selectedCount(tree, sel) === 0) return "Pick one project or more, or choose All my projects.";
   if (sel.pins.length + personalPins > MAX_MARKS || sel.leftOut.length + extraLeftOut > MAX_MARKS) {
-    return `Metorite takes at most ${MAX_MARKS} picks and ${MAX_MARKS} left-out projects. Your personal projects count as picks. Tick a parent to cover more.`;
+    return `${productName()} takes at most ${MAX_MARKS} picks and ${MAX_MARKS} left-out projects. Your personal projects count as picks. Tick a parent to cover more.`;
   }
   return null;
 }
