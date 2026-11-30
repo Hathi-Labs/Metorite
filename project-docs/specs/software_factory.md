@@ -8,6 +8,9 @@ SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
 of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 
+SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
+`GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
+
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
 half of SF-10 (task 4318) is BUILT (§5.3). Nothing else in §3 to §8 is built.
 
@@ -823,18 +826,177 @@ credential.
 
 ### 4.2 Issues in (SF-7, task 4314)
 
-The existing webhook receiver takes the `issues` events of a repo that an
-admin opted in. The events and what each one does:
-- **opened:** `capture_intake` with `source=github` and
-  `source_ref=<repo>#<number>`, then the F1 verdict
-- **edited:** the task text updates, and the vector with it
-- **reopened:** the task reopens
-- **closed on GitHub with no fix:** a note on the task. Metorite stays the
-  plan of record, so the status does not change.
+**Status: BUILT (task 4314), backend only, dark.** The record is below the
+verify command. The repo list screen, the project picker, the Issues filter and
+the link write are SF-7a (§4.2.1). No verdict code exists (SF-3, SF-3b).
 
-The org comes from the installation, never from the payload. The 10-minute
-reconcile also reads the open issues of an opted-in repo, so a missed webhook
-heals.
+**Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
+`GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
+After GH-8, the opt-in of one repo is the only switch for its issues.
+
+The existing webhook receiver takes the `issues` events of a repo that an
+admin opted in. The org comes from the installation, never from the payload.
+metorite-78 took the design decisions below on 2026-11-29 (task 4314).
+
+**The data** (one expand-only migration, FORCE RLS on both tables):
+
+- `pm_github_repos`: one row for each repo of an org. It holds the ids of the
+  installation and of the repo, and the full name. It holds the opt-in, with
+  its time and admin. It holds the intake project, the linked project (§4.2.1)
+  and the reconcile cursor. A repo id is unique in an org. The key of a repo is
+  its id, so a rename keeps the row.
+- `pm_github_repos.writeback_enabled` is the second opt-in of SF-8 (task
+  4315). SF-7 adds the column, and it does not read or write it.
+- `pm_github_issues`: one row for each issue, unique on org, repo id and issue
+  number. It holds the task id, the last GitHub `updated_at`, the last state
+  and the hashes of the last text. A deleted task keeps the row, so Metorite
+  never creates it again.
+- The database refuses a project id or a task id of another org.
+
+**The opt-in.** An admin with `integrations:manage` turns on a repo that the
+installation lists. The admin picks the intake project. The admin must be able
+to open it, and it must hold tasks. It cannot be personal, archived or sealed.
+
+The list offers the linked project first, then each project with a Ticket type
+(`ticket_queues.md` §3.1). Metorite adds no second queue concept. Each person
+who can open the intake project can read the issue text.
+
+**One door.** The webhook and `POST /projects/intake` call one capture core in
+`intake.py`. The webhook acts as `system:github`. The wrapper holds
+`source=github` and `source_ref=<repo>#<number>`. A request cannot send
+`source=github`. `pm_tasks.source` stays unset.
+
+**The events:**
+
+| Event | Effect |
+|---|---|
+| opened | One task in triage in the intake project. The `pm_github_issues` row dedupes a replay and a concurrent reconcile |
+| edited | The task text updates while the task is in triage and no person edited it. Otherwise one note says that the issue changed, with its link and no issue text |
+| reopened | A done task moves to the default open status. Any other task gets a note |
+| closed | One note. The status does not change, because Metorite is the plan of record |
+| labeled, unlabeled | The type follows the labels while the task is in triage and no person set the type |
+
+- **Type.** A new issue takes the Bug type of the project when one exists. An
+  issue with an `enhancement` or `feature` label takes no type (SF-24). So SF-1
+  gives a Bug issue a vector.
+- **Payer.** The vector job of a GitHub task can bill the admin who opted in
+  the repo, after the creator and the assignees.
+- **Limits.** The title holds 500 characters and the body 20,000. One repo
+  makes at most 100 new tasks in 24 hours. The reconcile takes the rest later.
+- **Order.** An event older than the stored `updated_at` changes nothing. So a
+  replay changes nothing, also when Redis is down.
+- **Events out.** Only a new task emits `pm.intake.captured`, after the commit.
+  The event holds the ids and the source, and no issue text.
+- **Not an error.** An intake project that cannot take a task makes the
+  handler skip the issue with a log line. It does not answer 500.
+
+**The reconcile.** Each tick reads the issues of an opted-in repo that changed
+after the cursor. It creates a task only for an open issue that GitHub created
+after the opt-in time. It skips pull requests. It holds no database session
+during a GitHub call, and it stops on a rate limit.
+
+**The verdict.** SF-7 builds no verdict. SF-3b enqueues it on capture.
+
+**Not in scope:** the old issues of a repo, issue comments, write-back (SF-8),
+and a transferred issue, which becomes a new task.
+
+**Done when** an R8 test on a real database shows these facts:
+
+1. With the flag off the route answers 404. An org off the list, an unknown
+   installation and a repo with no opt-in write nothing.
+2. An opened issue makes one triage task. A replay with Redis down and a
+   reconcile of the same issue make no second one.
+3. Two orgs on two installations never meet.
+4. An edit follows the table, an older edit changes nothing, and the vector job
+   has a payer.
+5. A reopen moves a done task, and a close changes no status and notes once.
+6. The reconcile creates no task for an issue older than the opt-in time.
+7. The opt-in route refuses a member with no `integrations:manage`. It also
+   refuses a repo that the installation does not list, and a project that the
+   member cannot open.
+
+**Files:** `routes/github/webhook.py`, `routes/github/connect.py`,
+`github_issues.py`, `github_reconcile_loop.py`, `routes/projects/intake.py`
+and `routes/projects/task_vectors.py`, all in
+`apps/services/gateway/gateway/`, and one migration.
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_github_issues_r8.py tests/unit/test_github_webhook_r8.py tests/unit/test_github_reconcile_r8.py -rs
+    uv run python scripts/affected_tests.py --run
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The two tables, with FORCE RLS and a same-org trigger on each | `infra/postgres/555_pm_github_issues.sql`, and the four files of `infra/postgres/generated/` |
+| The one writer of both tables, the one apply function, the reconcile pass and the GitHub reads | `gateway/github_issues.py` |
+| The one capture core | `gateway/routes/projects/intake.capture_task_in` |
+| The `issues` event | `gateway/routes/github/webhook.py` |
+| The pass of each tick | `gateway/github_reconcile_loop.run_org` |
+| `GET /integrations/github/app/repos` and `PUT /integrations/github/app/repos/{repo_id}` | `gateway/routes/github/connect.py` |
+| The payer | `gateway/routes/projects/task_vectors.read_state` |
+| Fences | `test_github_issues_r8.py` (R8), `test_github_issues_one_writer.py`, `test_pm_fk_same_org_r8.py`, `test_align_trigger.py` |
+
+**The rules that the build added:**
+1. A webhook creates a task on `opened` only. The reconcile creates one for an
+   open issue that GitHub created after the opt-in time.
+2. A refused or capped issue writes no row. So a row with no task means that a
+   person deleted the task.
+3. GitHub stamps whole seconds. The row keeps a digest of each webhook event of
+   its last stamp, so a repeated delivery changes nothing. A list read is the
+   state of GitHub now.
+4. A task in an archived or sealed project takes no write.
+5. A reopen that moves a task emits `pm.task.updated` and
+   `pm.task.status_changed`, as the merge rule does. No other change emits an
+   event.
+6. A text change from GitHub starts no alignment check.
+7. The reconcile reads the repository list of the installation first. So it
+   follows a rename, and it never reads a name that another repo now holds.
+8. The cursor never passes a capped, skipped or failed issue. The updates of
+   later issues still apply.
+9. A turn from off to on, or a new installation, starts a new opt-in. It
+   sets the time and the admin again, and clears the cursor. A save of a repo
+   that is on keeps them.
+10. The opt-in list gives the suggested projects for each repo. A project that
+    the caller cannot open shows nowhere.
+11. The new routes have no chat parity row, because no screen sends them yet.
+    SF-7a adds the chat act.
+
+#### 4.2.1 A project and its repository (SF-7a, task 4380)
+
+**Owner decision, 2026-11-29, in chat.** It amends D237 and §4.2.
+
+```text
+"go ahead with your suggestions for having a project-based repository.
+Optionally, we can connect a particular project with the associated GitHub
+repository."
+```
+
+- An admin with `integrations:manage` links a project that the admin can open to
+  one repo of the installation. A sub-project is a project too. A repo links to
+  one project at most, and a project to one repo at most.
+- The linked project is the DEFAULT place of the verdict (SF-3). A person still
+  accepts (D237.3). A repo with no intake project takes the linked one.
+- The project gets an **Issues** filter: the tasks of its repo. It is a filter
+  of the one task list, so a task in triage stays on the Triage rail.
+- A member who cannot open the project sees nothing of the link. A refusal for
+  a taken repo names no project.
+- An unlink and a project delete keep the tasks. They stop only the default.
+- With no installation, the picker shows the Connect GitHub button.
+- The chat can link a project, with a card.
+
+This slice also builds the repo list of the connection page for the opt-in of
+§4.2. The verdict default waits for SF-3 (task 4309) on `main`.
+
+**Done when** an R8 test shows these facts:
+
+- one repo for each project
+- a refusal for the project of another org
+- a hidden link for a member with no access
+
+A screen capture shows the picker and the filter in dark, light and 390.
 
 **Amended 2026-11-29 (owner, task 4380):** an admin may link a project to one
 repository. Its issues default to that project when triage has no better
@@ -1296,6 +1458,7 @@ the gaps as "not found", not "does not exist".
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
+| SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
 | SF-8 | F2 | Write-back to the issue | HIGH | 4315 |
 | SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
