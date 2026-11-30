@@ -1066,24 +1066,37 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
 
 #: Task 4594 (MCP-HOST). The place of the newest OTHER run of the same member,
 #: client stamp and connection, in any status and with any session key, that
-#: has a host. A connection is one machine (SW-13c). A terminal move clears
-#: ``session_key`` (``_move_run``), so the key cannot find a finished run. The
-#: key serves only a caller with no connection. Each arm has the time bound
-#: ``:since``, so the index ``pm_agent_runs_member`` (organization, member,
-#: created_at) limits the read. RLS keeps it in the bound tenant, and
-#: ``BOUND_ORG_SQL`` is defence in depth.
+#: has a host. A connection is usually one machine. The stamp cannot tell two
+#: machines apart (spec 3.12), so this is display data only. A terminal move
+#: clears ``session_key`` (``_move_run``), so the key cannot find a finished
+#: run. The model has its own read (:data:`_SESSION_MODEL_SQL`).
+#: ``created_at >= :since`` bounds the read, so the
+#: index ``pm_agent_runs_member`` (organization, member, created_at) serves
+#: it. RLS keeps it in the bound tenant, and ``BOUND_ORG_SQL`` is defence in
+#: depth.
 _SESSION_PLACE_SQL = (
-    "SELECT r.agent_host, r.agent_host_kind, r.agent_model"
+    "SELECT r.agent_host, r.agent_host_kind"
     "  FROM pm_agent_runs r"
     f" WHERE r.organization_id = {BOUND_ORG_SQL}"
     "   AND r.member_email = :me AND r.client_via = :via"
     "   AND r.created_at >= :since"
     "   AND r.task_id IS NOT NULL AND r.parent_run_id IS NULL"
     "   AND r.agent_host IS NOT NULL"
-    "   AND ((CAST(:cid AS uuid) IS NOT NULL AND r.connection_id = CAST(:cid AS uuid))"
-    "        OR (CAST(:cid AS uuid) IS NULL AND CAST(:sk AS text) IS NOT NULL"
-    "            AND r.session_key = CAST(:sk AS text)))"
-    "   AND (CAST(:skip AS uuid) IS NULL OR r.id <> CAST(:skip AS uuid))"
+    "   AND r.connection_id = CAST(:cid AS uuid)"
+    " ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+)
+
+#: Task 4594. The model of a run of the same session. It is a second read,
+#: because the newest run of the connection may be of another lane.
+_SESSION_MODEL_SQL = (
+    "SELECT r.agent_model FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.client_via = :via"
+    "   AND r.created_at >= :since"
+    "   AND r.task_id IS NOT NULL AND r.parent_run_id IS NULL"
+    "   AND r.agent_model IS NOT NULL"
+    "   AND r.connection_id = CAST(:cid AS uuid)"
+    "   AND r.session_key = CAST(:sk AS text)"
     " ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
 )
 
@@ -1092,46 +1105,45 @@ SESSION_PLACE_CONNECTION_HOURS = 12
 
 
 async def _session_place(db: Any, user: UserContext, place: AgentPlace, *,
-                         via: str, child: bool = False,
-                         skip_run: str | None = None) -> AgentPlace:
+                         via: str, child: bool = False) -> AgentPlace:
     """Task 4594 (MCP-HOST, owner 2026-11-30). A new run of an agent that sent
-    no host takes the host, the kind and the model of the newest OTHER run of
-    the same member, client stamp and connection. That run is at most
-    :data:`SESSION_PLACE_CONNECTION_HOURS` hours old, in any status. A caller
-    with no connection uses the same session key instead.
+    no host takes the host and the kind of the newest OTHER run of the same
+    member, client stamp and connection. That run is at most
+    :data:`SESSION_PLACE_CONNECTION_HOURS` hours old, in any status.
 
-    The label is never inherited, because the claim gate reads it
-    (``claim_gate.py``, LBB-2). The order of strength: the body, then the box
-    name (:func:`_box_place`), then this read. It fills the host and the kind
-    together, and only when both are ``None``. Then it fills a null model.
-    With *child*, only the host and the kind. A person's start gets no read.
-    It reads other runs only, so a value that :func:`_clear_run_label` cleared
-    stays cleared.
+    A null model fills only from a run of the same non-null session key,
+    because one box token serves many lanes. The label is never inherited,
+    because the claim gate reads it (``claim_gate.py``, LBB-2). The order of
+    strength: the body, then the box name (:func:`_box_place`), then this
+    read. It fills the host and the kind together, and only when both are
+    ``None``. With *child*, only the host and the kind. A person's start gets
+    no read. It reads other runs only, so a value that
+    :func:`_clear_run_label` cleared stays cleared.
 
     Display data only: no gate, no holder rule and no session key reads it.
     Fence: ``test_agent_run_place_model_r8.py``.
     """
     if getattr(user, "agent", None) is None:
         return place
-    host_open = place.host is None and place.host_kind is None
-    if not host_open and (child or place.model is not None):
-        return place
     connection = _agent_connection(user)
+    if connection is None:
+        return place
     session = _agent_session(user)
-    if session is None and connection is None:
+    host_open = place.host is None and place.host_kind is None
+    model_open = place.model is None and not child and session is not None
+    if not host_open and not model_open:
         return place
-    row = (await db.execute(text(_SESSION_PLACE_SQL), {
+    binds = {
         "me": _member(user), "via": via, "sk": session, "cid": connection,
-        "skip": skip_run,
         "since": await _clock(db) - timedelta(hours=SESSION_PLACE_CONNECTION_HOURS),
-    })).fetchone()
-    if row is None:
-        return place
+    }
     host, kind, model = place.host, place.host_kind, place.model
     if host_open:
-        host, kind = row.agent_host, row.agent_host_kind
-    if not child and model is None:
-        model = row.agent_model
+        row = (await db.execute(text(_SESSION_PLACE_SQL), binds)).fetchone()
+        if row is not None:
+            host, kind = row.agent_host, row.agent_host_kind
+    if model_open:
+        model = (await db.execute(text(_SESSION_MODEL_SQL), binds)).scalar()
     return AgentPlace(host=host, model=model, host_kind=kind, role=place.role)
 
 
@@ -3316,6 +3328,7 @@ async def start_agent_run(
         own_session = _agent_session(user)
         existing = await _gate_task(db, task_id, me, via=client_via,
                                     connection=own_connection, session=own_session)
+        asked = place
         if existing is None:
             # Task 4594: a new run of an agent session takes the place.
             place = await _session_place(db, user, place, via=client_via)
@@ -3346,8 +3359,9 @@ async def start_agent_run(
             await _set_run_link(db, str(existing.id), link)
             # SW-7b: and the label of its session.
             await _set_run_label(db, str(existing.id), label)
-            # SW-104: and its machine, its kind and its model.
-            await _set_run_place(db, str(existing.id), place)
+            # SW-104: and its machine, its kind and its model. Task 4594: only
+            # what the caller sent, never a value that the inherit added.
+            await _set_run_place(db, str(existing.id), asked)
             # SW-107: and its dispatcher, checked in this tenant session.
             dropped = await set_run_dispatcher(db, str(existing.id), dispatched_by)
             existing = await _load_run(db, str(existing.id))
@@ -6224,7 +6238,8 @@ async def _agent_open_run(db: Any, user: UserContext, task_id: str, me: str,
         await _set_run_label(db, str(existing.id), label)
         await _set_run_place(db, str(existing.id), place)
         return str(existing.id), False
-    place = await _session_place(db, user, place or AgentPlace(), via=via)
+    asked = place or AgentPlace()
+    place = await _session_place(db, user, asked, via=via)
     ts = await _clock(db)
     made = (await db.execute(text(_INSERT_RUN_SQL), {
         "tid": task_id, "me": me, "cid": str(user.agent.connection_id),  # type: ignore[union-attr]
@@ -6242,7 +6257,7 @@ async def _agent_open_run(db: Any, user: UserContext, task_id: str, me: str,
     if existing is not None:
         await _set_run_link(db, str(existing.id), link)
         await _set_run_label(db, str(existing.id), label)
-        await _set_run_place(db, str(existing.id), place)
+        await _set_run_place(db, str(existing.id), asked)
     return (str(existing.id) if existing is not None else None), False
 
 

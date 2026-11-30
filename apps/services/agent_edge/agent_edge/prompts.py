@@ -451,7 +451,6 @@ _DISPOSITION_RUNS_OFF = (
     " comment is evidence, never a disposition.")
 
 
-#: CIV-14a. One sentence at the claim step, not in ``instructions()``.
 #: Task 4594 (MCP-HOST). The host rule of the server instructions. It goes right
 #: after :data:`LANE_RULE`, so it moves no safety or lane sentence. It holds no
 #: repo path, because the instructions go to each tenant. It agrees with
@@ -465,6 +464,7 @@ HOST_RULE = (
     " start_agent_run and ask_on_task."
 )
 
+#: CIV-14a. One sentence at the claim step, not in ``instructions()``.
 _LINK_HINT = (
     " When you have a link to your session, such as the Remote Control URL,"
     " pass it as external_link.")

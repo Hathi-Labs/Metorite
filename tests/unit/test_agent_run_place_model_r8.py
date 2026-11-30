@@ -303,9 +303,9 @@ class TestThePlaceOnARealDatabase:
                                  {"idempotency_key": _key()})
             assert started.status_code == 201, started.text
         assert _place(w, claimed.json()["agent_run_id"]) == (BOX_NAME, "Sonnet 5.5", "server")
-        # Task 4594: the start sent no model, so it takes the model of the
-        # claim on the same connection. The box name still wins the host.
-        assert _wire(started.json()["run"]) == (BOX_NAME, "Sonnet 5.5", "server")
+        # Task 4594: a box token is one connection for many lanes. The start
+        # is of another session, so it takes no model of that claim.
+        assert _wire(started.json()["run"]) == (BOX_NAME, None, "server")
 
     async def test_a_reopen_clears_the_place_with_the_label(self, w):
         """A finished run keeps the place of the session that ran it. A
@@ -381,7 +381,7 @@ class TestTheSessionInherit:
         async with _session(w.p) as call:
             await self._claim(call, session, one)
             second = await self._claim(call, session, two, None)
-        assert _full(w, second) == ("VJ laptop", "computer", None, "Sonnet 5.5")
+        assert _full(w, second) == ("VJ laptop", "computer", None, "Sonnet 5.5")  # one session
 
     async def test_another_connection_does_not_inherit(self, w):
         one, two = _fresh(w), _fresh(w)
@@ -404,7 +404,26 @@ class TestTheSessionInherit:
             assert fin.status_code == 200, fin.text
             run_b = await self._claim(call, session, two, None)
         assert _full(w, run_a)[:2] == ("VJ laptop", "computer")
-        assert _full(w, run_b) == ("VJ laptop", "computer", None, "Sonnet 5.5")
+        # The key of run A is cleared, so the model does not follow.
+        assert _full(w, run_b) == ("VJ laptop", "computer", None, None)
+
+    async def test_another_session_gets_the_host_and_never_the_model(self, w):
+        one, two = _fresh(w), _fresh(w)
+        async with _session(w.p) as call:
+            await self._claim(call, _in_session(w.alice, _key()), one)
+            started = await call(_in_session(w.alice, _key()), "POST",
+                                 f"/projects/tasks/{two}/agent-runs", {"idempotency_key": _key()})
+        assert started.status_code == 201, started.text
+        assert _full(w, started.json()["run"]["id"]) == ("VJ laptop", "computer", None, None)
+
+    async def test_the_same_session_gives_its_model_to_the_next_run(self, w):
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            await self._claim(call, session, one)
+            started = await call(session, "POST", f"/projects/tasks/{two}/agent-runs",
+                                 {"idempotency_key": _key()})
+        assert _full(w, started.json()["run"]["id"])[3] == "Sonnet 5.5"
 
     async def test_another_member_does_not_inherit(self, w):
         one, two = _fresh(w), _fresh(w)
@@ -436,7 +455,8 @@ class TestTheSessionInherit:
                 "idempotency_key": _key(), "host": "VJ desktop", "host_kind": "cloud",
                 "agent_label": "lane-B"})
         assert started.status_code == 201, started.text
-        # The host and the kind of the body stay. The model was null: it fills.
+        # The host and the kind of the body stay. The model was null: it fills
+        # from the run of the same session.
         assert _full(w, started.json()["run"]["id"]) == (
             "VJ desktop", "cloud", "lane-B", "Sonnet 5.5")  # the label is the body's
 
