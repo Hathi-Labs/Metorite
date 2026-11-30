@@ -60,6 +60,8 @@ WHEN = {
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
     # P-1b (task 3922): the task from a mail.
     "mail-tasks": "Load to make a task from an email, or from a reply that the member sent.",
+    # CAL-6a (task 1680): the two reads of the saved day.
+    "calendar-day-state": "Load to read the saved day (the One Thing and the seeded tasks) or the roll-over log.",
     # STU-G1: the Studio builder pack. STU-B2c-2b adds the record write tools,
     # so the line says "read and change". STB-6a adds the workflow reads.
     # WS-67 TS-1b: the core builds an app, and studio-more holds the rest.
