@@ -149,6 +149,8 @@ LIST_TTL_S = 7 * 24 * 3600
 REFRESH_INTERVAL_S = 30
 #: The seconds for the whole read of one server.
 READ_TIMEOUT_S = 20.0
+#: The seconds for the console Test (task 4625). Its BFF relay waits longer.
+HANDSHAKE_TIMEOUT_S = 10.0
 #: The most ``tools/list`` pages that one read follows.
 MAX_PAGES = 5
 #: The most tools that the cache keeps for one server.
@@ -333,9 +335,11 @@ def clean_tools(items: Iterable[Any]) -> ToolList:
 # ── The read of one server ──────────────────────────────────────────────────
 
 
-async def _pages(client: Any, url: str) -> list[Any]:
+async def _pages(client: Any, url: str,
+                 on_initialized: Callable[[], None] | None = None) -> list[Any]:
     """The ``tools/list`` pages of one session, at most :data:`MAX_PAGES`
-    pages and :data:`MAX_LISTED` + 1 items."""
+    pages and :data:`MAX_LISTED` + 1 items. *on_initialized* runs when the
+    server answered ``initialize``, for :func:`handshake`."""
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
@@ -343,6 +347,8 @@ async def _pages(client: Any, url: str) -> list[Any]:
         read, write = streams[0], streams[1]
         async with ClientSession(read, write) as session:
             await session.initialize()
+            if on_initialized is not None:
+                on_initialized()
             items: list[Any] = []
             cursor: str | None = None
             for _ in range(MAX_PAGES):
@@ -497,6 +503,49 @@ async def _list_stored(stored: Any, lister: Lister | None) -> ToolList:
         _record_failure(exc, server)  # TOF-2d, C7
         raise ListFailed(reason) from None
     return replace(clean_tools(raw), identity=_identity(stored))
+
+
+# ── The console Test (task 4625) ────────────────────────────────────────────
+
+async def handshake(server: Any) -> int:
+    """One MCP ``initialize`` and ``tools/list`` of *server*, through
+    :func:`_pinned`, under the one read deadline. The count of its tools.
+
+    The console Test calls it, with the stored headers of the server. A plain
+    GET said "answered" for any web page. A failure raises, and
+    ``mcp_probe.failure_code`` names it. It writes no cache and no failure record.
+
+    The SDK waits for ever for an answer that is not an MCP answer. So a wait
+    that ends after an HTTP answer and before ``initialize`` is
+    :class:`NotMcp`, and not a timeout. ``mcp_probe.failure_code`` names it."""
+    seen = {"answered": False, "initialized": False}
+
+    async def _answered(response: Any) -> None:
+        if response.is_success:
+            seen["answered"] = True
+
+    async def _work(client: Any, url: str) -> list[Any]:
+        client.event_hooks = {"response": [_answered]}
+        return await _pages(client, url, lambda: seen.update(initialized=True))
+
+    try:
+        async with asyncio.timeout(HANDSHAKE_TIMEOUT_S):
+            items = await _pinned(server, _work, total=MAX_READ_BYTES)
+    except Exception as exc:
+        if seen["answered"] and not seen["initialized"]:
+            raise NotMcp() from exc
+        raise
+    return len(clean_tools(items).tools)
+
+
+class NotMcp(Exception):
+    """An address that answered HTTP, but not ``initialize``. The code of it is
+    in ``connections/mcp_probe.py``."""
+
+
+def causes(exc: BaseException) -> list[BaseException]:
+    """:func:`_causes`, for ``connections/mcp_probe.py``."""
+    return _causes(exc)
 
 
 # ── The cache ───────────────────────────────────────────────────────────────

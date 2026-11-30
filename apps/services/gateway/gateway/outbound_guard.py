@@ -73,6 +73,26 @@ _SCHEMES = ("http", "https")
 _HOST_IN_MESSAGE = 100
 
 
+#: The sentence for each reason that a member can repair (task 4625). Each other
+#: reason gets :data:`_PUBLIC_ONLY`.
+_ADVICE: dict[str, str] = {
+    "scheme": "Use an https address.",
+    "port": "Use port 443, and take any other port out of the address.",
+    "user name": "Take the user name and password out of the address.",
+    "unresolvable": "That host name does not resolve. Check the spelling.",
+    "timeout": "The address did not answer in time. Try again.",
+    "bad url": "Check that the address is a whole https URL.",
+    "no host": "The address names no host.",
+    "backslash": "Take the backslash out of the address.",
+}
+_PUBLIC_ONLY = "Use the public https address of the server. Private and local addresses are refused."
+
+
+def refusal_advice(reason: str) -> str:
+    """What to do about a refused URL, in one sentence. It names no address."""
+    return _ADVICE.get(reason, _PUBLIC_ONLY)
+
+
 class OutboundRefused(Exception):  # the spec names this class
     """The guard refused a URL, or a 3xx answer, or a run past the time cap.
 

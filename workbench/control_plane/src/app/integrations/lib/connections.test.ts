@@ -270,7 +270,12 @@ describe("IN-2 visual fixes", () => {
     expect(testMessage({ ok: false, error: "url_refused" })).toBe("Metorite cannot reach this address. Use a public https URL.");
     expect(testMessage({ ok: false, error: "timeout" })).toBe("The server did not answer in time.");
     expect(testMessage({ ok: false, error: "connect_failed" })).toBe("Metorite cannot connect to the server.");
-    expect(testMessage({ ok: false, error: "unauthorized" })).toBe("The server refused the stored header.");
+    // Task 4625: the codes of the MCP handshake, and the tool count.
+    expect(testMessage({ ok: false, error: "not_mcp" })).toMatch(/not as an MCP server/);
+    expect(testMessage({ ok: false, error: "too_large" })).toMatch(/too large/);
+    expect(testMessage({ ok: true, error: null, tools: 1 })).toBe("The server answered with 1 tool.");
+    expect(testMessage({ ok: true, error: null, tools: 3 })).toBe("The server answered with 3 tools.");
+    expect(testMessage({ ok: false, error: "unauthorized" })).toBe("The server refused the stored header or sign-in.");
     expect(testMessage({ ok: false, error: "server_error" })).toBe("The server returned an error.");
     expect(testMessage({ ok: false, error: "no_url" })).toBe("This server has no URL.");
     expect(testMessage({ ok: false, error: "stdio_unsupported" })).toBe("Metorite cannot test a stdio server.");

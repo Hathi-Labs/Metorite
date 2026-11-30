@@ -2203,7 +2203,8 @@ async def register_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{product_name()} does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
 
     try:
@@ -2386,12 +2387,14 @@ async def test_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{product_name()} does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
         except httpx.ConnectError:
             return {"ok": False, "detail": f"Could not connect to {req.url}."}
-        except Exception as exc:
-            return {"ok": False, "detail": str(exc)}
+        except Exception as exc:  # task 4625: the class only, never the message
+            _log.warning("mcp.test_failed", error=type(exc).__name__)
+            return {"ok": False, "detail": "The test failed. Check the address."}
         if answer.status_code < 500:
             return {"ok": True, "detail": f"Server reachable (HTTP {answer.status_code})."}
         return {"ok": False, "detail": f"Server returned HTTP {answer.status_code}."}
@@ -2515,16 +2518,18 @@ async def install_plugin(
             "plugins.manifest_refused", host=exc.host, reason=exc.reason, actor=user.email,
         )
         raise HTTPException(
-            422, f"{product_name()} does not fetch from this URL: {exc.reason}.",
+            422, f"{product_name()} does not fetch from this URL. "
+                 f"{outbound_guard.refusal_advice(exc.reason)}",
         ) from None
-    except Exception as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+    except Exception as exc:  # task 4625: the class only, never the message
+        _log.warning("plugins.manifest_unreachable", error=type(exc).__name__)
+        raise HTTPException(422, "The manifest address did not answer.") from exc
     if manifest_resp.status_code != 200:
         raise HTTPException(422, f"Failed to fetch manifest: HTTP {manifest_resp.status_code}")
     try:
         manifest: dict[str, Any] = json.loads(manifest_resp.body)
     except ValueError as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+        raise HTTPException(422, "That address did not give a plugin manifest in JSON.") from exc
     if not isinstance(manifest, dict):
         raise HTTPException(422, "The manifest is not a JSON object.")
 

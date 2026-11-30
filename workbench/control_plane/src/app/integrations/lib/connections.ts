@@ -829,8 +829,11 @@ const TEST_TEXT: Record<string, string> = {
   url_refused: `${productName()} cannot reach this address. Use a public https URL.`,
   timeout: "The server did not answer in time.",
   connect_failed: `${productName()} cannot connect to the server.`,
-  unauthorized: "The server refused the stored header.",
+  unauthorized: "The server refused the stored header or sign-in.",
   server_error: "The server returned an error.",
+  // Task 4625: the Test is a real MCP handshake.
+  not_mcp: "The address answered, but not as an MCP server. Check the URL.",
+  too_large: "The server's answer is too large to read.",
   no_url: "This server has no URL.",
   stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
@@ -838,8 +841,11 @@ const TEST_TEXT: Record<string, string> = {
 };
 
 /** The toast line of an MCP test. A code never reaches the screen. */
-export function testMessage(r: { ok: boolean; error: string | null }): string {
-  if (r.ok) return "The server answered.";
+export function testMessage(r: { ok: boolean; error: string | null; tools?: number | null }): string {
+  if (r.ok) {
+    if (typeof r.tools !== "number") return "The server answered.";
+    return `The server answered with ${r.tools} tool${r.tools === 1 ? "" : "s"}.`;
+  }
   return TEST_TEXT[r.error ?? ""] ?? "The test failed.";
 }
 
