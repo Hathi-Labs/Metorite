@@ -52,6 +52,8 @@ export interface ProgramFact {
   filter: ProgramFilter | null;
   /** `warn`: the fact draws in the warning tone (a quiet orchestrator). */
   tone?: "warn";
+  /** AMR-20: the tip of a fact whose label is cut, with the whole text. */
+  title?: string;
 }
 
 export interface ProgramGroup {
@@ -86,6 +88,14 @@ export const LIVE_WORD = "live";
 export const QUIET_WORD = "quiet";
 /** The most machines that the strip names. The rest read "+N". */
 export const MACHINES_MAX = 4;
+/** AMR-20: the longest machine name that the strip shows whole. A longer name is cut, and its tip holds it. */
+export const MACHINE_NAME_MAX = 24;
+
+/** AMR-20. A machine name of the strip: cut to `MACHINE_NAME_MAX` letters and "…" when it is longer. */
+export function stripMachineName(host: string): string {
+  const letters = [...host];
+  return letters.length > MACHINE_NAME_MAX ? `${letters.slice(0, MACHINE_NAME_MAX).join("")}…` : host;
+}
 
 /**
  * A session with no event for this long is not live, whatever its state. It
@@ -160,7 +170,8 @@ function healthGroup(sessions: readonly LensSession[], nowMs: number): ProgramGr
   const machines = [...lanes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const facts: ProgramFact[] = [blank("main", FACT_WORDS.main)];
   for (const [host, live] of machines.slice(0, MACHINES_MAX)) {
-    facts.push({ key: `machine:${host}`, label: host, value: `${live} ${LIVE_WORD}`, filter: null });
+    const label = stripMachineName(host);
+    facts.push({ key: `machine:${host}`, label, value: `${live} ${LIVE_WORD}`, filter: null, ...(label !== host ? { title: host } : {}) });
   }
   if (machines.length > MACHINES_MAX) {
     facts.push({ key: "machines:more", label: `+${machines.length - MACHINES_MAX}`, value: "", filter: null });

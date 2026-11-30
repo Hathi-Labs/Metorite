@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from acb_common.brand import product_name
+
 from gateway.reach import exceptions
 from gateway.reach.classes import NOT_ON_WHATSAPP, REACHING, reach_class, reach_kind
 from gateway.routes.shell import feed_rank
@@ -352,7 +354,7 @@ def thread_record(cards: list[dict[str, Any]], body: str) -> str:
         return body
     names = " and ".join(_SOURCE_WORDS.get(s, "an app") for s in sources)
     quoted = "\n".join(f"> {row}" for row in body.splitlines())
-    return f"Reach message. The text below came from {names}, not from Metorite:\n{quoted}"
+    return f"Reach message. The text below came from {names}, not from {product_name()}:\n{quoted}"
 
 
 def _date_words(day: date) -> str:
