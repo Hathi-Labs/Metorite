@@ -13,7 +13,7 @@ import {
   layoutGraph,
 } from "./agentGraph";
 import { parseAgentMap } from "./agentMap";
-import { curvePoints, nearBoxes } from "./agentLines";
+import { CLEAR, curvePoints, nearBoxes } from "./agentLines";
 import { batonBoard } from "./agentBaton";
 import { type SubRow, buildLensModel } from "./agentLenses";
 import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
@@ -723,23 +723,51 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
   });
 });
 
+type P = { x: number; y: number };
+/** A cubic of React Flow, sampled. */
+const cubic = (a: P, c1: P, c2: P, b: P, n = 32): P[] =>
+  Array.from({ length: n + 1 }, (_, i) => {
+    const t = i / n;
+    const k = 1 - t;
+    return {
+      x: k * k * k * a.x + 3 * k * k * t * c1.x + 3 * k * t * t * c2.x + t * t * t * b.x,
+      y: k * k * k * a.y + 3 * k * k * t * c1.y + 3 * k * t * t * c2.y + t * t * t * b.y,
+    };
+  });
+/** `calculateControlOffset` of React Flow, curvature 0.25. */
+const off = (d: number) => (d >= 0 ? 0.5 * d : 0.25 * 25 * Math.sqrt(-d));
+
 /**
- * AMR-20 review P2-2. The points of each tree line as the view draws it: its
- * route, or the curve of React Flow between the right edge and the left edge.
+ * AMR-20 review P2-2. Each tree line and each dispatch line (a context line
+ * too) as the view draws it: its route, the loop of a line in one column, the
+ * right-to-right curve of a line that bends back, or the right-to-left curve
+ * of React Flow. A line of a row (`down`) is left out: AMR-8 places it.
+ * Returns each line that crosses a node it does not join.
  */
-function treeLineCrossings(g: Graph): string[] {
+function lineCrossings(g: Graph): string[] {
   const byId = new Map(g.nodes.map((n) => [n.id, n]));
   const out: string[] = [];
   for (const e of g.edges) {
-    if (e.kind !== "tree" || e.side || e.down) continue;
+    if ((e.kind !== "tree" && e.kind !== "dispatch") || e.down) continue;
     const s = byId.get(e.from)!;
     const t = byId.get(e.to)!;
-    const points = e.route?.points ?? curvePoints({ x: s.x + s.w, y: s.y + s.h / 2 }, { x: t.x, y: t.y + t.h / 2 });
+    const sr = { x: s.x + s.w, y: s.y + s.h / 2 };
+    const sl = { x: s.x, y: s.y + s.h / 2 };
+    const tl = { x: t.x, y: t.y + t.h / 2 };
+    const tr = { x: t.x + t.w, y: t.y + t.h / 2 };
+    const points = e.route
+      ? e.route.points
+      : e.loop
+        ? cubic(sl, { x: sl.x - 44, y: sl.y }, { x: tl.x - 44, y: tl.y }, tl)
+        : e.side
+          ? cubic(sr, { x: sr.x + off(tr.x - sr.x), y: sr.y }, { x: tr.x + off(sr.x - tr.x), y: tr.y }, tr)
+          : curvePoints(sr, tl);
     const boxes = g.nodes.filter((n) => n.id !== s.id && n.id !== t.id).map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
     for (const hit of nearBoxes(points, boxes, 0.01)) out.push(`${e.id} crosses ${hit}`);
   }
   return out;
 }
+const treeLineCrossings = lineCrossings;
 
 describe("no tree line passes behind a card (AMR-20 review P2-2)", () => {
   // Ana: an orchestrator with two lanes, and four lanes with no orchestrator. One of them a context dispatched.
@@ -782,12 +810,11 @@ describe("no tree line passes behind a card (AMR-20 review P2-2)", () => {
       expectWholeLines(g);
     });
   }
-  it("puts a lane with no orchestrator in the orchestrator column, the column after its holder", () => {
+  it("keeps a lane with no orchestrator in the agent column, and routes the line from its person", () => {
     const g = layoutGraph(fleet, options({ whole: { folds: OPEN_TREE, subs: new Map() } }));
-    expect(node(g, "s:solo")!.x).toBe(TREE_X.orch);
-    expect(node(g, "s:l1")!.x).toBe(TREE_X.session);
+    expect(node(g, "s:solo")!.x).toBe(TREE_X.session);
     const grouped = layoutGraph(fleet, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } }));
-    expect(node(grouped, "s:solo")!.x).toBe(TREE_X_BY_MACHINE.orch);
+    expect(node(grouped, "s:solo")!.x).toBe(TREE_X_BY_MACHINE.session);
   });
   it("draws no tree line across a node on the fixtures of the whole map, both ways", () => {
     for (const byMachine of [false, true]) {
@@ -795,4 +822,71 @@ describe("no tree line passes behind a card (AMR-20 review P2-2)", () => {
       expect(treeLineCrossings(g), String(byMachine)).toEqual([]);
     }
   });
+});
+
+describe("no tree, dispatch or context line passes behind a card (AMR-20 review)", () => {
+  const NOW = Date.parse("2026-11-26T12:00:00Z");
+  const waitOn = (id: string, on: string) => run(`r-${id}`, id, { state: "waiting", waiting_on: on, waiting_until: "2026-11-26T12:25:00Z" });
+  // The baton case of the review: boss and five waiting lanes, four lanes with no orchestrator,
+  // a context that dispatched one of them, and a lane of Ben that boss dispatched.
+  const baton = buildLensModel(
+    parseAgentMap({
+      sessions: [
+        session("boss", { subagents: subs(0) }),
+        ...["lane-ag", "lane-ci1", "lane-ci2", "lane-dp", "lane-rv"].map((id) => session(id, { state: "waiting", subagents: subs(0) })),
+        session("kid", { subagents: subs(2, 2) }),
+        session("solo", { subagents: subs(0) }),
+        session("ctx-lane", { state: "waiting", subagents: subs(0) }),
+        session("lone", { state: "waiting", subagents: subs(0) }),
+        session("lane-pe", { person: BEN, state: "waiting_on_person", subagents: subs(0) }),
+        { id: "ctx", name: "ctx", person: BEN, context: true, context_project: null },
+      ],
+      runs: [
+        run("r-boss", "boss"),
+        waitOn("lane-ag", "agent"),
+        waitOn("lane-ci1", "ci"),
+        waitOn("lane-ci2", "ci"),
+        waitOn("lane-dp", "deploy"),
+        waitOn("lane-rv", "review"),
+        waitOn("ctx-lane", "agent"),
+        run("r-pe", "lane-pe", { state: "awaiting" }),
+      ],
+      lines: [
+        ...["lane-ag", "lane-ci1", "lane-ci2", "lane-dp", "lane-rv", "lane-pe"].map((to) => ({ from: "boss", to })),
+        { from: "ctx", to: "ctx-lane" },
+      ],
+      count: 8,
+      truncated: false,
+      viewer: "admin",
+    })!,
+    new Map(),
+    { email: ANA },
+  );
+  const kidRows = new Map<string, SubRow[]>([["kid", rows(2, "kid")]]);
+  for (const byMachine of [false, true]) {
+    it(`draws each line of the baton case clear of every node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+      const g = layoutGraph(
+        baton,
+        options({ whole: { folds: OPEN_TREE, subs: kidRows, byMachine }, rail: { board: batonBoard(baton.sessions, NOW), picked: null } }),
+      );
+      expect(node(g, "c:ctx")).toBeDefined();
+      expect(g.edges.some((e) => e.from === "c:ctx" && e.to === "s:ctx-lane")).toBe(true);
+      expect(lineCrossings(g)).toEqual([]);
+      expectNoOverlap(g);
+      // The lines from Ana to her lanes with no orchestrator would pass behind boss: they take a route.
+      expect(g.edges.filter((e) => e.from === (byMachine ? e.from : `p:${ANA}`) && e.kind === "tree" && e.route).length).toBeGreaterThan(0);
+      // The context line routes too.
+      expect(g.edges.find((e) => e.from === "c:ctx")!.route).toBeDefined();
+      // Review P3: the line from boss to the lane of Ben keeps the clearance of AMR-12 from every other card.
+      const pe = g.edges.find((e) => e.id === "s:boss>s:lane-pe")!;
+      const others = g.nodes
+        .filter((n) => (n.kind === "session" || n.kind === "orch") && n.id !== "s:boss" && n.id !== "s:lane-pe")
+        .map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
+      expect(pe.route).toBeDefined();
+      expect(nearBoxes(pe.route!.points, others, CLEAR)).toEqual([]);
+    });
+    it(`draws each line of the other whole-map fixtures clear of every node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+      expect(lineCrossings(layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: SUBS, byMachine } })))).toEqual([]);
+    });
+  }
 });

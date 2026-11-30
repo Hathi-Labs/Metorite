@@ -1289,8 +1289,10 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 1. **The default tree.** Person, orchestrator, agent and sub-agent. An agent with no orchestrator hangs from its person. `wholeTree` takes `byMachine`, off by default. `branchesOf` gives the levels under a person. `layoutGraph` stays the one pure layout function.
 2. **The columns.** With no machine level, the orchestrator takes the column of the machine. Each column to its right moves left by the same step (`TREE_X`). The gaps stay. The gap before the agents is 94, and the gap before the sub-agents is 32. The rail keeps the room of the trunk nodes. "Group by machine" keeps the columns of AMR-7 (`TREE_X_BY_MACHINE`). The AMR-12 routes and clearances are relative to the cards, so they do not change.
-   - **A lane with no orchestrator** stands in the orchestrator column, the next column after its person or its machine. So its tree line passes no orchestrator card (review P2-2).
-   - **A tree line that crosses a node.** A tree line can start at the root, a person or a machine. When its curve crosses a node that it does not join, `layoutGraph` routes it with `routeLine`. The line from the root to a context card is one example. The fence draws each tree line as the view does and finds no crossing (`agentTree.test.ts`).
+   - **A lane with no orchestrator** stays in the agent column. Its line from the person takes a route when it would pass behind a card (review P2-2).
+   - **A tree line that crosses a node.** A tree line can start at the root, a person or a machine. When its curve crosses a node that it does not join, `layoutGraph` routes it with `routeLine`. The line from the root to a context card is one example.
+   - **A dispatch line from a context card** always takes a route, clear of every card.
+   - **The fence** draws each tree line and each dispatch line as the view does. It finds no crossing, by default and with "Group by machine" (`agentTree.test.ts`).
 3. **The host chip is the machine.** Each map card shows the kind icon and the host (`machineChip` in `lib/agentTree.ts`). A card with no host shows "Machine not named". The chip key is the key of THE machine grouping (`machineKey`). On the map, the chip is a button. Its click opens the machine card in the details dock, and never the card under it. No card lights while the dock shows a machine.
    - **The chip keeps its whole text** while the row has room (review P2-1). It takes the width of its text, up to 75 % of the row, and the work line beside it gives way first.
 4. **The machine card.** It shows what the map read gives. These are the host, the kind and the source. It also shows the count of agents on the machine and its live sessions. Its Health row reads "Not reported".
@@ -2870,7 +2872,7 @@ They keep their own gates.
 - **Fence.** `lib/agentTree.test.ts`, `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` and `components/AgentLenses.test.ts`.
 - **Risk.** STANDARD (UI, the one pure layout function). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-7, AMR-12.
 - **Built, 2026-11-29.** Rules 1 to 8 of §3.12.18 are built, client only.
-- **Review fixes, 2026-11-30.** The chip keeps "Machine not named" whole. A lone lane stands in the orchestrator column, and a tree line that crosses a node gets a route. No card lights for a machine.
+- **Review fixes, 2026-11-30.** The chip keeps "Machine not named" whole. A tree line that crosses a node gets a route, and so does a dispatch line from a context card. No card lights for a machine.
 
 #### SW-39 · Child runs
 
