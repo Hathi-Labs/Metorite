@@ -386,6 +386,17 @@ The write-back extends these, and adds no second version of any:
 GitHub only through `installation_call`. One job kind, registered with
 `effect="send"`, and the flag. SF-8a adds no hook.
 
+**Narrowed (re-audit, 2026-11-30).** In SF-8a the sender takes `full_name`
+and the repo opt-in from the job payload. SF-8b adds the read of
+`pm_github_repos`. SF-8a does not create, change or stub that table.
+
+**Build notes.**
+- The ledger `state` is `posted` or `skipped`, with a CHECK.
+- The handler registers as idempotent, because the marker search makes a
+  second try safe.
+- A `live_at` before 05:30 UTC rounds down to the 21:30 slot of the day
+  before. The date in the body is the date of the slot.
+
 **Done when.** Tests with a fake GitHub cover:
 1. Each step: Triaged, In progress and Live.
 2. The edit on retry. A second send of one step calls PATCH on the stored
