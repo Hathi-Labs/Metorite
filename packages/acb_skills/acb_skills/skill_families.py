@@ -666,6 +666,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_led_projects",
             "nudge_task",
             "revert_activity",
+            "set_project_github_repo",
             "unarchive_project",
             "unarchive_task",
             "update_tasks",
@@ -1315,6 +1316,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "revoke_agent_connection",
             "disconnect_integration",
             "set_mcp_server",
+            "set_github_repo_issues",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1403,7 +1405,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # eight reads of one meeting and of the live state. Five reads stay out for
     # their side effects (chat_parity.DEBT). Task 4117 adds four writes of the member's own
     # settings, copilot instructions and glossary, each after one card
-    # (notes_write_tools). The pack follows the example of "people": owned by
+    # (notes_write_tools). Task 4345 adds seven writes of one meeting of the
+    # member, each after one card (notes_meeting_write_tools). The pack follows
+    # the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
     # "*" (tool_packs.packs_on). Fences: test_notes_read_tools.py and
@@ -1412,8 +1416,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Meeting notes",
         "summary": (
             "Read your meetings, their transcripts, notes, actions and agenda, the live "
-            "state and the notetaker, and your Note Taker setup, and "
-            "change your settings, copilot instructions and glossary after one card."
+            "state, the notetaker and your Note Taker setup, and change your settings, "
+            "copilot instructions, glossary and own meetings after one card."
         ),
         "description": (
             "A tool pack: fourteen reads of the Notes app, for the main assistant to "
@@ -1421,7 +1425,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agenda, the live meetings, the notetaker or the Note Taker settings. "
             "Each tool calls the routes as the member. Four writes change only your "
             "own Note Taker settings, your copilot instructions and your glossary. "
-            "Each write shows one card first. No tool changes a meeting, joins a "
+            "Seven writes change one of your own meetings: the details, the note, the "
+            "rough notes, the brief, the agenda, the attendees and the speaker names. "
+            "Each write shows one card first. No tool deletes or shares a meeting, joins a "
             "meeting or starts a bot. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1444,6 +1450,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_set_copilot_instructions",
             "notes_add_glossary_term",
             "notes_delete_glossary_term",
+            "notes_update_meeting",
+            "notes_set_meeting_note",
+            "notes_set_meeting_scratch",
+            "notes_set_meeting_brief",
+            "notes_set_meeting_agenda",
+            "notes_set_meeting_attendees",
+            "notes_name_meeting_speakers",
         ),
         "owner": "org-admin",
         "core": False,

@@ -277,6 +277,12 @@ tell the member a change happened before the tool's receipt says it did.
   status tool refuses because the set is shared, give the project its own set
   with `set_status_set` `mode=own`, or ask the member whether to change the
   whole set. Pass `change_whole_set=true` only when the member says so.
+- **The GitHub repository of a project.** `set_project_github_repo` links a
+  project to one repository, written `owner/name`. An empty repository clears
+  the link. It shows one card, and it needs the right to manage integrations.
+  A project holds one repository, and a repository holds one project. A link does not
+  turn the issues of the repository on. Say whether they are on, as the receipt
+  says it.
 - **The member's own triage** is `set_my_overlay`. It never touches the
   team's board. A private task is `create_personal_task`.
 - **The member's own areas** are the categories of their private tasks.
