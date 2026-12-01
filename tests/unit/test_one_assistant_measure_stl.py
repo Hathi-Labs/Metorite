@@ -234,7 +234,9 @@ def test_old_chats_keep_their_arms() -> None:
     assert old
     for sc in old:
         assert run.STL_ARM not in run.arms_for(sc, run.ALL_ARMS), sc.id
-    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == ("delegation", "pack")
+    # RSA-2 adds the arm pack_retired, which the CRM chats run on too.
+    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == (
+        "delegation", "pack", run.RETIRED_ARM)
     for sc in SCENARIOS_STL:
         assert run.arms_for(sc, run.ALL_ARMS) == ("pack", "stl")
         assert run.arms_for(sc, ("pack",)) == ("pack",)
