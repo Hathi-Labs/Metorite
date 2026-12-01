@@ -224,13 +224,15 @@ async def check_url(url: str) -> Target:
     return Target(url=parsed, host=host, ip=addresses[0])
 
 
-def deadline(total_s: float = TOTAL_TIMEOUT_S) -> asyncio.Timeout:
+def deadline(total_s: float | None = None) -> asyncio.Timeout:
     """ONE time budget of :data:`TOTAL_TIMEOUT_S` for a whole call.
 
     A caller that checks once and sends twice puts all three under one
     ``async with deadline():``. Each step also keeps its own cap. A caller
-    with a ``total_s`` that passed :func:`check_caps` gives it here."""
-    return asyncio.timeout(total_s)
+    with a ``total_s`` that passed :func:`check_caps` gives it here. The
+    default reads :data:`TOTAL_TIMEOUT_S` at each call, so a test can lower
+    it."""
+    return asyncio.timeout(TOTAL_TIMEOUT_S if total_s is None else total_s)
 
 
 def check_caps(max_bytes: int | None, total_s: float | None) -> None:
@@ -434,7 +436,7 @@ async def request_https(
     if total_s is not None:
         caps["total_s"] = total_s
     try:
-        async with deadline(TOTAL_TIMEOUT_S if total_s is None else float(total_s)):
+        async with deadline(None if total_s is None else float(total_s)):
             target = await check_mcp_url(url)
             return await send(
                 target, method, headers=headers, content=content, json=json,
