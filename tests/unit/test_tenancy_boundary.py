@@ -203,6 +203,9 @@ EXPECTED_SCOPED = {
     # WS-MCP SW-108b-1 (2026-11-30, task 4152): migration 559, the dispatch
     # record of an orchestrator, keyed at CREATE time, FORCE RLS.
     "pm_agent_dispatches",
+    # H-444 gap 1 (2026-12-01, task 4693): migration 575, the ledger of the
+    # cap on dispatched agent runs, keyed at CREATE time, FORCE RLS.
+    "pm_agent_dispatch_runs",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`

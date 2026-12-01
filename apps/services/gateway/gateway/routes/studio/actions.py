@@ -87,7 +87,7 @@ from acb_common.studio_fields import NAME_PATTERN
 from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, parse_uses
 from acb_skills.skill_packs import action_tool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from gateway.connections import mcp_tools
+from gateway.connections import mcp_tools, profile_trigger
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes import integrations as _integrations
 from gateway.routes.agent_apps import args_schema
@@ -502,4 +502,9 @@ async def approve_mcp_tool(
     _integrations.audit_integration(
         user, str(org), f"mcp:{done.server}", action="integration.mcp.tool_approved",
         tool=done.tool, text_hash=done.text_hash)
+    # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    # trigger guards the import and the call, so a fault never changes this
+    # answer.
+    await profile_trigger.queue_profile(str(org), done.server, profile_trigger.APPROVE)
     return {"server": done.server, "tool": done.tool, "changed": False, "class": done.cls}
