@@ -1177,7 +1177,7 @@ class TestTheDispatchRecordGrantsNothing:
         # Review P2: the dispatcher run first, then the record, as a delete of
         # the run takes them. The pick itself takes no lock.
         assert _squash(agent_runs._DISPATCHER_SHARE_SQL) == (
-            "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) FOR KEY SHARE NOWAIT")
+            "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) AND task_id IS NOT NULL FOR KEY SHARE NOWAIT")
         assert _squash(agent_runs._DISPATCH_LOCK_SQL) == (
             "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
             " WHERE d.id = CAST(:id AS uuid) AND d.used_by_run_id IS NULL FOR UPDATE")

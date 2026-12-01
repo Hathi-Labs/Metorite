@@ -3166,7 +3166,8 @@ _DISPATCH_PICK_SQL = (
 #: :func:`_take_dispatch` maps it to no record. So no wait cycle can pass
 #: through the dispatcher run.
 _DISPATCHER_SHARE_SQL = (
-    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) FOR KEY SHARE NOWAIT"
+    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) AND task_id IS NOT NULL"
+    " FOR KEY SHARE NOWAIT"
 )
 
 #: SW-108b-2, the second lock. The record of the pick, by its id, while it is
@@ -3192,7 +3193,10 @@ _DISPATCH_LOCK_ERRORS = frozenset({"40P01", "55P03"})
 
 #: SW-108b-2 (Q3). The label of the session, as the claim or the start wrote
 #: it on its own run.
-_RUN_LABEL_SQL = "SELECT agent_label FROM pm_agent_runs WHERE id = CAST(:rid AS uuid)"
+_RUN_LABEL_SQL = (
+    "SELECT agent_label FROM pm_agent_runs WHERE id = CAST(:rid AS uuid)"
+    " AND task_id IS NOT NULL"
+)
 
 
 def _dispatch_record_on(user: UserContext) -> bool:
