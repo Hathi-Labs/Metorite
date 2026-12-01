@@ -318,3 +318,53 @@ export function studioDeleteCopy(view: { name: string; shared: boolean }): { tit
       : "The view goes away. Records do not change.",
   };
 }
+
+/**
+ * How many stored parts of a spec this list cannot show: each part that `specToState` drops, and
+ * the `columns` key, which the Studio list does not apply. An Update writes the screen, so it would
+ * remove each such part.
+ */
+export function unshownParts(spec: unknown, fields: readonly FieldLike[]): number {
+  const cols = isPlain(spec) && Array.isArray(spec.columns) && spec.columns.length > 0 ? 1 : 0;
+  return specToState(spec, fields).dropped + cols;
+}
+
+/** The note under the strip for a view with parts that this list cannot show. */
+export function unshownNote(n: number): string | null {
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return n === 1 ? "1 part of this view does not show in this list" : `${n} parts of this view do not show in this list`;
+}
+
+/**
+ * The view that the screen equals, for a strip where the member picked no chip. It is stricter than
+ * `activeViewId`. The default screen matches no view, so "All" stays in effect. A view that the
+ * server cut for this member (`dropped`), or that holds a part this list cannot show, never matches
+ * by equality. The member opens such a view only by its chip.
+ */
+export function autoViewId(
+  state: PageStateLike,
+  views: readonly { id: string; spec: unknown; dropped?: number }[] | null | undefined,
+  fields: readonly FieldLike[],
+): string | null {
+  if (isBlankSpec(stateToSpec(state, fields))) return null;
+  const whole = (views ?? []).filter((v) => !(v.dropped && v.dropped > 0) && unshownParts(v.spec, fields) === 0);
+  return activeViewId(state, whole, fields);
+}
+
+/**
+ * Why "Update view" may not write the screen into a view, or null when it may. An Update never
+ * drops a stored part in silence, and never stores a view with nothing set.
+ */
+export function updateRefusal(
+  view: { spec: unknown; dropped?: number },
+  state: PageStateLike,
+  fields: readonly FieldLike[],
+): string | null {
+  if ((view.dropped ?? 0) > 0 || unshownParts(view.spec, fields) > 0) {
+    return "This view holds parts that this list cannot show. Update would remove them, so save a new view instead.";
+  }
+  if (isBlankSpec(stateToSpec(state, fields))) {
+    return "Set a filter, a sort or a layout first. A view with nothing set is the default view.";
+  }
+  return null;
+}

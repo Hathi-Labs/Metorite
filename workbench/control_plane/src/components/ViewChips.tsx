@@ -74,6 +74,20 @@ export type ViewChipsProps<V extends SavedView> = {
 
 type Menu = { id: string; x: number; y: number; keyboard: boolean };
 
+/**
+ * What the share item of the chip menu does. `none`: no item (not an admin). `ask`: a confirm with
+ * the note first. `now`: at once. Only a share asks. A "Make private" takes the name away from
+ * the other members, so it acts at once.
+ */
+export function shareAction(
+  view: { shared: boolean },
+  isAdmin: boolean,
+  shareNote?: string,
+): "none" | "ask" | "now" {
+  if (!isAdmin) return "none";
+  return shareNote && !view.shared ? "ask" : "now";
+}
+
 export default function ViewChips<V extends SavedView>({
   allLabel,
   views,
@@ -113,12 +127,13 @@ export default function ViewChips<V extends SavedView>({
         onSelect: () => setRenaming(view),
       },
     ];
-    if (isAdmin) {
+    const share = shareAction(view, isAdmin, shareNote);
+    if (share !== "none") {
       items.push({
         kind: "item",
         label: view.shared ? "Make private" : "Share with everyone",
         icon: themedIcon(view.shared ? "Lock" : "Users"),
-        onSelect: () => (shareNote && !view.shared ? setSharing(view) : void onShare(view)),
+        onSelect: () => (share === "ask" ? setSharing(view) : void onShare(view)),
       });
     }
     items.push({ kind: "sep" });

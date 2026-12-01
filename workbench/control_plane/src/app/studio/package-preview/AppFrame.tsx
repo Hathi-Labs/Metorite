@@ -30,7 +30,7 @@ import StudioBlockState from "@/components/studio/StudioBlockState";
 import StudioCalendar from "@/components/studio/StudioCalendar";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
-import StudioSavedViews from "@/components/studio/StudioSavedViews";
+import StudioSavedViews, { studioStripKey } from "@/components/studio/StudioSavedViews";
 import StudioNewButton from "@/components/studio/StudioNewButton";
 import StudioForm from "@/components/studio/StudioForm";
 import StudioRecord from "@/components/studio/StudioRecord";
@@ -622,7 +622,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           <>
           {/* The saved views of the list's object (STU-AF-10b-2), over the shared ViewChips. */}
           {target ? (
-            <StudioSavedViews key={`${pkg}:${target.object}`} pkg={pkg} object={target.object} fields={bar.fields}
+            <StudioSavedViews key={studioStripKey(pkg, target.object, built.page.id, state.tab)} pkg={pkg} object={target.object} fields={bar.fields}
               allLabel={`All ${pluralOf(detail.objects.find((o) => o.name === target.object)?.label || target.object)}`}
               state={state} owner={controls.owner} update={update} />
           ) : null}

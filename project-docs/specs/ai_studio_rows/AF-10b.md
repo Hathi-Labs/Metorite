@@ -12,6 +12,10 @@ Gate: AGENT-SAFE, with the UI gate. After AF-3, AF-4 and AF-10a
 
 `savedViewRows.ts` gains `withSavedView`, `defaultListState`, `listDirty`, `SHARE_NOTE` and `studioDeleteCopy`. The chip in effect is the view that the member picked, or else the view whose spec equals the screen. A viewer sees the dropped note under the strip. `chat_parity.py` has the four COVERED rows for `studio_view_manage`. Fences: `savedViewsDoor.test.ts` and `viewerSurfaces.test.ts`. The views route is the one package route that a viewer reaches.
 
+**AF-10b-2, verify round 1.** A view becomes the chip in effect by equality only through `autoViewId`. The default screen matches no view, and a view that the server cut or that holds a part this list cannot show never matches. Such a view says "n parts of this view do not show in this list".
+
+"Update view" refuses to drop a stored part, and it refuses a blank view (`updateRefusal`). A failed list says so and hides Save. A chat write reads the list again through `useLiveRefresh`. Fence: `components/studio/StudioSavedViews.test.ts`.
+
 ## Done when
 
 Verify: `cd workbench/control_plane && npx vitest run src/lib/studio src/lib/savedViews`, `npx tsc --noEmit`, `uv run pytest tests/unit/test_studio_saved_view_rows_parity.py`.

@@ -38,14 +38,19 @@ const isPlain = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The sentence and the code of a refusal. The server's own sentence wins when it sends one. */
-export function refusalOfView(status: number, body: unknown, fallback: string): ViewDoorError {
+/** The 404 sentence of a request on one view. */
+export const VIEW_GONE = "That view is gone. Reload the page.";
+/** The 404 sentence of a save. No view exists yet, so the app is what the member cannot reach. */
+export const SAVE_UNREACHABLE = "This app is not open to you now, so the view was not saved. Reload the page.";
+
+export function refusalOfView(status: number, body: unknown, fallback: string, gone: string = VIEW_GONE): ViewDoorError {
   const detail = isPlain(body) ? body.detail : undefined;
   const message = isPlain(detail) && typeof detail.message === "string" && detail.message.trim()
     ? detail.message.trim()
     : typeof detail === "string" && detail.trim() ? detail.trim() : null;
   const code = isPlain(detail) && typeof detail.code === "string" ? detail.code : null;
   // A 404 names no reason on purpose (the private view of another member reads as gone).
-  if (status === 404) return new ViewDoorError("That view is gone. Reload the page.", status, code);
+  if (status === 404) return new ViewDoorError(gone, status, code);
   return new ViewDoorError(message ?? fallback, status, code);
 }
 
@@ -86,7 +91,7 @@ export async function createStudioView(
     body: JSON.stringify(view),
   });
   const body = await bodyOf(res);
-  if (!ok(res.status)) throw refusalOfView(res.status, body, "The view was not saved. Try again.");
+  if (!ok(res.status)) throw refusalOfView(res.status, body, "The view was not saved. Try again.", SAVE_UNREACHABLE);
   return toSeamView((isPlain(body) && isPlain(body.view) ? body.view : {}) as unknown as WireView);
 }
 
@@ -120,4 +125,19 @@ export async function deleteStudioView(
     { method: "DELETE" },
   );
   if (!ok(res.status)) throw refusalOfView(res.status, await bodyOf(res), "The view was not deleted. Try again.");
+}
+
+/** A list read that failed. It is an empty list with a mark, so the shared read caches it as data. */
+export type ViewList = StudioSavedView[] & { failed?: true };
+
+/** The list, or an empty list marked `failed` when the read fails. Never throws. */
+export function listStudioViewsOrFailed(
+  pkg: string, object: string, fetchImpl: typeof fetch = fetch,
+): Promise<ViewList> {
+  return listStudioViews(pkg, object, fetchImpl).catch(() => Object.assign([] as StudioSavedView[], { failed: true as const }));
+}
+
+/** True when the list is the mark of a failed read. */
+export function listFailed(views: readonly unknown[]): boolean {
+  return (views as { failed?: unknown }).failed === true;
 }
