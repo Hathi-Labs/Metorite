@@ -413,6 +413,7 @@ async def find_similar_tasks(
     source_ref: str | None = None,
     limit: int = DEFAULT_LIMIT,
     vector: Sequence[float] | None = None,
+    exact_only: bool = False,
 ) -> list[dict[str, Any]]:
     """The tasks most like *text* or the task *task_id*, best first.
 
@@ -424,7 +425,9 @@ async def find_similar_tasks(
     *vis* its ``core.resolve_visibility`` answer. Raises ``ValueError`` for a
     call that breaks these rules or holds a NUL byte, and the 404 of
     ``load_visible_task`` for a task that the member may not see. It never
-    embeds a text itself."""
+    embeds a text itself. *exact_only* runs only the exact layer: the
+    triage verdict probes the source key with it before it spends an embed
+    call (SF-3d)."""
     words_text = _clean(text, QUERY_CHARS, "text")
     seed_ref = _clean(task_id, 64, "task_id")
     src = _clean(source, SOURCE_CHARS, "source")
@@ -453,7 +456,7 @@ async def find_similar_tasks(
         exact = [(str(r.task_id), "exact", 1.0) for r in rows]
 
     near: list[tuple[str, str, float]] = []
-    if task_vectors_allowed(vis.organization_id):
+    if not exact_only and task_vectors_allowed(vis.organization_id):
         if seed_id is not None:
             vector = await task_vectors.stored_vector(db, vis, seed_id)
         if vector is not None:
@@ -464,7 +467,7 @@ async def find_similar_tasks(
             )
             near = [(n.task_id, "similar", vector_score(n.distance)) for n in found]
 
-    words = lexical_words(words_text)
+    words = [] if exact_only else lexical_words(words_text)
     lexical: list[tuple[str, str, float]] = []
     if words:
         _clause, word_params = text_match_clause(" ".join(words))

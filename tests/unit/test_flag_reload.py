@@ -600,6 +600,24 @@ def test_api_connections_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert not api_connections_allowed(None)
 
 
+def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """IN-8e, integrations_console.md §3.6.12 (row O26). The reload list holds
+    the key, and the one reader of the switch sees a change with no restart.
+    ``MCP_OAUTH_ENABLED`` must be on too, and it does not reload."""
+    from gateway.connections.mcp_oauth import own_client_allowed
+
+    assert fr.reloadable("MCP_OAUTH_OWN_CLIENT_ORGS")
+    monkeypatch.setenv("MCP_OAUTH_ENABLED", "true")
+    monkeypatch.setenv("MCP_OAUTH_OWN_CLIENT_ORGS", "")
+    get_settings.cache_clear()
+    assert not own_client_allowed("acme")
+    env(**{**_START, "MCP_OAUTH_OWN_CLIENT_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_OAUTH_OWN_CLIENT_ORGS",)
+    assert own_client_allowed("ACME ")
+    assert not own_client_allowed("globex")
+    assert not own_client_allowed(None)
+
+
 def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """ACC-1, integrations_console.md §3.9.4. The reload list holds the key,
     and the one reader of the switch of the two rule routes sees a change

@@ -1732,7 +1732,8 @@ def _gated_install_agent_deps(
     * A ``local_path`` inside the platform ``apps/agents`` tree
       (:func:`first_party_source`) whose dep files are its own
       (:func:`_dep_files_untouched`) and name only index projects
-      (:func:`_dep_lines_plain`) installs as before.
+      (:func:`_dep_lines_plain`) installs as before. The install reads the
+      dep files of the source dir, never of the copy (task 4375).
     * Such a source whose dep files changed, or name a file, installs
       nothing. It logs ``loader.agent_deps_skipped`` and still loads, so a
       file that a run wrote into a shared copy cannot stop a built-in agent.
@@ -1751,10 +1752,15 @@ def _gated_install_agent_deps(
     if source_dir is not None:
         if not _dep_files_untouched(agent_dir, source_dir=source_dir):
             reason = "dep_files_changed"
-        elif not _dep_lines_plain(agent_dir):
+        elif not _dep_lines_plain(source_dir):
             reason = "dep_line_names_a_file"
         else:
-            _install_agent_deps(agent_dir, settings)
+            # Task 4375: the install reads the dep files of the source, not
+            # of the copy. The check above found the same bytes in both. A
+            # run can write the copy after that check, and no lock stops it.
+            # The deploy owns the source, and ProtectSystem=strict makes it
+            # read-only to the gateway. So uv reads the bytes that passed.
+            _install_agent_deps(agent_dir, settings, dep_dir=source_dir)
             return
         _log.warning(
             "loader.agent_deps_skipped", agent=agent_name, source=source, reason=reason,
@@ -1791,8 +1797,14 @@ def warm_install_agent_deps(
     return True
 
 
-def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
+def _install_agent_deps(
+    agent_dir: Path, settings: Any, *, dep_dir: Path | None = None,
+) -> None:
     """Install an agent's (or skill's) declared dependencies into agent-site.
+
+    It reads ``requirements.txt`` and ``pyproject.toml`` from *dep_dir*, and
+    with no *dep_dir* from *agent_dir*. The marker and the dep status go to
+    *agent_dir*.
 
     ⚠️ Call :func:`_gated_install_agent_deps`, never this. Only the gate may
     call it, so only a first-party repo installs on the host (task 3850).
@@ -1833,15 +1845,18 @@ def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
     next load. A failed install logs a warning and never blocks the agent run.
     When the unit's dirs are absent (``agent_site.not_ready``), the loader
     logs that it skipped the install, and it never falls back to the venv.
-    On the ``local_path`` path the repo lock is already released when this
-    runs, so a writer of the copy can race the gate (task 4375).
+    On the ``local_path`` path no lock holds the working copy while this
+    runs, so a run can write the copy after the gate read it. So the gate
+    passes the first-party source as *dep_dir*, and this reads no dep file
+    of the copy (task 4375).
     """
     import hashlib  # noqa: PLC0415
 
     agent_site.ensure_on_sys_path()
+    src = agent_dir if dep_dir is None else dep_dir
     try:
-        req = agent_dir / "requirements.txt"
-        pyproject = agent_dir / "pyproject.toml"
+        req = src / "requirements.txt"
+        pyproject = src / "pyproject.toml"
         sources: list[str] = []
         pyproject_deps: list[str] = []
 
@@ -1976,7 +1991,7 @@ def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
             req_dir = agent_site.CACHE_ROOT / "requirements"
             req_dir.mkdir(exist_ok=True)
             to_file = req_dir / f"{agent_dir.name}.txt"
-            lines = agent_site.absolute_includes(req_v.to_install, agent_dir)
+            lines = agent_site.absolute_includes(req_v.to_install, src)
             to_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             args += ["-r", str(to_file)]
         args += py_v.to_install

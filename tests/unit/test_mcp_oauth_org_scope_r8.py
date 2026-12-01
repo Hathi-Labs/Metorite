@@ -434,3 +434,93 @@ async def test_the_console_row_names_the_admin_it_acts_as(
     monkeypatch.setattr(get_settings(), "mcp_oauth_enabled", False, raising=False)
     row = await _row(f.user(ADMIN_A, ns.org_a))
     assert row["acts_as"] is None and row["can_connect"] is False
+
+
+# ── IN-8e: the admin's own client, two orgs (§3.6.12, rows O18 and O25) ─────
+
+OWN_ID_A = "own-client-of-org-a"
+OWN_SECRET_A = "SENTINEL-in8e-r8-secret-org-a"
+
+
+def _own_body(client_id: str, secret: str) -> bytes:
+    import json
+
+    return json.dumps({"client_id": client_id, "client_secret": secret,
+                       "token_host": f.AUTH_HOST}).encode()
+
+
+async def _connect_own(world: f.World, who: Any, name: str) -> Any:
+    from acb_common import get_settings
+
+    assert get_settings().mcp_oauth_own_client_orgs == "*"
+    world.registration = {"client_id": OWN_ID_A, "client_secret": OWN_SECRET_A,
+                          "token_endpoint_auth_method": "client_secret_post"}
+    world.access_token = TOKEN_A
+    start = await f.call(who, "POST", f"/integrations/mcp/{name}/oauth/start",
+                         content=_own_body(OWN_ID_A, OWN_SECRET_A))
+    assert start.status_code == 200, start.text
+    code, state = world.consent(start.json()["url"])
+    return await f.finish(who, code, state, iss=f.ISSUER)
+
+
+async def test_org_b_cannot_read_or_use_the_own_client_of_org_a(
+        ns, world, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "mcp_oauth_own_client_orgs", "*", raising=False)
+    name = _name("own")
+    await _seed(ns.org_a, name)
+    await _seed(ns.org_b, name)
+    admin_a, admin_b = f.user(ADMIN_A, ns.org_a), f.user(ADMIN_B, ns.org_b)
+    assert (await _connect_own(world, admin_a, name)).status_code == 302
+    row_a = _registry(ns, ns.org_a)[name]
+    assert row_a["provider_meta"]["registration"] == "customer"
+    assert row_a["provider_meta"]["client_id"] == OWN_ID_A
+    assert OWN_SECRET_A not in row_a["whole"], "the secret is plain text in the row"
+    # The form: A sees its own client, and B sees none.
+    form_a = await f.call(admin_a, "GET", f"/integrations/mcp/{name}/oauth/client")
+    form_b = await f.call(admin_b, "GET", f"/integrations/mcp/{name}/oauth/client")
+    assert form_a.json()["client_id"] == OWN_ID_A and form_a.json()["has_secret"] is True
+    assert form_b.json()["client_id"] == "" and form_b.json()["has_secret"] is False
+    assert OWN_SECRET_A not in form_a.text + form_b.text
+    # B starts with no body: the order of IN-8a, never the client of A.
+    world.registration = f.World().registration
+    start_b = await f.call(admin_b, "POST", f"/integrations/mcp/{name}/oauth/start")
+    assert start_b.status_code == 200, start_b.text
+    assert f.query_of(start_b.json()["url"])["client_id"] == "dcr-client-1"
+    # B names the client id of A with no secret. B stores no client, so the
+    # start makes a client with no secret, and the secret of A goes nowhere.
+    world.requests.clear()
+    start_b = await f.call(admin_b, "POST", f"/integrations/mcp/{name}/oauth/start",
+                           content=_own_body(OWN_ID_A, ""))
+    assert start_b.status_code == 200, start_b.text
+    code, state = world.consent(start_b.json()["url"])
+    await f.finish(admin_b, code, state, iss=f.ISSUER)
+    for request in world.requests:
+        assert OWN_SECRET_A not in request.content.decode("latin-1")
+        assert OWN_SECRET_A not in str(request.headers)
+    assert _registry(ns, ns.org_b)[name]["provider_meta"].get("registration") != "customer"
+    assert _registry(ns, ns.org_a)[name]["whole"] == row_a["whole"]
+
+
+async def test_a_failed_consent_keeps_the_stored_own_client_of_the_row(
+        ns, world, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "mcp_oauth_own_client_orgs", "*", raising=False)
+    name = _name("ownkeep")
+    await _seed(ns.org_a, name)
+    admin = f.user(ADMIN_A, ns.org_a)
+    assert (await _connect_own(world, admin, name)).status_code == 302
+    before = _registry(ns, ns.org_a)[name]
+    path = f"/integrations/mcp/{name}/oauth/start"
+    other = _own_body("another-app", "SENTINEL-in8e-r8-other")
+    # Abandoned, then refused at the provider.
+    assert (await f.call(admin, "POST", path, content=other)).status_code == 200
+    start = await f.call(admin, "POST", path, content=other)
+    _, state = world.consent(start.json()["url"])
+    refused = await f.finish(admin, None, state, iss=f.ISSUER, error="access_denied")
+    assert refused.headers["location"].endswith("access_denied")
+    assert _registry(ns, ns.org_a)[name]["whole"] == before["whole"]
+    form = await f.call(admin, "GET", f"/integrations/mcp/{name}/oauth/client")
+    assert form.json()["client_id"] == OWN_ID_A
