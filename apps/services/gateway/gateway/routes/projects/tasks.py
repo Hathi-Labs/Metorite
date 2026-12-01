@@ -3271,11 +3271,11 @@ async def claim_task(
         # delete and on a run write that holds the dispatcher row FOR UPDATE
         # (`_lock_run`). A run write locks only its own run and its task.
         # SW-108b-2: a dispatch record of the task may give the dispatcher.
-        # The lock order is the own run, then KEY SHARE on the dispatcher run,
-        # then the record FOR UPDATE, then the task row (step 3). A delete of
-        # the dispatcher run locks the run before the record (the CASCADE),
-        # so it takes the same order, and no cycle forms. A lock error in the
-        # pick rolls back to its savepoint, and the claim takes no record.
+        # The lock order is the own run, then KEY SHARE NOWAIT on the
+        # dispatcher run, then the record FOR UPDATE, then the task row (step
+        # 3). The claim never waits on the dispatcher run: a run that another
+        # transaction holds gives 55P03, and the claim takes no record. A
+        # lock error in the pick rolls back to its savepoint.
         dropped = await agent_runs.resolve_run_dispatcher(db, user, vis, task_id, run_id,
                                                           dispatched_by)
 

@@ -3077,8 +3077,13 @@ _DISPATCH_PICK_SQL = (
 #: SW-108b-2, the first lock. The KEY SHARE lock on the dispatcher run, the
 #: lock that the foreign key of :func:`set_run_dispatcher` takes later. A run
 #: that a delete removed gives no row, and the claim takes no record.
+#: ``NOWAIT`` (delta review of 2026-11-30): the claim never waits on the
+#: dispatcher run. A run that another transaction holds (a delete, a bulk
+#: delete, the CASCADE ``SET NULL`` of a delete) gives 55P03, and
+#: :func:`_take_dispatch` maps it to no record. So no wait cycle can pass
+#: through the dispatcher run.
 _DISPATCHER_SHARE_SQL = (
-    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) FOR KEY SHARE"
+    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) FOR KEY SHARE NOWAIT"
 )
 
 #: SW-108b-2, the second lock. The record of the pick, by its id, while it is
@@ -3201,9 +3206,11 @@ async def resolve_run_dispatcher(db: Any, user: UserContext, vis: Any, task_id: 
 
     The lock order is the own run (the claim already wrote it), then the
     KEY SHARE lock on the dispatcher run, then the record (``FOR UPDATE``),
-    then the task row of the caller. A delete of the dispatcher run takes
-    the run before the record too, so the two never deadlock. A lock error
-    still gives no record and no 500 (:func:`_take_dispatch`). Display data
+    then the task row of the caller. The KEY SHARE lock is ``NOWAIT``, so
+    the claim never waits on the dispatcher run. A dispatcher run that
+    another transaction holds means no record for this claim. A delete of
+    the dispatcher run takes the run before the record too. A lock error
+    gives no record and no 500 (:func:`_take_dispatch`). Display data
     only: no gate, holder rule, visibility rule or session key reads a
     record."""
     if run_id is None or getattr(user, "agent", None) is None or not _dispatch_record_on(user):

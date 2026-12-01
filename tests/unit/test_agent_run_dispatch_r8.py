@@ -772,6 +772,8 @@ class TestTheClaimTakesTheRecord:
       ``test_a_delete_of_the_dispatcher_during_the_claim_neither_deadlocks_nor_fails``.
     * T7. ``G`` ``_take_dispatch``: no savepoint.
       ``test_a_lock_error_in_the_pick_gives_no_record_and_no_500``.
+    * T8. ``G`` ``_DISPATCHER_SHARE_SQL``: drop ``NOWAIT``.
+      ``test_a_lock_error_in_the_pick_gives_no_record_and_no_500``.
     """
 
     @pytest.fixture
@@ -1073,25 +1075,34 @@ class TestTheClaimTakesTheRecord:
         assert _dispatcher(m, out["agent_run_id"]) is None
         assert _task_records(m, task) == []
 
-    async def test_a_lock_error_in_the_pick_gives_no_record_and_no_500(self, m, monkeypatch):
-        """Review P2. Another connection holds the dispatcher run, and the
-        KEY SHARE lock is forced to ``NOWAIT``, so it fails with 55P03. The
-        savepoint gives no record, and the claim passes as SW-107 did."""
-        from gateway.routes.projects import agent_runs
-
+    async def test_a_lock_error_in_the_pick_gives_no_record_and_no_500(self, m):
+        """Review P2 and the delta review. A second connection holds the
+        dispatcher run ``FOR UPDATE`` for a few seconds. The real KEY SHARE
+        step is ``NOWAIT``, so it fails at once with 55P03. The savepoint
+        gives no record, and the claim passes as SW-107 did. A claim that
+        waited would take the record after the hold ends, and fail here."""
         task = _fresh(m)
-        async with _session(m.p) as call:
-            boss, chief = await self._boss(call, m)
-            await self._record(call, chief, boss, task)
-            monkeypatch.setattr(agent_runs, "_DISPATCHER_SHARE_SQL",
-                                agent_runs._DISPATCHER_SHARE_SQL + " NOWAIT")
+        held, done = threading.Event(), threading.Event()
+
+        def hold(dispatcher: str) -> None:
             with m.p.admin_engine.connect() as c:
                 tx = c.begin()
                 c.execute(text("SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid)"
-                               " FOR UPDATE"), {"d": boss})
-                answer = await call(_in_session(m.alice, _key()), "POST",
-                                    f"/projects/tasks/{task}/claim", None)
+                               " FOR UPDATE"), {"d": dispatcher})
+                held.set()
+                done.wait(timeout=3)
                 tx.rollback()
+
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            holder = threading.Thread(target=hold, args=(boss,), daemon=True)
+            holder.start()
+            assert await asyncio.to_thread(held.wait, 60)
+            answer = await call(_in_session(m.alice, _key()), "POST",
+                                f"/projects/tasks/{task}/claim", None)
+            done.set()
+        holder.join(timeout=60)
         assert answer.status_code == 200, answer.text
         out = answer.json()
         assert "warning" not in out, out
