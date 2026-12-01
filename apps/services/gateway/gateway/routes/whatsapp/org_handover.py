@@ -984,7 +984,11 @@ async def apply_act(db: Any, user: UserContext, vis: Any, act: Act, chat_id: str
     view = await task_view(db, chat.handover_task_id, nowait=True)
     if view.task_id is None:
         raise _not_found()
-    await load_visible_task(db, vis, view.task_id)
+    try:
+        await load_visible_task(db, vis, view.task_id)
+    except HTTPException as err:
+        # The same 404 as no thread, so the answer never says a task exists.
+        raise _not_found() from err
     state = held_state(chat.conversation_state, view.live)
     code = act_refusal(act, state, int(chat.version), sent_version)
     if code is not None:
