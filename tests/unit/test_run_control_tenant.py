@@ -372,7 +372,7 @@ async def _ended_stream(r, org: str | None) -> None:
     await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
     await stream_relay.push_event(_TID, {"type": "TEXT_MESSAGE_CONTENT", "delta": "x"})
     if org is not None:
-        assert await stream_relay.mark_stream_org(_TID, org) is True
+        assert await stream_relay.mark_stream_org(_TID, org) is not None
 
 
 def test_read_no_run_and_no_stream_is_idle(fake_redis):  # noqa: F811
@@ -467,19 +467,21 @@ def test_an_ended_run_marks_its_stream_with_its_org(fake_redis):  # noqa: F811
     assert _read_verdict(_ORG_B) == run_liveness.RUN_FOREIGN
 
 
-def _read_guard(room, org, monkeypatch, verdict):
+def _read_guard(room, org, monkeypatch, verdict, head=None):
     from gateway.rooms import refuse_stream_of_another_org
 
     async def _v(_tid, _org):
-        return verdict
+        return verdict, head
 
-    monkeypatch.setattr(run_liveness, "stream_read_verdict", _v)
+    monkeypatch.setattr(run_liveness, "stream_read_check", _v)
     return asyncio.run(refuse_stream_of_another_org(room, _TID, org))
 
 
 @pytest.mark.parametrize("verdict", ["idle", "own"])
 def test_the_read_guard_passes_an_idle_or_own_stream(monkeypatch, verdict):
-    assert _read_guard(_room(unknown_session=True), _ORG_B, monkeypatch, verdict) is None
+    """It passes, and hands the verdict and the head to the route."""
+    got = _read_guard(_room(unknown_session=True), _ORG_B, monkeypatch, verdict, head=7)
+    assert got == (verdict, 7)
 
 
 def test_the_read_guard_refuses_a_foreign_stream_as_not_found(monkeypatch):
@@ -514,3 +516,129 @@ def test_the_reconnect_route_calls_the_read_guard():
     assert src.index("_room_readable(room)") < src.index("refuse_stream_of_another_org(")
     assert src.index("refuse_stream_of_another_org(") < src.index("StreamingResponse(")
     assert "async def refuse_stream_of_another_org" not in inspect.getsource(agent)
+
+
+# ---------------------------------------------------------------------------
+# Task 4838, review P2: a late drain never marks the next run's stream
+# ---------------------------------------------------------------------------
+
+def _mark_of(r, org: str):
+    return r.store.get(f"cc:{org}:runstream:{_TID}")
+
+
+def test_a_mark_names_only_the_head_it_was_given(fake_redis):  # noqa: F811
+    async def _go():
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED"})
+        head = await stream_relay.stream_head_ms(_TID)
+        missed = await stream_relay.mark_stream_org(_TID, _ORG_A, only_head=head + 1)
+        hit = await stream_relay.mark_stream_org(_TID, _ORG_A, only_head=head)
+        return head, missed, hit
+
+    head, missed, hit = asyncio.run(_go())
+    assert missed is None
+    assert hit == head
+    assert _mark_of(fake_redis, _ORG_A) == str(head)
+
+
+async def _reset_by_another_run(r) -> int:
+    """Another run resets the stream of ``_TID`` and writes its first event.
+    Returns the new head."""
+    await r.delete(stream_relay._stream_key(_TID))
+    await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "next"})
+    return await stream_relay.stream_head_ms(_TID)
+
+
+def test_a_drain_that_outlives_a_reset_keeps_its_first_head(fake_redis):  # noqa: F811
+    """Another process resets the stream while this drain runs (the drain is
+    still the task of the thread here). Its end mark must not name the new
+    head, so org A cannot read the next run."""
+    seen: dict = {}
+
+    async def _gen():
+        yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
+        seen["first"] = await stream_relay.stream_head_ms(_TID)
+        seen["next"] = await _reset_by_another_run(fake_redis)
+
+    async def _go():
+        task = await stream_relay.start_detached(
+            _TID, _gen(), tee=True, actor="alice@a.test", source="workflow",
+            organization_id=_ORG_A, record={"runId": "r1"},
+        )
+        await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(_go())
+    assert seen["first"] != seen["next"]
+    assert _mark_of(fake_redis, _ORG_A) == str(seen["first"])
+    assert _read_verdict(_ORG_A) == run_liveness.RUN_FOREIGN
+
+
+def test_a_drain_that_lost_its_thread_writes_no_end_mark(fake_redis):  # noqa: F811
+    """A new run of this process took the thread (the canceller's 2 s wait
+    ran out). The old drain's finally writes no mark at all."""
+
+    async def _gen():
+        yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
+        # The drain marked the head at its first line. Drop that mark, so
+        # only a finally mark could write one.
+        fake_redis.store.pop(f"cc:{_ORG_A}:runstream:{_TID}", None)
+        await _reset_by_another_run(fake_redis)
+        stream_relay._DETACHED_TASKS[_TID] = object()
+
+    async def _go():
+        task = await stream_relay.start_detached(
+            _TID, _gen(), tee=True, actor="alice@a.test", source="workflow",
+            organization_id=_ORG_A, record={"runId": "r1"},
+        )
+        await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(_go())
+    assert _mark_of(fake_redis, _ORG_A) is None
+    assert _read_verdict(_ORG_A) == run_liveness.RUN_FOREIGN
+
+
+def test_a_recovered_dead_run_marks_its_stream(fake_redis, monkeypatch):  # noqa: F811
+    """``interrupt_run`` closes a run whose process died before its drain
+    could mark the end. It marks the stream with the org of the record."""
+    monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", set())
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A, "runId": "r1"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
+        await run_liveness.interrupt_run(_TID, reason="restart")
+
+    asyncio.run(_go())
+    assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN
+    assert _read_verdict(_ORG_B) == run_liveness.RUN_FOREIGN
+
+
+def test_the_replay_binding_tells_a_trim_from_a_reset(fake_redis):  # noqa: F811
+    """``_StreamBinding``: the checked head holds. A head that moved to an
+    entry the reader has read is a trim. A head newer than every entry read
+    is a reset. A missing head fails closed."""
+    from gateway.routes.agent import _StreamBinding
+
+    async def _go():
+        for i in range(4):
+            await stream_relay.push_event(_TID, {"type": "X", "i": i})
+        ids = [eid for eid, _f in fake_redis.store[stream_relay._stream_key(_TID)]]
+        head = await stream_relay.stream_head_ms(_TID)
+        out = {}
+        b = _StreamBinding(_TID, head)
+        out["same"] = await b.holds()
+        # A trim behind the reader: it has read ids[0..2], and the head moves to ids[1].
+        b.seen(ids[2])
+        fake_redis.store[stream_relay._stream_key(_TID)].pop(0)
+        out["trim"] = await b.holds()
+        # A reset: the new head is newer than every entry read.
+        await _reset_by_another_run(fake_redis)
+        out["reset"] = await b.holds()
+        # A head of None at the check binds to the first head seen.
+        b2 = _StreamBinding(_TID, None)
+        out["bind"] = (await b2.holds(), b2.head == await stream_relay.stream_head_ms(_TID))
+        await fake_redis.delete(stream_relay._stream_key(_TID))
+        out["gone"] = await _StreamBinding(_TID, head).holds()
+        return out
+
+    out = asyncio.run(_go())
+    assert out == {"same": True, "trim": True, "reset": False,
+                   "bind": (True, True), "gone": False}, out

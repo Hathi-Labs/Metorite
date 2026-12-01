@@ -422,3 +422,135 @@ def test_a_stream_with_no_org_mark_fails_closed(graph_as_app, fake_redis):  # no
     for status, lines in asyncio.run(_go()):
         assert not _leaks(lines), (status, lines)
         assert (status, lines) == (404, ["Session not found"]), (status, lines)
+
+
+# ---------------------------------------------------------------------------
+# Task 4838, review P1: the replay holds to the verdict of the check
+# ---------------------------------------------------------------------------
+#
+# The guard checks the stream once, before the response. The replay reads
+# later. A run that starts, or resets the stream, after the check must not
+# reach the reader.
+
+_SECRET_B = "the-plan-of-org-b"
+
+
+async def _open(tid: str, user):
+    """The reconnect route up to its response: the guard has run, and the
+    replay has not read anything yet."""
+    from gateway.routes.agent import reconnect_agent_stream
+
+    return await reconnect_agent_stream(tid, since="0-0", user=user)
+
+
+async def _read(resp, *, read_for: float = 0.3) -> list[str]:
+    lines: list[str] = []
+    it = resp.body_iterator.__aiter__()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + read_for
+    try:
+        while (left := deadline - loop.time()) > 0:
+            try:
+                line = await asyncio.wait_for(it.__anext__(), timeout=left)
+            except (TimeoutError, StopAsyncIteration):
+                break
+            lines.append(line if isinstance(line, str) else line.decode())
+    finally:
+        with contextlib.suppress(BaseException):
+            await it.aclose()
+    return lines
+
+
+async def _start_run_of(tid: str, org: str, secret: str, *, actor=_ALICE):
+    """A real detached run of *org* that writes *secret*, then waits."""
+    done = asyncio.Event()
+
+    async def _gen():
+        yield f'data: {{"type": "RUN_STARTED", "runId": "run-{org[:4]}-{tid}"}}\n\n'
+        yield f'data: {{"type": "TEXT_MESSAGE_CONTENT", "delta": "{secret}"}}\n\n'
+        await done.wait()
+        yield 'data: {"type": "RUN_FINISHED"}\n\n'
+
+    task = await stream_relay.start_detached(
+        tid, _gen(), tee=True, actor=actor, source="workflow",
+        organization_id=org, record={"runId": f"run-{org[:4]}-{tid}"},
+    )
+    for _ in range(50):
+        evs = await stream_relay.replay_events(tid, since_id="0-0")
+        if any(secret in str(e) for e in evs):
+            break
+        await asyncio.sleep(0.01)
+    return task, done
+
+
+def test_a_reconnect_that_passed_on_idle_reads_no_later_run(graph_as_app, fake_redis):  # noqa: F811
+    """Carol (org B) opens a reconnect on a thread with no run and no
+    stream: idle, it passes. Then Alice's run (org A) starts on the thread.
+    Carol's open reconnect sends the end frame only, and no event of A."""
+    a, b = graph_as_app.org_a, graph_as_app.org_b
+    tid = _tid()
+
+    async def _go():
+        resp = await _open(tid, _user(_CAROL, b))
+        task, done = await _start_run_of(tid, a, _SECRET)
+        try:
+            return await _read(resp)
+        finally:
+            done.set()
+            await asyncio.wait_for(task, timeout=5)
+
+    lines = asyncio.run(_go())
+    assert not _leaks(lines), f"a reconnect that passed on idle read org A: {lines}"
+    assert len(lines) == 1 and '"RUN_FINISHED"' in lines[0], lines
+    _no_row(graph_as_app, tid)
+
+
+def test_an_own_reconnect_stops_when_another_run_resets_the_stream(graph_as_app, fake_redis):  # noqa: F811
+    """Org A's run ends, and its mark covers the stream. Bob (org A) opens a
+    reconnect: own. Then a run of org B resets the stream of the thread.
+    Bob's open reconnect sends no event of org B."""
+    a, b = graph_as_app.org_a, graph_as_app.org_b
+    tid = _tid()
+
+    async def _go():
+        task, done = await _start_run_of(tid, a, _SECRET)
+        done.set()
+        await asyncio.wait_for(task, timeout=5)
+        resp = await _open(tid, _user(_BOB, a))
+        task_b, done_b = await _start_run_of(tid, b, _SECRET_B, actor=_CAROL)
+        try:
+            return await _read(resp)
+        finally:
+            done_b.set()
+            await asyncio.wait_for(task_b, timeout=5)
+
+    lines = asyncio.run(_go())
+    assert not any(_SECRET_B in ln for ln in lines), f"org A read org B's run: {lines}"
+    assert lines and '"RUN_FINISHED"' in lines[-1], lines
+
+
+def test_an_own_live_tail_stops_when_another_run_resets_the_stream(graph_as_app, fake_redis):  # noqa: F811
+    """Bob (org A) follows Alice's live run. A run of org B with no actor
+    resets the stream (``start_detached`` fails open for no actor). Bob's
+    reconnect stops at the reset, and sends no event of org B."""
+    a, b = graph_as_app.org_a, graph_as_app.org_b
+    tid = _tid()
+
+    async def _go():
+        task, done = await _start_run_of(tid, a, _SECRET)
+        resp = await _open(tid, _user(_BOB, a))
+        reader = asyncio.ensure_future(_read(resp, read_for=1.0))
+        for _ in range(50):  # Bob has read A's events and follows the tail
+            await asyncio.sleep(0.01)
+        task_b, done_b = await _start_run_of(tid, b, _SECRET_B, actor=None)
+        lines = await reader
+        done.set()
+        done_b.set()
+        with contextlib.suppress(BaseException):
+            await asyncio.wait_for(task_b, timeout=5)
+        return lines, task.done()
+
+    lines, _a_done = asyncio.run(_go())
+    assert _leaks(lines), f"Bob did not read his own run first: {lines}"
+    assert not any(_SECRET_B in ln for ln in lines), f"org A read org B's run: {lines}"
+    assert '"RUN_FINISHED"' in lines[-1], lines

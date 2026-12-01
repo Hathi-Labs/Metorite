@@ -1572,11 +1572,12 @@ def test_reconnect_reads_the_one_replay() -> None:
     from gateway.routes import agent
 
     src = inspect.getsource(agent.reconnect_agent_stream)
-    assert "_replay_run_events(thread_id, since, room=room)" in src
+    # Task 4838 passes the read guard's verdict into the one replay.
+    assert "_replay_run_events(thread_id, since, room=room, checked=checked)" in src
     assert "subscribe_events" not in src and "recover_dead_run" not in src
     assert "replay_events(" not in src.replace("_replay_run_events(", "")
     whole = inspect.getsource(agent)
-    assert whole.count("subscribe_events(thread_id, since_id=_cursor)") == 1
+    assert whole.count("subscribe_events(thread_id, since_id=_cursor, **_sub_kw)") == 1
     # RESUME-2d: the one replay keeps the withheld check of main.
     assert whole.count("await _replay_ok(thread_id, room)") == 1
     # The repeat of a send passes the room of the stream door too.
