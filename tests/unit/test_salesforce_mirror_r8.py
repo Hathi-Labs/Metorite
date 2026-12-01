@@ -647,12 +647,15 @@ def _seed_zoho(p: Any, org: str, *, mode: str, records: bool = True) -> dict[str
             "INSERT INTO crm_sync_cursors (organization_id, module, last_status, cursor_state) "
             "VALUES (CAST(:o AS uuid), 'zoho:Products', 'ok', '{}'::jsonb)"), o)
         if records:
-            for ext, name, price in (("P1", "Widget", 10), ("P2", "Gadget", 20)):
+            # Two times, so each list sorts the two rows the same way in each org.
+            for ext, name, price, at in (("P1", "Widget", 10, "2026-01-01T10:00:00Z"),
+                                         ("P2", "Gadget", 20, "2026-01-02T10:00:00Z")):
                 ids[ext] = str(c.execute(text(
                     "INSERT INTO crm_module_records (organization_id, module, ext_source, ext_id, "
-                    "name, fields) VALUES (CAST(:o AS uuid), 'Products', 'zoho', :e, :n, "
-                    "CAST(:f AS jsonb)) RETURNING id"),
-                    {**o, "e": ext, "n": name,
+                    "name, fields, ext_modified_at, ext_created_at) VALUES (CAST(:o AS uuid), "
+                    "'Products', 'zoho', :e, :n, CAST(:f AS jsonb), CAST(:t AS timestamptz), "
+                    "CAST(:t AS timestamptz)) RETURNING id"),
+                    {**o, "e": ext, "n": name, "t": at,
                      "f": json.dumps({"Name": name, "Unit_Price": price})}).scalar())
     return ids
 
