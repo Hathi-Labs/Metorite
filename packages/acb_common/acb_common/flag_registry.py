@@ -1649,6 +1649,15 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
 
+    # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
+    # door runs the render of one record into a PDF in its `file` field
+    # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
+    # door answers `source_not_open` for each render. Reader:
+    # `gateway.routes.studio.flags.documents_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/D13c.md.
+    studio_documents_orgs: str = ""
+
     # STU-B2b-2b: STUDIO_DOOR_OPS_ORGS lists the org ids where the Studio
     # action door runs a class A door op (`<app>.<op>`) of another app, as the
     # caller. `*` opens every org. Empty opens none. Reader:

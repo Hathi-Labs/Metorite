@@ -1005,6 +1005,15 @@ Since I9b-1, a need that names `scopes` also fails closed when the connected row
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
+`STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
+(`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
+action makes a PDF of one record and puts it in a `file` field of that record.
+`*` lists every org, and the default is empty. Empty means each render gets
+`source_not_open`, and the catalog lists no render row. Its one reader is
+`gateway.routes.studio.flags.documents_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`
 action of a package runs that op of the app, as the caller. `*` lists every
