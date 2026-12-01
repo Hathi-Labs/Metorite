@@ -1715,7 +1715,11 @@ async def get_current_user(
         _bind_session_member(email or x_user_email)
         # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
         # this branch reads it, because only here did the bearer check. It is
-        # a read of the request, not a parameter (task 4842).
+        # a read of the request, not a parameter (task 4842). ⚠️ A WebSocket
+        # dependency gets `request=None`, so it would see no run header, and
+        # a run would lose its narrowing. So no WebSocket route may depend on
+        # this function. The app-wide gate is the one exemption, because it
+        # refuses every WebSocket. Fence: test_websocket_routes_skip_get_current_user.
         run_agents = (request.headers.getlist(RUN_AGENT_HEADER)
                       if request is not None else None)
         return _with_run_agent(await _with_resolved_access(
