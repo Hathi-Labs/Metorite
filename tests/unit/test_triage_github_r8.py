@@ -96,8 +96,8 @@ def _github_item(w: Any, user: Any, proj: dict, *, org: str, admin: str | None,
     _exec(w.p, "INSERT INTO pm_github_repos (organization_id, repo_id, installation_id, "
                "full_name, issues_enabled, enabled_at, enabled_by, linked_project_id) "
                "VALUES (CAST(:o AS uuid), :r, :i, 'acme/app', :on, now(), :admin, "
-               "CAST(:p AS uuid))",
-          o=org, r=repo, i=installation, on=enabled, admin=admin, p=proj["id"])
+               "CAST(:proj AS uuid))",
+          o=org, r=repo, i=installation, on=enabled, admin=admin, proj=proj["id"])
     _exec(w.p, "INSERT INTO pm_github_issues (organization_id, repo_id, issue_number, "
                "task_id, issue_updated_at, state, seen_hash, written_hash) VALUES "
                "(CAST(:o AS uuid), :r, 7, CAST(:t AS uuid), now(), 'open', 'h', 'h')",
