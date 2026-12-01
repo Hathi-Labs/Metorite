@@ -20,7 +20,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   `connections/api_org_read.py` `org_read` reads with no member, through the
   same seam. It spends at most a quarter of the daily budget. KG-20 (task
   4175) is its one caller, the nightly Books customer pass of the graph.
-- No chat tool calls a connection yet (API-4).
+- **API-4 is built dark (task 3790).** The shared chat tools
+  `api_find_operations`, `api_describe_operation` and `api_read`, the attach
+  step, the gate by identity, the brief lines and `kind=api` on `mcp.call`
+  (§2.4, §4.2). They attach only while `API_CHAT_ORGS` AND
+  `API_CONNECTIONS_ORGS` hold the org. `API_CHAT_ORGS` is empty, and its flip
+  is OWNER-GATE. No live call ran with a real credential.
 - **API-11 is built dark (task 4596).** The Salesforce template, the host
   suffix rule, the client credentials sign-in, the two routes and the console
   form (§2.13), behind `API_CONNECTIONS_ORGS`. No live sign-in to Salesforce
@@ -983,7 +988,7 @@ both flags. The owner answered D-API-2, D-API-4 and D-API-9 on 2026-11-19
 | API-1 (task 3787) | The template grammar and its validator. The split of `build_call` into a builder over one `Route`, with query shapes and encoded path values. The Zoho Books template with read operations and the total mark | STANDARD | AGENT-SAFE. Built |
 | API-2 (task 3788) | The connect flow: the Zoho client with Books scopes, the context step, the test read, the status, the admin-only default grant. §2.11 | HIGH (identity, a credential) | AGENT-SAFE to build dark. The first real consent is OWNER-GATE. Built dark |
 | API-3 (task 3789) | The four gateway routes: the org check, the grant, the class at call time, the write switch, the limits, the refresh, the guard, the total, the strips and the log line | HIGH (egress, a credential) | AGENT-SAFE to build dark, with sentinel tokens and a fake `send`. A live call with a real credential is OWNER-GATE. Built dark |
-| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs, behind the sub-flag `API_CHAT_ORGS`. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21). The acceptance list and the verify block are §4.2 | HIGH (permission) | AGENT-SAFE to build dark. The flip of `API_CHAT_ORGS` is OWNER-GATE |
+| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs, behind the sub-flag `API_CHAT_ORGS`. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21). The acceptance list and the verify block are §4.2 | HIGH (permission) | AGENT-SAFE to build dark. Built dark. The flip of `API_CHAT_ORGS` is OWNER-GATE |
 | API-5 (task 3791) | The console: the connector list rows, the result card (IN-9) and the "used by" sheet (IN-10). Built, dark (§2.12) | STANDARD | AGENT-SAFE |
 | API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE |
 
