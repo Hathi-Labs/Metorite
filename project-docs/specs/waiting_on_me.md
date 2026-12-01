@@ -6,11 +6,11 @@
 
 **AP-1c BUILT 2026-12-01, dark, not merged** (task 1616): the kind `person_ask` of §7.3, for the addressee only, in "For you". It reads `WAITING_ORGS` and `DECISIONS_ORGS`. The waiter half is AP-1d (task 4659), NOT dispatchable until the spec answers the points of its row in §8.
 
-**AP-9a and AP-10a MERGED, dark** (tasks 4370 and 4371, `547a2c2f1`, PR 1940). Task 4370 replaces task 1859. AP-9a holds the form "Wait on someone", the chip and the extended read of §7.2. Both `WAITING_ORGS` and `DECISIONS_ORGS` must hold the org. AP-9b (task 2225) is NO-GO until the spec answers §8 B7 to B9.
+**AP-9a and AP-10a MERGED, dark** (tasks 4370 and 4371, `547a2c2f1`, PR 1940). Task 4370 replaces task 1859. AP-9a holds the form "Wait on someone", the chip and the extended read of §7.2. `DECISIONS_ORGS` must hold the org. `WAITING_ORGS` gates only the creation of a new person ask. AP-9b (task 2225) is NO-GO until the spec answers §8 B7 to B9.
 
 **AP-10a MERGED, dark** (task 4371, `547a2c2f1`, PR 1940, beside AP-9a). PR 1944 is closed as replaced. Task 4371 replaces task 1860. AP-10a holds the chat tools `ask_person` and `withdraw_ask`. AP-10b (task 2227: `my_waits` and `answer_wait`) is not built.
 
-**AP-9d BUILT 2026-12-01, not merged, dark** (task 4690, branch `ap9d-mt-5b99513c`). The chat tool `answer_decision` sends the words of a reply to a person ask. A 422 of the route now shows the text of the server. Both `WAITING_ORGS` and `DECISIONS_ORGS` must hold the org.
+**AP-9d BUILT 2026-12-01, not merged, dark** (task 4690, branch `ap9d-mt-5b99513c`). The chat tool `answer_decision` sends the words of a reply to a person ask. A 422 of the route now shows the text of the server. `DECISIONS_ORGS` must hold the org. `WAITING_ORGS` gates only the creation of a new person ask.
 
 **AP-2a MERGED, dark** (task 1617, `779a453f99`, PR 1844): the page `/waiting` and its `preview` pane. **AP-BUG-1 and AP-BUG-2 are merged** (AP-BUG-2 is task 1896, the admin gate of `/actions`, PR 1811). The other slices are not built, except the parts that §2 names. The `/approvals` part of AP-2a is not built. It waits on AP-Q12, and the rule of its agent rows is AP-Q13 (§13).
 
