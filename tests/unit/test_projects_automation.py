@@ -651,6 +651,13 @@ def test_the_events_member_is_the_runs_session_user(monkeypatch, db, project):
     member from ``run_payload``, and this fails."""
     bind_db(monkeypatch, db, (agent_dispatch,))
     calls = _record_runs(monkeypatch)
+
+    # H-444 gap 4: the member may run the agent. The R8 suite
+    # `test_projects_agent_dispatch_reach_r8.py` runs the real check.
+    async def may_run(*_a: object) -> bool:
+        return True
+
+    monkeypatch.setattr(agent_dispatch, "member_may_run", may_run)
     payload = _assigned(project.task.id, ["agent:researcher"])
     payload[agent_dispatch.MEMBER_KEY] = "priya@fracktal.in"
     run(_dispatch(payload))
