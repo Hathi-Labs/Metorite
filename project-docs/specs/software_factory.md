@@ -1294,8 +1294,8 @@ repository."
 
 **Status: BUILT (task 4380), dark, in two pull requests.** Pull request 1 holds
 the backend and the chat, and checks 1 to 8 have an R8 test. Pull request 2
-holds the screens, their parity rows and the captures. Neither is merged. The
-flag stays off until the owner approves the captures. The records are below the
+holds the screens, their parity rows and the captures. Pull request 1 is
+merged (#3199). The flag stays off until the owner approves the captures. The records are below the
 amendment.
 
 **Gate:** AGENT-SAFE to build. It is dark behind `GITHUB_APP_ENABLED` and
