@@ -1705,7 +1705,8 @@ generated `organization_id`. A package writes `bundle_html = ''`
   one column is a defect.
 - `app_files` (`115_app_files.sql`) mirrors a draft. It has no version, and
   its rows change. A tool keeps no draft: until its first good run, its files
-  live only in the run-data dir (§6.5).
+  live only in the run-data dir (§6.5). (D245.8) A Studio build writes a
+  module into the draft of a package after a good run (`ai_studio.md` §6.6).
 - One row is one version. So the files, the manifest and the hash commit
   together.
 

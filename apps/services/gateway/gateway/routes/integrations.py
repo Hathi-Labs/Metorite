@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from acb_auth import (
@@ -35,7 +36,6 @@ from acb_auth import (
     require_role,
 )
 from acb_common import env_guard, get_logger, get_settings
-from acb_common.api_connections_flag import api_connections_allowed
 from acb_common.brand import branded, product_name
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -426,6 +426,13 @@ ZOHO_CRM_NOT_CONNECTED = (
     "Zoho is not connected for your organization. Connect it in CRM settings."
 )
 
+#: Bug 3766 (S1a): what ``/test`` says for a custom API of the org. No checker
+#: exists for it, so the test never reads its keys.
+CUSTOM_API_NOT_TESTABLE = branded(
+    "Metorite cannot test a custom API yet, and the chat cannot use it. To use "
+    "this service in the chat, add its MCP server in Integrations."
+)
+
 
 def _is_configured(service_name: str, settings: Any) -> bool:
     """Return True if all required env vars for *service_name* are non-empty."""
@@ -742,9 +749,8 @@ async def _custom_key_services() -> dict[str, str]:
                 "integrations.custom_row_reserved_id", service_id=row.get("service_id"),
             )
             continue
-        for var in row.get("env_vars") or []:
-            if isinstance(var, dict) and isinstance(var.get("key"), str):
-                services.setdefault(var["key"], str(row.get("service_id", "")))
+        for var in _keyed_entries(row.get("env_vars")):
+            services.setdefault(var["key"], str(row.get("service_id", "")))
     return services
 
 
@@ -926,10 +932,7 @@ async def integration_status(
         for row in custom_rows:
             if row["service_id"] in known:
                 continue  # skip if service_id conflicts with built-in
-            status_row = _custom_status_row(row, custom_keys_by_service)
-            if api_connections_allowed(current_tenant()):
-                status_row["chat_use"] = dict(CUSTOM_ROW_CHAT_USE)
-            result.append(status_row)
+            result.append(_custom_status_row(row, custom_keys_by_service))
     except Exception:
         pass  # graceful degradation if table doesn't exist yet
 
@@ -951,13 +954,42 @@ async def _stored_custom_keys(store: Any) -> dict[str, list[str]]:
     return keys
 
 
-#: API-6 (task 3792, bug 3766). A custom row from "Add API" stores keys, and no
-#: chat path reads them. With API connections on for the org, the row says so.
-#: The text names the way that works: a connection from the templates.
+#: API-6 (task 3792) and API-6b (bug 3766). A custom row from "Add API" stores
+#: keys, and no chat path reads them. Each custom row says so, for each org and
+#: with no flag. The text names the way that works: an MCP server.
 CUSTOM_ROW_CHAT_USE: dict[str, Any] = {
     "usable": False,
-    "note": "The chat cannot use this yet. A connected API from the template list works in the chat.",
+    "note": (
+        "The chat cannot use a custom API yet. To use this service in the chat, "
+        "add its MCP server in Integrations."
+    ),
 }
+
+
+#: Bug 3766 (S1f): the 400 of a definition with an entry that names no key.
+CUSTOM_API_ENTRY_WITHOUT_KEY = (
+    "Each entry of env_vars must have a key name, such as ACME_API_KEY. Add the "
+    "key name, or remove the entry."
+)
+
+
+def _has_key_name(entry: Any) -> bool:
+    """True when one ``env_vars`` entry names a key."""
+    if not isinstance(entry, dict):
+        return False
+    key = entry.get("key")
+    return isinstance(key, str) and bool(key.strip())
+
+
+def _keyed_entries(stored: Any) -> list[dict[str, Any]]:
+    """The entries of a stored ``env_vars`` value that name a key.
+
+    A stored value that is not a list has no entry. So one bad row raises no
+    error in a reader.
+    """
+    if not isinstance(stored, list):
+        return []
+    return [entry for entry in stored if _has_key_name(entry)]
 
 
 def _custom_status_row(
@@ -968,19 +1000,27 @@ def _custom_status_row(
     🔒 A custom key lives in the store of the organization
     (``custom:<service_id>:<key in lower case>``), and never in the env since
     2026-10-05. A value that an older env write left still counts.
+
+    A definition with no key (a public API) needs nothing, so it is
+    configured, and its storage is ``none``.
+
+    🔒 Each row carries ``chat_use`` with ``usable`` false. So ``configured``
+    true never reads as usable in the chat (bug 3766).
     """
     svc = row["service_id"]
-    env_vars = row.get("env_vars") or []
+    stored = row.get("env_vars") or []
+    # A stored entry with no key name is skipped, so one bad entry removes no
+    # row from the list. A row with only bad entries is not set up.
+    env_vars = _keyed_entries(stored)
     custom_db = custom_keys_by_service.get(svc, [])
 
     def _held(key: str) -> bool:
         return key.lower() in custom_db or bool(os.getenv(key, ""))
 
-    configured = bool(
-        env_vars and all(_held(v.get("key", "")) for v in env_vars if v.get("key"))
-    )
-    missing = [v["key"] for v in env_vars if not _held(v.get("key", ""))]
-    storage = "encrypted-db" if custom_db else ("env-file" if configured else "none")
+    configured = bool(env_vars or not stored) and all(_held(v["key"]) for v in env_vars)
+    missing = [v["key"] for v in env_vars if not _held(v["key"])]
+    in_env = bool(env_vars) and configured
+    storage = "encrypted-db" if custom_db else ("env-file" if in_env else "none")
     return {
         "service": svc,
         "label": row.get("label", svc),
@@ -999,6 +1039,7 @@ def _custom_status_row(
         "storage": storage,
         "category": row.get("category", "custom"),
         "is_custom": True,
+        "chat_use": dict(CUSTOM_ROW_CHAT_USE),
     }
 
 
@@ -1447,6 +1488,7 @@ Each item in the array must have EXACTLY these fields:
 }
 
 - env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, GOOGLE_SHEETS_SA_JSON_PATH
+- env_vars: use [] for a public API that needs no key
 - sensitive=true for secrets/tokens; sensitive=false for plain URLs/IDs
 - domain: base domain only, no https://, used for logo fetching
 - Return ONLY the JSON array, no markdown fences, no extra text"""
@@ -1523,8 +1565,10 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
     """The model's answer as a list of API definitions. Empty when unreadable.
 
     The model may wrap the JSON in a markdown fence, and it may answer one
-    object in place of an array. An item without ``service_id``, ``label``
-    and ``env_vars`` is dropped.
+    object in place of an array. An item without ``service_id`` and ``label``
+    is dropped, and so is an item with no ``env_vars`` list. An empty list is
+    legal: a public API needs no key. An entry with no key name is dropped. An
+    item whose entries are all dropped goes too, so it does not read as public.
     """
     body = "\n".join(
         ln for ln in (content or "").splitlines() if not ln.strip().startswith("```")
@@ -1537,11 +1581,82 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
         parsed = [parsed]
     if not isinstance(parsed, list):
         return []
-    return [
-        item for item in parsed
-        if isinstance(item, dict)
-        and item.get("service_id") and item.get("label") and item.get("env_vars")
-    ]
+    found: list[dict[str, Any]] = []
+    for item in parsed:
+        if not (
+            isinstance(item, dict)
+            and item.get("service_id") and item.get("label")
+            and isinstance(item.get("env_vars"), list)
+        ):
+            continue
+        entries = [v for v in item["env_vars"] if _has_key_name(v)]
+        if entries or not item["env_vars"]:
+            found.append(_without_unsafe_links({**item, "env_vars": entries}))
+    return found
+
+
+# ---------------------------------------------------------------------------
+# The links of a definition (bug 3766, S1c)
+# ---------------------------------------------------------------------------
+# A model writes `setup_url`, `docs_url` and `domain`. The console puts the two
+# URLs in `href`, and it puts the domain in the logo URLs.
+
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_BARE_HOST_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+
+
+def _is_https_url(value: str) -> bool:
+    """True for an ``https://`` URL with a host, no space and no backslash.
+
+    The host part is ASCII, with no ``@`` and no ``%``. User information such as
+    ``https://good.com@evil.com/`` hides the real host, and so do an encoded
+    character and a letter that looks like another letter.
+    """
+    if "\\" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        return False
+    netloc = parts.netloc
+    if "@" in netloc or "%" in netloc or not netloc.isascii():
+        return False
+    return parts.scheme == "https" and bool(host)
+
+
+def _is_bare_host(value: str) -> bool:
+    """True for a host name only: no scheme, port, path, query or user."""
+    return len(value) <= 253 and _BARE_HOST_RE.fullmatch(value) is not None
+
+
+#: Each link field, its check, and the words of the 400. Empty is always legal.
+_LINK_FIELDS: tuple[tuple[str, Any, str], ...] = (
+    ("setup_url", _is_https_url,
+     "The setup URL must start with https://. Type a full https address, or "
+     "leave the field empty."),
+    ("docs_url", _is_https_url,
+     "The documentation URL must start with https://. Type a full https "
+     "address, or leave the field empty."),
+    ("domain", _is_bare_host,
+     "The domain must be a host name only, such as notion.so. Remove https://, "
+     "each path and each port, or leave the field empty."),
+)
+
+
+def _without_unsafe_links(item: dict[str, Any]) -> dict[str, Any]:
+    """A discovered definition with each unsafe link field set to empty.
+
+    So the console never draws an unsafe link, and the save of a discovered
+    definition does not fail on a link that the model wrote badly.
+    """
+    clean = dict(item)
+    for field, is_safe, _words in _LINK_FIELDS:
+        if field in clean:
+            value = clean[field]
+            value = value.strip() if isinstance(value, str) else ""
+            clean[field] = value if value and is_safe(value) else ""
+    return clean
 
 
 # ---------------------------------------------------------------------------
@@ -1558,6 +1673,35 @@ class CustomApiDef(BaseModel):
     docs_url: str = ""
     instructions: str = ""
     env_vars: list[dict[str, Any]] = []
+
+
+async def _key_of_another_custom_api(req: CustomApiDef) -> tuple[str, str] | None:
+    """``(key, service_id)`` when another custom definition of the bound org
+    declares a key of *req*, or None.
+
+    Bug 3766 (S1e). One key name has one owner, the oldest definition
+    (``_custom_key_services``). So the key of a second API went into the slot
+    of the first one. A failed read answers the fixed store message, and
+    nothing is saved.
+    """
+    keys = {v["key"] for v in req.env_vars}
+    if not keys:
+        return None
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id, env_vars FROM custom_api_definitions ORDER BY created_at"
+        )
+    except Exception as exc:
+        raise _custom_api_failed("create", exc) from None
+    for row in rows:
+        other = str(row.get("service_id", ""))
+        # A row with a built-in id owns no key (`_custom_key_services`).
+        if other == req.service_id or other in RESERVED_SERVICE_IDS:
+            continue
+        for var in _keyed_entries(row.get("env_vars")):
+            if var["key"] in keys:
+                return var["key"], other
+    return None
 
 
 @router.get("/custom")
@@ -1604,6 +1748,12 @@ async def create_custom_api(
     🔒 A ``service_id`` that is a built-in id (``RESERVED_SERVICE_IDS``) is 400
     (round 2). A custom ``github`` with the key ``TOKEN`` used to take the
     slot ``github:token`` of the built-in GitHub token.
+
+    🔒 ``setup_url`` and ``docs_url`` are empty or ``https://``, and ``domain``
+    is empty or a bare host. Each other value is 400 (bug 3766).
+
+    🔒 A key that another custom definition of the org declares is 409 (bug
+    3766). A save of the same ``service_id`` again is legal.
     """
     import json as _json  # noqa: PLC0415
 
@@ -1620,10 +1770,24 @@ async def create_custom_api(
             400,
             f"{req.service_id!r} is a built-in integration. Choose another service_id.",
         )
+    links: dict[str, str] = {}
+    for field, is_safe, words in _LINK_FIELDS:
+        links[field] = str(getattr(req, field)).strip()
+        if links[field] and not is_safe(links[field]):
+            raise HTTPException(400, words)
+    if not all(_has_key_name(v) for v in req.env_vars):
+        raise HTTPException(400, CUSTOM_API_ENTRY_WITHOUT_KEY)
     _refuse_unsafe_env_writes(
-        ((str(v["key"]), "") for v in req.env_vars if v.get("key") is not None),
-        actor=user.email,
+        ((v["key"], "") for v in req.env_vars), actor=user.email,
     )
+    clash = await _key_of_another_custom_api(req)
+    if clash:
+        key, other = clash
+        raise HTTPException(
+            409,
+            f"The custom API '{other}' already declares the key {key}. Use "
+            f"another key name for this API, or delete '{other}' first.",
+        )
     org = current_tenant()
     try:
         # The org comes from the session (R5), never from the request. With no
@@ -1654,9 +1818,9 @@ async def create_custom_api(
             label=req.label,
             category=req.category,
             description=req.description,
-            domain=req.domain or "",
-            setup_url=req.setup_url,
-            docs_url=req.docs_url,
+            domain=links["domain"],
+            setup_url=links["setup_url"],
+            docs_url=links["docs_url"],
             instructions=req.instructions,
             env_vars=_json.dumps(req.env_vars),
         )
@@ -1675,8 +1839,21 @@ async def delete_custom_api(
     service_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Delete a custom API definition."""
+    """Delete a custom API definition and its stored keys.
+
+    🔒 It removes the ``custom:<service_id>:*`` keys of the caller's
+    organization (bug 3766). So a later definition with the same id starts with
+    no key. The keys go first. If that step fails, the definition stays, and
+    the admin can delete it again. With no bound tenant, it removes nothing.
+    """
+    org = current_tenant()
     try:
+        if org:
+            from acb_llm.key_store import get_key_store
+
+            await get_key_store().delete_custom_service(
+                service_id, organization_id=str(org),
+            )
         await _custom_api_sql(
             "DELETE FROM custom_api_definitions WHERE service_id = :service_id",
             service_id=service_id,
@@ -1852,6 +2029,24 @@ async def _test_crm_zoho() -> dict[str, Any]:
     return {"ok": True, "detail": "The CRM holds a live Zoho connection."}
 
 
+async def _is_custom_api(service: str) -> bool:
+    """True when the bound org holds a custom API definition with this id.
+
+    A built-in id is never custom, and it costs no read. A failed read answers
+    the fixed ``CUSTOM_API_STORE_ERROR``.
+    """
+    if service in RESERVED_SERVICE_IDS:
+        return False
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id FROM custom_api_definitions WHERE service_id = :service_id",
+            service_id=service,
+        )
+    except Exception as exc:
+        raise _custom_api_failed("test", exc) from None
+    return any(r.get("service_id") == service for r in rows)
+
+
 @router.get("/test")
 async def test_integration(
     service: str,
@@ -1886,6 +2081,9 @@ async def test_integration(
         result = await _test_crm_zoho()
         _log.info("integrations.test", service=service, ok=result.get("ok"), actor=user.email)
         return {"service": service, **result}
+
+    if await _is_custom_api(service):
+        return {"service": service, "ok": False, "detail": CUSTOM_API_NOT_TESTABLE}
 
     if not _is_configured(service, settings):
         return {
