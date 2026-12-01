@@ -102,19 +102,20 @@ def test_no_tool_talk_reads_the_product_notes(
     assert checks_stl._no_tool_talk(obs(clean, None, data), None) is True
 
 
-def test_known_card_talk_is_pinned(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
-    """STL-7 (task 4687) fixes ``CARD_NOTE`` in ``skill_projects/writes.py`` and empties the dict."""
-    from skill_projects.writes import CARD_NOTE
+def test_known_card_talk_is_empty(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
+    """STL-7 (task 4687) gave the Projects card a plain note under the flag, so the dict is empty.
+    The old note now fails the check, the plain note passes, and the stl arm records no hit.
+    Mutation: put the old phrase back in ``KNOWN_CARD_TALK`` -> red."""
+    from skill_projects.writes import CARD_NOTE, CARD_NOTE_PLAIN
 
-    assert checks_stl.KNOWN_CARD_TALK == {"made through the Projects assistant": "STL-7"}
-    assert "made through the Projects assistant" in CARD_NOTE
-    note = {"title": "Done?", "context": CARD_NOTE}
-    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[note]), None) is True
-    other = {"title": "Done?", "context": CARD_NOTE + " Use the tool."}
-    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[other]), None) is False
+    assert checks_stl.KNOWN_CARD_TALK == {}
+    old = {"title": "Done?", "context": CARD_NOTE}
+    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[old]), None) is False
+    plain = {"title": "Done?", "context": CARD_NOTE_PLAIN}
+    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[plain]), None) is True
     rows, _ = scripted
     row = _rows(rows, "stl_three_apps", "stl")[0]
-    assert row["known_talk"] == ["made through the Projects assistant"]
+    assert row["known_talk"] == []
     assert row["checks"]["no_tool_talk"] is True
 
 

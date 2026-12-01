@@ -53,9 +53,10 @@ def product_notes(obs: ck.Observation) -> list[str]:
 
 #: A text of a card that names the machinery today, with the slice that removes it. The check
 #: ignores exactly these phrases in a card and the row records each hit (``known_talk``), so the
-#: report still shows it. STL-7 (task 4687) changes ``CARD_NOTE`` and empties this dict.
-#: The source is ``CARD_NOTE`` in ``apps/skills/skill-projects/skill_projects/writes.py``.
-KNOWN_CARD_TALK: dict[str, str] = {"made through the Projects assistant": "STL-7"}
+#: report still shows it. Empty since STL-7 (task 4687): with seamless tools on, the Projects
+#: card says ``CARD_NOTE_PLAIN`` (``skill_projects/writes.py``). A new entry needs a slice that
+#: removes it, named as the value.
+KNOWN_CARD_TALK: dict[str, str] = {}
 
 
 def _card_text(card: dict[str, Any]) -> str:
