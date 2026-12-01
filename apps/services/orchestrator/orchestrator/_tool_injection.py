@@ -5160,7 +5160,9 @@ async def _apply_tool_packs(
                                     read_only=read_only)
     base = _pack_base_count(agent, agent_name=agent_name, tool_scope=tool_scope,
                             agent_config=agent_config, disabled=disabled)
-    _COMPUTE_ROOM.set(base + 1 <= tool_packs.MAX_REQUEST_TOOLS)  # a no-pack exit keeps it
+    # STL-1: the tool guard of the bound tenant (R5), 128 with seamless tools on.
+    seamless = tool_packs.seamless_on(org)
+    _COMPUTE_ROOM.set(base + 1 <= tool_packs.tool_cap(seamless))  # a no-pack exit keeps it
     _BUILD_ROOM.set(False)  # only the end of this apply gives the two tools a place
     # WS-67 TS-2a (D222 decision 13): ``find_tools`` rides in each request of
     # a run where the search is on, so the cap counts it before the first
@@ -5190,14 +5192,18 @@ async def _apply_tool_packs(
         turn, allowed=allow, base_tools=base, specialists=specialists,
         skill_packs=skill_map)
     loader_counted = False
-    if offer_loader and tool_packs.loadable(allow, choice.slugs):
+    if offer_loader and (tool_packs.loadable(allow, choice.slugs)
+                         or (seamless and tool_packs.loadable(allow))):
         # OA-7e: the load tool rides in the request too, so the cap counts
         # it. OA-8f: only when it will be offered, which is when an allowed
         # pack stays unloaded after layer (a). The choice then runs again with
-        # the load tool in the count. When layer (a) loads each allowed pack,
-        # the run offers no load tool and the count has none. The plan can
-        # still refuse the offer when no pack fits, and the count then errs
-        # by one on the safe side.
+        # the load tool in the count. With seamless tools off, when layer (a)
+        # loads each allowed pack, the run offers no load tool and the count
+        # has none. STL-3: with seamless tools on, the run holds the load tool
+        # while the index lists an allowed pack, also when layer (a) loads
+        # each one, so the count has it then too. The plan can still refuse
+        # the offer (or give an empty index), and the count then errs by one
+        # on the safe side.
         base += 1
         loader_counted = True
         choice = tool_packs.choose(
@@ -5276,8 +5282,11 @@ async def _apply_tool_packs(
             agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
             is_authorized=is_authorized,
             spare={slug: built[slug] for slug in draft.spare() if slug in built},
-            available=available)
-    if not builds and not plan.offered and not skills and candidates is None:
+            available=available, seamless=seamless)
+    # STL-3: the run holds the loader while its index lists a pack. With
+    # seamless tools on, that is also a run that holds each allowed pack, so
+    # the tool list does not change with the held set. Off, index is offered.
+    if not builds and not plan.index and not skills and candidates is None:
         return None
     via = plan.via_loader
     persona = _turn_persona(
@@ -5296,14 +5305,14 @@ async def _apply_tool_packs(
     # ``find_tools`` when the search is on, TS-2a), the pack tools, less
     # each specialist tool that leaves (a pack's, and an owner the loader
     # reaches). The inject step after this one adds nothing to the count.
-    planned_tools = (base - int(loader_counted) + int(bool(plan.offered))
+    planned_tools = (base - int(loader_counted) + int(bool(plan.index))
                   + len(added) - sum(_specialist_counts(pool, replaced).values()))
     # SBX-19: ``compute_run`` takes the place that is left, and no other. It
     # leaves room for the largest pack that the loader OFFERS and that fits
     # without it, so a load never misses by the one place of the tool.
     from acb_skills.skill_families import SKILL_FAMILIES
 
-    cap = tool_packs.MAX_REQUEST_TOOLS
+    cap = tool_packs.tool_cap(seamless)
     reserve = max(
         (n for n in (len(SKILL_FAMILIES[slug]["tools"]) for slug in plan.offered
                      if slug in SKILL_FAMILIES) if planned_tools + n <= cap),
@@ -5352,7 +5361,7 @@ async def _apply_tool_packs(
     _add_build_tool(pool, agent_name, run_ctx, pack_turn=search_on and not read_only)
     # TS-2a: with the search on, the run holds ``find_tools`` also with no
     # build, no offer and no candidate, so the run key and the record bind.
-    return applied if builds or plan.offered or skills or candidates is not None else None
+    return applied if builds or plan.index or skills or candidates is not None else None
 
 
 # ── Published skills as packs (WS-STU F3) ───────────────────────────────────
@@ -5447,6 +5456,8 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         if (not member or not org or org != str(getattr(turn, "org", "")).strip().lower()
                 or tool_packs._member_part(member) != getattr(turn, "member_part", None)):
             return turn
+        # STL-1: no count of packs binds the skills with seamless tools on.
+        cap = tool_packs.pack_cap(tool_packs.seamless_on(org))
         if not await _studio_member_open():
             return turn
         from acb_common.db import tenant_session
@@ -5463,7 +5474,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
             if not named and not named_apps:
                 named, named_apps, flag = _named_by_description(words, heads, apps)
             pairs = (await skills_store.loadable_versions(
-                db, member, named[:tool_packs.MAX_PACKS]) if named else [])
+                db, member, named[:cap]) if named else [])
             # TOF-5a-1: the flags, then the approvals in THIS session, only
             # for a turn whose skills name an ``mcp:`` action.
             mcp_ids = _skill_mcp_ids(pairs)
@@ -5506,7 +5517,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
     if named_holder is not None:
         named_holder.extend(str(getattr(a, "package_id", "")) for a in named_apps)
     # F10b-1: an app pack keeps no fact of F12b, so it is not in ``bodies``.
-    for app in named_apps[:tool_packs.MAX_PACKS]:
+    for app in named_apps[:cap]:
         app_pack = _build_app_skill(app)
         if app_pack is not None:
             packs.append(app_pack)
@@ -6491,6 +6502,7 @@ async def _plan_pack_loader(
     agent_name: str, no_egress: bool, is_authorized: Any,
     spare: Mapping[str, int] | None = None,
     available: Callable[[str], bool] | None = None,
+    seamless: bool = False,
 ) -> Any:
     """THE one plan of the loader in a run (OA-7i): ``tool_packs.plan_loader``
     with the facts of this run. Its answer drives the offer
@@ -6508,7 +6520,12 @@ async def _plan_pack_loader(
 
     *available* is the test of :func:`_pack_available` when the caller made
     it already (TS-2a, the search is on). With None the plan makes it here,
-    after the MCP lookahead, as before TS-2a."""
+    after the MCP lookahead, as before TS-2a.
+
+    STL-1: *seamless* is ``tool_packs.seamless_on`` of the bound tenant. With
+    it, no count of packs binds, and the plan offers each allowed pack.
+    STL-3: with it, the plan also gives the index of the description
+    (``LoaderPlan.index``), which does not read the held set."""
     from acb_skills import tool_packs
 
     if not _loader_agent_ok(agent):
@@ -6523,7 +6540,7 @@ async def _plan_pack_loader(
     reads_mail = any(
         str(tool_packs.SKILL_FAMILIES[slug].get("owner")) in UNTRUSTED_INPUT_AGENTS
         for slug in unheld)
-    if len(held) < tool_packs.MAX_PACKS and reads_mail:
+    if len(held) < tool_packs.pack_cap(seamless) and reads_mail:
         mcp = await _mcp_may_attach(
             agent, agent_name, no_egress=no_egress, is_authorized=is_authorized,
             held_untrusted=_builds_read_mail(builds))
@@ -6531,7 +6548,7 @@ async def _plan_pack_loader(
         available = await _pack_available(allow, persona=persona, bullets=bullets)
     return tool_packs.plan_loader(
         allow, held, current=current, removable=removable, mcp=mcp, available=available,
-        spare=spare)
+        spare=spare, seamless=seamless)
 
 
 # ── Tool packs in the middle of a turn: layer (b) (WS-67 OA-7e, D117) ───────
@@ -6648,11 +6665,16 @@ def _offer_pack_loader(
     ``find_tools`` is in ``context.tools`` when layer (c) counts the live
     list (``LoadSkillTools.load_early``). With no offer, the list holds the
     finder alone. With None the list is as before TS-2a.
+
+    STL-3: the loader goes on while ``plan.index`` lists a pack, also with
+    nothing offered (seamless tools on, each allowed pack held). Its
+    description lists the index, and ``plan.offered`` gates each load.
     """
     from acb_skills import tool_packs
 
     offered = tuple(plan.offered)
-    if not offered and candidates is None:
+    index = tuple(getattr(plan, "index", None) or offered)
+    if not index and candidates is None:
         return False
     try:
         from agent_framework import Agent
@@ -6667,17 +6689,17 @@ def _offer_pack_loader(
     providers: list[Any] = []
     if candidates is not None:
         providers.append(tool_packs.FindToolsProvider(_make_finder(applied, candidates)))
-    if offered:
+    if index:
         loader = tool_packs.LoadSkillTools(
             offered=offered, run_key=applied.run_key, record=applied.record,
-            build=_build_pack_for_load,
+            build=_build_pack_for_load, index=index,
         )
         providers.append(tool_packs.LoadSkillToolsProvider(loader))
     agents[0] = agent_with_providers(agent, providers)
     if candidates is not None:
         _log.info("executor.find_tools_offered", packs=list(candidates.packs),
                   tools=len(candidates.tools), loaded=list(applied.record.slugs))
-    if not offered:
+    if not index:
         return False
     _log.info("executor.pack_loader_offered", packs=list(offered),
               loaded=list(applied.record.slugs))
@@ -6891,6 +6913,89 @@ async def _inject_mcp_servers(
 
     for srv in servers:
         _log.info("mcp.copilot_registry_skipped", name=srv.name)
+
+
+#: API-4: the attribute of the run's grant check (``executor._integration_authorizer``)
+#: that holds the folded permission check of the run. A check without it (no
+#: member, a deny of a failed read) attaches no API tool.
+RUN_PERMISSION_ATTR = "has_permission"
+
+
+async def _inject_api_connections(
+    agent: Any,
+    agent_name: str,
+    *,
+    organization_id: str | None = None,
+    is_authorized: Any = None,
+    batch_thread: bool = False,
+    no_egress: bool = False,
+) -> None:
+    """Give *agent* the shared API tools of the run's org (API-4,
+    ``api_connections.md`` §2.4). It runs right after :func:`_inject_mcp_servers`
+    at both call sites, with the same org and grant check.
+
+    It attaches only when each of these holds, else it attaches nothing and
+    writes no brief line:
+
+    * the run reaches outside (no *no_egress*) and is not a batch run;
+    * the agent is not in :data:`UNTRUSTED_INPUT_AGENTS`, and the run holds no
+      email pack (OA-7b);
+    * ``API_CONNECTIONS_ORGS`` AND ``API_CHAT_ORGS`` hold the org, which is
+      *organization_id* (the server's stamp) or the run binding, never the
+      payload (R11);
+    * ``CONNECTED_SYSTEMS_ORGS`` holds the org too, because the brief block
+      is the only text that names a connection to the model;
+    * the agent is a native MAF agent, and a person watches the run;
+    * the run has a verified member, and *is_authorized* carries the folded
+      permission check (:data:`RUN_PERMISSION_ATTR`). A check of None, or a
+      deny with no such attribute, never means allow.
+
+    ``orchestrator.api_tools.attach`` then reads the connections, applies the
+    grant of the routes, adds the tools, installs the gate and writes the
+    brief lines. A fault never blocks the run.
+    Fence: ``tests/unit/test_api_chat_tools.py``."""
+    try:
+        from acb_skills import server_brief
+
+        server_brief.set_api_attached([], [])  # no API line of an older run stays
+    except Exception as exc:  # the class only
+        _log.warning("api.briefs_unavailable", error=type(exc).__name__)
+    if no_egress or batch_thread or is_authorized is None:
+        return
+    has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
+    if not callable(has):
+        return
+    if agent_name in UNTRUSTED_INPUT_AGENTS:
+        _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
+        return
+    if _holds_untrusted_pack(agent):
+        _log.info("api.untrusted_pack_skipped", agent=agent_name)
+        return
+    org = organization_id or _run_org_or_none()
+    if not org:
+        return
+    try:
+        from orchestrator import _maf_mcp, api_tools
+
+        if not api_tools.flags_on(str(org)):
+            return
+        if not _maf_mcp.connected_systems_org_allowed(str(org)):
+            # The "Connected systems" block is the only text that names a
+            # connection, and it shows only for an org of CONNECTED_SYSTEMS_ORGS
+            # (``executor._connected_systems_block``). With no block the model
+            # cannot name a connection, so no tool attaches.
+            _log.info("api.no_brief_block", agent=agent_name)
+            return
+        if not _maf_mcp.is_native_maf_agent(agent) or not _maf_mcp._person_present():
+            return
+        from orchestrator.executor import _verified_run_member
+
+        member = _verified_run_member()
+        if not member:
+            return
+        await api_tools.attach(agent, org=str(org), member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.attach_failed", error=type(exc).__name__)
 
 
 async def _note_withheld_servers(
