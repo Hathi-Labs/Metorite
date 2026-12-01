@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""CIV-30b: the verdict of a push batch is its unit batch JOB, not its run.
+
+A push run of deploy.yml on main is red when any job fails. That includes
+`mark-green`, which moves the pointer after a green batch. So the run-level
+`conclusion` is not the verdict of the suite. This module reads the job.
+
+The rule is the rule of the range step "Name the tested range" in
+.github/workflows/unit-batch.yml (SUITE_JOB and SUITE_JOB_BEFORE there):
+
+- Since CIV-4d the suite is the aggregate job. The jobs API names it
+  "<caller name> / Unit batch (every shard)".
+- A run from before CIV-4d has the single job "<caller name>".
+
+The range step keeps its own copy of the two names, because a slot run
+checks out the green tree, which may not hold this file. The fence
+tests/unit/test_batch_verdict.py fails when the two copies differ.
+
+FAIL CLOSED. With no suite job, or a suite job that was skipped or
+cancelled, the verdict is None. A reader must never count None as green.
+
+    python3 -I scripts/batch_verdict.py <jobs.json | ->
+
+The input is the jobs JSON of one run: `gh api .../runs/<id>/jobs` or
+`gh run view <id> --json jobs`. Both have the key `jobs`. The script prints
+`success`, `failure` or `unknown`. Input that does not parse exits 1.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+#: The caller job in deploy.yml, and the single suite job before CIV-4d.
+SUITE_JOB_BEFORE = "Unit tests (a signal on a push, a gate on a release)"
+#: The aggregate job of unit-batch.yml, as the jobs API names it.
+SUITE_JOB = SUITE_JOB_BEFORE + " / Unit batch (every shard)"
+SUITE_JOBS = (SUITE_JOB, SUITE_JOB_BEFORE)
+RED = ("failure", "timed_out")
+
+
+def verdict(jobs) -> str | None:
+    """`success`, `failure`, or None when no suite job has a verdict."""
+    seen = [j.get("conclusion") for j in (jobs or [])
+            if isinstance(j, dict) and j.get("name") in SUITE_JOBS]
+    if any(c in RED for c in seen):
+        return "failure"
+    if any(c == "success" for c in seen):
+        return "success"
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
+        print("usage: batch_verdict.py <jobs.json | ->", file=sys.stderr)
+        return 2
+    try:
+        if argv[1] == "-":
+            doc = json.load(sys.stdin)
+        else:
+            with open(argv[1], encoding="utf-8") as fh:
+                doc = json.load(fh)
+    except (OSError, ValueError) as e:
+        print(f"batch_verdict: cannot read the jobs: {e}", file=sys.stderr)
+        return 1
+    jobs = doc.get("jobs") if isinstance(doc, dict) else doc
+    if not isinstance(jobs, list):
+        print("batch_verdict: the input has no list of jobs", file=sys.stderr)
+        return 1
+    print(verdict(jobs) or "unknown")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

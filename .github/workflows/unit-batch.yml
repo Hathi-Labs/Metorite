@@ -133,7 +133,9 @@ jobs:
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
-          # The aggregate job below, as the jobs API names it.
+          # The aggregate job below, as the jobs API names it. The readers
+          # on the home box use a copy in scripts/batch_verdict.py (CIV-30b).
+          # Fence: tests/unit/test_batch_verdict.py.
           SUITE_JOB: "Unit tests (a signal on a push, a gate on a release) / Unit batch (every shard)"
           # The single suite job of a run from before CIV-4d.
           SUITE_JOB_BEFORE: "Unit tests (a signal on a push, a gate on a release)"

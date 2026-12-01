@@ -271,8 +271,17 @@ source "$POLL"
 gh_cmd() {
   echo "gh $*" >> "$GH_LOG"
   case "$*" in
-    *"run list"*"--status success"*) cat "$GH_GREEN" ;;
+    *"run list"*"--status completed"*) cat "$GH_GREEN" ;;
     *"run list"*) cat "$GH_LIST" ;;
+    *"run view"*"--json jobs"*)
+      # The jobs of run $3. A run with no entry stands for a failed read.
+      python3 -I -c '
+import json, sys
+jobs = json.load(open(sys.argv[1], encoding="utf-8"))
+if sys.argv[2] not in jobs:
+    sys.exit(1)
+print(json.dumps({"jobs": jobs[sys.argv[2]]}))
+' "$GH_JOBS" "$3" ;;
     *"run download"*)
       dir=""
       while [ $# -gt 0 ]; do [ "$1" = "-D" ] && dir="$2"; shift; done
@@ -290,9 +299,27 @@ main
 """
 
 
-def run_poll(tmp_path: Path, runs, green, junit_xml=None, bisect_rc=0):
+# The suite jobs of deploy.yml, as the jobs API names them (CIV-4d, CIV-30b).
+SUITE_JOB_BEFORE = "Unit tests (a signal on a push, a gate on a release)"
+SUITE_JOB = SUITE_JOB_BEFORE + " / Unit batch (every shard)"
+
+
+def batch(conclusion, *, name=SUITE_JOB, mark="success"):
+    """The jobs of a push run: the unit batch aggregate and `mark-green`."""
+    return [
+        {"name": SUITE_JOB_BEFORE + " / Unit batch (shard 1/8)", "conclusion": conclusion},
+        {"name": name, "conclusion": conclusion},
+        {"name": "Mark green/main", "conclusion": mark},
+    ]
+
+
+def run_poll(tmp_path: Path, runs, green, junit_xml=None, bisect_rc=0, jobs=None):
     (tmp_path / "list.json").write_text(json.dumps(runs), encoding="utf-8")
     (tmp_path / "green.json").write_text(json.dumps(green), encoding="utf-8")
+    # By default the unit batch of a run has the conclusion of the run.
+    if jobs is None:
+        jobs = {str(r["databaseId"]): batch(r["conclusion"]) for r in [*runs, *green]}
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
     (tmp_path / "j.xml").write_text(
         junit_xml
         or '<testsuite><testcase classname="tests.unit.test_a" name="test_one"><failure/></testcase></testsuite>',
@@ -305,6 +332,7 @@ def run_poll(tmp_path: Path, runs, green, junit_xml=None, bisect_rc=0):
         "GH_LOG": str(tmp_path / "gh.log"),
         "GH_LIST": str(tmp_path / "list.json"),
         "GH_GREEN": str(tmp_path / "green.json"),
+        "GH_JOBS": str(tmp_path / "jobs.json"),
         "GH_JUNIT": str(tmp_path / "j.xml"),
         "BISECT_LOG": str(tmp_path / "bisect.log"),
         "BISECT_RC": str(bisect_rc),
@@ -404,6 +432,63 @@ def test_poll_without_a_junit_artifact_is_a_known_gap(tmp_path):
     assert calls == []
     assert ids == ["30"]
     assert "no failed test" in (proc.stdout + proc.stderr).lower()
+
+
+# ── CIV-30b: the verdict is the unit batch job, not the run ─────────────
+
+
+def test_poll_a_red_run_with_a_green_batch_is_not_red(tmp_path):
+    """Only `mark-green` failed. The run is red, and the tests passed."""
+    runs = [run(30, "failure", "c3")]
+    jobs = {"30": batch("success", mark="failure")}
+    proc, ids, calls = run_poll(tmp_path, runs, [run(10, "success", "c1")], jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == [] and ids == []
+    assert "BISECT_RESULT" not in proc.stdout
+
+
+def test_poll_a_red_run_with_a_green_batch_is_the_good_end(tmp_path):
+    runs = [run(30, "failure", "c3")]
+    green = [run(25, "failure", "c25"), run(20, "success", "c20")]
+    jobs = {"30": batch("failure"), "25": batch("success", mark="failure"),
+            "20": batch("success")}
+    proc, ids, calls = run_poll(tmp_path, runs, green, jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c25 c3 tests/unit/test_a.py::test_one"]
+    assert ids == ["30"]
+
+
+def test_poll_reads_the_single_suite_job_of_a_run_from_before_civ4d(tmp_path):
+    runs = [run(30, "failure", "c3")]
+    green = [run(20, "success", "c20")]
+    jobs = {"30": [{"name": SUITE_JOB_BEFORE, "conclusion": "failure"}],
+            "20": [{"name": SUITE_JOB_BEFORE, "conclusion": "success"}]}
+    proc, _, calls = run_poll(tmp_path, runs, green, jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
+
+
+def test_poll_a_run_with_no_suite_verdict_is_never_green(tmp_path):
+    """Fail closed. A green run with no suite job is not green, and a fold
+    (a cancelled suite) says nothing. The poller looks past both."""
+    runs = [run(32, "success", "c32"), run(31, "cancelled", "c31"), run(30, "failure", "c3")]
+    green = [run(25, "success", "c25"), run(20, "success", "c20")]
+    jobs = {"32": [{"name": "Lint & type-check", "conclusion": "success"}],
+            "31": batch("cancelled"), "30": batch("failure"),
+            "25": [{"name": "Mark green/main", "conclusion": "success"}],
+            "20": batch("success")}
+    proc, ids, calls = run_poll(tmp_path, runs, green, jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
+    assert ids == ["30"]
+
+
+def test_poll_stops_when_gh_cannot_read_the_jobs(tmp_path):
+    proc, ids, calls = run_poll(tmp_path, [run(30, "failure", "c3")],
+                                [run(10, "success", "c1")], jobs={})
+    assert proc.returncode != 0
+    assert calls == [] and ids == []
+    assert "cannot read the jobs" in proc.stderr
 
 
 def test_scripts_parse():
