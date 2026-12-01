@@ -332,12 +332,6 @@ export interface AgentLensesProps {
   phone?: boolean;
   /** AMR-4: reads one session when it opens. A test gives its own. */
   readSession?: ReadSession;
-  /**
-   * AMR-7: the member picked Active or All. The page then reads the summary or
-   * the tree, one read for each refresh. A restored choice does not call it:
-   * the page reads the kept choice itself.
-   */
-  onModeChange?: (mode: MapMode) => void;
   /** AMR-21: a test fixes Map or List. Absent, the kept choice of the account applies. */
   initialLayout?: MapLayout;
   /** AMR-20d: a test fixes "Group by machine". Absent, the kept choice of the account applies, else ON. */
@@ -361,7 +355,6 @@ export function AgentLenses({
   phone: phoneGiven,
   viewerEmail,
   readSession,
-  onModeChange,
   initialLayout,
   initialByMachine,
   machinesRead,
@@ -448,8 +441,9 @@ export function AgentLenses({
     },
     [accountScope],
   );
-  // AMR-7: All on the canvas is the whole map, from the tree read. Active keeps the summary.
-  const treeOn = true;
+  // AMR-7 and AMR-23: the canvas draws the whole map under Active and All.
+  // Active keeps only the live agents. The phone keeps its level view under Active.
+  const treeOn = mode === "all" || !phone;
   // The canvas draws the whole map. The phone draws it as the outline (AMR-7 item 10).
   const whole = treeOn && !phone;
   // AMR-21: List is the outline on the desktop, under All only. Active keeps its summary map.
@@ -553,10 +547,9 @@ export function AgentLenses({
     (next: MapPrefs) => {
       setPerson(next.person);
       setMode(next.mode);
-      onModeChange?.(next.mode);
       if (mine) writePrefs(mine, next);
     },
-    [mine, onModeChange],
+    [mine],
   );
   /** The address of the scope: "" for everyone. "Me" is the address of the viewer. */
   // With no address, "Me" matches nobody. It never reads as everyone.
@@ -1210,7 +1203,8 @@ export function AgentLenses({
                 aria-label={FIND_LABEL}
               />
             </div>
-            {endedSet.size > 0 ? (
+            {/* AMR-23: Active draws no ended agent, so the Ended pill is of All. */}
+            {endedSet.size > 0 && mode === "all" ? (
               <Button
                 variant="secondary"
                 size="sm"
