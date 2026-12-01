@@ -19,24 +19,21 @@ def _flat(text: str) -> str:
 def test_email_names_the_mailbox_in_each_answer() -> None:
     """Mutation: drop "Name the mailbox in each answer" -> red."""
     rules = _flat(tp.rules_for("email"))
-    assert "Name the mailbox in each answer about mail" in rules
-    assert "[label · address]" in rules
+    assert "Name the mailbox ([label · address]) in each answer about mail." in rules
 
 
 def test_email_never_merges_two_mailboxes() -> None:
     """Mutation: drop the D-EM-18 sentence -> red."""
     rules = _flat(tp.rules_for("email"))
-    assert "Each mailbox is a boundary (D-EM-18)" in rules
-    assert "never merge the mail of two mailboxes into one summary or one draft." in rules
-    assert "Give one part for each mailbox." in rules
+    assert "Never merge two mailboxes in one summary or draft (D-EM-18): one part each." in rules
 
 
-def test_email_not_shown_and_refused() -> None:
-    """Mutation: drop the "Not shown" or the "Refused:" bullet -> red."""
+def test_email_not_shown() -> None:
+    """Mutation: drop the "Not shown" bullet -> red. A "Refused:" answer
+    carries its own "Next:" line, so the rules hold no bullet for it."""
     rules = _flat(tp.rules_for("email"))
-    assert 'When a tool answers "Not shown", this run cannot show its card.' in rules
-    assert "Do not try another tool for it." in rules
-    assert 'A refusal starts with "Refused:" and has a "Next:" line.' in rules
+    assert '"Not shown": this run cannot show the card.' in rules
+    assert "Try no other tool." in rules
 
 
 def test_projects_plan_only_the_member_approves_an_archive_request() -> None:
