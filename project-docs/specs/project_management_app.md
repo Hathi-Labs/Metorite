@@ -978,11 +978,15 @@ guarantee.
 >    Task text from another member then drives a run with the assigner's access.
 >    The flag must not flip before this gap closes.
 > 5. A write shows the assigner and `chat:projects-assistant`, not the agent.
+>    **Built 2026-12-01 (task 4696).** A write of a dispatched run now shows
+>    `agent:<name>`, with the assigner in `meta.on_behalf_of`. The next block
+>    holds the rule.
 >
 > Fences: `tests/unit/test_projects_agent_dispatch_run.py` (the real sink and
 > the real executor, on the R8 database) and `tests/unit/test_projects_automation.py`.
 
-> **Gap 5, the build (task 4696, AGENT-SAFE, D-PM-9).** One signal carries
+> **Gap 5, the build (task 4696, AGENT-SAFE, D-PM-9).** Status, 2026-12-01:
+> BUILT, and `PROJECTS_AGENT_DISPATCH` stays OFF. One signal carries
 > the agent of a dispatched run to the gateway. It has three shared names, and
 > gap 4 (task 4692) reuses them:
 >
@@ -991,7 +995,8 @@ guarantee.
 > - the header `X-Run-Agent: <name>`, which `internal_auth_headers()` adds
 >   only while the ContextVar is bound.
 > - the field `UserContext.run_agent`, which only branch 1a of
->   `get_current_user` sets.
+>   `get_current_user` sets. Branch 1a takes the header as the `Header`
+>   parameter `x_run_agent`, so branch 0 never reads it.
 >
 > The header does not use the `X-Agent-` prefix, because branch 0 takes each
 > such header. Branch 1a reads the header only when the internal bearer
@@ -1002,9 +1007,12 @@ guarantee.
 > **Done when:** a write of a dispatched run has `created_by` set to
 > `agent:<name>`. Its `meta.via` is `dispatch:<name>`, and its
 > `meta.on_behalf_of` is the assigner. `capture_actor_via` binds that value and
-> ignores the `X-Actor-Via` header, as it does for a sandbox call. A run that
-> is not a dispatch keeps the member and `chat:projects-assistant`. A forged
-> `X-Run-Agent` with no valid bearer, or on a member request, changes nothing.
+> ignores the `X-Actor-Via` header, as it does for a sandbox call. It drops an
+> `X-Actor-Via` header that starts with `dispatch:`, because that header is
+> forged. A field change of a dispatched run never folds into a prior row
+> (`record_field_change`), so it keeps the agent. A run that is not a dispatch
+> keeps the member and `chat:projects-assistant`. A forged `X-Run-Agent` with
+> no valid bearer, or on a member request, changes nothing.
 >
 > **Fence:** `tests/unit/test_projects_agent_dispatch_actor_r8.py` (R8, the
 > real `get_current_user`). Verify with

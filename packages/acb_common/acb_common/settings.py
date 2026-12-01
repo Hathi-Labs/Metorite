@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -2199,6 +2203,49 @@ def internal_service_token() -> str:
         return ""
 
 
+#: H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). The agent of a
+#: dispatched run, or ``""``. ONE binder: ``agent_dispatch._run_and_record``
+#: binds it with :func:`run_agent_scope` around its ``run_agent`` call. While
+#: it is bound, :func:`internal_auth_headers` adds :data:`RUN_AGENT_HEADER`,
+#: so each gateway call of the run names the agent. Gap 4 reuses this name.
+RUN_AGENT: ContextVar[str] = ContextVar("acb_run_agent", default="")
+
+#: The header of :data:`RUN_AGENT`. ⚠️ It must NOT start with ``X-Agent-``:
+#: ``acb_auth.deps`` routes each such header to branch 0, the signed request
+#: of an outside agent. Only branch 1a reads this header, and only when the
+#: internal bearer checks (``UserContext.run_agent``).
+RUN_AGENT_HEADER = "X-Run-Agent"
+
+#: A valid agent name of the signal: lower case, with no ``:`` and no space.
+#: 55 characters at most, so ``dispatch:<name>`` still fits the 64 of
+#: ``acb_auth.agent_oauth.ACTOR_VIA_PATTERN``. A name outside it is no signal.
+RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,54}")
+
+
+def run_agent_name(value: object) -> str:
+    """*value* when it is a valid agent name (:data:`RUN_AGENT_PATTERN`), else ``""``.
+
+    The sender and the gateway both check with this one rule. It does not
+    change case or strip a space: a value that is not exact is no signal.
+    """
+    if not isinstance(value, str):
+        return ""
+    return value if RUN_AGENT_PATTERN.fullmatch(value) else ""
+
+
+@contextmanager
+def run_agent_scope(agent: str) -> Iterator[None]:
+    """Bind :data:`RUN_AGENT` to *agent* for the block, then restore it.
+
+    A name that is not valid binds ``""``, so the block sends no header.
+    """
+    token = RUN_AGENT.set(run_agent_name(agent))
+    try:
+        yield
+    finally:
+        RUN_AGENT.reset(token)
+
+
 def internal_auth_headers() -> dict[str, str]:
     """The ``Authorization`` header of an internal call, or ``{}``.
 
@@ -2206,9 +2253,19 @@ def internal_auth_headers() -> dict[str, str]:
     header value, and httpx raises ``LocalProtocolError`` before the request
     leaves. With no header the gateway answers a clean 401. A caller spreads
     this into its headers: ``{**internal_auth_headers(), ...}``.
+
+    H-444 gap 5: inside :func:`run_agent_scope`, the headers also carry
+    :data:`RUN_AGENT_HEADER`. The gateway reads it only with the bearer, so
+    it goes only with the bearer.
     """
     tok = internal_service_token()
-    return {"Authorization": f"Bearer {tok}"} if tok else {}
+    if not tok:
+        return {}
+    headers = {"Authorization": f"Bearer {tok}"}
+    agent = RUN_AGENT.get()
+    if agent:
+        headers[RUN_AGENT_HEADER] = agent
+    return headers
 
 
 #: The modes of ``CRM_ANSWER_CHECK`` (WS-53 CRM-Q29).
