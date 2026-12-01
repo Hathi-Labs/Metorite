@@ -47,6 +47,7 @@ import { noListLine } from "@/lib/studio/packageLibrary";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type Row, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { relationTargets } from "@/lib/studio/relationPick";
 import {
   VIEWER_NO_OBJECT, detailFields, fieldSpecs, formFields, missingObjectNote, noBoardReason, objectBoardBlock, pickObject,
   previewControls, previewHref, recordTitle, tableFields,
@@ -99,6 +100,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
+  const targets = useMemo(() => relationTargets(detail.data?.objects ?? []), [detail.data?.objects]);
   // One page holds at most 100 records, the most that the store gives. The Table and the Board read it.
   const list = useMemo(() => ({ action: `object:${object?.name ?? "none"}.list`, args: { limit: PAGE_LIMIT } }), [object?.name]);
   const canUpdate = !!object && verbMap(controls.actions)[`object:${object.name}.update`] !== undefined;
@@ -215,7 +217,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
         <div className={controls.owner ? "grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2" : "grid grid-cols-1 gap-3 sm:gap-4"}>
           {controls.owner ? (
             <section aria-label="Form" className={PANEL}>
-              <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`}
+              <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`} targets={targets}
                 title={`New ${object.label ?? object.name}`} submitLabel="Add record" savedMessage="Record added" />
             </section>
           ) : null}
@@ -231,7 +233,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
               <div className="space-y-3">
                 {editing && controls.owner ? (
                   <StudioForm key={String(record.id)} fields={formFields(fields, computed)} door={door}
-                    action={`object:${object.name}.update`} initial={record} names={names} extraArgs={{ id: record.id }}
+                    action={`object:${object.name}.update`} initial={record} names={names} targets={targets} extraArgs={{ id: record.id }}
                     title="Edit record" submitLabel="Save changes" savedMessage="Changes saved"
                     onSaved={() => setEditing(false)} />
                 ) : (

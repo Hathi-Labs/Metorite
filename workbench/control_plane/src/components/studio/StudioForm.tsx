@@ -17,6 +17,7 @@ import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import Checkbox from "@/components/ui/Checkbox";
 import { Input, Textarea } from "@/components/ui/Input";
+import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import SelectButton from "@/components/ui/SelectButton";
 import { accentForHue } from "@/lib/statusAccent";
 import {
@@ -25,6 +26,9 @@ import {
 } from "@/lib/studio/blocks";
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import {
+  type RelationTarget, type RelationTargets, draftIds, idsDraft, pickFailed, pickTarget, searchRecords,
+} from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
   type Drafts, type StoredLinks, afterSend, blurProblem, checkForm, initialDrafts, sendRecord, storedLinks,
@@ -43,7 +47,18 @@ interface ControlProps {
   /** The stored links of a relation field of an edit (REL-R2), and the names of the records. */
   links?: StoredLinks;
   names?: RelationNames;
+  /** REL-R3. The door and the objects that a relation field picks from. */
+  pick?: RelationPick;
 }
+
+/** REL-R3. What a relation field needs to pick a record by name: the door and the objects of the app. */
+export interface RelationPick {
+  door: StudioDataDoor;
+  targets: RelationTargets;
+}
+
+/** REL-R3. The placeholder of the picker of a relation. */
+export const PICK_PLACEHOLDER = "Search by name…";
 
 /** REL-R2. The hint of a field of many links that holds stored links. */
 export const MORE_LINKS_HINT = "To add a link, type the id of a record on its own line";
@@ -83,7 +98,8 @@ function hintOf(f: FieldSpec): string | undefined {
  * One value is the name as read-only text with "Change", which opens an empty input. The name
  * wraps, so a long name shows whole, and it looks like no input. Many values are
  * a list with a remove button each, and a box for new ids. "Keep the current link" undoes both.
- * The record picker is REL-R3, so a new link is still typed as an id.
+ * Since REL-R3 this control serves only a core target, which the door cannot list, so a new
+ * link of a core target is still typed as an id. A target of this app takes `PickedControl`.
  */
 function LinkedControl({ field, draft, id, errorId, onChange, onBlur, links, names }: ControlProps & { links: StoredLinks }) {
   const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
@@ -160,8 +176,104 @@ function LinkedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
   );
 }
 
+/**
+ * REL-R3. A relation to an object of this app. The member picks a record by its name in the shared
+ * `SearchPicker`, which reads the target's list through the door. No box asks for an id.
+ * One value: the name as text with "Change", which opens the picker. Many values: a list with a
+ * remove button each, and the picker adds one. "Keep the current link" undoes a change.
+ */
+function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, names, pick, target }:
+  ControlProps & { pick: RelationPick; target: RelationTarget }) {
+  const ids = draftIds(String(draft));
+  // The names of the records that the member picked here. A pick names its record at once.
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  // A button that changes the links takes itself off the screen, so the focus goes to the control.
+  const [pressed, setPressed] = useState(0);
+  useEffect(() => { if (pressed > 0) document.getElementById(id)?.focus(); }, [pressed, id]);
+  const press = (next: string) => { onChange(next); setPressed((n) => n + 1); };
+  const stored = links?.stored ?? [];
+  const gone = stored.some((s) => !ids.includes(s));
+  const label = labelOf(field);
+  const words = (rid: string) => picked[rid] ?? relationText(field, rid, names);
+  const to = field.to as string;
+  const choose = (hit: SearchHit | null) => {
+    if (!hit) return;
+    setPicked((p) => ({ ...p, [hit.id]: hit.name }));
+    press(field.many ? idsDraft([...ids, hit.id]) : hit.id);
+  };
+  const picker = (describedBy?: string) => (
+    <SearchPicker id={id} label={target.label} placeholder={PICK_PLACEHOLDER} searchEmpty searchKey={to}
+      search={(q) => searchRecords(pick.door, to, target, q, ids)} errorText={pickFailed}
+      value={null} onChange={choose} onBlur={onBlur} invalid={errorId !== undefined}
+      describedBy={describedBy} required={field.required} />
+  );
+  if (!field.many) {
+    // A save with no link removes the stored one. Say so first. A required field refuses it.
+    const unlinks = gone && ids.length === 0 && !field.required;
+    const warnId = `${id}-unlink`;
+    return (
+      <div className="space-y-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {ids.length > 0 ? (
+            <>
+              <div key="linked" id={id} role="group" tabIndex={-1} onBlur={onBlur} data-linked-record=""
+                aria-label={`${label}: ${words(ids[0])}`} aria-describedby={errorId}
+                className="cc-link min-w-0 grow basis-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-foreground">
+                {words(ids[0])}
+              </div>
+              <Button type="button" variant="secondary" size="md" aria-label={`Change ${label}`}
+                aria-describedby={id} onClick={() => press("")}>
+                Change
+              </Button>
+            </>
+          ) : (
+            <>
+              {/* On a phone the button drops below, so the box has the whole width. */}
+              <div key="pick" className="min-w-0 grow basis-80">
+                {picker([errorId, unlinks ? warnId : undefined].filter(Boolean).join(" ") || undefined)}
+              </div>
+              {gone ? (
+                <Button type="button" variant="secondary" size="md" onClick={() => press(stored[0])}>
+                  Keep the current link
+                </Button>
+              ) : null}
+            </>
+          )}
+        </div>
+        {unlinks ? (
+          <p id={warnId} className={`text-xs ${accentForHue("amber").text}`}>{UNLINK_WARNING}</p>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-1.5">
+      {ids.length > 0 ? (
+        <ul aria-label={`Linked records of ${label}`} className="space-y-1">
+          {ids.map((rid, i) => (
+            <li key={rid} data-linked-record="" className="flex min-w-0 items-center justify-between gap-2">
+              <span className="min-w-0 break-words text-xs text-foreground">{words(rid)}</span>
+              <Button type="button" variant="ghost" size="icon-xs" icon="X"
+                aria-label={`Remove link ${i + 1}, ${words(rid)}`}
+                onClick={() => press(idsDraft(ids.filter((k) => k !== rid)))} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {picker(errorId)}
+      {gone ? (
+        <Button type="button" variant="secondary" size="sm" onClick={() => press(idsDraft([...stored, ...ids]))}>
+          Keep the current links
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function Control(props: ControlProps) {
-  const { field, draft, id, errorId, onChange, onBlur, links } = props;
+  const { field, draft, id, errorId, onChange, onBlur, links, pick } = props;
+  const target = pick ? pickTarget(field, pick.targets) : null;
+  if (pick && target) return <PickedControl {...props} pick={pick} target={target} />;
   const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
   const common = { id, onBlur, "aria-required": field.required || undefined, ...bad };
   if (field.type === "relation" && links) return <LinkedControl {...props} links={links} />;
@@ -302,6 +414,8 @@ export interface FormViewProps {
   /** REL-R2. The stored relation links of an edit, by field key, and the names of the records. */
   links?: Readonly<Record<string, StoredLinks>>;
   names?: RelationNames;
+  /** REL-R3. The door and the objects that a relation field picks from. Absent: no field picks. */
+  pick?: RelationPick;
   onDraft: (key: string, d: Draft) => void;
   onBlur: (key: string) => void;
   onSubmit: () => void;
@@ -332,7 +446,7 @@ function QuantityFlagLine({ field, draft }: { field: FieldSpec; draft: Draft }) 
 /** The form, drawn from props. No state, so a test can draw each case. */
 export function FormView({
   fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction,
-  links, names, onDraft, onBlur, onSubmit,
+  links, names, pick, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
     <form noValidate aria-label={title ?? "Record form"} className="space-y-3"
@@ -343,8 +457,9 @@ export function FormView({
         const message = errors[f.key];
         const errorId = message ? errorIdOf(formId, f.key) : undefined;
         const linked = f.type === "relation" ? links?.[f.key] : undefined;
-        // A named link has no id to type. A field of many links says how to add one.
-        const hint = !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
+        // A picked relation names its records and needs no hint (REL-R3). A named link has no id
+        // to type. A field of many links of a core target says how to add one.
+        const hint = pick && pickTarget(f, pick.targets) ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
           : splitLinks(String(drafts[f.key]), linked.known).kept.length > 0 ? undefined : hintOf(f);
         const label = (
           <label htmlFor={id} className="block text-xs font-medium text-foreground">
@@ -360,7 +475,7 @@ export function FormView({
                 {fieldAction(f)}
               </div>
             ) : label}
-            <Control field={f} draft={drafts[f.key]} id={id} errorId={errorId} links={linked} names={names}
+            <Control field={f} draft={drafts[f.key]} id={id} errorId={errorId} links={linked} names={names} pick={pick}
               onChange={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
             {hint && !message && <p className="text-xs text-muted-foreground">{hint}</p>}
             <QuantityFlagLine field={f} draft={drafts[f.key]} />
@@ -396,6 +511,11 @@ export interface StudioFormProps {
   submitLabel?: string;
   /** The names of the linked records of the stored record (REL-R2). */
   names?: RelationNames;
+  /**
+   * REL-R3. The objects of the app, by name, that a relation field picks from through `door`.
+   * Absent: a relation keeps the plain control.
+   */
+  targets?: RelationTargets;
   /** The toast sentence after a save that worked. */
   savedMessage?: string;
   /** Called after the door says ok. */
@@ -403,7 +523,7 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, title, submitLabel, names, savedMessage = "Saved", onSaved,
+  fields, door, action, initial, extraArgs, title, submitLabel, names, targets, savedMessage = "Saved", onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
@@ -459,7 +579,7 @@ export function StudioForm({
   return (
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
       submitLabel={submitLabel} submitting={submitting} status={status}
-      links={storedLinks(fields, initial, opened)} names={names}
+      links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets } : undefined}
       onDraft={(key, d) => {
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.

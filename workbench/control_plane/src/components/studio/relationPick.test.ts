@@ -1,0 +1,221 @@
+/**
+ * REL-R3 fence: a Studio relation to an object of this app picks its record by name.
+ *
+ * The picker reads `object:<to>.list` with `contains` on the target's title field, through the
+ * door. "Change" opens the picker, a pick sends `{id}`, a field of many links adds and removes
+ * through it, and no relation control asks for an id. A core target keeps the REL-R2 control.
+ *
+ * The runner has no DOM, so the shared `SearchPicker` is a spy here: the test reads its props and
+ * calls its `onChange` and `search`, as `relationNames.test.ts` presses the `Button` spy.
+ *
+ * Mutations (each was run, and each turned this file red):
+ * M0. StudioForm.tsx of REL-R2: the five form cases fail.
+ * M1. `Control` never routes to `PickedControl`: the five form cases fail.
+ * M5. `pickSource` drops the contains filter: "asks the list with contains".
+ * M6. The picker of many links offers the held links again: "adds a link of many".
+ */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const pickers = vi.hoisted(() => [] as Record<string, unknown>[]);
+const buttons = vi.hoisted(() => [] as Record<string, unknown>[]);
+
+vi.mock("@/components/ui/SearchPicker", async (original) => {
+  const real = await original<typeof import("@/components/ui/SearchPicker")>();
+  const react = await import("react");
+  const Spy = (props: Record<string, unknown>) => {
+    pickers.push(props);
+    return react.createElement(real.default as never, props);
+  };
+  return { ...real, default: Spy };
+});
+vi.mock("@/components/ui/Button", async (original) => {
+  const real = await original<typeof import("@/components/ui/Button")>();
+  const react = await import("react");
+  const Spy = (props: Record<string, unknown>) => {
+    buttons.push(props);
+    return react.createElement(real.default as never, props);
+  };
+  return { ...real, default: Spy };
+});
+
+import { LINKED_RECORD } from "@/lib/studio/blocks";
+import { type Row, type StudioDataDoor, type StudioSource, withMeta } from "@/lib/studio/dataDoor";
+import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { checkForm, initialDrafts, storedLinks } from "@/lib/studio/formModel";
+import { DoorReadError } from "@/lib/studio/realDoor";
+import {
+  PICK_FAILED, PICK_PAGE, PICK_SCAN, type RelationTargets, pickFailed, pickSource, pickTarget, searchRecords,
+} from "@/lib/studio/relationPick";
+
+import StudioForm, { FormView, PICK_PLACEHOLDER, UNLINK_WARNING } from "./StudioForm";
+
+const NAMED = "11111111-aaaa-4aaa-8aaa-111111111111";
+const HIDDEN = "22222222-bbbb-4bbb-8bbb-222222222222";
+const BARE = "33333333-cccc-4ccc-8ccc-333333333333";
+const FRESH = "55555555-eeee-4eee-8eee-555555555555";
+const IDS = [NAMED, HIDDEN, BARE, FRESH];
+const NAMES = { [NAMED]: "Acme Plant", [HIDDEN]: null, [BARE]: BARE };
+
+const CUSTOMER: FieldSpec = { key: "customer", type: "relation", label: "Customer", to: "customer" };
+const SITES: FieldSpec = { key: "sites", type: "relation", label: "Sites", to: "site", many: true };
+const OWNER: FieldSpec = { key: "account", type: "relation", label: "Account", to: "crm.company" };
+const TARGETS: RelationTargets = {
+  customer: { label: "Customer", fields: [{ key: "code", type: "number" }, { key: "name", type: "text" }] },
+  site: { label: "Site", fields: [{ key: "zone", type: "select", options: ["North", "South"] }] },
+};
+const ROW: Row = { id: "r1", customer: { id: NAMED }, sites: [{ id: HIDDEN }, { id: BARE }], account: { id: NAMED } };
+
+const reads: StudioSource[] = [];
+const door: StudioDataDoor = {
+  scope: "pick:live",
+  read: async (source) => {
+    reads.push(source);
+    if (source.action === "object:site.list") {
+      return [{ id: HIDDEN, zone: "North" }, { id: FRESH, zone: "North" }, { id: "s3", zone: "South" }];
+    }
+    return withMeta([{ id: FRESH, code: 7, name: "Bharat Forge" }, { id: "c2", code: 8, name: "  " }], { names: {} });
+  },
+  run: async () => ({ ok: true }),
+};
+
+const noId = (html: string) => {
+  for (const id of IDS) expect(html).not.toContain(id);
+  expect(html).not.toMatch(/the id of/i);
+  expect(html).not.toMatch(/One id on each line/);
+};
+
+beforeEach(() => {
+  pickers.length = 0;
+  buttons.length = 0;
+  reads.length = 0;
+});
+
+describe("the read of a pick", () => {
+  it("picks from an object of this app only", () => {
+    expect(pickTarget(CUSTOMER, TARGETS)).toBe(TARGETS.customer);
+    expect(pickTarget(OWNER, TARGETS)).toBeNull(); // a core target: the door cannot list it
+    expect(pickTarget(CUSTOMER)).toBeNull();
+    expect(pickTarget({ ...CUSTOMER, to: "visit" }, TARGETS)).toBeNull();
+    expect(pickTarget({ key: "n", type: "text" }, TARGETS)).toBeNull();
+  });
+
+  it("asks the list with contains on the title field, and the first records with no words", () => {
+    expect(pickSource("customer", TARGETS.customer, " forge ")).toEqual({
+      action: "object:customer.list", args: { filter: [{ field: "name", op: "contains", value: "forge" }], limit: PICK_PAGE },
+    });
+    expect(pickSource("customer", TARGETS.customer, "")).toEqual({ action: "object:customer.list", args: { limit: PICK_PAGE } });
+    // A select title takes no contains, so the picker reads a page and keeps the names that match.
+    expect(pickSource("site", TARGETS.site, "nor")).toEqual({ action: "object:site.list", args: { limit: PICK_SCAN } });
+  });
+
+  it("names each hit by its title, never by its id, and leaves out the links the field holds", async () => {
+    expect(await searchRecords(door, "customer", TARGETS.customer, "a")).toEqual([
+      { id: FRESH, name: "Bharat Forge" }, { id: "c2", name: LINKED_RECORD },
+    ]);
+    expect(await searchRecords(door, "site", TARGETS.site, "nor", [HIDDEN])).toEqual([{ id: FRESH, name: "North" }]);
+    expect(await searchRecords(door, "site", TARGETS.site, "", [])).toHaveLength(3);
+  });
+
+  it("says the sentence of the door when the read fails, and never raw error text", () => {
+    expect(pickFailed(new DoorReadError("This app does not declare that action.", 403))).toBe("This app does not declare that action.");
+    expect(pickFailed(new Error("TypeError: fetch failed at x.js:1"))).toBe(PICK_FAILED);
+  });
+});
+
+describe("the relation control of the form", () => {
+  const view = (drafts: Record<string, string>, onDraft: (k: string, d: unknown) => void, fields: FieldSpec[], initial?: Row) =>
+    renderToStaticMarkup(createElement(FormView, {
+      fields, drafts, errors: {}, formId: "f", names: NAMES, links: storedLinks(fields, initial),
+      pick: { door, targets: TARGETS }, onDraft, onBlur: () => {}, onSubmit: () => {},
+    }));
+  const picker = () => pickers.at(-1)!;
+  const press = (match: (p: Record<string, unknown>) => boolean) => (buttons.find(match)!.onClick as () => void)();
+
+  it("gives a new record the picker, and a pick sends the id", () => {
+    const onDraft = vi.fn();
+    const html = view({ customer: "" }, onDraft, [CUSTOMER]);
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain(`placeholder="${PICK_PLACEHOLDER}"`);
+    noId(html);
+    expect(picker().id).toBe("f-customer"); // the label of the field names the box
+    (picker().onChange as (h: unknown) => void)({ id: FRESH, name: "Bharat Forge" });
+    expect(onDraft).toHaveBeenLastCalledWith("customer", FRESH);
+    const out = checkForm([CUSTOMER], { customer: FRESH });
+    expect(out.ok && out.value).toEqual({ customer: { id: FRESH } });
+  });
+
+  it("searches the target through the door", async () => {
+    view({ customer: "" }, () => {}, [CUSTOMER]);
+    expect(picker().searchEmpty).toBe(true);
+    const hits = await (picker().search as (q: string) => Promise<unknown>)("forge");
+    expect(reads.at(-1)).toEqual(pickSource("customer", TARGETS.customer, "forge"));
+    expect(hits).toEqual([{ id: FRESH, name: "Bharat Forge" }, { id: "c2", name: LINKED_RECORD }]);
+  });
+
+  it("opens the picker on Change, never an id box, and Keep the current link puts the link back", () => {
+    const onDraft = vi.fn();
+    const named = view({ customer: NAMED }, onDraft, [CUSTOMER], ROW);
+    expect(named).toContain(">Acme Plant</div>");
+    expect(pickers).toHaveLength(0);
+    press((p) => p["aria-label"] === "Change Customer");
+    expect(onDraft).toHaveBeenLastCalledWith("customer", "");
+    buttons.length = 0;
+    const html = view({ customer: "" }, onDraft, [CUSTOMER], ROW);
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain("Keep the current link");
+    expect(html).toContain(UNLINK_WARNING);
+    expect(picker().describedBy).toBe("f-customer-unlink");
+    noId(html);
+    press((p) => p.children === "Keep the current link");
+    expect(onDraft).toHaveBeenLastCalledWith("customer", NAMED);
+    // A required link refuses the empty save, so it needs no warning.
+    expect(view({ customer: "" }, onDraft, [{ ...CUSTOMER, required: true }], ROW)).not.toContain(UNLINK_WARNING);
+  });
+
+  it("adds a link of many through the picker, removes one, and puts the stored links back", async () => {
+    const onDraft = vi.fn();
+    const html = view({ sites: `${HIDDEN}\n${BARE}` }, onDraft, [SITES], ROW);
+    expect(html).toContain("Restricted");
+    expect(html).toContain('role="combobox"');
+    noId(html);
+    (picker().onChange as (h: unknown) => void)({ id: FRESH, name: "North" });
+    expect(onDraft).toHaveBeenLastCalledWith("sites", `${HIDDEN}\n${BARE}\n${FRESH}`);
+    // The picker offers no record that the field holds already.
+    expect(await (picker().search as (q: string) => Promise<unknown>)("")).toEqual([
+      { id: FRESH, name: "North" }, { id: "s3", name: "South" },
+    ]);
+    press((p) => p["aria-label"] === "Remove link 1, Restricted");
+    expect(onDraft).toHaveBeenLastCalledWith("sites", BARE);
+    buttons.length = 0;
+    view({ sites: FRESH }, onDraft, [SITES], ROW);
+    press((p) => p.children === "Keep the current links");
+    expect(onDraft).toHaveBeenLastCalledWith("sites", `${HIDDEN}\n${BARE}\n${FRESH}`);
+    const out = checkForm([SITES], { sites: `${BARE}\n${FRESH}` }, ROW);
+    expect(out.ok && out.value).toEqual({ sites: [{ id: BARE }, { id: FRESH }] });
+  });
+
+  it("saves the stored ids unchanged when nothing changed", () => {
+    const fields = [CUSTOMER, SITES];
+    const out = checkForm(fields, initialDrafts(fields, ROW), ROW);
+    expect(out.ok && out.value).toEqual({ customer: ROW.customer, sites: ROW.sites });
+  });
+
+  it("keeps the REL-R2 control for a core target, which the door cannot list", () => {
+    const html = view({ account: "" }, () => {}, [OWNER]);
+    expect(html).toContain("The id of the linked record");
+    expect(pickers).toHaveLength(0);
+  });
+
+  it("gives StudioForm the picker when the page passes the objects of the app", () => {
+    const html = renderToStaticMarkup(createElement(StudioForm, {
+      fields: [CUSTOMER, SITES], door, action: "object:visit.update", initial: ROW, names: NAMES, targets: TARGETS,
+    }));
+    expect(html).toContain('aria-label="Customer: Acme Plant"');
+    expect(pickers).toHaveLength(1); // the field of many links
+    noId(html);
+    const plain = renderToStaticMarkup(createElement(StudioForm, { fields: [CUSTOMER], door, action: "object:visit.create" }));
+    expect(plain).toContain("The id of the linked record");
+  });
+});
