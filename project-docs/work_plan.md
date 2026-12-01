@@ -205,7 +205,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-LL | **Learning loop**: each week Metorite reviews the agent sessions and the plan, learns, and changes the harness | 🟢 active · M2 | `specs/orchestration_playbook.md` §6c, §7a | Metorite: epic 2624 (MCP & External Agents), LL-0 to LL-13 = tasks 2625 to 2639 · until LL-3 ships a person runs the review each Monday |
 | WS-KIT | **Agent kit**: one neutral core and a pack for each coding agent (Claude Code, Codex, Copilot, Gemini) | 🟢 active · M2 | `specs/orchestration_playbook.md` §6a, §6b | Metorite: epic 2547, KIT-0 to KIT-9 · next KIT-0 (task 2548) |
 | WS-RC | **Rich email composer**: formatting, tables, images, and a faithful send | 🟢 active · M1 | `specs/email_app_master_plan.md`, new section (RC-0, task 2641) | Metorite: epic 2640 (My Email), RC-0 to RC-8 = tasks 2641 to 2649 |
-| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md` (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · owner gate: task 666 (Meta Tech Provider review) |
+| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md` (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · D115 lifted for the dark WS-WB build (2026-11-30) · WB-1a built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562) · next WB-1b, WB-1c, WB-1d (tasks 4634, 4635, 4636) · owner gate: task 666 (Meta Tech Provider review) |
 | WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | `specs/calendar_events_reminders.md` §13 (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), rows BK-1 to BK-8 in §13.10 · payments through task 1515 |
 | WS-KS | **Knowledge everywhere**: one shared read seam, a home article for each project, media, and MCP access with review | 🟢 active · M2 | `specs/knowledge_shared.md`, planned (KS-0, task 2714) | Metorite: epic 2713 (Knowledge), KS-0 to KS-16 = tasks 2714 to 2730 · D205.10 decided, D206.3 |
 | WS-CX | **CRM complete**: quotes, forecast, automation, AI on every part, the CRM through the MCP (D205.4) | 🟢 active · M2 | `specs/crm_complete.md`, planned (CRX-0, task 2733) · base `specs/crm_platform.md` | Metorite: epic 2732 (CRM), slices CRX-n · D205.5 and D205.7 decided, D206.4 · the Zoho cutover (tasks 806, 803) stays first |
@@ -4588,6 +4588,8 @@ Owner decision, 2026-10-25, in chat: "For now, we're deprioritizing the WhatsApp
 **Revisit.** Only the owner reopens this. A new decision that reopens it names D115.
 
 **Lifted for one tool, 2026-11-26.** The owner lifted D115 for the one tool `reach_send_brief` on task 3946 (answer 15159660, 2026-11-26 14:15 UTC). It covers nothing else.
+
+**Lifted for the WS-WB build, 2026-11-30.** On task 2652 at 19:50 UTC the owner answered "Yes, build. Yes, remove the link." (`whatsapp_bots.md` §16, Q-WB-1 and Q-WB-2). Point 1 no longer stops a WS-WB slice that ships dark on the Meta test number. Point 3 still binds: each flag flip, each live number and each live send stay owner acts.
 
 **Fence:** advisory. No test enforces a priority.
 

@@ -1774,6 +1774,18 @@ class FlagRegistry(BaseSettings):
 
     whatsapp_assistant_writes_orgs: str = ""
 
+    # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
+    #
+    # WHATSAPP_BOTS_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. Off, the webhook writes nothing for
+    # an org number of the org, logs one line and answers 200. On, it writes
+    # one `wa_event` row and the message rows of each event, in one bound
+    # transaction. A member number and the bot number never read it. The one
+    # reader is `gateway.routes.whatsapp.org_events.bots_enabled`. A SIGHUP
+    # reload applies a change (`gateway/flag_reload.py`). A flip is gate
+    # `enforcement-flip`. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+    whatsapp_bots_orgs: str = ""
+
     # STU-J1-3 (ai_studio.md section 14 J1-3): the orgs where a workflow write
     # needs `feature:studio` on top of `feature:workflows`. A write is a
     # create, a duplicate, an edit, a delete, a Copilot turn or a test run of
