@@ -1152,3 +1152,11 @@ def test_no_write_path_reads_the_crm() -> None:
                invoke._run_ask, invoke._run_preview_write):
         assert "open_refs" not in inspect.getsource(fn) and "_core_names" not in inspect.getsource(fn)
     assert "retrieval" not in inspect.getsource(store)
+
+
+def test_a_field_key_that_is_no_string_gets_a_field_error_not_a_type_error():
+    """The held lookup of the store guard must not meet an unhashable key.
+    A list or a dict as a key gives the FieldError of the parse, as before."""
+    for key in (["a"], {"a": 1}):
+        with pytest.raises(sf.FieldError):
+            store._check_fields([{"key": key, "type": "text"}], {"a": "crm.organization"})

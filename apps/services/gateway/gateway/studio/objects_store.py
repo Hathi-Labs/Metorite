@@ -1227,7 +1227,10 @@ def _check_fields(fields: Sequence[Mapping[str, Any]],
     if isinstance(fields, str | bytes | Mapping):
         raise ObjectStoreError("fields must be a list of field specs")
     held = held or {}
-    specs = [parse_field_spec(f, held=held.get(f.get("key")) if isinstance(f, Mapping) else None)
+    # A key that is no string (a list, a dict) must reach parse_field_spec and
+    # get its FieldError. A held lookup with it would raise TypeError.
+    specs = [parse_field_spec(f, held=held.get(f.get("key")) if isinstance(f, Mapping)
+                              and isinstance(f.get("key"), str) else None)
              for f in fields]
     if len(specs) > MAX_FIELDS_PER_OBJECT:
         raise BudgetExceeded(f"An object holds at most {MAX_FIELDS_PER_OBJECT} fields.")

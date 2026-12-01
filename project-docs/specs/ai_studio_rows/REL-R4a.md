@@ -52,7 +52,7 @@ Gate: AGENT-SAFE. After REL-R1. The owner answer of REL-R4 (2026-11-15, task 338
 ## Done when
 
 - A2 refuses `crm.widget` and `projects.foo`. It takes the seven targets and `crm.account`. An old draft that holds `crm.account` saves and publishes.
-- An app with a stored `to: crm.organization` saves, publishes and reads, in the Studio and from the chat. A roll-up that reads such an object passes too. The same `to` on a new field is refused, and so is a changed `to`.
+- An app with a stored `to: crm.organization` saves, publishes and reads, in the Studio and from the chat. A roll-up that reads such an object passes too. The same `to` on a new field is refused, and so is a changed `to`. One limit: a target that only the draft holds, and that no publish ever synced, passes A2 at publish. The sync then refuses it with `out_of_sync`. A save that changes the target to a core target repairs it.
 - The browser check of a target gives the answer of A2 for each case of the shared table.
 - Each id of one CRM kind past 100 gets its name. A chunk that fails gives `null` to its own ids only.
 - With the flag on, a member with `feature:crm` gets the CRM title of a company, a contact, a lead and a deal. The `names` of a get and of a list hold it.
