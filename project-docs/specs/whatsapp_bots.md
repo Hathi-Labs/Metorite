@@ -820,6 +820,20 @@ Fences (R7):
 
 Rule 7 checks the project again at capture time, because the PUT checked it in the past. Rules 3 and 4 apply to a message of any Meta time.
 
+**A lost hand-over task.** A task delete clears `handover_task_id` through `ON DELETE SET NULL`, and the state stays `pending` or `open`. The single delete (`routes/projects/tasks.py`), the bulk delete (`bulk.py`) and the import discard all do this. Without a rule, the thread is stuck.
+
+- The consumer reads a thread in `pending` or `open` with a NULL `handover_task_id` as a thread with the state NULL. Rules 3 and 4 do not match it.
+- So the next message opens a new hand-over, with a new task and one new reply. The daily cap counts it.
+- `conversation_state_at` keeps the late rule. A message at or before it is late and ends `ignored`.
+- The claim writes `pending`, the new `handover_task_id`, `conversation_state_at` and `state_version` plus 1, as for a NULL state.
+
+**A merged hand-over task.** `merge.py` keeps the source task as an archived stub with `merged_into_task_id`. `_MOVE` does not move `wa_chats`, so `handover_task_id` stays on the stub.
+
+- The consumer follows `merged_into_task_id` one hop. Merge never makes a chain, so one hop reaches the live task.
+- In the transaction of rules 3 and 4, the consumer writes the target id into `handover_task_id`. It does not change the state or `state_version`. The comment and the count of rule 4 use the target.
+- Each act also follows the one hop before `load_visible_task`.
+- When a delete removes the target of a stub, `merged_into_task_id` of the stub becomes NULL. The consumer then reads it as an archived task, and rule 3 comments on it. [GAP] No rule reopens that thread.
+
 **The claim (rules 9 and 10).** One transaction holds all of these steps, and it commits before the send:
 
 1. The conditional claim UPDATE of the ledger row from `received`. Rule 10 sets `running` with `error_code` `reply_due` and `updated_at` `now()`. Rule 9 sets `done` with `no_phone`.
@@ -891,7 +905,8 @@ SELECT count(*) FROM pm_intake i
 | Resolve | `pending` or `open` | `resolved` |
 
 - `WHATSAPP_BOTS_ORGS` does not hold the org: 404.
-- No chat under RLS, no `handover_task_id`, or a 404 from `load_visible_task`: 404.
+- No chat under RLS, no `handover_task_id`, or a 404 from `load_visible_task`: 404. A thread that lost its task to a delete gives this 404, and the next message repairs it (a lost hand-over task, above).
+- A merged hand-over task: the act follows `merged_into_task_id` one hop, and it reads the target task.
 - A stale `state_version`: 409 `stale_version`.
 - A state that is not in the From column: 409 `wrong_state`.
 - Each act is a compare-and-set on `state_version`, and it adds 1 to it. It writes `conversation_state_at` `now()`.
@@ -906,7 +921,7 @@ SELECT count(*) FROM pm_intake i
 
 Fences (R7):
 
-- `tests/unit/test_wa_handover_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds each rule of the order of the checks, the claim, the stale rule, the late rule after a resolve and after a hand back, and the daily cap. It also holds each act with its codes, twenty messages at once, a replay, and the two orgs.
+- `tests/unit/test_wa_handover_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds each rule of the order of the checks, the claim, the stale rule and the daily cap. It holds the late rule after a resolve and after a hand back. It also holds each act with its codes, twenty messages at once, a replay, and the two orgs. It holds a deleted hand-over task, from a `pending` and from an `open` thread. Each act then gives 404, and the next message opens a new task and one new reply. It holds a merged hand-over task. The next message comments on the target and moves `handover_task_id` to it, and each act reads the target.
 - `tests/unit/test_wa_handover.py` (planned): the fence escape with ```` ``` ```` in the text, the text cap, the no-phone predicate, and a log line with no text.
 - `tests/unit/test_wa_send_function.py`: the AST fence refuses a call of `send_from_org_number` that sits lexically inside a session block (§14.3 WB-1c). It also refuses a caller function with a parameter named `db`, `session`, `conn`, `connection` or `tx`.
 

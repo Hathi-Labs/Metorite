@@ -23,7 +23,9 @@ The order is the contract:
    (``core.load_visible_project``). A project of another org, an unknown
    project and a project that the caller cannot open give the same 404. The
    caller holds ``integrations:manage``, and that right alone does not open
-   a private or a sealed project.
+   a private or a sealed project. The statement gets only the canonical id
+   (:func:`canonical_id`), so an id that Postgres refuses also gives 404.
+   Only the PUT reads the project ``FOR SHARE``.
 4. ``github_issues.intake_refusal`` refuses a personal, archived or sealed
    project, and a node that holds no tasks (422, with the word as the code).
 5. One upsert of ``org_settings`` in the bound session, then one audit event.
@@ -152,23 +154,39 @@ def _require_on(org: str) -> None:
         raise HTTPException(status_code=403, detail=BOTS_OFF)
 
 
-async def _open_project(db: Any, user: UserContext, project_id: str) -> Any:
-    """The project that the caller can open, or 404. Never 403 (R5)."""
+def canonical_id(project_id: str) -> str | None:
+    """The canonical form of *project_id*, or ``None`` when it is no UUID. Pure.
+
+    Python's ``uuid.UUID`` takes forms that Postgres refuses, such as
+    ``urn:uuid:...``, a sign, an underscore or a hyphen in any place. So the
+    statement gets only ``str(uuid.UUID(...))``, and such an id gives 404 and
+    not 500."""
+    try:
+        return str(uuid.UUID(project_id))
+    except ValueError:
+        return None
+
+
+async def _open_project(db: Any, user: UserContext, project_id: str, *,
+                        lock_share: bool) -> Any:
+    """The project that the caller can open, or 404. Never 403 (R5).
+
+    Only the PUT passes *lock_share*: it writes the setting in the same
+    transaction. The GET writes nothing, so it takes no ``FOR SHARE``."""
     from gateway.routes.projects.core import load_visible_project, resolve_visibility
 
-    try:
-        uuid.UUID(project_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail=PROJECT_NOT_FOUND) from None
+    canonical = canonical_id(project_id)
+    if canonical is None:
+        raise HTTPException(status_code=404, detail=PROJECT_NOT_FOUND)
     vis = await resolve_visibility(db, user)
-    return await load_visible_project(db, vis, project_id, lock_share=True)
+    return await load_visible_project(db, vis, canonical, lock_share=lock_share)
 
 
 async def _visible_id(db: Any, user: UserContext, project_id: str | None) -> str | None:
     if project_id is None:
         return None
     try:
-        return str((await _open_project(db, user, project_id)).id)
+        return str((await _open_project(db, user, project_id, lock_share=False)).id)
     except HTTPException:
         return None
 
@@ -202,7 +220,8 @@ async def put_org_handover(
         raise HTTPException(status_code=422, detail=refusal)
     reply = payload.reply_text.strip() if payload.reply_text is not None else None
     async with _tenant_session() as db:
-        project = await _open_project(db, user, payload.project_id.strip())
+        project = await _open_project(db, user, payload.project_id.strip(),
+                                        lock_share=True)
         word = intake_refusal(project)
         if word is not None:
             raise HTTPException(status_code=422, detail={

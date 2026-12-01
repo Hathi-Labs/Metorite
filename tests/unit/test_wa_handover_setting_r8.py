@@ -15,6 +15,8 @@ R7 fences named here:
   ``integrations:manage``.
 * ``wa-handover-project``: the PUT refuses a project that the caller cannot
   open (another org, unknown, hidden, sealed or not a UUID) with the same 404.
+  An id that Python takes and Postgres refuses also gives 404, and the stored
+  id is always the canonical form. Only the PUT takes the share lock.
   It refuses a personal or archived project and a space with 422. It refuses
   a bad ``reply_text`` with 422. Each refusal writes nothing.
 * ``wa-handover-audit``: each write leaves one audit event.
@@ -297,7 +299,19 @@ def test_each_route_needs_both_rights(world, perms) -> None:
 # ── wa-handover-project ─────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("which", ["hidden", "team_b", "random", "bad", "sealed"])
+#: Ids that Python's ``uuid.UUID`` takes and Postgres refuses. Each one names
+#: no project, so each gives 404 and never 500 (review of 0d7426263, F2).
+_ODD_IDS = {
+    "urn": "urn:uuid:9e1a2b3c-4d5e-4f60-8a7b-1c2d3e4f5a6b",
+    "braced_odd": "{9e1a2b3c4d5-e4f60-8a7b1c2d3e4f5a6b}",
+    "hyphen_odd": "9-e1a2b3c4d5e4f608a7b1c2d3e4f5a6b",
+    "sign": "+e1a2b3c4d5e4f608a7b1c2d3e4f5a6b",
+    "underscore": "9_1a2b3c4d5e4f608a7b1c2d3e4f5a6b",
+}
+
+
+@pytest.mark.parametrize("which", ["hidden", "team_b", "random", "bad", "sealed",
+                                   *_ODD_IDS])
 def test_a_project_the_caller_cannot_open_is_404(world, which) -> None:
     w = world
     if which == "sealed":
@@ -305,11 +319,47 @@ def test_a_project_the_caller_cannot_open_is_404(world, which) -> None:
               i=w.s.team["id"])
     target = {"hidden": w.s.hidden["id"], "team_b": w.s.team_b["id"],
               "random": str(uuid.uuid4()), "bad": "not-a-uuid",
-              "sealed": w.s.team["id"]}[which]
+              "sealed": w.s.team["id"], **_ODD_IDS}[which]
     resp = _put(w, {"project_id": target})
     assert resp.status_code == 404, resp.text
     assert resp.json()["detail"] == "Project not found"
     assert _settings_count(w) == 0 and w.audits == []
+
+
+@pytest.mark.parametrize("form", ["urn", "braced_upper", "hyphen_odd"])
+def test_another_form_of_a_project_id_stores_the_canonical_id(world, form) -> None:
+    """The PUT sends Postgres only the canonical id, and it stores that id."""
+    w = world
+    pid = w.s.team["id"]
+    bare = pid.replace("-", "")
+    sent = {"urn": f"urn:uuid:{pid}", "braced_upper": "{" + pid.upper() + "}",
+            "hyphen_odd": f"{bare[0]}-{bare[1:]}"}[form]
+    resp = _put(w, {"project_id": sent})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["project_id"] == pid
+    assert _stored(w, w.p.org_a).value == {"project_id": pid}
+    assert str(uuid.UUID(pid)) == pid
+    assert _get(w).json()["project_id"] == pid
+
+
+def test_only_the_put_takes_the_share_lock(world, monkeypatch) -> None:
+    """The GET writes nothing, so it reads the project with no FOR SHARE
+    (review of 0d7426263, F3)."""
+    from gateway.routes.projects import core
+
+    w = world
+    real = core.load_visible_project
+    locks: list[bool] = []
+
+    async def spy(db, vis, project_id, *, lock_share=False):
+        locks.append(lock_share)
+        return await real(db, vis, project_id, lock_share=lock_share)
+
+    monkeypatch.setattr(core, "load_visible_project", spy)
+    assert _put(w, {"project_id": w.s.team["id"]}).status_code == 200
+    assert locks == [True]
+    assert _get(w).status_code == 200
+    assert locks == [True, False]
 
 
 @pytest.mark.parametrize("case", ["space", "archived", "personal"])
