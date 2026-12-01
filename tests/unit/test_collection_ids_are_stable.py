@@ -188,3 +188,50 @@ def test_recording_starts_at_the_import_of_the_conftest() -> None:
     src = (_ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
     assert "\n_recording_random = True\n" in src
     assert src.index("\n_recording_random = True\n") < src.index("uuid.uuid4 = _recorded(")
+
+
+_WA_SHAPE = r"""
+import uuid
+import pytest
+
+CHAT = str(uuid.uuid4())
+
+@pytest.mark.parametrize("chat_id", [
+    "1; DROP", None,
+    f"urn:uuid:{CHAT}", "{" + CHAT + "}", CHAT.replace("-", ""),
+    f" {CHAT}", f"{CHAT}\x00", CHAT[:-1] + "\ud800",
+])
+def test_x(chat_id):
+    pass
+"""
+
+
+def test_each_form_of_a_uuid_in_an_id_fails_a_serial_run(tmp_path: Path) -> None:
+    """test_wa_send_function.py (pr-check run 46686432616): a urn, braces, no
+    dashes, a leading space, a trailing NUL, and a lone surrogate in place of
+    the last character. Each of the six forms must count."""
+    out = _collect(tmp_path, _WA_SHAPE)
+    assert out.returncode != 0, out.stdout
+    assert "6 test id(s) hold a random value" in out.stdout + out.stderr
+
+
+def test_under_xdist_a_random_id_fails_by_name_and_not_as_a_mismatch(tmp_path: Path) -> None:
+    """A raise in a worker never reached the log: pytest still sent each
+    worker's ids, and xdist reported "Different tests were collected". Now
+    each worker names the random ids ``[random-id-n]`` and fails them."""
+    (tmp_path / "conftest.py").write_text(_HOOKS, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_ids.py").write_text(textwrap.dedent(_WA_SHAPE), encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(_ROOT), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    env.pop("PYTEST_XDIST_WORKER", None)
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rf", "-p", "xdist.plugin", "-n", "2",
+         "--dist", "loadfile", "-p", "no:cacheprovider"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=300,
+    )
+    text = out.stdout + out.stderr
+    assert out.returncode != 0, text
+    assert "Different tests were collected" not in text, text[-3000:]
+    assert "test_x[random-id-5]" in text, text[-3000:]
+    assert "6 failed, 2 passed" in text, text[-3000:]
+    assert "hold a random value" in text

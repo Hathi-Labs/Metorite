@@ -654,6 +654,14 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   It does not record `random`, `time` or `os.urandom`.
 - 19 affected files now give fixed values or fixed `ids=`. A full collection
   with the check finds no other one.
+- Run 46686432616 met a new file of main, `test_wa_send_function.py`, with
+  random ids. The check found all six forms in a serial run, and the Sandbox
+  Docker job (serial) failed on it. Under xdist the log showed only "Different
+  tests were collected". pytest sends the ids of a worker after a raise in
+  `pytest_collection_modifyitems` too, so the mismatch hid the message.
+- So in a worker the check now names the n-th random id `[random-id-n]`, the
+  same in each worker, and that test fails with the message. A serial run still
+  stops at collection. The file now gives fixed `ids=`.
 - A lock probe names its own database. Under xdist another worker's database
   is on the same server, and its lock waiter must not end the wait.
 - The same run failed 21 log capture tests on one worker. A gateway lifespan

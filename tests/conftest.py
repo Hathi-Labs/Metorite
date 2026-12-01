@@ -152,13 +152,40 @@ def pytest_collection_modifyitems(session, config, items):
             random_ids.append(item.nodeid)
     if random_ids:
         shown = "\n  ".join(random_ids)
-        raise pytest.UsageError(
+        message = (
             f"{len(random_ids)} test id(s) hold a random value (uuid1, uuid4, "
             "token_hex or token_urlsafe, made at collection). pytest-xdist "
             "workers would collect different ids. Give each parameter fixed "
             f"values or a fixed `ids=` (CIV-4e-2):\n  {shown}"
         )
+        if not os.environ.get("PYTEST_XDIST_WORKER"):
+            raise pytest.UsageError(message)
+        _fail_random_ids_in_a_worker(items, set(random_ids), message)
     return (yield)
+
+
+def _fail_random_ids_in_a_worker(items, random_ids: set[str], message: str) -> None:
+    """Under pytest-xdist, give each random id a fixed name and make it fail.
+
+    A raise here does not reach the log in a worker. pytest still sends the
+    worker's ids to the controller (collection_finish runs in a finally), the
+    random ids differ, and "Different tests were collected" hid this message
+    (pr-check run 46686432616). So the worker names the n-th random id
+    ``[random-id-n]``, which is the same in each worker, and the test fails with
+    the message when it runs.
+    """
+    n = 0
+    for item in items:
+        if item.nodeid not in random_ids:
+            continue
+        base = item.nodeid[:item.nodeid.index("[")]
+        item._nodeid = f"{base}[random-id-{n}]"
+        n += 1
+
+        def _refuse(*_args, **_kwargs) -> None:
+            pytest.fail(message, pytrace=False)
+
+        item.runtest = _refuse
 
 
 # ── CIV-4e-2 (task 4499): one database pair for each pytest-xdist worker ────
