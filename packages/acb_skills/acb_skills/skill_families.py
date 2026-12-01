@@ -964,8 +964,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Settings",
         "summary": (
             "Read and change your look, time zone, starred apps and number system, "
-            "read your assistant profile, and change the default look and the logo. "
-            "Read and change the agent guidance."
+            "read your assistant profile, change the default look and the logo, and "
+            "read or change the agent guidance."
         ),
         "description": (
             "A tool pack: the tools that read the member's settings and assistant "
