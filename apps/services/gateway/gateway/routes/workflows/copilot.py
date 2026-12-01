@@ -113,8 +113,9 @@ Graph rules (a validator enforces them — violations bounce back to you):
 - A new agent node always sets "agent": "orchestrator" (Ask Mira). No other
   agent is offered. An agent node of the current graph that names another
   agent stays exactly as it is (same id, same agent) unless the maker asks
-  to remove or replace it, or the validator says that Metorite retired that
-  assistant: then make it "orchestrator" with the same id and message.
+  to remove or replace it. When the validator says that Metorite retired
+  the assistant of a node, that node cannot be saved: say so in the reply,
+  and change the node only when the maker asks for it.
 - Only use tool actions from the provided list — never invent.
 - Any tool action marked "write": true MUST have an approval node somewhere
   upstream of it (the validator rejects the graph otherwise).

@@ -2,7 +2,7 @@
 
 Tier: HIGH, because of the run path
 
-Gate: AGENT-SAFE. The owner approved the run-time part on 2026-11-30 (D242 item 6a). Rung 1 of the ladder (D211), with WFC-2: one AI step in the workflows.
+Gate: AGENT-SAFE. The owner approved the run-time part on 2026-11-30 (D242 item 6a). Rung 1 of the ladder (D211), the rung that `WFC-2.md` names for the one AI step.
 
 ## Status
 
@@ -30,7 +30,7 @@ The owner wrote: "I had earlier seen them in the AI Studio workflows as well. I 
 - `crud.refuse_retired_agents` runs on each Save that holds a graph, before the session. It reads any graph shape (`graph.retired_agent_nodes`). The other problems of a draft stay as badges.
 - The validate route, the publish, the rollback warnings, the draft run and the Copilot pass `retired_agents`.
 - `service._refuse_retired_agent` runs first in `_agent_runner`, before the billing member read and `run_agent`. It reads only the static registry, so it needs no tenant. If the registry does not load, the step fails.
-- The Copilot keeps a stored step of an org agent only. A retired step gets the issue of the validator, stored or new, and the prompt line says so. The chat tool `studio_workflow_build` refuses a stored retired step before its card, through that issue.
+- The Copilot keeps a stored step of an org agent only. A retired step gets the issue of the validator, stored or new. The prompt tells the model to say so in its reply, and to change such a node only when the maker asks. The chat tool `studio_workflow_build` refuses a stored retired step before its card, through that issue.
 
 **Anchors (branch `wfc5-mt-bc19700d`, 2026-12-01).**
 
@@ -39,15 +39,16 @@ The owner wrote: "I had earlier seen them in the AI Studio workflows as well. I 
 - `crud.py`: the Save :277, the validate route :422, `refuse_retired_agents` :427.
 - `publish.py` :127 and :259. `runs.py` :88.
 - `service.py`: `_refuse_retired_agent` :320, the call :345.
-- `copilot.py`: `retired_agent_issues` :424, `_apply_round` :529. `types.ts` :154.
+- `copilot.py`: `retired_agent_issues` :425, `_apply_round` :530. `types.ts` :154.
 
 **Non-goals.** No "Upgrade to Ask Mira" action. No rewrite of a stored graph or a stored version. No table that maps a retired name to a pack. No change to the offer, no front-end change, no flag and no migration.
 
 **Known edges.**
 
 - A copy and a rollback can still hold a stored retired step. The run fails that step, so the agent never runs.
-- `routes/agent._load_dynamic_agents` reads through `acb_graph.get_session()`, which binds no tenant. So in a request it reads `agents.json` (`[]`), and the org's own dynamic agents do not reach `known_agent_names()`. This was true before WFC-5. The R8 test binds a tenant to show the accept rule. The fix is a separate task.
+- `routes/agent._load_dynamic_agents` reads through `acb_graph.get_session()`, which binds no tenant. So in a request it reads `agents.json` (`[]`), and the org's own dynamic agents do not reach `known_agent_names()`. On the local stack on 2026-12-01, validate gave `unknown_agent` for a draft that named a `dynamic_agents` row of its own org. This was true before WFC-5. The R8 test binds a tenant on the connection to show the accept rule. The fix is a separate task.
 - The words of the chat tool (`_WFA_RETIRED_STEP`) say that the helper "added" the step, also for a stored one.
+- The editor calls the Save before Publish and Test. So a refused Save of a draft with a retired step shows the 422 answer as raw JSON in the notice, with the words inside. Production holds no such draft.
 
 ## Done when
 
