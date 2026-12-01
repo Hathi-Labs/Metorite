@@ -1,4 +1,4 @@
-"""WS-WB WB-5a and WB-5b — the hand-over setting of an org, and the consumer.
+"""WS-WB WB-5a and WB-5b — the hand-over setting of an org, the consumer and the acts.
 
 Spec: ``project-docs/specs/whatsapp_bots.md`` §14.3 (WB-5a and WB-5b). Task 2656.
 
@@ -6,6 +6,9 @@ The second half of this module (WB-5b part 1) is the consumer. A sweep reads
 the ``received`` message rows of ``wa_event`` after the webhook commits them,
 makes one task for each new hand-over, and sends one fixed reply. The section
 "The consumer" below holds its rules.
+
+The last section (WB-5b part 2) holds the three staff acts: take, hand back
+and resolve. The section "The acts" below holds their order and rules.
 
 ``GET /whatsapp/org/handover`` and ``PUT /whatsapp/org/handover`` read and
 write the one org setting ``whatsapp_handover``, with the shape
@@ -43,7 +46,8 @@ bound session.
 
 Fences: ``tests/unit/test_wa_handover_setting_r8.py`` (R8, the setting),
 ``tests/unit/test_wa_handover_r8.py`` (R8, the consumer) and
-``tests/unit/test_wa_handover.py`` (the pure cases of the consumer).
+``tests/unit/test_wa_handover.py`` (the pure cases of the consumer and the
+acts) and ``tests/unit/test_wa_handover_acts_r8.py`` (R8, the acts).
 """
 
 from __future__ import annotations

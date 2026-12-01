@@ -106,7 +106,7 @@ _PATHS = {"take": "take", "hand_back": "hand-back", "resolve": "resolve"}
 
 
 @pytest.fixture()
-def audit_db(granted, monkeypatch):
+def audit_db(granted, monkeypatch):  # noqa: F811
     """``acb_graph`` writes ``audit_event`` in the promoted catalog, as the app
     role, bound to the org of the event (``test_admin_audit_org_r8.py``)."""
     import acb_audit.log as audit
@@ -125,7 +125,7 @@ def audit_db(granted, monkeypatch):
 
 
 @pytest.fixture()
-def world(granted, monkeypatch, meta, audit_db):
+def world(granted, monkeypatch, meta, audit_db):  # noqa: F811
     p = granted
     _settle(p)
     _flag(monkeypatch, f"{p.org_a},{p.org_b}")
@@ -213,7 +213,7 @@ _TABLE = {
 
 @pytest.mark.parametrize("act", sorted(_TABLE))
 @pytest.mark.parametrize("state", ["pending", "open", "resolved", None])
-def test_each_act_moves_only_from_its_from_states(world, meta, act, state):
+def test_each_act_moves_only_from_its_from_states(world, meta, act, state):  # noqa: F811
     chat, phone, task = _thread(world, state)
     froms, to = _TABLE[act]
     before = _db_now(world.p)
@@ -264,7 +264,7 @@ def test_a_stale_version_writes_nothing(world, version):
 
 
 def test_a_null_version_reads_as_zero(world):
-    chat, _, task = _thread(world, "pending")
+    chat, _, _task = _thread(world, "pending")
     _exec(world.p, "UPDATE wa_chats SET state_version = NULL WHERE id = CAST(:c AS uuid)", c=chat)
     assert _act(world, "take", chat, 0).status_code == 200
     assert _chat_row(world.p, chat).state_version == 1
@@ -287,7 +287,7 @@ def test_a_second_click_gets_409_and_no_second_trail(world):
     assert _chat_row(world.p, chat).state_version == 4
 
 
-def test_two_acts_at_once_on_one_chat_one_wins(world, meta):
+def test_two_acts_at_once_on_one_chat_one_wins(world, meta):  # noqa: F811
     """Two acts with one version, on two real connections. A third session
     holds the chat row until both acts wait on it, so they overlap."""
     chat, _, task = _thread(world, "pending")
@@ -471,12 +471,12 @@ def test_a_lost_thread_reads_as_null(world, act, loss):
 # ── wa-act-quiet ────────────────────────────────────────────────────────────
 
 
-def test_an_act_never_takes_the_capture_or_the_outbound_lock(world, meta):
+def test_an_act_never_takes_the_capture_or_the_outbound_lock(world, meta):  # noqa: F811
     """Another session holds ``wa_cap`` and ``wa_out`` of the number, and the
     act still ends. An act that took either lock would wait here."""
     from gateway.routes.whatsapp import org_events
 
-    chat, _, task = _thread(world, "open")
+    chat, _, _task = _thread(world, "open")
     ledger = _one(world.p, "SELECT count(*) AS n, max(updated_at) AS u FROM wa_event")
     holder = world.p.admin_engine.connect()
     tx = holder.begin()
@@ -555,7 +555,7 @@ def test_a_task_delete_during_an_act_never_deadlocks(world, monkeypatch):
 # ── wa-act-race ─────────────────────────────────────────────────────────────
 
 
-def test_an_act_waits_for_a_running_consumer_pass(world, meta, monkeypatch):
+def test_an_act_waits_for_a_running_consumer_pass(world, meta, monkeypatch):  # noqa: F811
     """The consumer holds the chat row and comments on the held thread. The
     take waits on the row, then reads the version that the comment left."""
     from gateway.routes.whatsapp import org_handover
@@ -596,7 +596,7 @@ def test_an_act_waits_for_a_running_consumer_pass(world, meta, monkeypatch):
     assert (state.conversation_state, state.state_version) == ("open", 4)
 
 
-def test_a_late_message_after_a_resolve_opens_nothing(world, meta):
+def test_a_late_message_after_a_resolve_opens_nothing(world, meta):  # noqa: F811
     """The contact writes before the resolve, and the sweep reads it after.
     The late rule reads ``conversation_state_at``, which the act wrote."""
     from gateway.routes.whatsapp import org_handover
@@ -618,7 +618,7 @@ def test_a_late_message_after_a_resolve_opens_nothing(world, meta):
     assert _chat_row(world.p, chat).conversation_state == "resolved"
 
 
-def test_a_newer_message_after_a_hand_back_opens_a_new_hand_over(world, meta):
+def test_a_newer_message_after_a_hand_back_opens_a_new_hand_over(world, meta):  # noqa: F811
     from gateway.routes.whatsapp import org_handover
 
     chat, _, task = _thread(world, "open")
