@@ -70,7 +70,7 @@ def _bind_and_commit(conn, org: str) -> None:
 
 
 @pytest.fixture
-def app_conn(promoted):
+def app_conn(promoted):  # noqa: F811
     """ONE connection as the app role, kept across several transactions, as a
     pooled connection is."""
     eng = create_engine(promoted.app_url, future=True, poolclass=NullPool)
@@ -82,7 +82,7 @@ def app_conn(promoted):
 
 
 class TestEmptySettingAsTheAppRole:
-    def test_a_reused_connection_reads_zero_rows_and_raises_nothing(self, promoted, app_conn):
+    def test_a_reused_connection_reads_zero_rows_and_raises_nothing(self, promoted, app_conn):  # noqa: F811
         _bind_and_commit(app_conn, promoted.org_a)
         with app_conn.begin():
             setting = app_conn.execute(
@@ -95,14 +95,14 @@ class TestEmptySettingAsTheAppRole:
             app_conn.execute(text("SELECT set_config('app.tenant_id', '', true)"))
             assert _count_apps(app_conn) == 0
 
-    def test_an_update_with_an_empty_setting_changes_no_row(self, promoted, app_conn):
+    def test_an_update_with_an_empty_setting_changes_no_row(self, promoted, app_conn):  # noqa: F811
         _bind_and_commit(app_conn, promoted.org_a)
         with app_conn.begin():
             res = app_conn.execute(text(
                 "UPDATE apps SET name = 'h3rls' WHERE name = 'h3rls'"))
             assert res.rowcount == 0
 
-    def test_an_insert_with_an_empty_setting_is_refused_by_with_check(self, promoted, app_conn):
+    def test_an_insert_with_an_empty_setting_is_refused_by_with_check(self, promoted, app_conn):  # noqa: F811
         """It names organization_id. Without it, the column DEFAULT casts
         ``''`` and raises 22P02 first, which ``test_chat_write_under_rls.py``
         pins and this slice does not change."""
@@ -118,7 +118,7 @@ class TestEmptySettingAsTheAppRole:
         finally:
             tx.rollback()
 
-    def test_a_bound_tenant_reads_its_own_rows_as_before(self, promoted, app_conn):
+    def test_a_bound_tenant_reads_its_own_rows_as_before(self, promoted, app_conn):  # noqa: F811
         for org, expected in ((promoted.org_a, 2), (promoted.org_b, 3)):
             with app_conn.begin():
                 app_conn.execute(
@@ -127,7 +127,7 @@ class TestEmptySettingAsTheAppRole:
 
 
 class TestNoPolicyKeepsTheOldForm:
-    def test_after_the_ladder_and_generated(self, promoted):
+    def test_after_the_ladder_and_generated(self, promoted):  # noqa: F811
         with promoted.admin_engine.connect() as c:
             assert c.execute(_OLD_FORM_LEFT).scalar_one() == 0
             rows = c.execute(text(

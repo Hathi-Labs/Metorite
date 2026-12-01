@@ -16,6 +16,12 @@ back:
 
 Hermetic: it reads files only. The R8 half is
 ``test_tenant_policy_empty_setting_r8.py``.
+
+⚠️ **Advisory, not fenced (R7):** a predicate that a plpgsql VARIABLE holds,
+as in ``EXECUTE format('CREATE POLICY %I ON %I USING (%s)', p, t, pred)``,
+is out of reach of a text scan. Write the NULLIF form there too. The R8
+census of ``test_tenant_policy_empty_setting_r8.py`` catches it on the
+built schema.
 """
 from __future__ import annotations
 
@@ -34,8 +40,12 @@ _COMMENT = re.compile(r"--[^\n]*")
 #: ``EXECUTE format('CREATE POLICY ...', ...)`` that span still holds the
 #: predicate, with its quotes doubled (``241_crm_tenancy.sql``).
 _POLICY = re.compile(r"\b(?:CREATE|ALTER)\s+POLICY\b[^;]*;", re.I | re.S)
-_SETTING = r"current_setting\(\s*'+app\.tenant_id'+\s*,\s*true\s*\)"
-_NULLIF = re.compile(r"NULLIF\(\s*" + _SETTING + r"\s*,\s*'+\s*\)", re.I)
+#: ``pg_catalog.`` and a ``::text`` cast are optional: 276, 466, 467 and 550
+#: write the schema, and a deparsed copy carries the casts.
+_SETTING = (r"(?:pg_catalog\.)?current_setting\(\s*'+app\.tenant_id'+(?:::text)?"
+            r"\s*,\s*true\s*\)")
+_NULLIF = re.compile(
+    r"NULLIF\(\s*" + _SETTING + r"\s*,\s*'+(?:::text)?\s*\)", re.I)
 _ANY_READ = re.compile(r"current_setting\(\s*'+app\.tenant_id", re.I)
 _NAME = re.compile(
     r"\bCREATE\s+POLICY\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?(\w+)\"?\s+ON\s+"
@@ -43,9 +53,11 @@ _NAME = re.compile(
 _LISTED = re.compile(r"acb_576_policy_nullif\('(\w+)', '(\w+)'\)")
 
 #: The files that held an old-form policy when 576 merged (2026-12-01). They
-#: are history: the runner never runs them again on a database that has them,
-#: and 576 moves what they made. Many tests pin their text, so they stay as
-#: they are. NEVER add a file here: write the new policy in the NULLIF form.
+#: are history: the runner runs them again only when their checksum changes,
+#: and each one guards its policy, so a rerun keeps 576's form (the diff
+#: review re-ran all of them after 576). 576 moves what they made. Many tests
+#: pin their text, so they stay as they are. NEVER add a file here: write the
+#: new policy in the NULLIF form.
 _FROZEN_OLD_FORM = frozenset({
     "203_projects_project_watchers.sql", "204_projects_reports.sql",
     "205_projects_report_recipients.sql", "219_pm_import_runs.sql",
@@ -132,6 +144,11 @@ def test_the_scanner_sees_the_old_form(sql: str) -> None:
     "EXECUTE format('CREATE POLICY %I ON %I USING (organization_id = '\n"
     "    'NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid)', p, t);",
     "CREATE POLICY d ON t FOR SELECT TO acb_definer USING (true);",
+    # the schema-qualified house style, and a deparsed copy with its casts
+    "CREATE POLICY p ON t USING (organization_id = "
+    "NULLIF(pg_catalog.current_setting('app.tenant_id', true), '')::uuid);",
+    "CREATE POLICY p ON t USING ((organization_id = (NULLIF(current_setting("
+    "'app.tenant_id'::text, true), ''::text))::uuid));",
     # a column DEFAULT is not a policy
     "ALTER TABLE t ADD COLUMN organization_id uuid "
     "DEFAULT current_setting('app.tenant_id', true)::uuid;",
@@ -161,7 +178,7 @@ def test_no_new_numbered_file_writes_the_old_form() -> None:
 
 def test_the_frozen_list_names_only_files_that_exist_and_need_it() -> None:
     names = {p.name for p in _numbered()}
-    assert _FROZEN_OLD_FORM <= names, sorted(_FROZEN_OLD_FORM - names)
+    assert names >= _FROZEN_OLD_FORM, sorted(_FROZEN_OLD_FORM - names)
     stale = sorted(n for n in _FROZEN_OLD_FORM
                    if not _old_form_statements((_LADDER / n).read_text(encoding="utf-8")))
     assert not stale, f"these files no longer hold the old form; drop them: {stale}"
@@ -179,8 +196,8 @@ def test_the_generator_writes_the_nullif_form() -> None:
         "gen_tenant_migration", _ROOT / "scripts" / "gen_tenant_migration.py")
     gen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen)
-    assert gen.TENANT_PREDICATE_RHS == (
-        "NULLIF(current_setting('app.tenant_id', true), '')::uuid")
+    expected = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+    assert expected == gen.TENANT_PREDICATE_RHS
     out = gen.gen_policies(["some_table"])
     assert out.count(gen.TENANT_PREDICATE_RHS) == 2
     assert not _old_form_statements(out)

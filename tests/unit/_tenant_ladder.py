@@ -249,7 +249,10 @@ def apply_ladder(conn, *, per_file: bool | None = None) -> None:
     superuser. An async driver (asyncpg, reached through ``run_sync``) always
     keeps the first path: a new asyncpg engine cannot run a file of many
     statements, and ``test_memory_tenant_guard.py`` needs the ladder to roll
-    back with its outer transaction.
+    back with its outer transaction. So on Cloud SQL an async caller that is
+    the FIRST to build an empty database still stops at 282 (241 leaves
+    ``''`` and 576 has not run yet). On a database that a sync caller built
+    first, it passes.
     """
     with conn.connection.dbapi_connection.cursor() as cur:
         cur.execute(_IS_EMPTY_SQL)

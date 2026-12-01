@@ -54,6 +54,14 @@
 --     stays in public.
 --   * The last block only REPORTS: a WARNING names each policy in any schema
 --     that still reads app.tenant_id without NULLIF. It takes no lock.
+--     apply_migrations.sh shows psql's output only on a failure, so nobody
+--     sees that WARNING in a deploy. After the release, run this check as
+--     the delivery evidence. It must return 0:
+--       SELECT count(*) FROM pg_policies
+--        WHERE (coalesce(qual, '') LIKE '%app.tenant_id%'
+--               AND coalesce(qual, '') NOT LIKE '%NULLIF%')
+--           OR (coalesce(with_check, '') LIKE '%app.tenant_id%'
+--               AND coalesce(with_check, '') NOT LIKE '%NULLIF%');
 --
 -- ── The list ────────────────────────────────────────────────────────────────
 --

@@ -366,6 +366,11 @@ def test_one_channel_writes_the_machine_record() -> None:
         _migration_path().relative_to(_REPO).as_posix(),
         # MCAP-1 (task 4489): the capacity columns.
         _capacity_migration_path().relative_to(_REPO).as_posix(),
+        # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
+        # table once in its ALTER POLICY list. It reads and writes no row.
+        # Found by name, so a renumber at merge does not break this line.
+        *(p.relative_to(_REPO).as_posix() for p in
+          (_REPO / "infra" / "postgres").glob("*_tenant_policy_nullif.sql")),
     }, sorted(hits)
 
 
