@@ -184,6 +184,8 @@ A kept claim stays, and the resolve shows the wider claim in its place (§5.2). 
 
 **The tables hold installs and contributions, never a manifest.** A Studio package is a row of `apps` (`114_custom_apps.sql`), and its versions are rows of `app_versions`. A system package is a file of §3.3. System packages have no rows here. The migration is `infra/postgres/NNN_package_registry.sql`, with the number taken at build time (R1).
 
+**A system package may hold one `apps` row (OPM-1b, task 4609).** The row is the anchor of the Studio objects of the package, because `studio_objects` needs an `apps` row. It is one row for each org, with `format = 'manifest'`. Its owner and its slug are `system:<id>`, as `system:crm`. `packages_store.ensure_system_package` is its one writer. The row has no install and no contribution, so these two tables still hold no row of a system package. No member route makes an owner with the prefix `system:`. The admin list and the admin delete leave such a row out. Fences: `tests/unit/test_crm_product_owner.py`, `tests/unit/test_crm_product_r8.py`.
+
 **`package_install`**: one row for each install of one Studio app at one scope.
 
 | Column | Type and rule |

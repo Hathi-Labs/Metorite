@@ -184,6 +184,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from acb_common.app_manifests import crm_objects
 from acb_common.secret_shapes import looks_like_secret
 from acb_common.studio_manifest import ManifestError, manifest_hash, validate_manifest
 from sqlalchemy import text
@@ -207,6 +208,18 @@ SLUG_TRIES = 3
 SLUG_HEX = 8
 #: The refusal of an ``update_manifest`` that changes the manifest id.
 ID_FIXED = "The manifest id cannot change. Create a new package."
+
+#: OPM-1b. The owner and the slug of the anchor row of a system package start
+#: with this prefix (:func:`system_owner`). The prefix is the marker of a
+#: system package, not the manifest kind: a member manifest may say ``kind:
+#: system``. :func:`create_package` refuses a member with the prefix (guard
+#: 2), and no admin read returns such a row (guard 1).
+SYSTEM_OWNER_PREFIX = "system:"
+#: Guard 1 in SQL: the admin path of a delete never reads a system package.
+#: ``packages_admin_list._SQL`` holds the same filter on its alias.
+SYSTEM_OWNER_FILTER = "owner_email NOT LIKE 'system:%'"
+#: The refusal of a member with the reserved prefix (guard 2).
+RESERVED_OWNER_TEXT = "An owner that starts with system: is reserved for a system package."
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
@@ -537,11 +550,13 @@ _DELETE_SQL = (
 #: of a delete reads it: the route passes ``as_admin`` for a holder of
 #: ``admin:members:manage`` who does not own the package, and each read checks
 #: the owner with :data:`_OWNER_ACTIVE_SQL` before any count or write. An App
-#: Workshop app is not a package, so it answers no row.
+#: Workshop app is not a package, so it answers no row. A system package
+#: (OPM-1b) answers no row either: its owner is no member, so the owner check
+#: would read it as "left" and let an admin delete it (guard 1).
 _ADMIN_GET_SQL = (
     f"SELECT {_PACKAGE_COLUMNS} FROM apps "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
-    "AND id = CAST(:id AS uuid)"
+    f"AND {SYSTEM_OWNER_FILTER} AND id = CAST(:id AS uuid)"
 )
 
 #: True when the owner *owner* has an active ``app_user`` row in the bound
@@ -799,8 +814,15 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any]) -> Pack
     ``manifest["purpose"]``. The slug is ``<manifest id>-<8 hex digits>``.
     A manifest that fails :func:`check_manifest` raises
     :class:`PackageStoreError` and writes nothing.
+
+    A member that starts with :data:`SYSTEM_OWNER_PREFIX` raises before any
+    statement (OPM-1b, guard 2). Only :func:`ensure_system_package` writes a
+    row of a system owner. The slug holds the manifest id, and a manifest id
+    holds no ``:``, so a member slug never starts with the prefix.
     """
     m = _member(member)
+    if m.startswith(SYSTEM_OWNER_PREFIX):
+        raise PackageStoreError(RESERVED_OWNER_TEXT)
     encoded = check_manifest(manifest)
     params = {"name": manifest["name"], "desc": manifest["purpose"], "m": m,
               "manifest": encoded}
@@ -813,6 +835,119 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any]) -> Pack
             return _package(row)
     # The text names no slug, so it tells nothing of a package of another org.
     raise PackageStoreError("No free name is left for this package. Try again.")
+
+
+# --- the anchor row of a system package (WS-OPS OPM-1b) ----------------------
+#
+# A system package is a file (``package_host.md`` §3.3). Its Studio objects
+# need an ``apps`` row, because ``studio_objects.package_id`` names one
+# (``323_studio_objects.sql``). So the package gets ONE row in each org: the
+# owner and the slug are both ``system:<id>``, ``format = 'manifest'``, and
+# the manifest is the system manifest of the objects. A member reads it only
+# through the route of its app (the CRM product routes), and every member
+# statement of this store names ``owner_email = :m``, so no member route
+# reaches it. Guard 1 keeps it out of the admin paths.
+
+#: The system manifests whose objects live in the Studio store, by package id.
+SYSTEM_MANIFESTS: Mapping[str, Mapping[str, Any]] = {
+    crm_objects.PACKAGE: crm_objects.MANIFEST,
+}
+
+#: The display name of the anchor row of each system package.
+_SYSTEM_NAMES: Mapping[str, str] = {crm_objects.PACKAGE: "CRM"}
+
+#: The INSERT of the anchor row. A row that the org holds makes no row: the
+#: key ``apps_org_slug_key`` (org, slug) holds one row for each org. The
+#: clause names no column (A3b-1).
+_SYSTEM_INSERT_SQL = (
+    "INSERT INTO apps (slug, name, description, owner_email, visibility, "
+    "status, manifest, workspace_path, format) "
+    "VALUES (:owner, :name, '', :owner, 'private', 'draft', "
+    "CAST(:manifest AS jsonb), '', 'manifest') "
+    "ON CONFLICT DO NOTHING"
+)
+
+#: The anchor row of one system package in the bound org.
+_SYSTEM_GET_SQL = (
+    "SELECT id::text, manifest FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :owner AND slug = :owner"
+)
+
+#: A new system manifest replaces the stored one. The caller holds the row.
+_SYSTEM_UPDATE_SQL = (
+    "UPDATE apps SET manifest = CAST(:manifest AS jsonb), updated_at = now() "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :owner AND slug = :owner AND id = CAST(:id AS uuid)"
+)
+
+
+@dataclass(frozen=True)
+class SystemPackage:
+    """The anchor row of a system package in the bound org."""
+
+    id: str
+    owner: str
+
+
+def system_owner(package: str) -> str:
+    """The owner and the slug of the anchor row of *package*: ``system:<id>``."""
+    return f"{SYSTEM_OWNER_PREFIX}{package}"
+
+
+async def ensure_system_package(db: Any, package: str) -> SystemPackage:
+    """Make sure that the bound org holds the anchor row of the system
+    package *package* and its objects, as :data:`SYSTEM_MANIFESTS` says.
+
+    *db* is a session that the caller opened with ``tenant_session()``. The
+    org comes from that session, never from the caller. Each call is safe to
+    repeat: two calls give one row and one set of objects.
+
+    **The fast path.** A read of the row with no lock. When the stored
+    manifest has the hash of the system manifest, the objects are in sync:
+    only this function writes the row, and it writes the manifest and the
+    sync in one transaction. Then it answers with no lock and no write.
+
+    **The slow path** (a new org, or a new system manifest). The INSERT with
+    ``ON CONFLICT DO NOTHING``, then the row again ``FOR UPDATE``, a new
+    manifest when it differs, then ``objects_store.sync_objects``. That is
+    the one lock order of a publish: the ``apps`` row, then the org lock. A
+    concurrent call waits for the row at most :data:`ROW_LOCK_WAIT_MS`, and
+    then ``objects_store.StoreBusy`` raises. A refusal of the sync raises
+    ``objects_store.ObjectsOutOfSync``, and the caller's transaction rolls
+    back, so no row stays.
+
+    Raises :class:`PackageStoreError` for an unknown package."""
+    manifest = SYSTEM_MANIFESTS.get(package) if isinstance(package, str) else None
+    if manifest is None:
+        raise PackageStoreError("No system package of that id holds Studio objects.")
+    owner = system_owner(package)
+    want = manifest_hash(dict(manifest))
+    row = (await db.execute(text(_SYSTEM_GET_SQL), {"owner": owner})).first()
+    if row is not None and manifest_hash(_json_doc(row[1])) == want:
+        return SystemPackage(id=str(row[0]), owner=owner)
+    encoded = check_manifest(dict(manifest))
+    async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
+        await db.execute(text(_SYSTEM_INSERT_SQL), {
+            "owner": owner, "name": _SYSTEM_NAMES.get(package, package), "manifest": encoded})
+        row = (await db.execute(text(_SYSTEM_GET_SQL + " FOR UPDATE"), {"owner": owner})).first()
+    if row is None:
+        # An App Workshop row of the org holds the slug. RLS binds the read,
+        # so this is never a row of another org.
+        raise PackageStoreError("The org holds another app with the slug of a system package.")
+    pid = str(row[0])
+    if manifest_hash(_json_doc(row[1])) != want:
+        await db.execute(text(_SYSTEM_UPDATE_SQL), {"owner": owner, "id": pid, "manifest": encoded})
+    await objects_store.sync_objects(db, owner, package_id=pid,
+                                     objects=list(manifest.get("objects") or []))
+    return SystemPackage(id=pid, owner=owner)
+
+
+def _json_doc(value: Any) -> dict[str, Any]:
+    """A stored jsonb value as a dict. A driver may give the JSON text."""
+    if isinstance(value, str | bytes):
+        value = json.loads(value)
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 async def lock_create(db: Any, member: str, manifest_id: str) -> None:
