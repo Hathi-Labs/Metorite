@@ -2269,9 +2269,10 @@ decision). Each one has a test in `test_connection_profiler.py`.
   `ai.fields` holds an item with its entity. The copy of D5 must also give
   at least one item. A closed word can leave the catalogue. Then the copy gives
   no item, and the entity counts as an entity with no `ai` item. So it asks
-  only on an admin press in `on`. An entity copies or asks, never both. Else a field-only entity asks again, and its new items repeat the
-  copied ones. `shape_only` then refuses the body with `duplicate`, and the
-  credits are lost.
+  only on an admin press in `on`. An entity copies or asks, never both. Else a
+  field-only entity asks again, and its new items repeat the copied ones.
+  `shape_only` then refuses the body with `duplicate`, and the credits are
+  lost.
 - **D2.** "The same shape" compares the full set of field key:type pairs of
   the entity in `code.fields`, as a mapping. The 40 fields of the state of
   the decide step are not the input. This matches `_Shape.reduced`.
@@ -2408,7 +2409,7 @@ SEM-13e-1: B1 to B5.
   `test_semantic_shape_only.py` fences the filter. Mutation: drop it from a
   statement of a read.
 - **B4.** `test_semantic_shape_only.py`: only `profiler.py` calls `read_shape`,
-  and from SEM-13e-2 `read_row` (D-SEM-11). SEM-16 edits this fence if it needs a read.
+  and from SEM-13e-2 `read_model_row` (D-SEM-11). SEM-16 edits this fence if it needs a read.
   Mutation: call a read from another module, and the source case fails.
 - **B5.** `again` true, mode `on` and a base row made by `code` ask. An ask
   with no `ai` item writes no row. `again` true gives zero requests in `off`
