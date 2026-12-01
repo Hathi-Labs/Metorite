@@ -108,6 +108,11 @@ import { PhoneProjectTitle, ProjectHeaderTitle } from "./components/ProjectHeade
 import { ViewTabs } from "./components/ViewTabs";
 import { BacklogCanvas } from "./components/BacklogCanvas";
 import { WorkStyleDialog } from "./components/WorkStyleDialog";
+import { GitHubRepoDialog } from "./components/GitHubRepoDialog";
+import { useProjectRepo } from "./components/useProjectRepo";
+import {
+  GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
+} from "./lib/githubRepo";
 import { probeSprints } from "./lib/backlogCanvas";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
 import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
@@ -1527,6 +1532,9 @@ function ProjectsWorkspace() {
    * open "Ask an agent" dialog, or null while it is closed.
    */
   const [agentWork, setAgentWork] = useState(false);
+  // SF-7a (task 4380): the Issues filter, held as the project it is on for.
+  // Page state, never a saved view.
+  const [issuesFor, setIssuesFor] = useState<string | null>(null);
   const [agentFocus, setAgentFocus] = useState<AnyAgentFocus | null>(null);
   const [agentSummary, setAgentSummary] = useState<{
     projectId: string;
@@ -2194,6 +2202,41 @@ function ProjectsWorkspace() {
     const row = flatten(visibleRoots).find((e) => e.node.id === selected.id);
     return row ? spansMultipleProjects(row.node) : false;
   }, [visibleRoots, selected]);
+  // SF-7a (task 4380). One read of the repository link drives the menu item,
+  // the command, the dialog and the Issues filter. Dark means absent.
+  const [repoNonce, setRepoNonce] = useState(0);
+  const [repoDialogFor, setRepoDialogFor] = useState<ProjectRow | null>(null);
+  const selectedTakesRepo =
+    !app && selected != null && takesRepo(selectedLevel, selected);
+  // With no such project selected, one read of the first one tells the row
+  // menu whether the feature is on.
+  const probeRepoId = useMemo(
+    () => firstRepoNode(visibleRoots, (id) => levelOf(visibleRoots, id)),
+    [visibleRoots]
+  );
+  const repo = useProjectRepo(
+    selected && selectedTakesRepo ? selected.id : probeRepoId,
+    repoNonce
+  );
+  // The filter belongs to one project, so another selection clears it.
+  if (issuesFor && issuesFor !== selected?.id) setIssuesFor(null);
+  const issuesOffered =
+    selectedTakesRepo && hasRepoLink(repo.read, selected?.id) && takesIssuesFilter(mode);
+  const fromIssues = issuesOffered && issuesFor === selected?.id;
+  const treeMenuActions: ProjectMenuHandlers = useMemo(
+    () =>
+      repo.on
+        ? {
+            ...projectMenuActions,
+            onGitHubRepo: (project) => {
+              setApp(null);
+              setSelected(project);
+              setRepoDialogFor(project);
+            },
+          }
+        : projectMenuActions,
+    [repo.on, projectMenuActions]
+  );
   const dashboardOnly =
     !app && Boolean(selected) && showsDashboard(selectedLevel);
   /** Any surface that is not a project's board — no views, no composer. */
@@ -2404,7 +2447,7 @@ function ProjectsWorkspace() {
             onCommitCreate={(name) => void submitProject(name)}
             onCancelCreate={() => setCreating(undefined)}
             onPicked={() => setSheet(null)}
-            actions={projectMenuActions}
+            actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
             onManageFields={manageRoot(setManagingFields)}
             onManageTags={manageRoot(setManagingTags)}
@@ -2527,8 +2570,10 @@ function ProjectsWorkspace() {
         waitingOnMe,
         agentFocus,
         agentWork,
+        fromIssues: fromIssues && project.id === selected?.id,
       }),
-    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork]
+    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork,
+      fromIssues, selected?.id]
   );
 
   const loadProject = useCallback(
@@ -3798,6 +3843,7 @@ function ProjectsWorkspace() {
         else if (what === "tags") setManagingTags(selected);
         else if (what === "statuses") setManagingStatuses(selected);
         else if (what === "lifecycle") setManagingLifecycle(selected);
+        else if (what === "github") setRepoDialogFor(selected);
       },
       // Not while it is open: a re-seed remounts the pane and drops an edit.
       // A named section (PST-1, "Space default statuses") is a request to go
@@ -3825,6 +3871,7 @@ function ProjectsWorkspace() {
         ? offeredModes
         : undefined,
     agentsOn,
+    githubRepo: repo.on && selectedTakesRepo,
     hasProject: Boolean(selected),
     isRoot: Boolean(selected && isTrueRoot(selected)),
     filtered: isFiltered(filters),
@@ -3863,7 +3910,8 @@ function ProjectsWorkspace() {
     Boolean(managingLifecycle) ||
     Boolean(savingTemplateOf) ||
     Boolean(pickingUnder) ||
-    Boolean(workStyleFor);
+    Boolean(workStyleFor) ||
+    Boolean(repoDialogFor);
 
   // The listener is attached ONCE and reads through this, rather than being
   // re-subscribed on every filter keystroke. Written from an effect rather
@@ -5067,6 +5115,21 @@ function ProjectsWorkspace() {
                 {WORK_STYLE_LABEL}
               </button>
             ) : null}
+            {/* SF-7a: dark means absent. A company project or sub-project only. */}
+            {repo.on && selected && takesRepo(selectedLevel, selected) ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
+                onClick={() => {
+                  setManageOpen(false);
+                  setRepoDialogFor(selected);
+                }}
+              >
+                <Icon name="GitBranch" className="h-3.5 w-3.5 text-muted-foreground" />
+                {GITHUB_REPO_LABEL}
+              </button>
+            ) : null}
             <div className="my-1 h-px bg-border" role="separator" />
             <button
               type="button"
@@ -5539,6 +5602,12 @@ function ProjectsWorkspace() {
           onEpic={setEpicId}
           agentWork={agentWork}
           onAgentWork={agentRunsOn ? setAgentWork : undefined}
+          fromIssues={fromIssues}
+          onFromIssues={
+            issuesOffered
+              ? (next) => setIssuesFor(next && selected ? selected.id : null)
+              : undefined
+          }
           holdFocus={agentRunsOn ? holdFocus : null}
           onHoldFocus={agentRunsOn ? onHoldFocus : undefined}
           people={people}
@@ -5893,6 +5962,7 @@ function ProjectsWorkspace() {
               onClearFilters={() => changeFilters(EMPTY_FILTERS)}
               waitingOnMe={waitingOnMe}
               agentWork={agentWork}
+              fromIssues={fromIssues}
               me={me}
               statuses={statuses}
               tags={tags}
@@ -6369,6 +6439,19 @@ function ProjectsWorkspace() {
         />
       ) : null}
 
+      {/* SF-7a (task 4380) — the GitHub repository of one project. */}
+      {repoDialogFor ? (
+        <GitHubRepoDialog
+          project={repoDialogFor}
+          onClose={() => setRepoDialogFor(null)}
+          // A link changed, so the menu and the filter read it again.
+          onChanged={() => {
+            setIssuesFor(null);
+            setRepoNonce((n) => n + 1);
+          }}
+        />
+      ) : null}
+
       {/* WS-39 SP-3a — "How this team works". A save changes which canvases
           the node offers, so the selected row takes the fresh style at once
           and the tree reads again. */}
@@ -6602,7 +6685,7 @@ function ProjectsWorkspace() {
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
               onCancelCreate={() => setCreating(undefined)}
-              actions={projectMenuActions}
+              actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}
               onManageTags={manageSpace(setManagingTags)}

@@ -13179,6 +13179,7 @@ review. A fence file below is new unless the row says so.
 |---|---|---|---|---|
 | **CRM-UX-1** Leads board | 4598 | LOW | The Leads board draws the search box. Each lead lane request carries the search and "Converted". A lane reads past 50 leads | `crmLeadBoard.test.ts` |
 | **CRM-UX-2** List polish | 4599 | LOW | An empty list offers a way out. "Default order" clears the sort. Deals sort by owner. Fixed mail and phone cells are links, as custom ones are | `crmListPolish.test.ts` |
+| **CRM-UX-3** Deals board rail | 4627 | STANDARD | ✅ Built 2026-12-01, the owner approved option A. On the Deals board the CRM rail starts folded, the title bar toggle opens it, and the browser keeps the choice for each member and organization | `crmUx3.test.ts` |
 | **CRM-UI-1a** Filter editors | 4600 | STANDARD | A member picks several picklist values. A date preset fills both ends | `crmUI1a.test.ts` |
 | **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
 | **CRM-X9** Keyboard ✅ built 2026-12-01 on `crm-x9-mt-4ec80d84`, not merged | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |

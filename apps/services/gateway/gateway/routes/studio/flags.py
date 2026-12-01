@@ -49,6 +49,17 @@ the history read, the repair route and the approve route, and the two chat
 tools of the pack ``studio-repair``. With it empty, each route answers 404.
 The flag alone does not offer the tools: the owner pack list must name the pack too.
 
+``OPS_APPS_ORGS`` (WS-OPS OPM-1) has the same grammar and the same default.
+It opens the listings of the Operations apps (``studio_templates.OPS_TEMPLATE_IDS``)
+in the template list and the one-step install. An org off it does not see
+them, and an install of one answers 422 ``unknown_template``. OPM-1c repair
+round 1: the listings also need ``STUDIO_LOGIC_ORGS``, so a flip turns on both.
+:func:`ops_apps_allowed` is its one reader.
+
+OPM-1c: a logic module may name ``OPS_APPS_ORGS`` as its ``flag``. Then the
+door and the catalog open the module only for an org on it, through
+:func:`module_flag_allowed`.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -102,6 +113,32 @@ def logic_allowed(organization_id: str | None) -> bool:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_logic_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def ops_apps_allowed(organization_id: str | None) -> bool:
+    """True when ``OPS_APPS_ORGS`` holds the org, or holds ``*`` (WS-OPS
+    OPM-1). Default OFF. The one reader of the setting. The org comes from the
+    session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "ops_apps_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+#: OPM-1c. The org settings that a logic module may name as its ``flag``, each
+#: with its one reader. A name outside this table opens no org.
+_MODULE_FLAGS = {"OPS_APPS_ORGS": ops_apps_allowed}
+
+
+def module_flag_allowed(flag: str | None, organization_id: str | None) -> bool:
+    """True when the logic module flag *flag* opens the org (OPM-1c). A module
+    with no flag (None) is open. A name that :data:`_MODULE_FLAGS` does not hold
+    opens no org, so a typo fails closed. The org comes from the session,
+    never from request input (R5)."""
+    if flag is None:
+        return True
+    reader = _MODULE_FLAGS.get(flag)
+    return reader is not None and reader(organization_id)
 
 
 def chat_tools_allowed(organization_id: str | None) -> bool:
