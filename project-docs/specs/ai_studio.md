@@ -214,6 +214,7 @@ An object is a typed record kind that the package owns: `visit`, `claim`, `asset
 - **The core targets (REL-R4, owner answer of 2026-11-15 on task 3385).** A relation field points to an object of its own app, or to one of seven core targets. The closed list holds `crm.lead`, `crm.contact`, `crm.company`, `crm.deal`, `task`, `project` and `person`. `studio_fields.CORE_RELATION_TARGETS` holds it.
   - `crm.account` is a read-time alias of `crm.company` (`CORE_TARGET_ALIASES`). No migration changes a stored `to` (R6), so an old draft that holds `crm.account` saves, publishes and reads as a company.
   - A2 refuses every other dotted target, such as `crm.widget` or `projects.foo`.
+  - **An object of a system package** (WS-OPS OPM-1, `operations_apps.md` §5.1) is the one other dotted target that A2 takes: `crm.product`. `studio_fields.SYSTEM_OBJECT_TARGETS` holds it, from the system manifest. It is no core target, so the door gives it no name.
   - **The spelling of a bare name.** The bare names `task`, `project` and `person` keep the spelling of the owner. A bare name that matches a declared object of the same app means that object, as before. Else `task`, `project` or `person` is the core target.
   - **The name of a core record** comes through the open reader of the owning app, in the process, as the viewer. The CRM goes first (REL-R4a), and a task, a project and a person follow (REL-R4c).
   - "Restricted" and "not found" are the same `null`. So the answer tells nothing about an id that the viewer cannot read.

@@ -8,8 +8,9 @@ manifest validator (``studio_manifest.py``, A2) and the object store
 ``tests/unit/test_studio_fields.py`` fails when a second list appears.
 
 **Pure.** No gateway import and no I/O, so A2, the store and PKG-13 can each
-import it. ``app_manifests.base`` is the one other import, for the app id
-pattern of a relation target.
+import it. ``app_manifests.base`` is one other import, for the app id
+pattern of a relation target. ``app_manifests.crm_objects`` is the last, for
+the objects of a system package that a relation may name. Both are pure data.
 
 **Two checks.**
 
@@ -48,6 +49,7 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
+from acb_common.app_manifests import crm_objects
 from acb_common.app_manifests.base import APP_ID_PATTERN
 
 #: The field types of §3.1 and of C14, in camelCase as the genUI node types are.
@@ -109,6 +111,14 @@ CORE_RELATION_TARGETS: tuple[str, ...] = (*CORE_CRM_TARGETS, *CORE_BARE_TARGETS)
 #: A read-time alias of a core target. No migration changes a stored ``to`` (R6),
 #: so an old draft that holds ``crm.account`` saves, publishes and reads as a company.
 CORE_TARGET_ALIASES: Mapping[str, str] = MappingProxyType({"crm.account": "crm.company"})
+#: WS-OPS OPM-1 (``operations_apps.md`` §5.1, OPS-Q4). A relation may also name a
+#: Studio object of a system package, as ``crm.product``. It is no core target:
+#: :func:`core_kind_of` gives None for it, so the door gives it no CRM name. The
+#: list comes from the system manifest, and
+#: ``test_studio_core_names.py::test_the_system_objects_equal_the_system_manifests``
+#: holds it equal to ``packages_store.SYSTEM_MANIFESTS``.
+SYSTEM_OBJECT_TARGETS: tuple[str, ...] = tuple(
+    f"{crm_objects.PACKAGE}.{o['name']}" for o in crm_objects.MANIFEST["objects"])
 
 # --- the caps ---------------------------------------------------------------
 
@@ -410,9 +420,10 @@ def _check_to(kind: str, to: Any, objects: Collection[str] | None,
         out.append(SpecProblem("to", "A relation target is text."))
         return
     bare = _NAME_RE.fullmatch(to) is not None and (objects is None or to in objects)
-    if bare or core_kind_of(to) is not None:
+    if bare or core_kind_of(to) is not None or to in SYSTEM_OBJECT_TARGETS:
         return
-    # REL-R4a: the list of core targets is closed. Each other dotted target is refused.
+    # REL-R4a: the list of core targets is closed. Each other dotted target is
+    # refused, but an object of a system package (OPM-1) passes.
     out.append(SpecProblem(
         "to", f"Not a declared object or a core target ({', '.join(CORE_RELATION_TARGETS)}).", to))
 

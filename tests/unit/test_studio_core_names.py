@@ -107,6 +107,26 @@ def test_a2_takes_the_seven_targets_and_the_alias(to: str) -> None:
                                   objects={"visit"}) == []
 
 
+def test_a2_takes_an_object_of_a_system_package_and_names_no_crm_record() -> None:
+    """OPM-1: the `operations` listing names `crm.product`, a Studio object of
+    the system package `crm`. A2 takes it. It is no core target, so the door
+    collects no CRM id for it, also with the flag on."""
+    assert sf.validate_field_spec({"key": "product", "type": "relation", "to": "crm.product"},
+                                  objects={"visit"}) == []
+    assert sf.core_kind_of("crm.product") is None
+    fields = _fields([{"key": "product", "type": "relation", "to": "crm.product"}])
+    records = [SimpleNamespace(data={"product": {"id": C1}})]
+    assert invoke._relation_ids(fields, records, core=True, objects={"visit"}) is None
+
+
+def test_the_system_objects_equal_the_system_manifests() -> None:
+    from gateway.studio import packages_store
+
+    assert set(sf.SYSTEM_OBJECT_TARGETS) == {
+        f"{pkg}.{o['name']}" for pkg, m in packages_store.SYSTEM_MANIFESTS.items()
+        for o in m["objects"]}
+
+
 def test_a_bare_name_that_is_no_core_name_still_needs_a_declared_object() -> None:
     assert sf.validate_field_spec({"key": "link", "type": "relation", "to": "visit"},
                                   objects={"visit"}) == []
