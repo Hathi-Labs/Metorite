@@ -4713,16 +4713,16 @@ LOAD_MADE_ROOM_HAND_OFF = (
     " To finish that work, call call_agent with agent_name \"{owner}\" and "
     "that part of the task. That hand-off is open now."
 )
-#: Task 1747. Added when the hand-off to an owner stays refused. STL-1: the
-#: text of an org off ``SEAMLESS_TOOLS_ORGS`` only. With the flag on no text
-#: follows, because the loader offers the pack again. It goes when the flag
-#: retires (§11.5.5).
 #: STL-1. The next act after a word pack left and no hand-off is open, with
 #: seamless tools on. It names the work only, never a later message.
 LOAD_MADE_ROOM_TELL = (
     " Do not call those tools in this turn. Tell the member which part of the "
     "work did not run."
 )
+#: Task 1747. Added when the hand-off to an owner stays refused. STL-1: the
+#: text of an org off ``SEAMLESS_TOOLS_ORGS`` only. With the flag on,
+#: :data:`LOAD_MADE_ROOM_TELL` takes its place. It goes when the flag retires
+#: (§11.5.5).
 LEGACY_LOAD_MADE_ROOM_TELL = (
     " Do not call those tools in this turn. Tell the member which part of the "
     "work did not run, and that the next message can do it."

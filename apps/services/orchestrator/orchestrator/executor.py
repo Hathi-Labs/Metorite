@@ -2571,7 +2571,7 @@ def _log_pack_request_tools(agents: list[Any]) -> None:
     The cap of layer (a) reads an estimate before the injection
     (``_tool_injection._pack_base_count``), and this line gives the true
     count, so OA-8e can measure the gap. STL-1: the cap is the guard of the
-    bound tenant (``tool_packs.tool_cap``), 160 with seamless tools on."""
+    bound tenant (``tool_packs.tool_cap``), 128 with seamless tools on."""
     try:
         from acb_common.db import current_tenant
         from acb_skills.tool_packs import seamless_on, tool_cap
