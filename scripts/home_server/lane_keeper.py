@@ -100,10 +100,35 @@ no PC and no person. One pass:
     ``on`` is the same as ``dry``. :func:`idle_state` is the ONE copy of the
     ``bash -c`` child rule, and ``orch_watch.py`` calls it.
 
+13. LANE-LIFE-3 (task 4631, ``docs/home_box.md`` §3.11.5 and §3.11.6). Only in
+    mode ``on``, :func:`life_acts` acts on each ``free`` lane. ``dry`` logs each
+    act and runs none. ``off`` runs none of it, and the pass stays as before.
+
+    - **The take.** A free lane with no live session takes the oldest open row
+      of ``~/lanes/queue.tsv`` that fits it, under ``flock ~/lanes/queue.lock``.
+      It needs ``MemAvailable`` of 5000 MB and fewer live lanes than
+      ``KEEPER_LANE_CAP`` (default 6). It takes at most one row in a pass. It
+      starts the lane fresh through :func:`_start`, with ``--model`` of the row
+      and ``--permission-mode auto``, and the row as its note. Then it appends
+      ``<row id> <lane> <session id or -> <ISO>`` to ``queue-taken.tsv``. The
+      lock holds through the start, so two passes start one session for a row.
+      No row fits ``lane-orch`` or a ``lane-merge*`` lane.
+    - **The release.** A free lane with a session gets one
+      ``lane_release.sh <lane>`` while it stays free. Exit 3 or 4 tries again.
+    - **The gated stop.** After a release with exit 0, or when a row waits for
+      the lane, :func:`stop_session` asks :func:`gate_stop`. It refuses a name
+      in ``~/.claude/idle-keep.txt``, a transcript record in the last hour, a
+      busy session, two sessions of one name, ``lane-orch`` and ``lane-merge*``.
+      While only the hour refuses, the next pass asks again.
+    - A free lane gets no plain wake. A lane that the keeper stopped gets no
+      start from its note. ``queue.sh add`` (``lane_queue.py``) is the one
+      writer of ``queue.tsv``.
+
 Every wake and every skip with a reason goes to ``~/lanes/keeper.log``, with
 the cause, one line for each decision.
-The keeper stops only the ended session of a lane that it is about to resume.
-It starts a new session only for a listed lane that has none and has a start note.
+The keeper stops only the ended session of a lane that it is about to resume,
+and, in mode ``on``, a free lane through the gate of point 13. It starts a new
+session only for a listed lane that has none, from a queue row or a start note.
 Fence: tests/unit/test_lane_keeper.py.
 """
 
@@ -2021,8 +2046,8 @@ def life_acts(
         if not live and not rests(lane, str((a or {}).get("sessionId") or ""), rest)
     ]
     started = _take(cands, agents, state, book, now, mode) if cands else None
-    open_rows = [r for r in read_queue(LANES_DIR / "queue.tsv")
-                 if r.row_id not in taken_ids(LANES_DIR / "queue-taken.tsv")]
+    taken = taken_ids(LANES_DIR / "queue-taken.tsv")
+    open_rows = [r for r in read_queue(LANES_DIR / "queue.tsv") if r.row_id not in taken]
     for lane, a, live, rec in fresh:
         if lane == started or a is None:
             continue  # no session: a row or the start note starts it
