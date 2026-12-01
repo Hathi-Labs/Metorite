@@ -40,9 +40,10 @@ live. SEM-6, the scripted eval of the CRM rungs, is BUILT in
 BUILT, dark (§10.10).**
 
 **Task 4571 wrote SEM-18a on 2026-11-30: the design of SEM-18 in §10.9.
-SEM-18 (task 4184) is BUILT, dark behind `CONNECTION_MODEL_ORGS`, with no
-caller: the sample figures of each field in `connections/profiler.py`, and
-their checks in `crm_sync/catalogue.py`. The owner chose option A of task
+SEM-18 (task 4184) is BUILT, dark behind `CONNECTION_MODEL_ORGS`: the sample
+figures of each field in `connections/profiler.py`, and their checks in
+`crm_sync/catalogue.py`. The one caller of the profiler is the job of
+SEM-13e-3, and it is dark too. The owner chose option A of task
 4184 on 2026-11-30. SEM-19 needs a design section before a build.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
@@ -1743,7 +1744,7 @@ The owner chose A on 2026-11-30 (answer `689af711`). So these rules hold:
   are not taken. A later choice of one of them needs its own design.
 
 **The scope (hand this paragraph to the builder as it is).** SEM-18, HIGH,
-dark under `CONNECTION_MODEL_ORGS`, with no caller. It adds no flag. The
+dark under `CONNECTION_MODEL_ORGS`. It adds no flag, and it adds no caller. The
 profiler of §10.5 computes the sample figures of each field from the records
 that its shape reads return, inside the caps of §4.2. Code writes the figures
 into the `code` section of the draft.
@@ -2102,16 +2103,17 @@ without a `sample` of 5 or more.
 
 The test body `_good()` of `test_semantic_shape_only.py` holds `fill` 0.9 on
 an entity with no `sample`. So the slice adds `"sample": 50` to that entity,
-and the test stays a good body. No stored row holds `fill` today, because the
-profiler and the writer have no caller.
+and the test stays a good body. Before SEM-18, no code wrote `fill`, so no
+stored row held it.
 
 A case of `test_connection_profiler.py` can pin a whole item, with a
 fixture of 5 or more records. Then the slice adds the new keys to that pin,
 and it changes nothing else in that case.
 
 **The tier and the flag.** HIGH (third-party data) · AGENT-SAFE dark. The flag
-is `CONNECTION_MODEL_ORGS`, and the slice adds none. The profiler has no caller
-until SEM-13e, so no figure reaches a stored row before an owner preview. A
+is `CONNECTION_MODEL_ORGS`, and the slice adds none. The one caller of the
+profiler is the job of SEM-13e-3, which `CONNECTION_MODEL_ORGS` and `JOB_QUEUE`
+keep dark. So no figure reaches a stored row before an owner flip. A
 flag for the figures alone is not needed. This is a choice of this design.
 
 **The pinned fixture.** `test_a_fixture_with_known_values_gives_the_right_figures`
