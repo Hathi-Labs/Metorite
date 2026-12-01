@@ -8,7 +8,6 @@ or a timeout. Offline: ``acb_llm.decide`` is a fake.
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import Callable
 from types import MappingProxyType
 from typing import Any
@@ -168,19 +167,42 @@ def test_vague_shadow_keeps_the_old_answer_and_logs_agreement(monkeypatch):
     assert log.fields("decide.shadow")[1]["agree"] is False
 
 
+#: A hang guard only: it stops a call that waits for a decide that never
+#: ends. No test here reads it as a budget of the code.
+HANG_GUARD_S = 30.0
+
+
 def test_vague_shadow_does_not_wait_for_decide(monkeypatch):
-    _fake(monkeypatch, delay=0.3)
+    """The event, not a clock: decide waits on a gate that opens only after
+    ``vague_title`` returns. Mutation: await the shadow before the return
+    (``detach`` False) → no shadow task is pending at the return, and decide
+    never ends → red."""
+    fake = _fake(monkeypatch)
     _mode(monkeypatch, pd.VAGUE_TITLE, "shadow")
 
     async def _go():
-        started = time.perf_counter()
-        out = await pd.vague_title("Call", None, Old(_VAGUE))
-        took = time.perf_counter() - started
-        await asyncio.gather(*list(df._BACKGROUND))
-        return out, took
+        gate = asyncio.Event()
+        ended: list[bool] = []
 
-    out, took = asyncio.run(_go())
-    assert out == _VAGUE and took < 0.2
+        async def held(state, questions, **kw):
+            await gate.wait()
+            ended.append(True)
+            return await fake(state, questions, **kw)
+
+        monkeypatch.setattr(acb_llm, "decide", held)
+        out = await asyncio.wait_for(
+            pd.vague_title("Call", None, Old(_VAGUE)), HANG_GUARD_S)
+        # The shadow is a detached task that is not done, and decide is not.
+        pending = not ended and bool(df._BACKGROUND) and not any(
+            t.done() for t in df._BACKGROUND)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*list(df._BACKGROUND)), HANG_GUARD_S)
+        return out, pending
+
+    out, pending = asyncio.run(_go())
+    assert out == _VAGUE
+    assert pending, "vague_title returned after decide ended"
+    assert len(fake.calls) == 1, "the shadow still asks decide"
 
 
 def test_vague_on_uses_decide_and_skips_the_rewrite_when_clear(monkeypatch):
