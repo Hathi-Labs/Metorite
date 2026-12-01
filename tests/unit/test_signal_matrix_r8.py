@@ -10,7 +10,8 @@ FMEA of task 4823). This file is the fence of the family (R7).
 * ``addressee``: the person that the question names in ``for``.
 * ``viewer``: another member who watches the task. No role, not named.
 * ``admin``: a member with the role ``admin``. Not named, not in the circle.
-* ``server``: a line that the server writes on the run (``write_strand_line``).
+* ``server``: a line that the server writes on a working run
+  (``write_strand_line``, the line of the sweep). It answers no question.
 
 Two halves.
 
@@ -18,32 +19,44 @@ Two halves.
    this person": For me, Waiting on me, the bell, analytics waiting "on whom",
    and the roll-up ``person``. The server line reads nothing, so it has no
    reader cells.
-2. **Answerer cells.** The actor answers the question (a ``prompt``), or the
-   server writes its line. Then each read of the run: ``answer``
-   (``live_answer_sql``), ``state``, ``needs_agent``, the answer watcher's wake
-   (``needs_agent`` lists the run, and the vet of
-   ``scripts/home_server/answer_watcher.py`` passes), and the edge ``author``
-   of the line.
+2. **Answerer cells.** The actor answers the question (a ``prompt``). For the
+   server, the agent works (a thought), and the server writes its line. Then
+   each read of the run: ``answer`` (``live_answer_sql``), ``state``,
+   ``needs_agent``, the answer watcher's wake, and the edge ``author`` of the
+   line. The wake runs the watcher's own rules: ``needs_agent`` lists the run,
+   ``wanted()`` keeps it, and ``make_vet()`` passes it.
 
 **Each cell holds its expected value.** A cell that is wrong on ``main`` is
-``xfail(strict=True)`` and names the slice and the task that fix it. A fix
-that does not flip its cell fails here: ``strict`` turns an XPASS red. The fix
-removes the mark in the same PR. A new actor or a new read gets a new row of
+``xfail(strict=True, raises=AssertionError)`` and names the slice and the task
+that fix it. A fix that does not flip its cell fails here: ``strict`` turns an
+XPASS red. The fix removes the mark in the same PR. Only the value check of a
+cell raises ``AssertionError``. A failed step before it raises
+:class:`MatrixSetupError`, so a broken setup can never pass as the known gap. A new actor or a new read gets a new row of
 :data:`READER_CELLS` or :data:`ANSWER_CELLS`, so it cannot drift in silence.
 
 **The fixtures.** The world of ``test_agent_ask_for_r8.py`` (``world``, ``w``),
 on the promoted catalog as the NON-privileged app role, so FORCE RLS holds.
 This file adds one epic over the task, for the roll-up. No second fixture set.
 
-**Open points that the cells record.**
+**Where the spec sets a value, the cell follows the spec.**
 
-* ``member x answer``: Q24 (task 4821) may refuse the member's answer to an
-  addressed question. The cell holds today's rule. SW-121 changes it, with Q24.
-* ``admin x answer`` and ``admin x wake``: the route takes the admin's answer
-  (the role arm of D-EA-14), and the run reads ``answered``. So the run's
-  ``answer`` and the watcher must name it too. SW-121 decides the one text.
-* ``bell``: the expected audience is the For me audience (SW-126). So the
-  watcher with no role gets no bell, as it may not answer.
+* ``answer`` and ``wake``: §5.13.3 item 1. "The run's member, or the addressee
+  of that question" answered. So the admin's prompt is no answer, and no wake.
+* ``bell``: SW-126, "the bell audience comes from the answer set", and FM 6.
+  The answer set of D-EA-14 holds the admin and not the watcher.
+* analytics "on whom": FM 7. It must agree with the roll-up, so the matrix
+  reads the roll-up's key ``person`` on both panels (:func:`_on_whom`).
+
+**Open points that the cells record, with today's value.**
+
+* ``member x answer``, ``wake``, ``state`` and ``needs_agent``: Q24 (task 4821)
+  may refuse the member's answer to an addressed question. SW-121 then changes
+  these four cells.
+* ``admin x state`` and ``needs_agent``: the route takes the admin's prompt
+  (D-EA-14), so the run reads ``answered``, while ``answer`` is empty. SW-121
+  decides whether the route or the reads change.
+* ``admin x for_me`` and ``waiting_on_me``: For me and Waiting on me leave the
+  role out (``person_may_answer_sql``). An admin reads the Everyone tab.
 
 Run::
 
@@ -55,6 +68,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import time
 import uuid
 from typing import Any
 
@@ -83,7 +97,7 @@ from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     world,
 )
 from tests.unit.test_agent_ask_for_r8 import w as ask_for_w  # noqa: F401 — a fixture
-from tests.unit.test_agent_runs_r8 import _act, _session
+from tests.unit.test_agent_runs_r8 import _act, _session, _start
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -107,10 +121,20 @@ _WATCHER_PATH = (pathlib.Path(__file__).resolve().parents[2]
                  / "scripts" / "home_server" / "answer_watcher.py")
 
 
+class MatrixSetupError(Exception):
+    """A step before the value check of a cell failed. It is not an
+    ``AssertionError``, so an xfail cell never takes it as its gap."""
+
+
+def _need(ok: Any, detail: Any) -> None:
+    if not ok:
+        raise MatrixSetupError(detail)
+
+
 def _watcher() -> Any:
     """The box answer watcher, loaded from its file as its own test loads it."""
     spec = importlib.util.spec_from_file_location("answer_watcher_matrix", _WATCHER_PATH)
-    assert spec is not None and spec.loader is not None
+    _need(spec is not None and spec.loader is not None, _WATCHER_PATH)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -151,12 +175,13 @@ READER_CELLS = [
     _cell("addressee", "waiting_on_me", True),
     _cell("viewer", "waiting_on_me", False),
     _cell("admin", "waiting_on_me", False),
-    # The bell (agent_runs._comment). Expected: the For me audience.
+    # The bell (agent_runs._comment). Expected: the answer set (SW-126).
     _cell("member", "bell", True),
     _cell("addressee", "bell", True),
     _cell("viewer", "bell", False, SW126,
           "the bell goes to task_audience, so a watcher who may not answer gets one"),
-    _cell("admin", "bell", False),
+    _cell("admin", "bell", True, SW126,
+          "the answer set holds the admin, and the bell leaves the role out (FM 6)"),
     # Analytics waiting "on whom" (analytics_waiting.questions_sql).
     _cell("member", "analytics_on_whom", False, SW121,
           "analytics waiting names the run's member, not the addressee (FM 7)"),
@@ -200,18 +225,16 @@ ANSWER_CELLS = [
     _cell("viewer", "needs_agent", None),
     _cell("viewer", "wake", False),
 
-    _cell("admin", "answer", True, SW121,
-          "the route takes the admin's answer and the run reads answered, "
-          "but live_answer_sql drops it"),
+    # §5.13.3 item 1: the admin's prompt is no answer. The route takes it.
+    _cell("admin", "answer", False),
     _cell("admin", "state", "answered"),
     _cell("admin", "needs_agent", "answered"),
-    _cell("admin", "wake", True, SW121,
-          "the watcher vet passes a prompt by the run's member only"),
+    _cell("admin", "wake", False),
     _cell("admin", "author", "person"),
 
-    # A server line is no answer, and it must not read as a person's line.
+    # A server line on a working run is no answer, and no person's line.
     _cell("server", "answer", False),
-    _cell("server", "state", "awaiting"),
+    _cell("server", "state", "working"),
     _cell("server", "needs_agent", None),
     _cell("server", "wake", False),
     _cell("server", "author", "system", SW123,
@@ -260,8 +283,10 @@ def _user(w: Any, actor: str) -> Any:
 
 async def _ask(w: Any, call: Any) -> tuple[str, dict[str, Any]]:
     run, asked = await _ask_for(w, call, ADDRESSEE)
-    assert asked.status_code == 201, asked.text
-    return run, asked.json()["activity"]
+    _need(asked.status_code == 201, asked.text)
+    question = asked.json()["activity"]
+    _need(question["content"].get("for") == ADDRESSEE, question)
+    return run, question
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -275,7 +300,7 @@ async def _for_me(w: Any, call: Any, actor: str, run: str) -> bool:
 
 async def _waiting_on_me(w: Any, call: Any, actor: str, run: str) -> bool:
     got = await call(_user(w, actor), "GET", f"/projects/{w.proj['id']}/agent-summary")
-    assert got.status_code == 200, got.text
+    _need(got.status_code == 200, got.text)
     return got.json()["waiting_on_you"] == 1
 
 
@@ -284,26 +309,28 @@ async def _bell(w: Any, call: Any, actor: str, run: str) -> bool:
 
 
 def _on_whom(row: dict[str, Any]) -> str | None:
-    """The person that an analytics question row waits on. Today the row names
-    only the run's ``member``. SW-121 adds the addressee: read it here."""
-    return row.get("for") or row.get("member")
+    """The person that an analytics question row waits on. FM 7: the two
+    panels must agree, so the key is the roll-up's ``person``. Today the row has
+    no ``person``, and it names only the run's ``member`` (§6.8 E2, the member
+    that the agent works for), which a reader takes as "on whom"."""
+    return row["person"] if "person" in row else row.get("member")
 
 
 async def _analytics_on_whom(w: Any, call: Any, actor: str, run: str) -> bool:
     body = {"project_id": w.proj["id"], "config": {
         "sections": ["waiting"], "weeks": 12, "skip_current_week": False}}
     got = await call(w.named_admin, "POST", "/projects/reports/preview", body)
-    assert got.status_code == 200, got.text
+    _need(got.status_code == 200, got.text)
     rows = [r for r in got.json()["sections"]["waiting"]["questions"] if r["run_id"] == run]
-    assert len(rows) == 1, rows
+    _need(len(rows) == 1, rows)
     return _on_whom(rows[0]) == ACTORS[actor]
 
 
 async def _rollup_person(w: Any, call: Any, actor: str, run: str) -> bool:
     got = await call(w.named_admin, "GET", f"/projects/tasks/{w.epic}")
-    assert got.status_code == 200, got.text
+    _need(got.status_code == 200, got.text)
     items = [i for i in got.json()["rollup"]["waits"]["items"] if i["run_id"] == run]
-    assert len(items) == 1, items
+    _need(len(items) == 1, items)
     return items[0]["person"] == ACTORS[actor]
 
 
@@ -316,39 +343,57 @@ READERS = {
 }
 
 
-async def _server_line(w: Any, run: str) -> None:
-    """The strand line of the sweep, through the real writer, in its own
-    committed tenant session, as the sweep writes it."""
+async def _server_line(w: Any, call: Any) -> str:
+    """A working run: the agent starts it and posts a thought. Then the server
+    writes the strand line of the sweep through the real writer, in its own
+    committed tenant session, as the sweep writes it. Returns the run id."""
+    run = (await _start(w, call, user=w.agent, task=w.task))["id"]
+    thought = await _act(call, w.agent, run, type="thought", body="Working on it.")
+    _need(thought.status_code == 201, thought.text)
     async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
                 tenant_session(w.org) as db):
         row = (await db.execute(text("SELECT * FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
                                 {"r": run})).fetchone()
+        _need(row is not None, run)
         await agent_runs.write_strand_line(db, row, "SW-128: a line of the server.")
+    return run
 
 
 async def _run_read(w: Any, call: Any, run: str) -> dict[str, Any]:
     got = await call(w.agent, "GET", f"/projects/agent-runs/{run}")
-    assert got.status_code == 200, got.text
+    _need(got.status_code == 200, got.text)
     return got.json()
 
 
 async def _needs_agent_ids(w: Any, call: Any) -> list[str]:
     """The runs that ``list_agent_runs needs_agent=true`` gives the watcher."""
     got = await call(w.agent, "GET", "/projects/agent-runs?needs_agent=true")
-    assert got.status_code == 200, got.text
-    return [r["id"] for r in got.json()["rows"]]
+    _need(got.status_code == 200, got.text)
+    return got.json()["rows"]
 
 
-def _vet(body: dict[str, Any]) -> bool:
-    """The watcher vet over the edge projection of the run's activities, one
-    page, with the run's member as the edge names it."""
+def _wake(listed: list[dict[str, Any]], body: dict[str, Any], monkeypatch: Any) -> bool:
+    """The box watcher's own rules over the edge shape of the run: the run is in
+    ``needs_agent`` (``fetch_runs``), ``wanted()`` keeps it, and the vet of
+    ``make_vet()`` passes it. ``_rpc`` serves the edge projection of the run's
+    activities, so the vet reads what ``get_agent_run`` gives a real watcher.
+    The clock is past the quiet window, as the next tick of the watcher sees it."""
     aw = _watcher()
+    rows = [edge_tools.agent_run(r) for r in listed if r["id"] == body["run"]["id"]]
+    if not rows:
+        return False
     msg = {"result": {"structuredContent": {
         "activities": [edge_tools.run_activity(a) for a in body["activities"]],
         "cursor": None,
     }}}
-    who = aw.vet_member(lambda _after: msg)
-    return who is None or who == edge_tools.agent_run(body["run"])["member"]
+
+    def rpc(_token: str, _sid: Any, _rid: int, name: str, _args: dict[str, Any]) -> Any:
+        _need(name == "get_agent_run", name)
+        return msg
+
+    monkeypatch.setattr(aw, "_rpc", rpc)
+    kept = aw.wanted(rows, time.time() + aw.QUIET_S + 3600)
+    return bool(kept) and aw.make_vet("token", "sid")(kept[0])
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -367,18 +412,18 @@ async def test_reader_cell(m, actor: str, read: str, expected: Any) -> None:
 
 @_DB_GATE
 @pytest.mark.parametrize(("actor", "read", "expected"), ANSWER_CELLS)
-async def test_answer_cell(m, actor: str, read: str, expected: Any) -> None:
+async def test_answer_cell(m, monkeypatch, actor: str, read: str, expected: Any) -> None:
     async with _session(m.p) as call:
-        run, question = await _ask(m, call)
         if actor == "server":
-            await _server_line(m, run)
+            run = await _server_line(m, call)
             mine = None
         else:
+            run, _question = await _ask(m, call)
             sent = await _act(call, _user(m, actor), run, type="prompt", selected=["pg"])
-            assert sent.status_code in (201, 403), sent.text
+            _need(sent.status_code == (403 if actor == "viewer" else 201), sent.text)
             mine = sent.json()["activity"]["id"] if sent.status_code == 201 else None
         body = await _run_read(m, call, run)
-        listed = run in await _needs_agent_ids(m, call)
+        listed = await _needs_agent_ids(m, call)
     the_run = body["run"]
     acts = body["activities"]
     if read == "answer":
@@ -389,17 +434,16 @@ async def test_answer_cell(m, actor: str, read: str, expected: Any) -> None:
     elif read == "needs_agent":
         got = the_run["needs_agent"]
     elif read == "wake":
-        got = listed and _vet(body)
+        got = _wake(listed, body, monkeypatch)
     elif read == "author":
         if actor == "server":
             lines = [a for a in acts if (a.get("content") or {}).get("system")]
         else:
             lines = [a for a in acts if a["id"] == mine]
-        assert len(lines) == 1, lines
+        _need(len(lines) == 1, lines)
         got = edge_tools.run_activity(lines[0])["author"]
     else:  # pragma: no cover — a new read needs its branch here
-        raise AssertionError(f"unknown read {read}")
-    assert question["content"]["for"] == ADDRESSEE
+        raise MatrixSetupError(f"unknown read {read}")
     assert got == expected, f"{actor} x {read}: got {got!r}, want {expected!r}"
 
 
@@ -422,5 +466,6 @@ def test_every_gap_names_a_slice_and_a_task() -> None:
         for mark in p.marks:
             if mark.name == "xfail":
                 assert mark.kwargs["strict"] is True
-                assert mark.kwargs["reason"].startswith("SW-1"), mark.kwargs
-                assert " task " in mark.kwargs["reason"], mark.kwargs
+                assert mark.kwargs["raises"] is AssertionError
+                slices = {f"{sid} task {num}:" for sid, num in (SW120, SW121, SW123, SW126)}
+                assert any(mark.kwargs["reason"].startswith(x) for x in slices), mark.kwargs

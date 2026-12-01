@@ -497,6 +497,7 @@
       "tests/unit/test_shared_vocab_reach_r8.py",
       "tests/unit/test_shell_layout_r8.py",
       "tests/unit/test_shell_needs_r8.py",
+      "tests/unit/test_signal_matrix_r8.py",
       "tests/unit/test_signin_resolve_route.py",
       "tests/unit/test_signup_provision_route.py",
       "tests/unit/test_signup_reconciler.py",
