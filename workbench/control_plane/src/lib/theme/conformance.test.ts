@@ -746,7 +746,6 @@ describe("checkboxes go through the Checkbox primitive", () => {
     "app/email/components/automation/ai-settings/fixDialog.tsx": 3,
     "app/notes/components/NotesSettingsModal.tsx": 2,
     "app/settings/groups/page.tsx": 1,
-    "app/settings/organization/OrganizationAdmin.tsx": 1,
     "app/workflows/components/TriggerPanel.tsx": 2,
   };
 

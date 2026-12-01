@@ -3377,6 +3377,11 @@ ratchet's cadence; each PR banks its progress.
 > 625 also removed `_inject_env_into_litellm`. A BYOK save writes only the caller's store,
 > and never `os.environ` or the env file.
 >
+> 🆕 **2026-11-30 (task 4382, H-43b):** the first-boot seed is gone from the latch and from
+> the lifespan. The four H4 key_store sites were the seed, so the walker-visible remainder
+> is now zero. A platform key lives in the env only. Fence:
+> `tests/unit/test_credential_tenant_threading.py`.
+>
 > **What a real fix needs:** a **tenant-scoped API key** (`user_management_contract.md`
 > R11's second admitted identity source) plus per-request provider credentials instead of
 > per-process ones. Widening `LITELLM_MASTER_KEY`'s scope is a **credential-scope change —
