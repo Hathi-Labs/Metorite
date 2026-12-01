@@ -427,7 +427,7 @@ ZOHO_CRM_NOT_CONNECTED = (
 
 #: Bug 3766 (S1a): what ``/test`` says for a custom API of the org. No checker
 #: exists for it, so the test never reads its keys.
-CUSTOM_API_NOT_TESTABLE = (
+CUSTOM_API_NOT_TESTABLE = branded(
     "Metorite cannot test a custom API yet, and the chat cannot use it. To use "
     "this service in the chat, add its MCP server in Integrations."
 )
