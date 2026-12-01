@@ -38,7 +38,7 @@ import inspect
 import itertools
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -801,3 +801,17 @@ def test_a_call_without_studio_held_fails_the_scan() -> None:
     assert gate_calls_without_studio_held(one) == ["x.py"]
     assert gate_calls_without_studio_held(two) == ["y.py"]
     assert gate_calls_without_studio_held(ok) == []
+
+
+def test_the_if_match_compare_is_of_instants_not_strings():
+    """J7a: an equal instant in another spelling (``Z``, another offset) is the
+    same time. A string compare would answer a false 412."""
+    at = datetime(2026, 12, 1, 10, 30, 0, 123456, tzinfo=UTC)
+    assert code_right._same_time(at.isoformat(), at)
+    assert code_right._same_time(at.isoformat().replace("+00:00", "Z"), at)
+    other = at.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    assert other.isoformat() != at.isoformat()
+    assert code_right._same_time(other.isoformat(), at)
+    assert not code_right._same_time((at + timedelta(microseconds=1)).isoformat(), at)
+    assert not code_right._same_time(None, at)
+    assert not code_right._same_time("not a time", at)
