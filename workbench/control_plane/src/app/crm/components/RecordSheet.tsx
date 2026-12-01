@@ -33,7 +33,7 @@ import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav
 import { nextOpenActivities } from "../lib/timeline";
 import type { FieldLayout } from "../lib/fieldLayout";
 import { useCrmStore, type CrmRefusal } from "../lib/store";
-import { recordTabsFor, shownRecordTab, type RecordTab } from "../lib/urlState";
+import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
 import { useCrmModeValue } from "../lib/modeContext";
 import { useFieldDefs, useFieldLayout } from "../lib/useCrmMode";
 import { ENTITY_NOUN, sourceSingular, type SourceLabels } from "../lib/views";
@@ -78,6 +78,8 @@ type RecordActions = {
   /** A related row opens that record. */
   onOpenRelated?: (entity: EntitySlug, id: string) => void;
   onRetryRelated?: () => void;
+  /** "View all" of a related list (CRM-UI-4): show that CRM list. */
+  onViewAll?: (view: CrmView) => void;
   /** The `log-call` job (CRM-X2): not 0 sets the Timeline composer to Call. */
   callRequest?: number;
 };
@@ -311,6 +313,7 @@ export function RecordPage({
   related = NO_RELATED,
   onOpenRelated,
   onRetryRelated,
+  onViewAll,
   callRequest = 0,
 }: {
   entity: EntitySlug;
@@ -359,6 +362,7 @@ export function RecordPage({
     related,
     onOpenRelated,
     onRetryRelated,
+    onViewAll,
     fieldDefs,
     layout,
     refusal,
