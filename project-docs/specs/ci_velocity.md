@@ -662,6 +662,10 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 - So in a worker the check now names the n-th random id `[random-id-n]`, the
   same in each worker, and that test fails with the message. A serial run still
   stops at collection. The file now gives fixed `ids=`.
+- A `pytest_runtest_makereport` wrapper turns each skipped outcome of such a
+  test into a failure. It covers skip, skipif, xfail (strict or not, and
+  run=False) and a `pytest.skip()` in a fixture. A skip in setup then counts as
+  an error, and the shard still fails.
 - A lock probe names its own database. Under xdist another worker's database
   is on the same server, and its lock waiter must not end the wait.
 - The same run failed 21 log capture tests on one worker. A gateway lifespan

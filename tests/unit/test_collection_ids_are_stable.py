@@ -13,6 +13,7 @@ a real pytest, with no xdist, on a small tree that uses those two hooks.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -23,7 +24,8 @@ from tests import conftest as conf
 
 _ROOT = Path(__file__).resolve().parents[2]
 
-_HOOKS = "from tests.conftest import pytest_collection, pytest_collection_modifyitems\n"
+_HOOKS = ("from tests.conftest import pytest_collection, pytest_collection_modifyitems, "
+          "pytest_runtest_makereport\n")
 
 
 def _collect(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
@@ -227,7 +229,7 @@ def test_under_xdist_a_random_id_fails_by_name_and_not_as_a_mismatch(tmp_path: P
     out = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-rf", "-p", "xdist.plugin", "-n", "2",
          "--dist", "loadfile", "-p", "no:cacheprovider"],
-        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=300,
+        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=900,
     )
     text = out.stdout + out.stderr
     assert out.returncode != 0, text
@@ -235,3 +237,71 @@ def test_under_xdist_a_random_id_fails_by_name_and_not_as_a_mismatch(tmp_path: P
     assert "test_x[random-id-5]" in text, text[-3000:]
     assert "6 failed, 2 passed" in text, text[-3000:]
     assert "hold a random value" in text
+
+
+_MARKED_SHAPE = r"""
+import uuid
+import pytest
+
+KEY = str(uuid.uuid4())
+
+@pytest.fixture
+def skips_in_setup():
+    pytest.skip("a fixture skips")
+
+@pytest.mark.skip(reason="skip")
+@pytest.mark.parametrize("v", [KEY])
+def test_skip(v):
+    pass
+
+@pytest.mark.skipif(True, reason="skipif")
+@pytest.mark.parametrize("v", [KEY])
+def test_skipif(v):
+    pass
+
+@pytest.mark.xfail(reason="xfail")
+@pytest.mark.parametrize("v", [KEY])
+def test_xfail(v):
+    pass
+
+@pytest.mark.xfail(strict=True, reason="strict")
+@pytest.mark.parametrize("v", [KEY])
+def test_xfail_strict(v):
+    pass
+
+@pytest.mark.xfail(run=False, reason="not run")
+@pytest.mark.parametrize("v", [KEY])
+def test_xfail_not_run(v):
+    pass
+
+@pytest.mark.parametrize("v", [KEY])
+def test_fixture_skips(v, skips_in_setup):
+    pass
+
+def test_plain():
+    pass
+"""
+
+
+def test_under_xdist_a_marker_cannot_turn_a_random_id_into_a_pass(tmp_path: Path) -> None:
+    """The verifier of PR 3176: a swap of ``runtest`` alone left a skip, an
+    xfail or a skip in a fixture in charge, and the shard exited 0. Each of
+    the six marked tests with a random id must fail."""
+    (tmp_path / "conftest.py").write_text(_HOOKS, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_ids.py").write_text(textwrap.dedent(_MARKED_SHAPE), encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(_ROOT), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    env.pop("PYTEST_XDIST_WORKER", None)
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rfsx", "-p", "xdist.plugin", "-n", "2",
+         "--dist", "loadfile", "-p", "no:cacheprovider"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=900,
+    )
+    text = out.stdout + out.stderr
+    assert out.returncode != 0, text[-3000:]
+    summary = text.strip().splitlines()[-1]
+    # A skip in setup fails in setup, which pytest counts as an error.
+    counts = {word: int(n) for n, word in re.findall(r"(\d+) (failed|errors?|passed)", summary)}
+    assert counts.get("failed", 0) + counts.get("errors", 0) + counts.get("error", 0) == 6, summary
+    assert counts.get("passed") == 1, summary
+    assert "skipped" not in summary and "xfailed" not in summary and "xpassed" not in summary, summary

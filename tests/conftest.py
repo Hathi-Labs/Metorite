@@ -172,7 +172,8 @@ def _fail_random_ids_in_a_worker(items, random_ids: set[str], message: str) -> N
     random ids differ, and "Different tests were collected" hid this message
     (pr-check run 46686432616). So the worker names the n-th random id
     ``[random-id-n]``, which is the same in each worker, and the test fails with
-    the message when it runs.
+    the message when it runs. ``pytest_runtest_makereport`` below makes the
+    failure win over a skip, a skipif, an xfail and a skip in a fixture.
     """
     n = 0
     for item in items:
@@ -180,12 +181,33 @@ def _fail_random_ids_in_a_worker(items, random_ids: set[str], message: str) -> N
             continue
         base = item.nodeid[:item.nodeid.index("[")]
         item._nodeid = f"{base}[random-id-{n}]"
+        item._acb_random_id_message = message
         n += 1
 
         def _refuse(*_args, **_kwargs) -> None:
             pytest.fail(message, pytrace=False)
 
         item.runtest = _refuse
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item, call):
+    """A renamed random id fails in setup or call, whatever its markers say.
+
+    The skipping plugin turns a skip, a skipif, an xfail (strict or not, or
+    run=False) and a ``pytest.skip()`` in a fixture into "skipped" around the
+    call, so a swap of ``runtest`` alone let such a test pass the shard. This
+    wrapper runs outside that plugin and turns each skipped outcome into a
+    failure. A setup that passed stays passed, so the call runs and fails.
+    """
+    report = yield
+    message = getattr(item, "_acb_random_id_message", None)
+    if message and report.when in ("setup", "call") and report.outcome == "skipped":
+        report.outcome = "failed"
+        report.longrepr = message
+        if hasattr(report, "wasxfail"):
+            del report.wasxfail
+    return report
 
 
 # ── CIV-4e-2 (task 4499): one database pair for each pytest-xdist worker ────
