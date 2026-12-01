@@ -234,17 +234,6 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_align_trigger.py.
     align_jobs_orgs: str = ""
 
-    # `api_connections_orgs` (WS-API API-1, task 3787, D228, 2026-11-19)
-    # lists the organization ids that may use an API connection in the chat
-    # (`api_connections.md` §4, D-API-8), in the grammar of `crm_orgs`.
-    # Default empty means NO organization. API-1 declares it, and the later
-    # rung 1 slices read it. The one reader is
-    # `acb_common.api_connections_flag.api_connections_allowed`. A `*_ORGS`
-    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The flip
-    # waits for the rung 1 demo, and it is gate `enforcement-flip`. Fence:
-    # tests/unit/test_api_templates.py.
-    api_connections_orgs: str = ""
-
     # `api_chat_orgs` (WS-API API-4, task 3790, 2026-12-01) lists the
     # organization ids whose chat holds the shared API tools
     # (`api_connections.md` §2.4, §4.2), in the grammar of `crm_orgs`. The
@@ -255,6 +244,17 @@ class FlagRegistry(BaseSettings):
     # The flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_api_chat_tools.py, tests/unit/test_flag_reload.py.
     api_chat_orgs: str = ""
+
+    # `api_connections_orgs` (WS-API API-1, task 3787, D228, 2026-11-19)
+    # lists the organization ids that may use an API connection in the chat
+    # (`api_connections.md` §4, D-API-8), in the grammar of `crm_orgs`.
+    # Default empty means NO organization. API-1 declares it, and the later
+    # rung 1 slices read it. The one reader is
+    # `acb_common.api_connections_flag.api_connections_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The flip
+    # waits for the rung 1 demo, and it is gate `enforcement-flip`. Fence:
+    # tests/unit/test_api_templates.py.
+    api_connections_orgs: str = ""
 
     # ── The app lead acts on a teammate's run (WS-MCP SW-48) ────────────────
     #
