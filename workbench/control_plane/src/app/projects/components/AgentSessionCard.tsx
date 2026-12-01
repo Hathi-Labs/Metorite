@@ -22,6 +22,7 @@
  * kind icon and the host, or "Machine not named". With `onMachine`, it is a
  * button that opens the card of the machine.
  */
+import type { ReactNode } from "react";
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -129,11 +130,11 @@ export function sessionSpoken(s: LensSession, nowMs: number): string {
  * then the failed ones as a number beside the failed icon. A reader hears
  * `subWords` in its place.
  */
-export function SubShort({ subs, icon = "GitFork", short = false }: { subs: SubCounts; icon?: string; short?: boolean }) {
+export function SubShort({ subs, icon = "GitFork" }: { subs: SubCounts; icon?: string }) {
   return (
     <span aria-hidden className="inline-flex min-w-0 items-center gap-0.5 tabular-nums">
       <Icon name={icon} size={11} className="shrink-0" />
-      <span className="min-w-0 truncate">{[subs.total, !short && subs.working > 0 ? `${subs.working} working` : ""].filter(Boolean).join(" · ")}</span>
+      <span className="min-w-0 truncate">{[subs.total, subs.working > 0 ? `${subs.working} working` : ""].filter(Boolean).join(" · ")}</span>
       {subs.failed > 0 ? (
         <span className="ml-0.5 inline-flex items-center gap-0.5 text-destructive" data-agent-sub-failed="">
           <Icon name={lensIcon("failed")} size={11} />
@@ -155,10 +156,27 @@ export function DownShort({ session, icon, short = false }: { session: Pick<Lens
   const subs = session.subs.total > 0;
   const liveJobs = openJobCount(jobs) > 0 || jobs.failed > 0;
   const total = jobTotal(session);
+  if (short) {
+    // AMR-22: the narrow form. One total and one failed mark. The title and the label keep the words.
+    const count = session.subs.total;
+    const failed = session.subs.failed + jobs.failed;
+    return (
+      <span aria-hidden className="inline-flex items-center gap-1 tabular-nums" data-agent-down-short="narrow">
+        <Icon name={icon ?? (count > 0 ? "GitFork" : JOB_ICON)} size={11} className="shrink-0" />
+        <span>{count || total}</span>
+        {failed > 0 ? (
+          <span className="inline-flex items-center gap-0.5 text-destructive" data-agent-sub-failed="">
+            <Icon name={lensIcon("failed")} size={11} />
+            {failed}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   // The job count is a number with no word, and it never shrinks. The sub-agent words cut first.
   return (
     <span aria-hidden className="inline-flex min-w-0 max-w-full items-center gap-1 tabular-nums" data-agent-down-short="">
-      {subs ? <SubShort subs={session.subs} icon={icon} short={short} /> : icon ? <Icon name={icon} size={11} /> : null}
+      {subs ? <SubShort subs={session.subs} icon={icon} /> : icon ? <Icon name={icon} size={11} /> : null}
       {liveJobs ? <JobShort jobs={jobs} /> : null}
       {!subs && !liveJobs && total > 0 ? (
         <span className="inline-flex items-center gap-0.5" data-agent-job-count="">
@@ -170,8 +188,23 @@ export function DownShort({ session, icon, short = false }: { session: Pick<Lens
   );
 }
 
-export const CHIP =
-  "max-w-[55%] shrink-0 overflow-hidden whitespace-nowrap rounded bg-secondary px-1 text-[11px] font-normal text-muted-foreground";
+const CHIP_SHAPE =
+  "shrink-0 overflow-hidden whitespace-nowrap rounded bg-secondary px-1 text-[11px] font-normal text-muted-foreground";
+
+export const CHIP = `max-w-[55%] ${CHIP_SHAPE}`;
+
+/**
+ * AMR-22. The chip of a sub-agent count, for the button and for the room that
+ * holds it. It has no percent cap: the two stand in boxes of different widths,
+ * so a cap made them differ, and the button then covered a pill.
+ */
+export const COUNT_CHIP = CHIP_SHAPE;
+
+/**
+ * AMR-22. The hidden room of the count button. It takes the text of `Button`
+ * (weight and spacing), so the room is as wide as the button.
+ */
+export const COUNT_ROOM = "invisible !font-medium !tracking-normal";
 
 /**
  * AMR-20 review P2-1. The host chip keeps its whole text while the row has
@@ -278,7 +311,7 @@ export function SessionCard({
   const down = downWords(session) !== "";
   const unfolds = jobsUnfold ? hasDown(session) : session.subs.total > 0;
   const toggle = unfolds && !namesOnly ? onToggleSubs : undefined;
-  // AMR-22: beside a wait pill, the count is numbers only. Its title and its label keep the words.
+  // AMR-22: beside a wait pill, the count takes its narrow form.
   const shortCount = onMap && cardFact(session, nowMs, inScope) !== null;
   // AMR-5c: on the map no edge travels. The phone keeps the edge of the board card.
   const look = onMap ? mapEdge(session.state) : { edge: lensEdge(session.state), border: "" };
@@ -355,7 +388,7 @@ export function SessionCard({
           title={downWords(session)}
           data-agent-sub-toggle={session.id}
           onClick={toggle}
-          layout={`!absolute right-2.5 z-10 flex ${onMap ? "bottom-1.5" : "bottom-2"} ${CHIP} items-center`}
+          layout={`!absolute right-2.5 z-10 flex ${onMap ? `bottom-1.5 ${COUNT_CHIP}` : `bottom-2 ${CHIP}`} items-center`}
         >
           {/* The open rows turn the icon, so the button takes no room of its own. */}
           <DownShort session={session} icon={subsOpen ? "ChevronDown" : "GitFork"} short={shortCount} />
@@ -377,9 +410,11 @@ export function CardFact({
 }) {
   const fact = cardFact(session, nowMs, inScope);
   return fact ? (
-    // AMR-22: a foot pill shrinks and cuts, so the sub-agent count keeps its own room.
-    <span data-agent-lens-state={session.state} title={fact} className={`${PILL_SHAPE} min-w-0 shrink ${lensChip(session.state)}`}>
-      <span className="truncate">{fact}</span>
+    // AMR-22: the wait fact keeps its whole width. It cuts only when it is wider than the room by itself.
+    <span className="flex h-5 min-w-0 max-w-full shrink-0 items-center">
+      <span data-agent-lens-state={session.state} title={fact} className={`${PILL_SHAPE} min-w-0 ${lensChip(session.state)}`}>
+        <span className="truncate">{fact}</span>
+      </span>
     </span>
   ) : null;
 }
@@ -420,11 +455,13 @@ function MapBody({
         <MachineChip session={session} onOpen={onMachine} />
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-        <CardFact session={session} nowMs={nowMs} inScope={inScope} />
-        <RoleChip role={session.role} />
+        <FootPills>
+          <CardFact session={session} nowMs={nowMs} inScope={inScope} />
+          <RoleChip role={session.role} />
+        </FootPills>
         {down ? (
           <span
-            className={`${CHIP} ml-auto ${holdCount ? "invisible" : ""}`}
+            className={`${COUNT_CHIP} ml-auto ${holdCount ? COUNT_ROOM : ""}`}
             aria-hidden={holdCount || undefined}
             title={holdCount ? undefined : down}
             data-agent-sub-count=""
@@ -437,11 +474,26 @@ function MapBody({
   );
 }
 
+/**
+ * AMR-22. The pills of a card foot, before the sub-agent count. They never
+ * reach the room of the count. A role chip with less than 3.5rem left goes to a
+ * second line, which does not show. So no pill cuts to one letter.
+ */
+export function FootPills({ children }: { children: ReactNode }) {
+  return (
+    <span className="flex h-5 min-w-0 flex-1 flex-wrap content-start gap-x-1.5 overflow-hidden" data-agent-foot-pills="">
+      {/* No width. It starts the first line, so a lone role chip can also leave it. */}
+      <span aria-hidden className="-mr-1.5 h-5 w-0" />
+      {children}
+    </span>
+  );
+}
+
 /** SW-59b. The role of the session on the map card. No role, no chip. Display data only. */
 export function RoleChip({ role }: { role: LensSession["role"] }) {
   const chip = roleChip(role);
   return chip ? (
-    <span className="inline-flex min-w-12 shrink-[4]" data-agent-role={role ?? undefined}>
+    <span className="flex h-5 min-w-0 flex-1 basis-14 items-center" data-agent-role={role ?? undefined}>
       <Badge size="md" title={chip.title} className="min-w-0">
         <span className="truncate">{chip.label}</span>
       </Badge>

@@ -122,31 +122,48 @@ describe("the node cards of the map", () => {
     const out = renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((n) => n.id === id)!) }));
     return out.slice(out.indexOf("data-agent-card-foot"));
   };
-  const classOf = (html: string, mark: string) => new RegExp(`${mark}[^>]*?class="([^"]*)"`).exec(html)?.[1] ?? "";
+  const countChip = (html: string) => /class="([^"]*)"[^>]*data-agent-sub-count/.exec(html)?.[1] ?? "";
 
-  it("lets the foot pills shrink and cut, so the count keeps its own room (AMR-22)", () => {
+  it("keeps the pills in their own box, before the room of the count (AMR-22)", () => {
     const foot = footOf("s:lane-1", 1, true);
-    const wait = /<span data-agent-lens-state="waiting" title="([^"]+)" class="([^"]+)"/.exec(foot)!;
-    expect(wait[1]).toBe("Waiting · CI · 46 min");
-    expect(wait[2].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "shrink"]));
-    expect(wait[2]).not.toContain("shrink-0");
-    const role = classOf(foot, 'data-agent-role="orchestrator"') || /class="([^"]*)" data-agent-role/.exec(foot)![1];
-    expect(role).not.toContain("shrink-0");
-    expect(role).toContain("min-w-12");
-    expect(foot).toContain('title="Role: Orchestrator"');
+    const pills = foot.indexOf("data-agent-foot-pills");
+    expect(pills).toBeGreaterThan(-1);
+    expect(foot.indexOf('title="Waiting · CI · 46 min"')).toBeGreaterThan(pills);
+    expect(foot.indexOf('title="Role: Orchestrator"')).toBeGreaterThan(pills);
+    // The role chip gives way first: under 3.5rem it goes to the hidden second line.
+    expect(foot).toContain('class="flex h-5 min-w-0 flex-1 basis-14 items-center" data-agent-role="orchestrator"');
   });
-  it("says the count in numbers only beside a wait pill, and keeps the words in its title (AMR-22)", () => {
+  it("gives the count button and its room one width: no percent cap on either (AMR-22)", () => {
+    for (const [id, index] of [["s:lane-1", 1], ["s:boss", 0]] as const) {
+      for (const waiting of [true, false]) {
+        const room = footOf(id, index, waiting);
+        const classes = /<span[^>]*class="([^"]*invisible[^"]*)"/.exec(room)?.[1] ?? countChip(room);
+        expect(classes, id).toContain("invisible");
+        expect(classes, id).not.toContain("max-w-");
+        const button = new RegExp('class="([^"]*absolute[^"]*)"[^>]*data-agent-sub-toggle').exec(room);
+        if (button) expect(button[1], id).not.toContain("max-w-[");
+      }
+    }
+  });
+  it("takes the narrow count beside a wait pill, with the words in the title (AMR-22)", () => {
     for (const [id, index] of [["s:lane-1", 1], ["s:boss", 0]] as const) {
       const waits = footOf(id, index, true);
-      expect(text(`<${waits}`), id).toContain("21");
+      expect(waits, id).toContain('data-agent-down-short="narrow"');
       expect(text(`<${waits}`), id).not.toContain("21 · 3 working");
-      expect(text(`<${footOf(id, index, false)}`), id).toContain("21 · 3 working");
+      expect(waits, id).toContain("3 working");
+      const free = footOf(id, index, false);
+      expect(free, id).not.toContain('data-agent-down-short="narrow"');
+      expect(text(`<${free}`), id).toContain("21 · 3 working");
     }
-    expect(footOf("s:lane-1", 1, true)).toContain("3 working");
   });
-  it("gives the room of the orchestrator chip to the wait pill on the narrow head card (AMR-22)", () => {
-    expect(footOf("s:boss", 0, true)).not.toContain("data-agent-role");
-    expect(footOf("s:boss", 0, false)).toContain('data-agent-role="orchestrator"');
+  it("takes the narrow count on a head card with a failed sub-agent (AMR-22)", () => {
+    const fleet = splitFleet();
+    fleet.sessions[0] = { ...fleet.sessions[0], subagents: { total: 128, working: 100, failed: 12, done: 0, names: [] } };
+    const g = layoutGraph(buildLensModel(fleet), { ...NEW_VIEW, mode: "active", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e });
+    const out = renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((n) => n.id === "s:boss")!) }));
+    expect(out).toContain('data-agent-down-short="narrow"');
+    expect(out).toContain('data-agent-sub-failed=""');
+    expect(out).toContain("100 working");
   });
   it("gives the tab stops column by column, from the scope to the agents", () => {
     expect(readingOrder(graph.nodes)[0].id).toBe("root");
