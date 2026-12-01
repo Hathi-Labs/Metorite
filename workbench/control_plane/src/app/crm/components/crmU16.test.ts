@@ -341,7 +341,9 @@ describe("the picker is one box: type, then pick", () => {
         ...over,
       }),
     );
-  const src = read("./RecordPicker.tsx");
+  // REL-R3. The CRM picker is the shared SearchPicker, so the control rules scan that file.
+  const own = read("./RecordPicker.tsx");
+  const src = read("../../../components/ui/SearchPicker.tsx");
 
   it("is one combobox input, and no second control to open", () => {
     const html = draw();
@@ -351,6 +353,8 @@ describe("the picker is one box: type, then pick", () => {
     expect(html).not.toContain("<select");
     expect(html).not.toContain("aria-haspopup");
     expect(src).not.toContain("SelectButton");
+    expect(own).toContain('from "@/components/ui/SearchPicker"');
+    expect(own).not.toMatch(/<(input|select|textarea)/);
   });
 
   it("is built from the shared Input and OptionList, with no raw control", () => {
@@ -367,8 +371,8 @@ describe("the picker is one box: type, then pick", () => {
   });
 
   it("moves with Down and Up, picks with Enter, and closes with Escape", () => {
-    expect(src).toContain('e.key === "ArrowDown" || e.key === "ArrowUp"');
-    expect(src).toContain('e.key === "Enter" && listOpen && active >= 0');
+    expect(src).toContain('key === "ArrowDown" || key === "ArrowUp"');
+    expect(src).toContain('key === "Enter" && s.listOpen && s.active >= 0');
     expect(src).toContain('window.addEventListener("keydown", onKey, true)');
     expect(src).toContain('e.key !== "Escape"');
     expect(src).toContain("aria-activedescendant");
@@ -377,9 +381,11 @@ describe("the picker is one box: type, then pick", () => {
   });
 
   it("hangs the list below the box, from the box and not the label", () => {
-    expect(src).toContain("anchor={box.current}");
+    expect(src).toContain("anchor={box}");
+    expect(src).toContain("<div ref={setBox}>");
     expect(src).toContain("maxHeight={LIST_HEIGHT}");
     expect(src).toMatch(/LIST_HEIGHT = 208/);
+    expect(own).toContain("wait={LOOKUP_WAIT_MS}");
   });
 
   it("has no empty dash row with no value, and one Clear row last with a value", () => {
@@ -409,7 +415,8 @@ describe("the picker is one box: type, then pick", () => {
     const withCompany = draw({ target: "contacts", label: "Contact", companyId: "o1", companyName: "Bosch" });
     expect(withCompany).toContain("Contacts at Bosch come first.");
     expect(withCompany).toContain('class="truncate');
-    expect(src).toContain("narrow && !listOpen");
+    expect(src).toContain("note && !listOpen");
+    expect(own).toContain("note={narrow ?");
     expect(draw({ target: "contacts", label: "Contact" })).not.toContain("come first");
   });
 

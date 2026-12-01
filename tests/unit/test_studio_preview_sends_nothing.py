@@ -656,6 +656,52 @@ def test_a_logic_module_runs_in_a_preview_and_sends_nothing(no_outbound):
     assert no_outbound == []
 
 
+def test_a_preview_of_a_render_is_simulated_reads_no_body_and_starts_no_child(
+        pw, monkeypatch):
+    """D13c (owner decision: the preview only simulates). With
+    ``STUDIO_DOCUMENTS_ORGS`` open, a preview of ``object:<name>.render``
+    answers ``{preview, simulated}``. It reads no byte of the body, starts no
+    child process, puts no file and writes nothing. The audit row says
+    ``simulated``. Mutation: make ``_run_mode`` send a preview of a render to
+    ``_run_render``, and this test goes red at the body read."""
+    from acb_common import get_settings
+    from gateway import pdf_render
+    from gateway.studio import files_store
+
+    monkeypatch.setattr(get_settings(), "studio_documents_orgs", "*")
+    tripped: list[str] = []
+
+    async def _no_body(_request: Any) -> Any:
+        tripped.append("body")
+        raise AssertionError("a preview of a render read the body")
+
+    async def _no_child(*_a: Any, **_k: Any) -> Any:
+        tripped.append("render_pdf")
+        raise AssertionError("a preview of a render started a child process")
+
+    async def _no_file(*_a: Any, **_k: Any) -> Any:
+        tripped.append("put_file")
+        raise AssertionError("a preview of a render put a file")
+
+    monkeypatch.setattr(invoke, "_read_body", _no_body)
+    monkeypatch.setattr(pdf_render, "render_pdf", _no_child)
+    monkeypatch.setattr(files_store, "put_file", _no_file)
+    manifest = {**MANIFEST, "actions": [*MANIFEST["actions"],
+                                        {"id": "slip", "uses": "object:visit.render"}]}
+    pid = _package(pw, manifest=manifest)
+    r = _post(_client(pw), pid, "slip", {"id": str(uuid.uuid4()), "field": "pdf"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"preview": True, "simulated": {
+        "action": "slip", "uses": "object:visit.render", "class": "B"}}
+    assert tripped == [] and pw.writes == [] and pw.hits == []
+    assert pw.audits[-1]["detail"]["outcome"] == "simulated"
+    # With the switch off, the same preview is refused and runs nothing.
+    monkeypatch.setattr(get_settings(), "studio_documents_orgs", "")
+    r = _post(_client(pw), pid, "slip", {"id": str(uuid.uuid4()), "field": "pdf"})
+    assert (r.status_code, _code(r)) == (403, "source_not_open")
+    assert tripped == []
+
+
 def test_the_logic_package_reaches_no_network():
     """The reason a logic preview needs no store: ``gateway/studio/logic`` imports
     no HTTP client, no socket and no outbound seam. A new import of one fails

@@ -214,6 +214,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # child spends model tokens at the org's cost, so only the owner writes it
     # (work_plan.md §6 D4).
     "SPAWN_SUBAGENTS_ORGS",
+    # RSA-2 (one_assistant_context.md §10.8): the orgs whose chat runs with no
+    # Email or Projects specialist. It moves what the chat can do, so only the
+    # owner writes it (work_plan.md §6 D4). The name has no `TOOL_` prefix, so
+    # no prefix covers it.
+    "SPECIALISTS_RETIRED_ORGS",
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
