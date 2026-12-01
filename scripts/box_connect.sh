@@ -211,7 +211,7 @@ use_local_claude() {
 # stops early runs nothing. Python 3 is never installed: it stays a message.
 claude_install_ran=0
 offer_claude_install() {
-  local answer="" rc=0
+  local answer="" rc=0 dl_rc=0
   # The served script has the terminal as /dev/tty only. In a checkout, a
   # person answers on the terminal that is stdin, as for the token.
   if [ "$BOX_INLINE" = 1 ]; then
@@ -220,12 +220,22 @@ offer_claude_install() {
     [ -t 0 ] || return 0
     { : </dev/tty; } 2>/dev/null || return 0
   fi
-  printf 'Claude Code is not installed. Install it now with the official installer (%s)? [y/N] ' \
+  # ⚠️ The answer is read HIDDEN (read -s), as the token is. The member has
+  # been told to paste the token at the hidden prompt, and this question comes
+  # first on a box with no claude. A token pasted here must not show on the
+  # terminal, in the scrollback or in a recording.
+  printf 'Claude Code is not installed. Install it now with the official installer (%s)? [y/N]\nType y and press Enter, or just press Enter to stop. Nothing shows while you type: ' \
     "$CLAUDE_INSTALL_URL" >/dev/tty 2>/dev/null || return 0
-  IFS= read -r answer </dev/tty || answer=""
+  IFS= read -rs answer </dev/tty || answer=""
+  printf '\n' >/dev/tty 2>/dev/null || true
   answer="${answer%$'\r'}"
   answer="${answer#"${answer%%[![:space:]]*}"}"
   answer="${answer%"${answer##*[![:space:]]}"}"
+  # A token pasted at this question is never used and never printed.
+  if [[ "$answer" =~ $TOKEN_RE || "$answer" =~ ^[A-Za-z0-9_-]{30,}$ ]]; then
+    answer=""
+    die "That looked like a token. It was not used. Run the command again after Claude Code is installed." 4
+  fi
   case "${answer,,}" in
     y|yes) ;;
     *) return 0 ;;
@@ -235,8 +245,14 @@ offer_claude_install() {
   claude_installer_tmp="$(mktemp "${TMPDIR:-/tmp}/claude-install.XXXXXX")" \
     || die "could not make a temp file for the Claude Code installer." 6
   say "downloading the Claude Code installer from $CLAUDE_INSTALL_URL ..."
-  curl -fsSL --proto '=https' --tlsv1.2 -o "$claude_installer_tmp" "$CLAUDE_INSTALL_URL" </dev/null \
-    || die "the download of the Claude Code installer failed. Nothing was installed. Check the network of this box, then run the script again." 4
+  # 20 MB is far above the size of the installer. A bigger answer is not it.
+  dl_rc=0
+  curl -fsSL --proto '=https' --tlsv1.2 --max-filesize 20000000 -o "$claude_installer_tmp" "$CLAUDE_INSTALL_URL" </dev/null || dl_rc=$?
+  if [ "$dl_rc" -eq 63 ]; then
+    die "the Claude Code installer is larger than 20 MB, so the script did not run it. Nothing was installed." 4
+  elif [ "$dl_rc" -ne 0 ]; then
+    die "the download of the Claude Code installer failed. Nothing was installed. Check the network of this box, then run the script again." 4
+  fi
   [ -s "$claude_installer_tmp" ] \
     || die "the download of the Claude Code installer was empty. Nothing was installed. Run the script again." 4
   say "running the Claude Code installer..."

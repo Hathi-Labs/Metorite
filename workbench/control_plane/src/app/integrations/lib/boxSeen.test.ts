@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsError, type AgentConnection } from "./agents";
 import {
   BOX_CONNECTED_NOTE,
-  BOX_CONNECTED_ROTATE_NOTE,
+  BOX_KEEP_NOTE,
+  BOX_KEEP_TEXT,
+  BOX_NOW_NOTE,
   BOX_CONNECTED_TEXT,
   BOX_SEEN_EVERY_MS,
   BOX_SEEN_GIVE_UP_MS,
@@ -322,10 +324,14 @@ describe("the words", () => {
       "Still waiting. You can close this dialog. The box shows in the list when it connects.",
     );
     expect(BOX_STOPPED_TEXT).toContain("You can close this dialog");
-    // The Agents map shows the box when an agent starts work, as BOX-ON-0 says.
-    expect(BOX_CONNECTED_NOTE).toContain("when its first agent starts work");
-    expect(BOX_CONNECTED_NOTE).not.toMatch(/now shows|is on the Agents map now/i);
-    expect(BOX_CONNECTED_ROTATE_NOTE).toContain("old token");
+    // Step 5 of the dialog holds the Agents map line, so the note says it once less.
+    expect(BOX_CONNECTED_NOTE).toBe("The box called the server with its token.");
+    expect(BOX_CONNECTED_NOTE).not.toMatch(/agent starts|Agents map|run/i);
+    // A plain Rotate claims a call, not a Connected box.
+    expect(BOX_KEEP_TEXT).toBe("The box called the server");
+    expect(BOX_KEEP_NOTE).toContain("can come from the old token");
+    expect(BOX_KEEP_NOTE).toContain("The new token is in use after you run the connect command again.");
+    expect(BOX_NOW_NOTE).not.toContain("24 hours");
   });
 });
 

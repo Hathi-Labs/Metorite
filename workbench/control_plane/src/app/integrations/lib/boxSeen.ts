@@ -46,11 +46,18 @@ export type BoxSeenState = "waiting" | "connected" | "timeout" | "stopped";
 
 export const BOX_WAITING_TEXT = "Waiting for the box...";
 export const BOX_CONNECTED_TEXT = "Connected, seen just now";
-export const BOX_CONNECTED_NOTE =
-  "The box called the server with its token. The Agents map shows the box under its name " +
-  "when its first agent starts work.";
-export const BOX_CONNECTED_ROTATE_NOTE =
-  "The old token can still work for up to 24 hours, so this call can come from it.";
+export const BOX_CONNECTED_NOTE = "The box called the server with its token.";
+/**
+ * A rotation that keeps the old token for 24 hours (a plain Rotate). The old
+ * token on the box moves the stamp too, so the data shows "a call", and not
+ * "a call with the new token". The words claim only that.
+ */
+export const BOX_KEEP_TEXT = "The box called the server";
+export const BOX_KEEP_NOTE =
+  "This call can come from the old token, which works for up to 24 hours. " +
+  "The new token is in use after you run the connect command again.";
+/** Rotate now: the server revoked the old token at once, so a call is the new token. */
+export const BOX_NOW_NOTE = "The old token stopped at once, so this call used the new token.";
 export const BOX_TIMEOUT_TEXT =
   "Still waiting. You can close this dialog. The box shows in the list when it connects.";
 export const BOX_STOPPED_TEXT =

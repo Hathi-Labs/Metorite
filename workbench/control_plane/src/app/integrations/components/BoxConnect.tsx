@@ -167,6 +167,7 @@ export function BoxTokenPanel({
   onDone,
   holdRef,
   rotate = false,
+  rotateNow = false,
 }: {
   issued: IssuedBoxToken;
   onDone: () => void;
@@ -174,6 +175,8 @@ export function BoxTokenPanel({
   holdRef?: MutableRefObject<boolean>;
   /** A rotation: the connect command replaces the old entry. */
   rotate?: boolean;
+  /** Rotate now: the old token is dead, so a call is a call with the new token. */
+  rotateNow?: boolean;
 }) {
   const copy = useCopy();
   // BOX-ON-1: the poll gets the id of the connection and never the token.
@@ -222,7 +225,7 @@ export function BoxTokenPanel({
         </p>
       </div>
       <BoxSteps command={buildBoxCommand(rotate)} rotate={rotate} />
-      <BoxSeenStatus state={seen} rotate={rotate} />
+      <BoxSeenStatus state={seen} rotate={rotate} now={rotateNow} />
       <div className="flex justify-end">
         <Button variant="primary" size="sm" onClick={onDone}>
           Done
@@ -266,14 +269,23 @@ export function useTokenCloseGuard(close: () => void) {
 }
 
 /** The panel in a dialog, for a rotation. `issued` null means closed. */
-export function BoxTokenModal({ issued, onClose }: { issued: IssuedBoxToken | null; onClose: () => void }) {
+export function BoxTokenModal({
+  issued,
+  onClose,
+  now = false,
+}: {
+  issued: IssuedBoxToken | null;
+  onClose: () => void;
+  /** The rotation was Rotate now. */
+  now?: boolean;
+}) {
   const guard = useTokenCloseGuard(onClose);
   return (
     <>
       <Modal open={issued !== null} onClose={guard.request} title="New box token" icon="KeyRound" size="lg">
         <div className="p-4">
           {issued ? (
-            <BoxTokenPanel issued={issued} onDone={guard.request} holdRef={guard.holdRef} rotate />
+            <BoxTokenPanel issued={issued} onDone={guard.request} holdRef={guard.holdRef} rotate rotateNow={now} />
           ) : null}
         </div>
       </Modal>

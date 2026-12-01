@@ -154,19 +154,53 @@ describe("the dialog", () => {
   });
 
   it("draws each state of the status line in words that promise no agent run", () => {
-    const draw = (state: BoxSeenState, rotate = false) =>
-      renderToStaticMarkup(createElement(BoxSeenStatus, { state, rotate }));
+    const draw = (state: BoxSeenState, rotate = false, now = false) =>
+      renderToStaticMarkup(createElement(BoxSeenStatus, { state, rotate, now }));
     const connected = draw("connected");
     expect(connected).toContain("Connected, seen just now");
-    expect(connected).toContain("when its first agent starts work");
+    expect(connected).toContain("The box called the server with its token.");
+    expect(connected).not.toContain("Agents map");
     expect(connected).not.toContain("old token");
-    expect(draw("connected", true)).toContain("The old token can still work for up to 24 hours");
     expect(draw("timeout")).toContain("Still waiting. You can close this dialog.");
     expect(draw("stopped")).toContain("The check stopped.");
     for (const s of ["waiting", "connected", "timeout", "stopped"] as const) {
       expect(draw(s)).toContain(`data-state="${s}"`);
       expect(draw(s)).not.toContain(ISSUED.token);
     }
+  });
+
+  it("claims Connected for a new box and for Rotate now, and only a call for a plain Rotate", () => {
+    // Mutation: draw "Connected" for a plain Rotate, or show the 24-hour note after Rotate now.
+    const draw = (rotate: boolean, now: boolean) =>
+      renderToStaticMarkup(createElement(BoxSeenStatus, { state: "connected", rotate, now }));
+    const fresh = draw(false, false);
+    expect(fresh).toContain('data-kind="new"');
+    expect(fresh).toContain("Connected, seen just now");
+    expect(fresh).not.toContain("24 hours");
+
+    const now = draw(true, true);
+    expect(now).toContain('data-kind="rotate-now"');
+    expect(now).toContain("Connected, seen just now");
+    expect(now).toContain("The old token stopped at once, so this call used the new token.");
+    expect(now).not.toContain("24 hours");
+    expect(now).not.toContain("can come from the old token");
+
+    const keep = draw(true, false);
+    expect(keep).toContain('data-kind="rotate-keep"');
+    expect(keep).toContain("The box called the server");
+    expect(keep).not.toContain("Connected, seen just now");
+    expect(keep).toContain("This call can come from the old token, which works for up to 24 hours.");
+    expect(keep).toContain("The new token is in use after you run the connect command again.");
+    expect(keep).not.toContain("text-success");
+    expect(fresh).toContain("text-success");
+  });
+
+  it("passes the rotate-now flag from the row to the panel", () => {
+    const view = readFileSync(new URL("./AgentsView.tsx", import.meta.url), "utf8");
+    expect(view).toContain("setIssuedNow(now);");
+    expect(view).toContain("<BoxTokenModal issued={issued} onClose={() => setIssued(null)} now={issuedNow} />");
+    const connect = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
+    expect(connect).toContain("<BoxSeenStatus state={seen} rotate={rotate} now={rotateNow} />");
   });
 
   it("renders the scope problem under the form, tied by aria", () => {
@@ -250,6 +284,9 @@ describe("the five steps for a box", () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(html).toContain("Add --replace if this box signed in before.");
     expect(html).toContain("Nothing shows while you paste.");
+    // The script asks about Claude Code FIRST on a box with none. Step 4 says where to paste.
+    expect(html).toContain("On a box with no Claude Code, the script first asks to install it.");
+    expect(html).toContain("Type y there. Paste the token only at the second prompt.");
     expect(html).toContain("The script ends with Connected.");
     expect(html).toContain("on the Agents map under its name when its first agent starts work.");
   });
@@ -286,7 +323,7 @@ describe("the five steps for a box", () => {
     expect(html).toContain("--replace puts the new token in place of the old one.");
     expect(html).not.toContain("Add --replace if");
     const src = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
-    expect(src).toMatch(/<BoxTokenPanel issued=\{issued\} onDone=\{guard\.request\} holdRef=\{guard\.holdRef\} rotate \/>/);
+    expect(src).toMatch(/<BoxTokenPanel\s+issued=\{issued\}\s+onDone=\{guard\.request\}\s+holdRef=\{guard\.holdRef\}\s+rotate\s+rotateNow=\{now\}\s*\/>|<BoxTokenPanel issued=\{issued\} onDone=\{guard\.request\} holdRef=\{guard\.holdRef\} rotate rotateNow=\{now\} \/>/);
   });
 });
 

@@ -16,8 +16,10 @@ import { statusAccent } from "@/lib/statusAccent";
 
 import {
   BOX_CONNECTED_NOTE,
-  BOX_CONNECTED_ROTATE_NOTE,
   BOX_CONNECTED_TEXT,
+  BOX_KEEP_NOTE,
+  BOX_KEEP_TEXT,
+  BOX_NOW_NOTE,
   BOX_STOPPED_TEXT,
   BOX_TIMEOUT_TEXT,
   BOX_WAITING_TEXT,
@@ -39,23 +41,44 @@ export function useBoxSeen(connectionId: string, rotate: boolean): BoxSeenState 
   return seen && seen.id === connectionId ? seen.state : "waiting";
 }
 
-/** One `role="status"` region, so a screen reader hears the change (M9). */
-export function BoxSeenStatus({ state, rotate = false }: { state: BoxSeenState; rotate?: boolean }) {
+/**
+ * One `role="status"` region, so a screen reader hears the change (M9).
+ *
+ * Three cases of "connected". A new box and Rotate now (`now`) say "Connected":
+ * no old token lives. A plain Rotate keeps the old token for 24 hours, and that
+ * token moves the stamp too, so it says only "The box called the server", in the
+ * quiet style and not the green one.
+ */
+export function BoxSeenStatus({
+  state,
+  rotate = false,
+  now = false,
+}: {
+  state: BoxSeenState;
+  rotate?: boolean;
+  /** Rotate now: the old token is dead. */
+  now?: boolean;
+}) {
   const connected = state === "connected";
-  const accent = connected ? statusAccent({ color: "green" }) : null;
+  const keep = connected && rotate && !now;
+  const accent = connected && !keep ? statusAccent({ color: "green" }) : null;
   const text =
     state === "connected"
-      ? BOX_CONNECTED_TEXT
+      ? keep
+        ? BOX_KEEP_TEXT
+        : BOX_CONNECTED_TEXT
       : state === "timeout"
         ? BOX_TIMEOUT_TEXT
         : state === "stopped"
           ? BOX_STOPPED_TEXT
           : BOX_WAITING_TEXT;
-  const icon = connected ? "CircleCheck" : state === "waiting" ? "Loader2" : "Info";
+  const note = !connected ? null : keep ? BOX_KEEP_NOTE : rotate ? BOX_NOW_NOTE : BOX_CONNECTED_NOTE;
+  const icon = connected && !keep ? "CircleCheck" : state === "waiting" ? "Loader2" : "Info";
   return (
     <div
       data-testid="box-seen"
       data-state={state}
+      data-kind={!rotate ? "new" : now ? "rotate-now" : "rotate-keep"}
       role="status"
       aria-live="polite"
       className={`flex min-h-12 items-start gap-2 rounded-md px-3 py-2 text-sm ${
@@ -72,10 +95,9 @@ export function BoxSeenStatus({ state, rotate = false }: { state: BoxSeenState; 
         <span data-testid="box-seen-text" className="font-medium">
           {text}
         </span>
-        {connected ? (
+        {note ? (
           <span data-testid="box-seen-note" className="text-xs">
-            {BOX_CONNECTED_NOTE}
-            {rotate ? ` ${BOX_CONNECTED_ROTATE_NOTE}` : ""}
+            {note}
           </span>
         ) : null}
       </div>

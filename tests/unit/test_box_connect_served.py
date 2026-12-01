@@ -67,7 +67,7 @@ _BUILD = _ROOT / "workbench" / "control_plane" / "src" / "lib" / "connectBoxBuil
 _CONNECT = _ROOT / "scripts" / "box_connect.sh"
 _HELPER = _ROOT / "scripts" / "metorite_box_headers.sh"
 _PROMPT = "does not show): "
-_INSTALL_PROMPT = "official installer (https://claude.ai/install.sh)? [y/N] "
+_INSTALL_PROMPT = "Nothing shows while you type: "
 
 _OURS = {"product": "Metorite", "key": "metorite", "appHost": "app.metorite.com",
          "mcpUrl": "https://mcp.metorite.com/mcp"}
@@ -227,6 +227,7 @@ def _on_tty(cmd: list[str], env: dict[str, str], cwd: Path, reply: str,
     seen = b""
     typed = False
     asked = install_reply is None
+    asked_at = 0.0
     deadline = time.monotonic() + 60
     try:
         while time.monotonic() < deadline:
@@ -241,8 +242,13 @@ def _on_tty(cmd: list[str], env: dict[str, str], cwd: Path, reply: str,
                 seen += chunk
                 continue
             if not asked and _INSTALL_PROMPT.encode() in seen:
-                os.write(master, (install_reply or "").encode() + b"\n")
-                asked = True
+                # Type when the echo is off, as for the token. A script that never
+                # turns it off gets the reply after 3 s, so its leak shows.
+                asked_at = asked_at or time.monotonic()
+                if not (termios.tcgetattr(master)[3] & termios.ECHO) \
+                        or time.monotonic() - asked_at > 3:
+                    os.write(master, (install_reply or "").encode() + b"\n")
+                    asked = True
                 continue
             if not typed and _PROMPT.encode() in seen \
                     and not (termios.tcgetattr(master)[3] & termios.ECHO):
@@ -522,6 +528,9 @@ mode = os.environ.get("FAKE_CURL_MODE", "ok")
 if mode == "fail":
     print("curl: (22) The requested URL returned error: 404", file=sys.stderr)
     sys.exit(22)
+if mode == "big" and "--max-filesize" in args:
+    print("curl: (63) Maximum file size exceeded", file=sys.stderr)
+    sys.exit(63)
 out = args[args.index("-o") + 1] if "-o" in args else None
 if out is None:
     sys.exit(2)
@@ -601,6 +610,7 @@ def test_a_yes_installs_claude_and_the_script_goes_on(
     (call,) = offer.curl_calls()
     assert call["argv"][-1] == "https://claude.ai/install.sh"
     assert "-fsSL" in call["argv"]
+    assert call["argv"][call["argv"].index("--max-filesize") + 1] == "20000000"
 
 
 def test_the_installer_never_sees_the_token(fresh: _Fresh, offer: _Offer) -> None:
@@ -699,6 +709,56 @@ def test_the_repo_script_asks_only_on_a_terminal_on_stdin(
     assert rc == 0, out
     assert offer.installed()
     assert _last(out).startswith("box-connect: Connected.")
+
+
+@pytest.mark.parametrize("which", ["served", "repo"])
+def test_a_token_pasted_at_the_install_question_shows_nowhere(
+        fresh: _Fresh, offer: _Offer, which: str) -> None:
+    """The first prompt of a box with no claude is the install question, and
+    step 4 of the dialog says "paste the token at the hidden prompt". A member
+    who pastes at the question must not see the token, and the script must
+    not use it. Mutation: read the answer without -s, and the echo shows it."""
+    token = fresh.token
+    line = None
+    if which == "repo":
+        line = f"bash {shlex.quote(str(_CONNECT))} --url {shlex.quote(fresh.url)}"
+    rc, out = fresh.run(line=line, install_reply=token, **offer.env)
+    assert rc == 4, out
+    assert "That looked like a token. It was not used. Run the command again after Claude Code is installed." in out
+    assert "mbt" + "_" not in out
+    body = token[len("mbt" + "_"):]
+    assert not any(body[i:i + 10] in out for i in range(0, len(body) - 9, 5)), "a part of the token shows"
+    _assert_no_token(out, token)
+    assert offer.curl_calls() == []
+    assert not offer.installed()
+    assert _PROMPT not in out
+    fresh.nothing_written()
+
+
+def test_the_answer_to_the_install_question_is_hidden(fresh: _Fresh, offer: _Offer) -> None:
+    """Also an ordinary answer: nothing of it shows in the output."""
+    rc, out = offer.run("yes")
+    assert rc == 0, out
+    assert "yes\n" not in out.split(_INSTALL_PROMPT, 1)[1].split("\n", 1)[0] + "\n"
+
+
+def test_the_install_question_says_that_nothing_shows(fresh: _Fresh, offer: _Offer) -> None:
+    rc, out = offer.run("n")
+    assert rc == 4, out
+    assert "Type y and press Enter, or just press Enter to stop. Nothing shows while you type: " in out
+
+
+def test_a_bigger_installer_download_stops(fresh: _Fresh, offer: _Offer) -> None:
+    """The download has a size cap. Mutation: drop --max-filesize, and the fake
+    curl hands over the file, so the installer runs."""
+    rc, out = offer.run("y", FAKE_CURL_MODE="big")
+    assert rc == 4, out
+    assert "larger than 20 MB" in out
+    assert "Nothing was installed." in out
+    assert not offer.installer_log.exists()
+    assert not offer.installed()
+    assert list(fresh.tmp.iterdir()) == []
+    fresh.nothing_written()
 
 
 def test_a_failed_download_stops_and_writes_nothing(fresh: _Fresh, offer: _Offer) -> None:
