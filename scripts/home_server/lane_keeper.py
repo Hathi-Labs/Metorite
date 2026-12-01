@@ -1055,6 +1055,11 @@ def _wait_state(f: LaneFacts, w: WaitPost, now: float, base: dict) -> LaneState:
         if now >= until and f.ci in ("green", "red"):
             return LaneState(**base, state="waiting", on="ci", until=until,
                              evidence=f"ci wait past deadline, checks {f.ci}, wake due")
+        if now >= until and f.ci is None:
+            # §3.11.3 extends only while checks are pending. Unknown checks
+            # are not pending, so a lane is never dead on checks not read.
+            return LaneState(**base, state="waiting", on="ci", until=until,
+                             evidence="ci wait past deadline, checks not read, wake due")
         n = 0
         while now >= until and n < CI_EXTENDS:
             until += CI_EXTEND_S

@@ -1065,6 +1065,9 @@ def test_life_the_deadlines_of_each_wait():
     assert st.state == "waiting" and "wake due" in st.evidence
     late = _tail(_prompt(), _post("ci", at=NOW - 7200 - 3600 - 1), *END)
     assert lk.classify(_facts(lk, late, ci="pending"), NOW).state == "dead"
+    # Checks not read are not pending: the lane is never dead on them.
+    st = lk.classify(_facts(lk, late, ci=None), NOW)
+    assert st.state == "waiting" and "checks not read, wake due" in st.evidence
     # agent: until_minutes plus 10. One wake that changed nothing: dead.
     tail = _tail(_prompt(), _post("agent", 30, at=NOW - 30 * 60), *END)
     st = lk.classify(_facts(lk, tail), NOW)
