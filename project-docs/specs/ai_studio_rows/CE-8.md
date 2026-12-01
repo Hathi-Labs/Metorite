@@ -2,7 +2,7 @@
 
 Tier: STD
 
-Gate: AGENT-SAFE, with the UI gate. Task 4798. Joins G5, G10 and G12. Task 4795 (STU-IDE-UX) sets its look
+Gate: AGENT-SAFE, with the UI gate. Task 4798. After CE-3, G5, G10 and G12. Task 4795 (STU-IDE-UX) sets its look
 
 ## What
 

@@ -10,4 +10,4 @@ Gate: AGENT-SAFE. After CE-3 and L1 (task 4785). Task 4797. Joins L2
 
 ## Done when
 
-An existing App Workshop app opens and runs from Studio. A change by Mira makes a new version after review. Its data moves only through the door
+An existing App Workshop app opens and runs from Studio. A change by Mira makes a new version after review. Its data moves only through the door. Fence: `tests/unit/test_studio_code_app_r8.py` holds that a code package reads and writes only through the door, as the viewer

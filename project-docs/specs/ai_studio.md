@@ -680,19 +680,21 @@ Metorite has one coding engine. It builds a tool on the fly in chat (D187, D224)
 | The store | One package store and one version table. A tool is a Studio package (D187) | `gateway/studio/packages_store.py`, `app_versions.files` |
 | The door | Every read and write of code goes through the catalog door, as the viewer | §3.2, the `window.cc` bridge, the door client (SBX-13) |
 
-**The build session is the same for both callers.** A chat build gives a gap row and makes a new tool package. A Studio build gives a target package, a draft hash (`based_on`) and the name of the piece. The session writes the files of that piece into the draft of that package. A stale `based_on` writes nothing (CE-3).
+**The build session is the same for both callers.** A chat build gives a gap row and makes a new tool package. A Studio build gives a target package, a draft hash (`based_on`) and the name of the piece. The session builds in `pkg/` as it does today, with the five files of a tool and the same package check and smoke test (fence SBX-F12). After a good smoke run, the engine writes those five files into the draft of the target package, under `modules/<name>/`. A stale `based_on` writes nothing (CE-3).
+
+**A Studio build writes a draft (D245.8).** A chat build stores a tool only after a good run, and a tool keeps no draft (`maf_coding_engine.md` CA-14, `agent_sandbox.md` §7.2). A Studio build also writes nothing before a good smoke run. Then it writes into the draft of a package that exists, and nothing reaches a person before a publish and the approval of that version (§19.10 rule 7).
 
 **A chat tool can become part of an app.** A tool is already a package with one logic module (D187.2). So "put this tool in my app" adds an action to the app that names the live version of the tool. The app copies no code, and the approval of that version stays (CE-5).
 
-**What changes for G7 and `app_builder`.** §6.4 and row G7 named the harness profile `app_builder` for server code. D245.2 puts server code of a Studio package on the build session of the `tools` target. The profile `app_builder` stays for the old App Workshop agent only, until L2 moves its apps and WS-43j retires the Copilot half. D139 (one harness) still holds, because both run on `coding_harness_agent`.
+**What changes for G7 and `app_builder`.** §6.4 and row G7 named the harness profile `app_builder` for server code. D245.2 puts server code of a Studio package on the build session of the `tools` target. The profile `app_builder` stays for the old App Workshop agent only, until L2 moves its apps. A later decision retires that profile. D139 (one harness) and D84 still hold, because both paths call `coding_harness_agent`.
 
 #### 6.6.2 Prebuilt first, custom when needed
 
 The engine uses what Metorite already has. It writes code only for the gap. This is a check that the tools run, not only a line in a prompt.
 
-1. **Find.** For each need of the plan, Mira calls `studio_find_piece` (CE-1). It searches the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`), the first-party logic modules (B4), the live tool packages that reach the member, the templates (K1), and the slots of the core apps (`package_host.md` §8.1).
-2. **Plan.** The plan card (`studio_plan`) lists each piece. A prebuilt piece names its id. A custom piece names its kind and one sentence of its gap, such as "no block scans a barcode".
-3. **Refuse.** The validator refuses a custom piece with no gap sentence. It also refuses a custom piece whose need `studio_find_piece` answered with a prebuilt piece, unless the member chose custom on the card.
+1. **Find.** For each need of the plan, Mira calls `studio_find_piece` (CE-1). It searches what exists: the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`) and the live tool packages that reach the member. The first-party logic modules (B4b, B4c), the templates (K1) and the slots of the core apps (`package_host.md` §8.1) join the search when their rows land.
+2. **Plan.** `studio_plan` takes a `pieces` list beside the manifest. Each piece holds the need, `prebuilt` or `custom`, the id of a prebuilt piece, and the kind and one gap sentence of a custom piece, such as "no block scans a barcode". The plan card shows the list in plain words.
+3. **Refuse.** `studio_plan` refuses a custom piece with no gap sentence. A later row may let the member choose custom over a prebuilt piece on the card. It then names the manifest field and the card control.
 4. **Build.** Prebuilt pieces go into the manifest through the builder tools (G1). Custom pieces go through the engine, by kind.
 
 **The three kinds of custom piece.**
@@ -747,10 +749,9 @@ The engine ships dark. Each gate stays the owner's.
 | Gate | What it unlocks |
 |---|---|
 | `STUDIO_ORGS` (owner, D218) | The Studio routes and the `studio` pack for an org, so CE-1 and CE-6 show |
-| SBX-G10, SBX-G11, SBX-G13, the BH-3 waiver (task 3786), SBX-9 (task 3808) | The sandbox on production, so CE-3, CE-4, CE-5 and CE-7 build and run server code |
-| `tools:<org>` in `MAF_CODING_SCOPE` | The build session for one org, in chat and in Studio |
+| SBX-9 (task 3808), with SBX-G1 (`tools:<org>` in `MAF_CODING_SCOPE` on production), SBX-G6 (the credit price), SBX-G8 (the host list), SBX-G10, SBX-G11 and WS43-G1 to WS43-G5 | The `tools` sandbox on production, so CE-3, CE-4, CE-5 and CE-7 build and run server code. BH-3 (WS43-G1) must be built, not waived: the waiver of task 3786 covers the `compute` rung only (D227.5) |
 | The code right of J7 | Mira writes code pieces for that member, and the member edits files |
-| WS43-G7 | The end of the Copilot half and of the `app_builder` profile, after the parity eval |
+| WS43-G7 | The end of the Copilot `code_task` half after the parity eval. It does not end the `app_builder` profile |
 
 #### 6.6.8 The ladder (D211)
 
@@ -760,15 +761,15 @@ Each rung ends in a demo that the owner uses. Take the lowest open rung first. T
 |---|---|---|---|---|---|
 | 0 | CE-0, this section and D245 | 4790 | None. Docs only | LOW | None |
 | 1 | CE-1, prebuilt first as a check | 4791 | A plan card for "a spares app with a barcode scan screen" lists the prebuilt pieces with their ids, and one custom screen with its gap | STD | None. Dark behind `STUDIO_ORGS` |
-| 2 | CE-2, a custom screen from the kit | 4783, 4784, 4785, 4787 | Mira writes a barcode scan screen that compiles in the browser, draws in the one look and repairs its own compile error | HIGH | lane-stu-af builds it. It reads the pieces of CE-1 |
-| 3 | CE-3, one engine builds a module into a package | 4792 | Mira writes a reorder module, its smoke test passes in the sandbox, and the module shows in the Files branch | HIGH | The `tools` target. gcp-sbx owns the sandbox path |
+| 2 | CE-2, a custom screen from the kit | 4783, 4784, 4785, 4787 | Mira writes a barcode scan screen that compiles in the browser, draws in the one look and repairs its own compile error | HIGH | lane-stu-af builds it. It reads the pieces of CE-1. G16 needs G8 and J7 |
+| 3 | CE-3, one engine builds a module into a package | 4792 | Mira writes a reorder module, its smoke test passes in the sandbox, and the module shows in the Files branch | HIGH | G8 (the draft file store), G17 (revisions), J7 (the code right), the `tools` target. gcp-sbx owns the sandbox path |
 | 4 | CE-4, a module runs as a catalog action | 4793 | A button runs the module, and its proposed writes wait on one card | HIGH | CE-3, the sandbox switch-ons |
 | 5 | CE-5, promote a chat tool into an app | 4794 | A tool built in chat becomes a button of an app, on the same version | STD | CE-4 |
-| 6 | CE-6, an extension of a core app | 4796 | "Add a warranty tab to each CRM company" shows a tab on the CRM record sheet | STD | CE-1, PKG-14c |
+| 6 | CE-6, an extension of a core app | 4796 | "Add a warranty panel to each CRM company" shows a panel on the CRM record sheet | STD | CE-1, PKG-14b (task 2321) |
 | 7 | CE-7, a whole code app | 4797 | An old App Workshop app opens and runs from Studio | STD | CE-3, L1 |
-| 8 | CE-8, the layman review card | 4798 | A member with no code skill reads the change in plain words, sees the tests pass, publishes and undoes | STD | G5, G10, G12 |
+| 8 | CE-8, the layman review card | 4798 | A member with no code skill reads the change in plain words, sees the tests pass, publishes and undoes | STD | CE-3, G5, G10, G12 |
 
-CE-1 and CE-6 need no sandbox, so they can ship first. CE-8 can start beside CE-3, because its card reads the diff that exists today.
+CE-1 needs no sandbox, so it ships first. CE-6 follows when PKG-14b lands. The demos of rungs 3 to 7 run on a dev stack until the owner opens the gates of §6.6.7.
 
 ---
 
