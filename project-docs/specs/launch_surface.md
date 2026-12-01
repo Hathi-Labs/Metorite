@@ -18,7 +18,7 @@ measured that no such route ever existed; the calendar was a *view* inside
 `/tasks`, which makes D54 an extraction rather than a rename.
 
 **BUILT 2026-08-24 on `claude/app-visibility-seat-management-jlvnhl`:**
-LS-1 · LS-2 · LS-3 · LS-4 · LS-5 · LS-6 · LS-7 · LS-8 · LS-9 · LS-10.
+LS-1 · LS-2 · LS-3 · LS-4 · LS-5 · LS-6 · LS-7 · LS-8 (withdrawn 2026-12-01) · LS-9 · LS-10.
 **Open:** LS-11 (OWNER-GATE), and the theme-switch check §10 cannot automate —
 CLAUDE.md §4 / `workbench/control_plane/AGENTS.md`: switch the org to Fluent,
 then Material, then Graphite, and look at Organisation → Seat assignments **and**
