@@ -51,8 +51,18 @@ def resolve_interval(raw: str | int | None) -> int:
     return max(val, _MIN_INTERVAL_SECS)
 
 
+#: The sweep set: every MEMBER account not in a hard error state. An org
+#: number (WS-WB WB-1a, ``whatsapp_bots.md`` §6.2) gets no summary, no
+#: transcription and no embedding of the member inbox. The filter is always
+#: on, with no flag. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+LIVE_ACCOUNTS_SQL = (
+    "SELECT id FROM wa_accounts "
+    "WHERE sync_status <> 'error' AND owner_kind = 'member'"
+)
+
+
 async def _live_account_ids() -> list[str]:
-    """Every account not in a hard error state — the sweep set."""
+    """Every member account not in a hard error state — the sweep set."""
     from gateway.routes.whatsapp.core import _get_db
     # H4: background loop (asyncio.create_task, no request) — deliberately
     # cross-tenant: it enumerates every account so each per-account pass can
@@ -60,7 +70,7 @@ async def _live_account_ids() -> list[str]:
     db = await _get_db()
     try:
         rows = (await db.execute(
-            text("SELECT id FROM wa_accounts WHERE sync_status <> 'error'"),
+            text(LIVE_ACCOUNTS_SQL),
         )).fetchall()
         return [str(r.id) for r in rows]
     finally:

@@ -126,6 +126,11 @@ _JOB_REASON = (
     "A job is an external job of an open run, such as CI or the merge queue. Only a "
     "signed agent reports one, through its hook (SW-116). The chat runs no job."
 )
+#: WS-MCP SW-108b-1.
+_DISPATCH_REASON = (
+    "A dispatch record names a task that an orchestrator gives out from its own open run. "
+    "Only a signed agent records one, through dispatch_task (SW-108b). The chat gives out no task."
+)
 #: WS-SF SF-9.
 _STAGE_TIMES_REASON = (
     "The stage entry times of a project scope feed the flow figures of the Agents map "
@@ -254,11 +259,12 @@ MANIFEST: tuple[Route, ...] = (
     # to done, which a member moves back. A newer run replaces the result. So
     # class B. Dark behind AGENT_TASK_CHECKS_ENABLED. The chat has no tool yet.
     Route("POST", "/projects/tasks/{task_id}/check-result", "report_check", "B"),
-    # WS-MCP SW-18a (agent_coordination.md SW-18a). A person approves the agent
-    # work that waits in review: the task moves to done and the agent run
-    # closes, so class C. A signed agent and a run with no person present get
+    # WS-MCP SW-18a and SW-18b (agent_coordination.md). A person approves the
+    # agent work that waits in review: the task moves to done and the agent
+    # run closes, so class C. SW-18b: the same route asks for changes, which
+    # wakes the agent. A signed agent and a run with no person present get
     # 403, and the pair is off MCP_ROUTES. Dark behind AGENT_REVIEW_ENABLED.
-    # The chat tool waits for the SW-18 follow-up, with one card.
+    # SW-18c (task 4581) builds the chat tool, with one card.
     Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C"),
     Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B"),
     Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B"),
@@ -683,6 +689,7 @@ MANIFEST: tuple[Route, ...] = (
     # SW-116: the jobs of a run. A pair of MCP_WRITE_ROUTES, the route of
     # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
     Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", _JOB_REASON),
+    Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X", _DISPATCH_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).
@@ -725,6 +732,10 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B"),
     Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B"),
     Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B"),
+    # WS-SF SF-4 (task 4310): the Undo of an attach on the Triage rail. The
+    # app can undo it, so class B. The chat undoes it with the
+    # `undo_duplicate` action of `triage_intake`.
+    Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -797,11 +808,12 @@ PLANNED: dict[str, str] = {
     # agent. The chat moves a task through `update_task`.
     "report_check": "WS-MCP SW-23 follow-up, in-product chat parity, after EA-12e",
     # WS-MCP SW-18a (2026-11-11) added the approve of agent work, a person's
-    # act, dark. The chat gets it in the SW-18 follow-up, with one card, and a
-    # refusal of a run with no person present before the card. The setting is
-    # a key of the policy store (`POST /agent-policies`, SW-94), not a route
-    # of this manifest.
-    "approve_agent_work": "WS-MCP SW-18 follow-up, in-product chat parity",
+    # act, dark. SW-18b added the request for changes on the same route. The
+    # chat gets both in SW-18c (task 4581), with one card, and a refusal of a
+    # run with no person present before the card. The setting is a key of the
+    # policy store (`POST /agent-policies`, SW-94), not a route of this
+    # manifest.
+    "approve_agent_work": "WS-MCP SW-18c (task 4581), in-product chat parity",
     # WS-55 EA-6g (2026-10-15) added the archive request and its approval.
     # The chat archives through `archive_task`.
     "request_task_archive": "WS-55, in-product chat parity, after EA-12e",
@@ -1626,11 +1638,12 @@ _CHECK_REPORT_REASON = (
     "The report of a run of a Check (SW-23). An outside agent sends it over MCP "
     "with report_check. The chat has no report tool."
 )
-#: WS-MCP SW-18a. The approve of agent work, a person's act in the app. The
-#: chat gets it in the SW-18 follow-up.
+#: WS-MCP SW-18a and SW-18b. The approve of agent work and the request for
+#: changes, a person's act in the app. The chat gets both in SW-18c.
 _AGENT_REVIEW_REASON = (
-    "The review of agent work (SW-18a), a person's act that ships dark. The chat "
-    "tool comes in the SW-18 follow-up."
+    "The review of agent work (SW-18a, SW-18b): an approve or a request for "
+    "changes, a person's act that ships dark. The chat tool comes in SW-18c "
+    "(task 4581)."
 )
 _STATUS_PLACE_REASON = (
     "create_status and update_status send it when the model passes slot or after, in "
@@ -1668,11 +1681,20 @@ _AGENT_OVERVIEW_REASON = (
     "such section."
 )
 
+_REVIEW_READ_REASON = (
+    "A field of the review-round read (SF-10b, shape=reviews). The chat has no "
+    "review-round tool, and software_factory.md gives the MCP tool to SF-14."
+)
+
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
+    # WS-SF SF-4 (task 4310): the attach of the Triage rail. SF-5 gives it to the chat.
+    ("POST", "/projects/intake/{task_id}/duplicate"): {
+        "attach": "The attach of a report to a known bug on the Triage rail (SF-4). SF-5 (task 4311) gives it to the chat.",
+    },
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
     ("GET", "/projects/agent-work/landing"): {
@@ -1847,10 +1869,15 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "show_quiet": _AGENT_OVERVIEW_REASON,
         "detail": _AGENT_OVERVIEW_REASON,
         "session": _AGENT_OVERVIEW_REASON,
+        "pr": _REVIEW_READ_REASON,
+        "run": _REVIEW_READ_REASON,
+        "days": _REVIEW_READ_REASON,
     },
-    # WS-MCP SW-18a: the approve of agent work. No chat tool sends a field yet.
+    # WS-MCP SW-18a and SW-18b: the approve of agent work and the request for
+    # changes. No chat tool sends a field yet.
     ("POST", "/projects/tasks/{task_id}/agent-review"): {
         "decision": _AGENT_REVIEW_REASON,
+        "comment": _AGENT_REVIEW_REASON,
         "If-Match": _AGENT_REVIEW_REASON,
     },
     # WS-MCP SW-23: the report of a Check. An outside agent sends each field
@@ -2187,6 +2214,7 @@ UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
     "projectsApi.summary": "project_summary",
+    "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
     "projectsApi.createProject": "create_project",
     "projectsApi.patchProject": "update_project",
@@ -2345,6 +2373,7 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.decline": "triage_intake",
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
+    "intakeApi.undoDuplicate": "triage_intake",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
     "export.exportPath": "export_tasks",
 }

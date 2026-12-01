@@ -306,6 +306,26 @@ class TestClaimTaskAtTheEdge:
         sent = await _tool("claim_task", {**_claim_args(), "external_link": ok})
         assert sent["isError"] is False, sent
 
+    async def test_sw108b2_a_replaced_dispatcher_gives_the_fixed_text_with_no_run_id(
+            self, edge):
+        """SW-108b-2 (``agent_coordination.md`` §3.12.10, Q8). The gateway took
+        the dispatcher from a dispatch record. The edge gives its own fixed
+        text, and never the gateway's text or a run id."""
+        boss, sent = str(uuid.uuid4()), str(uuid.uuid4())
+        edge.gateway.answers[("POST", CLAIM_PATH)] = (200, {
+            **edge.gateway.task, "updated_at": V2, "moved": True, "assigned": True,
+            "agent_run_id": None, "warning": f"Run {boss} won over {sent}.",
+            "dispatched_by_dropped": "replaced"})
+        result = await _tool("claim_task", {**_claim_args(), "dispatched_by": sent})
+        assert result["isError"] is False, result
+        out = result["structuredContent"]
+        assert out["warning"] == tools.DISPATCH_TEXTS["replaced"]
+        assert boss not in json.dumps(result) and sent not in out["warning"]
+        assert "dispatch record" in tools._DISPATCHED_BY_INPUT["description"]
+        from gateway.routes.projects import agent_runs as gw
+
+        assert tools.DISPATCH_TEXTS["replaced"] == gw.DISPATCH_DROPS["replaced"]
+
     async def test_a_failed_re_read_gives_the_claim_answer(self, edge):
         edge.gateway.answers[("GET", f"/projects/tasks/{TASK}")] = (503, {})
         result = await _tool("claim_task", _claim_args())
