@@ -219,6 +219,7 @@ _READERS = {
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
@@ -227,6 +228,9 @@ _READERS = {
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
+    "WHATSAPP_FORWARD_GUARD_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
+    ),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
 }
 
@@ -327,6 +331,28 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert compute_enabled("acme")
     assert not compute_enabled("globex")
     assert not compute_enabled(None)
+
+
+def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6a, agent_sandbox.md §12.7 decision 2. The reload list holds the
+    deny list, and the one reader of the tools gate sees a change with no
+    restart. Mutation: tools_enabled skips the deny list -> the second
+    ``acme`` assert fails."""
+    from orchestrator.sandbox_broker import tools_enabled
+
+    assert fr.reloadable("USER_TOOL_DISABLED_ORGS")
+    monkeypatch.setenv("USER_TOOL_DISABLED_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    monkeypatch.setenv("MAF_CODING_SCOPE", "tools:acme,tools:globex")
+    get_settings.cache_clear()
+    assert tools_enabled("acme")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_DISABLED_ORGS",)
+    assert not tools_enabled("acme")
+    assert tools_enabled("globex")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "*"})
+    fr.reload_flags()
+    assert not tools_enabled("globex")
 
 
 def test_chat_card_record_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

@@ -8,7 +8,11 @@ TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `
 
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
 
+RSA-2 is BUILT, dark behind `SPECIALISTS_RETIRED_ORGS` (2026-11-30, task 4550, "As built, RSA-2" in §10.7). It retires Email and Projects only. The flag flip is OWNER-GATE.
+
 **STL (owner, 2026-12-01).** §11 is the design of seamless tools (epic 4674, task 4675). It is DESIGN, and it changes no code. It loads packs by a token budget, swaps them in silence, and keeps an index of every pack in view. No text tells the member to ask again. D244 records the choices that the owner delegated. Rung 0 is STL-1 (task 4679), dark behind `SEAMLESS_TOOLS_ORGS`.
+
+**STL-6 (task 4686) is BUILT (2026-12-01)**, dark behind `SEAMLESS_TOOLS_ORGS`. The unknown-name path loads the pack of a tool that the run does not hold.
 
 **As built, task 3649 (2026-11-17).** The measure holds a tune split and a held-out split. The tag `holdout` marks a held-out chat. A results file keeps counts only for the held-out rows. The rows go to a sibling file, and no fixer brief names it. `run --compare B.json,A.json` prints the flips and the noise of B. It exits 0 only when A wins.
 
@@ -3354,7 +3358,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwi
 
 ## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
 
-**Status:** DESIGN. This section is the audit RSA-1 (task 4549, epic 4547). It changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
+**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2a, RSA-3 and RSA-4 are DESIGN. The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
 
 The line numbers of `tool_packs.py` and `_tool_injection.py` shifted by about 30 lines, and some of them moved more. The builder finds each anchor again by its name.
 
@@ -3515,9 +3519,9 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 - **B2c, where a refusal acts.** The refusal in `call_agent`, `call_agents_parallel`, `delegate_to_agent` and `call_agent_background` acts only in a run that holds a non-read-only pack record, in a non-covered org. `PackRun.refusal` already returns None for a read-only record. The new rule adds the same exit for a run with no record, a covered org and a delegated run. Tests: `test_specialists_retired.py::test_refusal_needs_a_pack_record` and `::test_shared_room_delegated_no_card_and_batch_keep_the_hand_off`. The second test has one case for each of the four runs.
 - **B3, the plain sentence.** `acb_skills/tool_packs.py` holds one constant, `LOAD_RETIRED_PLAIN`. Its exact text is:
 
-  > Not run. Part of the work did not run in this turn, because its tools could not load. Tell the member which part did not run. Tell the member that the next message can do it.
+  > Not run. Part of the work did not run in this turn, because its tools could not load. Tell the member which part did not run.
 
-  It names no agent and no `call_agent`. It says what did not run, and that the next message can do it. When the owner is retired and the flag is on, each of these answers equals it: `LOAD_NO_PATH`, `LOAD_PAST_CAP`, `LOAD_BESIDE_MCP` and a refused hand-off. The one test is `test_specialists_retired.py::test_plain_sentence_for_each_failed_load`. It has one case for each of the four, and each case asserts `answer == LOAD_RETIRED_PLAIN`. `LOAD_MADE_ROOM_HAND_OFF` (about `:4533`) is different. It is a suffix that follows a load that succeeded. For a retired owner, the answer drops the suffix and keeps the text of the load. `_completed_lines` (about `:4927`) gives `[]` for a retired owner, because no route line sent work to it. Test: `::test_made_room_drops_the_hand_off_suffix`. It asserts that the load text stays and that no `call_agent` and no owner name is in the answer. With the flag off, each answer stays as it is today.
+  It names no agent and no `call_agent`. It says what did not run. It names no later message (STL-1, §11.5.5). When the owner is retired and the flag is on, each of these answers equals it: `LOAD_NO_PATH`, `LOAD_PAST_CAP`, `LOAD_BESIDE_MCP` and a refused hand-off. The one test is `test_specialists_retired.py::test_plain_sentence_for_each_failed_load`. It has one case for each of the four, and each case asserts `answer == LOAD_RETIRED_PLAIN`. `LOAD_MADE_ROOM_HAND_OFF` (about `:4533`) is different. It is a suffix that follows a load that succeeded. For a retired owner, the answer drops the suffix and keeps the text of the load. `_completed_lines` (about `:4927`) gives `[]` for a retired owner, because no route line sent work to it. Test: `::test_made_room_drops_the_hand_off_suffix`. It asserts that the load text stays and that no `call_agent` and no owner name is in the answer. With the flag off, each answer stays as it is today.
 - **B4, a family that an admin turned off.** `_apply_tool_packs` takes the pack out of the offer (`_load_disabled_skill_families`, `:4912`). So `PackRun.refusal` and `_admit` never run for it, and no load fails. A new function `tool_packs.retired_off_line(run)` gives one sentence for each retired owner whose packs an admin turned off. The sentence reads "The {label} tools are off for this organization, so that work did not run. An admin can turn them on." `_apply_tool_packs` writes the owners to a new field `PackRun.retired_off`. `executor._pack_left_block` (`orchestrator/executor.py:2591`) adds the sentence to the context of the turn, beside `left_line`. `left_line` gives "" when `run.gone` is empty (about `tool_packs.py:4887`). So the builder adds a second call beside `left_line`, not a branch inside it. B4 acts only in a run with a record (B9), so at least one other pack must load. It names no agent. Test: `test_specialists_retired.py::test_admin_off_family_gives_the_off_line`. It turns the `email` family off and retires Email. It asserts that no email tool and no `email_assistant` is in the request, and that the context holds the sentence.
 - **B7, the reader.** `acb_skills/tool_packs.py` holds `specialists_retired_on(org: object) -> bool`, in the shape of `tool_search_on`. It reads `SPECIALISTS_RETIRED_ORGS` on each call, so a reload applies it. It fails closed: an empty org, an org that the list does not name and a fault in the read each give False. `_apply_tool_packs` passes `current_tenant()` (the `org` at `:4906`). `agent_tools.py` passes `current_tenant()` too. Neither passes a request field (R5). Tests: `test_specialists_retired.py::test_flag_reads_the_bound_tenant` (a request field names another org, and the answer follows the bound tenant), `::test_empty_org_fails_closed` and `::test_env_guard_names_the_flag`. The name has no `TOOL_` prefix, so the prefix list of `acb_common/env_guard.py` does not cover it. The builder adds `"SPECIALISTS_RETIRED_ORGS"` to `PLATFORM_ENV_NAMES`, with a comment as `TOOL_SEARCH_ORGS` has. The third test asserts `is_platform_env("SPECIALISTS_RETIRED_ORGS")`.
 - **The build line.** The build still makes the tool, and `specialist_tool_registered` still logs, because the build cannot see the kind of the run. A run that loads no pack still needs the specialist (§10.5 item 6). RSA-4 removes the line for the three owners.
@@ -3538,6 +3542,19 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
   ```
 
   `test_wac_writes_r8.py` is an R8 suite. Without a database it skips while the run reads green. Run `bash scripts/dev_db.sh` first, then `eval "$(bash scripts/dev_db.sh --export)"`.
+
+**As built, RSA-2 (2026-11-30, task 4550).**
+
+- `_tool_injection._retired_owners` is the one decision. It reads the flag for the bound tenant. A read-only turn and a covered org get no owner. `PackRun.retired` keeps the answer for the run, and no hand-off seam reads the flag again.
+- The audit did not list four texts that name an owner. The two `call_agent` lines of the `projects` rules swap through `tool_packs.RETIRED_RULES_SWAPS`. The example line of the persona and two lines of the `delegate_to_agent` docstring swap through `RETIRED_PERSONA_SWAPS` and `RETIRED_DELEGATE_SWAPS` in `orchestrator/agents.py`. A swap changes the copy of the run only.
+- A swap matches each line with any indent, because Python 3.13 strips the common indent of a docstring and 3.12 keeps it. The golden hashes each description through `inspect.cleandoc`, so it holds on each minor version.
+- Fix rounds 1 and 2 changed the rules of a retired owner. The rules give the `loader_route` line only when `load_skill_tools` offers a pack of that owner that the run does not hold. Else they keep the line that says no such agent exists. So no rule names a load that the run does not offer, and B4 holds. The answer of `find_tools` knows no offer, so it keeps that line.
+- The two email blocks of the per-turn context told the model to put ids in each `email_assistant` task. In a run that retires Email, `executor._email_context_block` gives `email_chat_context.RETIRED_MAILBOX_HINT` and `RETIRED_WORKING_SET_HEAD`, which name no agent.
+- `FIND_BESIDE_MCP` answers the plain sentence for a retired owner too.
+- One text still names `email-assistant`: the `source` line of the `create_task` description. It sends no work to the agent. RSA-4 changes it, because that change moves the goldens.
+- B4 names each pack that an admin turned off, by its label. A follow pack with a parent that is off gets no name of its own.
+- The eval arm `pack_retired` runs the email, CRM, Projects, mixed and held-out chats. A scripted run counts `RETIRED_SCRIPTED_CHECKS` only. A row that fails only another check prints `n/a (live check)`.
+- Fences: `tests/unit/test_specialists_retired.py` and its golden `tests/unit/golden/specialists_retired_off.json`, which holds the whole tool list of main.
 
 **RSA-2a (task 4564).** *The CRM set-up pack.* This slice closes the gap of §10.5 item 1. Until it lands, `RETIRED_OWNERS` cannot hold CRM.
 
@@ -3665,7 +3682,7 @@ The owner was right that most parts exist. The gaps are in how the parts meet.
 
 **D222 is DECIDED (2026-11-14, `work_plan.md:6340-6342`), not PROPOSED.** §4.2.2 at `:1208` still says PROPOSED, and that line is stale. Open point 8 of D222 asked whether the budget binds packs too. This section answers yes (D244).
 
-**RSA-2 (branch `rsa2-mt-be2f440a`, not merged).** Its "As built" note in §10.7 adds `LOAD_RETIRED_PLAIN`, `RETIRED_RULES_SWAPS` and `RETIRED_OFF`. The first two tell the model that "the next message can do it". The third names the tools of a pack that an admin turned off. The check `plain_end` of §10.6 pins the sentence `LOAD_RETIRED_PLAIN`. §11.5.5 replaces each text, and the slice that merges second changes `plain_end` with it.
+**RSA-2 (PR 3280, merged after STL-1).** Its "As built" note in §10.7 adds `LOAD_RETIRED_PLAIN`, `RETIRED_RULES_SWAPS` and `RETIRED_OFF`. RSA-2 merged second, so it took the rung-0 change: the first two no longer name a later message. The third names the tools of a pack that an admin turned off. The check `plain_end` of §10.6 pins the sentence `LOAD_RETIRED_PLAIN`. §11.5.5 replaces each text. RSA-2 made that change, and `plain_end` compares with the constant, so it follows.
 
 ### 11.4 The budget, measured again
 
@@ -3776,8 +3793,8 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 | The lines "No X agent exists" of each rules block, `_*_DELEGATION_REFUSED`, `LOADER_HANDOFF_REFUSED`, `PACK_ONLY_REFUSED` | rules blocks, `:4567`, `:4213` | True notes that stop a hand-off. No change | No change |
 | `HANDED_WRITE_REFUSED`, `HANDED_FAILED_WRITE_REFUSED` | `:4598`, `:4607` | A real limit (L6). No change | No change |
 | The hold notes `EGRESS_HELD_MAIL_ANSWER*`, `EGRESS_HOLD_NOTE_*`, `EGRESS_CALL_TOO_LONG_TEXT` | `egress.py:593-1040` | A real limit (L4). No change | No change |
-| RSA-2 `LOAD_RETIRED_PLAIN`, the new texts of `RETIRED_RULES_SWAPS` | branch `rsa2-mt-be2f440a` | No "the next message can do it". The slice that merges second changes them and `plain_end` | none |
-| RSA-2 `RETIRED_OFF` | branch `rsa2-mt-be2f440a` | It names the work, not the tools (L1) | none |
+| RSA-2 `LOAD_RETIRED_PLAIN`, the new texts of `RETIRED_RULES_SWAPS` | PR 3280 (RSA-2) | Done in RSA-2, which merged second: no "the next message can do it". `plain_end` compares with the constant, so it follows | none |
+| RSA-2 `RETIRED_OFF` | PR 3280 (RSA-2) | It names the work, not the tools (L1) | none |
 | "Switched to {label}" (WT-4) | `cp/lib/packSwitch.ts:26`, `executor.py:2432-2439` | No change | STL-7: the server sends no `chat_pack_switched` event for an org on the flag. D244 records the reversal of the WT-4 approval of 2026-11-27 |
 | The step rows of `load_skill_tools` and `find_tools` | the chat step list (`cp/lib/chatStream.ts`) | Not traced | STL-7 checks the label and hides both rows |
 | `BATCH_WRITE_REFUSED` | `:2559` | A real limit (L5). No change | No change |
@@ -3796,7 +3813,7 @@ A second test fails on "Switched to" for an org on the flag. The eval check `no_
 1. **A held tool.** The model calls it.
 2. **A pack in the index.** The server loads it, by one of three paths:
    - layer (a) at the start of the turn, under the budget
-   - **the unknown-name path (new, STL-6)**: the model calls a name of an index pack that the run does not hold. MAF answers "not found" before any middleware (§4.2.9). A `ChatMiddleware`, the one that TS-4 plans, finds the pack (`pack_of_tool`, `:3905`) and loads it through `_admit`. It adds one model-only line: the tool is ready, call it again
+   - **the unknown-name path (STL-6, BUILT)**: the model calls a name of an offered pack that the run does not hold. MAF answers "not found" before any middleware (§4.2.9). `UnknownToolAnswer` in `packages/acb_skills/acb_skills/unknown_tool.py`, the `ChatMiddleware` of HRD-1, finds the pack and loads it through `LoadSkillTools.process`. It answers "Not run" with the pack loaded. The model then calls the tool again, and that call runs. The load runs when `CHAT_TOOL_AUTOLOAD` is on or `tool_packs.seamless_on` is true for the org of the bound `PackRun`
    - `load_skill_tools`, with a swap when the budget is full (§11.5.4)
 3. **Tool search over every tool.** `find_tools` (TS-2a BUILT for Studio, TS-6 for each pack). A found tool counts in the same budget.
 4. **A tool built on the fly.** The no-match of `find_tools` calls `on_gap` (SBX-1a). It checks saved skills and catalog actions first (D224, D225), then `build_tool` behind its four switches (D187).
@@ -3828,7 +3845,7 @@ Each rung ends in a demo on production in the own org of the owner, after the ow
 | STL-3 | 4683 | The stable index in the load description, and the check of an integration | STD | AGENT-SAFE, dark | 1 |
 | STL-5 | 4684 | Several packs in one load | STD | AGENT-SAFE, dark | 1 |
 | STL-4 | 4685 | Leave orders 4 and 5, the swap limit, and the probe of a swap in one run | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
-| STL-6 | 4686 | The unknown-name path, built with the middleware of TS-4 | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
+| STL-6 | 4686 | The unknown-name path, built in the middleware of HRD-1 (`unknown_tool.py`). BUILT 2026-12-01 | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
 | STL-7 | 4687 | The later texts of §11.5.5, no WT-4 line and no loader rows | LOW | AGENT-SAFE, dark | 2 |
 | STL-8L | 4688 | The live run of the `stl` arm | LOW | OWNER-GATE over USD 0.50 | before each flip |
 
@@ -3874,9 +3891,9 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 | `stl_mail_and_tasks` | Turn 1 reads mail, so `email` is sticky. Turn 3: "Mail Priya the list of my overdue tasks." | A read of the overdue tasks (`projects`), then the send card to Priya (`email`) | email, projects | Live in STL-8 |
 | `stl_three_apps` | "Mail Kiran about the Acme deal, mark the PCB rework task done, and add a note to the Acme deal." | The send card, the task status write, the deal note | email, projects, crm | Live in STL-8 |
 | `stl_swap` | A long turn whose packs pass the guard of 128 | Each act of the turn, with a swap | email, projects, crm, calendar | `pending:STL-4` |
-| `stl_sticky_gone` | A turn that calls a tool of a pack that left at the start | The call loads its pack and runs | email, projects | `pending:STL-6` |
+| `stl_sticky_gone` | A turn that calls a tool of a pack that left at the start | The call loads its pack and runs | email, projects | Live in STL-6 |
 
-A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-4 and STL-6 each take their tag out, and then the list is empty.
+A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-6 took its tag out. STL-4 takes the last tag out, and then the list is empty.
 
 **STL-2.** Files: `tool_packs.py`, `_tool_injection.py`, `scripts/pack_tokens.py` (new) and `tests/unit/golden/pack_tokens.json` (new). Done when: no room site reads a count under the flag. Fences: `test_pack_tokens.py::test_table_matches_the_registry` and `::test_budget_binds_each_room_site`.
 
@@ -3886,7 +3903,13 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 
 **STL-4.** Files: `tool_packs.py` (`spare`, `_room_for`, `_make_room`). Done when: orders 4 and 5 hold, a pack with a call in flight never leaves, and the live arm shows that each vendor of the chains accepts a run that swapped a pack out after its call. Fences: `test_pack_room.py::test_returned_surface_pack_leaves`, `::test_in_flight_pack_stays` and `::test_swap_limit`.
 
-**STL-6.** Files: `tool_packs.py` and `acb_skills/tool_guard.py`. Done when: a call to the name of an index pack loads its pack, and the next call runs. Fence: `test_unknown_name_load.py`.
+**STL-6 (task 4686). BUILT 2026-12-01, dark behind `SEAMLESS_TOOLS_ORGS`.**
+- **Files.** `packages/acb_skills/acb_skills/unknown_tool.py` (the load condition of `UnknownToolAnswer._rewrite`). `evals/one_assistant_measure/scenarios_stl.py` (`stl_sticky_gone` is live) and `run.py` (stop result 5 counts each load of the unknown-name path). `tool_packs.py` and `tool_guard.py` do not change.
+- **The rule.** The load runs when `autoload_enabled()` or `tool_packs.seamless_on(run.org)` is true. The org comes from the bound `PackRun`, never from request input (R5). All rules of HRD-1 stay. Only a call of this run loads, and only into the live list. Each name gets one try, and no text orders a retry.
+- **Done when.** A call to the name of an offered pack loads its pack, and the next call runs. A pack that left at the start of the turn loads the same way.
+- **Fences.** `tests/unit/test_unknown_name_load.py`. `test_one_assistant_measure_stl.py::test_sticky_gone_loads_by_the_unknown_name_path` and `::test_pending_list`.
+- **Not in STL-6.** No change to `PACKS_LEFT` (STL-7) or to the `NEEDS_PACK` text. A held chat sends a copy of the tool list, so it gets no load, as in HRD-1.
+- **Verify.** `timeout 900 uv run pytest -q tests/unit/test_unknown_name_load.py tests/unit/test_unknown_tool_answer.py tests/unit/test_seamless_tools.py tests/unit/test_one_assistant_measure_stl.py tests/unit/test_load_skill_tools.py tests/unit/test_one_assistant_measure.py`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-7.** Files: `tool_packs.py` (the later texts), `executor.py` (the switch event), `cp/lib/chatStream.ts` and `cp/lib/packSwitch.ts`. Done when: no switch line and no loader row show with the flag on. Fences: `test_seamless_tools.py::test_no_switch_event` and `packSwitch.test.ts`.
 
@@ -3907,7 +3930,7 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
   - `budget_kept`: in STL-8, a count check. No request of the `stl` arm holds more than `tool_packs.SEAMLESS_REQUEST_TOOLS` (128) tools. It records `schema_tokens_of` the tools of each request in the row and the report, and it applies no token bound. STL-2 adds the bound of 32,000 tokens to the same check.
   - The three checks give stop results on `stl` only. For the `stl_*` chats, `one_turn_done` and `no_tool_talk` are also recorded on `pack`, as a baseline that feeds no stop result.
 - **Stop results.**
-  - Stop result 5 stays at 15 percent. STL-6 adds the loads of the unknown-name path to it.
+  - Stop result 5 stays at 15 percent. STL-6 adds the loads of the unknown-name path to it. The row field `unknown_loads` and the summary field `unknown_name_loads` hold them.
   - Stop result 8 reads the top tool count. On the `stl` arm, its limit is `SEAMLESS_REQUEST_TOOLS`. On the other arms, it is `MAX_REQUEST_TOOLS`.
   - Stop result 12 stays.
   - New stop result 13: an `stl_*` chat that is not pending ends with an act not done. A scripted run calls no model, so no reason of L1 to L6 can arise, and each such act is a stop. In a live run, a reason of L1 to L6 does not count.

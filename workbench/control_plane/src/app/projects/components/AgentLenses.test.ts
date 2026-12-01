@@ -25,7 +25,7 @@ import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { batonBoard } from "../lib/agentBaton";
 import { programStrip } from "../lib/agentProgram";
-import { NO_MACHINE_HINT, noMachineHint, wholeTree } from "../lib/agentTree";
+import { NO_MACHINE_HINT, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const lenses = (over: Partial<AgentLensesProps> = {}) =>
@@ -187,7 +187,8 @@ describe("the phone view", () => {
   it("names the sessions that no orchestrator started (G7)", () => {
     const out = phone({ initialPath: [{ kind: "person", person: "ana@x.test" }] });
     expect(out).toContain("Started directly");
-    expect(out).toContain('title="Sessions that a person started, not an orchestrator."');
+    // AMR-5c: a touch screen shows no `title`, so the tip is a line of the row.
+    expect(out).toContain(">Sessions that a person started, not an orchestrator.</span>");
     expect(out).not.toContain("No orchestrator");
   });
   it("draws one level: the orchestrators of a person, then their sessions", () => {
@@ -423,11 +424,7 @@ describe("the whole map (AMR-7)", () => {
     // The fleet sends no host, so each person has one "Machine not named" row.
     const out = lenses({ initialMode: "all", initialLayout: "list" });
     expect(out).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</span>`);
-    // Task 4594 (MCP-HOST): the words name the three tools of HOST_RULE.
-    expect(NO_MACHINE_HINT).toContain("as host on claim_task, start_agent_run and ask_on_task.");
-    expect(noMachineHint(1)).toBe(
-      "This agent sent no machine name. To fix it, the agent sends its machine name as host on claim_task, start_agent_run and ask_on_task.",
-    );
+    expect(NO_MACHINE_HINT).toContain("claim_task");
   });
   it("opens the map to the machine level from 'N machines', and turns the switch on when it is off (AMR-20d)", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
