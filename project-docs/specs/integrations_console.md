@@ -1478,7 +1478,7 @@ with a key in it (§3.10.3).
 
 | View | Address | What it shows |
 |---|---|---|
-| Browse | `?view=browse`, home with the flag on | One search over each provider of §3.10.3 and each installed plugin. Pills: All, Apps, MCP servers, APIs, Plugins |
+| Browse | `?view=browse`, home with the flag on | One search over each provider of the connector list (`rows` and `mcp_catalog`) and each installed plugin. Pills: All, Apps, MCP servers, APIs, Plugins |
 | Connected | `?view=connections` | The Connections list of today, unchanged |
 | MCP servers | `?view=mcp` | The org's MCP rows, then the catalog cards. "Custom MCP server" is last |
 | API connections | `?view=apis` | The API cards (the `api:` rows) and the path to add another API |
@@ -1495,10 +1495,12 @@ carries an ask or a connect return opens Connected. Those queries are
 `viewHref` and `homeView` (`lib/views.ts`) take the flag. With the flag on,
 `viewHref("connections")` writes `?view=connections`. Else the rail entry
 Connected opens Browse. The shell job `review-integrations` changes its href to
-`/integrations?view=connections`. Edit
+`/integrations?view=connections`. Inside the console, a link of a row to the
+bare `/integrations` also opens Connected. Edit
 `app_manifests/shell/integrations.json` and run
-`uv run python scripts/gen_shell_manifests.py`. With the flag off, that address
-still opens Connections.
+`uv run python scripts/gen_shell_manifests.py`, and update the two pinned rows
+of `test_shell_manifests.py`. With the flag off, that address still opens
+Connections.
 
 #### 3.10.2 One card for one provider
 
@@ -1507,8 +1509,8 @@ still opens Connections.
   Salesforce shows "Connect by MCP (the chat can use it)" and "Connect by API".
 - The search matches the name, the aliases and the one line. "sfdc" and "sales
   force" find Salesforce.
-- A card matches an `mcp` row when the server name of the row equals the entry
-  `id` or the `name` of a variant. It matches an API row through `connector`.
+- A card matches an `mcp` row when the server name of the row is a server name
+  of one of its variants (§3.10.3). It matches an API row through `connector`.
 - An `oauth` or `oauth_own_app` card reads Connected only when its row has
   `acts_as`. A `key` card reads Connected only after a Test that passed on this
   page. A row in `needs_reconnect` reads "Needs reconnect". Any other matched
@@ -1539,6 +1541,7 @@ readers.
 | `connector` | The id of the `rows` entry of the same provider, or empty |
 | `signin` | `oauth` (the server registers the client), `oauth_own_app` (your company makes an app and pastes its ID and secret) or `key` (a header key) |
 | `variants` | A list of `{id, label, url}`. The first one is the default |
+| Server name | The first variant fills in the `id`. Each other variant fills in `<id>-<variant id>`. Each name passes the MCP name rule |
 | `header` | `{name, hint}`, for `key` only |
 | `note` | One sentence on what the customer turns on first, or empty |
 | `docs_url` | The vendor page that names the URL |
