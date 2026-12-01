@@ -762,8 +762,13 @@ def _never_caches(fn):
 
 
 def _turn_off_the_structlog_cache() -> None:
-    import structlog
-    import structlog._config as structlog_config
+    try:
+        import structlog
+        import structlog._config as structlog_config
+    except ImportError:
+        # A minimal env has no structlog: the Windows job of the Tally bridge
+        # installs the bridge and pytest only. No logger to cache, so no patch.
+        return
 
     if not getattr(structlog.configure, "_acb_never_caches", False):
         # Both names: `configure_once` calls the one in structlog._config.

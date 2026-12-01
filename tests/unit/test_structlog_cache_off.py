@@ -40,3 +40,39 @@ def test_a_logger_used_before_a_second_configure_still_reaches_the_capture() -> 
         assert [e["event"] for e in logs] == ["civ4e2.seen"]
     finally:
         _restore(saved)
+
+
+_IMPORT_WITHOUT = r"""
+import importlib.abc, importlib.util, sys
+BLOCKED = ("structlog", "sqlalchemy")
+class _Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in BLOCKED:
+            raise ImportError(f"{name} is blocked: a minimal env has no such package")
+        return None
+for name in [m for m in sys.modules if m.split(".")[0] in BLOCKED]:
+    del sys.modules[name]
+sys.meta_path.insert(0, _Block())
+spec = importlib.util.spec_from_file_location("conftest_minimal_env", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print("imported")
+"""
+
+
+def test_the_conftest_imports_in_an_env_with_no_structlog_and_no_sqlalchemy() -> None:
+    """The Windows job of the Tally bridge installs the bridge and pytest only,
+    and it loads tests/conftest.py. The structlog patch, the id check and the
+    worker databases must need neither package at import (CIV-4e-2)."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    conftest = Path(__file__).resolve().parents[1] / "conftest.py"
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_XDIST_WORKER"}
+    out = subprocess.run([sys.executable, "-c", _IMPORT_WITHOUT, str(conftest)],
+                         env=env, capture_output=True, text=True, encoding="utf-8",
+                         timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip().endswith("imported"), out.stdout

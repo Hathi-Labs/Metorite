@@ -715,6 +715,36 @@ serial FULL run 46448390047, and of the xdist run 46475024647 (head
   (`shmem`) and the four largest processes (`top`).
 - `test_r8_files_build_their_schema.py` reads the tree, so it is a scanner. It
   is in the `safety` list of `tests/fences.json`.
+- The structlog patch of `tests/conftest.py` skips when structlog is missing.
+  The Windows job of the Tally bridge installs the bridge and pytest only, and
+  it failed to load the conftest. `test_structlog_cache_off.py` imports the
+  conftest with structlog and sqlalchemy blocked.
+- `test_web_fetch_guard.py` measured one pause of 153 ms against its bound of
+  150 ms. The worst-case read now takes the best of three tries, as
+  `test_web_readers.py` does. The bound stays 150 ms. A read that stops the
+  loop stops it on each try. Rule C of `test_no_new_clock_flakes.py` refuses
+  a single try of `_longest_gap`. That file is a process fence, so it warns in
+  build.
+- Not chosen: `--dist loadgroup` runs each test with no group alone, so it
+  breaks the file order that `loadfile` keeps. A serial pass would add a second
+  pytest start to each shard.
+
+**The measurement of run 46541257528 (head `b681e8294e`).**
+
+| Shard | Serial | xdist | Gain |
+|---|---|---|---|
+| 1 | 40.1 min | 16.8 min | 2.4x |
+| 2 | 26.3 min | 10.1 min | 2.6x |
+| 3 | 31.7 min | 14.0 min | 2.3x |
+| 4 | 23.2 min | 13.3 min | 1.7x |
+| 5 | 27.2 min | 11.8 min | 2.3x |
+| 6 | 31.8 min | 18.0 min | 1.8x |
+| 7 | 25.1 min | 9.8 min | 2.6x |
+| 8 | 18.0 min | 13.5 min, one red test | 1.3x |
+
+The eight shards take 223.4 min serial and 107.3 min under xdist, a gain of
+2.1x. The slowest shard falls from 40.1 min to 18.0 min, a gain of 2.2x. The
+target of about 3x is not met.
 
 **Fences.** `tests/unit/test_xdist_worker_databases.py` (R8, in the `must_run`
 list), `tests/unit/test_collection_ids_are_stable.py`,
