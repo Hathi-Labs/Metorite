@@ -1243,11 +1243,12 @@ def _sized_writer(dw, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(semantic_model, "save_draft", _save)
 
 
-def _write(dw, body: dict[str, Any]) -> profiler.Profile:
+def _write(dw, body: dict[str, Any], *, again: bool = False) -> profiler.Profile:
     import asyncio
 
     reads = SimpleNamespace(calls=1, left_out=0)
-    return asyncio.run(profiler._write(ORG, CID, body, "ab" * 32, reads, PAYER))
+    return asyncio.run(profiler._write(ORG, CID, body, "ab" * 32, reads, PAYER,
+                                       again=again))
 
 
 def test_ai_items_over_the_cap_save_the_code_draft(dw, monkeypatch) -> None:
@@ -1265,6 +1266,22 @@ def test_ai_items_over_the_cap_save_the_code_draft(dw, monkeypatch) -> None:
     assert 1 <= len(dw.decides) <= pd.REQUESTS_CAP and out.requests == len(dw.decides)
     [saved] = dw.saved
     assert saved["body"]["ai"] == {} and saved["body"]["code"] == body["code"]
+
+
+def test_an_ask_again_whose_ai_items_pass_the_cap_writes_no_row(dw, monkeypatch) -> None:
+    """§10.10: an ``again`` ask that ends ``ai_dropped`` has no ``ai`` item,
+    so it ends ``same`` and writes no row. The base row is code only.
+    Mutation: test the answer of the decide step and not the body to write,
+    and the run saves a second code row."""
+    _sized_writer(dw, monkeypatch)
+    body = _big_code_body(semantic_model.BODY_BYTES_MAX - 700)
+    _seed(dw, "ab" * 32, made_by="code")
+    dw.script = {"purpose": _answer("invoice")}
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAME and out.base == "draft"
+    assert out.decide == profiler.AI_DROPPED
+    assert out.requests == len(dw.decides) >= 1
+    assert dw.saved == [] and len(dw.rows) == 1
 
 
 def test_a_code_body_over_the_cap_asks_nothing(dw, monkeypatch) -> None:
@@ -1390,6 +1407,37 @@ def test_again_on_a_new_shape_runs_as_before(dw) -> None:
     dw.script = {"purpose": _answer("invoice")}
     out = _again(dw)
     assert out.outcome == profiler.SAVED and out.base is None and out.requests == 1
+
+
+def test_again_on_a_new_shape_with_no_ai_item_still_saves_the_code_row(dw) -> None:
+    """The rule "no ``ai`` item writes no row" is for an ask about a saved
+    row only. On a new shape, the code draft is saved, so the next plain run
+    asks nothing. Mutation: end ``same`` on ``again`` with no ``ai`` item,
+    and no row exists, so the next run asks and spends again."""
+    dw.tools = [_tool("invoices")]
+    first = _again(dw)
+    assert first.outcome == profiler.SAVED and first.base is None
+    assert first.requests == 1 and first.decide == "done"
+    assert [r.made_by for r in dw.rows] == ["code"] and len(dw.saved) == 1
+    second = _run(dw)
+    assert second.outcome == profiler.SAME and second.requests == 0
+    assert len(dw.decides) == 1 and len(dw.rows) == 1
+
+
+def test_again_reads_the_mode_of_its_own_org(dw, monkeypatch) -> None:
+    """``mode_of`` binds the org of the run. The list names that org only, so
+    a mode read under another tenant, or under none, gives ``off``. Mutation:
+    bind another org in ``mode_of``, and the run asks nothing."""
+    from gateway.connections import profiler_decide
+
+    dw.tools = [_tool("invoices")]
+    assert _run(dw).outcome == profiler.SAVED and dw.rows[-1].made_by == "code"
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", ORG, raising=False)
+    assert profiler_decide.mode_of(ORG) == "on"
+    assert profiler_decide.mode_of(str(uuid.uuid4())) == "off"
+    dw.script = {"purpose": _answer("invoice")}
+    out = _again(dw)
+    assert out.outcome == profiler.SAVED and out.requests == 1 and out.version == 2
 
 
 def test_the_profiler_reads_no_approved_version() -> None:

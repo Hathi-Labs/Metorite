@@ -2292,6 +2292,10 @@ a run and 40 an org and day.
 - A run that asks and saves no row spends again at its next start of any
   kind. Two causes are a refused model call after the decide step and a
   fault of the handler.
+- An ask in `shadow` saves a code row. An admin press in `on` then asks the
+  same shape again.
+- A first run whose decide step ends with an error and no `ai` item saves a
+  code row. An admin press asks that shape again.
 
 **Done when (each check is a test that can fail).**
 
@@ -2311,10 +2315,11 @@ SEM-13e-1: B1 to B5.
 - **B3 (R8, as the app role).** `read_shape` gives the highest row of the
   hash. It gives None for another hash, another connection, another org and
   the flag off. Mutations: drop the hash, the connection or the flag check,
-  and its case fails. Drop the policy, as `test_3` of the file does, and the
-  case of another org fails. Under FORCE RLS a drop of the `_BOUND_ORG` filter
-  keeps that case green, so a source case in `test_semantic_shape_only.py`
-  fences the filter. Mutation: drop it from a statement of a read.
+  and its case fails. Drop the policy, and the first write of org A fails,
+  because FORCE RLS with no policy denies each row. A drop of the `_BOUND_ORG`
+  filter keeps the case of another org green, so a source case in
+  `test_semantic_shape_only.py` fences the filter. Mutation: drop it from a
+  statement of a read.
 - **B4.** `test_semantic_shape_only.py`: only `profiler.py` calls `read_shape`,
   and from SEM-13e-2 `read_row` (D-SEM-11). SEM-16 edits this fence if it needs a read.
   Mutation: call a read from another module, and the source case fails.
@@ -2922,7 +2927,7 @@ names the mutation that must turn it red.
   the old draft and the archived row fail.
 - B2 (R8): prefer the approved row, and `read_shape` gives the approved row.
 - B3 (R8): drop the hash, the connection or the flag check of a read, and its
-  case fails. Drop the policy, and the case of another org fails. Drop
+  case fails. Drop the policy, and the first write of org A fails. Drop
   `_BOUND_ORG` from a statement of a read, and the source case of
   `test_semantic_shape_only.py` fails.
 - B4: call `read_shape` or `read_row` from another module, and the source case
