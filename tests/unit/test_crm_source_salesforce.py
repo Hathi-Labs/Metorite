@@ -744,7 +744,11 @@ async def test_a_cursor_off_its_shape_sends_no_query(org: Org, cursor: SourceCur
     assert org.queries() == []
 
 
-@pytest.mark.parametrize("bad", ["001' OR Name != '", "001", "001000000000000000000", "00 1"])
+@pytest.mark.parametrize("bad", [
+    "001' OR Name != '", "001", "001000000000000000000", "00 1",
+    # A quote inside a text of the right length.
+    "001000000000'OR", "001000000000000'OR",
+])
 async def test_an_id_off_its_shape_sends_nothing(org: Org, bad: str) -> None:
     org.add("Account", std_fields(), rows_at("001", [T1]))
     src = source()
@@ -780,6 +784,9 @@ async def test_list_by_ids_finds_a_row_by_its_15_character_id(org: Org) -> None:
     assert len(full) == 18
     got = await source().list_by_ids("Account", [full[:15], full])
     assert [r.ext_id for r in got] == [full]
+    # The short form alone: no dedupe runs, so the read maps it to the row.
+    alone = await source().list_by_ids("Account", [full[:15]])
+    assert [r.ext_id for r in alone] == [full]
 
 
 @pytest.mark.parametrize("bad", OFF_SHAPE)
