@@ -2216,9 +2216,11 @@ def _reply_state(e: dict[str, Any]) -> str:
     if e.get("answered_later"):
         return "you replied after this"
     status = str(e.get("reply_status") or "")
-    if status == "AWAITING" and str(e.get("folder") or "").lower() != "sent":
-        # An inbound mail with no later reply of the member is not awaiting
-        # them, whatever the stored status says (task 4678, side note).
+    sent = str(e.get("folder") or "").lower() == "sent"
+    # AWAITING is true only of a mail that the member sent. On an inbound
+    # mail with no later reply it is a wrong label (task 4678, side note).
+    # NEEDS_REPLY is never true of a mail that the member sent.
+    if (status == "AWAITING" and not sent) or (status == "NEEDS_REPLY" and sent):
         return ""
     return _REPLY_STATE_WORDS.get(status, "")
 
@@ -2253,7 +2255,7 @@ async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
         lines.append(
             f"• id={e.get('id')}{acct}{_link_field(e.get('id'), e.get('subject'))} | "
             f"{frm.get('name') or frm.get('email')}: {e.get('subject', '(no subject)')}"
-            + (f" ({state})" if state else "")
+            + (f" [{state}]" if state else "")
         )
     if line := page_line(total, start, len(emails)):
         lines.append(line)
@@ -2912,11 +2914,13 @@ async def get_important_emails(account_id: str | None = None, days: int = 30,
 
 def _important_reason(e: dict[str, Any]) -> str:
     """The reason of one ``/email/priority`` row, with the thread state
-    (EMR-1, F2). The route already says "needs reply", so only the other
-    states are added."""
+    (EMR-1, F2)."""
     reason = str(e.get("reason") or "recent")
     status = str(e.get("reply_status") or "")
-    if status and status != "NEEDS_REPLY" and status in _REPLY_STATE_WORDS:
+    # Each row of the route is an inbound mail. AWAITING on an inbound mail
+    # can be a wrong label (task 4678, side note), so this list never says
+    # "awaiting their reply". "needs reply" is in the reason already.
+    if status in ("DONE", "FYI"):
         return f"{reason}; {_REPLY_STATE_WORDS[status]}"
     return reason
 

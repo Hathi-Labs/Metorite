@@ -212,6 +212,6 @@ async def test_r8_find_priority_urgent_omits_the_answered_mail(world, monkeypatc
     monkeypatch.setattr(agents, "_get", _get)
     out = await agents.find_priority(account_id=w.box, kind="urgent")
     assert "leave request" not in out, out
-    assert "Invoice due ASAP" in out and "(needs reply)" in out, out
+    assert "Invoice due ASAP" in out and "[needs reply]" in out, out
     audit = next(line for line in out.splitlines() if "Deadline for the audit" in line)
     assert "awaiting" not in audit, audit

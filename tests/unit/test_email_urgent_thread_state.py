@@ -51,7 +51,7 @@ def test_find_urgent_asks_for_open_mail_and_marks_the_state(monkeypatch) -> None
     monkeypatch.setattr(agents, "_get", fake_get)
     out = asyncio.run(agents.find_priority(account_id="a1", kind="urgent"))
     assert seen[0]["unanswered"] == "true"
-    assert "Invoice due ASAP (needs reply)" in out
+    assert "Invoice due ASAP [needs reply]" in out
     # An inbound mail with no later reply is never "awaiting their reply".
     audit = next(line for line in out.splitlines() if "audit" in line)
     assert "awaiting" not in audit
@@ -65,6 +65,7 @@ def test_a_mail_line_says_that_the_member_replied() -> None:
     assert agents._reply_state(
         _row("m", "s", reply_status="AWAITING", folder="sent")) == "awaiting their reply"
     assert agents._reply_state(_row("m", "s")) == ""
+    assert agents._reply_state(_row("m", "s", reply_status="NEEDS_REPLY", folder="sent")) == ""
 
 
 def test_query_inbox_lines_show_the_state(monkeypatch) -> None:
@@ -83,6 +84,8 @@ def test_the_important_list_prints_the_reply_status(monkeypatch) -> None:
         assert path == "/email/priority"
         return {"emails": [
             {"message_id": "m1", "subject": "Quote", "from": "Asha",
+             "reason": "unread", "reply_status": "DONE"},
+            {"message_id": "m3", "subject": "Audit", "from": "Ravi",
              "reason": "unread", "reply_status": "AWAITING"},
             {"message_id": "m2", "subject": "Board order", "from": "Priya",
              "reason": "needs reply, unread", "reply_status": "NEEDS_REPLY"},
@@ -90,7 +93,9 @@ def test_the_important_list_prints_the_reply_status(monkeypatch) -> None:
 
     monkeypatch.setattr(agents, "_get", fake_get)
     out = asyncio.run(agents._important_one("a1"))
-    assert "Quote — (unread; awaiting their reply)" in out, out
+    assert "Quote — (unread; done)" in out, out
+    # Each row is inbound, so AWAITING may be a wrong label: no "awaiting".
+    assert "Audit — (unread)" in out, out
     # "needs reply" is in the reason already, and it is not said twice.
     assert "Board order — (needs reply, unread)" in out, out
 
