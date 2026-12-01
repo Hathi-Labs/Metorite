@@ -129,6 +129,11 @@ _EXEMPT = {
     # the guard of its route. The registry of the Undo functions hides
     # those calls from this scan, so `test_crm_change_history.py` holds them.
     "change_log.py",
+    # WS-OPS OPM-1b: the catalog product. A create writes a Studio record of
+    # the system package `crm` through `objects_store`, and no `crm_*` table.
+    # No sync mirrors a product, so the route works in each mode. The
+    # raw-write fence below does not read this list either.
+    "products.py",
 }
 
 
