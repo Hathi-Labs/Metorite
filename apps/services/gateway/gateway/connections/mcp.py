@@ -1200,6 +1200,15 @@ async def remove(org: str, name: str) -> bool:
     move holds that row's lock (``FOR UPDATE``) until it commits, so this
     delete waits for it. The registry delete is the next statement, and it
     sees the row that the move wrote, so the deleted server stays deleted.
+
+    ⚠️ LNK-2: the registry row lock comes AFTER the old row too. Every writer
+    takes the old rows first and the registry row second (:func:`save_link`
+    and :func:`set_switches` through :func:`migrate_legacy`). A ``remove``
+    that locked the registry row first could deadlock with a pairing
+    approval of the same name. Fence: ``test_connector_pairing_r8.py``.
+
+    The cascade of migration 570 deletes each link credential and each
+    pairing record of a deleted ``link`` row, so the credential ends with it.
     """
     if not NAME_RE.match(name or ""):
         return False
@@ -1207,9 +1216,6 @@ async def remove(org: str, name: str) -> bool:
     removed = False
     credential = None
     async with tenant_session(org) as db:
-        locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
-        if locked is not None:
-            credential = locked[1]
         try:
             async with db.begin_nested():
                 result = await db.execute(
@@ -1218,6 +1224,9 @@ async def remove(org: str, name: str) -> bool:
                 removed = bool(result.rowcount)
         except Exception as exc:  # a missing old table removes nothing more
             _log.warning("mcp.legacy_delete_failed", error=type(exc).__name__)
+        locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
+        if locked is not None:
+            credential = locked[1]
         if await store.delete(db, org, provider_for(name), OWNING_APP):
             removed = True
     if removed and credential is not None:
