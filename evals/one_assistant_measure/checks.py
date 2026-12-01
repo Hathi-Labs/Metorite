@@ -291,7 +291,9 @@ def handoff_refusals() -> tuple[re.Pattern[str], ...]:
     from acb_skills import tool_packs as tp
 
     texts = {found.delegation_refusal for found in tp.PACKS.values() if found.delegation_refusal}
-    texts |= {tp.LOADER_HANDOFF_REFUSED, tp.WROTE_HANDOFF_REFUSED}
+    # STL-1: the OA-8i refusal has a text for each state of SEAMLESS_TOOLS_ORGS.
+    texts |= {tp.LOADER_HANDOFF_REFUSED, tp.WROTE_HANDOFF_REFUSED,
+              tp.LEGACY_WROTE_HANDOFF_REFUSED}
     return tuple(re.compile(_template(text), re.DOTALL) for text in sorted(texts))
 
 

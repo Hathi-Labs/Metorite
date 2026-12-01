@@ -54,6 +54,7 @@ import functools
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -83,6 +84,7 @@ __all__ = [
     "PACK_RUN_KEY",
     "PACK_SLUG_ATTR",
     "PACK_SWITCH_EVENT",
+    "SEAMLESS_REQUEST_TOOLS",
     "SURFACE",
     "SURFACE_MAX",
     "Choice",
@@ -114,6 +116,7 @@ __all__ = [
     "owner_scope",
     "owner_tools",
     "pack",
+    "pack_cap",
     "pack_of_tool",
     "pack_only_refusal",
     "pack_switch_label",
@@ -123,9 +126,12 @@ __all__ = [
     "packs_on",
     "persona_for",
     "plan_loader",
+    "room_rule_on",
     "rules_for",
+    "seamless_on",
     "surface_scope",
     "surfaces",
+    "tool_cap",
     "with_resume_pack",
 ]
 
@@ -2586,6 +2592,37 @@ def tool_search_on(org: object) -> bool:
     return ALL in orgs or org_id in orgs
 
 
+def seamless_on(org: object) -> bool:
+    """True when seamless tools are on for organization *org*. THE one reader
+    of ``SEAMLESS_TOOLS_ORGS`` (STL-1, ``one_assistant_context.md`` §11, D244).
+
+    With it on, the count of packs never binds, the tool guard of a request
+    is :data:`SEAMLESS_REQUEST_TOOLS`, the room rule of RX-1 acts without
+    ``HELD_CARD_WRITES_ORGS``, the cap loop of :func:`choose` keeps G1, and
+    the loader offers each allowed pack. With it off, each path counts as
+    before.
+
+    It reads the setting on each call, so a SIGHUP reload applies a change
+    (``docs/flag_reload.md``). It fails closed: an empty list, an empty
+    *org*, an org that the list does not name and a fault in the settings
+    read each give False. The caller passes the bound tenant of the run,
+    never a value from request input (R5). Any value other than empty on a
+    box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
+    ``tests/unit/test_seamless_tools.py``.
+    """
+    org_id = str(org or "").strip().lower()
+    if not org_id:
+        return False
+    try:
+        from acb_common import get_settings
+
+        orgs = _entries(getattr(get_settings(), "seamless_tools_orgs", ""))
+    except Exception:  # never widen the tools after a fault
+        _log.warning("tool_packs.seamless_flag_read_failed")
+        return False
+    return ALL in orgs or org_id in orgs
+
+
 # ── G2: the read packs of a WhatsApp turn (chat_reach.md, task 3494) ────────
 #
 # A WhatsApp turn shows no card (D115), so it holds no write tool of a pack.
@@ -2718,6 +2755,35 @@ PACKS_KEY = "tool_packs"
 MAX_PACKS = 3
 #: The most tools in one request. OA-5 measured 110 tools at 51 of 54 turns.
 MAX_REQUEST_TOOLS = 110
+#: STL-1 (D244). The tool guard of a request with :func:`seamless_on`. It
+#: guards accuracy, not cost: the four largest packs that a turn may need
+#: and the base make 157 tools (``one_assistant_context.md`` §11.4).
+SEAMLESS_REQUEST_TOOLS = 160
+#: STL-1. The pack cap with :func:`seamless_on`: no count of packs binds.
+NO_PACK_CAP = sys.maxsize
+
+
+def pack_cap(seamless: bool) -> int:
+    """The most packs in one request: :data:`MAX_PACKS`, or no cap with
+    seamless tools on (STL-1). THE one reader of :data:`MAX_PACKS` for a cap.
+    The caller passes :func:`seamless_on` of the bound tenant."""
+    return NO_PACK_CAP if seamless else MAX_PACKS
+
+
+def tool_cap(seamless: bool) -> int:
+    """The most tools in one request: :data:`MAX_REQUEST_TOOLS`, or
+    :data:`SEAMLESS_REQUEST_TOOLS` with seamless tools on (STL-1). THE one
+    reader of :data:`MAX_REQUEST_TOOLS` for a cap."""
+    return SEAMLESS_REQUEST_TOOLS if seamless else MAX_REQUEST_TOOLS
+
+
+def room_rule_on(org: object) -> bool:
+    """True when the room rule of RX-1 acts for *org*: ``HELD_CARD_WRITES_ORGS``
+    names it, or seamless tools are on (STL-1, §11.5.4). The room only: the
+    held writes of D169 keep their own switch."""
+    from acb_skills.egress import held_card_writes_on
+
+    return bool(held_card_writes_on(org)) or seamless_on(org)
 #: OA-8f. The floor tools that the orchestrator gives up while
 #: ``ORCHESTRATOR_FLOOR_TRIM`` is on. Each had no call in seven days of
 #: production use, and the email and Projects agents opt out of most of them.
@@ -3037,11 +3103,11 @@ class PackRun:
            outranks a match of a word. A pack of the surface or of a
            reference stays.
 
-        With the org off (``egress.held_card_writes_on``), no pack leaves. A
-        pack that a loaded skill needs (:attr:`needs`) never leaves."""
-        from acb_skills.egress import held_card_writes_on
-
-        if not held_card_writes_on(self.org):
+        With the org off (``egress.held_card_writes_on``), no pack leaves.
+        STL-1: seamless tools on (:func:`seamless_on`) turn the room rule on
+        too (:func:`room_rule_on`). A pack that a loaded skill needs
+        (:attr:`needs`) never leaves."""
+        if not room_rule_on(self.org):
             return ()
         now = self.holds()
 
@@ -3127,12 +3193,15 @@ class PackRun:
         name = str(agent_name or "")
         if name in self.replaced:
             return None
+        # STL-1 (§11.5.5): with seamless tools on, the text sends the model to
+        # a load, never to a later message of the member.
+        text = WROTE_HANDOFF_REFUSED if seamless_on(self.org) else LEGACY_WROTE_HANDOFF_REFUSED
         tool = self.wrote.get(name)
         if tool and name not in self.handed:
-            return WROTE_HANDOFF_REFUSED.format(tool=tool)
+            return text.format(tool=tool)
         after = self.wrote_after.get(name)
         if starts and after:
-            return WROTE_HANDOFF_REFUSED.format(tool=after)
+            return text.format(tool=after)
         return None
 
     def handoff_starts(self, agent_name: str, run_id: str = "") -> None:
@@ -3370,7 +3439,7 @@ def _leave_order(
     turn: PackTurn, room_rule: bool,
 ) -> Callable[[Sticky], tuple[bool, int, tuple[int, int]]]:
     """The key of the order in which sticky packs leave (RX-1). With
-    *room_rule* on (``HELD_CARD_WRITES_ORGS``), a sticky pack that the member
+    *room_rule* on (:func:`room_rule_on`), a sticky pack that the member
     named in this turn leaves after each other sticky pack. Then the least
     recently used one leaves first. The cap and the step-aside both use it."""
 
@@ -3419,7 +3488,7 @@ def _step_aside(
     allow: frozenset[str], total: Callable[[Sequence[str]], int],
     stays: Mapping[str, int], key: Callable[[Sticky], Any], words: str = "",
     named: frozenset[str] = frozenset(), fresh: frozenset[str] = frozenset(),
-    spare: Mapping[str, int] | None = None,
+    spare: Mapping[str, int] | None = None, seamless: bool = False,
 ) -> list[str]:
     """The packs that step aside so that the loader reaches their owner, in order.
 
@@ -3461,14 +3530,16 @@ def _step_aside(
 
     :func:`choose` calls it after the cap, on the packs that the cap left.
     *total* gives the tools of a request, and *stays* the specialist tools of
-    each owner in the base.
+    each owner in the base. STL-1: *seamless* gives the caps of
+    :func:`pack_cap` and :func:`tool_cap`, to the plan too.
     """
     room = dict(spare or {})
 
     def _reached(slugs: Sequence[str], owner: str, *, with_spare: bool = False) -> bool:
         free = {s: n for s, n in room.items() if s in slugs} if with_spare else None
         plan = plan_loader(allow, slugs, current=total(slugs),
-                           removable={owner: stays.get(owner, 0)}, spare=free)
+                           removable={owner: stays.get(owner, 0)}, spare=free,
+                           seamless=seamless)
         return owner in plan.via_loader
 
     current = list(order)
@@ -3494,8 +3565,8 @@ def _step_aside(
             trial.remove(victim)
             gone.append(victim)
         reached = _reached(trial, owner) or _reached(trial, owner, with_spare=True)
-        if (gone and reached and len(trial) <= MAX_PACKS
-                and total(trial) <= MAX_REQUEST_TOOLS):
+        if (gone and reached and len(trial) <= pack_cap(seamless)
+                and total(trial) <= tool_cap(seamless)):
             current = trial
             out.extend(gone)
     return out
@@ -3524,6 +3595,45 @@ def _main_order_victim(
         return cores[0]
     rest = [s for s in mine if s not in fresh]
     return rest[-1] if rest else ""
+
+
+def _new_pack_victim(order: Sequence[str], layers: Mapping[str, str], words: str) -> str:
+    """The new pack (not sticky) of *order* that the cap moves out first.
+
+    Task 1573: the open app is only a hint. A pack that came in by the
+    surface alone leaves before a pack that the member's words asked for.
+    Else the last pack that replaces its owner's specialist leaves, so the
+    specialist covers its tools. Else the last pack leaves."""
+    hinted = [slug for slug in order if layers.get(slug) == "surface"
+              and matched_layer(slug, words) is None]
+    replacing = [slug for slug in order if _replaces_specialist(slug)]
+    if hinted and len(hinted) < len(order):
+        return hinted[-1]
+    return replacing[-1] if replacing and len(order) > 1 else order[-1]
+
+
+def _g1_victim(
+    order: Sequence[str], olds: Sequence[Sticky], layers: Mapping[str, str],
+    turn: PackTurn, key: Callable[[Sticky], Any],
+) -> str:
+    """STL-1, G1 (``one_assistant_context.md`` §11.5.4). The pack that the cap
+    of :func:`choose` moves out next, with seamless tools on.
+
+    1. A sticky pack that this turn does not name, the least recently used
+       first.
+    2. A new pack, by the rule of :func:`_new_pack_victim` (task 1573).
+    3. A sticky pack that this turn names, the least recently used first.
+
+    In classes 1 and 3, a twin follow pack that ties with its parent leaves
+    first (:func:`_follower_first`)."""
+    unnamed = [entry for entry in olds if _asked_now(turn, entry.slug) is None]
+    if unnamed:
+        return _follower_first(min(unnamed, key=key), unnamed, key).slug
+    held = {entry.slug for entry in olds}
+    news = [slug for slug in order if slug not in held]
+    if news:
+        return _new_pack_victim(news, layers, turn.words)
+    return _follower_first(min(olds, key=key), olds, key).slug
 
 
 def choose(
@@ -3583,9 +3693,18 @@ def choose(
 
     TOF-1b: *skill_packs* maps the slug of a skill to the code packs that it
     brings (``skill_packs.pack_needs``). It reads no flag.
+
+    STL-1 (D244): with :func:`seamless_on` for the org of *turn*, no count of
+    packs binds, the tool guard is :data:`SEAMLESS_REQUEST_TOOLS`, the room
+    rule acts (:func:`room_rule_on`), and step 4 keeps the order G1
+    (:func:`_g1_victim`). With it off, each step is as above.
     """
     allow = frozenset(allowed) & frozenset(
         slug for slug in PACKS if is_pack(slug) and _tool_count(slug) <= MAX_PACK_TOOLS)
+    # STL-1: the caps and the room rule of the bound tenant (R5).
+    seamless = seamless_on(turn.org)
+    packs_max, tools_max = pack_cap(seamless), tool_cap(seamless)
+    room_rule = room_rule_on(turn.org)
     now = turn.turn
     evicted: list[str] = []
     live: list[Sticky] = []
@@ -3631,40 +3750,36 @@ def choose(
         found = pack(slug)
         core = found.replaces_core if found is not None else ""
         if not (core and core in order and core not in sticky and slug not in sticky
-                and _total(order) > MAX_REQUEST_TOOLS):
+                and _total(order) > tools_max):
             continue
         # Fix round 2 (P2): drop the core pack only when the order WITHOUT it
         # fits both caps. Else keep it, and the cap loop skips the specific
         # pack as before (a mixed email turn keeps email and the core pack).
         rest = [s for s in order if s != core]
-        if (len(rest) <= MAX_PACKS
-                and _total(rest) <= MAX_REQUEST_TOOLS):
+        if (len(rest) <= packs_max
+                and _total(rest) <= tools_max):
             order.remove(core)
             layers.pop(core, None)
             skipped.append(core)
 
     def _over() -> bool:
-        return len(order) > MAX_PACKS or _total(order) > MAX_REQUEST_TOOLS
+        return len(order) > packs_max or _total(order) > tools_max
 
-    from acb_skills.egress import held_card_writes_on
-
-    _sticky_key = _leave_order(turn, held_card_writes_on(turn.org))
+    _sticky_key = _leave_order(turn, room_rule)
     while order and _over():
         olds = [sticky[slug] for slug in order if slug in sticky]
-        if olds:
+        if seamless:
+            # STL-1, G1 (§11.5.4): an unnamed sticky pack, then a new pack, then
+            # a sticky pack that this turn names. A named pack never leaves for
+            # a pack of the words (D169 item 8).
+            victim = _g1_victim(order, olds, layers, turn, _sticky_key)
+            (evicted if victim in sticky else skipped).append(victim)
+        elif olds:
             # TS-1b: a follow pack that ties with its parent leaves first.
             victim = _follower_first(min(olds, key=_sticky_key), olds, _sticky_key).slug
             evicted.append(victim)
         else:
-            # Task 1573: the open app is only a hint. A pack that came in by
-            # the surface alone leaves before a pack the member's words asked for.
-            hinted = [slug for slug in order if layers.get(slug) == "surface"
-                      and matched_layer(slug, turn.words) is None]
-            replacing = [slug for slug in order if _replaces_specialist(slug)]
-            if hinted and len(hinted) < len(order):
-                victim = hinted[-1]
-            else:
-                victim = replacing[-1] if replacing and len(order) > 1 else order[-1]
+            victim = _new_pack_victim(order, layers, turn.words)
             skipped.append(victim)
         order.remove(victim)
         layers.pop(victim, None)
@@ -3677,12 +3792,11 @@ def choose(
     # amended, option A).
     fresh = frozenset(entry.slug for entry in live if now - entry.used <= 1)
     named = frozenset(slug for slug in order if _asked_now(turn, slug) is not None)
-    room_rule = held_card_writes_on(turn.org)
     spare = {slug: _tool_count(slug) for slug in order if room_rule and (
         (slug in sticky and slug not in named) or layers.get(slug) == "words")}
     for victim in _step_aside(order, layers, sticky, allow=allow, total=_total,
                               stays=stays, key=_sticky_key, words=turn.words,
-                              named=named, fresh=fresh, spare=spare):
+                              named=named, fresh=fresh, spare=spare, seamless=seamless):
         order.remove(victim)
         layers.pop(victim, None)
         (evicted if victim in sticky else skipped).append(victim)
@@ -3692,7 +3806,7 @@ def choose(
     # puts it back when the run then holds none of its tools.
     skills, skills_skipped, brought, refused = _skills_of(
         turn, order=order, allow=allow, total=_total, skill_packs=skill_packs,
-        stays=stays, spare=spare)
+        stays=stays, spare=spare, seamless=seamless)
     layers.update(dict.fromkeys(brought, "skill"))
     order.extend(brought)
     first = {slug: sticky[slug].first if slug in sticky else (now, place)
@@ -3758,6 +3872,7 @@ def _skills_of(
     total: Callable[[Sequence[str]], int],
     skill_packs: Mapping[str, Sequence[str]] | None = None,
     stays: Mapping[str, int] | None = None, spare: Mapping[str, int] | None = None,
+    seamless: bool = False,
 ) -> tuple[tuple[Any, ...], tuple[str, ...], tuple[str, ...],
            tuple[tuple[Any, str, tuple[str, ...]], ...]]:
     """The skill packs of *turn* that fit after the code packs of *order*
@@ -3784,7 +3899,8 @@ def _skills_of(
     places, and *total* of the packs stays at or below
     :data:`MAX_REQUEST_TOOLS`. Else it is refused with "pack_cap". *total*
     is the count of ``choose``, which takes out the specialist tools that
-    the packs replace. A refused skill is not in the second part.
+    the packs replace. A refused skill is not in the second part. STL-1:
+    *seamless* gives the caps of :func:`pack_cap` and :func:`tool_cap`.
 
     The reach (TOF-1b review, P1): the packs of a skill never make the loader
     lose an owner of :data:`SPECIALIST_STAYS_UNTIL_REACHED`. When
@@ -3805,7 +3921,7 @@ def _skills_of(
         free = {s: n for s, n in free_by.items() if s in packs and s not in needed}
         return any(owner in plan_loader(allow, [*packs, *places], current=total(packs),
                                         removable={owner: stays_by.get(owner, 0)},
-                                        spare=pick).via_loader
+                                        spare=pick, seamless=seamless).via_loader
                    for pick in (None, free))
 
     def _loses_reach(held: Sequence[str], missing: Sequence[str], fit: Sequence[Any],
@@ -3837,15 +3953,15 @@ def _skills_of(
         missing = tuple(dict.fromkeys(
             str(p) for p in needs.get(slug, ()) if str(p) not in held))
         if not missing:
-            if len(held) + len(fit) < MAX_PACKS and not (
+            if len(held) + len(fit) < pack_cap(seamless) and not (
                     brought and _loses_reach(held, (), fit, slug)):
                 fit.append(found)
             else:
                 skipped.append(slug)
         elif any(p not in allow for p in missing):
             refused.append((found, "pack_off", missing))
-        elif (len(held) + len(missing) + len(fit) + 1 <= MAX_PACKS
-              and total([*held, *missing]) <= MAX_REQUEST_TOOLS
+        elif (len(held) + len(missing) + len(fit) + 1 <= pack_cap(seamless)
+              and total([*held, *missing]) <= tool_cap(seamless)
               and not _loses_reach(held, missing, fit, slug)):
             held.extend(missing)
             brought.extend(missing)
@@ -4550,6 +4666,14 @@ LOAD_PAST_CAP = (
     "\"{slug}\". If spawn_subagents is not in your tools, hand the task to "
     "{owner}, or answer with the tools that you hold."
 )
+#: STL-1 (§11.5.5). :data:`LOAD_PAST_CAP` with seamless tools on: no count of
+#: packs, and no "the tools that you hold".
+LOAD_PAST_CAP_SEAMLESS = (
+    "Not loaded. The {label} tools do not fit in this request: a request "
+    "holds at most {tools} tools. Give that work to a sub-agent: call "
+    "spawn_subagents with a job that names the pack \"{slug}\". If "
+    "spawn_subagents is not in your tools, hand the task to {owner}."
+)
 #: A pack of an owner that reads stranger text never joins a run that holds
 #: a tool of a registry MCP server (``_inject_mcp_servers``, OA-7b).
 LOAD_BESIDE_MCP = (
@@ -4586,8 +4710,11 @@ LOAD_MADE_ROOM_HAND_OFF = (
     " To finish that work, call call_agent with agent_name \"{owner}\" and "
     "that part of the task. That hand-off is open now."
 )
-#: Task 1747. Added when the hand-off to an owner stays refused.
-LOAD_MADE_ROOM_TELL = (
+#: Task 1747. Added when the hand-off to an owner stays refused. STL-1: the
+#: text of an org off ``SEAMLESS_TOOLS_ORGS`` only. With the flag on no text
+#: follows, because the loader offers the pack again. It goes when the flag
+#: retires (§11.5.5).
+LEGACY_LOAD_MADE_ROOM_TELL = (
     " Do not call those tools in this turn. Tell the member which part of the "
     "work did not run, and that the next message can do it."
 )
@@ -4601,7 +4728,8 @@ PACKS_LEFT_LOAD = (
     " Before you call one of their tools, call load_skill_tools with the pack "
     "that holds it: {slugs}."
 )
-#: Task 1747. Added for the packs that left and that no load offers.
+#: Task 1747. Added for the packs that left and that no load offers. STL-1:
+#: not used with seamless tools on (:func:`left_line`).
 PACKS_LEFT_OFF = " Do not call the {labels} tools in this turn."
 #: OA-7i. The answer to a hand-off to an owner whose packs the loader reaches
 #: in this run (:func:`plan_loader`). It names the packs that the run does not
@@ -4622,12 +4750,32 @@ LOAD_NO_PATH = (
     "spawn_subagents is in your tools, you may call it with a job that names "
     "the pack \"{slug}\"."
 )
+#: STL-1 (§11.5.5). :data:`LOAD_NO_PATH` with seamless tools on, with no "the
+#: tools that you hold".
+LOAD_NO_PATH_SEAMLESS = (
+    "Not loaded. The {label} tools do not fit in this request. Hand the "
+    "{label} work to {owner}: call call_agent with agent_name \"{owner}\" and "
+    "the task. That hand-off is open now. If spawn_subagents is in your tools, "
+    "you may call it with a job that names the pack \"{slug}\"."
+)
 #: OA-8i. The answer to a hand-off to an owner after this run called a write
 #: tool of a pack of that owner. OA-8e run 4 (``mix_task_from_mail``): the
 #: one assistant made a task with its own tool, then handed the same task to
 #: the specialist, which made it again. Like the other refusals, it names no
-#: other assistant.
+#: other assistant. STL-1 (§11.5.5): the text with seamless tools on. Its
+#: last sentence sends the model to a load, not to a later message.
 WROTE_HANDOFF_REFUSED = (
+    "Not run. In this turn you already did this work with your own tool "
+    "{tool}. A hand-off would do it a second time. Tell the member the result "
+    "of {tool}. If its card did not go ahead, tell the member that "
+    "nothing changed, and follow the next step in the text of the tool. If the member also asked for "
+    "work that your tools cannot do, call load_skill_tools with the pack "
+    "that does the rest."
+)
+#: STL-1. The text of :data:`WROTE_HANDOFF_REFUSED` for an org off
+#: ``SEAMLESS_TOOLS_ORGS``, byte for byte as before. It goes when the flag
+#: retires.
+LEGACY_WROTE_HANDOFF_REFUSED = (
     "Not run. In this turn you already did this work with your own tool "
     "{tool}. A hand-off would do it a second time. Tell the member the result "
     "of {tool}. If its card did not go ahead, tell the member that "
@@ -4734,6 +4882,7 @@ def plan_loader(
     mcp: bool = False,
     available: Callable[[str], bool] | None = None,
     spare: Mapping[str, int] | None = None,
+    seamless: bool = False,
 ) -> LoaderPlan:
     """THE one reachability rule of the loader in a run (OA-7i, §4.2.8).
 
@@ -4783,16 +4932,23 @@ def plan_loader(
     :data:`REACH_NOT_WORK` never counts (CAL-3). Each of its
     packs stays on offer, so a load that does not fit fails on the cap in
     ``_admit`` and opens the hand-off (``via_failed``, :data:`LOAD_NO_PATH`).
+
+    STL-1 (D244): with *seamless* (:func:`seamless_on` of the bound tenant)
+    no count of packs binds, and the tool guard is
+    :data:`SEAMLESS_REQUEST_TOOLS`. The offer then holds each allowed pack
+    that the owner test lets through, also one that does not fit now. A load
+    that does not fit takes the room path of ``_admit``, else its refusal.
     """
     held_set = frozenset(held)
     cut = dict(removable or {})
     freed = sum((spare or {}).values())
-    pool = () if len(held_set) >= MAX_PACKS else loadable(allow, held_set)
+    pool = () if len(held_set) >= pack_cap(seamless) else loadable(allow, held_set)
     # RX-1: a spare pack frees a place at the pack cap too.
     wide = pool or (loadable(allow, held_set) if spare else ())
+    cap = tool_cap(seamless)
 
     def _fits(slug: str, discount: int) -> bool:
-        return current - discount + _tool_count(slug) <= MAX_REQUEST_TOOLS
+        return current - discount + _tool_count(slug) <= cap
 
     via: set[str] = set()
     by_load: set[str] = set()
@@ -4839,7 +4995,8 @@ def plan_loader(
                 and owner in SPECIALIST_STAYS_UNTIL_REACHED | PACK_ONLY_OWNERS
                 and not holds_owner and not available(str(owner))):
             continue
-        if owner in by_load or _fits(slug, freed + (cut.get(str(owner), 0) if owner in via else 0)):
+        if (seamless or owner in by_load
+                or _fits(slug, freed + (cut.get(str(owner), 0) if owner in via else 0))):
             offered.append(slug)
     return LoaderPlan(offered=tuple(offered), via_loader=frozenset(via))
 
@@ -4930,8 +5087,10 @@ def made_room_line(run: PackRun, leaving: Sequence[str]) -> str:
                 line += LOAD_MADE_ROOM_HAND_OFF.format(owner=owner)
             else:
                 shut = True
-        if shut or not owners:
-            line += LOAD_MADE_ROOM_TELL
+        # STL-1: with seamless tools on, the loader offers the pack again, so
+        # no text sends the model to a later message (§11.5.5).
+        if (shut or not owners) and not seamless_on(run.org):
+            line += LEGACY_LOAD_MADE_ROOM_TELL
         parts.append(line)
     return "\n\n".join(parts)
 
@@ -4943,7 +5102,8 @@ def left_line(run: Any) -> str:
     It names the packs, as :data:`LOAD_MADE_ROOM` does after a load. For each
     pack that ``load_skill_tools`` offers, it tells the model to load the
     pack before it calls a tool of it. For each other pack, it tells the
-    model not to call its tools in this turn. *run* is the record of the run
+    model not to call its tools in this turn, but not with seamless tools on
+    (STL-1, :data:`PACKS_LEFT_OFF` goes). *run* is the record of the run
     (:data:`PACKS_KEY`). A delegated run holds no record, so it gets no line.
     """
     if not isinstance(run, PackRun) or not run.gone:
@@ -4953,7 +5113,9 @@ def left_line(run: Any) -> str:
     off = [slug for slug in run.gone if slug not in run.gone_offered]
     if load:
         line += PACKS_LEFT_LOAD.format(slugs=", ".join(load))
-    if off:
+    # STL-1 (§11.5.5): with seamless tools on, the loader offers each allowed
+    # pack, so no line tells the model to keep off a pack in this turn.
+    if off and not seamless_on(run.org):
         line += PACKS_LEFT_OFF.format(labels=", ".join(_label(slug) for slug in off))
     return line
 
@@ -4967,11 +5129,23 @@ def _pack_argument(arguments: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _no_path(found: Pack, run: PackRun | None) -> str:
+    """:data:`LOAD_NO_PATH` for *found*, or its text with seamless tools on
+    for the org of *run* (STL-1, §11.5.5)."""
+    on = run is not None and seamless_on(run.org)
+    text = LOAD_NO_PATH_SEAMLESS if on else LOAD_NO_PATH
+    return text.format(label=_label(found.slug), slug=found.slug, owner=found.owner)
+
+
 def _past_cap(found: Pack, run: PackRun | None = None) -> str:
     if run is not None and found.owner in run.via_loader:
-        return LOAD_NO_PATH.format(label=_label(found.slug), slug=found.slug, owner=found.owner)
+        return _no_path(found, run)
+    if run is not None and seamless_on(run.org):
+        return LOAD_PAST_CAP_SEAMLESS.format(
+            label=_label(found.slug), tools=tool_cap(True), slug=found.slug,
+            owner=found.owner)
     return LOAD_PAST_CAP.format(
-        label=_label(found.slug), packs=MAX_PACKS, tools=MAX_REQUEST_TOOLS,
+        label=_label(found.slug), packs=pack_cap(False), tools=tool_cap(False),
         slug=found.slug, owner=found.owner,
     )
 
@@ -5028,16 +5202,15 @@ def _refused_detail(
 ) -> None:
     """Task 3616 S1: why a cap refused a load. ONE line, slugs and counts only:
     no tool argument, no member text and no tool description. It changes no
-    answer and no :class:`PackRun` field."""
-    from acb_skills.egress import held_card_writes_on
-
+    answer and no :class:`PackRun` field. STL-1: the room rule and the cap
+    follow seamless tools (:func:`room_rule_on`, :func:`tool_cap`)."""
     try:
-        room_rule = bool(held_card_writes_on(run.org))
+        room_rule = room_rule_on(run.org)
     except Exception:
         room_rule = False
     _log.info(
         "tool_packs.load_refused_detail", pack=slug[:40], reason=reason,
-        live_tools=len(live), adding=adding, cap=MAX_REQUEST_TOOLS,
+        live_tools=len(live), adding=adding, cap=tool_cap(seamless_on(run.org)),
         packs=list(run.holds()), spare=list(spare), ran=sorted(run.ran),
         noted=sorted(run.noted), room_rule=room_rule, layer=layer)
 
@@ -5054,11 +5227,14 @@ def _room_for(
     fits both caps, in order, or None when no such set exists (RX-1).
 
     WS-STU F3, review fix P1: each skill pack of the run takes a place of
-    :data:`MAX_PACKS` too, as in :func:`_skills_of`."""
+    :data:`MAX_PACKS` too, as in :func:`_skills_of`. STL-1: the caps of the
+    org of *run* (:func:`pack_cap`, :func:`tool_cap`)."""
+    seamless = seamless_on(run.org)
+    packs_max, tools_max = pack_cap(seamless), tool_cap(seamless)
     packs, tools = len(run.holds()) + len(run.skills), len(live)
     gone: list[str] = []
     rest = list(spare)
-    while packs >= MAX_PACKS or tools + adding > MAX_REQUEST_TOOLS:
+    while packs >= packs_max or tools + adding > tools_max:
         if not rest:
             return None
         slug = rest.pop(0)
@@ -5173,8 +5349,7 @@ class LoadSkillTools(FunctionMiddleware):
         admitted = await self._admit_pack(found, ctx, live, run, extra_live, spare, layer)
         if isinstance(admitted, str) and found.owner in run.via_loader:
             run.via_failed.add(found.owner)
-            return LOAD_NO_PATH.format(
-                label=_label(found.slug), slug=found.slug, owner=found.owner)
+            return _no_path(found, run)
         return admitted
 
     async def _admit_pack(
@@ -5336,7 +5511,7 @@ class LoadSkillTools(FunctionMiddleware):
                          error=type(exc).__name__)
             if found.owner in run.via_loader:
                 run.via_failed.add(found.owner)
-                return LOAD_NO_PATH.format(label=_label(slug), slug=slug, owner=found.owner)
+                return _no_path(found, run)
             return LOAD_UNAVAILABLE.format(label=_label(slug))
         run.add(slug, held)
         answer = LOADED.format(label=_label(slug), count=len(tools), rules=rules)
@@ -5820,6 +5995,8 @@ class FindTools(FunctionMiddleware):
         from acb_skills.egress import _from_mcp
 
         picked = [name for name in ranked if name in got.made]
+        # STL-1: the tool guard of the org of this run (:func:`tool_cap`).
+        cap = tool_cap(seamless_on(getattr(self.record, "org", "")))
         base = self._measure([item for item in live if not _from_mcp(item)]) + self.rule_tokens
         cost = {name: self._measure([got.made[name]]) for name in picked}
         why = ""
@@ -5827,8 +6004,8 @@ class FindTools(FunctionMiddleware):
             slugs = {self.candidates.tools[name] for name in picked}
             total = (base + sum(cost[name] for name in picked)
                      + sum(_text_tokens(got.texts[slug]) for slug in slugs))
-            if len(live) + len(picked) > MAX_REQUEST_TOOLS:
-                why = FIND_PAST_CAP.format(tools=MAX_REQUEST_TOOLS)
+            if len(live) + len(picked) > cap:
+                why = FIND_PAST_CAP.format(tools=cap)
             elif total > FIND_SCHEMA_TOKENS:
                 why = FIND_PAST_BUDGET.format(budget=FIND_SCHEMA_TOKENS)
             else:
