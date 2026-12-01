@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. After CE-1 and PKG-14b (task 2321), the slots of the CRM recor
 
 ## What
 
-**Extensions of a core app** (§6.6.3, D245.4, `package_host.md` §8). `studio_find_piece` lists the slots of the core apps. The plan card shows a slot piece with its host page. The engine writes the slot and field parts of the manifest only through the builder tools
+**Extensions of a core app** (§6.6.3, D245.4, `package_host.md` §8). `studio_describe` (part `pieces`) lists the slots of the core apps. The plan card shows a slot piece with its host page. The engine writes the slot and field parts of the manifest only through the builder tools
 
 ## Done when
 

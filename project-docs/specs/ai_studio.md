@@ -694,7 +694,7 @@ The session builds in `pkg/` as it does today, with the five files of a tool. It
 
 The engine uses what Metorite already has. It writes code only for the gap. This is a check that the tools run, not only a line in a prompt.
 
-1. **Find.** For each need of the plan, Mira calls `studio_find_piece` (CE-1). It searches what exists. That is the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`) and the live tool packages of the member. Later rows add the first-party logic modules (B4b, B4c), the templates (K1) and the core app slots (`package_host.md` §8.1).
+1. **Find.** Mira calls `studio_describe` for each need of the plan, with the part `pieces` (CE-1). It is a mode of a core tool, not a new tool, because the core `studio` pack holds 10 tools (WS-67 TS-1b). It searches what exists. That is the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`) and the live tool packages of the member. Later rows add the first-party logic modules (B4b, B4c), the templates (K1) and the core app slots (`package_host.md` §8.1).
 2. **Plan.** `studio_plan` takes a `pieces` list beside the manifest. Each piece holds the need and the word `prebuilt` or `custom`. A prebuilt piece holds its id. A custom piece holds its kind and one gap sentence, such as "no block scans a barcode". The plan card shows the list in plain words.
 3. **Refuse.** `studio_plan` refuses a custom piece with no gap sentence. A later row may let the member choose custom over a prebuilt piece on the card. It then names the manifest field and the card control.
 4. **Build.** Prebuilt pieces go into the manifest through the builder tools (G1). Custom pieces go through the engine, by kind.
@@ -731,7 +731,7 @@ The IDE that carries this loop gets a first-principles review on task 4795 (STU-
 #### 6.6.5 The loop
 
 ```text
-need ─► find (studio_find_piece) ─► plan card (pieces, gaps) ─► member approves
+need ─► find (studio_describe, pieces) ─► plan card (pieces, gaps) ─► member approves
      ─► build: prebuilt through the builder tools, custom through the engine
      ─► preview ─► tests run (G10) ─► repair (max rounds of the build session)
      ─► review card (plain words, manifest diff, file diff folded) ─► publish
