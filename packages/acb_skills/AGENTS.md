@@ -323,6 +323,7 @@ not write a second copy of that seam. A bare test file name is under
    - `handoff.head_task` is the ONE call of every delegation site. `chat_constraints_enabled` is the one reader of `CHAT_CONSTRAINTS`.
    - A keep stores only whole sentences that the member typed in this turn. Never use `member_message` for it. A drop needs the member's approval on a card.
    - HRD-12a: each item is `{kind, text}` in memory, of kind `limit` or `decision`. The store is expand only. `_stored` writes a limit as a plain string and a decision as `{kind, text}`. So an old reader loses only the decisions. `clean` is the ONE reader of both store shapes. `handoff.DECISIONS_LINE` is the ONE line before the decisions, in the block and in the task head. It says that a decision is not a request.
+   - WB-45: `handoff.FOREIGN_TURNS` is the ONE mark of a turn of `messages` that another person wrote. A route sets it from its own record, and `member_turns` skips each turn that it names. Never guess a foreign turn from its text. Fence: `test_wa_forward_path.py` (`wb45-foreign-turns`).
    - Fences: `test_chat_constraints.py`, `test_handoff_words.py`.
 5n-a1. chat_focus.py -- the email or the Projects task that the chat read or acted on last (HRD-11a, spec `chat_failure_modes.md` §4.5 E1). Dark behind `CHAT_FOCUS_ORGS`, and `focus_on` is the one reader.
    - `FOCUS_TOOLS` is the ONE closed table of `tool -> (kind, id argument)`. Its email rows are `email_chat_context._EMAIL_ID_TOOLS`. A list read is not in it. A tool sets the item only in a call of its own owner (`OWNERS`).
