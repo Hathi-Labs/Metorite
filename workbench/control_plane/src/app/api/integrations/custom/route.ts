@@ -8,6 +8,8 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
+import { writeFailureText } from "@/app/integrations/lib/honest";
+import { describeFailure } from "@/lib/apiError";
 
 export const dynamic = "force-dynamic";
 
@@ -21,13 +23,15 @@ export async function GET(_req: NextRequest): Promise<NextResponse> {
     });
     if (res.ok) return NextResponse.json(await res.json());
     const text = await res.text().catch(() => "");
+    // Task 4624: the raw gateway body never reaches the member.
     return NextResponse.json(
-      { error: `Gateway ${res.status}: ${text}` },
+      { error: writeFailureText(res.status, text) },
       { status: res.status }
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: `Gateway unreachable: ${msg}` }, { status: 502 });
+    // The cause stays in the server log. The member reads what to do.
+    console.warn("integrations.gateway_unreachable", err instanceof Error ? err.name : "unknown");
+    return NextResponse.json({ error: describeFailure(502) }, { status: 502 });
   }
 }
 
@@ -50,12 +54,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     });
     if (res.ok) return NextResponse.json(await res.json());
     const text = await res.text().catch(() => "");
+    // Task 4624: the raw gateway body never reaches the member.
     return NextResponse.json(
-      { error: `Gateway ${res.status}: ${text}` },
+      { error: writeFailureText(res.status, text) },
       { status: res.status }
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: `Gateway unreachable: ${msg}` }, { status: 502 });
+    // The cause stays in the server log. The member reads what to do.
+    console.warn("integrations.gateway_unreachable", err instanceof Error ? err.name : "unknown");
+    return NextResponse.json({ error: describeFailure(502) }, { status: 502 });
   }
 }

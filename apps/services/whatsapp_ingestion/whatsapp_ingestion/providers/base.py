@@ -22,6 +22,9 @@ class WhatsAppContact:
     wa_id: str
     phone_number: str = ""
     name: str = ""
+    #: Meta's business-scoped user id (``contacts[].user_id``), or "". A
+    #: contact that shows no phone number carries only this (WS-WB WB-1b).
+    provider_user_id: str = ""
 
 
 @dataclass
@@ -125,6 +128,13 @@ class BaseWhatsAppProvider(ABC):
     The Cloud API and the whatsmeow bridge both implement it; keeping the ABC
     means the gateway send/media paths never import a concrete provider directly.
     """
+
+    #: What a number on this driver can do (WS-WB WB-1c, ``whatsapp_bots.md``
+    #: §5). Words: ``templates``, ``interactive``, ``groups``, ``coexistence``.
+    #: Empty by default. ``groups`` and ``coexistence`` are facts of one
+    #: number, and no column holds them yet, so no driver names them. The org
+    #: send function refuses a group chat when the set lacks ``groups``.
+    capabilities: frozenset[str] = frozenset()
 
     def __init__(self, credentials: dict[str, Any]):
         self.credentials = credentials

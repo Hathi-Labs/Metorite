@@ -81,8 +81,10 @@ function packagePaths(): Map<string, string[]> {
  * and `restore` (PKG-10e) belong to the owner of the private install. A viewer gets `install: null`
  * or 404, so the end-date bar draws nothing for a viewer. `connections` (WS-STU I8a) reads the
  * connections of the owner's draft. A viewer gets 404, so the IDE draws no Connect line for a viewer.
+ * `install/consent` and `install` (J6b-2) need `_require_owned` and `studio:publish`. `InstallConsent`
+ * draws only under `controls.owner`, so a viewer sees no consent screen.
  */
-const OWNER_ROUTES = /^\/(draft\?|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections)/;
+const OWNER_ROUTES = /^\/(draft\?|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
 
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {

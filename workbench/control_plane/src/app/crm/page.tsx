@@ -108,6 +108,7 @@ import { chipsFor } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
 import {
+  clearFilters,
   isFiltered,
   moduleScope,
   resolveBareLink,
@@ -1033,7 +1034,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 view={view}
                 onChange={go}
                 owners={owners}
-                search={!boardOn || view.tab === "deals"}
+                search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
                 mirror={ctx.mode === "mirror"}
@@ -1123,8 +1124,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 setCameFrom({ param, lane: lane?.status.id ?? null });
                 openInCard(openRecord(view, param, id));
               }}
-              // The deals board pages a lane; the leads board reads by list.
-              onMore={view.tab === "deals" ? (id) => void store.loadLaneMore(id) : undefined}
+              onMore={(id) => void store.loadLaneMore(id)}
               moreLane={store.moreLane}
               failed={store.error !== null}
             />
@@ -1216,6 +1216,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 // CRM-Q17b item 4 (and CRM-Q20-2 item 5): an empty list says
                 // why. "Nothing matches this view." is for a filter only.
                 emptyNote={emptyLineOf(listEntity)}
+                filtered={isFiltered(view)}
+                onClearFilters={() => go(clearFilters(view))}
+                onNew={mayCreate ? () => setCreating(listEntity) : undefined}
                 sort={view.sort}
                 direction={view.dir}
                 onSort={(key) => go(applySort(view, key))}

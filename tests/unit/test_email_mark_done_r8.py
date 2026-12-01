@@ -96,7 +96,17 @@ from tests.unit.test_read_tool_paging_r8 import (  # noqa: F401
 pytestmark = _DB_GATE
 
 THEM = "buyer@acme.example"
-NOW = datetime.now(UTC)
+#: The test's 'now'. A fixture pins it when the test starts, never at import:
+#: CI runs a file up to 30 minutes after import (the clock-flake fence,
+#: #951). The code under test reads SQL now() and has no _now() seam, so a
+#: fixed instant cannot work. A pin at run time keeps the import gap out.
+NOW: datetime
+
+
+@pytest.fixture(autouse=True)
+def _pin_now() -> None:
+    global NOW
+    NOW = datetime.now(UTC)
 
 
 # ── seeding and reading ──────────────────────────────────────────────────────

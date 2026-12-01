@@ -84,6 +84,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(integrations, "tenant_session", _session)
     monkeypatch.setattr(store, "get", _get)
     monkeypatch.setattr(integrations, "_db_query", _no_custom)
+    monkeypatch.setattr(integrations, "_custom_api_sql", _no_custom)
     monkeypatch.setattr(key_store, "get_key_store", lambda: _FakeKeys())
     return {"rows": rows, "sessions": sessions}
 
