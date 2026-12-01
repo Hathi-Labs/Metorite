@@ -1156,6 +1156,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               view={view}
               onChange={go}
               selectedId={view.moduleRecord?.id ?? null}
+              otherCardOpen={Boolean(view.record)}
               onOpen={(id) => {
                 setCameFrom(null);
                 openInCard(openModuleRecord(view, view.module!, id));
@@ -1243,6 +1244,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 direction={view.dir}
                 onSort={(key) => go(applySort(view, key))}
                 selectedId={view.record?.id ?? null}
+                otherCardOpen={Boolean(view.moduleRecord)}
                 onOpen={(id) => {
                   // `j` and `k` walk the rows of this list (CRM-X4 item 5).
                   setCameFrom({ param: PARAM_FOR[listEntity], lane: null });

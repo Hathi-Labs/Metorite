@@ -275,6 +275,8 @@ TOOL_SOURCES: tuple[str, ...] = (
     "packages/acb_skills/acb_skills/notes_write_tools.py",
     # Task 4345: the seven meeting writes of the notes pack, each after one card.
     "packages/acb_skills/acb_skills/notes_meeting_write_tools.py",
+    # Task 4645: the create, the delete and the two action decisions of the notes pack.
+    "packages/acb_skills/acb_skills/notes_meeting_lifecycle_tools.py",
     # Task 3970: the agent registry tools send the Agent Registry and office routes.
     "packages/acb_skills/acb_skills/agent_registry_tools.py",
     "packages/acb_skills/acb_skills/profile_tools.py",
@@ -472,6 +474,11 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "PUT /api/notes/meetings/{}/note": "notes_set_meeting_note",
     "PUT /api/notes/meetings/{}/scratch": "notes_set_meeting_scratch",
     "PUT /api/notes/meetings/{}/speakers": "notes_name_meeting_speakers",
+    # Task 4645 (P-4e3): create and delete one meeting of the member, and approve or reject one action item, each after one card. Each route checks the owner and binds the tenant.
+    "POST /api/notes/meetings": "notes_create_meeting",
+    "DELETE /api/notes/meetings/{}": "notes_delete_meeting",
+    "POST /api/notes/actions/{}/approve": "notes_approve_action",
+    "POST /api/notes/actions/{}/reject": "notes_reject_action",
     # P-4a (task 3960): the read tools of the WhatsApp settings, rules, calls and link.
     "GET /api/me/whatsapp-link": "whatsapp_link_status",
     "GET /api/whatsapp/calls": "list_whatsapp_calls",
@@ -1314,13 +1321,9 @@ DEBT: dict[str, str] = {
     "GET /api/notes/meetings/{}/context": "P-4",
     # The read makes a speaker registry that no path drops after the pipeline ran (live_speakers.py:294-295).
     "GET /api/notes/meetings/{}/live/roster": "P-4",
-    "DELETE /api/notes/meetings/{}": "P-4",
-    "POST /api/notes/actions/{}/approve": "P-4",
     "POST /api/notes/actions/{}/dispatch": "P-4",
-    "POST /api/notes/actions/{}/reject": "P-4",
     "POST /api/notes/bot/identity/interactive": "P-4",
     "POST /api/notes/bot/identity/sign-in": "P-4",
-    "POST /api/notes/meetings": "P-4",
     "POST /api/notes/meetings/bot-join": "P-4",
     "POST /api/notes/meetings/{}/actions/approve-all": "P-4",
     "POST /api/notes/meetings/{}/agenda/chat": "P-4",
@@ -1511,7 +1514,7 @@ DEBT_CEILING: dict[str, int] = {
     "calendar": 1,  # CE-10c (task 66) added the list read, Sync now and Disconnect of the calendar connections, paid by P-1 (1 to 4). The switch of CE-10c follow-up (task 66) added the PATCH, paid by P-1 (5). P-1a (task 3112) paid the list read (5 to 4). P-1c (task 3923) paid Sync now and the switch (4 to 2). Disconnect waits for the owner's decision on C-04. Paid by task 3923. CAL-6a (task 1680) paid the day-state read with my_tasks_get_day_state (2 to 1).
     "email": 2,  # SG-1 (task 2177, 2026-11-07) added the signature image upload, paid by SG-6 (task 2182). Paid by task 3111. P-2c (task 3919) exempted drafts/save, reply-card/bcc and reply-card/discard as the chat's own cards, and paid rules/patterns/review (14 to 10). P-2a (task 3111) paid the search, the facets, the folders, the older-mail read and the org counts (10 to 5). P-2b (task 3918, owner answer 6e45d0eb) paid the delete of a mail, the load of older mail and the removal of older mail, each on one card (5 to 2).
     "crm": 16,  # CRM-M2a: the manifest decides. The count is UI actions with no built tool. Field Studio GET /fields reaches crm_list_fields, so it left the debt (73 to 72). Task 3951 (CRM-M2e) paid the add, change and order reset of a stage and the add and change of a lost reason with crm_edit_status and crm_edit_lost_reason (72 to 67). The two DELETE rows and the PUT of the order stay debt: the agent sends no DELETE and no PUT (apps/AGENTS.md). Task 3954 (P-3) paid the suggestions of the field map (list, preview, approve, undo, dismiss) and the AI analysis (status, re-run) with five CRM agent tools (67 to 60). Task 3953 (CRM-M2f, CRM-M2i) paid the Field map read, a rule add and decide, and the five plan routes with six tools (eight rows, 60 to 52). Task 3955 (CRM-M2h) paid the read, the answer, the dismissal, the batch, my picks and the sum check of the setup questions with six tools (52 to 46). The DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue stay debt. Task 3994 (owner answer 47891971, "Allow DELETE and PUT on listed paths only") paid the two DELETE rows and the PUT of the order with crm_delete_status, crm_delete_lost_reason and crm_order_statuses, counted from the rows. (46 to 43). Task 3955 (P-3e, the same owner answer) paid the DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue with crm_undo_dismissal, crm_clear_my_question_pick and crm_change_setup_answer, counted from the rows (43 to 40). Task 3952 (CRM-M2f, CRM-M2i) paid the add, change and retire of a field, the add, rename and delete of a section, the PUT of the layout, and the read and PUT of the lead conversion map with seven CRM agent tools, counted from the rows (40 to 31). Task 3956 (P-3f) paid the read, add, change and delete of a business rule, the read, save, change and delete of a saved view, and the read of the digests with seven CRM agent tools, counted from the rows (31 to 22). Task 3957 (P-3g) paid the delete of a record, the timeline and the edit of a module record, and the add and the removal of a deal contact with five CRM agent tools, and the CSV export became class X (download, DOC-6 makes the file), counted from the rows (22 to 16).
-    "notes": 26,  # Task 3963 paid the 6 GET rows of Notes that are owner-checked or per member with 6 read tools (51 to 45). Task 4117 paid the 4 writes of the member's own setup (45 to 41). Task 4271 paid the 8 GET rows with no side effect with 8 read tools (41 to 33). Five GET rows stay for their side effects. Task 4345 paid the PATCH and the six PUT rows of one meeting with 7 card tools, counted from the rows (33 to 26).
+    "notes": 22,  # Task 3963 paid the 6 GET rows of Notes that are owner-checked or per member with 6 read tools (51 to 45). Task 4117 paid the 4 writes of the member's own setup (45 to 41). Task 4271 paid the 8 GET rows with no side effect with 8 read tools (41 to 33). Five GET rows stay for their side effects. Task 4345 paid the PATCH and the six PUT rows of one meeting with 7 card tools, counted from the rows (33 to 26). Task 4645 paid the create, the delete, and the approve and reject of one action item with 4 card tools, counted from the rows (26 to 22). The approve-all and the dispatch stay: they can send an email to an attendee.
     "whatsapp": 6,  # P-4a (task 3960) paid the 12 read rows of WhatsApp with 12 read tools (25 to 13). P-4b (task 3961) paid the saved reply add and delete, the category change, the default categories, the snooze, the wake and the task capture with seven card tools (13 to 6). The link code of the phone (POST /api/me/whatsapp-link/code) stays: it is a credential. Paid by task 3961.
     "people": 5,  # P-5b-1 (task 3114) paid the directory, my row, my work, the work of a person, and the Reach status and preview (19 to 13). P-5b-6 (task 3947, owner answer OD3 A) deleted the dead client code that created a person, so POST /api/tasks/people left the UI (13 to 12). The gateway route stays. P-5b-2 (task 3943) paid the self writes: the profile PATCH, the skills and credentials PUTs, and the absence add and remove (12 to 7). P-5b-4 (task 3945) paid PUT /api/people/schedule (7 to 6). P-5b-5 (task 3946, OD7 A) paid POST /api/me/reach/brief with reach_send_brief, on one card each time (6 to 5).
     "knowledge": 4,  # PAR-3 (task 3105) built create_page, edit_page, create_space and edit_space, which pay POST and PATCH of a page and of a space (19 to 15). PAR-3b (task 3901) built move_page, revert_page and eight reads (15 to 4). Publish, archive, restore (chat_parity.md §7 item 7) and the search (AD-11) stay.
