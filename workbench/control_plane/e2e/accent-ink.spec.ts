@@ -7,6 +7,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { contrast } from "../src/lib/theme/contrast";
+import { ACCENTS, useAccent, useModeAndBrand } from "./accentPaint";
 
 /** The classes of the member's own bubble (`MessageBubble.tsx`). */
 const BUBBLE = "bg-primary/15 text-foreground glass:bg-primary glass:text-primary-foreground";
@@ -15,18 +16,6 @@ const SOLID = "bg-primary text-primary-foreground";
 const HOVERS = [
   "bg-primary text-primary-foreground hover:bg-primary-hover",
   "cc-button bg-primary text-primary-foreground hover:opacity-90 glass:not-disabled:hover:opacity-100 glass:not-disabled:hover:bg-primary-hover",
-];
-
-const ACCENTS: Array<string | null> = [
-  null, // the app's own blue
-  "hsl(206 100% 42%)", // Azure, the accent of the owner's report
-  "hsl(258 60% 55%)",
-  "hsl(158 64% 38%)",
-  "hsl(32 95% 48%)",
-  "hsl(347 77% 50%)",
-  "#0a84ff",
-  "#ffcc00",
-  "#14213d",
 ];
 
 async function paint(page: Page, classes: string) {
@@ -91,27 +80,10 @@ test("the chat bubble and a primary fill read at 4.5 : 1 on every accent, in bot
   await page.goto("/settings/appearance");
   const failures: string[] = [];
   for (const accent of ACCENTS) {
-    await page.evaluate((a) => {
-      for (const key of Object.keys(localStorage)) if (key.startsWith("cc-accent")) localStorage.removeItem(key);
-      if (a) localStorage.setItem("cc-accent", a);
-    }, accent);
-    await page.reload();
-    await page.waitForLoadState("domcontentloaded");
-    if (accent) {
-      // The store writes the pair once it reads the stored accent.
-      await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--primary-foreground") !== "");
-    }
+    await useAccent(page, accent);
     for (const brand of [null, "aroh"]) {
       for (const light of [false, true]) {
-        await page.evaluate(
-          ([isLight, name]) => {
-            const root = document.documentElement;
-            root.classList.toggle("light", isLight as boolean);
-            if (name) root.setAttribute("data-brand", name as string);
-            else root.removeAttribute("data-brand");
-          },
-          [light, brand] as const,
-        );
+        await useModeAndBrand(page, light, brand);
         for (const classes of [BUBBLE, SOLID]) {
           const got = await paint(page, classes);
           const ratio = contrast(got.ink.hex, got.fill.hex) ?? 0;

@@ -113,7 +113,8 @@ takes `text-primary-foreground`. `accentFill()` (`lib/theme/contrast.ts`) sets
 both for a member's accent. It draws white on a blue or a deeper accent, and it
 darkens the fill when white needs it. A light accent keeps black ink. `text-primary`
 and rings keep `--primary`. Never paint accent text with
-`background: var(--primary)`. Fence: `e2e/accent-ink.spec.ts`.
+`background: var(--primary)`. Fence: `e2e/accent-ink.spec.ts`, and
+`e2e/sidebar-row-counts.spec.ts` for the count pills on the rail.
 
 The hover of a filled control is `hover:bg-primary-hover`. It darkens the fill
 only. Do not use `hover:opacity-90`, `hover:brightness-90` or
