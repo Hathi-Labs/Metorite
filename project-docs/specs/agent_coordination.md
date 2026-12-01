@@ -298,7 +298,7 @@ The delegate (SW-29a) stores this reference. It names the member and the stamp, 
 
 **Amendment, 2026-11-26 (owner directive "land before build", `engineering_practice.md` §7b.2, task 4041).** One module may read `agent_label` for a decision: `gateway/routes/projects/claim_gate.py`. It may refuse an agent's own new claim while that label holds an old open PR. It never opens, grants or shows anything. A lane that changes its label escapes it, so it guides agents that cooperate, and it is not a security control. The label still reaches no authorization check. Fence: `tests/unit/test_agent_label_fence.py` names this one module as the allowed decision reader.
 
-**Amendment, 2026-12-01 (LIMIT-1b, task 4703, §3.12.20).** One more read names the label after a `WHERE`: the one SQL match of a paused run in `gateway/routes/projects/limit_pause.py`. It fills the display field `paused_limit`. It picks the task of a limit bell. It skips the `agent_quiet` nudge of a paused run. It grants nothing, opens nothing and shows no row that the viewer could not see. A lane that changes its label only loses the mark. Fence: `tests/unit/test_agent_label_fence.py` names this one statement, word for word.
+**Amendment, 2026-12-01 (LIMIT-1b, task 4703, §3.12.20).** LIMIT-1b adds one more read that names the label after a `WHERE`: the one SQL match of a paused run in `gateway/routes/projects/limit_pause.py`. It fills the display field `paused_limit`. It picks the task of a limit bell. It skips the `agent_quiet` nudge of a paused run. It grants nothing, opens nothing and shows no row that the viewer could not see. A lane that changes its label only loses the mark. Fence: `tests/unit/test_agent_label_fence.py` names this one statement, word for word.
 
 ### 3.8 Metorite and Linear, side by side
 
@@ -1527,7 +1527,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 #### 3.12.20 A machine that ran out of Claude capacity (LIMIT-1, task 4680, 2026-12-01)
 
-**Status: LIMIT-1b and LIMIT-1c BUILT AND DARK (2026-12-01, migration 573), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1a waits for its merge.** MCAP-1 (PR 3192, task 4489) is not merged at this date, and LIMIT-1b starts on it. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
+**Status: LIMIT-1b and LIMIT-1c BUILT AND DARK (2026-12-01, migration 573), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1a is merged (#3291), and no machine has it installed.** MCAP-1 (PR 3192, task 4489) is merged. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
 
 **The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
 
@@ -1555,6 +1555,8 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 - `scripts/home_server/lane_keeper.py` names a new cause `credits`. It reads an API error record whose text says that the credit balance is too low, or that the account reached its API usage limits. The check runs before the `usage` check.
 - A `credits` lane gets no wake for 60 minutes after its last transcript write. An account change still wakes it, as it wakes a `usage` lane.
+- A throttle of the server (`apiErrorIsTransient`, or its text) is a `network` stop and never a limit.
+- With no listed lane the keeper writes no state file, so the pause of the keeper never reads as a recovery.
 - A pure function `limit_of(tail)` reads the last assistant record of a transcript tail. A limit error there gives the kind, the time and the reset time. A later user record does not clear it. A later good assistant record clears it. So a wake alone is never a recovery.
 - Each pass writes `~/lanes/limit-state.json` with an atomic replace. The shape is `{"version": 1, "updated_at", "limits": [{"kind", "since", "resets_at", "account_masked", "lanes"}]}`. An empty `limits` list means no limit.
 - `since` and `account_masked` keep the values of the pass that opened the kind. So an account switch does not rename an open incident.

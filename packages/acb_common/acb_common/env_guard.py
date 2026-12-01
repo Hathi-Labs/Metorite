@@ -181,6 +181,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # moves what the chat can do and spends model tokens, so only the owner
     # writes it (work_plan.md §6 D4). The `TOOL_` prefix covers it too.
     "TOOL_SEARCH_ORGS",
+    # STL-1 (D244): the orgs whose chat loads packs with no count of packs and
+    # a guard of 128 tools. It moves what the chat can do and spends model
+    # tokens, so only the owner writes it (work_plan.md §6 D4).
+    "SEAMLESS_TOOLS_ORGS",
     # Task 3559: the folder where the touch-target e2e spec writes its report
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
@@ -256,10 +260,18 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
     "API_CONNECTIONS_ORGS",
+    # api_connections.md API-4: the orgs whose chat holds the API tools. It
+    # opens an egress path for the chat of the org, so only the operator
+    # writes it.
+    "API_CHAT_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
     "INTEGRATION_ACCESS_ORGS",
+    # Task 4701: the orgs whose console draws the new integrations catalog.
+    # It changes what each member of the org sees, so only the operator writes
+    # it.
+    "INTEGRATIONS_CATALOG_ORGS",
     # projects_ai_chat.md §32 EAC-1: the orgs whose chat shows the card of a
     # new task as a form that the member edits. It changes what a card writes,
     # so only the operator writes it.

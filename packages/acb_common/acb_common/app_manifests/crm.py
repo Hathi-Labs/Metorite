@@ -108,6 +108,13 @@ _PACKAGE_FIELDS = (
     "(package_host.md §8.3). No chat tool reaches it yet. PKG-14b adds the "
     "tool with the record sheet, and moves this row."
 )
+
+#: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
+_PRODUCTS = (
+    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1), with "
+    "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
+    "tool, and moves this row."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -197,6 +204,9 @@ CRM = App(
         Route("GET", "/crm/organizations/{record_id}/package-fields", "", "X", reason=_PACKAGE_FIELDS),
         Route("PUT", "/crm/organizations/{record_id}/package-fields/{install_id}/{field_key}", "",
               "X", reason=_PACKAGE_FIELDS),
+        # ── products.py (WS-OPS OPM-1b, dark behind CRM_PRODUCTS_ORGS) ──
+        Route("GET", "/crm/products", "", "X", reason=_PRODUCTS),
+        Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

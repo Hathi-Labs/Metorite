@@ -48,6 +48,8 @@ import {
   saveShellPrefs,
   skillOfferAllowed,
   skillOfferOn,
+  integrationsCatalogAllowed,
+  integrationsCatalogOn,
 } from "./shellPrefs";
 
 const SRC = fileURLToPath(new URL("../..", import.meta.url));
@@ -268,6 +270,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       chat_pin?: boolean;
       chat_topics?: boolean;
       agent_lenses?: boolean;
+      integrations_catalog?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
@@ -433,6 +436,19 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     clearAll();
     expect(agentLensesAllowed()).toBe(false);
     expect(asLayout({ ...NEVER, agent_lenses: true })).not.toHaveProperty("agent_lenses");
+  });
+
+  it("the read sets the catalog console switch, and a new member resets it (INT-UX)", async () => {
+    expect(integrationsCatalogOn({ ...NEVER, integrations_catalog: true })).toBe(true);
+    expect(integrationsCatalogOn({ ...NEVER, integrations_catalog: "true" })).toBe(false);
+    expect(integrationsCatalogOn({ ...NEVER, agent_lenses: true })).toBe(false);
+    expect(integrationsCatalogOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, integrations_catalog: true }));
+    await readShellPrefs();
+    expect(integrationsCatalogAllowed()).toBe(true);
+    clearAll();
+    expect(integrationsCatalogAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, integrations_catalog: true })).not.toHaveProperty("integrations_catalog");
   });
 
   it("the read passes the switch to the guide, and a new member resets it", async () => {

@@ -58,7 +58,8 @@ PRE_SLICE_PY = [
     ('log-call', 'Log a call', 'log a phone call with a lead, a contact or a customer in the CRM', 'crm', '/crm?do=log-call', {}, False, (None, None)),
     ('find-record', 'Find a record', 'find a lead, a deal, a contact or a company in the CRM', 'crm', '/crm?do=find-record', {}, False, (None, None)),
     ('add-mcp', 'Add an MCP server', 'connect a new MCP server, a tool source for the agents', 'integrations', '/integrations?do=add-mcp', {}, False, (None, None)),
-    ('review-integrations', 'Review connections', 'review the connections the company has made and their health', 'integrations', '/integrations', {}, False, (None, None)),
+    # INT-UX (task 4698): `?view=connections`, so the job lands on Connected when Browse is the home.
+    ('review-integrations', 'Review connections', 'review the connections the company has made and their health', 'integrations', '/integrations?view=connections', {}, False, (None, None)),
     ('connect-agent', 'Connect an AI agent', 'connect an outside AI agent such as Claude Code to Metorite, or see and revoke their agents', None, '/integrations?view=agents', {}, False, (None, None)),
     ('find-person', 'Find a colleague', 'find a colleague, or who knows or does something', 'people', '/people', {}, False, (None, None)),
     ('find-knowledge', 'Find in Knowledge', 'find a page, a policy, a handbook entry or a how-to the company wrote down', 'knowledge', '/knowledge/search', {}, False, (None, None)),
@@ -87,7 +88,7 @@ PRE_SLICE_TS = [
     ('log-call', 'Log a call', ['call', 'phone', 'rang', 'dial', 'spoke', 'log'], '/crm', '/crm?do=log-call', 'PhoneCall', None, None),
     ('find-record', 'Find a record', ['record', 'records', 'company', 'companies', 'account', 'lookup'], '/crm', '/crm?do=find-record', 'Search', None, None),
     ('add-mcp', 'Add an MCP server', ['mcp', 'server', 'tool', 'tools', 'connect', 'integration', 'integrations'], '/integrations', '/integrations?do=add-mcp', 'Server', 'integrations', None),
-    ('review-integrations', 'Review connections', ['connections', 'review', 'integrations', 'reconnect', 'health', 'status'], '/integrations', '/integrations', 'Plug', 'integrations', None),
+    ('review-integrations', 'Review connections', ['connections', 'review', 'integrations', 'reconnect', 'health', 'status'], '/integrations', '/integrations?view=connections', 'Plug', 'integrations', None),
     ('connect-agent', 'Connect an AI agent', ['agent', 'agents', 'claude', 'mcp', 'connect', 'cursor', 'ai', 'revoke'], '/integrations', '/integrations?view=agents', 'Bot', None, None),
     ('find-person', 'Find a colleague', ['people', 'person', 'colleague', 'directory', 'who', 'team', 'contact'], '/people', '/people', 'Users', None, None),
     ('find-knowledge', 'Find in Knowledge', ['knowledge', 'wiki', 'handbook', 'docs', 'manual', 'policy', 'policies', 'page'], '/knowledge', '/knowledge/search', 'FileSearch', None, None),
