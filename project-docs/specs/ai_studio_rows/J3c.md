@@ -25,7 +25,7 @@ Verified against `origin/main` `612425002` on 2026-12-01 (audit, task 4845). **P
 3. **A stop is not a failure.** A `cancelled` run does not count toward auto-disable.
 4. **The flag.** `WORKFLOW_STOP_ORGS` (a `*_ORGS` flag, empty at ship) gates the engine check and the resume refusal. Today a disable leaves a running run alone, so this changes behaviour.
 5. **A skill step.** A skill has no steps. "The skill runs no new step" means that the next chat turn loads no stopped skill. That is true today. J3c adds no check on each tool call.
-6. **The rights.** `/disable` and `/enable` also accept the owner of the workflow or a holder of `studio:publish`. `workflows:publish` still works. A store function pauses a skill with a `can_publish` argument, on the pattern of `unshare`, so a holder of `studio:publish` pauses the skill of another member. Each stop and each start writes one `app_audit` row: `workflow.disable`, `workflow.enable`, `skill.pause` and `skill.resume`.
+6. **The rights.** `/disable` and `/enable` also accept the owner of the workflow or a holder of `studio:publish`. `workflows:publish` still works. A store function pauses a skill and takes a `can_publish` argument, on the pattern of `unshare`. So a holder of `studio:publish` pauses the skill of another member. Each stop and each start writes one `app_audit` row: `workflow.disable`, `workflow.enable`, `skill.pause` and `skill.resume`.
 7. **The chat twin is deferred.** J3a deferred its chat tool too. The parity row records the deferral.
 
 The engine rule ("the engine does not change") is in `ai_studio.md` §10. `workflows_app.md` §10 holds the ADR-028 reconciliation. The pull request of J3c-1 records the exception in both.
