@@ -258,11 +258,13 @@ def _allowed(workflows: bool) -> frozenset[str]:
     task 4014) of that owner. The dark ``studio-approvals`` (STU-J2b-3a, task 3090, four tools,
     no surface, not in FOLLOWS) is out for the same reason. The dark
     ``studio-views`` (STU-AF10b-3, task 3292, one tool, no surface, not in
-    FOLLOWS) is out for the same reason."""
+    FOLLOWS) is out for the same reason. The dark ``settings`` pack (PAR-5, task
+    3108, no surface) is out for the same reason."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
-                                          "studio-approvals", "studio-views", "agent-registry"}
+                                          "studio-approvals", "studio-views", "agent-registry",
+                                          "settings"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

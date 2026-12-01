@@ -82,6 +82,7 @@ from gateway.routes.studio import files, invoke, packages
 from gateway.studio import files_store, objects_store
 from sqlalchemy import text
 
+from tests.unit._install_consent import with_consent
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -149,6 +150,9 @@ class _Request:
 async def _call(route: str, org: str, email: str, pid: str | None = None,
                 payload: Any = None, grants: tuple[str, ...] = STUDIO) -> tuple[int, Any]:
     handler = getattr(packages, route)
+    if route == "install_package":
+        # J6b-1: the hash of the live consent, as a client that read it sends.
+        payload = await with_consent(org, email, pid, payload)
     kwargs: dict[str, Any] = {"user": _user(org, email, grants)}
     if pid is not None:
         kwargs["package_id"] = pid
@@ -536,17 +540,15 @@ def test_r8_a_viewer_past_the_reader_cap_gets_503_and_the_owner_is_not_counted(
 
 
 def _put_field(world: Any, obj_name: str, rid: str, key: str, fid: str) -> None:
-    """Write *fid* into the file field *key* as the owner. The ``file`` field
-    accepts any UUID today (D13b-2 is open)."""
-    async def go() -> None:
-        async with tenant_session(world.a) as db:
-            obj = await objects_store.get_object_by_name(db, obj_name, package_id=world.pid)
-            assert obj is not None
-            assert await objects_store.update_record(
-                db, OWEN, obj.id, rid, {key: {"id": fid}}, package_id=world.pid,
-                viewer=Viewer(OWEN)) is not None
-
-    _run(world, go)
+    """Write *fid* into the file field *key* as the admin, with no store. Since
+    D13b-2 the store refuses a file id of another record or field
+    (``test_studio_file_field_check_r8.py``). A value from before that check
+    can still name one, so the serve route must still bind the ids."""
+    assert obj_name in ("invoice", "ticket")
+    rows = _admin(world, "UPDATE studio_records SET data = data || CAST(:d AS jsonb) "
+                         "WHERE id = CAST(:r AS uuid) RETURNING id",
+                  d=json.dumps({key: {"id": fid}}), r=rid)
+    assert len(rows) == 1
 
 
 def test_r8_a_file_id_written_into_another_record_is_404(world) -> None:

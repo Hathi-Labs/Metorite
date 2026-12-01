@@ -205,6 +205,7 @@ _READERS = {
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
@@ -221,6 +222,7 @@ _READERS = {
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
 }
 
@@ -598,6 +600,24 @@ def test_api_connections_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert api_connections_allowed("ACME ")
     assert not api_connections_allowed("globex")
     assert not api_connections_allowed(None)
+
+
+def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """IN-8e, integrations_console.md §3.6.12 (row O26). The reload list holds
+    the key, and the one reader of the switch sees a change with no restart.
+    ``MCP_OAUTH_ENABLED`` must be on too, and it does not reload."""
+    from gateway.connections.mcp_oauth import own_client_allowed
+
+    assert fr.reloadable("MCP_OAUTH_OWN_CLIENT_ORGS")
+    monkeypatch.setenv("MCP_OAUTH_ENABLED", "true")
+    monkeypatch.setenv("MCP_OAUTH_OWN_CLIENT_ORGS", "")
+    get_settings.cache_clear()
+    assert not own_client_allowed("acme")
+    env(**{**_START, "MCP_OAUTH_OWN_CLIENT_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_OAUTH_OWN_CLIENT_ORGS",)
+    assert own_client_allowed("ACME ")
+    assert not own_client_allowed("globex")
+    assert not own_client_allowed(None)
 
 
 def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

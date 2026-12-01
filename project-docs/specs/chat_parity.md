@@ -45,6 +45,28 @@ on `studio:publish`, and each need sits in the untrusted frame. Fence:
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
+**PAR-5 (task 3108, wave P-8c) is BUILT, 2026-11-22, dark.** The new pack
+`settings` pays 20 Settings rows, and the settings ceiling goes from 30 to 10.
+Its owner is `settings-keeper`, a pack-only owner such as `studio-builder`. The
+pack is in no `FOLLOWS` entry, so it is on only where `TOOL_PACKS` names it.
+The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
+`acb_skills/profile_tools.py`.
+
+A change to the member's own look, time zone, starred apps or number system
+acts at once. Its answer names the old value for the undo (D-CF-5). A change
+to the default look, the number system of the organization or the logo shows
+one card. Ten Settings rows stay in the debt:
+
+- The guidance read and save stay with SW-31c (task 1531).
+- Forget everything, the interview reset and the summary deletes stay because
+  `personalization.md` makes each one a Settings act. The gateway refuses a
+  chat write of them with 422. The owner decides first.
+- The write of the agent switch stays because EA-6h says that only the member
+  sets it, in Metorite. The owner decides first.
+- `GET /auth/me` and `GET /settings/llm` were not in the slice.
+
+Fence: `tests/unit/test_settings_tools.py`.
+
 **P-4b (task 3961, the WhatsApp writes) is BUILT, 2026-11-26, in review, with
 no flag and no migration.** The WhatsApp agent gets seven tools, and each one
 writes on one card. They pay seven WhatsApp rows, so the WhatsApp ceiling goes
@@ -108,6 +130,31 @@ history, through `change_log.via_of`. A rule passes the member-words guard of
 CRM-Q33 before any card. The view read gives the admin fact in one header, so the chat refuses
 a share or a change that the route refuses with 403. Fences: `tests/unit/test_crm_rules_views_tools.py` and
 `tests/unit/test_crm_rules_views_tools_r8.py`.
+
+**P-3g, task 3957 (the CRM records) is BUILT, 2026-11-30, in review, with no
+flag and no migration.** The CRM agent gets five tools. `crm_module_timeline`
+reads the timeline of a module record. `crm_delete_record` deletes a lead, a
+deal, a contact or an organization. `crm_update_module_record` changes a module
+record in Native mode. `crm_add_deal_contact` and `crm_remove_deal_contact` add
+and remove a contact of a deal.
+
+Each write shows one card first. The record delete and the removal of a deal contact are two new entries of
+`_LISTED_WRITES`, by the owner answer of task 3994. The record entry takes a
+closed word of the four record types and a canonical UUID. A test proves on
+the real CRM router that it matches the four record routes only.
+
+The delete card names the notes, calls, meetings and tasks that go, and the
+links that go. A record with a Zoho twin leaves a tombstone. No engine sends a
+tombstone now (`sync_zoho.SYNC_OFF_UNTIL_CRM_Z5`), so the card says that the
+record stays in Zoho. A fence fails when that engine starts. A delete, a module edit and each deal contact write read again after
+the click, and write nothing when the read differs from the card.
+
+The four CSV export rows are now class X, of the kind `download`. The chat
+makes the same records as a file with `make_document` (DOC-6), so no row passes
+through the model. The tools pay six CRM UI actions, so the CRM ceiling goes
+from 22 to 16. These routes log no Change history row. A held chat drops the
+four writes (D169). Fences: `tests/unit/test_crm_record_tools.py` and
+`tests/unit/test_crm_record_tools_r8.py`.
 
 **PAR-11c (task 4014, rung 8) is BUILT, 2026-11-27, and it ships dark.** The
 new pack `chat-files` of `org-admin` holds four tools in
@@ -798,7 +845,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
 | email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
-| crm | 74 | 22 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9) |
+| crm | 74 | 16 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
 | people | 19 | 19 | P-5 | 3114 |
@@ -1151,7 +1198,7 @@ PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
 took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
-to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
+to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Tasks
 3963, 4117, 4271, 4345 and 4645 took notes to 45, 41, 33, 26 and 22. P-5b-5 took people to 5.
@@ -1160,10 +1207,10 @@ took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 145, the sum of its
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 119, the sum of its
 rows on 2026-12-01 after task 4645. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
-3994, 3952 and 3956.
+3994, 3952, 3956 and 3957.
 
 The rows of the table add up to 412 in the P-0 column and to 337 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
@@ -1290,7 +1337,7 @@ task of each wave.
 | 1 | PAR-4a: groups, roles, overrides, member access, the removal preview, the org name (wave P-8b) | 3107 | HIGH | Built, dark |
 | 1b | PAR-4c: remove a member, and purge a member | 3935 | HIGH | Built, dark |
 | 1c | PAR-4d: the seats | 3936 | HIGH | Built, dark |
-| 2 | PAR-5: appearance, number system, branding, the assistant profile and its summaries, zone, shell (wave P-8c) | 3108 | STANDARD | To do |
+| 2 | PAR-5: appearance, number system, branding, the assistant profile and its summaries, zone, shell (wave P-8c) | 3108 | STANDARD | Built, dark (the `settings` pack) |
 | 3 | PAR-6a: list, test, disconnect, MCP servers, agent connections (wave P-8d) | 3109 | HIGH | Built, dark |
 | 4 | The demo of rung 3 | 3110 | none | To do |
 | 5 | PAR-4b: the billing reads and the two order writes | 3902 | HIGH | Waits for the owner (§7) |
@@ -2177,7 +2224,7 @@ he approves the merge.
 **Open for the owner.**
 
 1. **The `TOOL_PACKS` lines.** Add `org-admin` after PAR-2a merges and before
-   the demo of rung 1. Say which pack holds the tools of PAR-5. A new slug
+   the demo of rung 1. PAR-5 built the new slug `settings`. A new slug
    needs its own line before the demo of rung 3. PAR-6a uses `org-admin`.
    Add `studio-workflows` before the demo of rung 5 (task 3905). It holds the
    run of a workflow and the other tools of PAR-8a.

@@ -3269,9 +3269,15 @@ async def claim_task(
         # UPDATE writes only the claim's own run, and its foreign key check
         # takes a KEY SHARE lock on the dispatcher row. That lock waits on a
         # delete and on a run write that holds the dispatcher row FOR UPDATE
-        # (`_lock_run`). Such a write locks only its own run and its task, so
-        # it never waits on the claim, and no cycle forms.
-        dropped = await agent_runs.set_run_dispatcher(db, run_id, dispatched_by)
+        # (`_lock_run`). A run write locks only its own run and its task.
+        # SW-108b-2: a dispatch record of the task may give the dispatcher.
+        # The lock order is the own run, then KEY SHARE NOWAIT on the
+        # dispatcher run, then the record FOR UPDATE, then the task row (step
+        # 3). The claim never waits on the dispatcher run: a run that another
+        # transaction holds gives 55P03, and the claim takes no record. A
+        # lock error in the pick rolls back to its savepoint.
+        dropped = await agent_runs.resolve_run_dispatcher(db, user, vis, task_id, run_id,
+                                                          dispatched_by)
 
         # 3. The row lock, and the row as the lock read it (fix round 1).
         # Two claims serialise here, and the second one sees the new

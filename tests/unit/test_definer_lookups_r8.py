@@ -131,11 +131,11 @@ def _grant_execute(admin: Any) -> None:
         owners = {r[0] for r in c.execute(text(
             "SELECT DISTINCT pg_get_userbyid(proowner) FROM pg_proc "
             "WHERE oid = ANY (CAST(:fns AS regprocedure[]))"),
-            {"fns": [f"public.{f}" for f in dl.LOOKUPS]})}
+            {"fns": [f"public.{f}" for f in dl.ALL_LOOKUPS]})}
         role_switch = owners == {dl.ROLE}
         if role_switch:
             c.execute(text(f"SET LOCAL ROLE {dl.ROLE}"))
-        for fn in dl.LOOKUPS:
+        for fn in dl.ALL_LOOKUPS:
             c.execute(text(f"GRANT EXECUTE ON FUNCTION public.{fn} TO {_APP}"))
 
 
@@ -159,6 +159,7 @@ def _seed(admin: Any) -> SimpleNamespace:
             "gmail": f"gmail-{i}-{org[:8]}@defl.test",
             "drive": f"drive-{i}-{org[:8]}@defl.test",
             "meeting": str(uuid.uuid4()),
+            "waba": f"77000000{i}{i}{i}{i}",
         }
         keys[org] = k
         with admin.begin() as c:
@@ -171,6 +172,12 @@ def _seed(admin: Any) -> SimpleNamespace:
                 "INSERT INTO wa_accounts (organization_id, user_id, phone_number, "
                 "phone_number_id, credentials_encrypted, provider) VALUES "
                 "(CAST(:o AS uuid), 'defl@defl.test', :wa, :pnid, 'x', 'cloud_api')"), p)
+            # WB-1b: a verified org number, for wa_org_accounts_for_waba_id.
+            c.execute(text(
+                "INSERT INTO wa_accounts (organization_id, owner_kind, user_id, "
+                "phone_number, phone_number_id, waba_id, credentials_encrypted, "
+                "provider, waba_verified_at) VALUES (CAST(:o AS uuid), 'org', NULL, "
+                ":wa, 'defl-org-' || :pnid, :waba, 'x', 'cloud_api', now())"), p)
             c.execute(text(
                 "INSERT INTO whatsapp_member_links (organization_id, member_email, "
                 "status, wa_id, is_current) VALUES "
@@ -264,6 +271,10 @@ def _lookups(seed: SimpleNamespace) -> dict[str, tuple[str, dict[str, Any], Any]
         # owner that sees its own org alone answers '<3'.
         "failure_org_band(text)": (
             "SELECT public.failure_org_band(:x)", {"x": _FP}, "3"),
+        # WB-1b: a later lookup (dl.LATER_LOOKUPS), in the steps of 550.
+        "wa_org_accounts_for_waba_id(text)": (
+            "SELECT organization_id::text FROM public.wa_org_accounts_for_waba_id(:x)",
+            {"x": k["waba"]}, b),
     }
 
 
@@ -293,7 +304,7 @@ def _call(app_url: Any, sql: str, params: dict[str, Any], context: str, bind: st
 
 def _cases() -> list[tuple[str, str]]:
     out = []
-    for fn in dl.LOOKUPS:
+    for fn in dl.ALL_LOOKUPS:
         # failure_org_band runs only for the internal org (org A), bound.
         contexts = ("other",) if fn == "failure_org_band(text)" else _CONTEXTS
         out.extend((fn, ctx) for ctx in contexts)
@@ -351,8 +362,8 @@ def _violations(c: Any) -> list[str]:
         else:
             out.append(f"{sig}: owned by {owner}, reads FORCE RLS {sorted(names)} "
                        f"with no {dl.ROLE} policy (it sees no row where no role bypasses)")
-    if owned != set(dl.LOOKUPS):
-        out.append(f"{dl.ROLE} owns {sorted(owned)}, not the 9 lookups")
+    if owned != set(dl.ALL_LOOKUPS):
+        out.append(f"{dl.ROLE} owns {sorted(owned)}, not the 9 lookups and the later ones")
     restrictive = [r[0] for r in c.execute(text(
         "SELECT c.relname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
         "WHERE NOT p.polpermissive AND c.relname = ANY (:t)"), {"t": list(dl.POLICY_TABLES)})]
@@ -476,7 +487,7 @@ def _emulate_cloud_sql_owner(admin: Any, database: str) -> None:
         c.execute(text(f"REVOKE ALL ON SCHEMA public FROM {dl.ROLE}"))
         c.execute(text(
             f"GRANT {dl.ROLE} TO {_OWNER} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"))
-        for fn in dl.LOOKUPS:
+        for fn in dl.ALL_LOOKUPS:
             c.execute(text(f"GRANT EXECUTE ON FUNCTION public.{fn} TO {_APP}"))
 
 
@@ -523,12 +534,17 @@ def cloudsql(catalog) -> Iterator[SimpleNamespace]:
 
 
 def _apply_550_as(url: Any) -> None:
+    """550 and then each later lookup file, in the order of the ladder."""
     eng = _engine(url)
     try:
         with eng.connect() as c:
             with c.connection.dbapi_connection.cursor() as cur:
                 cur.execute(dl.definer_migration().read_text(encoding="utf-8"))
             c.connection.dbapi_connection.commit()
+            for path in dl.later_migrations():
+                with c.connection.dbapi_connection.cursor() as cur:
+                    cur.execute(path.read_text(encoding="utf-8"))
+                c.connection.dbapi_connection.commit()
     finally:
         eng.dispose()
 
