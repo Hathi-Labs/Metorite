@@ -576,6 +576,16 @@ so the flip is `enforcement-flip`.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
 
+`CRM_PRODUCTS_ORGS` turns on the catalog product of the CRM
+(`operations_apps.md` §5.1, OPM-1b). For each listed org, `GET /crm/products`
+and `POST /crm/products` read and add products. `*` lists every org, and the
+default is empty. Empty answers 404 on both routes, and makes no `apps` row of
+the system package `crm`.
+
+Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of

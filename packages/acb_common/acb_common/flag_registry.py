@@ -925,6 +925,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
 
+    # `crm_products_orgs` (WS-OPS OPM-1b, task 4609, 2026-12-01) lists the
+    # organization ids that get the catalog product, a Studio object of the
+    # system package `crm` (`operations_apps.md` §5.1). The grammar is the
+    # one of `crm_orgs`. Default empty means NO organization (fail closed):
+    # `GET /crm/products` and `POST /crm/products` answer 404, and no `apps`
+    # row of the system package is made. The one reader is
+    # `gateway.routes.crm.flags.products_allowed`. A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_product_owner.py, tests/unit/test_crm_product_r8.py.
+    crm_products_orgs: str = ""
+
     # `crm_questions_orgs` (WS-53 CRM-Q32-1, 2026-10-18) lists the
     # organization ids that get the open questions of the CRM
     # (`crm_platform.md` §18.14.3), in the grammar of `crm_orgs`. Default
