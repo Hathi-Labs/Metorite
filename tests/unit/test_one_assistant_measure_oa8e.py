@@ -1462,7 +1462,7 @@ def test_a_refused_hand_off_is_read_from_its_result() -> None:
     Mutation: match a prefix ("Not run") in place of the full text -> the
     owner's answer that starts so reads as refused -> red."""
     loader = tool_packs.LOADER_HANDOFF_REFUSED.format(owner=PROJECTS, packs="projects")
-    wrote = tool_packs.WROTE_HANDOFF_REFUSED.format(tool="create_personal_task")
+    wrote = tool_packs.LEGACY_WROTE_HANDOFF_REFUSED.format(tool="create_personal_task")
     fan = (f"[{PROJECTS}]\n{tool_packs.PACKS['projects'].delegation_refusal}\n\n"
            f"[{CRM}]\nFound the deal.")
     tasks = json.dumps([{"agent": PROJECTS, "message": "Plan it"},
