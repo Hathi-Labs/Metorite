@@ -92,6 +92,8 @@ const EVIDENCE: readonly string[] = [
   "export_tasks",
   "find_tasks",
   "find_similar_tasks",
+  // WS-SF SF-5b: the stored triage verdicts of the intake queue.
+  "triage_verdict",
   "task_detail",
   "task_dataset",
   "my_work",
@@ -279,6 +281,8 @@ const WRITE: readonly string[] = [
   "capture_intake",
   "create_area",
   "triage_intake",
+  // WS-SF SF-5b: the card of one triage verdict.
+  "check_known_bug",
   "mark_notifications_read",
   // ── Projects (class C, the guarded acts) ───────────────────────────────
   "archive_project",

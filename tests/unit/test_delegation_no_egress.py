@@ -898,6 +898,9 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: 2026-11-30 (WS-SF SF-2): find_similar_tasks (a read) joined. It reads one gateway route,
 #: and writes nothing. The route sends a text search only to the metered tier-embed
 #: model of the Console. The tool says open_world=False.
+#: 2026-12-01 (WS-SF SF-5b): triage_verdict (a read) and check_known_bug joined. The read
+#: reads one gateway route. The card tool reads it, then writes through triage_intake's
+#: routes behind one card. Both say open_world=False.
 COVERED_PROJECTS_TOOLS = frozenset({
     "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
@@ -936,7 +939,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "report_list", "report_render", "report_save", "revert_activity", "run_command",
     "save_view", "set_my_overlay", "set_recurrence", "set_status_set",
     "status_report", "task_dataset", "task_detail", "team_capacity",
-    "triage_intake", "unarchive_project", "unarchive_task", "unlink_tasks",
+    "triage_intake", "triage_verdict", "check_known_bug", "unarchive_project", "unarchive_task", "unlink_tasks",
     "update_field", "update_project", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "vocabulary", "watch", "watchers",
     "list_reminders", "set_reminder", "update_reminder", "resolve_reminder",
