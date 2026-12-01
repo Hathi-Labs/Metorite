@@ -179,3 +179,18 @@ def test_dev_db_cap_is_off_away_from_the_box_and_counts_no_own_set(tmp_path):
         res = subprocess.run(["bash", str(REPO / "scripts" / "dev_db.sh")], capture_output=True, text=True,
                              timeout=60, env={**env, **extra})
         assert "scratch sets run on this box already" not in res.stdout + res.stderr, extra
+
+
+def test_dev_db_cap_counts_a_two_digit_slot_and_no_own_one(tmp_path):
+    """Task 4699: a -s10 or -s11 set counts toward the cap, and the own slot does not."""
+    sets = ["metorite-scratch-console-s10", "metorite-scratch-tenant-s10",
+            "metorite-scratch-console-s11", "metorite-scratch-tenant-s11",
+            "metorite-scratch-console-s3", "metorite-scratch-tenant-s3"]
+    env = _fake_docker(tmp_path, sets)
+    res = subprocess.run(["bash", str(REPO / "scripts" / "dev_db.sh")], capture_output=True, text=True,
+                         timeout=60, env={**env, "METORITE_SCRATCH_SLOT": "12"})
+    assert res.returncode == 1
+    assert "3 scratch sets run on this box already" in res.stdout + res.stderr
+    res = subprocess.run(["bash", str(REPO / "scripts" / "dev_db.sh")], capture_output=True, text=True,
+                         timeout=60, env={**env, "METORITE_SCRATCH_SLOT": "10"})
+    assert "scratch sets run on this box already" not in res.stdout + res.stderr

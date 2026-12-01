@@ -320,10 +320,13 @@ export function ConnectApiModal({
   status,
   onClose,
   onCustom,
+  focus = null,
 }: {
   status: BooksStatus | null;
   onClose: () => void;
   onCustom: () => void;
+  /** INT-UX: a catalog card names its provider, and Salesforce opens its form at once. */
+  focus?: string | null;
 }) {
   const { isMobile } = useViewMode();
   const router = useRouter();
@@ -332,7 +335,7 @@ export function ConnectApiModal({
   // API-11: the Salesforce status. Null while its route does not answer, so
   // the list holds no Salesforce row and no form can open.
   const [salesforce, setSalesforce] = useState<SalesforceStatus | null>(null);
-  const [sfOpen, setSfOpen] = useState(false);
+  const [sfOpen, setSfOpen] = useState(focus === SALESFORCE_PROVIDER);
   const [sfForm, setSfForm] = useState<SalesforceForm>(EMPTY_SALESFORCE_FORM);
   const [sfFieldError, setSfFieldError] = useState<SalesforceFieldError>(null);
   const [sfError, setSfError] = useState<string | null>(null);
