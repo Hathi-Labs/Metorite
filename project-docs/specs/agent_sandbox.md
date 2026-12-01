@@ -1942,13 +1942,16 @@ No line holds input data, output data, a need text or a token.
 Sandbox time is AI work, so it uses AI credits through the one entitlement
 seam and the one usage ledger. It adds no second meter.
 
-- Each step writes one `usage_event` row with the measured vCPU-seconds and
-  GiB-seconds, against the organization and the member.
-- That needs two changes in the customer console, and no new table. A new
-  row `sandbox` in `task_catalog`, and `POST /usage/record` must pass
-  `task`, `quantity` and `unit` (today it passes token fields only).
-- The gateway's spend gate (`credits.decide_spend`) answers before a step
-  starts, as it does for a chat call.
+- **§12.9 holds the buildable design** (audit of 2026-12-01). Each step writes
+  one `usage_event` row, in wall seconds of one container lease. vCPU-seconds
+  and GiB-seconds wait for a backend that measures CPU time.
+- The gateway cannot call `POST /usage/record`: it takes the Internal token of
+  the Router only. Two new Console routes replace it, behind a new capability
+  `sandbox_meter`: one admits a step, and one records it. The Console prices
+  the step. The gateway sends only seconds. A new row `sandbox` in
+  `task_catalog` needs one Console migration.
+- The spend gate `credits.decide_spend` is in the Console. The admit route
+  calls it before a step starts, and a missing price refuses the step.
 - The model tokens of the build session and of `find_tool` meter as they do
   today, through the Router.
 - A hard cap stops a build or a run before it starts when the organization
@@ -2041,7 +2044,7 @@ the A2 model.
 | **SBX-5** (task 3804) | **§12.6 holds the full slice, in three PRs: SBX-5a, SBX-5b and SBX-5c.** (D187) `run_tool`, persist on success as a Studio package, and reuse (§6.4 to §6.6). The `app_versions.files` columns, the CHECK and the trigger (§7.2). `publish_version` writes the files, and `rollback` copies them. (SBX-4b) SBX-5 is the single owner of the package rules of `ai_studio.md` §19.5 (age, advisory, licence and layer), and it closes the residual of §12.4 decision 9. (SBX-Q2, decided 2026-11-27, task 3986, answer `fd97a2bd`) The run step opens one host at a time, as the smoke round does: a reinstall runs with the package hosts only, and the run command runs with the door host only. (§12.5) `run_tool` mints the write scopes of `tool.json` and runs the held-card watcher of SBX-3b beside the run command. (§12.6 decision 6) A run command has the shared clamp of 300 s, and the run step has 900 s. **Done when** (part): a tool whose lock breaks a §19.5 rule does not persist, and a test proves it | SBX-3, SBX-4, `ai_studio.md` B7 | AGENT-SAFE. Dark |
 | **SBX-22** (task 4173) | (cohesion rule 3, owner request 2026-11-28, task 4163) A need that the sandbox fills twice becomes a core-tool candidate. When two sandbox-built tools that SBX-5 persisted answer gaps of the same need, the gap rows get a core-tool candidate mark. The Tool gaps view of SBX-1b (`ToolGaps.tsx`, `GET /api/studio/tool-gaps`) shows the mark and the count. The signal goes to the core-tool path (for example `make_document` and `make_spreadsheet`, task 4144), and it never builds a core tool by itself. "The same need" is matched on the `need` of the gap row only, never on the words of the model. A sandbox tool never stores what a field means: that belongs to `connection_semantic_models` (WS-SEM, cohesion rule 1). The view stays read-only and tenant-scoped (R5). **Fence:** `tests/unit/test_tool_gap_detection.py::test_a_need_filled_twice_is_a_core_tool_candidate`: two persisted builds for one need set the mark, one build does not, and the builds of another org never count (R8). **Done when** that test passes with zero skips | SBX-5, SBX-1b | AGENT-SAFE. Dark |
 | **SBX-6** (task 3805) | (D187) (D227) The setting `user_tool_disabled_orgs`, which takes `*` (§0c, Gap A). The review controls through the package host: share, approve with `studio:publish`, pin, pause, archive and audit (§8). **§12.7 holds the full slice**, in four PRs: SBX-6a to SBX-6d (tasks 4799 to 4802) | SBX-5, `package_host.md` PKG-11, `ai_studio.md` J2 | AGENT-SAFE. Dark |
-| **SBX-7** (task 3806) | Metering (§10). (D227) A step is refused when the `sandbox` price row is missing (SBX-F16) | SBX-5, SBX-Q4 | AGENT-SAFE. Dark |
+| **SBX-7** (task 3806) | Metering (§10). **§12.9 holds the full slice**, in slices 7a (the Console half) and 7b (the gateway half), and §10 now follows it. (D227) A step is refused when the `sandbox` price row is missing (SBX-F16) | SBX-5, SBX-Q4 | AGENT-SAFE. Dark |
 | **SBX-8** (task 3807) | `sandbox_runtime=runsc` in the broker, and a measured cost of gVisor on a local stack. 🔨 **BUILT dark** (2026-11-19, branch `mt-97db21a4-sbx15-remote-runsc`): the setting `sandbox_runtime`, default `runc`. `runsc` adds `--runtime=runsc` to `docker run`, and an unknown value refuses each start. Fences: WS43-F2 and SBX-F21. **Not measured:** no local daemon has `runsc`, so the cost of gVisor waits for a box with it | the broker (D227), not SBX-4 | AGENT-SAFE. The install on a box is WS43-G5, **OWNER-GATE** |
 | **SBX-9** (task 3808) | (D187) (D227) Turn it on: `tools:<org>` on production for each beta org of an explicit list, not Fracktal only, on the dedicated box of §4.6. The checklist of §0c binds it: the deployed SHA holds SBX-4, and `*` is allowed only while self-serve signup is off. D144 retired staging, so the local staging gate of D145 comes first. The production host list of SBX-G8 also names `pypi.org` and `api.osv.dev` for the host package checks (§12.6 decision 7) | SBX-1 to SBX-8, SBX-12, SBX-13, SBX-15a, SBX-15b, WS43-G1, WS43-G2, WS43-G4, WS43-G5, BH-3, SBX-G6 (D227), SBX-G9, SBX-G10, SBX-G11 | **OWNER-GATE** |
 | **SBX-10** (task 3809) | The `e2b` backend (§4.4) and the public door name. (D187) The alternative to the box of §4.6 | SBX-5, SBX-Q1 | AGENT-SAFE to build on a free test account. The account, the key and the DNS record are **OWNER-GATE** |
@@ -5662,6 +5665,147 @@ the bound tenant. The failure row takes `current_tenant()`.
 
 ---
 
+### 12.9 SBX-7 — the metering of sandbox time
+
+**Status:** not built. The spec audit of 2026-12-01 (Opus, task 3806) wrote
+this section. Two points wait for the owner's confirmation on task 3806:
+decision 1 (the credential, answered 2026-11-26 by a session that is gone) and
+decision 8 (the hard cap while the spend gate is off). The build ships dark and
+sets no price. Tier HIGH: money and credits.
+
+**Why §10 changes.** `POST /usage/record` takes only the Internal token of the
+Router, and `customer_console/auth.py` says the metered party must not report
+its own usage. The spend gate `credits.decide_spend` is in the Console, and the
+gateway has no door to it. So two new Console routes replace the plan of §10.
+
+**Owner acts that the build never does.** O-a: set the price (SBX-G6) with a
+row in `tier_rate_card`. Beta "free" is a row with `pricing_mode='absorbed'`,
+and the owner inserts it. O-b: mint the production key with the capability
+`sandbox_meter` only. O-c: put the secret in the `.env` of the gateway box
+(`env-write`). O-d: confirm decision 8.
+
+#### The decisions
+
+1. **The credential.** A new capability `SANDBOX_METER_CAPABILITY =
+   "sandbox_meter"` in `auth.py`, enforced by `deployment_or_operator`. It goes
+   on its own deployment key. The Internal token and the `serve` key do not
+   serve: a sandbox must not spend tokens. The gateway setting is
+   `customer_console_sandbox_key`, default empty.
+2. **Two routes in the Console.** `POST /sandbox/steps/admit` takes the member,
+   the proof of the member, `kind` (`build`, `run` or `compute`), `run_id` and
+   `budget_s`. The Console derives the org as
+   `organization_from_key_or_deployment` does, reads the card
+   `(tier-sandbox, sandbox)`, checks the balance with `decide_spend`, places a
+   hold, and returns `request_id`, `organization_id` and the hold.
+   `POST /sandbox/steps/record` takes `request_id`, the member, `kind`,
+   `seconds` (an integer, 0 or more, clamped to `budget_s` plus 60) and
+   `outcome`. The Console prices the step from the card, calls
+   `store.record_usage` with `task='sandbox'` and `unit='seconds'`, and returns
+   `billed_credits`. The gateway sends no credits. It compares the returned org
+   with its bound org, and refuses the step on a mismatch. Slice 7a proves that
+   the Console org id equals the tenant org id.
+3. **A missing price fails closed.** With no card in effect, or a card that is
+   `unpriced`, the admit answers 409 `sandbox_unpriced`. It places no hold and
+   writes no row. An `absorbed` card admits the step and bills 0. A `priced`
+   card draws credits. No agent writes a rate row, and that includes 0.
+4. **The unit** is the wall seconds of one container lease, rounded up. Each
+   target has fixed limits. No backend measures CPU time, so vCPU-seconds wait
+   for slice 7d.
+5. **One step is one lease, and one helper writes the rows.**
+   `packages/acb_skills/acb_skills/sandbox_meter.py` has
+   `async with metered_step(kind, budget_s)`. It admits before the acquire. It
+   records in a `finally` after the release, also on a cancel. Its call sites
+   are `start_build` (one row for the whole build), `start_run` and
+   `compute_run` (one row for each call). The broker holds no Console call.
+6. **Idempotency.** The gateway makes `request_id = "sbx-<kind>-<uuid4>"` once,
+   at the admit. A record tries 3 times, and a retry reuses the id, so
+   `ON CONFLICT` draws once. A lost record leaves the hold, and
+   `sweep_orphan_holds` repairs it. `billed_credits` goes into
+   `user_tool_runs.credits` through a new parameter of `record_run`.
+7. **The chat text** is fixed and never comes from the model. Cap: "The sandbox
+   did not start. Your organization has no AI credits left. An admin can add
+   credits in Billing." No price: "The sandbox is not priced yet, so nothing
+   ran." Console down or no key: "The sandbox could not check credits, so
+   nothing ran. Try again later."
+8. **The hard cap** (owner confirmation due). The recommendation: the admit
+   checks the balance and the run ceiling always, with `decide_spend` and
+   `decide_run_ceiling`, also while `CUSTOMER_CONSOLE_SPEND_GATE` is off. The
+   path is new and dark, so no live customer loses service.
+9. **Dark and fail closed.** The setting `sandbox_meter_mode` is `off` or `on`,
+   default `off`. With `on`, no answer, no key and a 5xx refuse the step. In
+   production, `off` refuses every step, as `_compute_production_guard` does, so
+   production never runs an unmetered step.
+10. **One Console migration,** `039_sandbox_task.sql`, expand only, with
+    `ON CONFLICT DO NOTHING`. It inserts the task `sandbox` (unit `seconds`) and
+    the hidden tier `tier-sandbox`. It inserts no rate row, as `033_decide_task`
+    did. The next free number is taken at build time (R1). The tenant database
+    needs no migration, because `user_tool_runs.credits` exists. Slice 7a checks
+    that `unbound_capabilities` and `unserved_bindings` do not flag `sandbox`.
+11. **Refusal rows.** A cap refusal writes a `usage_event` with
+    `refusal_reason='insufficient_credits'` and billed 0. An unpriced refusal
+    writes only the log line. So no CHECK changes.
+12. **Log lines (§9.1):** `sandbox.meter.admit`, `sandbox.meter.record` and
+    `sandbox.meter.refused`, with the org, the kind, the seconds, the outcome and
+    the reason. They hold no code, no output and no token.
+
+#### The slices and their done-when
+
+**SBX-7a (the Console half, first).** Migration 039, the capability, the two
+routes, the pricing and the refusals. It sets no price. Tests are in
+`tests/unit/test_customer_console_sandbox_meter.py` (R8, real database).
+
+1. The admit answers 409 with no card, or an `unpriced` card. It places no hold
+   and writes no row.
+2. With an `absorbed` card, the record writes one `usage_event` (task
+   `sandbox`, unit `seconds`, billed 0) and draws no credits.
+3. With a `priced` card, billed equals `floor_charge(ceil(s) × rate)`. One
+   ledger draw happens, and the hold goes in the same transaction. A replay of
+   the same `request_id` draws nothing.
+4. A negative or oversize `seconds` answers 422. A key without `sandbox_meter`
+   answers 403. The Internal token and an org key answer 401. A member with no
+   org answers 403.
+5. A balance below the grace answers 402, with a refusal row.
+6. Migration 039 seeds the task and a hidden tier, and no rate row
+   (`test_customer_console_sql.py`).
+
+**SBX-7b (the gateway half).** The setting and client, `metered_step` at the
+three call sites, the `credits` column, the texts, the mode and its production
+guard. Tests: `tests/unit/test_sandbox_metering.py` (SBX-F16).
+
+7. With the meter on and no price, `start_build`, `start_run` and `compute_run`
+   never call `acquire_tool` or `run_compute`. An org at its cap is refused.
+   Each step end posts one record, also on a cancel or a fault. An unset key or a
+   Console fault refuses. An org mismatch refuses. In production, mode `off`
+   refuses. A source scan proves that every call of `acquire_tool` and
+   `run_compute` is inside `metered_step`.
+8. `user_tool_runs.credits` holds the billed value on the build and run rows
+   (`test_user_tool_build.py`, `test_user_tool_registry.py`, R8).
+
+**SBX-7c** (the estimate on the build card) waits for O-a. **SBX-7d**
+(vCPU-seconds) waits for a backend that measures CPU time.
+
+#### Files and verification
+
+- Console: `customer_console/auth.py`, `customer_console/main.py`, a helper in
+  `customer_console/credits.py` if needed, `infra/customer_console/039_sandbox_task.sql`.
+  `customer_console.md` owns the two routes.
+- Gateway and skills: `acb_common/settings.py`, `acb_skills/sandbox_meter.py`,
+  `user_tool_build.py`, `compute_run.py`, `gateway/studio/user_tool_runs.py`.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_customer_console_sandbox_meter.py \
+  tests/unit/test_sandbox_metering.py tests/unit/test_customer_console_credits.py \
+  tests/unit/test_customer_console_router.py tests/unit/test_customer_console_sql.py \
+  tests/unit/test_user_tool_build.py tests/unit/test_compute_run.py -q
+```
+
+**Tenancy (R5, R6, R8).** The Console tables are global, and each row carries
+`organization_id`, as `usage_event` does. The gateway takes the org from the run
+binding only. The migration is expand only. Each fence is red before the change.
+
+---
+
 ## 13. Owner gates
 
 An agent refuses each of these by name. `maf_coding_engine.md` §12 says the
@@ -5741,6 +5885,9 @@ here, and each needs its own check before anyone acts on it.
 
 ## 16. Changelog
 
+- 2026-12-01: SBX-7 spec (task 3806). §12.9 holds the full slice from the Opus
+  audit of 2026-12-01: two Console routes and a new capability replace the
+  `/usage/record` plan of §10. The owner confirms decisions 1 and 8.
 - 2026-12-01: SBX-20 spec (task 3981). §12.8 holds the full slice: SBX-20a
   (the liveness beat, PR 3381) and SBX-20b (the inline build, flag
   `USER_TOOL_INLINE_ORGS`), from the Opus audit of 2026-12-01.
