@@ -2804,7 +2804,7 @@ def tool_cap(seamless: bool) -> int:
 #: ``tests/unit/test_pack_tokens.py::test_table_matches_the_registry``.
 # BEGIN PACK_TOKENS (uv run python scripts/pack_tokens.py --write)
 PACK_TOKENS: dict[str, int] = {
-    "email": 8497,
+    "email": 8528,
     "email-setup": 8198,
     "crm-records": 3889,
     "projects": 7793,
