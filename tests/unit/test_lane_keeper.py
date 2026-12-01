@@ -16,6 +16,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "home_server" / "lane_keeper.py"
 NOW = 1_800_000_000.0
+# task 4578: the options before the note of each claude start and resume.
+NO_WORKTREE = ["--disallowedTools", "EnterWorktree", "--"]
 
 
 def _load():
@@ -51,6 +53,8 @@ def keeper(tmp_path, monkeypatch):
         "KEEPER_SWITCH_CMD",
         "KEEPER_SKIP_ACCOUNTS",
         "CLAUDE_CONFIG_DIR",
+        "KEEPER_LANE_PREFIXES",
+        "KEEPER_LANE_SLICE",
     ):
         monkeypatch.delenv(k, raising=False)
     # The list file is the whole list of lanes that may wake (task 2206, 2026-11-08).
@@ -434,7 +438,15 @@ def test_task_2466_a_listed_lane_with_no_session_starts_fresh_from_its_note(keep
     agents = json.dumps([_agent("lane-b", "s-b", "working", status="busy")])
     wakes = mod.run_pass(agents, now=NOW)
     assert ("lane-a", "", "fresh start") in wakes
-    assert calls[0] == ["claude", "--bg", "-n", "lane-a", "--remote-control=lane-a", "FRESH NOTE"]
+    assert calls[0] == [
+        "claude",
+        "--bg",
+        "-n",
+        "lane-a",
+        "--remote-control=lane-a",
+        *NO_WORKTREE,
+        "FRESH NOTE",
+    ]
     # The cap holds, a lane without a note is not started, and a skip-listed lane is not.
     assert [w for w in mod.run_pass(agents, now=NOW + 600) if w[2] == "fresh start"] == []
     assert len(calls) == 1
@@ -526,7 +538,15 @@ def test_civ_orch_a_failed_wake_tries_again_and_a_lane_with_no_session_starts(ke
     wakes = mod.run_pass("[]", now=NOW + 99999)
     assert [w[2] for w in wakes] == ["orch-events"]
     assert calls == [
-        ["claude", "--bg", "-n", "lane-orch", "--remote-control=lane-orch", "ORCH NOTE"]
+        [
+            "claude",
+            "--bg",
+            "-n",
+            "lane-orch",
+            "--remote-control=lane-orch",
+            *NO_WORKTREE,
+            "ORCH NOTE",
+        ]
     ]
     assert mod.run_pass("[]", now=NOW + 99999 + 60) == []
 
@@ -888,10 +908,10 @@ def test_civ_live_the_time_lost_table_sums_hours_by_cause(keeper):
         ]
     )
     table = mod.time_lost(text, NOW)
-    assert "| Lane | network | usage | signout | memory | Total |" in table
-    assert "| lane-a | 1.0 | 2.0 | 0.0 | 0.0 | 3.0 |" in table
-    assert "| lane-b | 0.0 | 0.0 | 1.5 | 0.0 | 1.5 |" in table
-    assert "| Total | 1.0 | 2.0 | 1.5 | 0.0 | 4.5 |" in table
+    assert "| Lane | network | usage | credits | signout | memory | Total |" in table
+    assert "| lane-a | 1.0 | 2.0 | 0.0 | 0.0 | 0.0 | 3.0 |" in table
+    assert "| lane-b | 0.0 | 0.0 | 0.0 | 1.5 | 0.0 | 1.5 |" in table
+    assert "| Total | 1.0 | 2.0 | 0.0 | 1.5 | 0.0 | 4.5 |" in table
     assert "No lane stopped" in mod.time_lost("", NOW)
 
 
@@ -1034,3 +1054,351 @@ def test_a_lane_start_runs_in_the_lanes_slice_when_the_box_names_one(monkeypatch
     assert argv[6:] == ["--", "claude", "--bg", "-n", "lane-a"]
     monkeypatch.delenv("KEEPER_LANE_SLICE")
     assert lk.in_lane_slice(["claude", "--bg"]) == ["claude", "--bg"]
+
+
+# --- task 4578: the local patch of the aroh box --------------------------------
+
+
+def test_task_4578_a_gcp_lane_is_seen_and_the_prefixes_can_change(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "gcp-a", "lane-a", "box-a")
+    for sid in ("s-g", "s-l", "s-b"):
+        _transcript(home, sid, 5000)
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run([]))
+    agents = [
+        _agent("gcp-a", "s-g", "done"),
+        _agent("lane-a", "s-l", "done"),
+        _agent("box-a", "s-b", "done"),
+    ]
+    assert [w[0] for w in mod.run_pass(json.dumps(agents), now=NOW)] == ["gcp-a", "lane-a"]
+    monkeypatch.setenv("KEEPER_LANE_PREFIXES", "box-")
+    assert set(mod.newest_per_lane(agents)) == {"box-a"}
+    assert [w[0] for w in mod.run_pass(json.dumps(agents), now=NOW)] == ["box-a"]
+    # An empty setting is not "every session": it falls back to lane-.
+    monkeypatch.setenv("KEEPER_LANE_PREFIXES", "")
+    assert set(mod.newest_per_lane(agents)) == {"lane-a"}
+
+
+def test_task_4578_a_live_session_beats_a_newer_stopped_one(keeper, monkeypatch):
+    mod, _ = keeper
+    monkeypatch.setattr(mod, "pid_alive", lambda pid: pid == 11)
+    live = _agent("lane-a", "s-live", "working", started=1, pid=11)
+    stopped = _agent("lane-a", "s-new", "stopped", started=2)
+    dead = _agent("lane-a", "s-dead", "done", started=3, pid=99)
+    for agents in ([live, stopped, dead], [dead, stopped, live]):
+        assert mod.newest_per_lane(agents)["lane-a"]["sessionId"] == "s-live"
+    # With no live process, the newest start wins, as before.
+    assert mod.newest_per_lane([stopped, dead])["lane-a"]["sessionId"] == "s-dead"
+
+
+def test_task_4578_both_claude_commands_forbid_a_worktree_before_the_note(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    (home / "lanes" / "start").mkdir()
+    (home / "lanes" / "start" / "lane-b.txt").write_text("START B\n", encoding="utf-8")
+    _transcript(home, "s-a", 5000)
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-a", "s-a", "done")]), now=NOW)
+    resume, start = calls
+    assert resume[:4] == ["claude", "--bg", "--resume", "s-a"]
+    assert resume[-4:] == [*NO_WORKTREE, mod.NOTE]
+    assert start[:4] == ["claude", "--bg", "-n", "lane-b"]
+    assert start[-4:] == [*NO_WORKTREE, "START B"]
+
+
+# --- LIMIT-1a (task 4702): the credits cause and limit-state.json --------------
+
+# The record that Claude Code 2.1.333 writes for an empty balance.
+CREDITS = _api_error("Credit balance is too low", "billing_error")
+API_BALANCE = _api_error(
+    "API Error: 400 Your credit balance is too low to access the Anthropic API.",
+    "invalid_request",
+    apiErrorStatus=400,
+)
+# The spend cap text also holds "usage limit", so credits must win over usage.
+SPEND_CAP = _api_error(
+    "API Error: 400 You have reached your specified API usage limits.",
+    "invalid_request",
+    apiErrorStatus=400,
+)
+NO_ANSWER = {
+    "type": "assistant",
+    "timestamp": _ts(NOW - 100),
+    "message": {
+        "model": "<synthetic>",
+        "role": "assistant",
+        "content": [{"type": "text", "text": "No response requested."}],
+    },
+}
+
+
+def _usage(at, reset):
+    return _api_error(
+        "You've hit your 5-hour limit",
+        "rate_limit",
+        at=at,
+        apiErrorStatus=429,
+        quotaLimits={"resetsAt": reset},
+    )
+
+
+def _answer(at, text="Done."):
+    return {**_said(text), "timestamp": _ts(at)}
+
+
+def _limit_file(home):
+    return json.loads((home / "lanes" / "limit-state.json").read_text(encoding="utf-8"))
+
+
+def _limit_pass(mod, home, pairs, now=NOW):
+    """One pass over ``pairs`` of (lane, session id). Every lane reads as busy, so
+    nothing wakes. Returns the ``limits`` list of the file."""
+    agents = [_agent(n, sid, "working", status="busy") for n, sid in pairs]
+    assert mod.run_pass(json.dumps(agents), now=now) == []
+    return _limit_file(home)["limits"]
+
+
+def test_limit_1a_credits_is_its_own_cause_and_comes_before_usage(keeper):
+    mod, _ = keeper
+    for rec in (CREDITS, API_BALANCE, SPEND_CAP):
+        assert mod._api_cause(rec) == mod.Stop("credits")
+    as_429 = _api_error("Credit balance is too low", "rate_limit", apiErrorStatus=429)
+    assert mod._api_cause(as_429) == mod.Stop("credits")
+    assert mod._api_cause(USAGE_WEEKLY).cause == "usage"
+    # A sign-out stays a sign-out, and a quoted text in a normal turn is nothing.
+    assert mod._api_cause({**CREDITS, "apiErrorStatus": 401}).cause == "signout"
+    quoted = _tool_result("credit balance is too low", True)
+    assert mod.stop_cause(_tail(_prompt(), _tool_use("Bash"), quoted, _said(), *END)).cause == (
+        "normal"
+    )
+    assert mod.stop_cause(_tail(_prompt(), CREDITS, *BOOKKEEPING)) == mod.Stop("credits")
+
+
+def test_limit_1a_a_credits_lane_waits_60_minutes_and_an_account_change_wakes_it(
+    keeper, monkeypatch
+):
+    mod, home = keeper
+    _lanes(home, "lane-c")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    agents = json.dumps([_agent("lane-c", "s-c", "blocked")])
+    _account(home, "a@x.io")
+    _write(home, "s-c", [_prompt(), CREDITS, *BOOKKEEPING], 3500)
+    assert mod.run_pass(agents, now=NOW) == []
+    assert "skip lane-c cause=credits: no API credits, no wake before" in _log(home)
+    assert _stops(home) == [[mod._iso(NOW), "-", "lane-c", "credits"]]
+    _write(home, "s-c", [_prompt(), CREDITS], 3700)
+    assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-c"]
+    _write(home, "s-c", [_prompt(), CREDITS], 1200)
+    assert mod.run_pass(agents, now=NOW + 7200) != []  # 60 minutes passed on the clock
+    _write(home, "s-c", [_prompt(), CREDITS], 1200)
+    assert mod.run_pass(agents, now=NOW) == []
+    _account(home, "b@x.io")
+    assert [w[2] for w in mod.run_pass(agents, now=NOW + 60)] == ["account change"]
+
+
+def test_limit_1a_lane_orch_waits_on_a_credits_stop(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-orch")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    agents = json.dumps([_agent("lane-orch", "s-o", "done")])
+    _orch(home, 2, cursor=0)
+    _write(home, "s-o", [_prompt(), CREDITS], 600)
+    assert mod.run_pass(agents, now=NOW) == []
+    assert "skip lane-orch cause=credits" in _log(home)
+    assert _orch_calls(calls) == []
+    assert [w[2] for w in mod.run_pass(agents, now=NOW + 3001)] == ["orch-events"]
+
+
+def test_limit_1a_limit_of_reads_the_last_answer(keeper):
+    mod, _ = keeper
+    lim = mod.limit_of
+    at = NOW - 1200
+    assert lim(_tail(_prompt(), USAGE_WEEKLY, *BOOKKEEPING)) == mod.Limit(
+        "subscription", at, WEEKLY_RESET
+    )
+    for rec in (CREDITS, API_BALANCE, SPEND_CAP):
+        assert lim(_tail(_prompt(), rec)) == mod.Limit("api_credits", at, None)
+    # A wake with no answer: a later prompt, a tool result and the synthetic record.
+    wake = (USAGE_WEEKLY, *END, _prompt(mod.NOTE), NO_ANSWER, _tool_result("x"), *BOOKKEEPING)
+    assert lim(_tail(*wake)).kind == "subscription"
+    # A later good answer clears it.
+    assert lim(_tail(USAGE_WEEKLY, _prompt(), _said(), *END)) is None
+    # No assistant record, a different API error, and a quoted text: no limit.
+    assert lim(_tail(_prompt(), *BOOKKEEPING)) is None
+    assert lim("") is None
+    assert lim(_tail(USAGE_WEEKLY, _prompt(), NETWORK_LOST)) is None
+    assert lim(_tail(_prompt(), _said("You've hit your usage limit, it said."))) is None
+
+
+def test_limit_1a_the_mask_never_gives_the_address(keeper):
+    mod, _ = keeper
+    assert mod.mask_account("alice@example.com") == "a***@example.com"
+    assert mod.mask_account("a@x.io") == "a***@x.io"
+    for bad in ("", None, 7, "alice", "@x.io", "alice@", "a@b@c"):
+        assert mod.mask_account(bad) is None
+
+
+def test_limit_1a_every_pass_writes_the_file_and_an_empty_list_means_no_limit(keeper):
+    mod, home = keeper
+    _write(home, "s-a", [_prompt(), _answer(NOW - 60), *END], 60)
+    assert _limit_pass(mod, home, [("lane-a", "s-a")]) == []
+    assert _limit_file(home) == {"version": 1, "updated_at": mod._iso(NOW), "limits": []}
+    _limit_pass(mod, home, [("lane-a", "s-a")], now=NOW + 600)
+    assert _limit_file(home)["updated_at"] == mod._iso(NOW + 600)
+    assert not (home / "lanes" / "limit-state.tmp").exists()
+    # No listed lane at all: still a file, and still empty.
+    (home / "lanes" / "keeper-lanes.txt").unlink()
+    assert _limit_pass(mod, home, [], now=NOW + 1200) == []
+
+
+def test_limit_1a_both_kinds_keep_since_and_the_account_and_take_the_latest_reset(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b", "lane-ci")
+    _account(home, "alice@example.com")
+    _write(home, "s-a", [_prompt(), _usage(NOW - 900, NOW + 3600)], 900)
+    pairs = [("lane-b", "s-b"), ("lane-a", "s-a"), ("lane-ci", "s-c"), ("lane-z", "s-z")]
+    _write(home, "s-z", [_prompt(), CREDITS], 60)  # not listed
+    first = {
+        "kind": "subscription",
+        "since": mod._iso(NOW - 900),
+        "resets_at": mod._iso(NOW + 3600),
+        "account_masked": "a***@example.com",
+        "lanes": ["lane-a"],
+    }
+    assert _limit_pass(mod, home, pairs) == [first]
+    # A second lane with a later reset, one lane with no credits, and a new account.
+    _account(home, "bob@other.org")
+    _write(home, "s-b", [_prompt(), _usage(NOW + 100, NOW + 7200)], 60)
+    _write(home, "s-c", [_prompt(), {**CREDITS, "timestamp": _ts(NOW + 200)}], 60)
+    assert _limit_pass(mod, home, pairs, now=NOW + 600) == [
+        {**first, "resets_at": mod._iso(NOW + 7200), "lanes": ["lane-a", "lane-b"]},
+        {
+            "kind": "api_credits",
+            "since": mod._iso(NOW + 200),
+            "resets_at": None,
+            "account_masked": "b***@other.org",
+            "lanes": ["lane-ci"],
+        },
+    ]
+    # No raw address: every @ of the file comes after the mask.
+    text = (home / "lanes" / "limit-state.json").read_text(encoding="utf-8")
+    assert text.count("@") == 2 and text.count("***@") == 2
+    assert "alice" not in text and "bob" not in text
+    assert "Credit balance" not in text and "hit your" not in text
+    # since stays, also when the record that opened the kind is gone.
+    _write(home, "s-a", [_prompt(), _answer(NOW + 700), *END], 60)
+    sub_now = _limit_pass(mod, home, pairs, now=NOW + 1200)[0]
+    assert sub_now["lanes"] == ["lane-b"] and sub_now["since"] == first["since"]
+    assert sub_now["account_masked"] == "a***@example.com"
+
+
+def test_limit_1a_a_wake_is_not_a_recovery_and_a_good_answer_is(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _account(home, "alice@example.com")
+    limit = _usage(NOW - 900, NOW + 3600)
+    _write(home, "s-1", [_prompt(), limit], 900)
+    one = [("lane-a", "s-1")]
+    opened = _limit_pass(mod, home, one)
+    assert [x["lanes"] for x in opened] == [["lane-a"]]
+    now = NOW
+
+    def again(sid, recs):
+        nonlocal now
+        now += 600
+        if recs is not None:
+            _write(home, sid, recs, 60)
+        return _limit_pass(mod, home, [("lane-a", sid)], now=now)
+
+    # The resumed session copies the history, and the wake gets no answer.
+    assert again("s-2", [_prompt(), limit, _prompt(mod.NOTE), NO_ANSWER]) == opened
+    # A new session with no answer yet, and a session with no transcript.
+    assert again("s-3", [_prompt(mod.NOTE), *BOOKKEEPING]) == opened
+    assert again("s-none", None) == opened
+    # A copy of an OLDER history, with no error record: its answer is not later.
+    assert again("s-4", [_prompt(), _answer(NOW - 2000), _prompt(mod.NOTE)]) == opened
+    # Another API error is no recovery.
+    assert again("s-5", [_prompt(), limit, _prompt(), NETWORK_LOST]) == opened
+    # No session of the lane in the list of claude: no recovery either.
+    assert _limit_pass(mod, home, [], now=now + 60) == opened
+    # A good answer after the limit clears it.
+    assert again("s-6", [_prompt(), limit, _prompt(), _answer(now), *END]) == []
+    assert again("s-6", None) == []
+    # The kind opens again with the values of the new pass.
+    _account(home, "bob@other.org")
+    new = again("s-7", [_prompt(), _usage(now + 500, now + 4000)])
+    assert new[0]["since"] == mod._iso(now - 100)
+    assert new[0]["account_masked"] == "b***@other.org"
+
+
+def test_limit_1a_a_normal_stop_after_the_error_keeps_the_limit(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    recs = [_prompt(), CREDITS, *END, _prompt(mod.NOTE), *END, *BOOKKEEPING]
+    assert mod.stop_cause(_tail(*recs)).cause == "normal"
+    _write(home, "s-a", recs, 60)
+    got = _limit_pass(mod, home, [("lane-a", "s-a")])
+    assert [(x["kind"], x["lanes"]) for x in got] == [("api_credits", ["lane-a"])]
+    assert got[0]["account_masked"] is None  # no account file on this box
+
+
+def test_limit_1a_a_lane_that_leaves_the_list_leaves_the_file(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    for sid in ("s-a", "s-b"):
+        _write(home, sid, [_prompt(), CREDITS], 60)
+    pairs = [("lane-a", "s-a"), ("lane-b", "s-b")]
+    assert _limit_pass(mod, home, pairs)[0]["lanes"] == ["lane-a", "lane-b"]
+    _lanes(home, "lane-b")
+    assert _limit_pass(mod, home, pairs, now=NOW + 600)[0]["lanes"] == ["lane-b"]
+    _lanes(home, "lane-q")
+    assert _limit_pass(mod, home, pairs, now=NOW + 1200) == []
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    assert state["_limits"] == {"lanes": {}, "kinds": {}}
+
+
+def test_limit_1a_a_damaged_limit_state_of_the_keeper_is_ignored(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _write(home, "s-a", [_prompt(), CREDITS], 60)
+    for damaged in ([], {"lanes": [], "kinds": 3}, {"lanes": {"lane-a": 5}, "kinds": {}}):
+        (home / "lanes" / "keeper-state.json").write_text(
+            json.dumps({"_limits": damaged}), encoding="utf-8"
+        )
+        assert _limit_pass(mod, home, [("lane-a", "s-a")])[0]["lanes"] == ["lane-a"]
+
+
+def test_limit_1a_a_write_that_fails_does_not_stop_the_wake_pass(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run([]))
+    (home / "lanes" / "limit-state.json").mkdir()  # the replace fails
+    _write(home, "s-a", [_prompt(), _said(), *END], 5000)
+    agents = json.dumps([_agent("lane-a", "s-a", "done")])
+    assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-a"]
+    assert "limit-state: not written (" in _log(home)
+    # A build that raises is the same: one log line, and the wake goes out.
+    monkeypatch.setattr(mod, "update_limits", lambda *a: 1 / 0)
+    assert [w[0] for w in mod.run_pass(agents, now=NOW + 3600)] == ["lane-a"]
+    assert "limit-state: not written (ZeroDivisionError)" in _log(home)
+
+
+def test_limit_1a_one_bad_tail_does_not_hide_the_other_lanes(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    _write(home, "s-a", [_prompt("BAD"), CREDITS], 60)
+    _write(home, "s-b", [_prompt(), CREDITS], 60)
+    real = mod.limit_of
+
+    def flaky(tail):
+        if "BAD" in tail:
+            raise RuntimeError("bad record")
+        return real(tail)
+
+    monkeypatch.setattr(mod, "limit_of", flaky)
+    got = _limit_pass(mod, home, [("lane-a", "s-a"), ("lane-b", "s-b")])
+    assert got[0]["lanes"] == ["lane-b"]
+    assert "limit lane-a: read failed (RuntimeError), so no change" in _log(home)

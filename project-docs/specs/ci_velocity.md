@@ -1102,20 +1102,22 @@ box path. Stacked on CIV-ORCH.
 Owner, 2026-11-26: lanes stopped on usage limits, network drops, memory kills
 and sign-outs, and each one waited for a person. Now the keeper reads why the
 last turn of a lane ended. `stop_cause()` reads the transcript tail. The
-causes are `network`, `usage`, `signout`, `memory` and `normal`.
+causes are `network`, `usage`, `credits`, `signout`, `memory` and `normal`.
+LIMIT-1a (task 4702) added `credits`. `agent_coordination.md` §3.12.20 owns it.
 
 - `network`: a wake at the first keeper pass after 2, 5, 15 and 30 minutes,
   for each lane. The timer runs every 10 minutes. A good turn resets the wait.
 - `usage`: no wake before the reset time plus 2 minutes, or 60 minutes with no
   reset time.
+- `credits`: no wake for 60 minutes. An account change wakes it.
 - `signout`: no wake, and one NOTE line in `~/lanes/merge-queue.log`. The
   NOTE names §5.1 of `docs/home_box.md` for a Claude account, and §5.2 and
   §5.3 for the Metorite MCP. Only an error result of a `mcp__metorite__*`
   tool counts.
 - `memory` and `normal`: the CIV-19 rules.
 
-- `lane-orch` keeps its event wake, but not on a sign-out or before a usage
-  reset.
+- `lane-orch` keeps its event wake, but not on a sign-out or in a `usage` or
+  `credits` wait.
 
 The keeper writes `~/lanes/lane-stops.tsv`, one row for each stop of a fault
 cause. It removes a closed row after 30 days. The weekly review (CIV-10) puts

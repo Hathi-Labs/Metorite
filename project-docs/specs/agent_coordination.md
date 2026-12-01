@@ -1493,6 +1493,8 @@ MCAP-3 builds on the frozen read contract, and MCAP-4 later fills `room_for` and
 
 **Status: PLANNED, 2026-12-01, verified against the code of `713db39ac`.** MCAP-1 (PR 3192, task 4489) is not merged at this date. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
 
+**Build state.** LIMIT-1a (task 4702) is built on branch `limit1-mt-6da0c0b1`. No machine has it installed. LIMIT-1b and LIMIT-1c are not built.
+
 **The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
 
 > "when we hit session limits, on any of the agents or any of the boxes online, is it possible to have Metorite's agent graph show up an error or something like that (which will intimate me and give me clarity about which VPS or which PC has run out of API credits or run out of coding subscription)? So that I can then look into it and fix it."

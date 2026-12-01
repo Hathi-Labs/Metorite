@@ -186,8 +186,14 @@ Its fence is `tests/unit/test_lane_keeper.py`.
 | `~/lanes/keeper.log` | Each wake and each skip, with its reason. |
 | `~/lanes/keeper-state.json` | The time of the last wake of each lane, the network backoff step, and the open stops. |
 | `~/lanes/lane-stops.tsv` | One row for each stop of a fault cause. See "Stop causes" below. |
+| `~/lanes/limit-state.json` | The open Claude limits of the listed lanes. See "Limit state" below. |
 
 - To pause all waking, empty `keeper-lanes.txt`. Do not stop the timer.
+- A session counts as a lane only when its name starts with a prefix of
+  `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`). A session with a live
+  process beats a stopped session of the same name.
+- Each start and each resume of the keeper passes
+  `--disallowedTools EnterWorktree`.
 - The keeper never wakes `lane-chat` or `lane-bill`, because those lanes
   wait on the owner.
 - ⚠️ **The timer runs an installed copy, not the checkout:**
@@ -213,15 +219,17 @@ line.
 | Cause | What the keeper sees | What the keeper does |
 |---|---|---|
 | `network` | An API error record of a lost connection or a 5xx status | Wakes it at the first keeper pass after 2, 5, 15, then 30 minutes. The timer runs every 10 minutes. A good turn sets the wait back to 2 minutes. |
+| `credits` | An API error record: the credit balance is too low, or the account reached its API usage limits | No wake for 60 minutes after the last transcript write. |
 | `usage` | An API error record of a usage limit | No wake until the reset time plus 2 minutes. With no reset time, it waits 60 minutes. |
 | `signout` | A `/login` error of Claude, or a sign-in error of a Metorite tool in the last turn | No wake. One NOTE line goes to `~/lanes/merge-queue.log`, and it names the kind. For a Claude account, see §5.1: run `hub-add-accounts`, then start fresh lanes. For the Metorite MCP, see §5.2 and §5.3. |
 | `memory` | No end record, and the session has no process | The normal rules |
 | `normal` | Any other end | The normal rules |
 
 - The network wait takes the place of the 10-minute age and the 30-minute cap.
-- An account change wakes a `usage` lane. It never wakes a `signout` lane.
+- An account change wakes a `usage` lane and a `credits` lane. It never wakes
+  a `signout` lane.
 - `lane-orch` keeps its event wake (§3.10). It gets no wake on a sign-out,
-  and no wake before a usage reset.
+  and no wake before the end of a `usage` or `credits` wait.
 - If the keeper cannot read the tail of a lane, it logs the error and uses
   `normal` for that lane.
 - `~/lanes/lane-stops.tsv` has one row for each stop of a fault cause:
@@ -232,6 +240,20 @@ line.
 - The weekly review (CIV-10) shows the hours by cause for each lane. To see
   the table now, run
   `python3 ~/.local/lib/metorite/lane_keeper.py --time-lost --days 7`.
+
+#### Limit state (LIMIT-1a)
+
+Each keeper pass writes `~/lanes/limit-state.json` (task 4702). An empty
+`limits` list means no limit. Each item holds these fields:
+
+- `kind`: `subscription` (a usage limit) or `api_credits`.
+- `since` and `account_masked`: the values of the pass that opened the kind.
+- `resets_at`: the latest known reset, or null.
+- `lanes`: the listed lanes that hold the limit.
+
+Only a later good answer of the model clears a lane. A wake with no answer
+clears nothing. A lane that leaves `keeper-lanes.txt` leaves the file. The
+file holds no raw address and no error text.
 
 ### 3.8 The merge lane and its queue
 
