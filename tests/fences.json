@@ -219,6 +219,7 @@
       "workbench/control_plane/src/app/signup/signup.test.ts",
       "workbench/control_plane/src/components/rawControls.test.ts",
       "workbench/control_plane/src/lib/brand.test.ts",
+      "workbench/control_plane/src/lib/brandLayer.test.ts",
       "workbench/control_plane/src/lib/chatResume.test.ts",
       "workbench/control_plane/src/lib/e2eGate.test.ts",
       "workbench/control_plane/src/lib/emailOtpAdapter.test.ts",
