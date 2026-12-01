@@ -827,3 +827,77 @@ def test_r8_reader_hidden_keys_is_the_union_of_each_role(world, hr) -> None:
                 db, package_id=hr.pid, object_id=obj.id)
 
     assert _run(world, go) == frozenset({"name", "bank_account"})
+
+
+# ── D13c-3, slice 4771b. The version on the file row ───────────────────────
+
+
+def _file_version(world: Any, fid: str) -> Any:
+    return _admin(world, "SELECT app_version FROM studio_record_files "
+                         "WHERE id = CAST(:f AS uuid)", f=fid)[0][0]
+
+
+def test_r8_a_file_of_an_older_version_stays_closed_after_a_late_publish(
+        world, hr, as_employee) -> None:
+    """The race of a late commit. Owen renders at version N, and Ana reads the
+    file. Owen publishes N+1. The superuser then moves ``created_at`` of the
+    file past the publish of N+1, as a render that read N and committed late
+    leaves it. Then the install moves to N+1. The file still holds N, so Ana
+    gets 404 and the owner gets 200. Mutation: put the time compare
+    ``found.created_at < live.published_at`` back in ``files._read``, and
+    this goes red (Ana gets 200)."""
+    async def first() -> Any:
+        _s, old = await _render_hr(world.a, hr.pid, hr.rid)
+        before = await _get_hr(world.a, ANA, hr.pid, hr.rid, old["file"]["id"])
+        assert (await _route("save_draft", world.a, OWEN, hr.pid,
+                             payload=_hr(hr.mid, extra=True)))[0] == 200
+        assert (await _route("publish", world.a, OWEN, hr.pid, payload={}))[0] == 200
+        return old, before
+
+    old, before = _run(world, first)
+    fid = old["file"]["id"]
+    assert before[0] == 200, before  # rendered at the live version: an employee reads it
+    assert _file_version(world, fid) == 1
+    moved = _admin(world, (
+        "UPDATE studio_record_files SET created_at = v.published_at + interval '1 minute' "
+        "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
+        "WHERE a.id = CAST(:p AS uuid) AND studio_record_files.id = CAST(:f AS uuid) "
+        "RETURNING studio_record_files.created_at > v.published_at, v.version"),
+        p=hr.pid, f=fid)
+    assert [tuple(r) for r in moved] == [(True, 2)]
+
+    async def second() -> Any:
+        installed = await _install(world.a, hr.pid)
+        viewer = await _get_hr(world.a, ANA, hr.pid, hr.rid, fid)
+        owner = await _get_hr(world.a, OWEN, hr.pid, hr.rid, fid)
+        return installed, viewer, owner
+
+    installed, viewer, owner = _run(world, second)
+    assert installed[0] == 200, installed
+    assert viewer[0] == 404, viewer
+    assert owner[0] == 200, owner
+
+
+def test_r8_a_file_with_no_version_is_closed_to_a_viewer(world, hr, as_employee) -> None:
+    """A row with NULL ``app_version`` (a row of an upload, or of no known
+    version) is 404 for an employee viewer at the live version, and 200 for
+    the owner. No backfill opens it. Mutation: let NULL through in
+    ``files._read``, and this goes red."""
+    async def render() -> Any:
+        _s, got = await _render_hr(world.a, hr.pid, hr.rid)
+        return got, await _get_hr(world.a, ANA, hr.pid, hr.rid, got["file"]["id"])
+
+    got, before = _run(world, render)
+    fid = got["file"]["id"]
+    assert before[0] == 200, before
+    assert _file_version(world, fid) == 1
+    _admin(world, "UPDATE studio_record_files SET app_version = NULL "
+                  "WHERE id = CAST(:f AS uuid)", f=fid)
+
+    async def read() -> Any:
+        return (await _get_hr(world.a, ANA, hr.pid, hr.rid, fid),
+                await _get_hr(world.a, OWEN, hr.pid, hr.rid, fid))
+
+    viewer, owner = _run(world, read)
+    assert viewer[0] == 404, viewer
+    assert owner[0] == 200, owner
