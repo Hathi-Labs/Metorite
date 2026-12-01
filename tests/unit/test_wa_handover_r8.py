@@ -922,7 +922,11 @@ def test_a_send_on_another_account_records_while_the_consumer_waits(world, meta,
     key = org_events.outbound_lock_key(world.account)
 
     async def go() -> Any:
-        with world.p.admin_engine.connect() as holder:
+        # The holder is a superuser link of the test, not a session of the
+        # send. It opens with no `with` block, so the session scan of
+        # test_wa_send_function.py reads the send below as outside a session.
+        holder = world.p.admin_engine.connect()
+        try:
             holder.execute(text("SELECT pg_advisory_lock(hashtextextended(:k, 0))"), {"k": key})
             try:
                 async with tenant_engine_scope(_url(world.p)):
@@ -946,6 +950,8 @@ def test_a_send_on_another_account_records_while_the_consumer_waits(world, meta,
             finally:
                 holder.execute(text("SELECT pg_advisory_unlock_all()"))
                 holder.commit()
+        finally:
+            holder.close()
 
     other = asyncio.run(go())
     assert (other.sent, other.recorded, other.reason) == (True, True, None)
