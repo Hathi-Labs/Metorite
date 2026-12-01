@@ -1,6 +1,6 @@
 /**
  * Map or List: how the desktop draws the whole Agents map (WS-MCP AMR-21,
- * task 4379, `agent_coordination.md` §3.12.20).
+ * task 4379, `agent_coordination.md` §3.12.22).
  *
  * The choice is kept for each ACCOUNT in `localStorage`, under the member
  * scope `<email>|<orgId>` of `chatScope` in `lib/sessions.ts`. The shell keys
