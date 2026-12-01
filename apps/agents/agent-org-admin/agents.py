@@ -16,7 +16,8 @@ seats), ``acb_skills.integrations_admin_tools`` (PAR-6a) and
 ``acb_skills.people_tools`` (P-5b-1 and P-5b-5, the pack ``people``) and
 ``acb_skills.notes_read_tools`` (task 3963, the pack ``notes``), with its four
 writes in ``acb_skills.notes_write_tools`` (task 4117), and
-``acb_skills.agent_registry_tools`` (task 3970, the pack ``agent-registry``). The four tools
+``acb_skills.agent_registry_tools`` (task 3970, the pack ``agent-registry``). The Settings
+read ``read_my_settings`` is in ``acb_skills.settings_read_tools`` (task 4662). The four tools
 of the dark pack ``chat-files`` are in ``acb_skills.chat_workspace_tools``
 (PAR-11 part c, task 4014). The one act of
 the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
@@ -52,6 +53,7 @@ from acb_skills.notes_write_tools import NOTES_WRITE_TOOLS
 from acb_skills.org_admin_more_tools import ORG_ADMIN_MORE_TOOLS, ORG_ADMIN_SEAT_TOOLS
 from acb_skills.org_admin_tools import ORG_ADMIN_TOOLS
 from acb_skills.people_tools import PEOPLE_TOOLS
+from acb_skills.settings_read_tools import SETTINGS_READ_TOOLS
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 INSTRUCTIONS = (
@@ -74,7 +76,8 @@ except ImportError:
     # skill-my-tasks is not installed: the pack is then empty, not broken.
     pass
 
-_TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPLE_TOOLS,
+_TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *SETTINGS_READ_TOOLS,
+          *PEOPLE_TOOLS,
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
           *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
           *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]

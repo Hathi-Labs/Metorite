@@ -24,6 +24,7 @@ hand-off to this agent.
 - `purge_member` deletes one member for good. It acts only when the member typed the exact address in this message. Its one card says that nobody can undo it.
 - `read_seats` reads each plan with its seats in use and its cap, and who holds a seat.
 - `set_seat` gives one member a seat of a plan, or frees the seat. It shows one card first. It never buys seats. When a plan is at its cap, the member buys seats on the Billing page.
+- `read_my_settings` reads the member's own roles, the apps that the member may open and why not, and the rights. With `part` models it reads the AI model of each tier and which providers have a key. It never shows a key.
 - `read_integrations` reads the connections, the services, the plugins, the GitHub account or the skill catalog.
 - `read_agent_access` reads the agent connections of the member or of the organization, or the app requests that wait.
 - `probe_integration` tests one service or one MCP server with its stored keys. It never shows a key.

@@ -394,6 +394,25 @@ exemption, so the integrations ceiling went from 22 to 4. Fences:
 `tests/unit/test_integrations_admin_tools.py` and
 `tests/unit/test_integrations_admin_tools_r8.py` (R8).
 
+**Task 4662 (wave P-8) is BUILT, 2026-12-01, and it ships dark.** The read
+`read_my_settings` joins the pack `org-admin` (`acb_skills/settings_read_tools.py`).
+With `part` access, it reads `GET /auth/me`: the roles, the apps that the
+member may open and why not, the agents and the rights. With `part`
+models, it reads `GET /settings/llm`: the model of each AI tier, and which
+providers have a key.
+
+Neither route answers a secret, so the parity table puts both rows in COVERED,
+and neither is a `secret` exemption. The tool keeps an allow-list of fields. It drops `user_id`,
+the env var name of each key and the proxy URL. A field that a route adds later
+stays out. Each route needs only a signed-in member, and the tool adds no rule.
+So a member whom the route refuses gets the same status from the chat and from
+the page.
+
+The tool shows nothing when `/auth/me` names another identity. It paid two
+settings rows, so the settings ceiling went from 30 to 28. The rows
+`GET /api/auth/me/*` stay debt for PAR-5 (task 3108). Fence:
+`tests/unit/test_settings_read_tools.py`.
+
 **PAR-8a (task 3903, rung 5) is BUILT, 2026-11-22, dark.** It pays the 18 debt
 rows of Workflows, so the Workflows ceiling is 0. Seven tools join the pack
 `studio-workflows`. They read the runs of a workflow, check a draft and read
@@ -795,7 +814,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 28 | P-7 | 3115 |
 | shell | 15 | 9 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them |
-| settings | 21 | 30 | P-8 | 3108 |
+| settings | 21 | 30 | P-8 | 3108, 4662 (paid 2) |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |

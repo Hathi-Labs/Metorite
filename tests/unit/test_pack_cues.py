@@ -92,10 +92,10 @@ WHEN = {
         "files or its stored data."),
     # PAR-2a (task 3102): the members of the org. PAR-4a (task 3107): the groups,
     # the roles, the overrides and the name of the org. PAR-6a (task 3109): the
-    # Integrations. PAR-4d (task 3936): the seats.
+    # Integrations. PAR-4d (task 3936): the seats. Task 4662: my access.
     "org-admin": (
-        "Load for org members, seats, sign-in requests, groups, roles, overrides or name, or "
-        "integrations, MCP servers, plugins, GitHub."),
+        "Load for org members, seats, sign-in requests, groups, roles, overrides, name, "
+        "integrations, MCP, plugins, GitHub, my access."),
     # P-5b-1 (task 3114): the dark people pack of the same owner. P-5b-2 (task
     # 3943) added the changes of your own row and your absences. P-5b-5 (task
     # 3946) added the send of my brief.

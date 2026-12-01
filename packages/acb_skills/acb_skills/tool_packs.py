@@ -1416,7 +1416,8 @@ _STUDIO_DELEGATION_REFUSED = (
 
 #: The rules of the ``org-admin`` pack: the four tools of PAR-2a, the 13 of
 #: PAR-4a (task 3107), the two of PAR-4c (task 3935), the two seat tools of
-#: PAR-4d (task 3936) and the seven Integrations tools of PAR-6a (task 3109).
+#: PAR-4d (task 3936), the Settings read of task 4662 and the seven
+#: Integrations tools of PAR-6a (task 3109).
 #: Each tool that it names is a tool of this pack. The owner (``org-admin``) has
 #: no persona text in the orchestrator, and it never runs as an agent. The
 #: routes decide each right, so the rules claim none.
@@ -1428,6 +1429,9 @@ Integrations app. Use them yourself. No admin agent exists to hand a task to.
   preview_member_removal are reads. Read the short name of a group or a role
   there first. preview_member_removal removes nobody.
 - read_seats reads each plan, its seats in use, its cap and who holds a seat.
+- read_my_settings reads the member's own roles, the apps that the member may
+  open and why not, and the rights. With part models it reads the AI model of
+  each tier, and which providers have a key. It never shows a key.
 - read_integrations and read_agent_access read the Integrations, and give the
   ids that a change needs. Read first.
 - probe_integration tests a service or an MCP server. discover_api_setup
@@ -1491,6 +1495,10 @@ _ORG_ADMIN_WORDS = (
     "plugin", "plugins", "disconnect github", "connect github", "github connection",
     "github connected", "github account", "github app", "agent connection",
     "agent connections", "connected agents", "app request", "app requests",
+    # Task 4662: the member's own access and the AI tiers of Settings.
+    "my access", "my rights", "my permissions", "my roles", "which apps can i open",
+    "which apps can i use", "model settings", "llm settings", "ai tiers", "model tiers",
+    "model tier", "ai model settings",
 )
 
 #: The answer to a hand-off to the owner of the ``org-admin`` pack while the
@@ -2109,7 +2117,10 @@ PACKS: dict[str, Pack] = {
     # owner adds a TOOL_PACKS line.
     "org-admin": Pack(
         slug="org-admin",
-        when="Load for org members, seats, sign-in requests, groups, roles, overrides or name, or integrations, MCP servers, plugins, GitHub.",
+        # Task 4662 adds "my access". The line stays at 130 characters at most
+        # (test_pack_cues.py), so the AI tiers load by the words of the pack.
+        when=("Load for org members, seats, sign-in requests, groups, roles, overrides, name, "
+              "integrations, MCP, plugins, GitHub, my access."),
         rules=_ORG_ADMIN_RULES,
         words=_ORG_ADMIN_WORDS,
         delegation_refusal=_ORG_ADMIN_DELEGATION_REFUSED,

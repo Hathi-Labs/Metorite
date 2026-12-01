@@ -377,6 +377,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                    "who holds a seat in our organization?"),
     "set_seat": ("assign a seat to ravi@acme.test", "release the seat of ravi@acme.test",
                  "free a seat for kim@acme.test"),
+    # -- org-admin: the member's own access and the AI tiers (task 4662) --
+    "read_my_settings": ("what are my roles and my rights?", "which apps can I open?",
+                         "which model tiers does the chat use?", "show the llm settings"),
     # -- org-admin: the Integrations app (PAR-6a, task 3109) --
     "read_integrations": ("which integrations are connected?", "list our plugins",
                           "is github connected?"),

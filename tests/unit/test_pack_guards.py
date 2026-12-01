@@ -1257,9 +1257,11 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
     # PAR-4d (task 3936): the read of the seats. Its write needs a card.
     # PAR-6a: the two Integrations reads join. The two probes and the proposal
     # leave the org, so a held build drops them, and the three writes need a card.
+    # Task 4662: the Settings read joins.
     "org-admin": frozenset({"list_members", "list_org_groups", "list_roles_and_rights",
                             "read_member_access", "preview_member_removal",
-                            "read_seats", "read_integrations", "read_agent_access"}),
+                            "read_seats", "read_integrations", "read_agent_access",
+                            "read_my_settings"}),
 }
 
 #: The calls that put an event on the run's stream: a card, a page move, a

@@ -1236,6 +1236,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # PAR-6a (rung 3, task 3109): the seven tools of the Integrations app join
     # the same pack (integrations_admin_tools.py). Fence:
     # test_integrations_admin_tools.py.
+    # Task 4662 (wave P-8): read_my_settings reads the member's own access and the AI
+    # tiers (settings_read_tools.py). Fence: test_settings_read_tools.py.
     "org-admin": {
         "label": "Organization members and Integrations",
         "summary": (
@@ -1274,6 +1276,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "purge_member",
             "read_seats",
             "set_seat",
+            "read_my_settings",
             "read_integrations",
             "read_agent_access",
             "probe_integration",
