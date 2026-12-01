@@ -170,7 +170,7 @@ _LIVE: set[tuple[str, str]] = set()
 #: that no other code can publish a ``projects`` event.
 MEMBER_KEY = "assigned_by"
 
-#: How long a "started" row holds a slot of the cap when nothing closes it
+#: How long an open ledger row (``pm_agent_dispatch_runs``) holds a slot of the cap when nothing closes it
 #: (H-444 gap 1). A run ends by its timeout at the latest, and the margin
 #: covers the closing write. A run whose closing write failed frees its slot
 #: when this window ends.
@@ -657,8 +657,9 @@ async def _run_and_record(
     It goes to `run_agent` as ``session_user``, never as a bare payload key
     that a caller could write.
 
-    ``run_id`` (H-444 gap 1) is the id on the "started" row. The closing row
-    carries it and the member, so the cap sees the run end.
+    ``run_id`` (H-444 gap 1) is the id of the ledger row in
+    ``pm_agent_dispatch_runs``. The close sets ``closed_at`` on that row,
+    and that is how the cap sees the run end.
     """
     try:
         from orchestrator.executor import run_agent
