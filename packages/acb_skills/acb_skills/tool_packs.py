@@ -3513,12 +3513,13 @@ class PackRun:
         (:meth:`refusal`) and the sticky write (:func:`note_used`) read the
         load at once. A delegated run never holds the record.
 
-        STL-4: a pack that left this run comes back. It is out of
-        :attr:`left` again, and :func:`note_used` writes its sticky state
-        again, because :func:`drop_sticky` took it out."""
+        STL-4, with seamless tools on only: a pack that left this run comes
+        back. It is out of :attr:`left` again, and :func:`note_used` may write
+        its sticky state again. :func:`drop_sticky` took that state out only
+        when no tool of the pack ran, so a pack that ran keeps it."""
         if slug not in self.slugs:
             self.later.setdefault(slug, bool(held))
-        if slug in self.left:
+        if slug in self.left and seamless_on(self.org):
             self.left.discard(slug)
             self.noted.discard(slug)
 
@@ -3527,9 +3528,9 @@ class PackRun:
         each pack before its one ``add_tools``. When that call fails, nothing
         of the set loads, so the caller takes each new record back.
 
-        STL-4: with *back*, the pack had left this run before the load, so it
-        is out of the run again."""
-        if back:
+        STL-4: with *back* and seamless tools on, the pack had left this run
+        before the load, so it is out of the run again."""
+        if back and seamless_on(self.org):
             self.left.add(slug)
             return
         self.later.pop(slug, None)
@@ -5576,7 +5577,7 @@ def _past_budget(found: Pack, run: PackRun) -> str:
 
 def _cap_refused(
     found: Pack, reason: str, run: PackRun, live: Sequence[Any], adding: int,
-    spare: Sequence[str], layer: str, left: Iterable[str] = (),
+    spare: Sequence[str], layer: str, left: Iterable[str] = (), keep: Iterable[str] = (),
 ) -> str:
     """The refusal of a load that did not find room. STL-2: with seamless
     tools on, a load that fits the guard of tools once each spare pack leaves,
@@ -5587,7 +5588,9 @@ def _cap_refused(
         # STL-4 (§11.5.4): the load would fit once a call in flight of a held
         # pack ends, so the note says to finish that call first.
         free = [s for s in spare if run.can_leave(s)]
-        waiting = [s for s in run.waiting(slug) if s not in free and s not in frozenset(left)]
+        # A pack of the set never leaves for the set (STL-5), so it never waits.
+        out_of = frozenset(left) | frozenset(keep)
+        waiting = [s for s in run.waiting(slug) if s not in free and s not in out_of]
         if waiting and _room_for(run, live, adding, [*free, *waiting], slug=slug,
                                  left=left) is not None:
             _refused_detail(slug, reason, run, live, adding, spare, layer)
@@ -5829,7 +5832,7 @@ class LoadSkillTools(FunctionMiddleware):
     async def _admit(
         self, found: Pack, ctx: dict[str, Any], live: Sequence[Any], run: PackRun,
         extra_live: Sequence[Any] = (), *, spare: Sequence[str] = (), layer: str = "model",
-        names: Iterable[str] = (), gone: Iterable[str] = (),
+        names: Iterable[str] = (), gone: Iterable[str] = (), keep: Iterable[str] = (),
     ) -> str | tuple[tuple[Any, ...], bool, str, list[str], tuple[str, ...]]:
         """The guards and the build of ONE pack: steps 4 to 6 of the class
         text, for a load by the model (:meth:`_load`) and for a load by layer
@@ -5844,7 +5847,7 @@ class LoadSkillTools(FunctionMiddleware):
         the owner in ``run.via_failed`` and answers :data:`LOAD_NO_PATH`, so the
         hand-off to the owner opens again for the rest of the run."""
         admitted = await self._admit_pack(
-            found, ctx, live, run, extra_live, spare, layer, names=names, gone=gone)
+            found, ctx, live, run, extra_live, spare, layer, names=names, gone=gone, keep=keep)
         if isinstance(admitted, str) and found.owner in run.via_loader:
             run.via_failed.add(found.owner)
             # STL-4: with seamless tools on, the refusal of the pack is its
@@ -5855,7 +5858,7 @@ class LoadSkillTools(FunctionMiddleware):
     async def _admit_pack(
         self, found: Pack, ctx: dict[str, Any], live: Sequence[Any], run: PackRun,
         extra_live: Sequence[Any] = (), spare: Sequence[str] = (), layer: str = "model",
-        *, names: Iterable[str] = (), gone: Iterable[str] = (),
+        *, names: Iterable[str] = (), gone: Iterable[str] = (), keep: Iterable[str] = (),
     ) -> str | tuple[tuple[Any, ...], bool, str, list[str], tuple[str, ...]]:
         # STL-5: *names* are more names that the build skips (the live list
         # of a set, beside its copy), and *gone* the packs that leave for an
@@ -5864,7 +5867,7 @@ class LoadSkillTools(FunctionMiddleware):
         if (_tool_count(slug) > MAX_PACK_TOOLS
                 or _room_for(run, live, 0, spare, slug=slug, left=gone) is None):
             return _cap_refused(found, "cap_packs", run, live, _tool_count(slug), spare, layer,
-                                gone)
+                                gone, keep)
         if _beside_mcp(found.owner, [*live, *extra_live]):
             return _refused(slug, "beside_mcp", later_text(
                 run.org, LOAD_BESIDE_MCP, LOAD_BESIDE_MCP_PLAIN).format(
@@ -5886,7 +5889,8 @@ class LoadSkillTools(FunctionMiddleware):
         leaving = _room_for(run, live, len(tools), [s for s in spare if run.can_leave(s)],
                             slug=slug, left=gone)
         if leaving is None:
-            return _cap_refused(found, "cap_tools", run, live, len(tools), spare, layer, gone)
+            return _cap_refused(found, "cap_tools", run, live, len(tools), spare, layer, gone,
+                                keep)
         held = getattr(build, "held", True) is not False
         out = {*leaving, *gone}
         before = tuple(s for s in run.holds() if s not in out)
@@ -6092,7 +6096,7 @@ class LoadSkillTools(FunctionMiddleware):
             spare = [s for s in run.spare(slug) if s not in slugs and s not in leaving]
             admitted = await self._admit(
                 found, dict(ctx), work, run, spare=spare,
-                names=live_names, gone=leaving)
+                names=live_names, gone=leaving, keep=slugs)
             if isinstance(admitted, str):
                 refusals.append(admitted)
                 continue
@@ -6143,7 +6147,8 @@ class LoadSkillTools(FunctionMiddleware):
         if found is not None and slug in run.holds():
             return _refused(slug, "already", LOAD_ALREADY.format(label=_label(slug)))
         # STL-4 (§11.5.4): a pack that left this run may load again.
-        if found is None or (slug not in self.offered and slug not in run.left):
+        if found is None or (slug not in self.offered
+                             and not (slug in run.left and seamless_on(run.org))):
             rest = [s for s in self.offered if s not in run.holds()]
             return _refused(slug, "unknown", LOAD_UNKNOWN.format(
                 slug=slug[:60], offered=", ".join(rest) or "none"))
@@ -6161,7 +6166,7 @@ def _undo_set(
     the load of one pack, a pack of a via owner opens the hand-off. STL-4: a
     pack of *backs* had left the run, so it is out of the run again."""
     failed: list[str] = []
-    back = frozenset(backs)
+    back = frozenset(backs) if seamless_on(run.org) else frozenset()
     for found, _tools, _held, _rules, _closing, fresh in loaded:
         if found.slug in back:
             run.unadd(found.slug, back=True)

@@ -1135,3 +1135,58 @@ async def test_a_raise_ends_the_call_in_flight(stl, store, monkeypatch) -> None:
         await call()
     assert "pa" in run.ran and run.flight == {"pa": 0}, run.flight
     assert "pa" in run.last_call and run.spare("pc") == ("pa",)
+
+
+async def test_flag_off_left_pack_stays_left(store, monkeypatch) -> None:
+    """With the flag off and ``HELD_CARD_WRITES_ORGS`` on, the return path of
+    STL-4 is shut, so a pack that left answers what it answered before.
+    (a) A load of a set asks ``_gate``: a pack that left and that the loader
+    does not offer answers ``LOAD_UNKNOWN``, and ``left`` holds it.
+    (b) A load of one pack that the loader offers adds its tools as before,
+    and ``add`` keeps it in ``left``. Mutation: drop the flag test of the
+    ``_gate`` clause -> (a) red. Mutation: drop the flag test in ``add`` ->
+    (b) red."""
+    _x_packs(monkeypatch, _X)
+    assert not tp.seamless_on(ORG) and tp.room_rule_on(ORG)
+    run = _xrun({"pa": "sticky", "pb": "sticky"}, sticky=(_st("pa", 5, 0), _st("pb", 6, 1)))
+    live = await _pack_live(("pa", "pb"), 106)
+    assert len(live) == tp.MAX_REQUEST_TOOLS
+    first = _set_loader(run, ("pc",), multi=False)
+    with _in_run(first):
+        answer, _ = await _call(first, "pc", live)
+    assert answer.startswith("Loaded the PC tools") and run.left == {"pa"}, answer
+
+    many = _set_loader(run, ("pc",))
+    with _in_run(many):
+        again = await _call_with(many, {"packs": ["pa"]}, live)
+    assert again == tp.LOAD_UNKNOWN.format(slug="pa", offered="none"), again
+    assert run.left == {"pa"} and "pa" not in run.holds()
+
+    one = _set_loader(run, ("pc", "pd"), multi=False)
+    with _in_run(one):
+        await one._make_room(
+            FunctionInvocationContext(function=one.tool, arguments={}, tools=live),
+            run, ("pc",), live)
+        assert run.left == {"pa", "pc"}
+        answer, _ = await _call(one, "pc", live)
+    assert answer.startswith("Loaded the PC tools"), answer
+    assert run.left == {"pa", "pc"} and "pc" not in run.holds(), "the base keeps it in left"
+
+
+async def test_set_pack_in_flight_never_waits(stl, store, monkeypatch) -> None:
+    """A pack of the set with a call in flight never turns the refusal of
+    another pack of the set into the text that waits: a pack never leaves
+    for its own set. Mutation: take the set out of ``keep`` in ``_load_set``
+    -> the answer says to finish the call -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"}, needs=("pb",))
+    _ran(run, "pa")
+    tp.pack_tool_runs("pa", {tp.PACKS_KEY: run})
+    assert run.waiting("pc") == ("pa",), "non-vacuity: pa waits for a load of pc alone"
+    live = await _pack_live(("pa", "pb"), 124)
+    loader = _set_loader(run, ("pc",))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pa", "pc"]}, live)
+    assert tp.LOAD_ALREADY.format(label="PA") in answer
+    assert answer.endswith(tp.LOAD_PAST_CAP_PLAIN.format(label="PC")), answer
+    assert tp.LOAD_PAST_CAP_WAIT.format(label="PC", slug="pc") not in answer
