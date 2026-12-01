@@ -363,6 +363,8 @@ export const GRAPH_H = {
   person: 72,
   card: 130,
   orch: 96,
+  /** AMR-20d: an orchestrator with lanes on other machines: one more line, for its team chip and that count. */
+  orchSpread: 118,
   context: 72,
   /** AMR-20d: a machine name wraps to two lines at Fit, so it reads whole with its rollup. */
   machine: 84,
@@ -970,7 +972,9 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   ): number => {
     const oid = sessionNodeId(orch.id);
     const oFolded = folded(oid);
-    const tall = GRAPH_H.orch * u;
+    // AMR-20d: a head with lanes on other machines has one more line, for its team chip and that count.
+    const orchH = apart > 0 ? GRAPH_H.orchSpread : GRAPH_H.orch;
+    const tall = orchH * u;
     const putOrch = (x: number, top: number) => {
       const fade = fadeOf(orch);
       put(
@@ -990,7 +994,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
         },
         x,
         GRAPH_W.orch,
-        GRAPH_H.orch,
+        orchH,
         top,
       );
       own.add(orch.id);

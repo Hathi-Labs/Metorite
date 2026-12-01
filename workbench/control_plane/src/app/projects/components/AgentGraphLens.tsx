@@ -113,7 +113,7 @@ import {
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { agentRollupParts, isNeedsYou, machineUnnamed, machinesTip, noMachineHint, rollupParts, rollupText } from "../lib/agentTree";
-import { elsewhereWords, teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
+import { elsewhereShort, elsewhereWords, teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
 import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
@@ -572,6 +572,26 @@ export function GraphCard({ data }: { data: NodeData }) {
   // AMR-20d: a team with no frame shows its topology chip on its head card, with the words of a frame.
   const spreadChip = node.team && apart > 0 ? topologyChip(node.team) : null;
   const spreadTip = node.team && spreadChip ? `Team ${spreadChip}: ${teamCountWords(node.team)}, ${elsewhere}` : "";
+  // AMR-20d: the line of the spread says the chip and the count elsewhere, so the rollup says neither again.
+  const spreadParts = apart > 0 ? (node.team ? teamRollupParts(node.team, [here]).slice(1) : rollupParts(node.members.slice(1))) : null;
+  const spreadLine =
+    apart > 0 ? (
+      // Its own line under the name: it never covers the sub-agent button, the wait fact or the role chip.
+      <span className="flex min-w-0 items-center gap-1.5 pr-7" data-agent-head-spread="">
+        {spreadChip ? (
+          <span data-agent-team-chip="" title={spreadTip} className={`${HEAD_TEAM_CHIP_CLASS} ${namesOnly ? "text-sm" : "text-[11px]"}`}>
+            {spreadChip}
+          </span>
+        ) : null}
+        <span
+          title={elsewhere}
+          data-agent-orch-elsewhere=""
+          className={`shrink-0 whitespace-nowrap text-muted-foreground ${namesOnly ? "text-sm" : "text-[11px]"}`}
+        >
+          {elsewhereShort(apart)}
+        </span>
+      </span>
+    ) : null;
   const age = relativeTime(s.lastAt, nowMs);
   // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
   const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
@@ -593,19 +613,16 @@ export function GraphCard({ data }: { data: NodeData }) {
             <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
             {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
           </span>
+          {spreadLine}
           {namesOnly && node.folded && node.subsOpen !== undefined ? (
-            teamParts && node.team ? (
+            spreadParts ? (
+              <Rollup parts={spreadParts} large lines={ROLLUP_FIT.orch} />
+            ) : teamParts && node.team ? (
               // AMR-8: the large rollup of a team leaves "(inferred)" to its title, so its parts fit two lines.
               <Rollup parts={teamRollupParts({ ...node.team, inferred: false }, apart > 0 ? [here, elsewhere] : undefined)} large lines={ROLLUP_FIT.team} />
             ) : (
               <Rollup parts={[...rollupParts(node.members.slice(1)), ...(elsewhere ? [elsewhere] : [])]} large lines={ROLLUP_FIT.orch} />
             )
-          ) : null}
-          {namesOnly && spreadChip && !(node.folded && node.subsOpen !== undefined) ? (
-            // AMR-20d: at Fit, the head of a team with no frame keeps its chip, as a frame does.
-            <span data-agent-team-chip="" title={spreadTip} className={`${STATE_PILL} min-w-0 self-start truncate bg-secondary text-sm text-secondary-foreground`}>
-              {spreadChip}
-            </span>
           ) : null}
           {namesOnly ? null : (
             <>
@@ -614,30 +631,21 @@ export function GraphCard({ data }: { data: NodeData }) {
                 <MachineChip session={s} onOpen={data.onMachine ? () => data.onMachine?.(s) : undefined} />
               </span>
               <span className="flex min-w-0 items-baseline gap-2 text-[11px] text-muted-foreground">
-                {node.folded && teamParts ? (
+                {node.folded && node.subsOpen !== undefined && spreadParts ? (
+                  <Rollup parts={spreadParts} large={false} />
+                ) : node.folded && teamParts ? (
                   // AMR-8: a rolled-up team says its rollup on its own line, cut with a title.
                   <Rollup parts={teamParts} large={false} />
                 ) : (
                   <>
                     {node.folded ? <span className="shrink-0">{folded}</span> : null}
                     <CountLine counts={countStates(node.members)} />
-                    {/* AMR-20d: the lanes of its group under other machine nodes. */}
-                    {!node.folded && elsewhere ? (
-                      <span className="min-w-0 truncate" data-agent-orch-elsewhere="">
-                        {elsewhere}
-                      </span>
-                    ) : null}
                   </>
                 )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
                 <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
                 <RoleChip role={s.role} />
-                {spreadChip ? (
-                  <span data-agent-team-chip="" title={spreadTip} className={`${STATE_PILL} min-w-0 truncate bg-secondary text-secondary-foreground`}>
-                    {spreadChip}
-                  </span>
-                ) : null}
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
@@ -783,6 +791,13 @@ function RailCard({ data }: { data: NodeData }) {
     </div>
   );
 }
+
+/**
+ * AMR-20d. The topology chip on the head of a team with no frame. Unlike
+ * `STATE_PILL` it may shrink: it cuts with an ellipsis, and its title holds the whole words.
+ */
+export const HEAD_TEAM_CHIP_CLASS =
+  "inline-block min-w-0 max-w-full shrink truncate rounded-full bg-secondary px-1.5 py-px font-medium text-secondary-foreground";
 
 /** AMR-8. What a frame can ask of the map: the chevron folds the orchestrator node of its team. */
 interface FrameData extends Record<string, unknown> {

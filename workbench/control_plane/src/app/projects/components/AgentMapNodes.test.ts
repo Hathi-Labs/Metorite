@@ -15,7 +15,8 @@ import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails, TEAM_TERM, machineNodeSelection, machineSelection, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
 import { AgentsOutline, laneOfWords } from "./AgentsOutline";
 import { MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
-import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, isDimmed, readingOrder } from "./AgentGraphLens";
+import { CHEVRON_TIP, GraphCard, HEAD_TEAM_CHIP_CLASS, NODE_MOVE, ROLLUP_FIT, Rollup, isDimmed, readingOrder } from "./AgentGraphLens";
+import { topologyChip } from "../lib/agentTeams";
 import { GRAPH_H, GRAPH_W, labelWidth } from "../lib/agentGraph";
 import { FOLDED_TREE, NO_MACHINE_HINT, NO_MACHINE_WORD, noMachineHint, OPEN_TREE, foldsToLevel, machineNodeId, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 import { DEFAULT_BY_MACHINE } from "../lib/agentMapLayout";
@@ -546,7 +547,7 @@ describe("AMR-20d round 2: a team across machines, a folded machine and a machin
     const html = renderToStaticMarkup(createElement(GraphCard, { data: data(headOf(g)) }));
     expect(html).toMatch(/data-agent-team-chip="" title="Team Pipeline: 4 agents · 1 verifier, 2 on other machines"[^>]*>Pipeline</);
     expect(html).toMatch(/aria-label="Orchestrator pipe head\.[^"]*Team Pipeline: 4 agents · 1 verifier, 2 on other machines\."/);
-    expect(html).toContain('data-agent-orch-elsewhere="">2 on other machines</span>');
+    expect(html).toMatch(/title="2 on other machines" data-agent-orch-elsewhere=""[^>]*>2 elsewhere<\/span>/);
     // At Fit the chip stays, as on a frame.
     const fit = renderToStaticMarkup(createElement(GraphCard, { data: data(headOf(g), { namesOnly: true }) }));
     expect(fit).toMatch(/data-agent-team-chip=""[^>]*>Pipeline</);
@@ -554,7 +555,7 @@ describe("AMR-20d round 2: a team across machines, a folded machine and a machin
     const dock = renderToStaticMarkup(
       createElement(AgentDetails, { model: m, selection: { kind: "session", id: "pipe" }, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW, tree: t }),
     );
-    expect(text(dock)).toContain(`${TEAM_TERM} Pipeline · 4 agents · 1 verifier · 1 here · 2 on other machines`);
+    expect(text(dock)).toContain(`${TEAM_TERM} Pipeline · 4 agents · 1 verifier · 2 here · 2 on other machines`);
     // A team in one frame shows no second chip on its head card.
     const one = buildLensModel(
       mapOf([session("h", { topology: "pipeline", ...on("x") }), session("a", on("x"))], [], [{ from: "h", to: "a" }]),
@@ -571,8 +572,11 @@ describe("AMR-20d round 2: a team across machines, a folded machine and a machin
     const head = headOf(layout(folds));
     expect(head.kind === "orch" && head.hidden).toBe(1);
     const html = renderToStaticMarkup(createElement(GraphCard, { data: data(head) }));
-    expect(text(html)).toContain("Pipeline · 1 folded here · 2 on other machines");
+    // The spread line says the chip and the count elsewhere once. The rollup says what it folds here.
+    expect(text(html)).toContain("1 folded here");
     expect(text(html)).not.toContain("4 agents ·");
+    expect(html.split(">Pipeline<").length - 1).toBe(1);
+    expect(text(html)).not.toContain("Pipeline · ");
     expect(html).toContain('aria-label="Unfold pipe head, its lanes on this machine only"');
   });
 
@@ -598,5 +602,74 @@ describe("AMR-20d round 2: a team across machines, a folded machine and a machin
     const html = renderToStaticMarkup(createElement(GraphCard, { data: data(home, { namesOnly: true }) }));
     expect(html).toMatch(/title="metorite-home" class="line-clamp-2 min-w-0 leading-tight \[overflow-wrap:anywhere\][^"]*"[^>]*data-agent-machine-name=""/);
     expect(home.h).toBe(GRAPH_H.machine);
+  });
+});
+
+describe("AMR-20d round 3: the head chip of a team with no frame stays in its card (task 4597)", () => {
+  const on = (host: string) => ({ host, host_kind: "server", host_source: "reported" });
+  // A long inferred topology, 12 sub-agents, a wait line and a role chip on the head.
+  const m = buildLensModel(
+    mapOf(
+      [
+        session("boss", {
+          name: "a head with a long name for the card",
+          role: "orchestrator",
+          state: "waiting",
+          subagents: { total: 12, working: 3, failed: 0, done: 9, names: ["builder"] },
+          ...on("Ingenuity"),
+        }),
+        ...["w1", "w2", "w3"].map((id) => session(id, { role: "builder", ...on("metorite-home") })),
+        session("w4", { role: "builder", ...on("Ingenuity") }),
+      ],
+      [{ run_id: "r-boss", session_id: "boss", task_id: "t", task_number: 7, title: "Task", state: "waiting", quiet: false, age: 60, waiting_on: "ci", waiting_until: "2026-11-26T12:25:00Z" }],
+      ["w1", "w2", "w3", "w4"].map((to) => ({ from: "boss", to })),
+    ),
+    new Map(),
+    { email: "ana@x.test" },
+  );
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  const g = layoutGraph(m, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
+  const head = g.nodes.find((n) => n.id === "s:boss")!;
+  const spreadOf = (html: string) => {
+    const at = html.indexOf("data-agent-head-spread");
+    // The line ends where the next line of the card starts.
+    return html.slice(at, html.indexOf("</span></span>", html.indexOf("data-agent-orch-elsewhere", at)));
+  };
+  const footOf = (html: string) => html.slice(html.indexOf("data-agent-card-foot"));
+
+  it("gives the chip its own class, which shrinks and cuts with an ellipsis, with the whole words in its title", () => {
+    expect(HEAD_TEAM_CHIP_CLASS).not.toContain("shrink-0");
+    expect(HEAD_TEAM_CHIP_CLASS).toMatch(/\bmin-w-0\b/);
+    expect(HEAD_TEAM_CHIP_CLASS).toMatch(/\btruncate\b/);
+    expect(HEAD_TEAM_CHIP_CLASS).toMatch(/\bmax-w-full\b/);
+    expect(head.kind === "orch" && head.team && topologyChip(head.team)).toBe("Orchestrator and workers (inferred)");
+  });
+
+  for (const [label, over] of [
+    ["zoom 1.0", {}],
+    ["Fit", { namesOnly: true }],
+  ] as const) {
+    it(`puts the chip on its own line under the name, never in the foot with the wait, the role or the sub-agent button (${label})`, () => {
+      const html = renderToStaticMarkup(createElement(GraphCard, { data: data(head, over) }));
+      const line = spreadOf(html);
+      expect(line).toContain('data-agent-team-chip=""');
+      expect(line).toContain(`class="${HEAD_TEAM_CHIP_CLASS}`);
+      expect(line).toContain('title="Team Orchestrator and workers (inferred): 5 agents, 3 on other machines"');
+      expect(line).toMatch(/>3 elsewhere$/);
+      expect(footOf(html)).not.toContain("data-agent-team-chip");
+      // The name comes first, then the spread line.
+      expect(html.indexOf("data-agent-head-spread")).toBeGreaterThan(html.indexOf("a head with a long name"));
+    });
+  }
+
+  it("makes the card of a head with lanes elsewhere taller, and the layout keeps every card apart", () => {
+    expect(head.h).toBe(GRAPH_H.orchSpread);
+    expect(GRAPH_H.orchSpread).toBeGreaterThan(GRAPH_H.orch);
+    for (const a of g.nodes) {
+      for (const b of g.nodes) {
+        if (a.id >= b.id) continue;
+        expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h, `${a.id} and ${b.id}`).toBe(false);
+      }
+    }
   });
 });

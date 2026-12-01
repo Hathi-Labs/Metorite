@@ -313,6 +313,11 @@ export function teamRollupParts(
   ].filter(Boolean);
 }
 
+/** AMR-20d. "5 elsewhere": the short words of `elsewhereWords` on a head card. Its title holds the whole words. */
+export function elsewhereShort(n: number): string {
+  return `${n} elsewhere`;
+}
+
 /** AMR-20d. "1 on another machine", "5 on other machines": the lanes of a team under other machine nodes. */
 export function elsewhereWords(n: number): string {
   return n === 1 ? "1 on another machine" : `${n} on other machines`;

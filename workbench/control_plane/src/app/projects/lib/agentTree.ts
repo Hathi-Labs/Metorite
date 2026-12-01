@@ -177,7 +177,7 @@ export function unitFramed(unit: TreeUnit): boolean {
 /** AMR-20d. A team whose lanes stand under more than one machine node, and so draws no frame. */
 export interface TeamSpread {
   team: Team;
-  /** The lanes under the machine node of its orchestrator. */
+  /** The members under the machine node of its orchestrator, the orchestrator too. So `here` and `elsewhere` add up to the team. */
   here: number;
   /** The lanes under other machine nodes. */
   elsewhere: number;
@@ -191,7 +191,7 @@ export function teamSpread(tree: WholeTree, orchId: string): TeamSpread | null {
       for (const u of m.units) {
         if (u.kind !== "group" || u.orch.id !== orchId || !u.apart?.length) continue;
         const team = unitTeam(u);
-        return team ? { team, here: u.lanes.length, elsewhere: u.apart.length } : null;
+        return team ? { team, here: u.lanes.length + 1, elsewhere: u.apart.length } : null;
       }
     }
   }
