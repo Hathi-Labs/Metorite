@@ -47,10 +47,10 @@ who, what, when, which organization. Fence:
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
 from acb_auth import (
     UserContext,
     get_current_user,
@@ -60,7 +60,6 @@ from acb_auth import (
 from acb_common import get_logger
 from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException
-from gateway import outbound_guard
 from gateway.connections import store
 from gateway.db import tenant_session
 from gateway.routes import integrations
@@ -705,11 +704,13 @@ async def run_stored_mcp_test(
     The list returns no header since IN-0, so the browser cannot send them.
     Since IN-4 the headers come out of the encrypted registry blob, through
     ``gateway.connections.mcp.get_one`` inside ``tenant_session(org)``.
-    The GET goes through the one URL guard (``gateway/outbound_guard.py``). A
-    refused URL sends no request. The answer holds a short code and never a
+    Since task 4625 the Test is an MCP ``initialize`` and ``tools/list``
+    (``mcp_tools.handshake``), through the pinned client of the one URL guard
+    (``gateway/outbound_guard.py``). A refused URL sends no request. The answer holds a short code and never a
     header, a URL or a provider message.
     """
     from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_probe, mcp_tools
 
     org = _org(user)
     try:
@@ -737,21 +738,13 @@ async def run_stored_mcp_test(
         if bearer == mcp_registry.TEST_BEARER_EXPIRED:
             return McpTestOut(ok=False, error="token_expired")
         headers.update(extra)
-    headers.setdefault("Accept", "application/json")
-    headers["Accept-Encoding"] = "identity"  # the guard keeps raw bytes
+    # Task 4625: a real MCP handshake through the pinned client. A plain GET
+    # said "answered" for any web page that gave a status under 500.
     try:
-        answer = await outbound_guard.request("GET", url, headers=headers)
-    except outbound_guard.OutboundRefused as exc:
-        _log.warning("mcp.test_refused", name=name, host=exc.host, reason=exc.reason, actor=user.email)
-        return McpTestOut(ok=False, error="timeout" if exc.reason == "timeout" else "url_refused")
-    except httpx.ConnectError:
-        return McpTestOut(ok=False, error="connect_failed")
-    except Exception as exc:  # the class only: a message can echo a header
-        _log.warning("mcp.test_failed", name=name, error=type(exc).__name__)
-        return McpTestOut(ok=False, error="request_failed")
-    code = answer.status_code
-    if code in (401, 403):
-        return McpTestOut(ok=False, error="unauthorized")
-    if code >= 500:
-        return McpTestOut(ok=False, error="server_error")
-    return McpTestOut(ok=True)
+        tools = await mcp_tools.handshake(replace(srv, headers=headers))
+    except Exception as exc:  # the class and a code only: a message can echo a header
+        code = mcp_probe.failure_code(exc)
+        _log.warning("mcp.test_failed", name=name, code=code, error=type(exc).__name__,
+                     actor=user.email)
+        return McpTestOut(ok=False, error=code)
+    return McpTestOut(ok=True, tools=tools)
