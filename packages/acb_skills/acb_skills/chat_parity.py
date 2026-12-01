@@ -1193,6 +1193,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "oauth",
         "Starts the OAuth sign-in of an MCP server. The browser goes to the provider.",
     ),
+    # IN-8e (integrations_console.md §3.6.12): the form of the company's own client.
+    "GET /api/integrations/mcp/{}/oauth/client": (
+        "oauth",
+        "The form of the company's own OAuth client of an MCP server, before the sign-in. "
+        "Its secret never goes through the chat.",
+    ),
     "PUT /api/integrations/github/token": (
         "secret",
         "Saves a GitHub token. A secret never goes through the chat.",

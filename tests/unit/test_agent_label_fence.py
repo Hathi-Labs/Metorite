@@ -328,8 +328,12 @@ _CHILD = re.compile(r"\bparent_run_id\b|\bkind\s*(?:=|<>|!=)\s*'(?:run|child)'")
 #: The statements of ``agent_summary.py`` that read a child run, sorted. Each
 #: reaches a child only through a run of the one ``seen`` text. AMR-7 (task
 #: 4208) adds ``_MAP_TREE_CHILDREN_SQL``, the sub-agent rows of ``detail=tree``.
+#: SF-10b (task 4386) adds ``_REVIEW_ROUNDS_SQL``, the review-round read. It
+#: also reads a record under a run that ``seen`` does not hold, so that the
+#: run makes its pull request incomplete. No column of that record leaves it
+#: (``test_agent_review_read_r8.py``).
 _CHILD_READS = ["_MAP_CHILDREN_SQL", "_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
-                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL"]
+                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL", "_REVIEW_ROUNDS_SQL"]
 
 #: SW-116. The column of the kind of a job, as code reads it.
 _JOB = re.compile(r"\bjob_kind\b")
@@ -1224,8 +1228,9 @@ _REVIEW = re.compile(r"\breview_(?:verdict|round|pr)\b")
 class TestTheReviewRecordGrantsNothing:
     """WS-SF SF-10 (software_factory.md §5.3). The review record of a review
     job is display data. No visibility seam, run slot, claim gate or merge
-    gate reads it. The intended readers are the job code of ``agent_runs.py``
-    and the wire row of the edge."""
+    gate reads it. The intended readers are the job code of ``agent_runs.py``,
+    the wire row of the edge and, since SF-10b (task 4386), one statement of
+    ``agent_summary.py``: the review-round read."""
 
     def test_no_visibility_seam_reads_the_record(self) -> None:
         whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
@@ -1266,7 +1271,26 @@ class TestTheReviewRecordGrantsNothing:
                     found.append(path.relative_to(_REPO).as_posix())
         assert found == [
             "apps/services/agent_edge/agent_edge/tools.py",
-            "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+            "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+
+    def test_the_review_read_is_the_one_statement_that_names_the_record(self) -> None:
+        """SF-10b. In ``agent_summary.py``, only ``_REVIEW_ROUNDS_SQL`` names a
+        column of the record in a string. The reach rule and the ``seen`` text
+        never do, so a record grants no sight of a run. Mutation: add ``AND
+        r.review_pr IS NULL`` to ``_SEEN_RUNS_SQL``."""
+        namers = []
+        for node in ast.parse(_read(_GATEWAY / "agent_summary.py")).body:
+            joined = " ".join(sub.value for sub in ast.walk(node)
+                              if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+            if not _REVIEW.search(joined):
+                continue
+            named = isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            namers.append(node.targets[0].id if named else f"<line {node.lineno}>")
+        assert namers == ["_REVIEW_ROUNDS_SQL"], namers
+        assert not _REVIEW.search(agent_summary._SEEN_RUNS_SQL)
+        for admin in (True, False):
+            assert not _REVIEW.search(agent_summary._reach_sql(admin)), admin
 
     def test_only_its_own_migration_names_the_record(self) -> None:
         """No later file indexes or reads a column of the record."""
@@ -1699,9 +1723,10 @@ class TestTheClean:
 
 
 #: LBB-2c (§7b.10): ``set_assignees`` sends it to the claim gate of a self-add.
-_TAKES_LABEL = ("claim_task", "start_agent_run", "my_work", "set_assignees")
+_TAKES_LABEL = ("claim_task", "start_agent_run", "my_work", "set_assignees",
+                "ask_on_task")
 #: SW-104. The two tools that take the machine, its kind and the model.
-_TAKES_PLACE = ("claim_task", "start_agent_run")
+_TAKES_PLACE = ("claim_task", "start_agent_run", "ask_on_task")
 #: SW-114. The one tool that takes a model and no host: a sub-agent's model.
 _TAKES_MODEL_ONLY = ("report_subagent",)
 #: SW-108b-1. The one tool that takes the label of ANOTHER session: the lane
@@ -1740,12 +1765,21 @@ class TestTheEdgeArgument:
         assert "changes no access, no hold and no session" in words
         assert not re.search(r"projects:|scope|admin|permission", words), words
 
-    def test_the_server_instructions_do_not_name_it(self) -> None:
-        """Task 1803: the instructions are at their 4096 budget, so the
-        guidance lives in the argument description only."""
-        from agent_edge import mcp
+    def test_the_server_instructions_name_it_in_the_host_rule(
+            self, monkeypatch) -> None:
+        """Task 4594 (owner, 2026-11-30) amends the task-1803 decision: the
+        instructions now name agent_label, host and host_kind, in the host
+        rule."""
+        from acb_auth import agent_oauth
+        from agent_edge import mcp, prompts
 
-        assert "agent_label" not in mcp.instructions(("projects:read", "projects:write"))
+        monkeypatch.setattr(agent_oauth, "runs_enabled", lambda: True)
+        monkeypatch.setattr(mcp.prompts, "offered", lambda held: True)
+        text = mcp.instructions(("projects:read", "projects:write"))
+        for word in ("agent_label", "host_kind", "host"):
+            assert word in prompts.HOST_RULE, word
+        assert prompts.HOST_RULE in text
+        assert "agent_label" in text and "host_kind" in text
 
     def test_the_run_wire_sends_the_label_as_untrusted_text(self) -> None:
         assert tools._RUN_SCHEMA["properties"]["agent_label"] is tools._UNTRUSTED_OR_NULL
@@ -1858,14 +1892,14 @@ class TestTheEdgeArgument:
         assert started["structuredContent"]["run"]["agent_host_kind"] == "computer"
 
     def test_the_two_tools_take_dispatched_by_and_no_other_tool_does(self) -> None:
-        for name in _TAKES_PLACE:
+        for name in _TAKES_PLACE[:2]:
             tool = tools.TOOLS[name]
             assert tool.input_schema["properties"]["dispatched_by"] is tools._DISPATCHED_BY_INPUT
             assert "dispatched_by" not in tool.input_schema["required"], name
             assert tool.params["dispatched_by"] == "dispatched_by", name
         others = sorted(name for name, tool in tools.TOOLS.items()
                         if "dispatched_by" in (tool.input_schema or {}).get("properties", {})
-                        and name not in _TAKES_PLACE)
+                        and name not in _TAKES_PLACE[:2])
         assert not others, others
         rule = tools._DISPATCHED_BY_INPUT
         tools._check_value("dispatched_by", rule, str(uuid.uuid4()))

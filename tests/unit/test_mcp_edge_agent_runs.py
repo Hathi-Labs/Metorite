@@ -293,6 +293,27 @@ class TestTheLinkOfAnAsk:
         assert len(runs_on.gateway.requests) == before
 
 
+class TestTheHostOfAnAsk:
+    """Task 4594 (MCP-HOST). ``ask_on_task`` sends ``agent_label``, ``host``,
+    ``host_kind`` and ``model`` to the start of the run, and never ``role``."""
+
+    async def test_the_place_goes_to_the_start_and_role_does_not(self, runs_on):
+        await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Which?", "idempotency_key": "k-host",
+            "agent_label": "lane-A", "host": "VJ laptop", "host_kind": "computer",
+            "model": "Sonnet 5.5"})
+        starts = [r for r in runs_on.gateway.writes() if r.path.endswith("/agent-runs")]
+        sent = json.loads(starts[0].body)
+        assert {k: sent[k] for k in ("agent_label", "host", "host_kind", "model")} == {
+            "agent_label": "lane-A", "host": "VJ laptop", "host_kind": "computer",
+            "model": "Sonnet 5.5"}
+        assert "role" not in sent
+        refused = await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Which?", "idempotency_key": "k-role",
+            "role": "builder"})
+        assert refused["isError"] is True
+
+
 class TestTheForOfAnAsk:
     """AP-16 (``waiting_on_me.md`` §4.5, D239). ``ask_on_task`` takes ``for``,
     the person that the question is for. The edge sends it with the question
