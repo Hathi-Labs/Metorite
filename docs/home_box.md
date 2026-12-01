@@ -545,8 +545,10 @@ To stop the watch, run `bash scripts/home_server/orch_watch.sh disable`.
 
 ### 3.11 A lane's life: states, release, next task (LANE-LIFE, task 4589)
 
-**Status: LANE-LIFE-1, LANE-LIFE-2 and LANE-LIFE-3 are BUILT. LANE-LIFE-4
-and -5 are PROPOSED.** LANE-LIFE-3 (task 4631) adds `queue.sh add`, the take
+**Status: LANE-LIFE-1, LANE-LIFE-2, LANE-LIFE-3 and LANE-LIFE-4 are BUILT.
+LANE-LIFE-5 is PROPOSED.** LANE-LIFE-4 (task 4632) adds the dead-lane recovery
+of §3.11.7, the `dead` event of `orch_watch.py` and the `dead` step of
+`lane-orch.md`. LANE-LIFE-3 (task 4631) adds `queue.sh add`, the take
 of a row, the gated stop of a free session, and `--model` plus
 `--permission-mode` in `_start`. The keeper acts only when `KEEPER_LIFE_MODE`
 is `on`. `dry` logs each act, and `off` changes nothing.
@@ -762,7 +764,9 @@ the next row with no message from a person.
 
 - The brief is one line. A long brief goes to `~/lanes/briefs/<row id>.txt`,
   and the column holds that path.
-- **One writer for each file.** Only `queue.sh add` writes `queue.tsv`.
+- **One writer for each file.** Only `queue.sh add` writes `queue.tsv`. The
+  dead-lane recovery of §3.11.7 calls the same writer function,
+  `lane_keeper.append_queue_row`, under the same lock.
   lane-orch and metorite-78 call it, on the box or over `ssh`. Nobody edits
   the file by hand. The command is
   `bash scripts/home_server/queue.sh add --task <n> --tier <tier> --model <model> [--lane <lane>] [--dispatched-by <run id>] --brief <text>`.
@@ -833,10 +837,26 @@ When a lane becomes `dead`, the keeper does these steps once:
 4. Write one NOTE line to `~/lanes/merge-queue.log` for metorite-78. It names
    the lane, its tasks, its PRs and the cause. The keeper writes the sign-out
    NOTE there today (§3.7).
-5. `orch_watch.py` reads the `dead` line in `state.tsv` and writes one `dead`
-   EVENT. The keeper wakes lane-orch. lane-orch adds a task back to the queue
-   with `queue.sh add`. It does this only after `release.log` shows the
-   release of its run.
+5. The keeper adds one `*` queue row for each released task, with the tier
+   `HIGH`, through `lane_keeper.append_queue_row` (LANE-LIFE-4, task 4632).
+   `orch_watch.py` reads the `dead` line in `state.tsv` and writes one `dead`
+   EVENT. The keeper wakes lane-orch. When the keeper gave a task no row,
+   lane-orch adds it with `queue.sh add`. It does this only after the NOTE of
+   step 4 names the release of its run.
+
+**How it is built (LANE-LIFE-4).** The keeper acts only in mode `on`. `dry`
+logs the recovery once, and `off` changes nothing. The keeper saves
+`recovery: started` to `keeper-state.json` before the first write. A pass that
+the unit kills leaves `started`. The next pass marks it `unfinished`, writes
+one NOTE and repeats nothing.
+
+The keeper reads and writes Metorite through
+`scripts/home_server/lane_mcp.py`. It runs that file from `~/Metorite` as a
+child process with a timeout, as it runs `lane_release.sh`. The file calls the
+box-token wrappers of `idle_work.py`. The installed keeper has no copy of
+`idle_work.py`, and a copy could not load `secret_shapes.py`. The recovery
+also waits for IDLE-0 rule 2 when the session has no process. Fence:
+`tests/unit/test_lane_dead.py`.
 
 Only the rule-2 retry of step 1 repeats while the lane stays `dead`. Each other refusal waits for a person. A new session clears it.
 

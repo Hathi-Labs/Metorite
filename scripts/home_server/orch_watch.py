@@ -6,7 +6,7 @@ the owner's PC. When the PC shut down, nothing watched the lanes. This file
 is ONE pass of the same rules. ``metorite-orch-watch.timer`` runs it every 5
 minutes on the box, so it has no loop and no sleep.
 
-**The rules.** One pass looks for three events:
+**The rules.** One pass looks for four events:
 
 - (a) ``idle``: a listed lane is idle, and its transcript is older than
   :data:`IDLE_MIN` minutes. Or it is active, and its transcript is older than
@@ -26,12 +26,16 @@ minutes on the box, so it has no loop and no sleep.
   minutes. Activity is a new NOTE line of lane-merge in the queue log, or a
   write to the transcript of lane-merge. A NOTE line is of lane-merge when its
   second field starts with ``lane-merge`` (``lane-merge``, ``lane-merge-1126``).
+- (d) ``dead``: a lane has the state ``dead`` in ``~/lanes/state.tsv``
+  (LANE-LIFE-4, task 4632, ``docs/home_box.md`` §3.11.7). Only the keeper
+  writes that file. The signature is the ``since`` of the row, so one dead
+  spell makes one event.
 
 **The output.** One line for each new event goes to ``~/lanes/orch-events.log``::
 
     EVENT\\t<kind>\\t<HH:MM> UTC\\t<subject>\\t<detail>
 
-**No repeat.** An event of rule (a) or (c) is a condition with a signature.
+**No repeat.** An event of rule (a), (c) or (d) is a condition with a signature.
 The watch writes it once, and keeps the signature in
 ``~/.local/state/metorite/orch_watch.json``. While the signature stays the
 same, it writes nothing. When the condition clears, the key goes. When the
@@ -76,6 +80,7 @@ from lane_keeper import (
     idle_state,
     last_kind,
     newest_per_lane,
+    read_states,
     read_tail,
     resting_names,
     rests,
@@ -232,6 +237,24 @@ def idle_conditions(
     return out
 
 
+def dead_conditions() -> dict[str, tuple[str, str, str]]:
+    """Rule (d). key -> (signature, subject, detail), from the full rows of
+    ``state.tsv``. No file means no condition."""
+    try:
+        text = (LANES_DIR / "state.tsv").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out: dict[str, tuple[str, str, str]] = {}
+    for lane, (state, _on, since) in sorted(read_states(text).items()):
+        if state != "dead":
+            continue
+        row = next((ln.split("\t") for ln in text.splitlines() if ln.startswith(lane + "\t")), [])
+        tasks, prs, evidence = (row[6], row[7], row[8]) if len(row) == 9 else ("-", "-", "-")
+        detail = f"since {since}, tasks {tasks}, PRs {prs}: {evidence}"
+        out[f"dead:{lane}"] = (since, lane, detail)
+    return out
+
+
 def _mark(f, offset: int) -> str:
     """A short hash of the up to 64 bytes before ``offset``."""
     f.seek(max(0, offset - 64))
@@ -368,8 +391,12 @@ def run_pass(
         conds = idle_conditions(agents, listed_lanes(), resting(), now, child)
         conds |= merger_condition(agents, state, now, merger_note(lines))
         new_keys = {k for k, (sig, _, _) in conds.items() if active.get(k) != sig}
+    # Rule (d) reads state.tsv, not the list of sessions, so it runs in each case.
+    dead = dead_conditions()
+    conds = {k: v for k, v in conds.items() if not k.startswith("dead:")} | dead
+    new_keys |= {k for k, (sig, _, _) in dead.items() if active.get(k) != sig}
     for key in sorted(new_keys):
-        kind = "idle" if key.startswith("idle:") else key
+        kind = key.split(":", 1)[0] if key.startswith(("idle:", "dead:")) else key
         _, subject, detail = conds[key]
         events.append((kind, scrub(subject), scrub(detail)))
     if events:
