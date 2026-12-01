@@ -947,8 +947,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         pass
 
     # WS-WB WB-1c: wait for each org send write that outlived a cancel of its
-    # caller. Meta already has those messages. Bounded, and a write that does
-    # not end logs `record_failed` (whatsapp_bots.md §14.3 WB-1c).
+    # caller. Meta already has those messages. Bounded to 2 s with the grace
+    # for each cancel, and a write that does not end logs `record_failed`
+    # (whatsapp_bots.md §14.3 WB-1c). The restart gap counts the 2 s
+    # (test_gateway_drain.py).
     try:
         from gateway.routes.whatsapp.org_send import drain_pending_writes
         await drain_pending_writes()
