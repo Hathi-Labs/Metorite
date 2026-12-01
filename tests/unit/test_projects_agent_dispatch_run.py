@@ -404,7 +404,7 @@ def gateway(monkeypatch):
     import types
 
     import skill_projects.client as client
-    from acb_auth import get_current_user
+    from acb_auth import deps, get_current_user
     from fastapi import FastAPI
     from gateway.routes.projects import router
 
@@ -416,7 +416,10 @@ def gateway(monkeypatch):
     async def who(request: Request) -> Any:
         email = request.headers.get("x-user-email", "")
         sent.append(email)
-        return member_user(email)
+        # H-444 gap 5: the run's `X-Run-Agent`, by the real rule of branch
+        # 1a. `test_projects_agent_dispatch_actor_r8.py` runs the real branch.
+        return deps._with_run_agent(
+            member_user(email), request.headers.getlist("x-run-agent"))
 
     app = FastAPI()
     app.include_router(router)
@@ -426,6 +429,8 @@ def gateway(monkeypatch):
         AsyncClient=lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw),
     ))
     monkeypatch.setattr(client, "gateway_url", lambda: "http://gateway.test")
+    # H-444 gap 5: the run's header goes only with the internal bearer.
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "dispatch-run-internal")
     approve(monkeypatch)
     return sent
 
@@ -448,13 +453,13 @@ def test_the_run_acts_as_the_assigner_and_writes_what_they_may(
 ) -> None:
     """H-240. The editor assigns the task. The run binds the editor as its
     VERIFIED member and as the acting user of the tools. The agent's comment
-    reaches the real route as the editor, and lands in the task's tenant
-    under the editor's name."""
+    reaches the real route as the editor, and lands in the task's tenant.
+    H-444 gap 5: the row names the agent, for the editor."""
     model.steps.append(_comment_step(people))
     _assign(people, member=EDITOR)
     assert model.who and set(model.who) == {(EDITOR, "1", EDITOR)}, model.who
     assert gateway and set(gateway) == {EDITOR}, gateway
-    assert _comments(people) == [(EDITOR, COMMENT)]
+    assert _comments(people) == [(f"agent:{AGENT}", COMMENT)]
     assert [r.meta.get("state") for r in _timeline(people)] == ["started", "finished"]
 
 

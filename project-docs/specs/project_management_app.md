@@ -978,9 +978,76 @@ guarantee.
 >    Task text from another member then drives a run with the assigner's access.
 >    The flag must not flip before this gap closes.
 > 5. A write shows the assigner and `chat:projects-assistant`, not the agent.
+>    **Built 2026-12-01 (task 4696).** A write of a dispatched run now shows
+>    `agent:<name>`, with the assigner in `meta.on_behalf_of`. The next block
+>    holds the rule.
 >
 > Fences: `tests/unit/test_projects_agent_dispatch_run.py` (the real sink and
 > the real executor, on the R8 database) and `tests/unit/test_projects_automation.py`.
+
+> **Gap 5, the build (task 4696, AGENT-SAFE, D-PM-9).** Status, 2026-12-01:
+> BUILT, and `PROJECTS_AGENT_DISPATCH` stays OFF. One signal carries
+> the agent of a dispatched run to the gateway. It has three shared names, and
+> gap 4 (task 4692) reuses them:
+>
+> - the ContextVar `acb_common.settings.RUN_AGENT`, bound only by the sink
+>   `agent_dispatch._run_and_record` around its `run_agent` call.
+> - the header `X-Run-Agent: <name>`, which `internal_auth_headers()` adds
+>   only while the ContextVar is bound.
+> - the field `UserContext.run_agent`, which only branch 1a of
+>   `get_current_user` sets. Branch 1a takes the header as the `Header`
+>   parameter `x_run_agent`, so branch 0 never reads it.
+>
+> The header does not use the `X-Agent-` prefix, because branch 0 takes each
+> such header. Branch 1a reads the header only when the internal bearer
+> checks, and only when it comes once. A valid name matches
+> `[a-z0-9][a-z0-9._-]{0,63}`, the rule of the agent registry, so a name of 64
+> characters works. `core.DISPATCH_VIA_PATTERN` holds `dispatch:<name>` for
+> that length, for this prefix only. A name outside the rule sends no header
+> and logs a WARNING. Each other branch, and each other value, ignores the
+> header.
+>
+> **Done when, the write.** A write of a dispatched run has `created_by` set
+> to `agent:<name>`. Its `meta.via` is `dispatch:<name>`, and its
+> `meta.on_behalf_of` is the assigner. `capture_actor_via` binds that value
+> and ignores the `X-Actor-Via` header, as it does for a sandbox call. It
+> drops an `X-Actor-Via` header that starts with `dispatch:`, because that
+> header is forged.
+>
+> **Done when, the rest of the run.** A field change of a dispatched run never
+> folds into a prior row (`record_field_change`). A comment notice and a
+> mention notice of a comment, or of a comment edit, name `agent:<name>` as
+> the actor. A link and a reminder of the run
+> keep the source `chat`. A child of the run (`call_agent`,
+> `call_agents_parallel`, `call_agent_background`) writes as
+> `agent:<child>`, for the same assigner.
+>
+> **Done when, the controls.** A run that is not a dispatch keeps the member
+> and `chat:projects-assistant`. A forged `X-Run-Agent` with no valid bearer,
+> or on a member request, changes nothing.
+>
+> **The comment rule.** A dispatched run may edit or delete only a comment of
+> `agent:<name>` whose `meta.on_behalf_of` is the run's own member. It never
+> changes a person's comment, the assigner's included. When a person edited
+> the agent's comment, the run gets the 403 of MCP-G9 rule 1.
+>
+> The route checks the reach of the task first, so a comment out of reach
+> stays a 404. The run reads the comment with a row lock, so it waits for a
+> correction in flight. Its edit sets no person mark, and its delete leaves
+> the trace of a person's delete. A person may edit or delete their own
+> comment, and a comment of an agent whose `meta.on_behalf_of` is that
+> person. No other member may.
+>
+> **Open after gap 5.** The notices of `routes/projects/tasks.py` (an
+> assignment and a mention in a description) still name the assigner as the
+> actor. That file is in an open pull request, so a follow-up task changes
+> them. A child of `call_agent_background` outlives the parent run and keeps
+> its own `RUN_AGENT`. Its reach does not change, and gap 4 must bound it.
+>
+> **Fence:** `tests/unit/test_projects_agent_dispatch_actor_r8.py` (R8, the
+> real `get_current_user`). Verify with
+> `uv run pytest tests/unit/test_projects_agent_dispatch_actor_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_actor_via.py -q -rs`,
+> with 0 skipped.
 
 ### 6.5 Email / WhatsApp / Notes
 Bind at the activity spine: email-to-task capture (`capture_email.py`) gains a `pm_tasks`

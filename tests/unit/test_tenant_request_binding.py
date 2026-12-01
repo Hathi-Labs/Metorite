@@ -202,8 +202,12 @@ def test_the_dependency_takes_no_host_derived_input_at_all(identity):
     """
     import inspect
 
+    # H-444 gap 5 (task 4696): `x_run_agent` is the header `X-Run-Agent` of a
+    # dispatched run. It names an agent, not a host or a tenant, and only
+    # branch 1a reads it, after the internal bearer checked.
     params = set(inspect.signature(deps.get_current_user).parameters)
-    assert params == {"x_user_email", "x_user_role", "authorization", "request"}
+    assert params == {"x_user_email", "x_user_role", "authorization", "request",
+                      "x_run_agent"}
     for banned in ("host", "x_forwarded_host", "origin", "referer"):
         assert banned not in params
 
@@ -1370,8 +1374,17 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # 3.13 dd7c026a…62614941. The Opus diff-reviewer (round 2) approved the
     # change, and the ws-verifier checked the slice. Both digests come from
     # the steps of this test under CPython 3.12.16 and 3.13.18.
-    (3, 12): "2a6509e1fd99c8708d7650fd1359ff678a00d87dcc8b9e4eef213a0f59d61701",
-    (3, 13): "db128e76eb2d95ee07f70a407a03450762630c784951a44e0e04fc347ce6f06e",
+    # H-444 gap 5 (2026-12-01, task 4696, D-PM-9): `get_current_user` takes
+    # the header `X-Run-Agent` as the `Header` parameter `x_run_agent`, not
+    # from `request`. Only branch 1a uses it, after the bearer checked, and
+    # it sets `UserContext.run_agent` through `_with_run_agent`. Branch 0 and
+    # the sandbox sibling do not change, and they never read the parameter.
+    # The pins before it were 3.12 ``2a6509e1…f59d61701`` and 3.13
+    # ``db128e76…47ce6f06e``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # with this test's own function. This pin needs the diff-reviewer review
+    # and the independent verification.
+    (3, 12): "6931b02ba9225e5904a3fa0aaffdb299853b93be63a89043c75a9a1e50b39f1b",
+    (3, 13): "bbc8c616d48c5c5dea957c92a033e7c7c3015d4332546bfc682c54be7e4b0b1f",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

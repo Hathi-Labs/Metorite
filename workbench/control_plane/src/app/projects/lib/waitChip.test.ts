@@ -24,6 +24,8 @@ const row = (over: Partial<DecisionRow> = {}): DecisionRow => ({
   answer_key: null,
   answer_reason: null,
   answered_at: null,
+  source: null,
+  due_at: null,
   ...over,
 });
 

@@ -86,6 +86,7 @@ from typing import Annotated
 
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
 from acb_common.db import bind_tenant, clear_tenant
+from acb_common.settings import RUN_AGENT_HEADER, run_agent_name
 from fastapi import Depends, Header, HTTPException, Request
 
 from acb_auth import (
@@ -1613,11 +1614,34 @@ async def _sandbox_user(request: Request) -> UserContext:
     )
 
 
+def _with_run_agent(user: UserContext, values: list[str] | None) -> UserContext:
+    """*user* with ``run_agent`` set from ``X-Run-Agent`` (H-444 gap 5, D-PM-9).
+
+    Only branch 1a calls this, after the internal bearer checked. Only the
+    sink of a dispatched run binds the header (``acb_common.settings``
+    ``run_agent_scope``). *values* are each value of the header. The header
+    must come exactly once, and its value must match ``RUN_AGENT_PATTERN``
+    exactly, with no change of case. Any other input leaves *user* unchanged.
+    The header names the agent that acts and grants nothing.
+
+    The value comes in as a ``Header`` parameter of ``get_current_user``, not
+    from ``request``: the branch-0 scan refuses a new read of ``request`` there
+    (``test_tenant_request_binding.py``).
+    """
+    agent = run_agent_name(values[0]) if values and len(values) == 1 else ""
+    if values and not agent:
+        # Only the bearer holder reaches this, so a WARNING is no flood risk.
+        _log.warning("auth.run_agent_refused", count=len(values),
+                     value=str(values[0])[:80])
+    return dataclasses.replace(user, run_agent=agent) if agent else user
+
+
 async def get_current_user(
     x_user_email: Annotated[str | None, Header(alias="X-User-Email")] = None,
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     request: Request = None,  # type: ignore[assignment]
+    x_run_agent: Annotated[list[str] | None, Header(alias=RUN_AGENT_HEADER)] = None,
 ) -> UserContext:
     """Resolve identity from SSO-injected headers or an internal Bearer token.
 
@@ -1687,12 +1711,14 @@ async def get_current_user(
                 )
             email = None
         _bind_session_member(email or x_user_email)
-        return await _with_resolved_access(
+        # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
+        # this branch reads it, because only here did the bearer check.
+        return _with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        )
+        ), x_run_agent)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode

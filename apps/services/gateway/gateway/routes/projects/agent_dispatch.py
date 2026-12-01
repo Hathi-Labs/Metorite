@@ -80,6 +80,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.settings import run_agent_scope
 
 # ⚠️ H4 DONE (WS-27aa), which is why this is `tenant_session` and NOT the
 # ambient no-argument form. This module is an EVENT CONSUMER, not a request
@@ -506,24 +507,28 @@ async def _run_and_record(
         return
 
     try:
-        result = await asyncio.wait_for(
-            # A dict payload, never the bare text (see `run_payload`).
-            # H-201 part 3: the run needs its tenant for its working dir. A
-            # shared agent with no tenant is refused. The org is the one the
-            # server-side event carries, and the task row was found in it.
-            # WS-63 PZ-2 (personalization.md §5.1): the reply goes to the
-            # task timeline, which other members read. The run is never solo,
-            # whatever context started it, so it gets no profile block.
-            # H-240: the assigner, verified by the gateway's emitter, is the
-            # run's member. ``None`` keeps a run with no member as it was.
-            run_agent(
-                agent, run_payload(message, member),
-                organization_id=organization_id,
-                session_user=member or None,
-                solo_room=False,
-            ),
-            timeout=AGENT_RUN_TIMEOUT_SECONDS,
-        )
+        # H-444 gap 5 (D-PM-9): the ONE binder of the run's agent. While it
+        # is bound, each internal call of the run sends `X-Run-Agent`, and the
+        # gateway writes the run's edits as `agent:<name>` for the member.
+        with run_agent_scope(agent):
+            result = await asyncio.wait_for(
+                # A dict payload, never the bare text (see `run_payload`).
+                # H-201 part 3: the run needs its tenant for its working dir. A
+                # shared agent with no tenant is refused. The org is the one the
+                # server-side event carries, and the task row was found in it.
+                # WS-63 PZ-2 (personalization.md §5.1): the reply goes to the
+                # task timeline, which other members read. The run is never solo,
+                # whatever context started it, so it gets no profile block.
+                # H-240: the assigner, verified by the gateway's emitter, is the
+                # run's member. ``None`` keeps a run with no member as it was.
+                run_agent(
+                    agent, run_payload(message, member),
+                    organization_id=organization_id,
+                    session_user=member or None,
+                    solo_room=False,
+                ),
+                timeout=AGENT_RUN_TIMEOUT_SECONDS,
+            )
     except asyncio.CancelledError:
         # A restart, or `stop_runs`. CancelledError is not an Exception, so
         # without this clause the "started" row stays open for ever. The write
