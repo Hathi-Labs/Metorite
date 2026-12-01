@@ -118,7 +118,7 @@ import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } fr
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, COUNT_CHIP, COUNT_ROOM, CardFact, CountLine, DownShort, FootPills, HeadAge, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, COUNT_CHIP, COUNT_ROOM, CardFact, CountLine, DownShort, FootPills, HeadAge, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, narrowCount, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -560,8 +560,8 @@ export function GraphCard({ data }: { data: NodeData }) {
   const age = relativeTime(s.lastAt, nowMs);
   // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
   const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
-  // AMR-22: this card is narrow, so a wait pill, a failure or a job gives the count its narrow form.
-  const narrowCount = fact !== null || s.subs.failed > 0 || jobTotal(s) > 0;
+  // AMR-22: this card is narrower, so a failure alone, or a job, also gives the narrow count.
+  const shortCount = narrowCount(s, fact) || s.subs.failed > 0 || jobTotal(s) > 0;
   return (
     <div className="relative h-full">
       <div data-agent-edge={mapEdge(s.state).edge ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${mapEdge(s.state).border} ${ring(selected)}`}>
@@ -617,7 +617,7 @@ export function GraphCard({ data }: { data: NodeData }) {
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${COUNT_CHIP} ${COUNT_ROOM} ml-auto`}>
-                    <DownShort session={s} short={narrowCount} />
+                    <DownShort session={s} short={shortCount} />
                   </span>
                 ) : null}
               </span>
@@ -638,7 +638,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           onClick={() => onToggleSubs(s.id)}
           layout={`!absolute bottom-1.5 right-2.5 z-10 flex ${COUNT_CHIP} items-center`}
         >
-          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} short={narrowCount} />
+          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} short={shortCount} />
         </Button>
       ) : null}
     </div>

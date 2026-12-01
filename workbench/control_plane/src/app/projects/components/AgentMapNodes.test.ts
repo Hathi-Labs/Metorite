@@ -11,7 +11,7 @@ import { buildLensModel } from "../lib/agentLenses";
 import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails, machineSelection, selectionNodeId, selectionTitle } from "./AgentDetails";
-import { MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
+import { DownShort, MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
 import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
 import { GRAPH_H, GRAPH_W, labelWidth } from "../lib/agentGraph";
 import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
@@ -164,6 +164,21 @@ describe("the node cards of the map", () => {
     expect(out).toContain('data-agent-down-short="narrow"');
     expect(out).toContain('data-agent-sub-failed=""');
     expect(out).toContain("100 working");
+  });
+  it("shows the same job numbers in the narrow count as in the full one (AMR-22)", () => {
+    type Card = Parameters<typeof DownShort>[0]["session"];
+    const card = (subs: number, total: number, working: number, failed: number) =>
+      ({ subs: { total: subs, working: 0, failed: 0, done: subs }, jobs: { total, working, failed }, jobRows: [] }) as unknown as Card;
+    const drawn = (session: Card, short: boolean) => renderToStaticMarkup(createElement(DownShort, { session, short }));
+    // Open jobs, not the total: 9 jobs with 2 open read "2".
+    for (const short of [false, true]) {
+      expect(text(drawn(card(0, 9, 2, 0), short)).trim(), `open ${short}`).toBe("2");
+      expect(text(drawn(card(0, 22, 1, 1), short)).trim(), `mix ${short}`).toBe("1 1");
+    }
+    // A failed job never joins the failed sub-agents.
+    const out = drawn(card(1, 5, 0, 5), true);
+    expect(out).not.toContain("data-agent-sub-failed");
+    expect(out).toContain("data-agent-job-failed");
   });
   it("gives the tab stops column by column, from the scope to the agents", () => {
     expect(readingOrder(graph.nodes)[0].id).toBe("root");

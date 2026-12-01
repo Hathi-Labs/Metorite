@@ -130,11 +130,11 @@ export function sessionSpoken(s: LensSession, nowMs: number): string {
  * then the failed ones as a number beside the failed icon. A reader hears
  * `subWords` in its place.
  */
-export function SubShort({ subs, icon = "GitFork" }: { subs: SubCounts; icon?: string }) {
+export function SubShort({ subs, icon = "GitFork", short = false }: { subs: SubCounts; icon?: string; short?: boolean }) {
   return (
     <span aria-hidden className="inline-flex min-w-0 items-center gap-0.5 tabular-nums">
       <Icon name={icon} size={11} className="shrink-0" />
-      <span className="min-w-0 truncate">{[subs.total, subs.working > 0 ? `${subs.working} working` : ""].filter(Boolean).join(" · ")}</span>
+      <span className="min-w-0 truncate">{[subs.total, !short && subs.working > 0 ? `${subs.working} working` : ""].filter(Boolean).join(" · ")}</span>
       {subs.failed > 0 ? (
         <span className="ml-0.5 inline-flex items-center gap-0.5 text-destructive" data-agent-sub-failed="">
           <Icon name={lensIcon("failed")} size={11} />
@@ -156,27 +156,10 @@ export function DownShort({ session, icon, short = false }: { session: Pick<Lens
   const subs = session.subs.total > 0;
   const liveJobs = openJobCount(jobs) > 0 || jobs.failed > 0;
   const total = jobTotal(session);
-  if (short) {
-    // AMR-22: the narrow form. One total and one failed mark. The title and the label keep the words.
-    const count = session.subs.total;
-    const failed = session.subs.failed + jobs.failed;
-    return (
-      <span aria-hidden className="inline-flex items-center gap-1 tabular-nums" data-agent-down-short="narrow">
-        <Icon name={icon ?? (count > 0 ? "GitFork" : JOB_ICON)} size={11} className="shrink-0" />
-        <span>{count || total}</span>
-        {failed > 0 ? (
-          <span className="inline-flex items-center gap-0.5 text-destructive" data-agent-sub-failed="">
-            <Icon name={lensIcon("failed")} size={11} />
-            {failed}
-          </span>
-        ) : null}
-      </span>
-    );
-  }
   // The job count is a number with no word, and it never shrinks. The sub-agent words cut first.
   return (
-    <span aria-hidden className="inline-flex min-w-0 max-w-full items-center gap-1 tabular-nums" data-agent-down-short="">
-      {subs ? <SubShort subs={session.subs} icon={icon} /> : icon ? <Icon name={icon} size={11} /> : null}
+    <span aria-hidden className="inline-flex min-w-0 max-w-full items-center gap-1 tabular-nums" data-agent-down-short={short ? "narrow" : ""}>
+      {subs ? <SubShort subs={session.subs} icon={icon} short={short} /> : icon ? <Icon name={icon} size={11} /> : null}
       {liveJobs ? <JobShort jobs={jobs} /> : null}
       {!subs && !liveJobs && total > 0 ? (
         <span className="inline-flex items-center gap-0.5" data-agent-job-count="">
@@ -269,6 +252,15 @@ export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "h
   );
 }
 
+/**
+ * AMR-22. When the count of a map card drops its "N working" words: beside a
+ * wait pill, and with a failed sub-agent beside jobs. The numbers stay those of
+ * the full form, and the title of the count keeps every word.
+ */
+export function narrowCount(session: Pick<LensSession, "subs" | "jobs" | "jobRows">, fact: string | null): boolean {
+  return fact !== null || (session.subs.failed > 0 && jobTotal(session) > 0);
+}
+
 /** The raised face of a card inside an agent edge. */
 export const CARD_FACE =
   "relative flex h-full w-full min-w-0 cursor-pointer flex-col justify-center gap-0.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left text-foreground shadow-sm hover:shadow-md";
@@ -311,8 +303,8 @@ export function SessionCard({
   const down = downWords(session) !== "";
   const unfolds = jobsUnfold ? hasDown(session) : session.subs.total > 0;
   const toggle = unfolds && !namesOnly ? onToggleSubs : undefined;
-  // AMR-22: beside a wait pill, the count takes its narrow form.
-  const shortCount = onMap && cardFact(session, nowMs, inScope) !== null;
+  // AMR-22: with a wait pill, or with failures beside jobs, the count takes its narrow form.
+  const shortCount = onMap && narrowCount(session, cardFact(session, nowMs, inScope));
   // AMR-5c: on the map no edge travels. The phone keeps the edge of the board card.
   const look = onMap ? mapEdge(session.state) : { edge: lensEdge(session.state), border: "" };
   return (
@@ -442,7 +434,7 @@ function MapBody({
 }) {
   // AMR-6: the foot summary says the sub-agents and the jobs ("2 subagents · 1 job running").
   const down = downWords(session);
-  const shortCount = cardFact(session, nowMs, inScope) !== null;
+  const shortCount = narrowCount(session, cardFact(session, nowMs, inScope));
   return (
     <>
       <span className="flex min-w-0 items-center gap-1.5">
