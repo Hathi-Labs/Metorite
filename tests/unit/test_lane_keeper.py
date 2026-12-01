@@ -1921,6 +1921,6 @@ def test_life3_runs_not_read_gives_no_release_no_stop_and_no_take(keeper, monkey
     text = _log(home)
     assert text.count("life lane-a: free but runs not read, no act") == 1
     assert text.count("life lane-b: free but runs not read, no act") == 1
-    row = [ln for ln in (home / "lanes" / "state.tsv").read_text(encoding="utf-8").splitlines()
-           if ln.startswith("lane-a\t")][0]
+    row = next(ln for ln in (home / "lanes" / "state.tsv").read_text(encoding="utf-8").splitlines()
+               if ln.startswith("lane-a\t"))
     assert "runs: not read" in row
