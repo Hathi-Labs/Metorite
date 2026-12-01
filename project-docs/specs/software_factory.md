@@ -727,9 +727,9 @@ answers no rows until the owner adds an org to `TRIAGE_VERDICT_ORGS`.
 ### 3.5 In chat and over the MCP (SF-5, task 4311)
 
 A member pastes a report or forwards an email and asks "is this a known bug?"
-The assistant captures it, runs the verdict and draws one card with Accept and
-Dismiss. These call the same act as the rail. An agent gets the same verdict
-over the MCP.
+The assistant captures it, reads the verdict and draws a card for the ruling.
+Approve calls the same act as the rail. A read of the verdict over the MCP
+waits for an owner ruling (SF-5c below).
 
 The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
 name only a route that is on main. `test_projects_chat_coverage.py` and
@@ -737,7 +737,7 @@ name only a route that is on main. `test_projects_chat_coverage.py` and
 
 **The similar-search doors are in SF-2 (task 4308).** SF-2 ships the route GET
 /projects/search/similar, the chat tool `find_similar_tasks` (pack
-`projects-reminders`) and the MCP tool `find_similar_tasks`. SF-5 builds none
+`projects-authority`) and the MCP tool `find_similar_tasks`. SF-5 builds none
 of them.
 
 **SF-5b: the verdict card in chat (task 4385). STANDARD.** SF-3b, SF-4 and
@@ -821,7 +821,8 @@ its enqueue, its gate, the shared daily cap and the read
 `read_triage_finding`.
 
 **Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 adds the
-UI, SF-4d (task 4649) adds the route, and SF-5b adds the tools. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+UI, SF-4d (task 4649) adds the route, SF-5b adds the chat tools, and SF-5c
+holds the MCP read. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
 index. No change to `align.check` or to its dedupe key. No change to
 `verdict.py`.
 
@@ -916,7 +917,8 @@ entries: `project_id`, `subject_id`, `rule_id`, `target_task_id`,
 **The purges.** `answered_by` is the only person column. SF-4 sets the purge
 rule for the values that it writes: the accept and the dismiss of a triage
 verdict. ALN-7 sets the purge rule for the values that it writes: the answer
-to a rule finding. Until each slice lands, no code writes `answered_by`. So
+to a rule finding. Until each slice lands, no code writes `answered_by`. No
+code writes the state `accepted` or `dismissed` yet (§3.4 rule 15, §3.5). So
 the member purge (`routes/admin/members.py` `_PURGE_DELETES`) has nothing to
 delete, and this slice adds no entry.
 
@@ -1021,8 +1023,8 @@ the mode `off`, the job still writes a `shadow` row for an exact hit. This is sa
 job makes no model call and spends no credit, and a `shadow` row reaches no
 one.
 
-**A dismissal, an edit and a revert.** A member dismisses the verdict of
-hash H. Then an edit makes hash H2, and the job writes an open row for H2.
+**A dismissal, an edit and a revert.** This is the rule for a later slice that
+writes a dismissal. A member dismisses the verdict of hash H. Then an edit makes hash H2, and the job writes an open row for H2.
 Then a revert makes H again. Step 5 stops the job, because the H row is
 dismissed. The open H2 row stays, and read rule 4 hides it, because its hash
 is stale.
