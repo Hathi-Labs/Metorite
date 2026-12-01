@@ -6,8 +6,14 @@
 // a view with no filter word turns this file red.
 import { describe, expect, it } from "vitest";
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { customFilters, pruneFilters } from "../lib/filterBar";
+import { activeFilterChips, filterFields, removeFilter } from "../lib/filterFields";
+import type { FieldDef } from "../lib/fields";
 import { exportQuery, extraQuery, listQuery, queryString } from "../lib/filters";
-import { captureView } from "../lib/savedViews";
+import { captureView, clearFilters, isFiltered } from "../lib/savedViews";
 import { DEFAULT_VIEW, parseView, serializeView, type CrmView } from "../lib/urlState";
 
 /** One view with each filter of today: search, stage, owner, source, ranges, picks. */
@@ -51,5 +57,88 @@ describe("with no word, each request is the request of main", () => {
   it("the URL", () => {
     expect(serializeView(FIXTURE)).toMatchInlineSnapshot(`"tab=leads&q=acme&status=st-1&converted=1&owner=me&sort=created_at&dir=asc&source=email&created_from=2026-10-01&created_to=2026-10-31&close_from=2026-11-01&cf.region=North%2CEast&cf.score=12&cf.due=2026-12-01&cf.paid=true"`);
     expect(parseView(serializeView(FIXTURE))).toEqual(FIXTURE);
+  });
+});
+
+// ── Verify round 3: the old filters take the path of main ─────────────────
+//
+// Each pin below was written by running this file on a copy of origin/main
+// (`vitest -u`), before CRM-UI-1. The page gives the bar, the empty state and
+// the saved-view controller the view of the URL. For a view with no word,
+// `wordView` gives that same view back.
+
+const REGION = {
+  key: "region",
+  label: "Region",
+  type: "select",
+  options: ["North", "East"],
+  position: 0,
+  visible: true,
+  source: "native",
+  is_system: false,
+} as unknown as FieldDef;
+
+/** A pick of a field that is gone, a Created range (dropped in Mirror) and a live pick. */
+const DROPPED: CrmView = parseView(
+  "tab=leads&layout=list&q=acme&cf.gone=x&cf.region=North&created_from=2026-10-01&close_from=2026-11-01",
+);
+
+describe("with no word, a dropped pick and a Mirror Created range take the path of main", () => {
+  const fields = filterFields("leads", customFilters([REGION], false), true);
+
+  it("the prune of the page", () => {
+    const pruned = pruneFilters(DROPPED, [REGION], true);
+    expect(pruned.removed).toMatchInlineSnapshot();
+    expect(pruned.unchecked).toBe(false);
+    expect(queryString(listQuery("leads", pruned.view))).toMatchInlineSnapshot();
+  });
+
+  it("the chips and the count of the bar", () => {
+    expect(activeFilterChips(DROPPED, fields, 2026)).toMatchInlineSnapshot();
+    expect(serializeView(removeFilter(DROPPED, "custom:gone"))).toMatchInlineSnapshot();
+  });
+
+  it("the bar draws the chips and the note of main", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const FilterBar = (await import("./FilterBar")).default;
+    const html = renderToStaticMarkup(
+      createElement(FilterBar, {
+        entity: "leads",
+        view: DROPPED,
+        onChange: () => undefined,
+        owners: [],
+        fieldDefs: [REGION],
+        mirror: true,
+        removed: pruneFilters(DROPPED, [REGION], true).removed,
+        count: 4,
+      }),
+    );
+    const said = (html.match(/(?:Remove [^"]+|A filter was removed:[^<]*|Clear)/g) ?? []).join(" | ");
+    expect(said).toMatchInlineSnapshot();
+  });
+
+  it("the Clear of the bar and of the empty state", () => {
+    expect(isFiltered(DROPPED)).toBe(true);
+    expect(serializeView(clearFilters(DROPPED))).toMatchInlineSnapshot();
+  });
+
+  it("the body of Save view and of Update view", () => {
+    expect(JSON.stringify(captureView(DROPPED, null, null))).toMatchInlineSnapshot();
+    expect(JSON.stringify(captureView({ ...DROPPED, viewId: "v1" }, ["region"], "p-1"))).toMatchInlineSnapshot();
+    expect(JSON.stringify(captureView(clearFilters({ ...DROPPED, viewId: "v1" }), null, null))).toMatchInlineSnapshot();
+  });
+
+  it("the page gives the bar, the empty state and the controller the view of the page", () => {
+    const here = fileURLToPath(new URL(".", import.meta.url));
+    const page = readFileSync(`${here}../page.tsx`, "utf8");
+    const bar = page.slice(page.indexOf("<FilterBar"), page.indexOf("/>", page.indexOf("<FilterBar")));
+    expect(bar).toContain("view={view}");
+    expect(bar).toContain("onChange={go}");
+    expect(bar).toContain("removed={waitingForDefs ? [] : pruned.removed}");
+    expect(page).toContain("onClearFilters={() => go(clearFilters(view))}");
+    expect(page).toContain("if (waitingForDefs || unchecked) return;");
+    const call = page.slice(page.indexOf("useViewActions({"), page.indexOf("const activeSaved"));
+    expect(call).toMatch(/\n\s+view,\n/);
   });
 });

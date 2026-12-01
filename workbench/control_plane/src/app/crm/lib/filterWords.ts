@@ -22,7 +22,6 @@ import { dropWords, setCustom, setWord } from "@/lib/filterModel";
 import { isDateValue, type FieldLayout } from "./fieldLayout";
 import type { FieldDef } from "./fields";
 import { pickable } from "./fields";
-import type { SavedView } from "./savedViews";
 import type { CrmView } from "./urlState";
 
 /** The words of a core custom filter: `field_sql.CORE_WORDS`. */
@@ -286,21 +285,6 @@ export function wordName(name: string, defs: readonly FieldDef[] | null | undefi
   return `${def?.label ?? parsed.key} (${wordLabel(parsed.word, def?.type ?? null)})`;
 }
 
-/**
- * The names of the words that a saved view read left out (`skipped_filters`
- * of `GET /crm/views`). An entry that is no word (a retired key of a pick)
- * stays out, as before.
- */
-export function skippedWordNames(
-  skipped: readonly string[] | null | undefined,
-  defs: readonly FieldDef[] | null | undefined,
-): string[] {
-  const known = new Set((defs ?? []).map((d) => d.key));
-  return (skipped ?? [])
-    .filter((name) => parseWordName(name, known) !== null)
-    .map((name) => wordName(name, defs));
-}
-
 // ── The value of a word ─────────────────────────────────────────────────────
 
 /**
@@ -395,56 +379,6 @@ export function pruneWords(
     else removed.push(wordName(name, defs));
   }
   return { words: Object.keys(kept).length > 0 ? kept : undefined, removed };
-}
-
-/**
- * The names of every filter that a saved view read left out: a word, and a
- * retired key of a pick (`skipped_filters`). The view on screen never holds
- * one, so an update would delete each of them.
- */
-export function skippedFilterNames(
-  skipped: readonly string[] | null | undefined,
-  defs: readonly FieldDef[] | null | undefined,
-): string[] {
-  const known = new Set((defs ?? []).map((d) => d.key));
-  return (skipped ?? []).map((name) =>
-    parseWordName(name, known) !== null
-      ? wordName(name, defs)
-      : ((defs ?? []).find((d) => d.key === name)?.label ?? name),
-  );
-}
-
-/**
- * Why "Update view" must not write the screen over `active`, or null when
- * it may (verify round 1, P2-2). The PATCH replaces `filters`. So a stored
- * filter that the screen does not hold would be deleted: an entry of
- * `skipped_filters`, or a word that the page dropped before the fetch
- * (`pruneFilters`). A word that the member removed on purpose is no reason.
- * `view` is the view of the URL, and `sent` the view that the list sends.
- * A change of the bar keeps each dropped filter in the URL (`keepDropped`),
- * so the reason stays after a change, a reload and Back. A dropped pick or
- * date stays in the URL, so the PATCH keeps it and it is no reason.
- */
-export function viewUpdateBlock(
-  active: SavedView | null,
-  view: CrmView,
-  sent: CrmView,
-  defs: readonly FieldDef[] | null | undefined,
-): string | null {
-  if (!active) return null;
-  const stored = active.filters?.custom_words ?? {};
-  const dropped = Object.keys(view.words ?? {}).filter(
-    (name) => Object.hasOwn(stored, name) && !Object.hasOwn(sent.words ?? {}, name),
-  );
-  const names = [
-    ...skippedFilterNames(active.skipped_filters, defs),
-    ...dropped.map((n) => wordName(n, defs)),
-  ];
-  if (names.length === 0) return null;
-  return (
-    `Update view would delete ${names.join(", ")}, because this list cannot apply ` +
-    `${names.length === 1 ? "it" : "them"}. Use Save view to keep this screen as a new view.`
-  );
 }
 
 /** The words of a view in order, as `[name, value]`. */

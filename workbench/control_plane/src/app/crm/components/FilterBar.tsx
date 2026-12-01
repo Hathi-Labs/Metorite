@@ -95,7 +95,6 @@ import {
   filtersInForce,
   groupFields,
   removeFilter,
-  removedNote,
   stageOptions,
   type FilterField,
 } from "../lib/filterFields";
@@ -141,10 +140,11 @@ export type FilterBarProps = {
   /** The custom filters could not be checked, so the list was not read. */
   unchecked?: boolean;
   /**
-   * Why "Update view" is off for the saved view in effect, or null
-   * (CRM-UI-1, verify round 1 P2-2). It shows beside the other notes.
+   * CRM-UI-1: the note of the filter words, or null. It names each word that
+   * the page does not apply, or says why "Update view" is off
+   * (`lib/wordView.ts`). A view with no word gives none.
    */
-  viewNote?: string | null;
+  wordNote?: string | null;
   /** The records the list holds under the filters. Omit it on a board. */
   count?: number | null;
 };
@@ -163,7 +163,7 @@ export default function FilterBar({
   mirror = false,
   removed = [],
   unchecked = false,
-  viewNote = null,
+  wordNote = null,
   count = null,
 }: FilterBarProps) {
   const { isMobile } = useViewMode();
@@ -181,11 +181,8 @@ export default function FilterBar({
       ? customFilters(layout.fields, true, words)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
   const fields = filterFields(entity, custom, entity === null ? true : mirror);
-  // The page gives the view that the list sends (`pruneFilters`), so a chip
-  // shows only a filter that the rows obey. A word or a pick that the page
-  // dropped makes no chip, and the note names it (verify round 1, P1-2). A
-  // word that the page could not check stays as a chip while the list is
-  // not read (`unchecked`), so the member can remove it.
+  // The page gives the view of `wordView`, so the view holds only the words
+  // that the list applies. A dropped word makes no chip, and the note names it.
   const chips = activeFilterChips(view, fields);
   const listNoun = entity ? viewLabel(entity, labels) : (noun ?? "records");
   const stageName = entity === "leads" ? "Status" : "Stage";
@@ -240,12 +237,12 @@ export default function FilterBar({
     <>
       {removed.length > 0 ? (
         <p role="status" className="mt-1 text-[11px] text-muted-foreground">
-          {removedNote(removed, words)}
+          A filter was removed: {removed.join(", ")} is not available here.
         </p>
       ) : null}
-      {viewNote ? (
+      {wordNote ? (
         <p role="status" className="mt-1 text-[11px] text-muted-foreground">
-          {viewNote}
+          {wordNote}
         </p>
       ) : null}
       {unchecked ? (

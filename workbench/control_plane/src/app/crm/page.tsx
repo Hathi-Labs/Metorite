@@ -103,11 +103,11 @@ import {
 import { readShowEmpty, showEmptyStages, visibleLanes, writeShowEmpty } from "./lib/emptyStages";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
-import { canEditView } from "@/lib/savedViews";
 import { chipsFor } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
-import { keepDropped, listCount, listGate, pruneFilters } from "./lib/filterBar";
-import { skippedWordNames, viewUpdateBlock } from "./lib/filterWords";
+import { pruneFilters } from "./lib/filterBar";
+import { droppedWordsNote, savedWordsDropped, updateBlockOf, wordView } from "./lib/wordView";
+import { canEditView } from "@/lib/savedViews";
 import {
   clearFilters,
   isFiltered,
@@ -201,10 +201,27 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const toast = useToast();
   const compact = useCompactMoney();
   const searchParams = useSearchParams();
-  const view = useMemo(
+  // ⚠️ CRM-UI-1: the ONE read of the URL. `wordView` turns it into the view
+  // of the page, with only the filter words that the list applies. So each
+  // chip, request, write and save of the page reads the words of one rule
+  // (`lib/wordView.ts`). A URL with no word gives the view of before.
+  const urlView = useMemo(
     () => parseView(searchParams.toString()),
     [searchParams]
   );
+  /** The collection whose records the filters narrow: a list or a board. */
+  const filterEntity: EntitySlug | null = isEntity(urlView.tab) ? urlView.tab : null;
+  const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
+  const wordLayout = useFieldLayout(filterEntity);
+  const wordCheck = useMemo(
+    () => ({ layout: wordLayout.layout, loading: wordLayout.loading }),
+    [wordLayout.layout, wordLayout.loading],
+  );
+  const words = useMemo(
+    () => wordView(urlView, wordCheck, filterDefs),
+    [urlView, wordCheck, filterDefs],
+  );
+  const view = words.view;
 
   const store = useCrmStore();
   // The generic modules, for the rail (CRM-Q6b). Mirror: each mirrored module.
@@ -243,23 +260,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The pipeline a request filters by, or null for "no filter". */
   const pipelineId = resolvePipeline(pipelines, view.pipelineId, remembered);
   /** The view the loaders read: the URL's view plus the pipeline in effect. */
-  /** The collection whose records the filters narrow: a list or a board. */
-  const filterEntity: EntitySlug | null = isEntity(view.tab) ? view.tab : null;
-  const { defs: filterDefs, loading: defsLoading } = useFieldDefs(filterEntity);
   /** The owner filter's choices: every member and record owner (CRM-X1). */
   const owners = useOwners(filterEntity !== null);
   // A filter the gateway would refuse is dropped before the fetch (CRM-Q8):
   // a saved view can name a custom field that is gone, and one 422 would
   // empty the whole list.
-  // CRM-UI-1: the layout says whether the list takes the filter words
-  // (`words_on`). A view with a word waits for it. A failed read keeps the
-  // words and reads nothing (`unchecked`), so the list is never read wider.
-  const fieldLayout = useFieldLayout(filterEntity);
-  const hasWords = Object.keys(view.words ?? {}).length > 0;
-  const wordLayout = fieldLayout.loading ? null : fieldLayout.layout;
   const pruned = useMemo(
-    () => pruneFilters(view, filterDefs, ctx.mode === "mirror", wordLayout),
-    [view, filterDefs, ctx.mode, wordLayout],
+    () => pruneFilters(view, filterDefs, ctx.mode === "mirror"),
+    [view, filterDefs, ctx.mode],
   );
   // The member, for the choices this browser keeps (`lib/emptyStages.ts`,
   // `lib/nextActivity.ts`). Each is kept per member and organization.
@@ -276,20 +284,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     () => ({ ...pruned.view, pipelineId, cardSort }),
     [pruned.view, pipelineId, cardSort],
   );
-  /**
-   * Custom filters wait for the definitions and the layout that check them.
-   * A failed check fetches nothing (`unchecked`). A failed layout read holds
-   * the words at once, also while the definitions load (`listGate`).
-   */
-  const { waitingForDefs, waitingForLayout, unchecked } = listGate({
-    view,
-    defsLoading,
-    layoutLoading: fieldLayout.loading,
-    layout: wordLayout,
-    pruned,
-  });
-  /** The page reads nothing now: a load, a Refresh and an export wait (F3). */
-  const listHeld = waitingForDefs || waitingForLayout || unchecked;
+  /** Custom filters wait for the definitions that check them. */
+  const hasCustom = Object.keys(view.custom).length > 0;
+  const waitingForDefs = defsLoading && hasCustom;
+  /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
+  const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
@@ -411,7 +410,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (landingPending) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
-    if (listHeld) return;
+    if (waitingForDefs || unchecked) return;
+    // CRM-UI-1: no layout checks the words of the URL, so nothing is read.
+    if (words.held) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
       else store.loadBoard(loadView);
@@ -441,8 +442,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     rangesKey,
     customKey,
     wordsKey,
+    words.held,
     waitingForDefs,
-    waitingForLayout,
     unchecked,
     cardSort,
     landingPending,
@@ -457,7 +458,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const listEntity: EntitySlug | null = isEntity(view.tab) && !boardOn ? view.tab : null;
   const listFieldDefs = filterDefs;
   // How many fields the Columns dialog would offer. The button hides at 0.
-  const columnLayout = fieldLayout.layout;
+  const { layout: columnLayout } = useFieldLayout(filterEntity);
   const columnChoices = pickable(
     columnLayout?.studio === true ? columnLayout.fields : listFieldDefs,
   ).length;
@@ -496,8 +497,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
-    // A held list sends no filter: the load effect waits for the same gate.
-    if (listHeld && (boardOn || view.tab === "reports" || listEntity)) return;
+    // CRM-UI-1: words that no layout checked send nothing, as the load effect.
+    if (words.held) return;
     if (boardOn) {
       if (view.tab === "leads") void store.loadLeadBoard(loadView);
       else void store.loadBoard(loadView);
@@ -535,18 +536,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     filterEntity ?? (view.tab === "module" && view.module ? moduleScope(view.module) : null);
   // A pick of the default view changes this browser's key, so the page draws again.
   const [, setColumnsTick] = useState(0);
-  // CRM-UI-1: a save keeps only the words that the list applies. A view
-  // with no word is the view on screen, as before.
-  const saveView = useMemo(
-    () => (hasWords ? { ...view, words: pruned.view.words } : view),
-    [hasWords, view, pruned.view.words],
-  );
   const viewActions = useViewActions({
     scope: viewScope,
-    view: saveView,
-    // Verify round 1, P2-2: "Update view" replaces the stored filters. It is
-    // off while the saved view holds a word that this screen does not hold.
-    blockUpdate: (active) => viewUpdateBlock(active, view, pruned.view, filterDefs),
+    view,
+    // CRM-UI-1: "Update view" replaces the stored filters. It is off while
+    // the open saved view stores a word that this page does not apply.
+    blockUpdate: (active) => updateBlockOf(savedWordsDropped(active, wordCheck, filterDefs)),
     pipelineId,
     defaultColumns: viewScope ? readColumns(viewScope) : null,
     go,
@@ -555,11 +550,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       toast.show({ key: "crm-view", variant: "success", title: `Saved ${made.name}` }),
   });
   const activeSaved = viewActions.active;
-  /** The reason of a blocked Update view, where the strip draws that button. */
+  /**
+   * CRM-UI-1: the note of the filter words. Beside an "Update view" that is
+   * off, it says why. Else it names each word of the URL and of the open
+   * saved view that the page does not apply. A view with no word has none.
+   */
   const updateNote =
     activeSaved && viewActions.dirty === "changed" && canEditView(activeSaved, ctx.isAdmin)
       ? (viewActions.updateBlocked ?? null)
       : null;
+  const droppedNote = droppedWordsNote([
+    ...new Set([...words.dropped, ...savedWordsDropped(activeSaved, wordCheck, filterDefs)]),
+  ]);
   /** The member picked columns: a saved view keeps them, the default view keeps them here. */
   const onColumnsPicked = (keys: string[]) => {
     if (activeSaved) viewActions.setColumns(keys);
@@ -1031,8 +1033,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 onExport={
                   // Task 4139: the board exports too. The file holds every record
                   // of the filter (the server reads them all), never a lane's page.
-                  // A held list exports nothing, so no word goes out unchecked.
-                  filterEntity && !listHeld
+                  // CRM-UI-1: words that no layout checked export nothing.
+                  filterEntity && !words.held
                     ? async (format) => {
                         // Fetched rather than navigated to (see lib/api.exportRecords).
                         // The endpoint REFUSES a filter wider than its row cap, naming
@@ -1049,37 +1051,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               <FilterBar
                 entity={filterEntity}
                 labels={labels}
-                // Verify round 1, P1-2: the bar shows the view that the list
-                // sends. A dropped word or pick makes no chip, no control and
-                // no count, and the note names it.
-                view={pruned.view}
-                // Verify round 2, F1: a change keeps each dropped filter in
-                // the URL, so the stored view and the block keep it.
-                onChange={(next) => go(keepDropped(view, pruned.view, next))}
+                view={view}
+                onChange={go}
                 owners={owners}
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
                 mirror={ctx.mode === "mirror"}
-                removed={
-                  waitingForDefs
-                    ? []
-                    : [
-                        ...pruned.removed,
-                        // CRM-UI-1: the words that the view read left out.
-                        ...skippedWordNames(viewActions.active?.skipped_filters, filterDefs),
-                      ]
-                }
-                unchecked={unchecked}
-                // The reason shows only beside an Update view button (F5).
-                viewNote={updateNote}
-                // An unchecked list was not read, so it shows no count.
-                count={listCount({
-                  board: boardOn,
-                  loading: store.loading,
-                  unchecked,
-                  total: store.total,
-                })}
+                removed={waitingForDefs ? [] : pruned.removed}
+                unchecked={unchecked || words.held === "unchecked"}
+                wordNote={updateNote ?? droppedNote}
+                count={boardOn || store.loading || words.held ? null : store.total}
               />
             </>
           )}

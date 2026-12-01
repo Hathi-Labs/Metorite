@@ -5,10 +5,10 @@
 
 import { ANY, setCustom, setRange, toggleCustom } from "@/lib/filterModel";
 
-import { isDateValue, toWire, type FieldLayout } from "./fieldLayout";
+import { isDateValue, toWire } from "./fieldLayout";
 import type { FieldDef } from "./fields";
 import { fieldOptions, pickable } from "./fields";
-import { MAX_WORD_VALUE, numberInLimit, pruneWords } from "./filterWords";
+import { MAX_WORD_VALUE, numberInLimit } from "./filterWords";
 import type { EntitySlug } from "./types";
 import { RANGE_KEYS, type CrmView, type RangeKey } from "./urlState";
 
@@ -319,13 +319,6 @@ export type Pruned = {
 /**
  * Drop each filter the gateway would refuse (CRM-Q8 review).
  *
- * CRM-UI-1: `layout` checks the filter words. A view with no word reads no
- * layout, so its result is the result of before. With words, a `null`
- * layout (still loading, or the read failed) keeps them and sets
- * `unchecked`, so the list is not read wider without a word. A layout with
- * no `words_on` drops each word and names it. With `words_on`, each word
- * that the field cannot take goes and is named (`pruneWords`).
- *
  * A saved view or a `cf.X` link can name a custom field that no longer exists,
  * for example after a mode reset deleted the Zoho definitions. The gateway
  * answers 422 for an unknown key, and the whole list would fail. So a key that
@@ -340,12 +333,9 @@ export function pruneFilters(
   view: CrmView,
   defs: FieldDef[] | null,
   mirror: boolean,
-  layout: FieldLayout | null = null,
 ): Pruned {
   const removed: string[] = [];
-  const hasWords = Object.keys(view.words ?? {}).length > 0;
-  const unchecked =
-    (defs === null && Object.keys(view.custom).length > 0) || (hasWords && layout === null);
+  const unchecked = defs === null && Object.keys(view.custom).length > 0;
   const known = new Set((defs ?? []).map((d) => d.key));
   const labels = new Map((defs ?? []).map((d) => [d.key, d.label]));
   let custom = view.custom;
@@ -364,72 +354,8 @@ export function pruneFilters(
       if (!removed.includes("Created")) removed.push("Created");
     }
   }
-  let next: CrmView = view;
-  if (hasWords && layout !== null) {
-    const checked = pruneWords(view.words ?? {}, layout, numberFilterValue);
-    if (checked.removed.length > 0) {
-      const { words: _words, ...rest } = view;
-      void _words;
-      next = checked.words ? { ...rest, words: checked.words } : rest;
-      removed.push(...checked.removed);
-    }
-  }
   if (removed.length === 0) return { view, removed, unchecked };
-  return { view: { ...next, custom, ranges }, removed, unchecked };
-}
-
-/**
- * The view that a change of the bar writes to the URL (CRM-UI-1, verify
- * round 2, F1). The bar shows `sent`, the view that the list sends, and
- * gives `next`. Each filter of `view` that `pruneFilters` dropped, and that
- * `next` does not set again, comes back. So a dropped word, pick or date
- * stays in the URL and in the stored view. The member cannot see a dropped
- * filter, so no change touches it. Clear also keeps it, and the note goes
- * on to name it.
- */
-export function keepDropped(view: CrmView, sent: CrmView, next: CrmView): CrmView {
-  if (sent === view) return next;
-  const words = { ...(next.words ?? {}) };
-  const custom = { ...next.custom };
-  const ranges = { ...next.ranges };
-  let kept = false;
-  for (const [name, value] of Object.entries(view.words ?? {})) {
-    if (Object.hasOwn(sent.words ?? {}, name) || Object.hasOwn(words, name)) continue;
-    words[name] = value;
-    kept = true;
-  }
-  for (const [key, items] of Object.entries(view.custom)) {
-    if (Object.hasOwn(sent.custom, key) || Object.hasOwn(custom, key)) continue;
-    custom[key] = items;
-    kept = true;
-  }
-  for (const key of RANGE_KEYS) {
-    const value = view.ranges[key];
-    if (!value || sent.ranges[key] || ranges[key]) continue;
-    ranges[key] = value;
-    kept = true;
-  }
-  if (!kept) return next;
-  return { ...next, words, custom, ranges };
-}
-
-/**
- * The count of the bar, or null for none (CRM-Q8, CRM-UI-1). A board, a
- * list that loads and a list that the page did not read (`unchecked`) show
- * no count.
- */
-export function listCount({
-  board,
-  loading,
-  unchecked,
-  total,
-}: {
-  board: boolean;
-  loading: boolean;
-  unchecked: boolean;
-  total: number;
-}): number | null {
-  return board || loading || unchecked ? null : total;
+  return { view: { ...view, custom, ranges }, removed, unchecked };
 }
 
 /** What the member types into a word editor (CRM-UI-1). */
@@ -450,42 +376,4 @@ export function wordInputValue(def: FieldDef, kind: WordInputKind, text: string)
   if (kind === "date") return dateFilterValue(text);
   const value = text.trim();
   return value.length > MAX_WORD_VALUE ? null : value;
-}
-
-/** Whether the page reads the list now (CRM-Q8, CRM-UI-1). */
-export type ListGate = {
-  /** A pick waits for the definitions that check it. */
-  waitingForDefs: boolean;
-  /** A word waits for the layout that checks it. */
-  waitingForLayout: boolean;
-  /** A check failed: the page reads nothing and says so. */
-  unchecked: boolean;
-};
-
-/**
- * The one gate of the list read (verify round 1, P2-1). A failed read of the
- * definitions holds the picks, as before. A failed read of the layout holds
- * the words at once, also while the definitions still load, so no word goes
- * out unchecked and the list is never read wider. The bar shows each held
- * filter as a chip, so the member can remove it.
- */
-export function listGate({
-  view,
-  defsLoading,
-  layoutLoading,
-  layout,
-  pruned,
-}: {
-  view: CrmView;
-  defsLoading: boolean;
-  layoutLoading: boolean;
-  layout: FieldLayout | null;
-  pruned: Pruned;
-}): ListGate {
-  const hasWords = Object.keys(view.words ?? {}).length > 0;
-  const waitingForDefs = defsLoading && Object.keys(view.custom).length > 0;
-  const waitingForLayout = hasWords && layoutLoading;
-  const wordsUnchecked = hasWords && !layoutLoading && layout === null;
-  const unchecked = (!defsLoading && !waitingForLayout && pruned.unchecked) || wordsUnchecked;
-  return { waitingForDefs, waitingForLayout, unchecked };
 }
