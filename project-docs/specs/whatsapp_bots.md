@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number, and each slice is dark behind the same flag. No other slice is built, and the audit of WB-5 (task 2656) put its done-when in §14.3.** Verified against code on 2026-12-01 at `origin/main` `9493ed4fb`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number, and each slice is dark behind the same flag. No other slice is built. The audit of WB-5 (task 2656) split it into WB-5a, which may build now, and WB-5b. §14.3 holds the done-when of each.** Verified against code on 2026-12-01 at `origin/main` `9493ed4fb`.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -212,7 +212,7 @@ New nullable columns on `wa_chats` for an org account:
 | `conversation_state` | `NULL` (the bot answers), `pending` (waits for a person), `open` (a person holds it), `resolved` | WB-5 |
 | `handover_task_id` | The task of the hand-over (§9.2) | WB-5 |
 | `state_version` | A counter for two staff who act at once (§7.4 E5) | WB-5 |
-| `conversation_state_at` | The Meta time of the message that set the state last. A message at or before this time on a `resolved` thread is late (§9.2) | WB-5 |
+| `conversation_state_at` | The time of the last change of the state. A hand-over writes the Meta time of its message. Take, hand back and resolve write `now()`. A message at or before this time on a `resolved` or `NULL` thread is late (§9.2) | WB-5 |
 | `staff_echo_at` | The time of the last staff reply from the phone app. The thread draws its marker line from it | FO-37 |
 | `paused_reason` | For example `staff_echo`, `stop`, `emergency`, `outsider` | FO-37 |
 | `owning_purpose` | The one purpose that owns the thread now | FO-72 |
@@ -379,8 +379,8 @@ Meta -> POST /whatsapp/webhook -> HMAC -> split by number
 2. The contact gets a fixed reply that says it is automatic and that a person will answer (O18 rule 1). The platform holds one default in English, and the org setting may replace it. Outside the hours, the contact gets the away text of the purpose (not in WB-5).
 3. A member of the purpose team takes the task. The thread is `open`.
 4. Staff reply from the console, inside the window, or with a template.
-5. "Hand back" sets the thread to bot, and the bot resumes. "Resolve" sets `resolved`.
-6. A new message after `resolved` goes through the router again. At Rung 2 no router exists, so a newer message opens a new hand-over with a new task. A late message (§6.3 `conversation_state_at`) opens nothing.
+5. "Hand back" sets the thread to bot, and the bot resumes. At Rung 2 no bot exists, so hand back sets the state `NULL`. "Resolve" sets `resolved`.
+6. A new message after `resolved` or a hand back goes through the router again. At Rung 2 no router exists, so a newer message opens a new hand-over with a new task and one new reply. A late message (§6.3 `conversation_state_at`) opens nothing.
 
 ### 9.3 A scheduled meeting
 
@@ -562,7 +562,8 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-1b | 2 | ✅ Built dark. Account events: the resolver by account id, the verified org connect under a global advisory lock, the state order by event time, `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` | WB-1a | AGENT-SAFE. OWNER-GATE: the test number connect | 4634 |
 | WB-1c | 2 | ✅ Built dark. The send function: the closed window, the dead number, the template state, the early status and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
 | WB-1d | 2 | Media: the fetch inside 5 minutes, the Files seam, the plan cap and the voice transcript | WB-1a | AGENT-SAFE | 4636 |
-| WB-5 | 2 | The hand-over: one task in a named project, the fixed reply, and take, hand back and resolve through dark routes | WB-1a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
+| WB-5a | 2 | The hand-over setting: the migration, `GET` and `PUT /whatsapp/org/handover`, and `whatsapp` in `SERVER_INTAKE_SOURCES` | WB-1a | AGENT-SAFE | 2656 |
+| WB-5b | 2 | The hand-over: the consumer sweep, one task in a named project, the fixed reply, the caps, and take, hand back and resolve through dark routes | WB-5a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
 | O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
 | WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
@@ -583,7 +584,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-16 | 5 | The owner's live check on a real number | WB-4, WB-12, FO-45 | OWNER-GATE | 2667 |
 | WB-48 | Later | The support purpose on a ticket queue: round robin and SLA | FO-72, the WS-TKT queue slices | AGENT-SAFE. STANDARD | 4570 |
 
-Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and the trial rows FO-70 and FO-71. Their owners hold their done-when. FO-49 (task 4452) extends the tag reader of FO-72, and it stays on FO Rung 9. Every HIGH row keeps the full review. `front_office_apps.md` §10 owns the done-when of each FO row. It is PROPOSED, so audit a row before its dispatch.
+A row that depends on WB-5 depends on WB-5a and WB-5b. Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and the trial rows FO-70 and FO-71. Their owners hold their done-when. FO-49 (task 4452) extends the tag reader of FO-72, and it stays on FO Rung 9. Every HIGH row keeps the full review. `front_office_apps.md` §10 owns the done-when of each FO row. It is PROPOSED, so audit a row before its dispatch.
 
 ### 14.3 Done when, files and fences
 
@@ -768,62 +769,140 @@ Fences (R7):
 
 - Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
 
-**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Files: a migration (expand), `routes/whatsapp/org_handover.py` (new), `org_events.py`, `main.py` (the sweep start and stop), and the caller list of `tests/unit/test_wa_send_function.py`. The audit of 2026-12-01 returned GO-NARROWED, and the lines below are its done-when.
+**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Two slices, WB-5a and WB-5b. The audit of commit `5b4be9f16` (2026-12-01) returned GO-NARROWED. WB-5a may build now. WB-5b builds on WB-5a, with the done-when below.
 
 **The setting.** One org setting `whatsapp_handover`, with the shape `{project_id, reply_text?}`. It names no group: the project grants already decide who sees the task (D12), and a group belongs to WB-48 and FO-72.
 
-- The consumer reads the setting inside its bound async session. It never calls `acb_common.org_settings.load_org_setting`, because that opens a sync connection and hides a fault.
-- `GET /whatsapp/org/handover` and `PUT /whatsapp/org/handover` read and write it. Each one needs `feature:whatsapp` and `integrations:manage`. Each one refuses when `WHATSAPP_BOTS_ORGS` does not hold the org.
-- The PUT refuses a project that is unknown, that holds no tasks, that is archived or that is sealed. Each write leaves one audit event.
+**WB-5a. The setting, the columns and the intake source.** Files: a migration (expand), `routes/whatsapp/org_handover.py` (new, the two setting routes only), `routes/whatsapp/__init__.py` (the router), and `routes/projects/intake.py`.
 
-**The first message.** A first message on a thread with the state NULL makes exactly one task in that project and sets `pending`.
+- **The migration.** Nullable columns on `wa_chats`: `conversation_state` with a CHECK of `pending`, `open`, `resolved` or NULL, `handover_task_id`, `state_version` and `conversation_state_at`. Take the number at build time (R1).
+- `GET /whatsapp/org/handover` and `PUT /whatsapp/org/handover` read and write the setting. Each one needs `feature:whatsapp` and `integrations:manage`. Each one refuses with 403 when `WHATSAPP_BOTS_ORGS` does not hold the org, as the org connect does.
+- The PUT refuses a project for which `github_issues.intake_refusal` gives a word: missing, personal, archived, sealed or no tasks. Each write leaves one audit event.
+- The PUT refuses a `reply_text` that is blank, longer than 1000 characters, or that holds a NUL or a control character other than a new line.
+- `SERVER_INTAKE_SOURCES` of `routes/projects/intake.py` holds `whatsapp`. So `POST /projects/intake` with the source `whatsapp` gets 422, as `github` does.
+- With the flag off, nothing reads the new columns, and no route of WB-5a answers 200.
 
-- The task comes from `capture_task_in` of `routes/projects/intake.py`, with the intake source `whatsapp` and the actor `system:whatsapp`.
-- Twenty messages at once on one thread make one task. A replay of the webhook makes no second task.
-- A message of each kind counts, media too. WB-1d owns the fetch of media.
+Fences (R7):
+
+- `tests/unit/test_wa_handover_setting_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the two routes, each refusal, the audit event, the 422 of the source `whatsapp`, and org B that cannot read or write the setting of org A.
+
+**WB-5b. The consumer, the fixed reply and the acts.** Files: `routes/whatsapp/org_handover.py` (the consumer and the acts), `org_events.py` (the ledger writes), `main.py` (the sweep start and stop), and the caller list of `tests/unit/test_wa_send_function.py`. WB-5b adds `routes/projects/intake.py` to this list only if it changes that file.
+
+**The one ledger writer.** `org_events.py` stays the one writer of `wa_event`. It holds each function that changes a ledger row: the claim, the end of a row, and the end of a stale row. `org_handover.py` calls those functions and holds no SQL on `wa_event`. So the rule in `apps/services/gateway/AGENTS.md`, the header of migration 562 and the docstring of `org_events.py` stay true. WB-5b updates that docstring to name the consumer as a caller.
+
+**The consumer.** A sweep after the 200 of the webhook, never in the webhook transaction.
+
+- `main.py` starts the sweep and stops it at shutdown, beside the retention sweep of `org_events`. The sweep runs every 5 seconds. It is not the 3600-second loop of `org_events.SWEEP_EVERY_S`.
+- Each pass binds each org that is on the flag, in turn. With the flag off for an org, the sweep claims nothing, makes nothing and sends nothing.
+- Each pass reads at most 20 `received` rows of kind `message` for each org, oldest first.
+- It finds the message of a ledger row from `wa_event.event_id`. It splits the id at the first `:` into the number id and the `wamid`. Then it joins `wa_messages` on `(account_id, wa_message_id)` for the `chat_id`. A hashed id (`:sha256:`), or no matching message, ends `ignored` with `no_message_ref`. WB-1a ingest stays as it is.
+- It holds no transaction across the send. It completes on a pool of one connection.
+- The setting comes from the bound async session of the consumer. The consumer never calls `acb_common.org_settings.load_org_setting`, because that opens a sync connection and hides a fault.
+
+**The order of the checks.** For each row, in one short transaction, the consumer takes the chat row `FOR UPDATE`. So twenty messages on one thread wait in turn. Then it applies the first rule that matches:
+
+| # | The fact | The end of the ledger row | Task, comment, reply |
+|---|---|---|---|
+| 1 | `received_at` is older than 24 hours, for example after a flag comes back on | `ignored`, `too_old` | none |
+| 2 | `wa_chats.kind` is `group` | `ignored`, `group` | none, and no hand-over |
+| 3 | The state is `pending` or `open`, and the task has fewer than 50 WhatsApp comments | `done` | one comment, no reply |
+| 4 | The state is `pending` or `open`, and the task holds 50 WhatsApp comments | `ignored`, `comment_cap` | none |
+| 5 | The message is late (the late rule below) | `ignored`, `late` | none |
+| 6 | No setting, or no project id in it | `ignored`, `no_setting` | none |
+| 7 | `github_issues.intake_refusal` gives a word for the project now | `ignored`, `project_<word>`, such as `project_archived` | none |
+| 8 | The number made 200 captures in 24 hours (the daily cap) | `ignored`, `daily_cap` | none |
+| 9 | The chat has no phone (the no-phone rule below) | `done`, `no_phone` | one task, no reply |
+| 10 | Each other message | `running`, `reply_due`, then the send | one task, one reply |
+
+Rule 7 checks the project again at capture time, because the PUT checked it in the past. Rules 3 and 4 apply to a message of any Meta time.
+
+**The claim (rules 9 and 10).** One transaction holds all of these steps, and it commits before the send:
+
+1. The conditional claim UPDATE of the ledger row from `received`. Rule 10 sets `running` with `error_code` `reply_due` and `updated_at` `now()`. Rule 9 sets `done` with `no_phone`.
+2. The task, through `capture_task_in`.
+3. The chat state: `pending`, `handover_task_id`, `conversation_state_at` at the Meta time of the message, and `state_version` plus 1.
+
+When the claim UPDATE matches no row, another sweep took it, and the transaction rolls back. Each other rule ends the row from `received` in one conditional UPDATE, in its own short transaction.
+
+**After the send (rule 10).** The final UPDATE matches only `state = 'running'` and `error_code = 'reply_due'`.
+
+- A result with `sent` true gives `done`. With `record_failed`, the row ends `done` and keeps the code `record_failed`, because the message is out.
+- A refusal or a driver failure gives `failed` with the reason code of the send, such as `window_closed` or `send_refused`. The task stays.
+- The consumer never sends a row again.
+
+**The stale rule.** A row with `running` and `reply_due` whose `updated_at` is older than 15 minutes is stale. The sweep ends it `failed` with `reply_unsure`, sends nothing, and keeps the task.
+
+- 15 minutes is far more than one send. The driver timeout is 30 seconds for each of four phases, the write waits 30 seconds for its lock, and the shutdown drain waits 10 seconds. That sum is 160 seconds.
+- No stale `running` row without `reply_due` can exist. The one UPDATE that writes `running` also writes `reply_due`, and each other rule ends its row in one step.
+
+**The late rule.** A message is late when `conversation_state_at` is set, the state is `resolved` or NULL, and the Meta time of the message is at or before `conversation_state_at`.
+
+- The Meta time is `wa_messages.sent_at`. A message with no `sent_at` uses `received_at` of its ledger row.
+- "Late" applies after a hand back too. The state is then NULL with a `conversation_state_at`.
+- A thread with the state NULL and no `conversation_state_at` never had a hand-over. Its first message is not late.
+- Resolve writes `now()`. So a message that the contact sent before the resolve, and that the sweep reads after it, cannot open a new hand-over.
+
+**The task.** It comes from `capture_task_in` of `routes/projects/intake.py`, with the intake source `whatsapp` and the actor `system:whatsapp`.
+
+- `source_ref` is the `wa_chats.id` of the thread, never a phone number and never `wa_chat_id`.
+- `capture_task_in` also queues the align, embed and triage jobs, in the same transaction. Each job obeys its own flag. The daily cap bounds them.
+- A message of each kind counts, media too. The non-goal "media" below means the media FETCH. A media message still opens a hand-over.
 
 **The untrusted text.** The text of the contact is data, never an instruction.
 
 - The task title holds no text of the contact. It holds a fixed title with the thread id.
-- The description holds the text in one fenced block under a fixed label. The wrapper source is `whatsapp`, and a cap limits the length.
-- A later message on a `pending` or `open` thread adds no task. It adds one fenced comment to the timeline of the task.
-- A cap limits the captures of each number for each day, in the shape of `github_issues.DAILY_CAP`.
+- The description holds the text in one fenced block under a fixed label. A comment holds the text the same way.
+- The text cap is 2000 characters. A longer text is cut at 2000 and ends with a fixed marker. The row goes on.
+- The fence of the block is longer than the longest run of backticks in the text, with three at least. So a text with ```` ``` ```` cannot close the block.
+- The comment cap is 50 WhatsApp comments for each hand-over task (rule 4).
+
+**The daily cap.** At most 200 captures for each org number in 24 hours, in the shape of `github_issues.DAILY_CAP`. A comment is not a capture. The count runs in the bound org session:
+
+```sql
+SELECT count(*) FROM pm_intake i
+ WHERE i.source = 'whatsapp'
+   AND i.created_at > now() - interval '24 hours'
+   AND i.source_ref IN (SELECT c.id::text FROM wa_chats c WHERE c.account_id = :account)
+```
+
+`pm_intake` has `source`, `source_ref` and `created_at` (migration 164), and no column of the number. So the count finds the number through the chat id in `source_ref`.
+
+**The no-phone rule.** A chat has no phone when its `wa_chat_id` is not 1 to 15 digits. Such a chat keys on a business-scoped user id (WB-1a decision 3). The consumer still makes the task, and the ledger row ends `done` with `no_phone`. It sends nothing. §17 marks the send to such an id [GAP].
 
 **The fixed reply.** The platform holds one default in English. It says that the reply is automatic and that a person will answer (O18 rule 1). The org setting may replace it with `reply_text` (Q-WB-6).
 
 - The reply goes out at most once for each hand-over, and exactly once when no crash occurs. It goes out only inside the window. A closed window sends nothing and keeps the task.
-- A chat keyed on a business-scoped user id with no phone sends nothing, and it logs `no_phone`. §17 marks the send to such an id [GAP].
+- Advisory: a `reply_text` of the org must still say that the reply is automatic. No test reads the meaning of a text.
 
-**The crash rule.** The consumer marks the ledger row `running` with `error_code` `reply_due`, in the transaction that makes the task. Then it sends. Then it marks the row `done`, or `failed` with the reason code of the send.
+**The send call.** The function that calls `send_from_org_number` takes no parameter named `db`, `session`, `conn`, `connection` or `tx`. It binds the org with `bind_tenant` and `release_tenant`, as `routes/whatsapp_channel/bot_run.py` does.
 
-- A crash between the commit and the send leaves a `running` row with `reply_due`. The consumer never sends that row again. It ends the row `failed` with `reply_unsure`, and the task stays.
+**Take, hand back and resolve.** At Rung 2 the actor is a member who can open the hand-over task (`load_visible_task` of `routes/projects/core.py`). Dark routes do the three acts, with `feature:whatsapp` and no UI. WB-32 adds the console over the same functions (Q-WB-4). Each act sends a `state_version`.
 
-**The consumer.** A sweep after the 200 of the webhook, never in the webhook transaction.
+| Act | From | To |
+|---|---|---|
+| Take | `pending` | `open` |
+| Hand back | `open` | NULL. At Rung 2 no bot exists. A newer message then opens a new task and one new reply |
+| Resolve | `pending` or `open` | `resolved` |
 
-- It finds the message of a ledger row from `wa_event.event_id`. It splits the id at the first `:` into the number id and the `wamid`. Then it joins `wa_messages` on `(account_id, wa_message_id)` for the `chat_id`. A hashed id (`:sha256:`) ends `ignored` with `no_message_ref`. WB-1a ingest stays as it is.
-- It claims each row with a conditional UPDATE. It binds each org that is on the flag, in turn.
-- It holds no transaction across the send. It completes on a pool of one connection.
-
-**Take, hand back and resolve.** At Rung 2 the actor is a member who can open the hand-over task (`load_visible_task` of `routes/projects/core.py`). Dark routes do the three acts, with `feature:whatsapp` and no UI. WB-32 adds the console over the same functions (Q-WB-4).
-
-- Each act is a compare-and-set on `state_version`. A stale `state_version` gets 409.
+- `WHATSAPP_BOTS_ORGS` does not hold the org: 404.
+- No chat under RLS, no `handover_task_id`, or a 404 from `load_visible_task`: 404.
+- A stale `state_version`: 409 `stale_version`.
+- A state that is not in the From column: 409 `wrong_state`.
+- Each act is a compare-and-set on `state_version`, and it adds 1 to it. It writes `conversation_state_at` `now()`.
 - Each act leaves one audit event and one line on the timeline of the task.
-- A newer message after `resolved` opens a new hand-over with a new task (§9.2 step 6). A late message never reopens a `resolved` thread. "Late" means that the Meta time of the message is at or before `conversation_state_at`.
 
 **The tenant and the logs.**
 
 - Org B cannot read or move a thread of org A. The sweep of org B never claims a row of org A.
-- With the flag off, the consumer claims nothing, makes nothing and sends nothing.
 - No log line holds a text, a phone number, a `wamid` or a token.
 
-**The migration (expand).** Nullable columns on `wa_chats`: `conversation_state` with a CHECK of `pending`, `open`, `resolved` or NULL, `handover_task_id`, `state_version` and `conversation_state_at`. Take the number at build time (R1).
-
-**Not in WB-5.** The router and O7, a second queue, the console UI and the assignment, and the away text. Also the pause on a staff echo, media, consent, stop words and a new flag.
+**Not in WB-5.** The router and O7, a second queue, the console UI and the assignment, and the away text. Also the pause on a staff echo, the media fetch, consent, stop words and a new flag.
 
 Fences (R7):
 
-- `tests/unit/test_wa_handover_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing.
-- An AST fence refuses a call of `send_from_org_number` that sits lexically inside a session block (§14.3 WB-1c).
+- `tests/unit/test_wa_handover_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds each rule of the order of the checks, the claim, the stale rule, the late rule after a resolve and after a hand back, and the daily cap. It also holds each act with its codes, twenty messages at once, a replay, and the two orgs.
+- `tests/unit/test_wa_handover.py` (planned): the fence escape with ```` ``` ```` in the text, the text cap, the no-phone predicate, and a log line with no text.
+- `tests/unit/test_wa_send_function.py`: the AST fence refuses a call of `send_from_org_number` that sits lexically inside a session block (§14.3 WB-1c). It also refuses a caller function with a parameter named `db`, `session`, `conn`, `connection` or `tx`.
 
 **O6. The claim.** Owner row: `ai_studio.md` O6. Files: a migration, `package_host/store.py`, `package_host/resolve.py`, `studio_manifest.py`.
 
@@ -982,6 +1061,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - A live number of an org, and the first live send of each adapter.
 - An Official Business Account for groups, and the trial SIM (D241.15).
 - Each flag flip on production, and the reading of the terms.
+- Before the flip of `WHATSAPP_BOTS_ORGS` after WB-5b, the owner must know two facts. Stop words are not built (O9, O16), so a first message "STOP" gets one fixed reply. Each hand back or resolve allows one more automatic reply on that thread.
 
 ---
 
@@ -1034,4 +1114,5 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: WB-1b is built dark (task 4634, migration 566). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].
 - 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).
 - 2026-12-01: the audit of WB-5 (task 2656) returned NO-GO as written and GO-NARROWED after doc edits. The spec now holds the crash rule, the message lookup, the actors and the late rule. It also holds the untrusted text, the fixed reply and the owner-only flag. The setting names no group.
+- 2026-12-01: the audit of commit `5b4be9f16` returned GO-NARROWED. WB-5 splits into WB-5a and WB-5b. §14.3 WB-5b now holds the claim, the acts, the caps, the fence escape, the sweep and the one ledger writer.
 - 2026-12-01: before WB-5, the send function gives `read_failed` for a database fault, drains its writes at shutdown and waits 30 seconds for the lock. §14.3 WB-1c names the new fences.
