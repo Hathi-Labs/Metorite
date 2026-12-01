@@ -1717,7 +1717,8 @@ async def _newest_open_question(db: Any, run_id: str) -> Any | None:
             "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p "
             "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id) "
             + "   AND NOT EXISTS (SELECT 1 FROM pm_agent_runs e "
-            "                    WHERE e.id = a.run_id AND e.ended_at IS NOT NULL "
+            "                    WHERE e.id = a.run_id AND e.task_id IS NOT NULL "
+            "                      AND e.ended_at IS NOT NULL "
             "                      AND a.created_at <= e.ended_at) "
             + _not_before_reopen_sql("a")
             + " ORDER BY a.seq DESC LIMIT 1"
