@@ -74,45 +74,69 @@ def scratch():
     dbname = f"{admin_url.database}_trgoff_{tag}"
     role = f"trgoff_{tag}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{dbname}"'))
-        c.execute(text(
-            f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"))
     eng = create_engine(admin_url.set(database=dbname), future=True)
     try:
+        with maint.connect() as c:
+            c.execute(text(f'CREATE DATABASE "{dbname}"'))
+            c.execute(
+                text(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
+            )
+            # PG16 gives the maker of a role no SET right. An admin with no
+            # superuser needs it for AUTHORIZATION and for SET ROLE.
+            c.execute(text(f"GRANT {role} TO CURRENT_USER WITH SET TRUE"))
         with eng.begin() as c:
             c.execute(text(f"CREATE SCHEMA trg AUTHORIZATION {role}"))
             c.execute(text(f"SET LOCAL ROLE {role}"))
             c.execute(text("CREATE TABLE trg.guarded (id int PRIMARY KEY, stamp text)"))
-            c.execute(text(
-                "CREATE FUNCTION trg.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ "
-                "BEGIN RAISE EXCEPTION '% (%)', '" + _REFUSED + "', TG_NAME "
-                "USING ERRCODE = '23503'; END $$"))
-            c.execute(text(
-                "CREATE FUNCTION trg.stamp() RETURNS trigger LANGUAGE plpgsql AS $$ "
-                "BEGIN NEW.stamp := 'always'; RETURN NEW; END $$"))
+            c.execute(
+                text(
+                    "CREATE FUNCTION trg.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                    "BEGIN RAISE EXCEPTION '% (%)', '" + _REFUSED + "', TG_NAME "
+                    "USING ERRCODE = '23503'; END $$"
+                )
+            )
+            c.execute(
+                text(
+                    "CREATE FUNCTION trg.stamp() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                    "BEGIN NEW.stamp := 'always'; RETURN NEW; END $$"
+                )
+            )
             for name, fn in (("guard", "refuse"), ("dormant", "refuse"), ("always", "stamp")):
-                c.execute(text(
-                    f"CREATE TRIGGER {name} BEFORE INSERT OR UPDATE ON trg.guarded "
-                    f"FOR EACH ROW EXECUTE FUNCTION trg.{fn}()"))
+                c.execute(
+                    text(
+                        f"CREATE TRIGGER {name} BEFORE INSERT OR UPDATE ON trg.guarded "
+                        f"FOR EACH ROW EXECUTE FUNCTION trg.{fn}()"
+                    )
+                )
             c.execute(text("ALTER TABLE trg.guarded DISABLE TRIGGER dormant"))
             c.execute(text("ALTER TABLE trg.guarded ENABLE ALWAYS TRIGGER always"))
         yield eng, role
     finally:
         eng.dispose()
         with maint.connect() as c:
-            c.execute(text(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dbname})
+            # Only our own sessions. An admin with no superuser may not stop an
+            # autovacuum worker, and DROP DATABASE stops that one itself.
+            c.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = :d AND usename = current_user "
+                    "AND pid <> pg_backend_pid()"
+                ),
+                {"d": dbname},
+            )
             c.execute(text(f'DROP DATABASE IF EXISTS "{dbname}"'))
             c.execute(text(f"DROP ROLE IF EXISTS {role}"))
         maint.dispose()
 
 
 def _states(c) -> dict[str, str]:
-    rows = c.execute(text(
-        "SELECT tgname, tgenabled::text FROM pg_trigger "
-        "WHERE tgrelid = CAST(:t AS regclass) AND NOT tgisinternal"), {"t": _TABLE}).all()
+    rows = c.execute(
+        text(
+            "SELECT tgname, tgenabled::text FROM pg_trigger "
+            "WHERE tgrelid = CAST(:t AS regclass) AND NOT tgisinternal"
+        ),
+        {"t": _TABLE},
+    ).all()
     return dict(rows)
 
 
@@ -155,11 +179,21 @@ class TestTheOwnerPath:
     def test_the_role_may_not_set_replica_mode(self, scratch) -> None:
         eng, role = scratch
         with _tx(eng, role) as c:
-            assert c.execute(text("SELECT rolsuper FROM pg_roles "
-                                  "WHERE rolname = current_user")).scalar_one() is False
-            assert c.execute(text(
-                "SELECT has_parameter_privilege(current_user, 'session_replication_role', "
-                "'SET')")).scalar_one() is False
+            assert (
+                c.execute(
+                    text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+                ).scalar_one()
+                is False
+            )
+            assert (
+                c.execute(
+                    text(
+                        "SELECT has_parameter_privilege(current_user, 'session_replication_role', "
+                        "'SET')"
+                    )
+                ).scalar_one()
+                is False
+            )
             with pytest.raises(DBAPIError) as caught:
                 c.execute(text("SET LOCAL session_replication_role = replica"))
             assert _sqlstate(caught.value) == "42501", caught.value
@@ -229,24 +263,57 @@ class TestTheOwnerPath:
 class TestTheSuperuserPath:
     """As the CI admin: replica mode, no ALTER TABLE."""
 
+    @pytest.fixture(autouse=True)
+    def _admin_may_set_the_parameter(self, scratch) -> None:
+        """A superuser always may, so CI never skips here."""
+        eng, _role = scratch
+        with _tx(eng) as c:
+            may_set = c.execute(
+                text(
+                    "SELECT has_parameter_privilege(current_user, 'session_replication_role', "
+                    "'SET')"
+                )
+            ).scalar_one()
+        if not may_set:
+            pytest.skip(
+                "the admin may not set session_replication_role (no superuser, "
+                "as on Cloud SQL), so the superuser path cannot run"
+            )
+
     def test_the_admin_uses_replica_mode_and_restores_the_mode(self, scratch) -> None:
         eng, _role = scratch
         with _tx(eng) as c:
-            assert c.execute(text(
-                "SELECT has_parameter_privilege(current_user, 'session_replication_role', "
-                "'SET')")).scalar_one() is True
+            assert (
+                c.execute(
+                    text(
+                        "SELECT has_parameter_privilege(current_user, 'session_replication_role', "
+                        "'SET')"
+                    )
+                ).scalar_one()
+                is True
+            )
             assert "(guard)" in _refused(c, 8)
             with triggers_off(c, _TABLE):
-                assert c.execute(text(
-                    "SELECT current_setting('session_replication_role')")).scalar_one() == "replica"
+                assert (
+                    c.execute(
+                        text("SELECT current_setting('session_replication_role')")
+                    ).scalar_one()
+                    == "replica"
+                )
                 assert _states(c) == _AT_REST, "the superuser path alters no trigger"
                 _insert(c, 8)
                 with triggers_off(c, _TABLE):
                     _insert(c, 9)
-                assert c.execute(text(
-                    "SELECT current_setting('session_replication_role')")).scalar_one() == "replica"
-            assert c.execute(text(
-                "SELECT current_setting('session_replication_role')")).scalar_one() == "origin"
+                assert (
+                    c.execute(
+                        text("SELECT current_setting('session_replication_role')")
+                    ).scalar_one()
+                    == "replica"
+                )
+            assert (
+                c.execute(text("SELECT current_setting('session_replication_role')")).scalar_one()
+                == "origin"
+            )
             assert "(guard)" in _refused(c, 10)
 
 
@@ -255,7 +322,8 @@ class TestTheSuperuserPath:
 _SETS = re.compile(
     r"\bSET\s+(?:LOCAL\s+|SESSION\s+)?session_replication_role\b"
     r"|set_config\(\s*'session_replication_role'",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 
 #: The helper sets it, and this file names it in its own probes.
 _ALLOWED = {"_tenant_ladder.py", Path(__file__).name}
@@ -267,7 +335,8 @@ def test_only_the_helper_sets_session_replication_role() -> None:
     found = sorted(
         path.relative_to(_UNIT).as_posix()
         for path in _UNIT.rglob("*.py")
-        if path.name not in _ALLOWED and _SETS.search(path.read_text(encoding="utf-8")))
+        if path.name not in _ALLOWED and _SETS.search(path.read_text(encoding="utf-8"))
+    )
     assert found == [], f"call triggers_off of _tenant_ladder.py, do not set it: {found}"
 
 
