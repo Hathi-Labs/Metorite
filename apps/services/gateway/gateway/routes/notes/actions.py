@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
@@ -31,7 +32,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 #: The answer when a dispatch holds the item (task 4778).
-CLAIM_BUSY = (
+CLAIM_BUSY = branded(
     "Metorite is working on this item in another tab or run. "
     "Refresh the page in a minute."
 )
