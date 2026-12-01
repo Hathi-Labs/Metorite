@@ -23,6 +23,8 @@ CIV-33e are BUILT.
 
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
+**CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
+The refresh reads only a run of a merged PR, and the scanner budget follows the run speed.
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
 The CIV-32 repair round now works across a merge of main.
 
@@ -520,6 +522,7 @@ test of the group must pass before the merge.
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
 
 **Status: CIV-4e-1 is BUILT (2026-11-30).** Branch `civ4e-mt-58dbaa7c`, task 4495.
+**CIV-4e-1c is BUILT (2026-12-01).** Branch `refreshsrc-mt-092a981e`, task 4671.
 **CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
 The other slices are open. HIGH tier, because the slices touch the merge gate.
 
@@ -606,6 +609,59 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 `tests/unit/test_refresh_test_durations.py`.
 **Verify:** `uv run pytest tests/unit/test_scanner_budget.py tests/unit/test_refresh_test_durations.py -q`,
 and `gitleaks detect` over the diff of the next refresh PR gives no finding.
+
+**CIV-4e-1c as built (task 4671).**
+
+- The fault. Refresh PR 3247 read run 46565190167. That run is of PR 3176,
+  which is open and runs pytest-xdist with `-n 4`. Main did not hold that code.
+- The body of PR 3247 gave measured / recorded = 2.09. It named 13 scanners
+  as new over budget. Contention between the xdist workers made both numbers.
+- The source. `refresh_test_durations.py` reads only a green FULL pr-check run
+  of a merged PR. The run head must be the head that the PR merged with.
+  `GET /repos/{o}/{r}/commits/{sha}/pulls` gives that fact.
+- The refresh skips a run of an open PR. It also skips a run of an older head
+  of a merged PR. Main never got the code of that head.
+- It reads the newest 100 live `test-durations` artifacts. With no such run,
+  it writes no file and opens no PR. It exits 1 with the reason.
+- The push batch of main is not a source. It skips the R8 suites, so its total
+  is 85 min against 206 min for a FULL pr-check run. Those timings cut the
+  pr-check shards wrong.
+- The rule. `DURATIONS_BASIS` in `test_scanner_budget.py` holds the slowdown of
+  the timings in `.test_durations`. The start value is 1.0. Both rules multiply
+  their limit by it.
+- Each refresh multiplies the basis by `run_slowdown`. That is the median
+  ratio of run cost to recorded cost, over the files of 5 s or more. The
+  refresh writes the new basis into the test file.
+- The fence reads the same basis. So the full audit of each refresh PR uses
+  the limit that the refresh used.
+- The rule needs no worker count. The file holds mostly the newest run. So the
+  product of the ratios follows the speed of that run, and the noise of each
+  run does not add up.
+- The data. The audit read 19 serial FULL runs and the one xdist run,
+  from 2026-11-30 to 2026-12-01.
+- Under xdist, the files of 20 s to 60 s ran 1.32 times slower than in the
+  serial runs. The files of 1 s or less ran 1.59 times slower. So the probe
+  starts at 5 s.
+- Against the recorded file, the serial runs gave a slowdown of 1.13 to 1.41.
+  The xdist run gave 1.69.
+- With this rule, the xdist run flags 4 scanners and not 13. Each serial run
+  flags 2 to 6. A file must cost more than 30 s at the basis to cross.
+- `test_aroh_sql_test_script.py` (42 s to 65 s serial) crosses in every run.
+  So does `test_no_direct_ai_vendor_calls_web.py` (42 s to 91 s serial).
+- A real 60 s scanner crosses at each slowdown. The fence tests 1.0, 1.69
+  and 2.0.
+- A uniform 2x slowdown flags no scanner. The absolute rule flagged more than
+  100 scanners in the same fixture.
+- Each refresh PR now also edits `test_scanner_budget.py`. So it is a full
+  audit, and the refresh keeps that audit green.
+
+**Fences.** `tests/unit/test_refresh_test_durations.py`:
+`test_an_open_pr_run_is_never_read`,
+`test_a_merged_pr_run_is_read_only_at_the_head_that_merged` and
+`test_no_merged_pr_run_opens_no_pr`. `tests/unit/test_scanner_budget.py`:
+`test_a_uniform_xdist_slowdown_flags_no_scanner` and
+`test_a_real_60_s_scanner_is_still_flagged_under_xdist`.
+**Verify:** the same command as CIV-4e-1.
 
 **CIV-4e-5 as built.**
 
