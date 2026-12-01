@@ -859,6 +859,7 @@ When the claim UPDATE matches no row, another sweep took it, and the transaction
 
 - A result with `sent` true gives `done`. With `record_failed`, the row ends `done` and keeps the code `record_failed`, because the message is out.
 - A refusal or a driver failure gives `failed` with the reason code of the send, such as `window_closed` or `send_refused`. The task stays.
+- The consumer never sends the reply of one ledger row a second time, with any reason code. `send_unsure` and a result with `sent=True` can mean that Meta has the message.
 - The consumer never sends a row again.
 
 **The stale rule.** A row with `running` and `reply_due` whose `updated_at` is older than 15 minutes is stale. The sweep ends it `failed` with `reply_unsure`, sends nothing, and keeps the task.
