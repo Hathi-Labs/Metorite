@@ -29,8 +29,11 @@ org B, a missing id and an id that is no UUID.
 * M1. ``_run_executor``: call ``_core_names`` inside the session block.
   ``test_r8_the_door_holds_no_pool_connection_during_the_crm_read`` goes red.
 * M2. ``_core_names``: read as a member with every CRM right in place of the
-  caller. The tests of the gates and of the viewer go red.
-* M3. ``_run_executor``: set ``core_names`` with no flag check. ``test_r8_flag_off_the_answer_equals_main`` goes red.
+  caller. Three cases of the gate test go red: no feature, ``groups`` and the
+  agent. The kill switch and the sandbox cases stay green, because neither
+  gate reads the rights of the caller.
+* M3. ``_collects_core_names``: drop the flag check.
+  ``test_r8_flag_off_the_answer_equals_main`` goes red.
 """
 
 from __future__ import annotations
