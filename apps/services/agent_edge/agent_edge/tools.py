@@ -13440,6 +13440,10 @@ TEXT_BOX_TEXT_REFUSED = "The input {name!r} holds a control character or a forma
 #: Basic Multilingual Plane that ``agent_oauth.BOX_TEXT_REFUSED_BMP`` lists.
 #: :func:`_report_box_health` checks the whole rule, above U+FFFF too.
 _BOX_TEXT_PATTERN = rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
+#: LIMIT-1b. The schema pattern of a lane: the pattern of the label, and no
+#: character of ``agent_oauth.BOX_LIMIT_LANE_REFUSED`` (an ``@``).
+_BOX_LANE_PATTERN = (
+    rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}{re.escape(agent_oauth.BOX_LIMIT_LANE_REFUSED)}]+$")
 #: The two inputs of the box that are free text.
 _BOX_TEXT_KEYS: tuple[str, ...] = ("host_label", "reporter_version")
 #: LIMIT-1b (§3.12.20). The fixed text of a limit that the schema cannot
@@ -13463,8 +13467,8 @@ _BOX_LIMIT_INPUT: dict[str, Any] = {
         "lanes": {"type": "array", "maxItems": agent_oauth.BOX_LIMIT_LANES_MAX,
                   "items": {"type": "string", "minLength": 1,
                             "maxLength": agent_oauth.BOX_LIMIT_LANE_MAX,
-                            "pattern": _BOX_TEXT_PATTERN},
-                  "description": "The lanes that stopped on this limit."},
+                            "pattern": _BOX_LANE_PATTERN},
+                  "description": "The lanes that stopped on this limit. No @."},
     },
     "required": ["kind", "since", "lanes"],
     "additionalProperties": False,
@@ -13564,7 +13568,8 @@ def is_box_runner(caller: Any) -> bool:
 def box_limits_ok(limits: Any) -> bool:
     """LIMIT-1b. The rules of ``limits`` that the schema cannot hold: each
     kind once, each lane by the whole rule of ``host_label`` (above U+FFFF
-    too), and each time a real date. The gateway checks them again."""
+    too) and with no ``@`` (``agent_oauth.box_lane_refused``), and each time
+    a real date. The gateway checks them again."""
     if not isinstance(limits, list):
         return True
     kinds = [item.get("kind") for item in limits if isinstance(item, dict)]
@@ -13574,7 +13579,7 @@ def box_limits_ok(limits: Any) -> bool:
         if not isinstance(item, dict):
             return False
         for lane in item.get("lanes") or ():
-            if isinstance(lane, str) and agent_oauth.box_text_refused(lane):
+            if isinstance(lane, str) and agent_oauth.box_lane_refused(lane):
                 return False
         for key in ("since", "resets_at"):
             value = item.get(key)
@@ -13695,6 +13700,9 @@ _MACHINE_SCHEMA = _object({
         "lanes": {"type": "array", "items": _UNTRUSTED_SCHEMA},
     })}]},
 })
+# LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
+# does not hold the org, so the key is not required.
+_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"] if k != "limits"]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -13801,7 +13809,9 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "os": _map_word(row.get("os"), _BOX_OS_WORDS),
         "host_label": _box_text(row.get("host_label")),
         "reporter_version": _box_text(row.get("reporter_version")),
-        "limits": _box_limits(row.get("limits")),
+        # LIMIT-1b: the key only when the gateway sends it, that is while
+        # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
+        **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
     }
 
 

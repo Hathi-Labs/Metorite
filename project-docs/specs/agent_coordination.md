@@ -1544,7 +1544,11 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
    - The two names come from one place. A session notice sends `METORITE_HOST` of `~/.config/metorite/machine.env` as `host`. The reporter uses the same value when `MACHINE_LABEL` is absent. `scripts/home_server/lanes/lane-rules.md` tells a lane to send that `host` and its lane name as `agent_label`.
 6. **A stale state shows nothing.** The paused match and the machine read show a limit only when `limits_at` is at most 30 minutes old. An absent `limits` field means unknown. It changes nothing and it sends no bell.
 7. **Display only.** No gate, holder rule, lease, visibility helper or session key reads the paused state. The one exception is the sweep skip of rule 8. A viewer who sees a run of a member learns that the member's machine hit a limit.
-8. **One bell, never two.** The sweep of SW-10a skips a run that reads paused, so it sends no `agent_quiet` bell for that run.
+8. **One bell, never two.** The sweep of SW-10a skips a run that reads paused, so it sends no `agent_quiet` bell for that run. The skip holds only while the limit is young. A lane that dies at a limit reports the same limit for ever. Decision of 2026-12-01 (VERIFY FAIL F1):
+   - The start of a limit is the earliest of the `since` of the box, the `seen_at` of the server and now. The server writes `seen_at` when it first stores a kind, and it keeps it while the kind stays. So a bad or future `since` cannot stretch the skip.
+   - With `resets_at`, the sweep skips the run while now is before the later of `resets_at` + 2 hours and the start + 24 hours. With no `resets_at`, it skips the run while now is before the start + 24 hours.
+   - The skip never goes past the start + 8 days. After that, the normal `agent_quiet` path runs.
+   - The `paused_limit` display does not change.
 9. **Dark.** `AGENT_LIMIT_ALERTS_ORGS` (default empty) gates the limit state, the paused field, the sweep skip and the notification. `AGENT_BOX_HEALTH_ORGS` still gates the whole route. The flag goes in `flag_registry.py` with the flag fences.
 
 **LIMIT-1a: detect (task 4702, box side).**
@@ -1585,12 +1589,15 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 - `agent_oauth.limit_alerts_allowed` is the one reader of the flag. Only the gateway reads it.
 - The wire fields for LIMIT-1c:
   - A run of the runs wire reads `paused_limit`: `usage_limit`, `credits_out` or null. The key is there only while the flag holds the org.
-  - A session node of the map (`shape=map`) reads `paused_limit` with the same words. It is the word of the newest open run of the node, the run that gives the machine. The key comes after the keys of `MAP_SESSION_KEYS`, only while the flag holds the org.
-  - A machine of `GET /agent-machines` reads `limits`: null, or a list of `{kind, since, resets_at, account_masked, lanes}`. A time is an ISO time in UTC. With the flag off, or a list older than 30 minutes, it is null. `list_agent_machines` gives the same list, with the masked account and each lane as untrusted text.
+  - A session node of the map (`shape=map`) reads `paused_limit` with the same words. It is the word of the newest open run of the node, the run that gives the machine. The key comes after the keys of `MAP_SESSION_KEYS`, only while the flag holds the org. The summary (`detail=summary`), the tree (`detail=tree`) and the session read (`session=`) carry the same key. A node with no open run reads null.
+  - A machine of `GET /agent-machines` reads `limits` only while the flag holds the org: null, or a list of `{kind, since, resets_at, account_masked, lanes}`. A time is an ISO time in UTC. A list older than 30 minutes reads null. With the flag off, the key is absent. `list_agent_machines` gives the same list, with the masked account and each lane as untrusted text, and omits the key in the same way.
 - When both kinds match one run, `credits_out` wins.
 - The match refuses an empty name on each side, as `hostLabelMatches` does. `tests/fixtures/agent_label_pairs.json` holds the shared pairs. The Python R8 test reads them. The TS test of `hostLabelMatches` does not read them yet, so LIMIT-1c adds that half.
 - The write runs the upsert of MCAP-1 first. The upsert locks the row, and `SELECT ... FOR UPDATE` then states the lock and reads the row again. A read before the upsert would send two bells (mutation N3 of the R8 test).
 - A fault of `provider_alerts.recipients` sends no bell and keeps `limits_notified`, so a later report tries again.
+- The route reads `limits_notified` with no lock to decide if it needs the recipients. A parallel report can change it after that read. So a write with no recipients keeps each kind in `limits_notified`, also a kind that leaves. The key `held_lanes` of `limits_notified` keeps the lanes of such a kind. A later report then sends its "back" bell to the tasks of those lanes.
+- Each stored item also holds `seen_at`, the server time of rule 8. The machine read and `list_agent_machines` never show it.
+- A lane name with `@` gets 422 at the route and at the edge, and the reporter drops it (`agent_oauth.BOX_LIMIT_LANE_REFUSED`).
 - The session notice of `.claude/hooks/machine-notice.mjs` cuts a control character out of `METORITE_HOST`. The reporter reads the name the same way, so the two names are equal.
 
 **LIMIT-1c: show (task 4704, UI).**

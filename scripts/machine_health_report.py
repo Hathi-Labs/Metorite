@@ -161,6 +161,9 @@ LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
 LIMITS_MAX = 2
 LIMIT_LANES_MAX = 32
 LIMIT_LANE_MAX = 40
+#: A lane with one of these drops out. A copy of
+#: ``agent_oauth.BOX_LIMIT_LANE_REFUSED``: an ``@`` could carry an address.
+LIMIT_LANE_REFUSED = "@"
 LIMIT_TIME_PATTERN = (
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
     r"(?:Z|[+-][0-9]{2}:[0-9]{2})"
@@ -649,7 +652,8 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
     ``updated_at`` is older than 30 minutes or not a time. An item that the
     server bounds would refuse drops out: a kind outside the list, a second
     item of one kind, or a ``since`` that is not a time. A bad ``resets_at``
-    or ``account_masked`` goes as null, and a bad lane drops out. At most
+    or ``account_masked`` goes as null, and a bad lane (one with an ``@``
+    too) drops out. At most
     2 items and 32 lanes in each."""
     if not isinstance(state, dict) or state.get("version") != 1:
         return None
@@ -676,7 +680,10 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
         good = [
             lane
             for lane in lanes
-            if isinstance(lane, str) and 1 <= len(lane) <= LIMIT_LANE_MAX and not text_refused(lane)
+            if isinstance(lane, str)
+            and 1 <= len(lane) <= LIMIT_LANE_MAX
+            and not text_refused(lane)
+            and not any(c in lane for c in LIMIT_LANE_REFUSED)
         ]
         out.append(
             {

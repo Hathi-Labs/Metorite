@@ -174,7 +174,9 @@ def _stranded_sql(skip_paused: bool = False) -> str:
     LIMIT-1b (§3.12.20 rule 8): with *skip_paused*, a run that reads paused
     (``limit_pause.paused_limit_sql``) is left out, so it gets no
     ``agent_quiet`` nudge. Its machine waits on a Claude limit, and the limit
-    bell already told the member. The sweep writes no strand for it.
+    bell already told the member. The sweep writes no strand for it. The skip
+    holds only while the limit is young (``limit_pause.YOUNG_SQL``). After
+    that, the normal ``agent_quiet`` path runs again.
 
     A run whose open strand is already a recovery record is left out (fix
     round). It stays ``in_progress`` and stranded until a person acts, so
@@ -198,7 +200,7 @@ def _stranded_sql(skip_paused: bool = False) -> str:
         f" WHERE {stranded_clause()}"
         "   AND r.task_id IS NOT NULL"
         "   AND (s.id IS NULL OR s.recovered_at IS NULL)"
-        + (f"   AND {paused_limit_sql('r')} IS NULL" if skip_paused else "")
+        + (f"   AND {paused_limit_sql('r', young=True)} IS NULL" if skip_paused else "")
         + f" ORDER BY {_LIFE}, r.id"
         " LIMIT :n"
     )

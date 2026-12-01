@@ -296,6 +296,7 @@ class TestTheBounds:
         assert mhr.LIMITS_MAX == agent_oauth.BOX_LIMITS_MAX
         assert mhr.LIMIT_LANES_MAX == agent_oauth.BOX_LIMIT_LANES_MAX
         assert mhr.LIMIT_LANE_MAX == agent_oauth.BOX_LIMIT_LANE_MAX
+        assert mhr.LIMIT_LANE_REFUSED == agent_oauth.BOX_LIMIT_LANE_REFUSED
         assert mhr.LIMIT_TIME_PATTERN == agent_oauth.BOX_LIMIT_TIME_PATTERN
         assert mhr.ACCOUNT_MASKED_PATTERN == agent_oauth.BOX_ACCOUNT_MASKED_PATTERN
         assert mhr.LIMIT_STATE_MAX_AGE_S == agent_oauth.BOX_LIMIT_FRESH_S
@@ -1577,7 +1578,16 @@ class TestTheLimits:
                 _item(
                     resets_at="later",
                     account_masked="alice@example.com",
-                    lanes=["lane-1", "", "x" * 41, "lane\u202e2", 7, "lane-1", "gcp-2"],
+                    lanes=[
+                        "lane-1",
+                        "",
+                        "x" * 41,
+                        "lane\u202e2",
+                        7,
+                        "lane-1",
+                        "bob@example.com",
+                        "gcp-2",
+                    ],
                 )
             ),
             NOW,
