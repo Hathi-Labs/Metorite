@@ -1527,7 +1527,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 #### 3.12.20 A machine that ran out of Claude capacity (LIMIT-1, task 4680, 2026-12-01)
 
-**Status: LIMIT-1b BUILT AND DARK (2026-12-01, migration 568), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1a and LIMIT-1c wait for their merge or build.** MCAP-1 (PR 3192, task 4489) is not merged at this date, and LIMIT-1b starts on it. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
+**Status: LIMIT-1b BUILT AND DARK (2026-12-01, migration 571), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1a and LIMIT-1c wait for their merge or build.** MCAP-1 (PR 3192, task 4489) is not merged at this date, and LIMIT-1b starts on it. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
 
 **The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
 
@@ -1581,7 +1581,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 **LIMIT-1b as built (task 4703, 2026-12-01).** The build adds these points to the text above.
 
-- The migration is 568. Its CHECK `agent_box_health_limits` holds an array of at most 2 items and an object.
+- The migration is 571. Its CHECK `agent_box_health_limits` holds an array of at most 2 items and an object.
 - `agent_oauth.limit_alerts_allowed` is the one reader of the flag. Only the gateway reads it.
 - The wire fields for LIMIT-1c:
   - A run of the runs wire reads `paused_limit`: `usage_limit`, `credits_out` or null. The key is there only while the flag holds the org.
