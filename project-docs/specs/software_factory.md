@@ -762,7 +762,7 @@ first text of this slice, because that text could not be built.
   (§3.4 rule 21). Reject writes nothing. No server route dismisses a verdict
   (§3.4 rule 15).
 - **Tools.** `check_known_bug` is class B. The read tool `triage_verdict` is
-  class A, and it moves the verdict route from class X to class A. Its row
+  class A. It moves the verdict route from class X to class A. The route row
   leaves `PENDING_TOOL` in `test_projects_chat_x_pin.py`. The F3 row maps
   `intakeApi.verdicts` to `check_known_bug` in `manifest.UI_ACTIONS`.
 - **Non-goals.** No MCP tool, no new route, no Dismiss route, no suggested
@@ -784,8 +784,9 @@ the pack `projects-authority`, `chatPlacement.ts`, `ProjectToolCards.tsx` and
 
 **SF-5c: the MCP read (task 4660). HIGH. It waits for an owner ruling.** D11
 says that a connected agent sees no task that waits in triage (§3.2 rule 7).
-Each subject of a verdict waits in triage. So the tool `triage_verdict` over
-the MCP needs the owner to relax D11 for verdicts. The question is on task
+Each subject of a verdict waits in triage.
+
+So the tool `triage_verdict` over the MCP needs the owner to relax D11 for verdicts. The question is on task
 4660.
 
 **Fences.** Run them for SF-5b:
