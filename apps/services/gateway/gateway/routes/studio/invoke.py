@@ -253,6 +253,47 @@ batch back and fires no record event. A real batch fires the C3 event of each
 applied write, once, after the commit, through ``emit_record_event``. The
 refusals are in ``gateway/studio/logic/apply.py``, and each comes before a write.
 
+**The render of a record (D13c, ``ai_studio_rows/D13c.md``).** An
+``object:<name>.render`` action makes one PDF of one record and puts it in one
+``file`` field of that record. It is class B, dark behind
+``STUDIO_DOCUMENTS_ORGS`` (``flags.documents_allowed``): a dark org gets 403
+``source_not_open``, and the catalog lists no render row. A viewer gets 403
+``read_only``. Only a DIRECT call runs it. A preview answers ``{preview,
+simulated}``, reads no body and starts no child process. Each other call, an
+``ask=1`` too, gets 403 ``approval_required``, and the door builds no card.
+The render is in no executor set, so a workflow write never reaches it.
+
+* The body is ``{id, field}`` and no other key (422 ``bad_input``). The field
+  is one ``file`` field with no ``many`` (422 ``field_invalid``).
+* :func:`_run_render` has its own flow, because ``_run_executor`` holds the
+  writer slot around its whole session. Session A runs ``_check`` again and
+  reads the object, the record and its relation titles. Then, with NO session
+  and NO writer slot, ``record_document`` builds the layout and reads the
+  logo, and ``render_pdf`` runs (up to 13 s). Then a writer slot, and session
+  B runs ``_check`` again with the same ``uses``.
+* Session B takes the locks in the one order through
+  ``objects_store.lock_record``: the ``apps`` row ``FOR KEY SHARE``, the org
+  lock, the object row, the record row. A record that changed after session
+  A gets 409 ``record_changed``. Then ``files_store.put_file`` and the update
+  (:func:`_do_object_write`) run in ONE SAVEPOINT, and each refusal rolls the
+  file row back. The audit row holds ``file_id`` and ``size_bytes``, and no
+  value. The C3 event of the update goes out once, after the commit.
+* An append-only object and an object with a ``writer`` get 422
+  ``access_denied`` in session A, before any child process starts.
+* A failed render answers the status of the renderer with ``render_failed``.
+* Round 2 (P0): one PDF serves every reader of the file field, so it holds
+  only what every reader may see. Session A projects the record onto the live
+  version (``resolve.live_version``), leaves out each key of
+  ``objects_store.reader_hidden_keys``, and reads the relation titles as
+  ``objects_store.ANY_READER``. A hidden title field gives the record id as
+  the title. Session B answers 409 ``app_changed`` when a publish came
+  between the two sessions. The serve route adds the other half: a viewer
+  reads a file only at the live version, and only a file no older than its
+  publish (``routes/studio/files.py``).
+
+Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
+and ``test_studio_document_render_logs.py``.
+
 OPM-1c: a module with a ``flag`` gets ``source_not_open`` for an org that the
 flag leaves out, at each run of :func:`_check` and again in :func:`_run_logic`.
 So a copy of a listing under another id does not open it. A module with
@@ -363,9 +404,9 @@ from acb_common.connector_list import connector
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
 from acb_common.studio_access import Viewer
-from acb_common.studio_fields import FieldError, FieldSpec, RecordError
+from acb_common.studio_fields import NAME_PATTERN, FieldError, FieldSpec, RecordError
 from acb_common.studio_flags import connection_gate_on, live_preview_on
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, UsesRef, parse_uses
+from acb_common.studio_manifest import OBJECT_OP_CLASSES, RENDER_OP, UsesRef, parse_uses
 from acb_common.studio_rules import (
     COMPUTED_FIELD,
     HIERARCHY,
@@ -376,7 +417,7 @@ from acb_common.studio_rules import (
 )
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from gateway import app_requests
+from gateway import app_requests, pdf_render
 from gateway.connections import mcp_tools
 from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import resolve as _resolve
@@ -386,8 +427,8 @@ from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.studio import actions, door_op, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
+from gateway.studio import files_store, objects_store, packages_store, record_document
 from gateway.studio import logic as _logic
-from gateway.studio import objects_store, packages_store
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_record_event, preview_scope
 from gateway.studio.search import _reads_declared, _stop_if_cancelled
@@ -521,6 +562,15 @@ HISTORY_INPUT_KEYS: frozenset[str] = frozenset({"id", "after", "limit"})
 #: names the top record, ``depth`` the most levels (1 to 20) and ``limit`` the
 #: most nodes (1 to 2,000). A value outside a range is refused, never clamped.
 TREE_INPUT_KEYS: frozenset[str] = frozenset({"root_id", "depth", "limit"})
+
+#: The keys of the body of a render (D13c): the record id and the key of one
+#: ``file`` field with no ``many``. The body always names the field, also when
+#: the object has one file field, so a later second file field does not move
+#: the write.
+RENDER_INPUT_KEYS: frozenset[str] = frozenset({"id", "field"})
+
+#: The mode of a direct render (D13c). :func:`_run_render` runs it.
+RENDER_MODE = "render"
 
 #: The A2 action id (``ActionDef.id``). A path ``action`` of another shape
 #: names nothing, so the door reads nothing for it.
@@ -746,6 +796,21 @@ BAD_WRITE_INPUT = (
     "and id for a delete.")
 STORE_REFUSED = "The store refuses this write, so check the id and the data."
 
+#: D13c. The codes and the sentences of a render.
+RECORD_CHANGED = objects_store.RecordChanged.code
+RENDER_FAILED = "render_failed"
+FILE_REFUSED = "file_refused"
+BAD_RENDER_INPUT = (
+    "Send a JSON object with only id and field: the record id as a UUID, and the key of "
+    "one file field of the object.")
+RENDER_FIELD_TEXT = (
+    "Field `{key}` is not a file field of this object that holds one file. Name a file "
+    "field with no many.")
+RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the PDF again."
+#: Round 2 (P0). A publish of the package came between the read and the write.
+APP_CHANGED = "app_changed"
+APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
+
 #: C13. The codes and the sentences of a refused list of lines.
 TOO_MANY_LINES = "too_many_lines"
 BAD_LINES = "bad_lines"
@@ -854,6 +919,12 @@ class _Outcome:
     #: I11a. What the live read did, for the audit row: ``called``,
     #: ``cached`` or the code of its refusal. It holds no data of the answer.
     live_note: str | None = None
+    #: D13c. The id and the size of the PDF that a render wrote, for the audit
+    #: row and the log. Set only after the file and the field are written.
+    file_id: str | None = None
+    file_size: int | None = None
+    #: D13c. The answer of a render that wrote: ``{file, record}``.
+    rendered: dict[str, Any] | None = None
 
 
 #: What the door reads an action of: the package of its owner, or the
@@ -894,7 +965,8 @@ def _key(ref: UsesRef) -> tuple[str, str | None]:
 def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
                 delegated: bool = False, viewer: bool = False,
                 preview: bool = False, door_ops: bool = False,
-                logic: bool = False, live: bool = False) -> str | None:
+                logic: bool = False, live: bool = False,
+                documents: bool = False) -> str | None:
     """The refusal code of an action of *ref* and class *cls*, or None when
     an executor runs it. *cls* is None when no source gives the action a
     class. A class B or C object action runs for a *direct* call when
@@ -912,7 +984,12 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     A preview of it is never simulated, so it sends nothing. One exception
     (I11a): a class A tool in a *preview* of a member who is no viewer, with
     *live*, the switch of ``STUDIO_LIVE_PREVIEW_ORGS``. That call goes to
-    the live read, and the read checks the class again on a fresh list."""
+    the live read, and the read checks the class again on a fresh list.
+    A render of a record (D13c, ``object:<name>.render``) runs only with
+    *documents*, the switch of ``STUDIO_DOCUMENTS_ORGS``. A viewer gets
+    :data:`READ_ONLY`. Only a *direct* call runs it, and a *preview* gets a
+    simulated answer. Each other call gets :data:`APPROVAL_REQUIRED`, and the
+    door builds no card."""
     if cls is None:
         return NOT_IN_CATALOG
     if cls == "X":
@@ -922,11 +999,9 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
             return None
         return SOURCE_NOT_OPEN
     if ref.source == "logic":
-        if not logic:
-            return SOURCE_NOT_OPEN
-        if viewer:
-            return READ_ONLY
-        return None if direct or preview else APPROVAL_REQUIRED
+        return _switched_refusal(logic, viewer, direct, preview)
+    if ref.source == "object" and ref.op == RENDER_OP:
+        return _switched_refusal(documents, viewer, direct, preview)
     if cls in ("B", "C") and viewer:
         return READ_ONLY
     if cls in ("B", "C"):
@@ -939,6 +1014,18 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     if cls != "A" or _key(ref) not in OPEN_EXECUTORS or (_key(ref) == DOOR_OP and not door_ops):
         return SOURCE_NOT_OPEN
     return None
+
+
+def _switched_refusal(on: bool, viewer: bool, direct: bool, preview: bool) -> str | None:
+    """The refusal of a class B action behind its own switch: a logic module
+    (B4a) and a render (D13c). With the switch *on* off it is
+    :data:`SOURCE_NOT_OPEN`. A viewer gets :data:`READ_ONLY`. A direct call
+    and a preview pass, and each other call gets :data:`APPROVAL_REQUIRED`."""
+    if not on:
+        return SOURCE_NOT_OPEN
+    if viewer:
+        return READ_ONLY
+    return None if direct or preview else APPROVAL_REQUIRED
 
 
 def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | None]:
@@ -1540,7 +1627,9 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     out.uses = str(entry["uses"])
     if ref.source == "object":
         out.cls = OBJECT_OP_CLASSES.get(str(ref.op))
-        out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview)
+        # D13c: the render reads its switch here, at each run of the check.
+        out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
+                                  documents=flags.documents_allowed(org))
     elif ref.source == "logic":
         # B4a: the class is fixed by the contract. A dark org gets source_not_open,
         # and a name that no module holds gets not_in_catalog.
@@ -2549,10 +2638,15 @@ def _mode(first: UsesRef | None, direct: bool, delegated: bool,
     ``preview``, ``direct``, ``ask``, ``spend`` or ``none``. A *preview*
     write runs and rolls back (G4), and wins over each other mode. A write
     runs at once for a direct call (B2c-1). Each other write is delegated
-    (B2c-2a): with no *request_id* it asks, and with one it spends."""
+    (B2c-2a): with no *request_id* it asks, and with one it spends. A render
+    (D13c) is ``render`` for a direct call, and ``preview`` in a preview,
+    which runs nothing and answers a simulated result."""
     if first is not None and first.source == "logic":
         # B4a: a direct call or a preview runs. No other call gets here.
         return "preview" if preview else "direct" if direct else "none"
+    if first is not None and first.source == "object" and first.op == RENDER_OP:
+        # D13c: a direct call or a preview. No other call gets here.
+        return "preview" if preview else RENDER_MODE if direct else "none"
     if first is None or (first.source, first.op) not in DIRECT_EXECUTORS:
         return "read"
     if preview:
@@ -2860,8 +2954,9 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                     return
                 await _run_object_write(db, member, package, ref, raw, out)
                 return
-            elif mode in (*_DELEGATED_MODES, "preview"):
-                # The manifest changed during the read to name a read.
+            elif mode in (*_DELEGATED_MODES, "preview") or str(ref.op) not in _READS:
+                # The manifest changed during the read to name a read, or to
+                # name a verb with no executor here, such as a render (D13c).
                 out.refusal = SOURCE_NOT_OPEN
                 return
             else:
@@ -2871,6 +2966,313 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         # is closed, so the door holds no connection while the app runs.
         if door is not None:
             await _run_door_op(request, door, raw, out)
+
+
+# ── The render of a record (D13c) ─────────────────────────────────────────
+
+
+#: A field key as a refusal may name it. Each other text is named ``?``.
+_FIELD_KEY = re.compile(NAME_PATTERN)
+
+
+@dataclasses.dataclass(frozen=True)
+class _RenderRead:
+    """What session A of a render read (D13c): the stored object, the record,
+    the file field, and what the PDF may show. The PDF shows the fields and
+    the values of the LIVE version as a viewer of it reads them (*fields*,
+    *data*), less each key that some reader may not see (*hidden*). *names*
+    holds the relation titles that every member may read. *version* is the
+    live version, and session B refuses when it moved."""
+
+    obj: objects_store.StudioObject
+    record: objects_store.Record
+    names: dict[str, str | None] | None
+    field: str
+    fields: tuple[FieldSpec, ...] = ()
+    data: dict[str, Any] = dataclasses.field(default_factory=dict)
+    hidden: frozenset[str] = frozenset()
+    version: int = 0
+
+
+def _render_input(raw: bytes) -> tuple[str, str] | None:
+    """The record id (a canonical UUID) and the field key of a render body
+    *raw*, or None. The body holds exactly the keys of
+    :data:`RENDER_INPUT_KEYS`, and each is text."""
+    body = _json_object(raw)
+    if body is None or set(body) != RENDER_INPUT_KEYS:
+        return None
+    rid, key = body["id"], body["field"]
+    if not isinstance(rid, str) or not isinstance(key, str):
+        return None
+    canon = _uuid_or_none(rid)
+    return None if canon is None else (canon, key)
+
+
+def _render_field(obj: objects_store.StudioObject, key: str) -> _Fail | None:
+    """None when *key* names one ``file`` field of *obj* with no ``many``.
+    Else 422 ``field_invalid`` with ``fieldErrors`` on the key. A text that
+    is not a field key is named ``?``, so the answer echoes no input."""
+    spec = next((f for f in obj.fields if f.key == key), None)
+    if spec is not None and spec.type == "file" and not spec.many and spec.lines is None:
+        return None
+    safe = key if _FIELD_KEY.fullmatch(key) else "?"
+    return _refused(FIELD_INVALID, RENDER_FIELD_TEXT.format(key=safe), field=safe)
+
+
+def _held_render(package: _App, ref: UsesRef | None, out: _Outcome,
+                 uses: str | None) -> packages_store.Package | None:
+    """The package of the owner when a later check still finds the render
+    *uses* of the first check, else None. A refusal of the check stays. Else
+    another ``uses`` gets ``source_not_open``, and a viewer gets
+    ``read_only``."""
+    if out.refusal is not None or ref is None:
+        return None
+    if ref.source != "object" or ref.op != RENDER_OP or out.uses != uses:
+        out.refusal = SOURCE_NOT_OPEN
+        return None
+    if not isinstance(package, packages_store.Package):
+        out.refusal = READ_ONLY
+        return None
+    return package
+
+
+async def _render_read(db: Any, member: str, package: packages_store.Package, ref: UsesRef,
+                       raw: bytes, out: _Outcome) -> _RenderRead | None:
+    """Session A of a render (D13c, point 5b): the body, the object, the file
+    field, the object options of OPM-1a, the record and its relation titles.
+    It writes nothing. A refusal sets *out* and gives None."""
+    found = _render_input(raw)
+    if found is None:
+        out.fail = _refused(BAD_INPUT, BAD_RENDER_INPUT)
+        return None
+    rid, key = found
+    out.record_id = rid
+    try:
+        obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
+    except objects_store.ObjectStoreError:
+        obj = None
+    if obj is None:
+        out.object_missing = True
+        return None
+    out.fail = _render_field(obj, key)
+    if out.fail is not None:
+        return None
+    # OPM-1a: the render passes no logic module, so the store refuses an
+    # update of an append-only object or of an object with a writer. Refuse
+    # here, before any child process starts. Session B checks again.
+    refused = objects_store.option_refusal(obj)
+    if refused is not None:
+        _set_write_error(out, refused)
+        return None
+    viewer = _row_viewer(member)
+    rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id, viewer=viewer)
+    if rec is None:
+        out.missing = True
+        return None
+    # Round 2 (P0): the PDF is at most as wide as the narrowest reader. Each
+    # reader of the file reads the live version, so the PDF reads it too.
+    live = await _resolve.live_version(db, app_id=package.id)
+    app = None if live is None else _viewer.version_app(package.id, live.version, live.manifest)
+    hidden = await objects_store.reader_hidden_keys(db, package_id=package.id, object_id=obj.id)
+    if live is None or app is None or hidden is None or obj.name not in app.object_names:
+        out.object_missing = True
+        return None
+    shown = app.project_record(obj.name, rec)
+    # Relation titles as the narrowest reader: a title of a record that some
+    # member may not read stays an id.
+    names = await _relation_names(db, app, obj, [shown], objects_store.ANY_READER)
+    return _RenderRead(obj, rec, names, key, fields=app.project(obj).fields,
+                       data=dict(shown.data), hidden=hidden, version=live.version)
+
+
+async def _render_pdf(read: _RenderRead, member: str, org: str,
+                      out: _Outcome) -> tuple[str, bytes] | None:
+    """Point 5c, with NO session open and NO writer slot held: the layout, the
+    logo, the caps, then ``render_pdf``. Answers the title and the bytes, or
+    sets the refusal of *out* and gives None."""
+    try:
+        layout = record_document.record_layout(
+            object_label=read.obj.label, object_name=read.obj.name, fields=read.fields,
+            record_id=read.record.id, data=read.data, names=read.names, hidden=read.hidden)
+        logo = await record_document.org_logo()
+        source = record_document.render_source(layout, logo)
+    except (record_document.RenderTooLarge, record_document.LogoType) as exc:
+        out.fail = _Fail("refused", exc.code, HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}))
+        return None
+    try:
+        pdf = await pdf_render.render_pdf("document", source, member=member, org=org)
+    except pdf_render.PdfRenderError as exc:
+        # Point 10: the status of the renderer, and its sentence, which holds no value.
+        out.fail = _Fail("failed", RENDER_FAILED, HTTPException(
+            status_code=exc.status, detail={"code": RENDER_FAILED, "message": str(exc)}))
+        return None
+    return str(layout["title"]), pdf
+
+
+async def _render_write(db: Any, member: str, package: packages_store.Package, ref: UsesRef,
+                        read: _RenderRead, title: str, pdf: bytes, out: _Outcome) -> None:
+    """Session B of a render (D13c, points 6 and 7), after the second
+    ``_check``. It locks the record in the one order, checks that it did not
+    change, then puts the file and sets the field in ONE SAVEPOINT. The write
+    goes through :func:`_do_object_write`, as an update. Each refusal after
+    the file rolls the SAVEPOINT back, so no file row stays. The audit row is
+    written in this session, so a failed audit rolls the whole write back."""
+    try:
+        obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
+    except objects_store.ObjectStoreError:
+        obj = None
+    if obj is None or obj.id != read.obj.id:
+        out.object_missing = True
+    elif (bad := _render_field(obj, read.field)) is not None:
+        # The field spec of now, from this session's own object read.
+        out.fail = bad
+    else:
+        await _render_store(db, member, package, obj, read, title, pdf, out)
+    await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                              detail=_audit_detail(out))
+    out.audited = True
+
+
+async def _render_store(db: Any, member: str, package: packages_store.Package,
+                        obj: objects_store.StudioObject, read: _RenderRead, title: str,
+                        pdf: bytes, out: _Outcome) -> None:
+    """The lock, the compare and the one SAVEPOINT of the file and the field."""
+    try:
+        rec = await objects_store.lock_record(
+            db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
+            updated_at=read.record.updated_at)
+    except objects_store.RecordChanged:
+        out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
+            "code": RECORD_CHANGED, "message": RECORD_CHANGED_TEXT}))
+        return
+    except objects_store.StoreBusy:
+        out.fail = _busy()
+        return
+    if rec is None:
+        out.missing = True
+        return
+    # Round 2 (P0): the apps row is held now, so no publish moves the version
+    # under the write. A version that moved since session A changes what a
+    # reader may see, so nothing is written.
+    live = await _resolve.live_version(db, app_id=package.id)
+    if live is None or live.version != read.version:
+        out.fail = _Fail("refused", APP_CHANGED, HTTPException(status_code=409, detail={
+            "code": APP_CHANGED, "message": APP_CHANGED_TEXT}))
+        return
+    name = record_document.file_name(title)
+    update = UsesRef(source="object", object=obj.name, op="update")
+    fid: str | None = None
+    try:
+        async with db.begin_nested():
+            # The file first: D13b-2 refuses a file id with no file row.
+            fid = await files_store.put_file(
+                db, member, package_id=package.id, object_id=obj.id, record_id=rec.id,
+                field_key=read.field, name=name, mime="application/pdf", content=pdf)
+            body = json.dumps({"id": rec.id, "data": {read.field: {"id": fid}}}).encode("utf-8")
+            await _do_object_write(db, member, package, update, body, out)
+            if not _wrote(out):
+                # _do_object_write sets out and never raises, so the door
+                # raises here and the file row goes with the SAVEPOINT.
+                raise _Undo
+    except _Undo:
+        fid = None
+    except files_store.FileStoreError as exc:
+        fid = None
+        out.fail = _refused(FILE_REFUSED, str(exc))
+    if fid is None:
+        return
+    out.file_id, out.file_size = fid, len(pdf)
+    out.rendered = {"file": {"id": fid, "name": name, "size_bytes": len(pdf)},
+                    "record": {"id": rec.id}}
+
+
+def _render_status(out: _Outcome) -> int:
+    """The HTTP status of a render, for its one log line."""
+    if out.rendered is not None:
+        return 200
+    if out.fail is not None:
+        return out.fail.error.status_code
+    if out.refusal is not None:
+        return _NOT_A_403.get(out.refusal, (403, ""))[0]
+    if out.too_large:
+        return 413
+    return 404 if out.missing or out.object_missing else 422
+
+
+async def _run_render(request: Request, user: UserContext, pid: str, action: str,
+                      out: _Outcome) -> None:
+    """One direct render of one record into one PDF in its file field (D13c).
+
+    The order binds (point 5). The first check ran in ``invoke_action``, and
+    it read no body. Here: (b) the body, with no session open, then session A
+    (``_check`` again, and :func:`_render_read`). (c) The layout, the logo,
+    the caps and ``render_pdf``, with NO session open and NO writer slot held.
+    (d) A writer slot, then session B (``_check`` again, and
+    :func:`_render_write`). Each later check must find the same ``uses``. The
+    one log line holds ids, the size, the status and the duration, and no
+    value of the record (point 11)."""
+    started = time.monotonic()
+    member = str(user.email)
+    org = str(user.organization_id or "")
+    first_uses = out.uses
+    try:
+        await _render_steps(request, member, org, pid, action, out, first_uses)
+    finally:
+        _log.info("studio.invoke.render", app_id=pid, record_id=out.record_id,
+                  file_id=out.file_id, size_bytes=out.file_size, status=_render_status(out),
+                  duration_ms=int((time.monotonic() - started) * 1000))
+
+
+async def _render_steps(request: Request, member: str, org: str, pid: str, action: str,
+                        out: _Outcome, first_uses: str | None) -> None:
+    raw = await _read_body(request)
+    if raw is None:
+        out.too_large = True
+        return
+    async with _tenant_session() as db:
+        found, ref = await _check(db, member, pid, action, out, True, org=org)
+        owned = _held_render(found, ref, out, first_uses)
+        if owned is None or ref is None:
+            return
+        read = await _render_read(db, member, owned, ref, raw, out)
+    if read is None:
+        return
+    # No session is open and no writer slot is held from here to the write.
+    made = await _render_pdf(read, member, org, out)
+    if made is None:
+        return
+    title, pdf = made
+    with _writer_slot(org, True) as admitted:
+        if not admitted:
+            # No session was opened, so no audit row can be written.
+            out.fail, out.audited = _busy(), True
+            return
+        async with _tenant_session() as db:
+            found, ref = await _check(db, member, pid, action, out, True, org=org)
+            owned = _held_render(found, ref, out, first_uses)
+            if owned is None or ref is None:
+                return
+            await _render_write(db, member, owned, ref, read, title, pdf, out)
+
+
+async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
+                    out: _Outcome, ref: UsesRef, direct: bool, delegated: bool, mode: str,
+                    request_id: str | None, preview: bool) -> None:
+    """Run the object action *ref* by its *mode*. Each action but a render
+    runs in :func:`_run_executor`. A render (D13c) does not: its preview only
+    simulates, so it reads no body and starts no child process (G4), and a
+    direct call runs :func:`_run_render`. ``refusal_for`` refused each other
+    call of a render, so each other mode fails closed."""
+    if ref.source != "object" or ref.op != RENDER_OP:
+        await _run_executor(request, user, pid, action, out, direct, delegated, mode,
+                            request_id, preview)
+    elif mode == "preview":
+        out.preview = out.simulated = True
+    elif mode == RENDER_MODE:
+        await _run_render(request, user, pid, action, out)
+    else:
+        out.refusal = APPROVAL_REQUIRED
 
 
 def _is_direct(request: Request, user: UserContext) -> bool:
@@ -2961,6 +3363,10 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.live_note is not None:
         # I11a: what the live read did, and never its data.
         detail["live"] = _cap(out.live_note)
+    if out.file_id is not None:
+        # D13c: the PDF that a render wrote, by its id and its size only.
+        detail["file_id"] = out.file_id
+        detail["size_bytes"] = out.file_size
     if out.viewer:
         # J2a: the row of a viewer names the installed version that it read.
         detail["viewer"] = True
@@ -3022,6 +3428,9 @@ def _answer(out: _Outcome) -> dict[str, Any] | Response:
             "code": BODY_TOO_LARGE, "message": BODY_OVER_CAP})
     if out.fail is not None:
         raise out.fail.error
+    if out.rendered is not None:
+        # D13c: the file and the record of a render that wrote.
+        return dict(out.rendered)
     if out.door_reply is not None:
         return out.door_reply
     if out.door_result is not None or out.live_result is not None:
@@ -3185,8 +3594,10 @@ async def invoke_action(
                 # binds an in-process caller, and an HTTP call does not carry it.
                 out.refusal = NO_PERSON
             else:
-                await _run_executor(request, user, pid, action, out, direct, delegated, mode,
-                                    request_id, preview)
+                # D13c: a render has its own flow (_run_mode), and each other
+                # object action runs in _run_executor.
+                await _run_mode(request, user, pid, action, out, ref, direct, delegated,
+                                mode, request_id, preview)
         if not out.audited:
             await record_app_audit_bound(app_id=package.id, user_email=user.email,
                                          kind="action", detail=_audit_detail(out))

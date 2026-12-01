@@ -1600,6 +1600,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_spawn_subagents.py.
     spawn_subagents_orgs: str = ""
 
+    # ── Retire the specialist assistants (RSA-2, one_assistant_context.md §10.8) ──
+    #
+    # `specialists_retired_orgs` lists the organization ids, or `*` for each
+    # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
+    # (Email and Projects) in a pack-turn run. Empty means off, the default,
+    # and each tool list and persona is then byte for byte as before. The one
+    # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
+    # closed. It reads the setting on each call, so a SIGHUP reload applies a
+    # change (docs/flag_reload.md).
+    #
+    # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
+    # D4). The owner reads the evals of §10.6 for each org before a flip.
+    # Fence: tests/unit/test_specialists_retired.py.
+    specialists_retired_orgs: str = ""
+
     # ── The status-set guard in chat (WS-42 PST-4, projects_settings.md §7.1) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1648,6 +1663,15 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
+
+    # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
+    # door runs the render of one record into a PDF in its `file` field
+    # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
+    # door answers `source_not_open` for each render. Reader:
+    # `gateway.routes.studio.flags.documents_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/D13c.md.
+    studio_documents_orgs: str = ""
 
     # STU-B2b-2b: STUDIO_DOOR_OPS_ORGS lists the org ids where the Studio
     # action door runs a class A door op (`<app>.<op>`) of another app, as the
@@ -1953,6 +1977,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     provider_alert_orgs
     seamless_tools_orgs
     spawn_subagents_orgs
+    specialists_retired_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
