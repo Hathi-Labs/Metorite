@@ -79,10 +79,20 @@ cases below the SW-18b banner hold one case for each row of G2.
   rule. ``test_the_work_lane_is_never_a_review_lane``.
 * B5. ``G/agent_review.py``: ``_request_changes_in`` skips ``_task_closed``.
   ``test_a_closed_task_with_a_wait_gets_409``.
+* B6. ``G/agent_runs.py``: ``lock_review_run`` loads the run with
+  ``_load_run`` and takes no lock.
+  ``test_a_question_that_commits_while_the_request_waits_refuses``.
+* B7. ``G/agent_review.py``: ``_request_changes_in`` drops the second
+  ``_task_closed`` check after the claim.
+  ``test_an_archive_that_commits_while_the_claim_waits_refuses``.
+* B8. ``G/agent_runs.py``: ``_REVIEW_RUN_SQL`` drops the open run from its
+  ``ORDER BY``. ``test_the_open_run_wins_over_a_newer_ended_run``.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -1648,3 +1658,115 @@ async def _mcp_in(world, session: str, tool: str, arguments: dict[str, Any]) -> 
         assert r.status_code == 200, r.text
         return r.json()["result"]
     return await t._in_scope(world, go)
+
+
+async def _until_a_backend_waits_on_a_lock(live, request: asyncio.Task,
+                                           deadline_s: float = 60.0) -> None:
+    """Return once a backend of the test database waits on a lock: the
+    request blocks on the row that the test holds. No fixed sleep: it polls
+    ``pg_stat_activity`` and fails at the deadline, or when the request
+    ends first."""
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        if request.done():
+            raise AssertionError(f"the request never waited: {request.result().text}")
+        with live.admin.connect() as c:
+            waiting = c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                " AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()")).scalar()
+        if waiting:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("no backend waited on a lock before the deadline")
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheRequestForChangesRaces:
+    """The lock and the order of the read of G1, against a writer that
+    commits while the request waits (verifier P2, 2026-12-01)."""
+
+    pytestmark = _DB_GATE
+
+    async def test_a_question_that_commits_while_the_request_waits_refuses(
+            self, live, runs_on):
+        """The test holds the run row. The request blocks on the lock of
+        ``lock_review_run``. The holder writes a plain question, sets the run
+        ``awaiting`` and commits. The request then reads the run after the
+        lock, so it answers 409 ``question_open`` and writes no prompt."""
+        task = _plant_wait(live, "sw18b race question")
+        run = _plant_run(live, task, "in_progress")
+        seen = _row(live, task).agent_review_requested_at
+        holder = live.admin.connect()
+        held = holder.begin()
+        try:
+            holder.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
+            holder.execute(text("SELECT id FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                                " FOR UPDATE"), {"r": run})
+            request = asyncio.create_task(_changes(live, REVIEWER, task))
+            await _until_a_backend_waits_on_a_lock(live, request)
+            holder.execute(text(
+                "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
+                " content, signal, signal_metadata, actor, actor_via) VALUES"
+                " (CAST(:o AS uuid), CAST(:r AS uuid), CAST(:t AS uuid), 'elicitation',"
+                " CAST(:c AS jsonb), 'select', CAST(:sm AS jsonb), :m, :via)"),
+                {"o": live.org, "r": run, "t": task, "c": json.dumps({"body": "Which way?"}),
+                 "sm": json.dumps({"options": [{"id": "a", "label": "A"}],
+                                   "allow_multiple": False}),
+                 "m": MEMBER, "via": t.R8_VIA})
+            holder.execute(text("UPDATE pm_agent_runs SET status = 'awaiting'"
+                                " WHERE id = CAST(:r AS uuid)"), {"r": run})
+            held.commit()
+            refused = await asyncio.wait_for(request, 60)
+        finally:
+            if held.is_active:
+                held.rollback()
+            holder.close()
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["error"] == "question_open"
+        assert _prompts(live, run) == []
+        assert _run_row(live, run).status == "awaiting"
+        row = _row(live, task)
+        assert row.agent_review_requested_at == seen and str(row.status_id) == live.s.review
+
+    async def test_an_archive_that_commits_while_the_claim_waits_refuses(
+            self, live, runs_on):
+        """The test archives the task in an open transaction. The first
+        closed check reads the task as open, and the claim of the wait blocks
+        on the row. The archive commits, so the check after the claim reads
+        it: 409 ``task_closed``, and the wait stays."""
+        task = _plant_wait(live, "sw18b race archive")
+        seen = _row(live, task).agent_review_requested_at
+        holder = live.admin.connect()
+        held = holder.begin()
+        try:
+            holder.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
+            holder.execute(text("UPDATE pm_tasks SET archived_at = now()"
+                                " WHERE id = CAST(:t AS uuid)"), {"t": task})
+            request = asyncio.create_task(_changes(live, REVIEWER, task))
+            await _until_a_backend_waits_on_a_lock(live, request)
+            held.commit()
+            refused = await asyncio.wait_for(request, 60)
+        finally:
+            if held.is_active:
+                held.rollback()
+            holder.close()
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["error"] == "task_closed"
+        row = _row(live, task)
+        assert row.archived_at is not None and str(row.status_id) == live.s.review
+        assert row.agent_review_requested_at == seen and row.agent_reviewer == REVIEWER
+        assert _timeline(live, task, "comment") == []
+
+    async def test_the_open_run_wins_over_a_newer_ended_run(self, live, runs_on):
+        """G1 rule 1 before rule 2: an older open run wins over a newer run
+        that an agent wrote on and that has ended."""
+        task = _plant_wait(live, "sw18b open run first")
+        open_run = _plant_run(live, task, "in_progress")
+        ended = _plant_run(live, task, "released")
+        live.seeder.one("UPDATE pm_agent_runs SET created_at = now() - interval '1 hour'"
+                        " WHERE id = CAST(:r AS uuid) RETURNING id", r=open_run)
+        got = await _changes(live, REVIEWER, task)
+        assert got.status_code == 200, got.text
+        body = got.json()
+        assert (body["run_id"], body["woken"], body["wake_skipped"]) == (open_run, True, None)
+        assert len(_prompts(live, open_run)) == 1 and _prompts(live, ended) == []
