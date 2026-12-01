@@ -12,6 +12,10 @@
  * ⚠️ The raw token lives in the state of one inner component, which unmounts
  * when the dialog closes. It is in no URL, no storage, no log and no cached
  * list. The decisions and the requests are in `../lib/box.ts`.
+ *
+ * The panel also shows "Waiting for the box..." and then "Connected, seen just
+ * now" (BOX-ON-1). That poll is in `./BoxSeen.tsx` and `../lib/boxSeen.ts`. This
+ * file holds no timer, and `BoxConnect.test.tsx` fences that.
  */
 
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
@@ -54,6 +58,7 @@ import {
   type IssuedBoxToken,
 } from "../lib/box";
 import type { AgentConnection } from "../lib/agents";
+import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
 
 function useCopy(): (text: string, what: string, onCopied?: () => void) => void {
   const toast = useToast();
@@ -171,6 +176,8 @@ export function BoxTokenPanel({
   rotate?: boolean;
 }) {
   const copy = useCopy();
+  // BOX-ON-1: the poll gets the id of the connection and never the token.
+  const seen = useBoxSeen(issued.connection_id, rotate);
   useEffect(() => {
     if (holdRef) holdRef.current = true;
     return () => {
@@ -215,6 +222,7 @@ export function BoxTokenPanel({
         </p>
       </div>
       <BoxSteps command={buildBoxCommand(rotate)} rotate={rotate} />
+      <BoxSeenStatus state={seen} rotate={rotate} />
       <div className="flex justify-end">
         <Button variant="primary" size="sm" onClick={onDone}>
           Done
