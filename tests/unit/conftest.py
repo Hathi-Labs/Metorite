@@ -23,3 +23,20 @@ def no_copilot_cli_download(monkeypatch):
                         lambda **_kw: "copilot-cli-not-downloaded")
     monkeypatch.setattr(dl, "get_or_download_cli", _refuse)
     monkeypatch.setattr(dl, "download_cli", _refuse)
+
+
+@pytest.fixture
+def no_blob_rows(monkeypatch):
+    """Stub the blob restore of a workspace with no rows (task 4640).
+
+    ``rehydrate_workspace`` calls ``blob_store.list_files``, which opens a real
+    DB connection. On a loaded box the connect can last past the 60 s health
+    cache of the sandbox broker. A test that runs the real executor and does
+    not assert the blob restore uses this fixture.
+    """
+    from acb_memory import blob_store
+
+    async def _no_blob_rows(*_a, **_k):
+        return []
+
+    monkeypatch.setattr(blob_store, "list_files", _no_blob_rows)
