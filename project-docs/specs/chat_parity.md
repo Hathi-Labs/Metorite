@@ -25,6 +25,11 @@ names them.
 no flag and no migration.** Seven card tools of the dark pack `notes` pay the
 `PATCH` and the six `PUT` rows of one meeting (33 to 26). §6.2 names them.
 
+**Task 4645 (P-4e3, the lifecycle writes of Notes) is BUILT, 2026-12-01, with
+no flag and no migration.** Four card tools of the dark pack `notes` pay four
+rows (26 to 22). They create and delete a meeting, and they approve and reject
+an action item. §6.2 names them.
+
 **PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no
 flag and no migration.** Three tools that exist pay the four AI Studio rows, so the
 AI Studio ceiling goes from 4 to 0. `studio_delete_package` with `act` `keep`
@@ -432,6 +437,10 @@ are `read_integrations` and `read_agent_access`. `probe_integration` tests a
 service or an MCP server, and `discover_api_setup` proposes the setup of an
 API. The writes are `revoke_agent_connection`, `disconnect_integration` and
 `set_mcp_server`.
+
+SF-7a (task 4380) adds `set_github_repo_issues`, a write with one card. It
+turns the issues of one GitHub repository on or off. `read_integrations` kind
+`github_repos` lists the repositories. See `software_factory.md` §4.2.1.
 
 Each tool calls the Integrations routes as the member. Each write of the org
 reads `GET /auth/me` first, so a member without `integrations:manage` gets
@@ -1087,6 +1096,48 @@ leaves.
 Fences: `tests/unit/test_notes_meeting_write_tools.py` and
 `tests/unit/test_notes_meeting_write_tools_r8.py`.
 
+**Task 4645 (P-4e3) is BUILT, 2026-12-01, with no flag, in the dark pack
+`notes`.** Four card tools pay four lifecycle rows (26 to 22). The module is
+`acb_skills/notes_meeting_lifecycle_tools.py`. It uses the helpers of task 4345
+and adds no second card path.
+
+| Tool | Gateway route |
+|---|---|
+| `notes_create_meeting` | `POST /notes/meetings` |
+| `notes_delete_meeting` | `DELETE /notes/meetings/{}` |
+| `notes_approve_action` | `POST /notes/actions/{}/approve` |
+| `notes_reject_action` | `POST /notes/actions/{}/reject` |
+
+The delete route checks the owner with `core.load_owned_meeting`. The two
+action routes check the owner of the meeting of the item. A meeting or an item
+of another member answers 404, and the tool then shows no card. No route reads
+one action item. So the two action tools take the meeting id too, and they read
+the item from the owner-checked list of that meeting.
+
+Each card shows what the route writes. The create card shows the title, the
+kind and the template that the route stores. The approve card shows the task
+title and the task notes that `_create_task_from_action` builds. A text that a
+card cannot show as it is gets no card.
+
+The delete card shows the date, the status and the count of the recordings,
+the segments and the action items that go. It says that the delete cannot be
+undone. The tool reads again after each approve, and it writes nothing when the
+row moved or is gone.
+
+Each action tool refuses an item that is decided already. The approve route
+makes a task for each kind of item, and it sends no email and writes no
+document. The card of an email item or a document item says so. No tool
+reaches a person. `approve-all` and `dispatch` stay debt, because `_dispatch`
+can send an email to an attendee.
+
+The create tool sends no planned time. The create route and the `PATCH` route
+bind the time as text to `CAST(:scheduled AS TIMESTAMPTZ)`, and asyncpg
+refuses text there. The R8 run of task 4645 found this. A fix of the routes is
+a separate task.
+
+Fences: `tests/unit/test_notes_meeting_lifecycle_tools.py` and
+`tests/unit/test_notes_meeting_lifecycle_tools_r8.py`.
+
 **PAR-10 part a (task 3970) is BUILT, 2026-11-26, dark.** The new pack
 `agent-registry` holds seven tools. They pay 9 reads of the Agent Registry
 and its office view, and the avatar write (20 to 10). The pack is owned by `org-admin`, as the
@@ -1153,15 +1204,15 @@ P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
 took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
 to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
-P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
-3963 took notes to 45, task 4117 took it to 41, task 4271 took it to 33, and task 4345 took it to 26. P-5b-5 took people to 5.
+P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Tasks
+3963, 4117, 4271, 4345 and 4645 took notes to 45, 41, 33, 26 and 22. P-5b-5 took people to 5.
 PAR-11 part a took chat to 19, PAR-11 part b took it to 11, and PAR-11c
 took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 123, the sum of its
-rows on 2026-11-30. The "Today" column above does not show all of these changes.
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 119, the sum of its
+rows on 2026-12-01 after task 4645. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956 and 3957.
 
