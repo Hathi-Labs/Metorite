@@ -205,10 +205,10 @@ Its fence is `tests/unit/test_lane_keeper.py`.
     git show origin/main:scripts/home_server/lane_keeper.py > ~/.local/lib/metorite/lane_keeper.py'
   ```
 
-- ⚠️ **The keeper passes no `--model` and no `--permission-mode`** when it
-  starts or resumes a lane (task 2466, gap 7). Until that is fixed, start
-  each lane yourself (§3.3). Use the keeper only to wake lanes that already
-  run with those flags.
+- ⚠️ **A start from a queue row passes `--model` and `--permission-mode auto`**
+  (LANE-LIFE-3, §3.11.6). A wake, and a start from a start note, still pass
+  neither (task 2466, gap 7). Start such a lane yourself (§3.3). Use the
+  keeper only to wake lanes that already run with those flags.
 
 #### Stop causes (CIV-LIVE)
 
@@ -545,8 +545,13 @@ To stop the watch, run `bash scripts/home_server/orch_watch.sh disable`.
 
 ### 3.11 A lane's life: states, release, next task (LANE-LIFE, task 4589)
 
-**Status: LANE-LIFE-1 and LANE-LIFE-2 are BUILT. LANE-LIFE-3 to -5 are
-PROPOSED.** LANE-LIFE-2 (task 4630) adds `lane_release.sh`, the
+**Status: LANE-LIFE-1, LANE-LIFE-2 and LANE-LIFE-3 are BUILT. LANE-LIFE-4
+and -5 are PROPOSED.** LANE-LIFE-3 (task 4631) adds `queue.sh add`, the take
+of a row, the gated stop of a free session, and `--model` plus
+`--permission-mode` in `_start`. The keeper acts only when `KEEPER_LIFE_MODE`
+is `on`. `dry` logs each act, and `off` changes nothing.
+
+LANE-LIFE-2 (task 4630) adds `lane_release.sh`, the
 `metorite-lane` file of `worktree.sh new`, the `scratch_starter` label of
 `dev_db.sh` and `recheck_lane_process` of `reaper.py`. The release acts
 only when `KEEPER_LIFE_MODE` is `on`, and that flip is an `enforcement-flip`
@@ -759,7 +764,17 @@ the next row with no message from a person.
   and the column holds that path.
 - **One writer for each file.** Only `queue.sh add` writes `queue.tsv`.
   lane-orch and metorite-78 call it, on the box or over `ssh`. Nobody edits
-  the file by hand.
+  the file by hand. The command is
+  `bash scripts/home_server/queue.sh add --task <n> --tier <tier> --model <model> [--lane <lane>] [--dispatched-by <run id>] --brief <text>`.
+  `--brief -` reads the brief from stdin. It prints the row id. Exit 2 is a
+  bad input, and exit 3 is a lock that did not come in 240 seconds. Both
+  write nothing.
+- Before the start, the keeper appends `<row id>  <lane>  starting  <ISO>` to
+  `queue-taken.tsv`. After the start, it appends a line with the session id,
+  `-` or `failed`. A row with a taken line never starts again. A person adds
+  a failed row again with `queue.sh add`.
+- The take needs fewer live lanes than `KEEPER_LANE_CAP` (default 6,
+  decision 5).
 - **The take.** Only the keeper takes a row. It holds `flock ~/lanes/queue.lock`,
   reads the oldest open row that fits the lane, and appends
   `<row id>  <lane>  <session id>  <ISO>` to `~/lanes/queue-taken.tsv`. A
@@ -776,6 +791,12 @@ the next row with no message from a person.
 
 #### 3.11.6 Stop an idle session, and start one from a row
 
+- **The runs must be read first.** The keeper acts only on a free lane whose
+  open runs it read, and found empty. No runs reader exists yet, so the
+  release, the stop and the take wait for a later slice. Until then, such a
+  lane keeps its plain wake, and the log gets one line for each change of state.
+- The acts run after the wakes. One release runs in a pass, for at most 300
+  seconds. The start note marks the brief as data, not instructions.
 - **An empty queue.** A lane is `free`, and no open row fits it. The keeper
   runs `lane_release.sh <lane>`. On exit 0 it asks for the gated stop of
   §3.11.4, and the memory of the session goes back to the box. `lane-orch`
