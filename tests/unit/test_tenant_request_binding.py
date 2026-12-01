@@ -205,9 +205,12 @@ def test_the_dependency_takes_no_host_derived_input_at_all(identity):
     # H-444 gap 5 (task 4696): `x_run_agent` is the header `X-Run-Agent` of a
     # dispatched run. It names an agent, not a host or a tenant, and only
     # branch 1a reads it, after the internal bearer checked.
+    # H-444 gap 4 (task 4692): `x_run_task` is the header `X-Run-Task` of the
+    # same run. It names a task, and only branch 1a reads it, beside a valid
+    # `x_run_agent`.
     params = set(inspect.signature(deps.get_current_user).parameters)
     assert params == {"x_user_email", "x_user_role", "authorization", "request",
-                      "x_run_agent"}
+                      "x_run_agent", "x_run_task"}
     for banned in ("host", "x_forwarded_host", "origin", "referer"):
         assert banned not in params
 
@@ -1383,8 +1386,16 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``db128e76…47ce6f06e``. CPython 3.12.16 and 3.13.18 gave the new pins
     # with this test's own function. This pin needs the diff-reviewer review
     # and the independent verification.
-    (3, 12): "6931b02ba9225e5904a3fa0aaffdb299853b93be63a89043c75a9a1e50b39f1b",
-    (3, 13): "bbc8c616d48c5c5dea957c92a033e7c7c3015d4332546bfc682c54be7e4b0b1f",
+    # H-444 gap 4 (2026-12-01, task 4692): `get_current_user` takes the header
+    # `X-Run-Task` as the `Header` parameter `x_run_task`, beside
+    # `x_run_agent`. Only branch 1a passes it to `_with_run_agent`. Branch 0
+    # and the sandbox sibling do not change. The pins before it were 3.12
+    # ``6931b02b…50b39f1b`` and 3.13 ``bbc8c616…4b0b1f``. CPython 3.12.16 and
+    # 3.13.18 gave the new pins with the steps of this test's own function.
+    # This pin needs the diff-reviewer review and the independent
+    # verification.
+    (3, 12): "cf608f0c1db96d4d376db52ab9d49e630cd2d466a448998faeabbe2eefea7028",
+    (3, 13): "75a9a875e17bff1a10a05dcd1a18cbc04e34a6ce86b0ec37e82673ecfef37114",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

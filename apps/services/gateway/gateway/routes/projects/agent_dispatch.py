@@ -139,6 +139,14 @@ INTERRUPTED_WRITE_SECONDS = 5.0
 #: The longest reply the closing timeline row keeps.
 REPLY_LIMIT = 2000
 
+#: H-444 gap 4. The row a member reads when they may not run the agent. The
+#: run does not start. Chat refuses the same member with the same check
+#: (``acb_auth.assert_can_run_agent``).
+REFUSED_BODY = (
+    "The run did not start. {member} may not run the agent {agent}. "
+    "An admin can give the permission agents:run:{agent}."
+)
+
 #: The runs this sink started that have not ended. asyncio holds a task by a
 #: weak reference only, so a run that nothing holds can be collected while it
 #: is still running. Each task leaves this set when it is done.
@@ -495,7 +503,16 @@ async def _run_and_record(
     ``member`` (H-240) is the verified assigner from the event, or ``""``.
     It goes to `run_agent` as ``session_user``, never as a bare payload key
     that a caller could write.
+
+    H-444 gap 4: before the run starts, the member must be allowed to run the
+    agent (:func:`member_may_run`). A refusal starts no run. It writes one
+    ``refused`` row and logs a WARNING. The run then binds its task beside
+    its agent, so the gateway limits each read of the run to the task and to
+    the project tree of the task.
     """
+    if member and not await member_may_run(member, agent, organization_id):
+        await _record_refused(task_id, agent, organization_id, member)
+        return
     try:
         from orchestrator.executor import run_agent
     except Exception as exc:  # pragma: no cover — orchestrator is a hard dep
@@ -510,7 +527,8 @@ async def _run_and_record(
         # H-444 gap 5 (D-PM-9): the ONE binder of the run's agent. While it
         # is bound, each internal call of the run sends `X-Run-Agent`, and the
         # gateway writes the run's edits as `agent:<name>` for the member.
-        with run_agent_scope(agent):
+        # Gap 4: the task rides beside the agent, as `X-Run-Task`.
+        with run_agent_scope(agent, task_id):
             result = await asyncio.wait_for(
                 # A dict payload, never the bare text (see `run_payload`).
                 # H-201 part 3: the run needs its tenant for its working dir. A
@@ -591,4 +609,55 @@ async def _record_outcome(
                 meta={"agent": agent, "state": "finished" if ok else "failed"},
             )
     except Exception as exc:  # pragma: no cover — the outcome write is best-effort
+        _log.warning("projects.agent_dispatch_record_failed", error=str(exc))
+
+
+async def member_may_run(member: str, agent: str, organization_id: str) -> bool:
+    """True when *member* may run *agent* in *organization_id* (H-444 gap 4).
+
+    The check of chat: ``acb_auth.assert_can_run_agent`` on the member's
+    access, which ``agents:run:<agent>`` grants. Before gap 4 the
+    assignment path never called it, so a member denied an agent could run
+    it by assigning a task to it. The access is the member's in the event's
+    organization (``resolve_access_in_org``), never cached. A read that fails
+    answers False, so the run does not start.
+    """
+    from acb_auth import UserContext, UserRole, assert_can_run_agent
+    from acb_auth.access import resolve_access_in_org
+    from fastapi import HTTPException
+
+    try:
+        access = await resolve_access_in_org(member, organization_id)
+        assert_can_run_agent(
+            UserContext(email=member, role=UserRole.EMPLOYEE,
+                        organization_id=organization_id, access=access),
+            agent,
+        )
+    except HTTPException:
+        return False
+    except Exception as exc:  # a failed read starts no run
+        _log.warning("projects.agent_dispatch_access_failed", agent=agent,
+                     error=(str(exc) or type(exc).__name__)[:300])
+        return False
+    return True
+
+
+async def _record_refused(
+    task_id: str, agent: str, organization_id: str, member: str,
+) -> None:
+    """The row of a run that :func:`member_may_run` refused (H-444 gap 4)."""
+    _log.warning(
+        "projects.agent_dispatch_not_permitted", task_id=task_id, agent=agent,
+        member=member, permission=f"agents:run:{agent}",
+    )
+    try:
+        async with _tenant_session(organization_id) as db:
+            await record_activity(
+                db, activity_type="agent_run",
+                created_by=f"{AGENT_PREFIX}{agent}", task_id=task_id,
+                body=REFUSED_BODY.format(member=member, agent=agent),
+                meta={"agent": agent, "state": "refused",
+                      "reason": "agents:run", MEMBER_KEY: member},
+            )
+    except Exception as exc:  # pragma: no cover — the row is best-effort
         _log.warning("projects.agent_dispatch_record_failed", error=str(exc))

@@ -977,6 +977,9 @@ guarantee.
 >    intersect it with the agent identity through `EffectiveAccess.intersect()`.
 >    Task text from another member then drives a run with the assigner's access.
 >    The flag must not flip before this gap closes.
+>    **Built 2026-12-01 (task 4692), for the reads.** The owner chose the reach
+>    rule (answer 88bdf55e, §9.12.10). The "Gap 4, the build" block holds it.
+>    The writes become approvals in gap 3 (task 4695).
 > 5. A write shows the assigner and `chat:projects-assistant`, not the agent.
 >    **Built 2026-12-01 (task 4696).** A write of a dispatched run now shows
 >    `agent:<name>`, with the assigner in `meta.on_behalf_of`. The next block
@@ -1047,6 +1050,68 @@ guarantee.
 > **Fence:** `tests/unit/test_projects_agent_dispatch_actor_r8.py` (R8, the
 > real `get_current_user`). Verify with
 > `uv run pytest tests/unit/test_projects_agent_dispatch_actor_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_actor_via.py -q -rs`,
+> with 0 skipped.
+
+> **Gap 4, the build (task 4692, owner answer 88bdf55e).** Status,
+> 2026-12-01: BUILT for the reads, and `PROJECTS_AGENT_DISPATCH` stays OFF.
+> The owner's rule (§9.12.10): a dispatched run reads only the assigned task
+> and the project tree of that task. It reads no personal project of the
+> assigner, and no task that an email grant alone shows. Gap 3 (task 4695)
+> makes each write an approval.
+>
+> Gap 4 extends the signal of gap 5 and adds no second one. The shared names:
+>
+> - the ContextVar `acb_common.settings.RUN_TASK`. The same binder,
+>   `run_agent_scope(agent, task_id)`, binds it beside `RUN_AGENT`. A child
+>   of the run keeps the task of its parent.
+> - the header `X-Run-Task: <task id>`. `internal_auth_headers()` adds it
+>   only beside `X-Run-Agent`, so only with the bearer.
+> - the field `UserContext.run_task`. Only branch 1a of `get_current_user`
+>   sets it, from the `Header` parameter `x_run_task`, and only beside a valid
+>   `run_agent`. The header must come once and hold a valid UUID
+>   (`run_task_id`).
+> - `core.run_scope`, which turns the run into an `AgentScope`, and
+>   `core.run_reach`, which narrows the personal lens.
+>
+> **The reach rule.** `core.resolve_visibility` gives a call of a run the
+> scope of `core.run_scope`. `core._narrow_for_agent` then narrows each read,
+> on both arms of `task_visibility_clause`, as it narrows an outside agent:
+>
+> - the pin is the root of the task's tree, so the reach is that tree.
+> - `include_personal` is false, so no personal project is in reach.
+> - `email_grants` is false for a member without `data:org:read`. A project
+>   stays in only when an `org` grant or a `group:` grant reaches it.
+> - `run_task` keeps the task itself in reach, inside the member's own
+>   visibility.
+>
+> A run with no task, or with a task that the member cannot see, sees
+> nothing. The personal lens (`/projects/my/inbox`, `/my/tasks/{id}`, its
+> lanes and `/my/calendar`) ANDs `core.run_reach`. `/my/project` answers 404
+> and `/my/areas` answers no row for a run.
+>
+> **The run permission.** Before gap 4 the path of an assignment never checked
+> `agents:run:<name>`. So a member denied an agent could run it, if they assigned
+> a task to it. The sink now checks the member with `assert_can_run_agent`,
+> the check of chat, on the member's access in the event's organization
+> (`agent_dispatch.member_may_run`). A refusal starts no run. It writes one
+> `agent_run` row with `state='refused'` and logs
+> `projects.agent_dispatch_not_permitted` at WARNING. An event with no member
+> is the case of gap 1.
+>
+> **Done when.** A run reads its task and the rest of its tree. It does not
+> read a task in another tree, a personal task of the assigner, or a task
+> that only an email grant shows. Its `/projects/my/inbox` holds only the
+> rows of its reach. A run with no valid task reads nothing. A member denied
+> the agent gets no run and a `refused` row. A chat run, and a request with
+> `X-Run-Task` and no valid bearer, read as before.
+>
+> **Open after gap 4.** Reads outside the visibility seam still answer as
+> the member, for example `/projects/assigned-to-me`, `/projects/my/led` and
+> the calendar entries of `/my/calendar`. Another task must narrow them.
+>
+> **Fence:** `tests/unit/test_projects_agent_dispatch_reach_r8.py` (R8, the
+> real `get_current_user` and the real sink). Verify with
+> `uv run pytest tests/unit/test_projects_agent_dispatch_reach_r8.py tests/unit/test_projects_agent_dispatch_actor_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_actor_via.py -q -rs`,
 > with 0 skipped.
 
 ### 6.5 Email / WhatsApp / Notes

@@ -111,6 +111,9 @@ def _member(p: Any, org: str, email: str, slug: str) -> None:
                 "VALUES (CAST(:o AS uuid), :s, :s) RETURNING id", o=org, s=slug)
     _one(p, org, "INSERT INTO org_role_permission (role_id, permission) VALUES "
          "(CAST(:r AS uuid), 'feature:projects') RETURNING role_id", r=str(role))
+    # H-444 gap 4: the sink checks `agents:run:<name>` before a run starts.
+    _one(p, org, "INSERT INTO org_role_permission (role_id, permission) VALUES "
+         "(CAST(:r AS uuid), 'agents:run:*') RETURNING role_id", r=str(role))
     _one(p, org, "INSERT INTO user_role (user_id, role_id) VALUES (CAST(:u AS uuid), "
          "CAST(:r AS uuid)) RETURNING user_id", u=str(app_user), r=str(role))
 
@@ -223,7 +226,13 @@ def _dispatch(wb: Any, agent: str) -> None:
 def _call(wb: Any, app: Any, method: str, path: str, headers: Any,
           body: Any = None) -> httpx.Response:
     """One request of the real gateway, with *headers* only. *headers* may be
-    a list of pairs, to send one header twice."""
+    a list of pairs, to send one header twice.
+
+    H-444 gap 4: a run sends its task beside its agent. A dict with
+    ``X-Run-Agent`` and no ``X-Run-Task`` gets the board's task, as the sink
+    binds it. A list of pairs is sent as it is."""
+    if isinstance(headers, dict) and "X-Run-Agent" in headers:
+        headers = {"X-Run-Task": wb.task, **headers}
 
     async def go() -> httpx.Response:
         async with httpx.AsyncClient(

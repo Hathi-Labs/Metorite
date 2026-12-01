@@ -79,6 +79,7 @@ from gateway.routes.projects.core import (
     resolve_visibility,
     router,
     row_to_dict,
+    run_reach,
     status_order_sql,
     status_owner_id,
     task_visibility_clause,
@@ -630,8 +631,14 @@ async def ensure_personal_child(db: Any, email: str, name: str) -> Any:
 
 @router.get("/my/project")
 async def get_my_project(user: UserContext = Depends(get_current_user)) -> dict:
-    """My personal project, or 404 if I have never captured anything."""
+    """My personal project, or 404 if I have never captured anything.
+
+    H-444 gap 4: a dispatched run reads no personal project of its member,
+    so a run gets the 404.
+    """
     email = actor(user).lower()
+    if getattr(user, "run_agent", None):
+        raise HTTPException(status_code=404, detail="No personal project yet")
     async with _tenant_session() as db:
         row = await _load_personal_project(db, email)
         if row is None:
@@ -1874,7 +1881,7 @@ async def my_inbox(
     if untriaged:
         clauses.append(UNTRIAGED_CLAUSE)
 
-    sql = _MY_TASKS_SQL + ("".join(f" AND {c}" for c in clauses)) + _INBOX_ORDER
+    sql = _MY_TASKS_SQL + ("".join(f" AND {c}" for c in clauses))
     items: list[dict[str, Any]] = []
     async with _tenant_session() as db:
         if needs_today:
@@ -1885,7 +1892,11 @@ async def my_inbox(
         params = await my_tasks_binds(
             db, email, archived=include_archived, **extra,
         )
-        rows = (await db.execute(text(sql), params)).fetchall()
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        reach, reach_binds = await run_reach(db, user)
+        rows = (await db.execute(
+            text(sql + reach + _INBOX_ORDER), {**params, **reach_binds},
+        )).fetchall()
         for row in rows:
             task, effective = _project_task(row)
             if not include_done and effective in ("DONE", "TRASH"):
@@ -2569,7 +2580,10 @@ async def my_task(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        return await _read_my_task(db, email, task_id)
+        # H-444 gap 4: a dispatched run reads only a task of its own reach.
+        return await _read_my_task(
+            db, email, task_id, reach=await run_reach(db, user),
+        )
 
 
 #: The lanes of one status set, in board order. A constant, so the live test
@@ -2611,7 +2625,9 @@ async def my_task_lanes(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        task = await _read_my_task(db, email, task_id)
+        task = await _read_my_task(
+            db, email, task_id, reach=await run_reach(db, user),
+        )
         owner = await status_owner_id(db, str(task["project_id"]))
         rows = (await db.execute(
             text(MY_TASK_LANES_SQL), {"root": owner},
@@ -2627,16 +2643,23 @@ async def my_task_lanes(
     return {"rows": lanes, "total": len(lanes)}
 
 
-async def _read_my_task(db: Any, email: str, task_id: str) -> dict[str, Any]:
+async def _read_my_task(
+    db: Any, email: str, task_id: str,
+    reach: tuple[str, dict[str, Any]] = ("", {}),
+) -> dict[str, Any]:
     """One task in ``/my/inbox``'s shape, or 404 — the read every personal
     write answers with (WS-39 S6a: batch and organize read back through here,
-    for the reason ``my_task``'s docstring gives)."""
-    sql = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)"
+    for the reason ``my_task``'s docstring gives).
+
+    *reach* is ``core.run_reach`` of the caller (H-444 gap 4). For a
+    dispatched run it holds the task to the run's reach. For anyone else it
+    is empty."""
+    sql = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)" + reach[0]
     # Reachable when archived: the client reads a task back after archiving
     # it, and a 404 there would look like the task was destroyed rather than
     # filed.
     binds = await my_tasks_binds(db, email, archived=True, tid=task_id)
-    row = (await db.execute(text(sql), binds)).fetchone()
+    row = (await db.execute(text(sql), {**binds, **reach[1]})).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="No such task")
     task, _ = _project_task(row)
@@ -2774,7 +2797,11 @@ async def my_calendar(
         # calendar that could answer it would draw archived tasks over live
         # ones in the same hour.
         params = await my_tasks_binds(db, email, archived=False, **window)
-        rows = (await db.execute(text(sql), params)).fetchall()
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        reach, reach_binds = await run_reach(db, user)
+        rows = (await db.execute(
+            text(sql + reach), {**params, **reach_binds},
+        )).fetchall()
         for row in rows:
             task, effective = _project_task(row)
             if not include_done and effective in ("DONE", "TRASH"):
@@ -3549,6 +3576,9 @@ async def list_my_areas(
     is all done should read as empty.
     """
     email = actor(user).lower()
+    # H-444 gap 4: a dispatched run reads no personal project of its member.
+    if getattr(user, "run_agent", None):
+        return {"rows": [], "total": 0}
     async with _tenant_session() as db:
         root = await _load_personal_project(db, email)
         if root is None:

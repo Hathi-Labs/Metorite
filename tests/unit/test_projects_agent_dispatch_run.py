@@ -390,6 +390,28 @@ def people(board):
             "CAST(:o AS uuid), :e, :me)"),
             {"g": str(uuid.uuid4()), "p": board.project, "o": board.org,
              "e": EDITOR, "me": MEMBER})
+        # H-444 gap 4: the sink checks `agents:run:<name>` before a run
+        # starts, as chat does. Both members may run the agent, so each test
+        # here still reaches the run.
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": board.org})
+        role = c.execute(text(
+            "INSERT INTO org_role (organization_id, slug, display_name) "
+            "VALUES (CAST(:o AS uuid), :s, :s) "
+            "ON CONFLICT DO NOTHING RETURNING id"),
+            {"o": board.org, "s": "dispatch-runner"}).scalar()
+        if role is None:
+            role = c.execute(text(
+                "SELECT id FROM org_role WHERE organization_id = CAST(:o AS uuid) "
+                "AND slug = :s"), {"o": board.org, "s": "dispatch-runner"}).scalar_one()
+        c.execute(text(
+            "INSERT INTO org_role_permission (role_id, permission) VALUES "
+            "(CAST(:r AS uuid), 'agents:run:*') ON CONFLICT DO NOTHING"),
+            {"r": str(role)})
+        c.execute(text(
+            "INSERT INTO user_role (user_id, role_id) SELECT u.id, CAST(:r AS uuid) "
+            "FROM app_user u WHERE lower(u.email) IN (:a, :b) "
+            "ON CONFLICT DO NOTHING"),
+            {"r": str(role), "a": EDITOR, "b": OUTSIDER})
     return board
 
 
@@ -418,8 +440,10 @@ def gateway(monkeypatch):
         sent.append(email)
         # H-444 gap 5: the run's `X-Run-Agent`, by the real rule of branch
         # 1a. `test_projects_agent_dispatch_actor_r8.py` runs the real branch.
+        # Gap 4: the run's `X-Run-Task`, by the same rule.
         return deps._with_run_agent(
-            member_user(email), request.headers.getlist("x-run-agent"))
+            member_user(email), request.headers.getlist("x-run-agent"),
+            request.headers.getlist("x-run-task"))
 
     app = FastAPI()
     app.include_router(router)

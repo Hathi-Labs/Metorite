@@ -1,0 +1,499 @@
+"""H-444 gap 4 (task 4692): a dispatched run reads only its task and its tree.
+
+Spec: ``project-docs/specs/project_management_app.md`` §6.4, gap 4. The owner
+chose the rule on 2026-12-01 (answer 88bdf55e, §9.12.10): a dispatched run
+reads only the assigned task and the project tree of that task. It reads no
+personal project of the assigner, and no task that an email grant alone
+shows.
+
+The sink ``agent_dispatch._run_and_record`` binds the task beside the agent
+(``run_agent_scope(agent, task_id)``), so each internal call of the run sends
+``X-Run-Task``. Branch 1a of the REAL ``acb_auth.deps.get_current_user`` sets
+``UserContext.run_task``. ``core.resolve_visibility`` then gives the run the
+``AgentScope`` of :func:`core.run_scope`, and ``core._narrow_for_agent``
+narrows each read. The personal lens ANDs ``core.run_reach``.
+
+No stand-in replaces the auth dependency. The rows are real rows on the H3
+rehearsal's phase-4 catalog, read and written as its NOSUPERUSER NOBYPASSRLS
+role (R8).
+
+The world, in org B:
+
+* tree 1: root ``R1`` (no grant), with ``P1`` and ``P2`` under it (an ``org``
+  grant each) and ``E`` under it (a grant to the assigner's address only).
+  ``X`` (the run's task) and ``Y`` are in ``P1``, ``Z`` is in ``P2``, and
+  ``V`` is in ``E``;
+* tree 2: root ``R2`` (an ``org`` grant), with ``W``;
+* the assigner's personal root ``PP``, with ``X2`` and ``Q``;
+* root ``R3`` (no grant), with ``H``. The assigner does not see it;
+* the personal root of a member with ``data:org:read``, with ``XA`` and
+  ``QA``. No email rule applies to that member, so only the personal rule
+  keeps ``QA`` out of the run.
+
+Mutations this suite catches (R7):
+
+* ``run_scope`` keeps personal projects (``include_personal=True``): (a);
+* ``run_scope`` keeps email grants (``email_grants=True``): (b);
+* ``run_scope`` pins no tree: (c) and (d);
+* ``run_scope`` returns no scope when the task is missing: (e);
+* the personal lens does not AND ``run_reach``: (f);
+* the sink does not call ``member_may_run``: (g);
+* the sink binds no task: the second half of (g);
+* the narrowing applies to a call with no ``run_agent``: (h);
+* branch 2 reads ``X-Run-Agent`` and ``X-Run-Task``: (i).
+
+Run::
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_projects_agent_dispatch_reach_r8.py -v -rs
+"""
+from __future__ import annotations
+
+import asyncio
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("agent_framework", reason="MAF not installed")
+pytest.importorskip("skill_projects", reason="skill-projects not installed")
+
+import httpx
+from sqlalchemy import text
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+
+# Resolved by name as fixtures, so ruff sees them as unused (F401) and the
+# test signatures as redefinitions (F811). The imports are load-bearing.
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_projects_agent_dispatch_run import _settle
+
+pytestmark = _DB_GATE
+
+INTERNAL = "h444-gap4-internal-token"
+DOMAIN = "reach.test"
+ASSIGNER = f"gap4-assigner@{DOMAIN}"
+DENIED = f"gap4-denied@{DOMAIN}"
+ADMIN = f"gap4-admin@{DOMAIN}"
+AGENT = "projects-assistant"
+GATEWAY = "http://gateway.test"
+
+# The header names, as literals: the suite must import on a tree without
+# them, so the temporary revert of R7 runs.
+RUN_AGENT_HEADER = "X-Run-Agent"
+RUN_TASK_HEADER = "X-Run-Task"
+
+
+# ── The world ───────────────────────────────────────────────────────────────
+
+
+def _one(cat: Any, org: str, sql: str, **params: Any) -> Any:
+    """One admin write with the tenant GUC set. Returns the first column."""
+    with cat.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": org})
+        row = c.execute(text(sql), params).first()
+    return row[0] if row is not None else None
+
+
+def _member(p: Any, org: str, email: str, slug: str, perms: tuple[str, ...]) -> None:
+    """A real member of *org*, with a role that holds *perms*."""
+    identity = _one(p, org, "INSERT INTO user_identity (email, display_name) "
+                    "VALUES (:e, :e) RETURNING id", e=email)
+    _one(p, org, "INSERT INTO org_membership (organization_id, user_id, status) "
+         "VALUES (CAST(:o AS uuid), CAST(:u AS uuid), 'active') RETURNING user_id",
+         o=org, u=str(identity))
+    app_user = _one(p, org, "INSERT INTO app_user (email, display_name, "
+                    "organization_id, status) VALUES (:e, :e, CAST(:o AS uuid), "
+                    "'active') RETURNING id", e=email, o=org)
+    role = _one(p, org, "INSERT INTO org_role (organization_id, slug, display_name) "
+                "VALUES (CAST(:o AS uuid), :s, :s) RETURNING id", o=org, s=slug)
+    for perm in perms:
+        _one(p, org, "INSERT INTO org_role_permission (role_id, permission) VALUES "
+             "(CAST(:r AS uuid), :perm) RETURNING role_id", r=str(role), perm=perm)
+    _one(p, org, "INSERT INTO user_role (user_id, role_id) VALUES (CAST(:u AS uuid), "
+         "CAST(:r AS uuid)) RETURNING user_id", u=str(app_user), r=str(role))
+
+
+def _project(p: Any, org: str, name: str, *, parent: str | None = None,
+             personal: str | None = None) -> str:
+    pid = str(uuid.uuid4())
+    _one(p, org, "INSERT INTO pm_projects (id, organization_id, name, source, "
+         "created_by, owns_statuses, parent_project_id, personal_owner) VALUES "
+         "(CAST(:p AS uuid), CAST(:o AS uuid), :n, 'manual', :me, :owns, "
+         "CAST(:parent AS uuid), :personal) RETURNING id",
+         p=pid, o=org, n=name, me=ASSIGNER, owns=parent is None, parent=parent,
+         personal=personal)
+    return pid
+
+
+def _status(p: Any, org: str, root: str) -> str:
+    sid = str(uuid.uuid4())
+    _one(p, org, "INSERT INTO pm_task_statuses (id, project_id, name, position, "
+         "category, is_default) VALUES (CAST(:s AS uuid), CAST(:p AS uuid), "
+         "'To do', 1, 'todo', true) RETURNING id", s=sid, p=root)
+    return sid
+
+
+def _grant(p: Any, org: str, project: str, subject: str) -> None:
+    _one(p, org, "INSERT INTO pm_project_grants (id, project_id, organization_id, "
+         "subject, created_by) VALUES (CAST(:g AS uuid), CAST(:p AS uuid), "
+         "CAST(:o AS uuid), :s, :me) RETURNING id",
+         g=str(uuid.uuid4()), p=project, o=org, s=subject, me=ASSIGNER)
+
+
+_NUMBER = iter(range(100, 10_000))
+
+
+def _task(p: Any, org: str, project: str, root: str, status: str, title: str,
+          *, assignee: str | None = None) -> str:
+    tid = str(uuid.uuid4())
+    _one(p, org, "INSERT INTO pm_tasks (id, organization_id, project_id, "
+         "root_project_id, status_id, title, source, created_by, task_number) "
+         "VALUES (CAST(:t AS uuid), CAST(:o AS uuid), CAST(:p AS uuid), "
+         "CAST(:r AS uuid), CAST(:s AS uuid), :ti, 'manual', :me, :n) RETURNING id",
+         t=tid, o=org, p=project, r=root, s=status, ti=title, me=ASSIGNER,
+         n=next(_NUMBER))
+    if assignee:
+        _one(p, org, "INSERT INTO pm_task_assignees (organization_id, task_id, "
+             "assignee, assigned_by) VALUES (CAST(:o AS uuid), CAST(:t AS uuid), "
+             ":e, :e) RETURNING task_id", o=org, t=tid, e=assignee)
+    return tid
+
+
+@pytest.fixture(scope="module")
+def world(promoted):  # noqa: F811
+    """The members and the three trees of the module docstring."""
+    p, org = promoted, promoted.org_b
+    _member(p, org, ASSIGNER, "gap4-assigner", ("feature:projects", "agents:run:*"))
+    _member(p, org, DENIED, "gap4-denied", ("feature:projects",))
+    _member(p, org, ADMIN, "gap4-admin",
+            ("feature:projects", "agents:run:*", "data:org:read"))
+
+    r1 = _project(p, org, "Tree one")
+    s1 = _status(p, org, r1)
+    p1 = _project(p, org, "Tree one, part one", parent=r1)
+    p2 = _project(p, org, "Tree one, part two", parent=r1)
+    e = _project(p, org, "Tree one, shared to the assigner", parent=r1)
+    for project in (p1, p2):
+        _grant(p, org, project, "org")
+    _grant(p, org, e, ASSIGNER)
+
+    r2 = _project(p, org, "Tree two")
+    s2 = _status(p, org, r2)
+    _grant(p, org, r2, "org")
+
+    pp = _project(p, org, "Assigner's own", personal=ASSIGNER)
+    s3 = _status(p, org, pp)
+    _grant(p, org, pp, ASSIGNER)
+
+    r3 = _project(p, org, "Tree three")
+    s4 = _status(p, org, r3)
+
+    pa = _project(p, org, "Admin's own", personal=ADMIN)
+    s5 = _status(p, org, pa)
+    _grant(p, org, pa, ADMIN)
+
+    t = SimpleNamespace(
+        promoted=p, org=org, url=p.app_url.render_as_string(hide_password=False),
+        x=_task(p, org, p1, r1, s1, "Run task", assignee=ASSIGNER),
+        y=_task(p, org, p1, r1, s1, "Sibling in part one", assignee=ASSIGNER),
+        z=_task(p, org, p2, r1, s1, "Sibling in part two"),
+        v=_task(p, org, e, r1, s1, "Shown by an email grant", assignee=ASSIGNER),
+        w=_task(p, org, r2, r2, s2, "Other tree", assignee=ASSIGNER),
+        x2=_task(p, org, pp, pp, s3, "Personal run task"),
+        q=_task(p, org, pp, pp, s3, "Personal sibling"),
+        h=_task(p, org, r3, r3, s4, "Hidden from the assigner"),
+        # The admin's personal tree. Not in `all`: the assigner never sees it.
+        xa=_task(p, org, pa, pa, s5, "Admin's personal run task"),
+        qa=_task(p, org, pa, pa, s5, "Admin's personal sibling"),
+    )
+    t.all = {t.x, t.y, t.z, t.v, t.w, t.x2, t.q, t.h}
+    return t
+
+
+# ── The real gateway, behind the real auth ─────────────────────────────────
+
+
+def _gateway_app() -> Any:
+    from acb_auth import require_authenticated
+    from fastapi import FastAPI
+    from gateway.routes.projects import router
+
+    app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
+    app.include_router(router)
+    return app
+
+
+@pytest.fixture
+def armed(monkeypatch, world):
+    """The real auth seam, armed, and the dispatch flag on."""
+    from acb_auth import access as access_module
+    from acb_auth.access import invalidate as invalidate_access
+
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", INTERNAL)
+    monkeypatch.setenv("IDENTITY_CUTOVER", "1")
+    monkeypatch.setenv("ALLOWED_EMAIL_DOMAIN", DOMAIN)
+    monkeypatch.setenv("PROJECTS_AGENT_DISPATCH", "1")
+    monkeypatch.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
+    monkeypatch.setattr(access_module, "_tables_missing", False)
+    invalidate_access()
+    try:
+        yield SimpleNamespace(w=world, app=_gateway_app())
+    finally:
+        invalidate_access()
+
+
+async def _send(app: Any, method: str, path: str, headers: Any,
+                params: dict[str, Any] | None = None) -> httpx.Response:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=GATEWAY,
+    ) as c:
+        return await c.request(method, path, headers=headers, params=params)
+
+
+def _get(armed: Any, path: str, headers: Any,
+         params: dict[str, Any] | None = None) -> httpx.Response:
+    """One GET of the real gateway, with *headers* only."""
+
+    async def scoped() -> httpx.Response:
+        async with tenant_engine_scope(armed.w.url):
+            return await asyncio.create_task(_send(armed.app, "GET", path, headers, params))
+
+    return asyncio.run(scoped())
+
+
+def _member_headers(email: str = ASSIGNER) -> dict[str, str]:
+    """The BFF's headers: the bearer and the member."""
+    return {"Authorization": f"Bearer {INTERNAL}", "X-User-Email": email}
+
+
+def _run(task: str | None, email: str = ASSIGNER) -> dict[str, str]:
+    """The headers of a call of a dispatched run, as ``internal_auth_headers``
+    sends them inside ``run_agent_scope(AGENT, task)``."""
+    out = {**_member_headers(email), RUN_AGENT_HEADER: AGENT}
+    if task is not None:
+        out[RUN_TASK_HEADER] = task
+    return out
+
+
+def _reads(armed: Any, headers: Any, ids: set[str]) -> set[str]:
+    """The ids of *ids* that ``GET /projects/tasks/{id}`` answers 200."""
+    seen: set[str] = set()
+    for tid in ids:
+        r = _get(armed, f"/projects/tasks/{tid}", headers)
+        assert r.status_code in (200, 404), (tid, r.status_code, r.text)
+        if r.status_code == 200:
+            seen.add(tid)
+    return seen
+
+
+def _listed(armed: Any, headers: Any) -> set[str]:
+    """The ids of the world that ``GET /projects/tasks`` lists."""
+    r = _get(armed, "/projects/tasks", headers, {"page_size": 100})
+    assert r.status_code == 200, r.text
+    return {str(row["id"]) for row in r.json()["rows"]} & armed.w.all
+
+
+def _inbox(armed: Any, headers: Any) -> set[str]:
+    """The ids of the world on ``GET /projects/my/inbox``."""
+    r = _get(armed, "/projects/my/inbox", headers,
+             {"include_deferred": "true", "page_size": 100})
+    assert r.status_code == 200, r.text
+    return {str(row["id"]) for row in r.json()["rows"]} & armed.w.all
+
+
+# ── (a) No personal project of the assigner ─────────────────────────────────
+
+
+def test_a_run_cannot_read_the_assigners_personal_task(armed, app_engine) -> None:  # noqa: F811
+    """The run's task is in the assigner's personal tree. The run reads that
+    task, and not its sibling there. The assigner reads both. The same holds
+    for a member with ``data:org:read``, whom the email rule does not
+    narrow."""
+    w = armed.w
+    assert _reads(armed, _member_headers(), {w.x2, w.q}) == {w.x2, w.q}
+    assert _reads(armed, _run(w.x2), {w.x2, w.q}) == {w.x2}
+    assert _listed(armed, _run(w.x2)) == {w.x2}
+
+    assert _reads(armed, _member_headers(ADMIN), {w.xa, w.qa}) == {w.xa, w.qa}
+    assert _reads(armed, _run(w.xa, ADMIN), {w.xa, w.qa}) == {w.xa}
+
+
+# ── (b) No task that an email grant alone shows ─────────────────────────────
+
+
+def test_a_run_cannot_read_a_task_that_only_an_email_grant_shows(armed, app_engine) -> None:  # noqa: F811
+    """``V`` is in the run's own tree, under a grant to the assigner's address
+    only. The assigner reads it. The run does not."""
+    w = armed.w
+    assert _reads(armed, _member_headers(), {w.v}) == {w.v}
+    assert _reads(armed, _run(w.x), {w.v}) == set()
+
+
+# ── (c) No other tree ───────────────────────────────────────────────────────
+
+
+def test_a_run_cannot_read_a_task_in_another_tree(armed, app_engine) -> None:  # noqa: F811
+    """``W`` is in tree two, under an ``org`` grant. The assigner reads it.
+    The run of a task in tree one does not."""
+    w = armed.w
+    assert _reads(armed, _member_headers(), {w.w}) == {w.w}
+    assert _reads(armed, _run(w.x), {w.w}) == set()
+
+
+# ── (d) Its own task and its tree ───────────────────────────────────────────
+
+
+def test_a_run_reads_its_task_and_the_rest_of_its_tree(armed, app_engine) -> None:  # noqa: F811
+    """The run reads ``X``, ``Y`` (same project) and ``Z`` (another project
+    of the same tree). Its list holds those three and nothing else."""
+    w = armed.w
+    tree = {w.x, w.y, w.z}
+    assert _reads(armed, _run(w.x), w.all) == tree
+    assert _listed(armed, _run(w.x)) == tree
+    # The member's own list is wider, so the narrowing is the run's.
+    assert _listed(armed, _member_headers()) == w.all - {w.h}
+
+
+# ── (e) Fail closed ─────────────────────────────────────────────────────────
+
+
+def test_a_run_with_no_task_or_a_task_out_of_sight_reads_nothing(armed, app_engine) -> None:  # noqa: F811
+    """No ``X-Run-Task``, a task the assigner cannot see, a task that does
+    not exist, and a value that is not a UUID: each run reads nothing."""
+    w = armed.w
+    for task in (None, w.h, str(uuid.uuid4()), "not-a-uuid", "{" + w.x + "}"):
+        headers = _run(task)
+        assert _reads(armed, headers, w.all) == set(), task
+        assert _listed(armed, headers) == set(), task
+        assert _inbox(armed, headers) == set(), task
+
+
+# ── (f) The personal lens ───────────────────────────────────────────────────
+
+
+def test_the_my_tasks_lens_of_a_run_is_narrowed_the_same_way(armed, app_engine) -> None:  # noqa: F811
+    """The assigner's inbox holds the tasks assigned to them and their
+    personal tasks. The run's inbox holds only the ones in its reach. The
+    single read, the personal project and the areas follow the same rule."""
+    w = armed.w
+    assert {w.x, w.y, w.v, w.w, w.x2, w.q} <= _inbox(armed, _member_headers())
+    assert _inbox(armed, _run(w.x)) == {w.x, w.y}
+
+    assert _get(armed, f"/projects/my/tasks/{w.w}", _member_headers()).status_code == 200
+    assert _get(armed, f"/projects/my/tasks/{w.w}", _run(w.x)).status_code == 404
+    assert _get(armed, f"/projects/my/tasks/{w.y}", _run(w.x)).status_code == 200
+    assert _get(armed, f"/projects/my/tasks/{w.q}/lanes", _run(w.x)).status_code == 404
+
+    assert _get(armed, "/projects/my/project", _member_headers()).status_code == 200
+    assert _get(armed, "/projects/my/project", _run(w.x)).status_code == 404
+    r = _get(armed, "/projects/my/areas", _run(w.x))
+    assert (r.status_code, r.json()["total"]) == (200, 0), r.text
+
+
+# ── (g) The run permission, in the sink ─────────────────────────────────────
+
+
+def _timeline(w: Any, task: str) -> list[Any]:
+    with w.promoted.admin_engine.connect() as c:
+        return list(c.execute(text(
+            "SELECT body, meta FROM pm_activities WHERE task_id = CAST(:t AS uuid) "
+            "AND type = 'agent_run' ORDER BY created_at, seq"), {"t": task}))
+
+
+def _dispatch(armed: Any, task: str, member: str) -> None:
+    """``pm.task.assigned`` from *member*, through the real sink."""
+    from gateway.routes.projects import agent_dispatch
+
+    event = {
+        "task_id": task, "assignees": [f"agent:{AGENT}"],
+        "organization_id": armed.w.org, agent_dispatch.MEMBER_KEY: member,
+    }
+
+    async def go() -> None:
+        async with tenant_engine_scope(armed.w.url):
+            await agent_dispatch.on_event("projects", "pm.task.assigned", event)
+            await _settle()
+
+    asyncio.run(go())
+
+
+def test_an_assigner_who_may_not_run_the_agent_gets_no_run(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """The denied member holds no ``agents:run:<name>``. The sink starts no
+    run, writes one ``refused`` row and logs a WARNING. The assigner, who
+    holds it, gets a run, and each read of that run carries its task: it
+    reads its sibling and not the other tree."""
+    from acb_common.settings import internal_auth_headers
+    from orchestrator import executor
+    from structlog.testing import capture_logs
+
+    w = armed.w
+    runs: list[tuple[str, int, int]] = []
+
+    async def run(agent: str, payload: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        headers = {**internal_auth_headers(), "X-User-Email": kw["session_user"]}
+        sibling = await _send(armed.app, "GET", f"/projects/tasks/{w.y}", headers)
+        other = await _send(armed.app, "GET", f"/projects/tasks/{w.w}", headers)
+        runs.append((kw["session_user"], sibling.status_code, other.status_code))
+        return {"answer": "done"}
+
+    monkeypatch.setattr(executor, "run_agent", run)
+    with capture_logs() as logs:
+        _dispatch(armed, w.z, DENIED)
+    assert runs == []
+    rows = [(dict(r.meta).get("state"), r.body) for r in _timeline(w, w.z)]
+    assert [s for s, _ in rows] == ["started", "refused"], rows
+    assert f"agents:run:{AGENT}" in rows[-1][1]
+    refused = [e for e in logs if e["event"] == "projects.agent_dispatch_not_permitted"]
+    assert refused and refused[0]["log_level"] == "warning", logs
+
+    _dispatch(armed, w.x, ASSIGNER)
+    assert runs == [(ASSIGNER, 200, 404)], runs
+
+
+# ── (h) A run that is not a dispatch ───────────────────────────────────────
+
+
+def test_a_run_that_is_not_a_dispatch_is_unchanged(armed, app_engine) -> None:  # noqa: F811
+    """A chat run binds no ``RUN_AGENT``. Its calls send neither header, and
+    it reads what the assigner reads."""
+    from acb_common.settings import internal_auth_headers
+
+    w = armed.w
+    headers = {**internal_auth_headers(), "X-User-Email": ASSIGNER}
+    assert set(headers) == {"Authorization", "X-User-Email"}
+    assert _reads(armed, headers, w.all) == w.all - {w.h}
+    assert {w.x, w.y, w.v, w.w, w.x2, w.q} <= _inbox(armed, headers)
+
+
+# ── (i) The task header counts only with the bearer and the agent ──────────
+
+
+def test_the_task_header_counts_only_with_the_bearer_and_a_valid_agent(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """With a wrong bearer, the request resolves the assigner through branch
+    2 (the escape hatch is on). ``X-Run-Agent`` and ``X-Run-Task`` change
+    nothing there. With the bearer and no agent, the task header changes
+    nothing either. The task header twice is no task, so the run reads
+    nothing."""
+    w = armed.w
+    wide = w.all - {w.h}
+    no_agent = {**_member_headers(), RUN_TASK_HEADER: w.x}
+    assert _reads(armed, no_agent, w.all) == wide
+
+    twice = [(k, v) for k, v in _run(w.x).items()] + [(RUN_TASK_HEADER, w.x)]
+    assert _reads(armed, twice, w.all) == set()
+
+    monkeypatch.setenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", "1")
+    wrong = {**_run(w.x), "Authorization": "Bearer not-the-token"}
+    assert _reads(armed, wrong, w.all) == wide
+    assert _listed(armed, wrong) == wide

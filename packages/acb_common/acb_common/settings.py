@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -2237,27 +2238,67 @@ def run_agent_name(value: object) -> str:
     return value if RUN_AGENT_PATTERN.fullmatch(value) else ""
 
 
+#: H-444 gap 4 (``project_management_app.md`` §6.4). The task of a
+#: dispatched run, or ``""``. The same binder as :data:`RUN_AGENT`:
+#: :func:`run_agent_scope`, with its *task_id*. The gateway limits the reads
+#: of the run to this task and to the project tree of this task.
+RUN_TASK: ContextVar[str] = ContextVar("acb_run_task", default="")
+
+#: The header of :data:`RUN_TASK`. :func:`internal_auth_headers` sends it
+#: only beside :data:`RUN_AGENT_HEADER`, so only with the bearer. Only branch
+#: 1a reads it (``UserContext.run_task``), and only with a valid agent name.
+RUN_TASK_HEADER = "X-Run-Task"
+
+
+def run_task_id(value: object) -> str:
+    """*value* as a UUID in lower case when it is a valid UUID, else ``""``.
+
+    The sender and the gateway both check with this one rule. A value with a
+    space, braces or another form is no signal.
+    """
+    if not isinstance(value, str) or len(value) != 36:
+        return ""
+    try:
+        parsed = str(uuid.UUID(value))
+    except ValueError:
+        return ""
+    return parsed if parsed == value.lower() else ""
+
+
 @contextmanager
-def run_agent_scope(agent: str) -> Iterator[None]:
+def run_agent_scope(agent: str, task_id: str | None = None) -> Iterator[None]:
     """Bind :data:`RUN_AGENT` to *agent* for the block, then restore it.
 
     A name that is not valid binds ``""``, so the block sends no header. That
     is never silent: it logs ``run_agent.name_refused`` at WARNING, because
     the run's writes then show the member and not the agent.
+
+    H-444 gap 4: *task_id* binds :data:`RUN_TASK` for the block too. ``None``
+    keeps the task that is bound, so a child of a run reads what its parent
+    reads. A value that is not a valid UUID binds ``""`` and logs
+    ``run_agent.task_refused`` at WARNING. The gateway then shows the run
+    nothing.
     """
+    # Imported here: the package imports this module first.
+    from acb_common import get_logger
+
     name = run_agent_name(agent)
     if not name:
-        # Imported here: the package imports this module first.
-        from acb_common import get_logger
-
         get_logger("acb_common.run_agent").warning(
             "run_agent.name_refused", agent=str(agent)[:80],
             rule=RUN_AGENT_PATTERN.pattern,
         )
+    task = RUN_TASK.get() if task_id is None else run_task_id(task_id)
+    if task_id is not None and not task:
+        get_logger("acb_common.run_agent").warning(
+            "run_agent.task_refused", task_id=str(task_id)[:80],
+        )
     token = RUN_AGENT.set(name)
+    task_token = RUN_TASK.set(task)
     try:
         yield
     finally:
+        RUN_TASK.reset(task_token)
         RUN_AGENT.reset(token)
 
 
@@ -2271,7 +2312,8 @@ def internal_auth_headers() -> dict[str, str]:
 
     H-444 gap 5: inside :func:`run_agent_scope`, the headers also carry
     :data:`RUN_AGENT_HEADER`. The gateway reads it only with the bearer, so
-    it goes only with the bearer.
+    it goes only with the bearer. Gap 4 adds :data:`RUN_TASK_HEADER` beside
+    it, when a task is bound.
     """
     tok = internal_service_token()
     if not tok:
@@ -2280,6 +2322,9 @@ def internal_auth_headers() -> dict[str, str]:
     agent = RUN_AGENT.get()
     if agent:
         headers[RUN_AGENT_HEADER] = agent
+        task = RUN_TASK.get()
+        if task:
+            headers[RUN_TASK_HEADER] = task
     return headers
 
 
