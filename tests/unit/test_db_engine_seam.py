@@ -377,7 +377,9 @@ H2_CONVERTED_PACKAGES: tuple[str, ...] = (
 #: tenant-DISCOVERY read `_resolve_account`, which reads only through the
 #: SECURITY DEFINER resolver (H2_TENANT_DISCOVERY_SITES below).
 H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
-    "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
+    # WS-WB WB-1b: 3, with the tenant-discovery read `_resolve_waba` of an
+    # account event (H2_TENANT_DISCOVERY_SITES below).
+    "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 3,
     "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
@@ -749,6 +751,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "entries above it does NOT go blind under FORCE RLS: it reads only "
         "through the SECURITY DEFINER `wa_account_for_phone_number_id`, "
         "granted to `acb_app` alone, and the route binds the org it returns",
+    ("apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py",
+     "_resolve_waba"):
+        "WS-WB WB-1b: which tenant owns the WhatsApp Business Account of an "
+        "account event, which names no number. The org is the answer, so the "
+        "read cannot run bound. It reads only through the SECURITY DEFINER "
+        "`wa_org_accounts_for_waba_id`, which returns verified org rows only, "
+        "and the route binds the org only when the rows name exactly one",
     ("apps/services/gateway/gateway/routes/whatsapp_channel/inbound.py",
      "_active_links_for_phone"):
         "WS-47 WAC-2: is the sender of a bot-number message linked, and in "

@@ -60,6 +60,20 @@ So ``_install`` first asks and approves the live version for an org scope,
 through the one writer, with Ben as the approver (``_studio_approval.approve_live``). The
 gate itself is fenced in ``test_studio_package_approval_routes_r8.py``.
 
+**WS-STU J6b-1, the consent.** ``_install`` sends the ``consent_hash`` of
+the live consent (``tests/unit/_install_consent.py``), unless a case sends
+none on purpose. Section J6 holds the cases:
+
+l. An org move to a version that widens, with no hash, is 409
+   ``consent_changed`` with the lines. The install stays at its version, the
+   route asks for no approval, and it writes no audit row.
+m. With the hash of ``GET .../install/consent``, the same move is 200.
+n. A move that adds nothing needs no hash.
+o. A first install with no hash is 409, and nothing is written.
+p. Org B gets 404 on the read, by its own member and by a member of org A
+   bound to org B.
+q. The read shows the ``run_as`` member of the install.
+
 **R7: red first, then mutate.** Each mutation ran on 2026-11-07 or
 2026-11-08, and the build report of task 1963 holds the counts.
 
@@ -101,6 +115,7 @@ from gateway.routes.studio import packages
 from sqlalchemy import text
 from starlette.requests import Request
 
+from tests.unit._install_consent import with_consent
 from tests.unit._studio_approval import approve_live
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -212,13 +227,33 @@ async def _live(org: str, email: str, name: str = "Site visits",
 
 async def _install(org: str, email: str, pid: str, scope: Any,
                    grants: tuple[str, ...] = PUBLISHER,
-                   version: int | None = None, approve: bool = True) -> tuple[int, Any]:
+                   version: int | None = None, approve: bool = True,
+                   agree: bool = True, consent_hash: str | None = None) -> tuple[int, Any]:
+    """Call the install. With *agree*, the body holds the hash of the live
+    consent (J6b-1), or *consent_hash* when the case gives one."""
     payload: dict[str, Any] = {"scope": scope}
     if version is not None:
         payload["version"] = version
+    if consent_hash is not None:
+        payload["consent_hash"] = consent_hash
     if approve and isinstance(scope, str) and scope.strip().lower() == "org":
         await approve_live(org, email, pid, BEN)
+    if agree:
+        payload = await with_consent(org, email, pid, payload)
     return await _call("install_package", org, email, pid, payload=payload, grants=grants)
+
+
+async def _consent_read(org: str, email: str, pid: str, scope: str | None,
+                        grants: tuple[str, ...] = PUBLISHER) -> tuple[int, Any]:
+    """Call the real ``GET .../install/consent`` with *org* bound."""
+    token = bind_tenant(org)
+    try:
+        return 200, await packages.install_consent(
+            package_id=pid, scope=scope, user=_user(org, email, grants))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
 
 
 async def _seed(org: str, *, app: str, scope: str, member: str, key: str,
@@ -667,8 +702,9 @@ def test_r8_each_install_and_move_writes_one_audit_row(world) -> None:
     assert rows == [
         {"by": OWEN, "kind": "action", "app_version": 1, "detail": {
             "op": "package.install", "scope_kind": "group", "scope": OPS, "version": 1,
-            "created": created}}
+            "created": created, "consent_hash": rows[0]["detail"]["consent_hash"]}}
         for created in (True, False)]
+    assert len(rows[0]["detail"]["consent_hash"]) == 64
 
 
 @pytest.mark.parametrize("wider", ["org", "ops"])
@@ -718,6 +754,160 @@ def test_r8_a_move_that_adds_a_key_held_by_the_org_is_still_409(world) -> None:
             "SELECT key FROM package_contribution WHERE install_id = CAST(:i AS uuid)"),
             {"i": mine["id"]}).all()]
     assert keys == [f"/apps/{b}"]
+
+
+# ── J6. The consent of an install (WS-STU J6b-1) ───────────────────────────
+
+
+def _wider(mid: str) -> dict[str, Any]:
+    """The manifest of :func:`_manifest` with one more object. A draft save
+    gives it its record actions, so the app then reads and writes it."""
+    out = _manifest(mid)
+    out["objects"] = [*out["objects"],
+                      {"name": "note", "fields": [{"key": "text", "type": "text"}]}]
+    return out
+
+
+def _review(world: Any, pid: str, version: int) -> str:
+    with world.p.admin_engine.connect() as c:
+        return str(c.execute(text(
+            "SELECT review_status FROM app_versions "
+            "WHERE app_id = CAST(:p AS uuid) AND version = :v"),
+            {"p": pid, "v": version}).scalar_one())
+
+
+async def _two_versions(org: str, second: dict[str, Any], mid: str,
+                        scope: str = "org") -> str:
+    """A package of Owen at version 1, installed at *scope* with the hash,
+    then version 2 with the manifest *second*, live and not installed. Each
+    version goes through a draft save, so each holds its record actions."""
+    status, made = await _call("create_package", org, OWEN, payload=_manifest(mid))
+    assert status == 200, made
+    pid = str(made["package"]["id"])
+    assert (await _call("save_draft", org, OWEN, pid, _manifest(mid)))[0] == 200
+    assert (await _call("publish", org, OWEN, pid, payload={}))[0] == 200
+    first = await _install(org, OWEN, pid, scope)
+    assert first[0] == 201, first
+    assert (await _call("save_draft", org, OWEN, pid, second))[0] == 200
+    assert (await _call("publish", org, OWEN, pid, payload={}))[0] == 200
+    return pid
+
+
+def test_r8_a_move_that_widens_needs_the_hash_of_the_read(world) -> None:
+    """Cases l and m. The org install holds version 1. Version 2 adds the
+    object ``note``. With no hash the move is 409 ``consent_changed``: the install
+    stays at 1, version 2 stays ``auto`` (no ask), and no audit row comes.
+    With the hash of the read, the move is 200."""
+    mid = _mid()
+
+    async def go() -> tuple[str, Any, Any, Any]:
+        pid = await _two_versions(world.a, _wider(mid), mid)
+        refused = await _install(world.a, OWEN, pid, "org", approve=False, agree=False)
+        read = await _consent_read(world.a, OWEN, pid, "org")
+        return pid, refused, read, None
+
+    pid, refused, read, _ = _run(world, go)
+    assert refused[0] == 409, refused
+    assert refused[1]["code"] == "consent_changed"
+    lines = refused[1]["widens"]
+    assert any(line.startswith("Writes `note`") for line in lines), lines
+    assert refused[1]["installed_version"] == 1
+    assert "consent_hash" not in refused[1]
+    [org_install] = _shared(world, pid)
+    assert org_install["version"] == 1
+    assert _review(world, pid, 2) == "auto"
+    assert [a["detail"]["version"] for a in _audits(world, pid)] == [1]
+    status, got = read
+    assert status == 200, got
+    assert (got["version"], got["installed_version"]) == (2, 1)
+    assert got["widens"] == lines
+    assert "note" in {w["object"] for w in got["consent"]["writes"]}
+
+    async def move() -> Any:
+        return await _install(world.a, OWEN, pid, "org", agree=False,
+                              consent_hash=got["consent_hash"])
+
+    moved = _run(world, move)
+    assert moved[0] == 200 and moved[1]["install"]["version"] == 2, moved
+    [org_install] = _shared(world, pid)
+    assert org_install["version"] == 2
+    assert _audits(world, pid)[-1]["detail"]["consent_hash"] == got["consent_hash"]
+
+
+def test_r8_a_move_that_adds_nothing_needs_no_hash(world) -> None:
+    """Case n. Version 2 changes the name only, so the move asks nothing."""
+    mid = _mid()
+
+    async def go() -> tuple[str, Any, Any]:
+        pid = await _two_versions(world.a, _manifest(mid, "Field visits"), mid, OPS)
+        read = await _consent_read(world.a, OWEN, pid, OPS)
+        return pid, read, await _install(world.a, OWEN, pid, OPS, agree=False)
+
+    pid, read, moved = _run(world, go)
+    assert read[0] == 200 and read[1]["widens"] == [], read
+    assert moved[0] == 200 and moved[1]["install"]["version"] == 2, moved
+    assert _audits(world, pid)[-1]["detail"]["consent_hash"] == read[1]["consent_hash"]
+
+
+@pytest.mark.parametrize("scope", ["org", "ops"])
+def test_r8_a_first_install_with_no_hash_is_409_and_writes_nothing(world, scope: str) -> None:
+    """Case o. No install at the scope: the installer agrees to the whole
+    consent, so the hash is required. The org branch asks for no approval."""
+    at = "org" if scope == "org" else OPS
+
+    async def go() -> tuple[str, Any, Any]:
+        pid = await _live(world.a, OWEN)
+        refused = await _install(world.a, OWEN, pid, at, approve=False, agree=False)
+        bad = await _install(world.a, OWEN, pid, at, approve=False, agree=False,
+                             consent_hash="0" * 64)
+        return pid, refused, bad
+
+    pid, refused, bad = _run(world, go)
+    for answer in (refused, bad):
+        assert answer[0] == 409, answer
+        assert answer[1]["code"] == "consent_changed"
+        assert (answer[1]["widens"], answer[1]["installed_version"]) == (None, None)
+    assert _shared(world, pid) == []
+    assert _audits(world, pid) == []
+    assert _review(world, pid, 1) == "auto"
+
+
+def test_r8_org_b_gets_404_on_the_read(world, monkeypatch) -> None:
+    """Case p. The host is on for org B too, so the 404 comes from the
+    tenancy and not from the switch."""
+    monkeypatch.setattr(get_settings(), "package_host_orgs", f"{world.a},{world.b}")
+
+    async def go() -> tuple[Any, Any, Any]:
+        pid = await _live(world.a, OWEN)
+        return (await _consent_read(world.b, ZED, pid, "org"),
+                await _consent_read(world.b, OWEN, pid, "org"),
+                await _consent_read(world.a, OWEN, pid, "org"))
+
+    zed, owen_in_b, owen = _run(world, go)
+    assert zed == (404, packages.NOT_FOUND), zed
+    assert owen_in_b == (404, packages.NOT_FOUND), owen_in_b
+    assert owen[0] == 200 and owen[1]["installed_version"] is None, owen
+
+
+def test_r8_the_read_shows_the_run_as_of_the_install(world) -> None:
+    """Case q. The store writes the member of the group install. The read
+    shows it in the consent, and the hash does not change with it."""
+    async def go() -> tuple[Any, Any]:
+        pid = await _live(world.a, OWEN)
+        assert (await _install(world.a, OWEN, pid, OPS))[0] == 201
+        before = await _consent_read(world.a, OWEN, pid, OPS)
+        async with tenant_session(world.a) as db:
+            found = await store.install_at_scope(
+                db, app_id=pid, scope_kind="group", scope_subject=OPS)
+            assert found is not None
+            await store.set_run_as(db, install_id=found.id, run_as=ANA_LOW, set_by=OWEN)
+        return before, await _consent_read(world.a, OWEN, pid, OPS)
+
+    before, after = _run(world, go)
+    assert before[0] == 200 and before[1]["consent"]["run_as"] is None, before
+    assert after[0] == 200 and after[1]["consent"]["run_as"] == ANA_LOW, after
+    assert after[1]["consent_hash"] == before[1]["consent_hash"]
+    assert after[1]["widens"] == [] and after[1]["installed_version"] == 1
 
 
 # ── i. The lock order ──────────────────────────────────────────────────────

@@ -84,6 +84,7 @@ case "$sslmode" in verify-ca|require) ;; *) fail "aroh-sql-sslmode must be verif
 demo_email="$(md instance/attributes/aroh-demo-email)"
 demo_email="${demo_email:-dev@fracktal.in}"
 [[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
+case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be aroh or metorite" ;; esac
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -95,6 +96,7 @@ declare -A var=(
   [TENANT_DB]="$AROH_SQL_TENANT_DB"
   [CONSOLE_DB]="$AROH_SQL_CONSOLE_DB"
   [DEMO_EMAIL]="$demo_email"
+  [BRAND]="$AROH_BRAND"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
@@ -151,8 +153,8 @@ fi
 
 # The public facts that deploy.sh prints. No secret.
 {
-  printf 'APP_URL=%s\nAPI_URL=%s\nOPERATOR_URL=%s\nDEMO_EMAIL=%s\n' \
-    "${var[APP_URL]}" "${var[API_URL]}" "${var[OPERATOR_URL]}" "${var[DEMO_EMAIL]}"
+  printf 'APP_URL=%s\nAPI_URL=%s\nOPERATOR_URL=%s\nDEMO_EMAIL=%s\nBRAND=%s\n' \
+    "${var[APP_URL]}" "${var[API_URL]}" "${var[OPERATOR_URL]}" "${var[DEMO_EMAIL]}" "${var[BRAND]}"
 } > "$AROH_ETC/stack.conf"
 chmod 0644 "$AROH_ETC/stack.conf"
 
