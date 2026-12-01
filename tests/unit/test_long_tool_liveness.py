@@ -116,7 +116,8 @@ async def _watch(task: asyncio.Future[Any], queue: asyncio.Queue[Any],
             return "ok", seen
 
 
-async def test_beats_keep_a_long_tool_alive(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_beats_keep_a_long_tool_alive(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Done when 1. A quiet ``build_tool`` call lasts three tool-open
     windows. The idle watchdog never trips, and each event it reads is a
     hold beat, so the native loop shows nothing. The defaults keep the beat
@@ -128,8 +129,9 @@ async def test_beats_keep_a_long_tool_alive(chat: Any, monkeypatch: pytest.Monke
     from orchestrator import executor
     from orchestrator.watchdog import WatchdogPolicy
 
-    assert progress_notice.BEAT_EVERY_S * 2 <= WatchdogPolicy().idle
-    assert progress_notice.BEAT_EVERY_S < WatchdogPolicy().tool_open
+    policy = WatchdogPolicy()
+    assert policy.idle >= progress_notice.BEAT_EVERY_S * 2
+    assert policy.tool_open > progress_notice.BEAT_EVERY_S
     monkeypatch.setattr(executor, "_WATCHDOG", WatchdogPolicy(tool_open=WINDOW_S))
     w = chat
     quiet_until = asyncio.Event()
@@ -163,7 +165,8 @@ def test_a_beat_is_never_relayed_or_kept() -> None:
     from acb_skills import answer_check, progress_notice
     from orchestrator import executor
 
-    assert executor._HOLD_BEATS == {answer_check.HOLD_EVENT, progress_notice.HOLD_EVENT}
+    beats = {answer_check.HOLD_EVENT, progress_notice.HOLD_EVENT}
+    assert beats == executor._HOLD_BEATS
     beat = {"type": "CUSTOM", "name": progress_notice.HOLD_EVENT, "value": {}}
     assert executor._is_hold_beat(beat)
     assert not executor._relayable(beat)
@@ -195,7 +198,7 @@ def _tasks_of_hold_alive() -> list[asyncio.Task[Any]]:
 
 @pytest.mark.parametrize("path", ["ok", "fail", "cancel"])
 async def test_the_beat_stops_with_the_call(
-        chat: Any, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        chat: Any, path: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Done when 3, ``build_tool``. Beats come while the call runs. After a
     pass, a fault or a cancel, no beat comes and no beat task is left.
 
@@ -232,7 +235,7 @@ async def test_the_beat_stops_with_the_call(
 
 @pytest.mark.parametrize("path", ["ok", "fail", "cancel"])
 async def test_the_run_tool_beat_stops_with_the_call(
-        stored_tool: Any, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        stored_tool: Any, path: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Done when 3, ``run_tool``: the same three exit paths."""
     from orchestrator import sandbox_broker as sb
 
