@@ -163,7 +163,9 @@ def test_the_studio_chats_run_on_pack_and_search_only(monkeypatch: pytest.Monkey
     assert run.arms_for(sc, run.ALL_ARMS) == ("pack", SEARCH)
     monkeypatch.setattr(run, "search_built", lambda: False)
     assert run.arms_for(sc, run.ALL_ARMS) == ("pack",)
-    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == ("delegation", "pack")
+    # RSA-2: a work chat runs on ``pack_retired`` too, a Studio chat does not (§10.6).
+    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == (
+        "delegation", "pack", run.RETIRED_ARM)
 
 
 # ── the scripted run ─────────────────────────────────────────────────────────

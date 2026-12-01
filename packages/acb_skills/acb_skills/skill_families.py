@@ -961,11 +961,14 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # PAR-5 (task 3108, chat_parity.md §6.3 rung 3): the member's settings from the
     # chat. The owner is the pack-only owner `settings-keeper`. The pack has no
     # surface and is NOT in FOLLOWS: only the owner's pack list turns it on.
+    # Task 4662: settings_read reads my access and the AI tiers too (the parts
+    # access and models). Fence: test_settings_access_read.py.
     "settings": {
         "label": "Settings",
         "summary": (
             "Read and change your look, time zone, starred apps and number system, "
-            "read your assistant profile, and change the default look and the logo."
+            "read your assistant profile, your access and the AI tiers, and change the "
+            "default look and the logo."
         ),
         "description": (
             "A tool pack: the tools that read the member's settings and assistant "

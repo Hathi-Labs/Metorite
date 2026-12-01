@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/Input";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 
 import { type ViewMode, honoursGroupBy, honoursLanes } from "../lib/commands";
+import { exportNote } from "../lib/githubRepo";
 import {
   DEFAULT_GROUP_BY,
   GROUP_OPTIONS,
@@ -75,6 +76,7 @@ export type ViewSheetProps = Pick<
   | "onUpdateView"
   | "canSave"
   | "onExport"
+  | "fromIssues"
 > & {
   modes: readonly ModeOption<ViewMode>[];
   onMode: (next: ViewMode) => void;
@@ -129,6 +131,7 @@ export function ViewSheetBody({
   onUpdateView,
   canSave,
   onExport,
+  fromIssues = false,
   lenses,
   savedViews = true,
   tabs = true,
@@ -273,6 +276,7 @@ export function ViewSheetBody({
         size="sm"
         onExport={onExport}
         what="these filters and columns"
+        note={exportNote(fromIssues)}
       />
 
       {savedViews ? (

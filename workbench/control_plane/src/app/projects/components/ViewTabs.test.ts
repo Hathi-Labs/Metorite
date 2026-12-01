@@ -154,6 +154,15 @@ describe("the View sheet", () => {
     expect(desk).toContain("Export");
   });
 
+  // SF-7a repair 1 (F3): the sheet's Export says that the file does not
+  // apply the Issues filter, while the filter is on.
+  it("the sheet's Export names the Issues filter only while it is on", () => {
+    const off = renderToStaticMarkup(createElement(ViewSheetBody, props as never));
+    expect(off).not.toContain("Issues filter");
+    const on = renderToStaticMarkup(createElement(ViewSheetBody, { ...props, fromIssues: true } as never));
+    expect(on).toContain("The file does not apply the Issues filter.");
+  });
+
   it("the page mounts the tab row only with the compact chrome, and the sheet follows the phone flag", () => {
     const src = (rel: string) => readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), rel), "utf8");
     expect(src("page.tsx")).toMatch(/compactChrome \? \(\s*\/\/[^\n]*\n[^\n]*\n\s*<ViewTabs/);
