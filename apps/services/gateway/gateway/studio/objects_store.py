@@ -2481,14 +2481,28 @@ def _scoped(sql: str, scoped_sql: str, scope: Scope, binds: dict[str, Any]) -> s
 
 
 async def get_record(db: Any, object_id: str, record_id: str, *,
-                     package_id: str, viewer: Viewer) -> Record | None:
+                     package_id: str, viewer: Viewer,
+                     budget_s: float | None = None) -> Record | None:
     """The record *record_id* of the object *object_id* of the package
     *package_id*, or None.
 
     C8a: a record that the row rule of *viewer* does not read answers None, as
-    a record that is not there does, and each hidden key leaves the answer."""
-    view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
-                                   viewer=viewer)
+    a record that is not there does, and each hidden key leaves the answer.
+
+    OPM-1c: with *budget_s*, the read runs under that deadline in seconds, as
+    in :func:`query_records`, and never above
+    :data:`~acb_common.studio_query.TIMEOUT_MS`. A budget of 0 or less refuses
+    with ``query_timeout`` before any statement. Without it, the read is as before."""
+    if budget_s is None:
+        view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
+                                       viewer=viewer)
+    else:
+        span = min(studio_query.TIMEOUT_MS / 1000, max(0.0, float(budget_s)))
+        if span <= 0:
+            raise QueryError(studio_query.TIMEOUT, _TIMEOUT_MESSAGE)
+        async with _time_limit(db, _clock() + span) as timed:
+            view, rec = await _read_record(timed, object_id, record_id,
+                                           package_id=package_id, viewer=viewer)
     return None if view is None or rec is None else view.shown(rec)
 
 

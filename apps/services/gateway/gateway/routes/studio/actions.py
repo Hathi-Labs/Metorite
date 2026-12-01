@@ -17,8 +17,9 @@ A read. No action runs here. These sources feed it:
 
 5. ``logic`` (STU-B4a): each first-party logic module of
    ``gateway.studio.logic.MODULES``, as ``logic:<name>``, class B. A row shows
-   only for an org on ``STUDIO_LOGIC_ORGS``. The registry ships empty, so the
-   source gives no row until a module registers.
+   only for an org on ``STUDIO_LOGIC_ORGS``. OPM-1c: the registry holds
+   ``ops_post_stock``, and a module with a ``flag`` shows only for an org on
+   that flag too (``flags.module_flag_allowed``).
 
 6. ``mcp`` (STU-B1b-1): each tool of an MCP server of the org, as
    ``mcp:<server>.<tool>``, class A or B (``gateway.studio.mcp_actions``).
@@ -86,7 +87,7 @@ from acb_common.studio_fields import NAME_PATTERN
 from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, RENDER_OP, parse_uses
 from acb_skills.skill_packs import action_tool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from gateway.connections import mcp_tools
+from gateway.connections import mcp_tools, profile_trigger
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes import integrations as _integrations
 from gateway.routes.agent_apps import args_schema
@@ -192,8 +193,10 @@ async def _workflow_rows() -> list[dict[str, Any]]:
 
 def _logic_rows() -> list[dict[str, Any]]:
     """The logic modules of the registry (B4a), for an org on ``STUDIO_LOGIC_ORGS``.
-    The org is the bound tenant. A dark org, and an empty registry, give no row."""
-    if not flags.logic_allowed(current_tenant()):
+    The org is the bound tenant. A dark org, and an empty registry, give no row.
+    OPM-1c: a module with a ``flag`` shows only for an org that the flag opens."""
+    org = current_tenant()
+    if not flags.logic_allowed(org):
         return []
     return [{
         "id": f"logic:{name}",
@@ -204,7 +207,8 @@ def _logic_rows() -> list[dict[str, Any]]:
         "output_schema": None,
         "connection": None,
         "app": None,
-    } for name, module in sorted(_logic.MODULES.items())]
+    } for name, module in sorted(_logic.MODULES.items())
+        if flags.module_flag_allowed(module.flag, org)]
 
 
 def _chat_tool_rows() -> list[dict[str, Any]]:
@@ -508,4 +512,9 @@ async def approve_mcp_tool(
     _integrations.audit_integration(
         user, str(org), f"mcp:{done.server}", action="integration.mcp.tool_approved",
         tool=done.tool, text_hash=done.text_hash)
+    # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    # trigger guards the import and the call, so a fault never changes this
+    # answer.
+    await profile_trigger.queue_profile(str(org), done.server, profile_trigger.APPROVE)
     return {"server": done.server, "tool": done.tool, "changed": False, "class": done.cls}

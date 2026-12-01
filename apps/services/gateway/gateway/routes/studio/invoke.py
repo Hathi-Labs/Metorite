@@ -294,6 +294,15 @@ The render is in no executor set, so a workflow write never reaches it.
 Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
 and ``test_studio_document_render_logs.py``.
 
+OPM-1c: a module with a ``flag`` gets ``source_not_open`` for an org that the
+flag leaves out, at each run of :func:`_check` and again in :func:`_run_logic`.
+So a copy of a listing under another id does not open it. A module with
+``lock="org"`` runs under the org lock: :func:`_run_logic` takes
+``objects_store.lock_org`` first, and a busy lock is 503 ``store_busy``. The
+module then has :data:`gateway.studio.logic.LOCK_DEADLINE_S` from the lock.
+Each read gets the time that is left, and a run past it is 503 ``store_busy``
+before any write. A module refusal (``ModuleRefused``) is 422 with its code.
+
 **An MCP tool (B1b-1, ``ai_studio.md`` §3.2 source 3).** An ``mcp:<server>.<tool>``
 action takes its class from the catalog, as each other source does. One that
 the catalog does not list gets 403 ``not_in_catalog``. One that it lists gets
@@ -1624,10 +1633,14 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     elif ref.source == "logic":
         # B4a: the class is fixed by the contract. A dark org gets source_not_open,
         # and a name that no module holds gets not_in_catalog.
+        # OPM-1c: a module whose flag leaves the org out is source_not_open too.
         out.cls = _logic.LOGIC_CLASS
+        module = _logic.MODULES.get(str(ref.logic))
+        opened = flags.logic_allowed(org) and (
+            module is None or flags.module_flag_allowed(module.flag, org))
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
-                                  logic=flags.logic_allowed(org))
-        if out.refusal is None and str(ref.logic) not in _logic.MODULES:
+                                  logic=opened)
+        if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
     return package, ref
 
@@ -1950,6 +1963,9 @@ def _logic_refused(out: _Outcome, exc: logic_apply.LogicRefused) -> None:
     a direct write maps it, and a fault that the map does not know stays a fault."""
     if exc.code == logic_apply.OBJECT_MISSING:
         out.object_missing = True
+    elif exc.code == logic_apply.STORE_BUSY:
+        # OPM-1c: the module passed its deadline under the org lock.
+        out.fail = _busy()
     elif exc.code == logic_apply.RECORD_REFUSED:
         if exc.cause is None or not _set_write_error(out, exc.cause):
             raise exc.cause or exc
@@ -1959,19 +1975,51 @@ def _logic_refused(out: _Outcome, exc: logic_apply.LogicRefused) -> None:
             "code": exc.code, "message": exc.message, "rule": None, "fieldErrors": []}))
 
 
+#: The clock of the deadline of a module under the org lock (OPM-1c). A test
+#: replaces it.
+_clock = time.monotonic
+
+
+async def _lock_for(db: Any, module: _logic.LogicModule) -> Any:
+    """Take the org lock for a module with ``lock="org"`` (OPM-1c), and answer
+    the budget of its run: a function that gives the seconds left before the
+    deadline. A module with no lock gets None, and no lock. A busy lock raises
+    ``record_refused`` with the cause ``StoreBusy``, which the door maps to 503."""
+    if module.lock != _logic.LOCK_ORG:
+        return None
+    try:
+        await objects_store.lock_org(db)
+    except objects_store.StoreBusy as exc:
+        raise logic_apply.LogicRefused(logic_apply.RECORD_REFUSED, exc) from None
+    deadline = _clock() + _logic.LOCK_DEADLINE_S
+
+    def budget() -> float:
+        return deadline - _clock()
+
+    return budget
+
+
 async def _run_logic(db: Any, member: str, package: packages_store.Package, ref: UsesRef,
                      raw: bytes, out: _Outcome, *, preview: bool) -> None:
     """Run the logic module of *ref* and apply its proposal, in the ONE session
     *db* (B4a). The audit rows come from ``apply_proposed_writes`` (one for each
     write, in this transaction). A call that writes no row there, a refusal or an
     empty proposal, gets its one row here. A failed audit raises, so the session
-    rolls the batch back."""
+    rolls the batch back.
+
+    OPM-1c: the module flag first, then for ``lock="org"`` the org lock and the
+    deadline of :data:`gateway.studio.logic.LOCK_DEADLINE_S` from it. The lock
+    is re-entrant, so ``apply_writes`` takes it again with no wait. A run past
+    the deadline refuses with ``store_busy`` before ``apply_writes``. The clock
+    is :data:`_clock`, so a test moves it."""
     module = _logic.MODULES.get(str(ref.logic))
     body = {} if not raw else _json_object(raw)
     out.preview = preview
     applied: list[logic_apply.AppliedWrite] | None = None
     if module is None:
         out.refusal = NOT_IN_CATALOG
+    elif not flags.module_flag_allowed(module.flag, current_tenant()):
+        out.refusal = SOURCE_NOT_OPEN
     elif body is None:
         out.fail = _refused(BAD_INPUT, BAD_LOGIC_INPUT)
     else:
@@ -1982,8 +2030,12 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
                                       detail=row)
 
         try:
+            budget = await _lock_for(db, module)
             proposed = await logic_apply.run_module(
-                db, module=module, body=body, package_id=package.id, viewer=viewer)
+                db, module=module, body=body, package_id=package.id, viewer=viewer,
+                budget=budget)
+            if budget is not None and budget() <= 0:
+                raise logic_apply.LogicRefused(logic_apply.STORE_BUSY)
             applied = await logic_apply.apply_proposed_writes(
                 db, member=member, package_id=package.id, module=module, proposed=proposed,
                 viewer=viewer, audit=audit, preview=preview,
