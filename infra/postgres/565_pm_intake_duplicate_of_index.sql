@@ -23,8 +23,9 @@
 --   wrappers are duplicates, so the index stays small.
 --
 -- Why a plain build is safe here: `pm_intake` holds one row for each capture,
---   and the build reads the `duplicate` rows only. A plain build takes a SHARE
---   lock: reads pass, and intake writes wait only for that short build.
+--   so the table is small today. The build reads the whole table, and the index
+--   keeps the `duplicate` rows only. A plain build takes a SHARE lock: reads
+--   pass, and intake writes wait until the build ends.
 --   CONCURRENTLY cannot run inside the transaction of the test ladder, and a
 --   failed concurrent build leaves an INVALID index that IF NOT EXISTS then
 --   keeps. A plain build that fails leaves no index, so the next run of the

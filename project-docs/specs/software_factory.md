@@ -661,7 +661,7 @@ old form of the statement fails the same test. An R8 test compares the old
 and the new counts on one graph.
 
 **Follow-up (not in SF-4c):** SF-2 search still reads all the rulings of the
-organization once for each search. `POINTER_EDGES_SQL` in `similar.py` holds
+organization once for each search. `POINTER_EDGES_SQL` of `relations.py`, which `similar.py` uses, holds
 that read, and the new index does not serve it. A later slice can make that
 walk a lateral walk too.
 
