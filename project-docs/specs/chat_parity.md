@@ -38,6 +38,11 @@ pack is in no `FOLLOWS` entry, so it is on only where `TOOL_PACKS` names it.
 The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
 `acb_skills/profile_tools.py`.
 
+**SW-31c (task 1531) is BUILT, 2026-12-01, dark.** Two tools join the pack
+`settings`: `agent_guidance` and `set_agent_guidance`. They pay the guidance
+read and save, and the settings ceiling goes from 10 to 8. The save shows one
+card. A held chat drops it (`egress.HELD_OFF_PACK_WRITES`).
+
 A change to the member's own look, time zone, starred apps or number system
 acts at once. Its answer names the old value for the undo (D-CF-5). A change
 to the default look, the number system of the organization or the logo shows
