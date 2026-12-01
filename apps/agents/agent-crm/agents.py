@@ -8095,7 +8095,8 @@ def _health_lines(health: dict[str, Any]) -> list[str]:
             for m in modules) + ".")
     if health.get("open_questions"):
         out.append(f"Open setup questions: {int(health['open_questions'])}.")
-    history = [r for r in health.get("history") or [] if isinstance(r, dict)][:5]
+    # The route sends the 10 newest runs at most (``runs.recent(db, org, 10)``).
+    history = [r for r in health.get("history") or [] if isinstance(r, dict)]
     if history:
         out.append("Recent runs: " + "; ".join(_run_words(r) for r in history) + ".")
     return out
