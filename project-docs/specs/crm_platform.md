@@ -13213,6 +13213,8 @@ choice: the counts read again when the list or board reads.
   - a CRM write, also a refused one, a Refresh and an assistant write
     (`dropCounts`)
   - a new set of chips, for example on the first open of a list
+- **A save in a module card** reads the module list again, so its rows agree
+  with the counts.
 - **What shows during a read.** A trigger hides each number at once and starts
   a new generation. A count read that started before it never paints. So a
   chip shows no number until its new count comes. The page of one board lane
