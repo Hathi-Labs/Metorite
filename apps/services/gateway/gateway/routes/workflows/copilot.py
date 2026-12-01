@@ -22,9 +22,11 @@ has a decision. So J1-3 opens no module write to a person who lacks
 **One AI step (WFC-2, D223).** The prompt names one agent, Ask Mira
 (``orchestrator``), and no specialist or dynamic agent. A NEW agent node that
 names another agent gets ``retired_agent``. A node that the stored graph
-already holds keeps its agent, so an old graph still loads and a turn on it
-does not fail. The chat tool ``studio_workflow_build`` refuses such a NEW
-node before its card, because ``PUT /workflows/{id}`` accepts it (WFC-2c).
+already holds keeps an agent of the org, so a turn on such a graph does not
+fail. A node that names a retired assistant gets ``retired_agent`` from the
+validator, stored or new, because the Save, publish and the run refuse it
+(WFC-5). The chat tool ``studio_workflow_build`` refuses such a NEW node
+before its card (WFC-2c), and a ``retired_agent`` issue of this route too.
 Fences: ``tests/unit/test_workflows_catalog_offer.py`` and
 ``tests/unit/test_studio_workflow_acts.py``.
 """
@@ -32,6 +34,7 @@ Fences: ``tests/unit/test_workflows_catalog_offer.py`` and
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -47,7 +50,13 @@ from gateway.routes.workflows.core import (
     parse_jsonb,
     router,
 )
-from gateway.routes.workflows.engine.graph import GraphIssue, validate_graph
+from gateway.routes.workflows.engine.graph import (
+    RETIRED_AGENT_CODE,
+    RETIRED_AGENT_MESSAGE,
+    GraphIssue,
+    is_retired_agent,
+    validate_graph,
+)
 from gateway.routes.workflows.engine.modules import validate_module_code
 from gateway.routes.workflows.modules import _extract_json
 from gateway.routes.workflows.search import search_catalog
@@ -59,9 +68,10 @@ COPILOT_FALLBACK_TIER = "tier-fast"
 COPILOT_MAX_TOKENS = 6000
 SHORTLIST_LIMIT = 12
 
-#: The words for a NEW agent node that names an agent the palette does not
-#: offer (WFC-2). The maker sees them, and the repair round sends them back.
-RETIRED_AGENT_MESSAGE = branded("Use Ask Mira: Metorite retired this assistant.")
+# ``RETIRED_AGENT_MESSAGE`` (imported above from ``engine.graph``, the one
+# copy) is the words for an agent node that names an agent the palette does
+# not offer (WFC-2, WFC-5). The maker sees them, and the repair round sends
+# them back. ``copilot.RETIRED_AGENT_MESSAGE`` stays a name for its readers.
 
 COPILOT_SYSTEM_PROMPT = branded("""\
 You are the Workflow Copilot for Metorite's visual workflow editor. The
@@ -103,7 +113,9 @@ Graph rules (a validator enforces them — violations bounce back to you):
 - A new agent node always sets "agent": "orchestrator" (Ask Mira). No other
   agent is offered. An agent node of the current graph that names another
   agent stays exactly as it is (same id, same agent) unless the maker asks
-  to remove or replace it.
+  to remove or replace it. When the validator says that Metorite retired
+  the assistant of a node, that node cannot be saved: say so in the reply,
+  and change the node only when the maker asks for it.
 - Only use tool actions from the provided list — never invent.
 - Any tool action marked "write": true MUST have an approval node somewhere
   upstream of it (the validator rejects the graph otherwise).
@@ -414,27 +426,34 @@ def retired_agent_issues(
     graph: dict[str, Any],
     current_graph: dict[str, Any] | None,
     known_agents: set[str] | None,
+    retired_agents: Collection[str] | None = None,
 ) -> list[GraphIssue]:
     """A NEW agent node must name the offered agent, Ask Mira (WFC-2).
 
-    The member cannot pick a specialist from the palette, so the Copilot may
-    not add one. An agent node that the graph under edit already holds, with
-    the same id and the same agent, stays as it is. So a Copilot turn on an
-    old graph never fails on a step that the member did not touch, and the
-    validation of a stored graph does not change (R6 expand). A name that no
-    registry holds is the validator's ``unknown_agent``, so it gets no second
-    issue here.
+    The member cannot pick a specialist or an agent of the org from the
+    palette, so the Copilot may not add one. An agent node that the graph
+    under edit already holds, with the same id and the same agent of the org,
+    stays as it is: a workflow accepts the org's own agents, and does not
+    offer them (WFC-5).
+
+    A retired assistant has NO such keep (WFC-5): the Save, publish and the
+    run refuse it. The validator gives it ``retired_agent`` when the caller
+    passes ``retired_agents``, so it gets no second issue here. A name that no
+    registry holds is the validator's ``unknown_agent``, so it gets no issue
+    here either.
     """
     from gateway.routes.workflows.catalog import OFFERED_AGENTS
 
     kept = _agent_refs(current_graph)
     issues: list[GraphIssue] = []
     for node_id, name in sorted(_agent_refs(graph)):
-        if name in OFFERED_AGENTS or (node_id, name) in kept:
+        if name in OFFERED_AGENTS or is_retired_agent(name, retired_agents):
+            continue
+        if (node_id, name) in kept:
             continue
         if known_agents and name not in known_agents:
             continue
-        issues.append(GraphIssue("retired_agent", RETIRED_AGENT_MESSAGE, node_id))
+        issues.append(GraphIssue(RETIRED_AGENT_CODE, RETIRED_AGENT_MESSAGE, node_id))
     return issues
 
 
@@ -451,8 +470,9 @@ async def _apply_round(
     Adds ``_problems`` (repairable — sent back to the model) and ``_issues``
     (residual validator findings, shown to the maker) onto *result*; returns
     the name→id map of modules created this round. ``current_graph`` is the
-    stored graph under edit: an agent node it already holds may keep a
-    retired agent, and a new one may not (``retired_agent_issues``).
+    stored graph under edit: an agent node it already holds may keep an
+    agent of the org, and a new one may not (``retired_agent_issues``). A
+    retired assistant gets ``retired_agent`` stored or new (WFC-5).
     """
     problems: list[str] = []
     created: dict[str, str] = {}
@@ -490,21 +510,26 @@ async def _apply_round(
                 f"module node references unknown module '{n}' — define it in new_modules"
                 for n in unresolved
             )
-            from gateway.routes.workflows.catalog import known_agent_names
+            from gateway.routes.workflows.catalog import (
+                known_agent_names,
+                retired_agent_names,
+            )
             from gateway.routes.workflows.tools import (
                 destructive_action_names,
                 tool_arg_schemas,
             )
 
             known_agents = known_agent_names() or None
+            retired = retired_agent_names()
             issues = validate_graph(
                 graph,
                 known_modules=set(name_to_id.values()),
                 known_agents=known_agents,
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
+                retired_agents=retired,
             )
-            issues += retired_agent_issues(graph, current_graph, known_agents)
+            issues += retired_agent_issues(graph, current_graph, known_agents, retired)
             problems.extend(
                 f"{i.code}: {i.message}" + (f" (node {i.node_id})" if i.node_id else "")
                 for i in issues
