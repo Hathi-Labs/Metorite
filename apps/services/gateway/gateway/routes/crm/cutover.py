@@ -1285,7 +1285,10 @@ async def own_cutover_fields(db: Any, org: str) -> int:
     result = await db.execute(text(
         "UPDATE crm_field_defs SET source = 'metorite', updated_at = now() "
         "WHERE organization_id = CAST(:o AS uuid) "
-        "AND source IS DISTINCT FROM 'metorite'"), {"o": org})
+        "AND source IS DISTINCT FROM 'metorite' "
+        # MIR-1b: a field of the Salesforce mirror is not the CRM's. It keeps
+        # its source, as the field count of the preview (_FIELDS_SQL) does.
+        "AND source IS DISTINCT FROM 'salesforce'"), {"o": org})
     return int(getattr(result, "rowcount", 0) or 0)
 
 

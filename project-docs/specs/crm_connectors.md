@@ -255,6 +255,13 @@ It removes a row that two full walks missed, with the guards of
   gives (D12).
 - **No CRM screen and no CRM tool shows a Salesforce row** until MIR-3 and MIR-4
   open a read with that grant. A fence proves it.
+- Each CRM read of `crm_module_records` by module or by org leaves out
+  `ext_source = 'salesforce'`. Each CRM read of `crm_field_defs` by entity
+  leaves out `source = 'salesforce'`. So a Zoho module that takes the name
+  `SF_<ObjectName>` after the copy shows no Salesforce row or field. The
+  reads are in `routes/crm/modules.py`, `field_sql.py`, `catalogue.py`,
+  `fields.py`, `field_studio.py`, `export.py` and `crm_sync/fill.py`. A read
+  that names `ext_source = 'zoho'` or a core entity needs no filter.
 - MIR-4 calls `routes/api_connections.granted(has, "salesforce", row)` and does
   not derive the grant again.
 - Each text of a record is untrusted data. A reader frames it, and it never
@@ -285,13 +292,21 @@ filter.** MIR-1b changes each one:
 
 | Path | Today | After MIR-1b |
 |---|---|---|
-| The CRM start over, `reset_crm_from_admin` (`routes/crm/core.py`) | Deletes every row of the module, field and cursor tables | It deletes the Salesforce copy too. It answers 409 while a Salesforce run is active |
+| The CRM start over, `reset_crm_from_admin` (`routes/crm/core.py`) | Deletes every row of the module, field and cursor tables | It deletes the Salesforce copy too. It answers 409 while a Salesforce run is active. Its answer and its audit line name the Salesforce rows that went under the key `salesforce_records`, apart from `module_records`. The dialog shows no new line. It keeps `salesforce:budget`, so a start over gives no API call back |
 | The `crm_has_records` check (`routes/crm/settings.py`) | Any module record counts | A Salesforce row does not count |
 | The setup change to no mode, `_reset_setup` (`routes/crm/settings.py`, `_RESET_DELETES`) | Deletes module records and cursors by org, with no typed confirm | It keeps each Salesforce row and each `salesforce:` cursor key |
 | The cutover module list (`routes/crm/cutover.py` `_RECORD_MODULES_SQL`) | Reads the modules of every source | Reads Zoho modules only |
 | The CRM ZIP export (`routes/crm/export.py` `ZIP_ENTITIES`) | Streams every `crm_module_records` row of the org to an admin with no Salesforce grant | It leaves out `ext_source = 'salesforce'` |
 | The cutover module count (`routes/crm/cutover.py` `_MODULE_SQL`) | Counts each row that is not Zoho as native | It counts Zoho and native only, with no Salesforce row |
 | The cutover field count (`routes/crm/cutover.py` `_FIELDS_SQL`) | Counts each field definition that is not Zoho as native | It counts Zoho and native only, with no Salesforce row |
+
+The review of MIR-1b found three more paths, and MIR-1b changes them too:
+
+| Path | Today | After MIR-1b |
+|---|---|---|
+| The CRM counts, `core.count_records` (the setup hub, the start-over dialog, the switch) | Counts every row of `crm_module_records` as "Other Zoho records" | It counts no Salesforce row |
+| The field step of the switch, `cutover.own_cutover_fields` | Makes each field that is not `metorite` a Metorite field | It keeps the source of each Salesforce field |
+| The module reads of §4.7 | Read a module by its name only | They leave out each Salesforce row and field |
 
 ## 5. Shape fitting (MIR-2 builds step 1, steps 2 to 5 are PLANNED in MIR-3)
 

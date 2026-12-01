@@ -3831,12 +3831,42 @@ RESET_KEEPS: tuple[str, ...] = (
 )
 
 
+#: MIR-1b (``crm_connectors.md`` §4.8): the counts of the CRM leave out each
+#: row of the Salesforce mirror. The setup hub, the start-over dialog and the
+#: switch show the CRM's own records, and an admin of the CRM may hold no
+#: grant of the Salesforce connection (§4.7). The literal matches
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+_COUNT_KEEP: dict[str, str] = {
+    "crm_module_records": "ext_source IS DISTINCT FROM 'salesforce'",
+}
+
+#: The key of the start-over answer that names the Salesforce rows it
+#: deleted. Present only when the org held some.
+SALESFORCE_REMOVED_KEY = "salesforce_records"
+
+#: The rows that the start over keeps in a table it empties. The 24-hour
+#: spend of the Salesforce mirror stays, so a start over gives no API call
+#: back to the Salesforce org (``crm_connectors.md`` §4.8).
+RESET_KEEP_ROWS: dict[str, str] = {
+    "crm_sync_cursors": "module <> 'salesforce:budget'",
+}
+
+_SALESFORCE_COUNT_SQL = (
+    "SELECT count(*) FROM crm_module_records "
+    "WHERE organization_id = CAST(:o AS uuid) AND ext_source = 'salesforce'"
+)
+
+
 async def count_records(db: Any, organization_id: str) -> dict[str, int]:
-    """The records of the org, by key of :data:`RECORD_COUNT_TABLES`."""
+    """The records of the org, by key of :data:`RECORD_COUNT_TABLES`. A row of
+    the Salesforce mirror is not a record of the CRM (:data:`_COUNT_KEEP`)."""
     counts: dict[str, int] = {}
     for key, table in RECORD_COUNT_TABLES:
+        keep = _COUNT_KEEP.get(table)
         counts[key] = int((await db.execute(
-            text(f"SELECT count(*) FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
+            text(f"SELECT count(*) FROM {table} WHERE organization_id = CAST(:o AS uuid)"
+                 + (f" AND {keep}" if keep else "")),
             {"o": str(organization_id)},
         )).scalar() or 0)
     return counts
@@ -3855,13 +3885,24 @@ async def reset_crm_from_admin(db: Any, organization_id: str) -> dict[str, int]:
     The caller owns the transaction (one ``tenant_session``) and holds the
     ``crm_settings`` row ``FOR UPDATE``. Each statement also names the
     organization, so a session with row level security off still deletes one
-    organization. It keeps :data:`RESET_KEEPS`.
+    organization. It keeps :data:`RESET_KEEPS`, and the rows of
+    :data:`RESET_KEEP_ROWS`.
+
+    MIR-1b: it deletes the Salesforce copy too. The counts name those rows
+    under :data:`SALESFORCE_REMOVED_KEY`, apart from ``module_records``, so
+    the answer names each row it destroyed.
     """
     org = str(organization_id)
     counts = await count_records(db, org)
+    salesforce = int((await db.execute(
+        text(_SALESFORCE_COUNT_SQL), {"o": org})).scalar() or 0)
+    if salesforce:
+        counts[SALESFORCE_REMOVED_KEY] = salesforce
     for table in RESET_TABLES:
+        keep = RESET_KEEP_ROWS.get(table)
         await db.execute(
-            text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
+            text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"
+                 + (f" AND {keep}" if keep else "")),
             {"o": org},
         )
     return counts
