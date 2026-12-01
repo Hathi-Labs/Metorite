@@ -3740,7 +3740,10 @@ The budget counts the schemas and the rules blocks of the packs and the found to
 #### 11.5.3 Several packs in one call
 
 - `load_skill_tools` takes `packs`, a list of 1 to 6 slugs. The old `pack` argument still loads one pack, so stored calls stay valid.
-- One `_admit` pass checks the set: the budget, the MCP rule (`_beside_mcp`) and the build. It makes room once and calls `add_tools` once. One answer carries each rules block.
+- One pass admits the set, in the order of the model, on a copy of the live list. So the 128 guard, the pack count and the MCP rule (`_beside_mcp`) see the earlier packs of the set. A pack of the set never leaves for another pack of the set.
+- The subset that fits loads. A pack that does not fit gets its refusal text as today, and the others still load. Then the call makes room once and calls `add_tools` once. One answer carries the text of each pack, then each refusal, then the room line. Each text is for the model only.
+- When `add_tools` fails, nothing of the set loads, and the record of the run is undone. This is the only case where all or nothing applies.
+- The token budget binds here after STL-2, not before.
 - So two packs cost one cache miss, not two. Layer (a) already loads several packs at the start of a turn, and the budget lets it keep them.
 
 #### 11.5.4 Swap in the middle of a turn
@@ -3900,7 +3903,14 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 - **Fences.** `test_seamless_index.py::test_index_is_stable`, `::test_index_under_2000_tokens` (by `count_message_tokens`), `::test_index_holds_pack_without_account`, `::test_flag_off_description_unchanged` and `::test_no_sign_in_text_in_index`. The STL-1 fences stay green.
 - **Verify.** `timeout 900 uv run pytest tests/unit/test_seamless_index.py tests/unit/test_seamless_tools.py tests/unit/test_load_skill_tools.py tests/unit/test_pack_room.py tests/unit/test_tool_packs_choice.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
-**STL-5.** Files: `tool_packs.py` (`LoadSkillTools`). Done when: one call loads two packs with one `add_tools`. Fence: `test_load_skill_tools.py::test_two_packs_one_add`.
+**STL-5 (task 4684).** STD. It stacks on STL-3 (PR 3303), and it does not need STL-2.
+- **The call.** With the flag on, the tool is `load_skill_tools(pack="", packs=None)`. The call merges `pack` first, then `packs`. It lowercases, strips and removes repeats, and it keeps at most 6 slugs. A slug past 6 gets one model-only line. An empty set gets `LOAD_UNKNOWN`. A stored call with `pack` alone runs as a set of one.
+- **Flag off.** `load_tool(..., multi=False)` keeps the function, the schema (`pack` required, no `packs`) and `_LOAD_DESCRIPTION` of today. `LoadSkillTools` takes `multi` from `seamless_on` of the bound org (R5). With `multi` on, a second description, `_LOAD_DESCRIPTION_MANY`, applies.
+- **Files.** `packages/acb_skills/acb_skills/tool_packs.py`: `load_tool`, `LoadSkillTools.__init__`, `LoadSkillTools._load`, `_pack_arguments` (new), `PackRun.unadd` (new) and `_LOAD_DESCRIPTION_MANY` (new). `apps/services/orchestrator/orchestrator/_tool_injection.py`: `_offer_pack_loader` only. Tests: `tests/unit/test_load_skill_tools.py` and `tests/unit/test_seamless_tools.py`.
+- **Not in STL-5.** No budget (STL-2). No swap order (STL-4). No unknown-name path (STL-6). No change to layer (a) or to `find_tools`.
+- **Done when.** One call with two packs loads both with one `add_tools`. A partial fit loads the subset that fits and answers the refusal of the rest. A call with `pack` alone does not change. With the flag off, the description, the schema and the refusals are the same bytes as today.
+- **Fences.** In `test_load_skill_tools.py`: `::test_two_packs_one_add`, `::test_old_pack_argument_still_loads_one`, `::test_partial_fit_loads_the_subset`, `::test_set_never_moves_its_own_pack`, `::test_one_make_room_for_the_set`, `::test_mcp_rule_binds_each_pack_of_the_set`, `::test_add_tools_error_loads_none_and_undoes_the_record`, `::test_set_capped_at_six`, `::test_flag_off_schema_and_description_unchanged` and `::test_texts_hold_no_tool_talk_for_the_member`.
+- **Verify.** `timeout 900 uv run pytest tests/unit/test_load_skill_tools.py tests/unit/test_seamless_tools.py tests/unit/test_seamless_index.py tests/unit/test_pack_room.py tests/unit/test_exact_tool_count.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-4.** Files: `tool_packs.py` (`spare`, `_room_for`, `_make_room`). Done when: orders 4 and 5 hold, a pack with a call in flight never leaves, and the live arm shows that each vendor of the chains accepts a run that swapped a pack out after its call. Fences: `test_pack_room.py::test_returned_surface_pack_leaves`, `::test_in_flight_pack_stays` and `::test_swap_limit`.
 
