@@ -978,3 +978,197 @@ def test_a_lane_start_runs_in_the_lanes_slice_when_the_box_names_one(monkeypatch
     assert argv[6:] == ["--", "claude", "--bg", "-n", "lane-a"]
     monkeypatch.delenv("KEEPER_LANE_SLICE")
     assert lk.in_lane_slice(["claude", "--bg"]) == ["claude", "--bg"]
+
+
+# --- LANE-LIFE-1 (task 4629): the classifier and state.tsv ---------------------
+# docs/home_box.md §3.11.3. Small synthetic tails, with no real transcript text.
+
+
+def _post(on, until_minutes=None, at=NOW - 600, name="mcp__metorite__post_agent_activity"):
+    waiting = {"on": on}
+    if until_minutes is not None:
+        waiting["until_minutes"] = until_minutes
+    return {
+        "type": "assistant",
+        "timestamp": _ts(at),
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "tw", "name": name, "input": {"waiting": waiting}}],
+        },
+    }
+
+
+def _facts(lk, tail, **kw):
+    kw.setdefault("session", {"sessionId": "s-1", "state": "done", "status": "idle"})
+    kw.setdefault("age", 300.0)
+    kw.setdefault("alive", True)
+    return lk.LaneFacts(lane="lane-a", tail=tail, **kw)
+
+
+# The five fixture transcripts of the fence, and a sign-out tail.
+WORKING = _tail(_prompt(), _tool_use("Bash"))
+WAIT_CI = _tail(_prompt(), _said(), _post("ci"), *END)
+WAIT_MEMBER = _tail(_prompt(), _tool_use("mcp__metorite__ask_on_task"), _said(), *END)
+FREE = _tail(_prompt(), _said(), *END, *BOOKKEEPING)
+DEAD = _tail(_prompt(), _tool_use("Bash"))  # no end record, and the test says no process
+
+
+def test_life_classifier_on_the_five_fixture_transcripts():
+    lk = _load()
+    st = lk.classify(_facts(lk, WORKING), NOW)
+    assert (st.state, st.session) == ("working", "s-1")
+    st = lk.classify(_facts(lk, WAIT_CI), NOW)
+    assert (st.state, st.on, st.until) == ("waiting", "ci", NOW - 600 + 7200)
+    assert "checks not read" in st.evidence and "runs: not read" in st.evidence
+    st = lk.classify(_facts(lk, WAIT_MEMBER), NOW)
+    assert (st.state, st.on, st.until) == ("waiting", "member", None)
+    st = lk.classify(_facts(lk, FREE), NOW)
+    assert (st.state, st.on) == ("free", "")
+    st = lk.classify(_facts(lk, DEAD, alive=False), NOW)
+    assert st.state == "dead" and "memory" in st.evidence
+
+
+def test_life_a_signout_lane_is_waiting_and_never_dead():
+    lk = _load()
+    tail = _tail(_prompt(), SIGNOUT_CLAUDE, *BOOKKEEPING)
+    for alive in (True, False, None):
+        for wakes in (0, 5):
+            st = lk.classify(_facts(lk, tail, alive=alive, empty_wakes=wakes, age=9e5), NOW)
+            assert (st.state, st.on, st.until) == ("waiting", "signout", None)
+    mcp = _tool_result('MCP server "metorite" needs authentication', True)
+    st = lk.classify(_facts(lk, _tail(_prompt(), _tool_use(), mcp, _said(), *END), alive=False), NOW)
+    assert (st.state, st.on) == ("waiting", "signout")
+
+
+def test_life_busy_child_usage_network_and_no_session():
+    lk = _load()
+    assert lk.classify(_facts(lk, FREE, busy=True), NOW).state == "working"
+    # A bash -c child with a fresh transcript works. With an old one it does not.
+    assert lk.classify(_facts(lk, FREE, child=True, age=600.0), NOW).state == "working"
+    assert lk.classify(_facts(lk, FREE, child=True, age=3600.0), NOW).state == "free"
+    st = lk.classify(_facts(lk, _tail(_prompt(), USAGE_WEEKLY), age=60.0), NOW)
+    assert (st.state, st.on, st.until) == ("waiting", "usage", WEEKLY_RESET + 120)
+    st = lk.classify(_facts(lk, _tail(_prompt(), NETWORK_LOST), age=60.0, net_step=1), NOW)
+    assert (st.state, st.on, st.until) == ("waiting", "network", NOW - 60 + 300)
+    st = lk.classify(lk.LaneFacts(lane="lane-z"), NOW)
+    assert (st.state, st.session) == ("free", "")
+
+
+def test_life_the_deadlines_of_each_wait():
+    lk = _load()
+    # ci: 120 minutes, then 30 minutes at most twice while checks are pending, then dead.
+    at = NOW - 7200 - 60
+    tail = _tail(_prompt(), _post("ci", at=at), *END)
+    st = lk.classify(_facts(lk, tail, ci="pending"), NOW)
+    assert (st.state, st.until) == ("waiting", at + 7200 + 1800)
+    st = lk.classify(_facts(lk, tail, ci="green"), NOW)
+    assert st.state == "waiting" and "wake due" in st.evidence
+    late = _tail(_prompt(), _post("ci", at=NOW - 7200 - 3600 - 1), *END)
+    assert lk.classify(_facts(lk, late, ci="pending"), NOW).state == "dead"
+    # Checks not read are not pending: the lane is never dead on them.
+    st = lk.classify(_facts(lk, late, ci=None), NOW)
+    assert st.state == "waiting" and "checks not read, wake due" in st.evidence
+    # agent: until_minutes plus 10. One wake that changed nothing: dead.
+    tail = _tail(_prompt(), _post("agent", 30, at=NOW - 30 * 60), *END)
+    st = lk.classify(_facts(lk, tail), NOW)
+    assert (st.state, st.on, st.until) == ("waiting", "agent", NOW + 600)
+    st = lk.classify(_facts(lk, tail), NOW + 601)
+    assert st.state == "waiting" and "wake due" in st.evidence
+    assert lk.classify(_facts(lk, tail, empty_wakes=1), NOW + 601).state == "dead"
+    # Two wakes in a row that changed nothing: dead.
+    assert lk.classify(_facts(lk, FREE, empty_wakes=2), NOW).state == "dead"
+    # A waiting post of an earlier turn does not count.
+    old = _tail(_prompt(), _post("ci"), *END, _prompt(), _said(), *END)
+    assert lk.classify(_facts(lk, old), NOW).state == "free"
+
+
+def test_life_open_runs_from_an_injected_reader():
+    lk = _load()
+    runs = lk.Runs(tasks=("4629",), prs=("3300",), questions=0)
+    st = lk.classify(_facts(lk, FREE, runs=runs), NOW)
+    assert st.state == "waiting" and st.tasks == ("4629",) and st.prs == ("3300",)
+    st = lk.classify(_facts(lk, FREE, runs=lk.Runs()), NOW)
+    assert st.state == "free" and "open runs 0" in st.evidence
+
+
+def _sessions(home):
+    _write(home, "s-w", [_prompt(), _tool_use("Bash")], 60)
+    _write(home, "s-f", [_prompt(), _said(), *END], 60)
+    return json.dumps([_agent("lane-a", "s-w", "working", status="busy"), _agent("lane-b", "s-f", "done")])
+
+
+def test_life_mode_off_writes_no_state_file(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run([]))
+    monkeypatch.delenv("KEEPER_LIFE_MODE", raising=False)
+    agents = _sessions(home)
+    mod.run_pass(agents, now=NOW)
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "nonsense")
+    mod.run_pass(agents, now=NOW + 1)
+    assert not (home / "lanes" / "state.tsv").exists()
+    assert " life " not in _log(home)
+
+
+def test_life_mode_dry_writes_state_tsv_and_logs_each_change_with_no_act(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b", "lane-c")
+    calls = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    monkeypatch.setattr(mod.socket, "gethostname", lambda: "box-1")
+    monkeypatch.setattr(mod, "has_shell_child", lambda pid: False)
+    agents = _sessions(home)
+    monkeypatch.delenv("KEEPER_LIFE_MODE", raising=False)
+    mod.run_pass(agents, now=NOW)
+    off_calls = list(calls)
+    calls.clear()
+    (home / "lanes" / "keeper-state.json").unlink()
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "dry")
+    mod.run_pass(agents, now=NOW)
+    assert calls == off_calls  # dry acts on nothing that mode off does not
+    lines = (home / "lanes" / "state.tsv").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "# machine=box-1 updated=" + mod._iso(NOW)
+    rows = [ln.split("\t") for ln in lines[1:]]
+    assert [len(r) for r in rows] == [9, 9, 9]
+    assert [(r[0], r[1]) for r in rows] == [("lane-a", "working"), ("lane-b", "free"), ("lane-c", "free")]
+    a = rows[0]
+    assert a[2:4] == ["-", "-"] and a[4] == mod._iso(NOW) and a[5] == "s-w" and a[6:8] == ["-", "-"]
+    assert not (home / "lanes" / "state.tmp").exists()
+    log1 = _log(home)
+    assert log1.count(" life ") == 3 and "life lane-a - -> working/-" in log1
+    # The same states later: the since stays, and no new log line.
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "on")  # "on" runs as dry in this slice
+    mod.run_pass(agents, now=NOW + 600)
+    again = (home / "lanes" / "state.tsv").read_text(encoding="utf-8").splitlines()
+    assert again[0].endswith(mod._iso(NOW + 600)) and again[1].split("\t")[4] == mod._iso(NOW)
+    assert _log(home).count(" life ") == 3
+
+
+def test_life_orch_watch_uses_the_one_idle_function(monkeypatch, tmp_path):
+    lk = _load()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    spec = importlib.util.spec_from_file_location("orch_watch", SCRIPT.parent / "orch_watch.py")
+    ow = importlib.util.module_from_spec(spec)
+    sys.modules["orch_watch"] = ow
+    spec.loader.exec_module(ow)
+    assert ow.idle_state is lk.idle_state and ow.has_shell_child is lk.has_shell_child
+    # No second copy of the bash -c child rule in orch_watch.py.
+    assert '"bash -c"' not in (SCRIPT.parent / "orch_watch.py").read_text(encoding="utf-8")
+    seen = []
+
+    def spy(last, child):
+        seen.append(last)
+        return lk.idle_state(last, child)
+
+    monkeypatch.setattr(ow, "idle_state", spy)
+    d = tmp_path / ".claude" / "projects" / "-p"
+    d.mkdir(parents=True)
+    (d / "s-a.jsonl").write_text(json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n", encoding="utf-8")
+    os.utime(d / "s-a.jsonl", (NOW - 3600, NOW - 3600))
+    monkeypatch.setattr(ow, "PROJECTS", tmp_path / ".claude" / "projects")
+    out = ow.idle_conditions([_agent("lane-a", "s-a", "done")], {"lane-a"}, set(), NOW, lambda pid: False)
+    assert seen == ["turn_duration"] and "idle:lane-a" in out
+    # The rule itself: a child wakes an ended turn, and no end record is active.
+    assert lk.idle_state("turn_duration", lambda: True) == "waiting"
+    assert lk.idle_state("stop_hook_summary", lambda: False) == "idle"
+    assert lk.idle_state("assistant", lambda: 1 / 0) == "active"  # the child is not read

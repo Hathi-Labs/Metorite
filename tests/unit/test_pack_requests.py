@@ -437,6 +437,14 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_set_copilot_instructions": ("replace my copilot instructions with: be brief",),
     "notes_add_glossary_term": ("add Metorite to my notes glossary",),
     "notes_delete_glossary_term": ("remove a term from my transcript glossary",),
+    # -- notes: seven writes of one meeting of the member (task 4345) --
+    "notes_update_meeting": ("rename my meeting notes of the sales sync to Pilot review",),
+    "notes_set_meeting_note": ("replace my edited meeting notes of the sales sync",),
+    "notes_set_meeting_scratch": ("save my rough notes for the meeting transcript",),
+    "notes_set_meeting_brief": ("set the meeting brief of the board review",),
+    "notes_set_meeting_agenda": ("replace the meeting agenda of the board review",),
+    "notes_set_meeting_attendees": ("add Dev to the meeting attendees of the sales sync",),
+    "notes_name_meeting_speakers": ("name the speakers of the meeting transcript",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
