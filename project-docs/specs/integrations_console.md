@@ -6,6 +6,9 @@
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
+> 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660), dark behind
+> `LINK_CONNECTOR_ORGS`. The agent edge serves the link door of a local
+> connector: poll, reply and revoke (§3.8.5). LNK-3b and LNK-3c are open.
 > 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
 > 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
 > one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
@@ -1147,6 +1150,23 @@ The pairing start and the pairing poll use the same door, because they come befo
 
 **LNK-Q7 (§10): the safe default.** The owner has not answered LNK-Q7. The audit builds the refusal: a run with no verified member gets no `link` tool (rule c, LNK-3b).
 
+**Built (LNK-3a, 2026-12-01): the door.** `acb_auth/connector_link.py` and `agent_edge/connector_link.py` hold it. The build changed five details of the decisions, and it left one point open.
+
+| Point | What the build does | Why |
+|---|---|---|
+| D2 | `acb_auth/connector_link.py` also holds the Redis acts: `enqueue`, `look`, `claim`, `answer`, `take_reply`, `note_health` and `first_use_this_hour`. Each act takes the org and the connection, and binds the org itself | Edge rule 17 lets one edge module reach Redis, `idempotency.py`. With the acts in `acb_auth`, the edge module names no Redis client |
+| D7 | The cap of 1 MiB applies to the `body` of a reply after the JSON decode. The raw read of a reply takes 2 MiB and 64 KiB at most. Above that, the door answers 413 before the read ends | The body travels as a JSON string, and the escape of each quote makes it longer. So a raw cap of 1 MiB can refuse an answer that is under the cap of the program |
+| D11 | A missing or badly shaped bearer gets 401 `invalid_token`, so the program keeps its credential. A well-formed credential that the lookup refuses gets 401 `revoked`. While `LINK_CONNECTOR_ORGS` is empty, the three routes answer 404, as the pairing routes do | A Disconnect deletes the credential row, so a deleted credential and an unknown one look the same. Both are gone |
+| §3.8.6 | The door looks the credential up again when a read finds a waiting entry, before it takes the entry. It also looks it up at the end of an empty hold. So a poll reads the database twice at most | A lookup in each step of 250 ms costs too much. A revoke during the hold still gets 401, and the entry stays for the next poll |
+| The revoke | `POST /connectors/link/revoke` calls `revoke_link_credential` with the reason `program`. It reads no body | §3.8.5 lists it, and the program calls it for rule j |
+
+**Open (LNK-3a build): the row write of D9.** The door writes the health key, and it logs `connector_link.state` on a change of the Tally state. It does not write `last_sync_at` or `last_error` yet, for two reasons:
+
+1. `tests/unit/test_crm_connection_scan.py` lets only `connections/store.py` write `integration_connections`, and LNK-2 pinned the one other use to a plain SELECT. The edge cannot import the store. A write from `acb_auth` needs a second pinned widening of that fence.
+2. §3.8.6 implies that the first poll moves the stored status from `needs_reconnect` to `connected`, and that a program revoke moves it back. The audit does not record that status write.
+
+The orchestrator decides both points with the owner. LNK-3b or a follow-up slice then builds the write.
+
 #### 3.8.6 Health and revoke
 
 The door writes the last poll time and the Tally state to a tenant Redis key on each poll. It writes the registry row (`last_sync_at`, `last_error`) only when the state changes. The read model reads the key, and a missing key reads as "no poll". This section adds no status string. The status check allows four values: the three of migration 245 (`245_integration_connections.sql:61-63`) and `needs_reset`, which migration 252 added.
@@ -1252,6 +1272,7 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | (b) The start limit has no global ceiling (LNK-2 review) | A slice before a public launch | The limit counts 10 an hour for each IPv4 address or IPv6 /64. A sender with a large IPv6 prefix can grow `connector_pairing` between two sweeps, and no alert fires. Add a global ceiling of starts an hour, with an alert |
 | (c) A re-pair near the 10-minute end (LNK-2 review) | LNK-3 or LNK-4 | An approve revokes the old credential at once. When the program then polls after the record expires, it gets `expired_token`, and the connector stays unpaired until a new pairing. Revoke at the claim only, or show the admin the state |
 | (d) An access rule in an org off `INTEGRATION_ACCESS_ORGS` (LNK-2 review) | LNK-4, with the owner | An approve with `chosen` or `admins` writes a rule, and the resolver applies it whatever the flag says. An org off that flag has no console control to change the rule. Offer only `everyone` there, or turn the flag on with `LINK_CONNECTOR_ORGS` |
+| (e) The row write of D9, and the status of a `link` row after the first poll (LNK-3a build) | The orchestrator, with the owner | §3.8.5 "Open (LNK-3a build)". A second pinned write in `acb_auth`, with its own fence, or the read model reads the health key only |
 
 #### 3.8.13 The program on the customer's machine (owner, 2026-11-18)
 
@@ -1821,7 +1842,7 @@ The board numbers the slices: LNK-1 is task 3658, the `link` row and its writer.
 | **LNK-0** | 3653 | This section, §3.8, the questions LNK-Q1 to LNK-Q9 and the INDEX row. Docs only | The owner approves §3.8 on task 3653 and answers LNK-Q1 and LNK-Q7 | `test_index_completeness.py`, `test_doc_names_resolve.py` (existing) | LOW | None |
 | **LNK-1** | 3658 | ✅ **MERGED (2026-11-30, `07ddae694`).** The `link` row and its one writer: the store writer `mcp.save_link`, the name lock, the 409 of a URL register over a `link` row and the fence `test_connector_link_shape.py` | A URL register over a `link` row answers 409. A `link` row never reaches a URL client | `test_connector_link_shape.py` | HIGH: the registry | LNK-0 |
 | **LNK-2** | 3659 | 🔨 **BUILT (2026-12-01), dark.** Pairing (§3.8.4): start and poll on the edge, lookup and approve in the console routes, the pending record and the credential table (migration 582), the codes, the rate limits, the lockout and the pause. The mint, the lookup and the revoke of the credential. The only caller of `mcp.save_link`. Disconnect and a delete end the credential, and `mcp.remove` takes the old row before the registry row. The flag `LINK_CONNECTOR_ORGS` | A pairing that an admin of org A approves writes a row in A only. The start names no org. Five wrong codes lock the form. The credential shows once. A different domain shows the warning. A link credential opens no other door | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_shape.py` | HIGH: identity, a credential and a migration | LNK-1 |
-| **LNK-3** | 3660 | The door (§3.8.5, §3.8.6) and the client branch (§3.8.3). The door: poll, reply and revoke, with `lookup_link_credential`, the queue keys, the health key, the row write on a change of state, and the audit of the door, the queue primitive and the capacity (§3.8.5). The client branch: the one client function, the link transport, the transport lists, the row filters and the Studio client. Rules b, c, d and g, with the check of rule g that the audit picks (§3.8.8) | A credential of org A cannot take or answer a request of org B. A revoked credential gets 401 at its next poll. The door drops a reply after its deadline. The audit records the measures and the seven facts of §3.8.5. A member asks the chat, and a tool call goes through the link to a test program and back inside 30 seconds. A run with no member gets no `link` tool. A later joiner gets no tool of an "Only these people" row. A link answer reaches the model framed, and the session is marked | `test_connector_link_r8.py`, `test_connector_link_door.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_link_access_r8.py` | HIGH: a credential, the tenant boundary, a concurrency path, three services and the untrusted frame | LNK-2 |
+| **LNK-3** | 3660 | 🔨 **LNK-3a BUILT (2026-12-01), dark:** the door, with `test_connector_link_door.py` and `test_connector_link_r8.py`. LNK-3b (the client branch) and LNK-3c (rules d and g) are open. The door (§3.8.5, §3.8.6) and the client branch (§3.8.3). The door: poll, reply and revoke, with `lookup_link_credential`, the queue keys, the health key, the row write on a change of state, and the audit of the door, the queue primitive and the capacity (§3.8.5). The client branch: the one client function, the link transport, the transport lists, the row filters and the Studio client. Rules b, c, d and g, with the check of rule g that the audit picks (§3.8.8) | A credential of org A cannot take or answer a request of org B. A revoked credential gets 401 at its next poll. The door drops a reply after its deadline. The audit records the measures and the seven facts of §3.8.5. A member asks the chat, and a tool call goes through the link to a test program and back inside 30 seconds. A run with no member gets no `link` tool. A later joiner gets no tool of an "Only these people" row. A link answer reaches the model framed, and the session is marked | `test_connector_link_r8.py`, `test_connector_link_door.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_link_access_r8.py` | HIGH: a credential, the tenant boundary, a concurrency path, three services and the untrusted frame | LNK-2 |
 | **LNK-4** | 3661 | The console (§3.8.6, §3.8.8): "Pair a local connector" in the Add menu, the code form, and the approval screen with the machine, the domain warning, who may use it and the data notice. The row states and Disconnect | Visual review passes in four contexts. The owner sees the preview and approves it | A vitest under `src/app/integrations` | STANDARD: UI, with an owner preview | LNK-2 and LNK-3. The owner's answer to LNK-Q2 |
 | **LNK-5** | 3662 | Distribution: the signed installer, the update file and its signature check, and the address where Metorite serves them | A clean Windows 11 machine installs the program with no SmartScreen block. The program refuses an update with a bad signature | The tests of the program | STANDARD. Owner gate: the code-signing certificate (LNK-Q3). It gates the general release, not the rung 2 demo | LNK-0, LNK-Q3, LNK-Q4 |
 | **TLY-1** | 3656 | Rung 1: the Tally program in address mode, through our tunnel, with read tools only. No Metorite code | The owner sees the demo of task 3655. The rung 1 tests of the build brief pass | The tests of the program | STANDARD | None |
@@ -1928,6 +1949,20 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 
 No R8 suite may skip.
 
+**Verify LNK-3a (§3.8.5).** No R8 suite may skip. `LINK_R8_REDIS_URL` names a private Redis 7. Without it, the class `TestTheClaimOnARealRedis` skips, and the rest of the R8 file runs on a fake under the real tenant wrapper.
+
+```bash
+export METORITE_SCRATCH_SLOT=<a free slot>
+eval "$(bash scripts/dev_db.sh --export)"
+docker run -d --rm --name lnk3-r8-redis -p 127.0.0.1:16407:6379 redis:7-alpine
+LINK_R8_REDIS_URL=redis://127.0.0.1:16407/0 timeout 1200 uv run pytest \
+  tests/unit/test_connector_link_door.py tests/unit/test_connector_link_r8.py \
+  tests/unit/test_connector_pairing.py tests/unit/test_connector_pairing_r8.py \
+  tests/unit/test_tenant_redis.py tests/unit/test_crm_connection_scan.py \
+  tests/unit/test_db_engine_seam.py tests/unit/test_tenant_coverage.py -v -rs
+uv run ruff check packages/acb_auth apps/services/agent_edge
+```
+
 **Verify LNK-2 (§3.8.4).** No R8 suite may skip.
 
 ```bash
@@ -1959,6 +1994,7 @@ uv run python scripts/gen_tenant_migration.py --dry-run
 | A customer key reaches only its own org's run | R8 | IN-3 |
 | A local connector row never takes a URL, and a URL row never skips the guard | `test_connector_link_shape.py` (new) | LNK-1, LNK-3 |
 | A link credential reaches only the queue of its own connection | R8, two orgs, `test_connector_link_r8.py` (new) | LNK-3 |
+| Only a credential that the lookup refuses gets 401 `revoked`. An org off the flag gets 403, and an outage gets 503. A reply over 1 MiB gets 413 | `test_connector_link_door.py` (new) | LNK-3a |
 | A run with no member gets no link tool | `test_connector_link_injection.py` (new) | LNK-3 |
 | "Only these people" holds for a member who joins later | R8, `test_connector_link_access_r8.py` (new) | LNK-3 |
 | The pairing start names no org, and the pending record holds no tenant data | `test_connector_pairing.py` | LNK-2 |

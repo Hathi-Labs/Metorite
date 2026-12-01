@@ -24,6 +24,14 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - A poll answers 200 or 400 only, and 503 for an outage of the database. The program stops at any other status.
 - No log line holds a code or a credential (rule 7). Fences: `tests/unit/test_connector_pairing.py` and `tests/unit/test_connector_pairing_r8.py`.
 
+## The link door of a local connector (WS-LNK LNK-3a)
+
+- `connector_link.py` holds `POST /connectors/link/poll`, `/connectors/link/reply` and `/connectors/link/revoke` (`integrations_console.md` §3.8.5 D1 to D12, §3.8.14). Each takes the link credential as the bearer. Each answers 404 while `LINK_CONNECTOR_ORGS` is empty.
+- The org and the connection come from the row that `acb_auth.connector_pairing.lookup_link_credential` finds, never from the request (rule 4).
+- The answers: a missing or badly shaped bearer gets 401 `invalid_token`. Only a credential that the lookup refuses gets 401 `{"error": "revoked"}`, because the program deletes its credential on that body. An org off the flag gets 403, and a failed lookup gets 503 (rule 12).
+- A poll writes the health key, then holds up to 25 s. The door looks the credential up again before it takes a waiting item, and at the end of an empty hold. A reply body over 1 MiB gets 413, and a reply with no live request of the connection gets 404.
+- `acb_auth.connector_link` holds the keys, the frame, the caps, the timers and every Redis act. So `connector_link.py` names no Redis client, and rule 17 stays true. No log line holds a credential, a body or a header value. Fences: `tests/unit/test_connector_link_door.py` and `tests/unit/test_connector_link_r8.py`.
+
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)
 
 - `POST /mcp` is the stateless MCP endpoint. `mcp.py` holds the transport and the order of the checks of spec §9.6.
