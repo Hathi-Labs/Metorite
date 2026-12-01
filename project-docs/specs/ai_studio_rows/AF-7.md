@@ -20,7 +20,7 @@ A count must name a declared object. A page with a `layout` takes a `header` but
 
 **The edits.** `draftEdit.ts` removes a view from the sections too, and drops a section with no cell left. A removed object takes the header count that names it, and the sentence stays.
 
-**Not built.** The IDE has no editor for `header` and `sections`, so a member writes them in the manifest. STU-AF7c teaches them to Mira, and the G1 skeleton writes no pages. `tabEdit`, `layoutEdit`, `frameEdit` and `dropModel` do not edit a page of sections. A sign-out does not clear the fold keys. Fences: `test_studio_manifest.py` (the caps), `pageModelSections.test.ts`, `sectionFold.test.ts`, `StudioSection.test.tsx`, `StudioPageHeader.test.ts` and `draftEditSections.test.ts`
+**Not built.** The IDE has no editor for `sections`, so a member writes them in the manifest. STU-AF7c teaches them to Mira, and the G1 skeleton writes no pages. `tabEdit`, `layoutEdit`, `frameEdit` and `dropModel` do not edit a page of sections. A sign-out does not clear the fold keys. Fences: `test_studio_manifest.py` (the caps), `pageModelSections.test.ts`, `sectionFold.test.ts`, `StudioSection.test.tsx`, `StudioPageHeader.test.ts` and `draftEditSections.test.ts`
 
 ## Follow-ups (STU-AF7b, task 4365)
 
@@ -45,6 +45,20 @@ The warning reads the draft in the browser. A chat tool does not show it. The st
 **The editor.** On a page with sections, the Columns picker of the Pages tab is off. One sentence says why, and it sends the member to the Code tab. The floor of the columns reads no section, so a smaller value could cut under a span.
 
 **Fences.** `test_studio_frame_tools.py` validates the example, each cap and each refusal against A2. `CellsEditor.test.tsx` holds the picker.
+
+## The header editor (task 4365 item 4)
+
+🔨 **BUILT, dark.** No migration and no flag. The Pages tab shows only under `NEXT_PUBLIC_STUDIO_APP_FRAME`.
+
+**The editor.** Each page card of the Pages tab edits the `header` of the page. A member types one sentence to add a header, and edits it in the same field. Remove header deletes the header with its count. The count picker offers the declared objects, and a count gets a label field and its own Remove control. A locked tab disables each control.
+
+**The rules.** The model (`pagesTabModel.ts`) holds the rules of A2. The text and the label refuse a control character, and each cap counts code points. An undeclared object gives no count. Any page takes a header, a page with a preset or with sections too. Each act keeps every other key of the manifest.
+
+**A blank text.** The editor refuses it, and one sentence tells the member to press Remove header. A blank label removes the label only.
+
+**A count with no list action.** The editor adds no action. A save of the IDE adds a plain `object:<name>.list` action when the object has none. Until then, one line under the count says that the count needs that action. The line and the Problems warning read one rule (`countCanShow` in `draftProblems.ts`), so they always agree.
+
+**Fences.** `pagesTabHeader.test.ts` holds the model and the A2 rules. `PagesTabHeader.test.tsx` holds the controls, the labels and the lock.
 
 ## Done when
 

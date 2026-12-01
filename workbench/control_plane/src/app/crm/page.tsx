@@ -134,6 +134,7 @@ import {
   applySort,
   closeRecord,
   hasBoard,
+  hasLinked,
   isBoardView,
   isEntity,
   openRecord,
@@ -275,6 +276,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
+  /** CRM-UI-4: the list holds the records of one company or contact only. */
+  const linked = hasLinked(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
   const customKey = JSON.stringify(loadView.custom);
@@ -421,6 +424,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.sort,
     view.dir,
     view.source,
+    view.linked?.company_id,
+    view.linked?.contact_id,
     rangesKey,
     customKey,
     waitingForDefs,
@@ -563,7 +568,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ? chipsFor(listEntity, statusesFor(listEntity), view, ctx.mode, places)
     : [];
   /** CRM-Q20-2: the suggestion of the core list on screen, list or board. */
-  const slotSuggestion = isEntity(view.tab) ? suggestionFor(suggestionList, view.tab) : null;
+  // A filtered list (CRM-UI-4) shows its rows, never the suggestion.
+  const slotSuggestion =
+    isEntity(view.tab) && !linked ? suggestionFor(suggestionList, view.tab) : null;
 
   const totals = boardTotals(store.lanes);
   const leadCount = store.leadLanes.reduce((n, lane) => n + lane.count, 0);
@@ -1000,9 +1007,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 actions={viewActions}
                 isAdmin={ctx.isAdmin}
                 me={access.email}
-                picker={picker}
+                // CRM-UI-4: a related list covers every pipeline, and a
+                // board cannot filter by a relation. Both come back when the
+                // member removes the chip.
+                picker={linked ? null : picker}
                 layout={
-                  hasBoard(view.tab)
+                  !linked && hasBoard(view.tab)
                     ? {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
@@ -1344,6 +1354,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             callRequest={callAsk && callAsk.id === view.record.id ? callAsk.n : 0}
             onRetryRelated={() => void store.loadRelated(view.record!.entity, view.record!.id)}
             onOpenRelated={(entity, id) => openAlone(openRecord(view, PARAM_FOR[entity], id))}
+            // "View all" (CRM-UI-4): a new history entry, so Back reopens the record.
+            onViewAll={openAlone}
           />
         )}
         </SidePanelMotion>
