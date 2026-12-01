@@ -19,9 +19,10 @@
  * WS-SF SF-4 (`software_factory.md` §3.4): an item with a triage verdict gets
  * one more line, with the verdict, its reason and its candidate. Accept runs
  * the one-click act of the verdict, and Dismiss hides the line. The four
- * rulings stay. The verdicts come through `readVerdicts`, a stub that answers
- * no rows until SF-3b (`lib/triageVerdict.ts`). With no rows the rail draws
- * what it drew before.
+ * rulings stay. The verdicts come through `readVerdicts`
+ * (`lib/triageVerdict.ts`), which reads `GET /projects/intake/verdicts`
+ * (SF-4d). That route is dark behind `TRIAGE_VERDICT_ORGS`. With no rows, or
+ * a failed read, the rail draws what it drew before.
  */
 
 import { displayRowProject } from "../lib/personalTree";
@@ -44,7 +45,7 @@ import {
 import { isSearchableQuery, type Hit } from "../lib/search";
 import {
   primaryAct,
-  readVerdicts as readStubVerdicts,
+  readVerdicts as readRouteVerdicts,
   rememberUndone,
   candidateLabel,
   reportedLine,
@@ -53,6 +54,7 @@ import {
   shownVerdicts,
   suggestedPlace,
   verdictLabel,
+  verdictsOrNone,
   type ReadVerdicts,
   type TriageVerdict,
 } from "../lib/triageVerdict";
@@ -68,8 +70,8 @@ interface Props {
   /** A ruling landed — the board may now be stale (an accept adds a card). */
   onResolved?: () => void;
   /**
-   * SF-4: the one read of the verdicts. The default is the stub, which
-   * answers no rows. A test or a capture rig passes its own rows.
+   * SF-4: the one read of the verdicts. The default reads the route of
+   * SF-4d. A test or a capture rig passes its own rows.
    */
   readVerdicts?: ReadVerdicts;
 }
@@ -93,7 +95,7 @@ export function TriageRail({
   statuses,
   onOpenTask,
   onResolved,
-  readVerdicts = readStubVerdicts,
+  readVerdicts = readRouteVerdicts,
 }: Props) {
   const [items, setItems] = useState<IntakeItem[]>([]);
   const [open, setOpen] = useState(false);
@@ -127,12 +129,9 @@ export function TriageRail({
       // load because the queue did not.
       setItems([]);
     }
-    try {
-      setVerdicts(await readVerdicts(projectId));
-    } catch {
-      // No verdicts is the state before SF-4. The rulings still work.
-      setVerdicts([]);
-    }
+    // A failed read (SF-4d) gives no verdicts: the state before SF-4. The
+    // rulings still work.
+    setVerdicts(await verdictsOrNone(readVerdicts, projectId));
   }, [projectId, readVerdicts]);
 
   useEffect(() => {

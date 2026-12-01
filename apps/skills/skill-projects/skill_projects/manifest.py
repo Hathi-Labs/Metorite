@@ -735,6 +735,20 @@ MANIFEST: tuple[Route, ...] = (
     # app can undo it, so class B. The chat undoes it with the
     # `undo_duplicate` action of `triage_intake`.
     Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
+    # WS-SF SF-4d (task 4649): the stored triage verdicts of the queue, for
+    # the Triage rail. Dark behind TRIAGE_VERDICT_ORGS. Class X until SF-5b
+    # (task 4385) builds the tool `triage_verdict`, as SW-62 did for
+    # releaseSession. A class A row would put a PLANNED tool in UI_ACTIONS,
+    # and the debt ratchet of `acb_skills.chat_parity` refuses that. It is in
+    # no door set (no MCP_ROUTES row).
+    Route(
+        "GET",
+        "/projects/intake/verdicts",
+        "",
+        "X",
+        "The verdict read of the Triage rail (SF-4d), dark. Class X until SF-5b "
+        "(task 4385) builds its chat and MCP tool triage_verdict.",
+    ),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -2377,6 +2391,12 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-SF SF-4d (task 4649). The route is class X until SF-5b builds its
+    # tool. SF-5b then moves this row to UI_ACTIONS.
+    "intakeApi.verdicts": (
+        "The verdict read of the Triage rail (SF-4d), dark behind TRIAGE_VERDICT_ORGS. "
+        "SF-5b (task 4385) builds its chat tool and moves this row to UI_ACTIONS."
+    ),
     "agentRunsApi.releaseSession": (
         "The Release all runs button of a session on the Agents map (SW-62 item 4). "
         "The route is class X until SW-62 item 5 builds its chat tool."
