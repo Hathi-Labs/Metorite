@@ -163,7 +163,11 @@ def load_instructions(agent_dir: Path | str | None) -> str:
         if path.is_file():
             text = path.read_text(encoding="utf-8", errors="replace").strip()
             if text:
-                return text
+                # AROH-3d (task 4272): the file is our own text, so the
+                # product word in it follows the brand.
+                from acb_common.brand import branded
+
+                return branded(text)
     except Exception as exc:
         _log.warning("declarative.instructions_read_failed", path=str(path), error=str(exc)[:200])
     return DEFAULT_INSTRUCTIONS

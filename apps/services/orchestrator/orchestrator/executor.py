@@ -58,6 +58,7 @@ from acb_skills.loader import (
     load_agent,
     refuse_copilot_specialist,
 )
+from acb_common.brand import branded, product_name
 
 def _is_internal_agent(agent_name: object) -> bool:
     """True for an internal agent (the spawn worker), by name."""
@@ -738,9 +739,9 @@ MEMBER_NAME_LINE = (
     "do not write a signature block."
 )
 MEMBER_NO_NAME_LINE = (
-    "The member has no display name in Metorite. When you write an email for "
+    branded("The member has no display name in Metorite. When you write an email for "
     "the member, end with a plain close and no name. Never write a placeholder "
-    "such as [your name]."
+    "such as [your name].")
 )
 
 
@@ -5378,7 +5379,7 @@ async def _push_reviewed_run(
     :func:`_settle_agent_push`.
     """
     if not agent_dir or not _host_git_ok(agent_dir):
-        return False, "this turn has no workspace that Metorite may push from"
+        return False, branded("this turn has no workspace that Metorite may push from")
     from acb_common import git_credentials as git_auth
 
     if git_auth.pinned_remote(agent_dir) is None:
@@ -5390,12 +5391,12 @@ async def _push_reviewed_run(
         except Exception:
             pass
     if git_auth.pinned_remote(agent_dir) is None:
-        return False, "Metorite has no record of this agent's repository"
+        return False, branded("Metorite has no record of this agent's repository")
     branch = await asyncio.to_thread(git_auth.current_branch, agent_dir)
     if not branch:
         return False, "the workspace is not on a branch"
     if not since_sha:
-        return False, "Metorite could not tell which commits this turn made"
+        return False, branded("Metorite could not tell which commits this turn made")
 
     def _lines(*argv: str) -> list[str] | None:
         return git_auth.git_lines(agent_dir, list(argv))
@@ -5414,14 +5415,14 @@ async def _push_reviewed_run(
         return False, "this turn made no commit"
     fetched = await asyncio.to_thread(git_auth.fetch, agent_dir)
     if not fetched.ok:
-        return False, "Metorite could not read the remote branch"
+        return False, branded("Metorite could not read the remote branch")
     tracking = f"refs/remotes/origin/{branch}"
     has_tip = await asyncio.to_thread(_lines, "rev-parse", "--verify", "-q", tracking)
     outgoing = await asyncio.to_thread(
         _lines, "rev-list", head, *(["^" + tracking] if has_tip else ["--not", "--remotes=origin"]),
     )
     if outgoing is None:
-        return False, "Metorite could not list the commits to push"
+        return False, branded("Metorite could not list the commits to push")
     remote = git_auth.pinned_remote(agent_dir)
     details = {
         "repo": f"{remote.owner}/{remote.repo}" if remote else "",
@@ -5513,8 +5514,8 @@ async def _settle_agent_push(
                 ),
             ))
         return (
-            "Metorite did not push: only an admin of the first-party organization "
-            "or of a platform operator organization may push agent code."
+            branded("Metorite did not push: only an admin of the first-party organization "
+            "or of a platform operator organization may push agent code.")
             + _NO_PUSH_TAIL
         )
     details: dict[str, Any] = {}
@@ -5531,8 +5532,8 @@ async def _settle_agent_push(
         # (native MAF, Copilot, Tier 2, batch, sub-agent): who, which org,
         # which repo and branch, and the SHAs that went out.
         _audit_agent_push(agent_name, run_id, thread_id, details)
-        return f"Metorite pushed this turn's commits: {text}."
-    return f"Metorite did not push: {text}." + _NO_PUSH_TAIL
+        return f"{product_name()} pushed this turn's commits: {text}."
+    return f"{product_name()} did not push: {text}." + _NO_PUSH_TAIL
 
 
 def _audit_agent_push(
@@ -5580,7 +5581,7 @@ def _drop_agent_push(run_id: str, why: str) -> str | None:
     except Exception:
         return None
     _log.warning("executor.agent_push_dropped", run_id=run_id, reason=why)
-    return f"Metorite did not push, because {why}." + _NO_PUSH_TAIL
+    return f"{product_name()} did not push, because {why}." + _NO_PUSH_TAIL
 
 
 def _push_note_events(note: str | None) -> list[dict[str, Any]]:
@@ -5621,10 +5622,10 @@ async def _install_push_guard(agent_dir: str) -> None:
         pre_push = hooks_dir / "pre-push"
         if not pre_push.exists():
             pre_push.write_text(
-                "#!/bin/sh\n"
+                branded("#!/bin/sh\n"
                 "echo 'Direct push blocked: commits are queued for human approval'\n"
                 "echo 'Approve via the Metorite Control Plane inbox. Only a reviewer of agent code may tell the agent to push.'\n"
-                "exit 1\n",
+                "exit 1\n"),
                 encoding="utf-8",
             )
             pre_push.chmod(0o755)

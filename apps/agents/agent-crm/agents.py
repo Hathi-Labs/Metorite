@@ -58,6 +58,7 @@ from uuid import UUID
 
 import httpx
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from acb_common.card_body import CARD_CLIP, CUT_MARK, card_body, cut_refusal, is_cut, one_line
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
@@ -108,7 +109,7 @@ _log = get_logger("agent.crm_assistant")
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 INSTRUCTIONS = (
-    _INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8"))
     if _INSTRUCTIONS_FILE.exists()
     else "You are the CRM Assistant. Answer questions about leads, deals, "
     "contacts and organizations using the provided tools. You can also create "
@@ -350,8 +351,8 @@ _MIRROR_CODES: frozenset[str] = frozenset({
 })
 
 _MIRROR_ADVICE = (
-    "In Mirror mode the CRM records are read-only here. "
-    "Offer to add a Metorite-only note or a task, or to open the record in Zoho."
+    branded("In Mirror mode the CRM records are read-only here. "
+    "Offer to add a Metorite-only note or a task, or to open the record in Zoho.")
 )
 
 
@@ -6234,10 +6235,10 @@ _AUTO_WORDS = frozenset({"auto", "reset", "let metorite choose",
 #: claims only what this tool does. The tab Your answers of the CRM settings
 #: has "Let Metorite choose" for an answer with a module and a part, and for
 #: revenue (``correctionTarget`` of ``questions.ts``), so only those ids name it.
-_NO_AUTO = "This tool does not give an answer back to Metorite. Nothing was changed."
+_NO_AUTO = branded("This tool does not give an answer back to Metorite. Nothing was changed.")
 _LET_METORITE = (
-    " The tab Your answers of the Open questions section of the CRM settings has "
-    "\"Let Metorite choose\"."
+    branded(" The tab Your answers of the Open questions section of the CRM settings has "
+    "\"Let Metorite choose\".")
 )
 
 
@@ -6484,7 +6485,7 @@ def _set_by(q: dict[str, Any]) -> str:
     if q.get("set_by"):
         return f"set by {data(q.get('set_by'))}"
     return {"admin": "set by a CRM admin", "ai": "chosen by the AI",
-            "code": "chosen by Metorite"}.get(str(q.get("by") or ""), "in use")
+            "code": branded("chosen by Metorite")}.get(str(q.get("by") or ""), "in use")
 
 
 def _catalogue_target(q: dict[str, Any]) -> tuple[str, str] | None:
@@ -7424,8 +7425,8 @@ _RECORD_DELETE_NOTE = (
 
 #: The first line of the card of a module record edit.
 _MODULE_EDIT_NOTE = (
-    "This changes a record of a CRM module in Metorite. Nothing goes to Zoho. "
-    "Change history keeps no row of it, so it has no Undo."
+    branded("This changes a record of a CRM module in Metorite. Nothing goes to Zoho. "
+    "Change history keeps no row of it, so it has no Undo.")
 )
 
 #: The first line of the card of a deal contact write.
@@ -7444,9 +7445,9 @@ _ACTIVITY_COLUMN: dict[str, str] = {
 #: keeps a tombstone, and no engine sends it now (``sync_zoho``,
 #: ``SYNC_OFF_UNTIL_CRM_Z5``). ``test_crm_record_tools.py`` holds the card to
 #: that fact.
-_ZOHO_TWIN = ("This record has a twin in Zoho. Metorite keeps a note of the "
+_ZOHO_TWIN = (branded("This record has a twin in Zoho. Metorite keeps a note of the "
               "delete for Zoho, but no sync sends a delete to Zoho now. So the "
-              "record stays in Zoho.")
+              "record stays in Zoho."))
 
 #: The most timeline entries that the delete card reads to count what goes
 #: (the route's ``limit`` maximum).
