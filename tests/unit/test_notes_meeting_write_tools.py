@@ -427,7 +427,8 @@ def test_the_7_meeting_write_rows_are_covered() -> None:
     for key, tool in rows.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
     assert {fn.__name__ for fn in mw.NOTES_MEETING_WRITE_TOOLS} == set(rows.values())
-    for key in ("DELETE /api/notes/meetings/{}", "POST /api/notes/meetings/{}/summarize",
+    # Task 4645 paid the DELETE. These rows stay debt.
+    for key in ("POST /api/notes/meetings/{}/summarize",
                 "POST /api/notes/meetings/{}/share/email/draft"):
         assert cp.DEBT[key] == "P-4", key
 
