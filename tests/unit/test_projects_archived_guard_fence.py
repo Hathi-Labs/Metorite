@@ -74,6 +74,7 @@ GUARDED: dict[str, tuple[str, str]] = {
     "POST /projects/intake/{task_id}/decline": ("intake", "decline_intake"),
     "POST /projects/intake/{task_id}/duplicate": ("intake", "duplicate_intake"),
     "POST /projects/intake/{task_id}/snooze": ("intake", "snooze_intake"),
+    "POST /projects/intake/{task_id}/undo-duplicate": ("intake", "undo_duplicate_intake"),
     "POST /projects/my/tasks": ("personal", "create_personal_task"),
     "POST /projects/my/tasks/batch": ("personal", "create_personal_task"),
     "POST /projects/tasks/{task_id}/complete": ("personal", "complete_task"),

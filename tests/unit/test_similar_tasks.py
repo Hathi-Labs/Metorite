@@ -82,14 +82,41 @@ def test_each_layer_puts_the_clause_in_its_where() -> None:
 
 
 def test_the_answer_puts_the_clause_on_each_alias() -> None:
-    """The row of the layer (r), each step of its pointer (n), the row of the
-    answer (g), and each step back to a counted reporter (c). A dropped arm is
-    a leak (D12)."""
+    """The row of the layer (r), each step of its pointer (n) and the row of
+    the answer (g). A dropped arm is a leak (D12). SF-4b: the count of
+    reporters left this statement for ``relations.report_counts``, and a
+    ``duplicates`` link never joins the walk to an answer."""
     sql = similar.hydrate_sql(_vis())
-    for alias in ("r", "n", "g", "c"):
+    for alias in ("r", "n", "g"):
         assert _tenant_marks(sql, alias) == 1, alias
     assert "g.archived_at IS NULL" in sql
-    assert "h.depth < :max_hops" in sql and "v.depth < :max_hops" in sql
+    assert "h.depth < :max_hops" in sql
+    assert "rev" not in sql and "pm_task_links" not in sql and "reporters" not in sql
+
+
+#: The pointers of the answer walk before SF-4b (task 4415), as text.
+_EDGES_BEFORE_SF4B = (
+    "edges (child, parent) AS ("
+    "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
+    "WHERE t.organization_id = CAST(:vis_org AS uuid) "
+    "AND t.merged_into_task_id IS NOT NULL "
+    "UNION ALL "
+    "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
+    "JOIN pm_tasks t ON t.id = i.task_id "
+    "WHERE i.organization_id = CAST(:vis_org AS uuid) AND i.status = 'duplicate' "
+    "AND i.duplicate_of_task_id IS NOT NULL AND t.archived_at IS NOT NULL "
+    "AND t.merged_into_task_id IS NULL)"
+)
+
+
+def test_the_answer_walk_reads_the_same_pointers_as_before_sf4b() -> None:
+    """SF-4b moved the count out. The pointers of the walk keep their text,
+    and ``MATERIALIZED`` keeps the plan: one scan for each statement, as when
+    two parts of the statement read ``edges``. No ``duplicates`` link."""
+    expected = _EDGES_BEFORE_SF4B.replace(
+        "edges (child, parent) AS (", "edges (child, parent) AS MATERIALIZED (", 1)
+    assert expected == similar._EDGES_SQL
+    assert similar.hydrate_sql(_vis()).count(similar._EDGES_SQL) == 1
 
 
 def test_an_agent_reads_no_task_in_triage_in_any_statement() -> None:
@@ -120,7 +147,7 @@ def test_the_agent_narrowing_reaches_each_clause() -> None:
     vis = _vis(agent=agent)
     assert ":vis_pins" in similar.exact_sql(vis)
     assert ":vis_pins" in similar.lexical_sql(vis, ["pump"])
-    assert similar.hydrate_sql(vis).count(":vis_pins") >= 4
+    assert similar.hydrate_sql(vis).count(":vis_pins") >= 3
 
 
 def test_the_lexical_layer_holds_the_type_rule() -> None:

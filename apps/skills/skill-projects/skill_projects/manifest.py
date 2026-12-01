@@ -731,6 +731,10 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B"),
     Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B"),
     Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B"),
+    # WS-SF SF-4 (task 4310): the Undo of an attach on the Triage rail. The
+    # app can undo it, so class B. The chat undoes it with the
+    # `undo_duplicate` action of `triage_intake`.
+    Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -1684,6 +1688,10 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
+    # WS-SF SF-4 (task 4310): the attach of the Triage rail. SF-5 gives it to the chat.
+    ("POST", "/projects/intake/{task_id}/duplicate"): {
+        "attach": "The attach of a report to a known bug on the Triage rail (SF-4). SF-5 (task 4311) gives it to the chat.",
+    },
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
     ("GET", "/projects/agent-work/landing"): {
@@ -2201,6 +2209,7 @@ UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
     "projectsApi.summary": "project_summary",
+    "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
     "projectsApi.createProject": "create_project",
     "projectsApi.patchProject": "update_project",
@@ -2359,6 +2368,7 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.decline": "triage_intake",
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
+    "intakeApi.undoDuplicate": "triage_intake",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
     "export.exportPath": "export_tasks",
 }

@@ -413,8 +413,9 @@ def sf2_row(task_id: str = T1, match: str = "similar", reporters: int = 3) -> di
     found = SimpleNamespace(
         task_id=task_id, task_number=7, title="Login fails", project_id=P1,
         project_name="Web board", status_id=E1, status_name="In review",
-        category="in_progress", reporters=reporters)
-    return similar._row(found, match, 0.8)
+        category="in_progress")
+    # SF-4b: the count comes from `relations.report_counts`, beside the row.
+    return similar._row(found, match, 0.8, reporters)
 
 
 def test_a_real_sf2_row_parses() -> None:
