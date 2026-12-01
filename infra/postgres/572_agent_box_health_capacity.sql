@@ -1,5 +1,5 @@
 -- ============================================================================
--- 567_agent_box_health_capacity.sql — the capacity fields of the machine
+-- 572_agent_box_health_capacity.sql — the capacity fields of the machine
 -- record (MCAP-1, Metorite task 4489, epic 4487, agent_coordination.md
 -- §3.12.19).
 --
