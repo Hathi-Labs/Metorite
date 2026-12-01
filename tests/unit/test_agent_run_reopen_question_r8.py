@@ -9,9 +9,12 @@ newest open question, which was from before the finish. The old question took
 an answer that its asker never sees.
 
 The fix. ``agent_runs._newest_open_question`` leaves out a question from
-before the end of a finished run, and a question from before the newest
-reopen (the ``reopens`` marker of RA-4b). So the reopening prompt binds no
-question, and neither does a later prompt, until the agent asks again.
+before the end of a finished run, so the reopening prompt binds nothing.
+``agent_runs._not_before_reopen_sql`` leaves out a question from before the
+newest reopen (the ``reopens`` marker of RA-4b). ``_newest_open_question``
+(the answer) and ``_OPEN_ELICITATIONS_SQL`` (the run wire) both read it. So the
+reopening prompt binds no question, neither does a later prompt, and the wire
+shows no open question, until the agent asks again.
 A run that a task reopen puts back (``reopen_run_of_reopened_task``) writes no
 marker, so its open question stays open.
 
@@ -24,10 +27,12 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
 
 * Q1. ``G`` ``_newest_open_question``: drop the ``ended_at`` arm.
   ``test_the_reopening_prompt_binds_no_old_question``.
-* Q2. ``G`` ``_newest_open_question``: drop the ``reopens`` arm.
+* Q2. ``G`` ``_not_before_reopen_sql``: return no arm.
   ``test_a_later_prompt_binds_no_old_question``.
-* Q3. ``G`` ``_newest_open_question``: compare with ``>=`` on the marker.
+* Q3. ``G`` ``_not_before_reopen_sql``: drop ``m.seq > q.seq``.
   ``test_a_new_question_after_the_reopen_takes_the_answer``.
+* Q4. ``G`` ``_OPEN_ELICITATIONS_SQL``: do not read the one text.
+  ``test_the_wire_shows_no_old_question_after_the_reopen``.
 """
 
 from __future__ import annotations
@@ -167,3 +172,22 @@ class TestAReopenedRun:
             answer = await _act(call, w.person, run_id, type="prompt", selected=["pg"])
         assert answer.status_code == 201, answer.text
         assert answer.json()["activity"]["in_reply_to"] == asked.json()["activity"]["id"]
+
+    async def test_the_wire_shows_no_old_question_after_the_reopen(self, w):
+        """Review P2. The run wire reads the same text, so a reopened run shows
+        no open question that the server would refuse to bind. A new question
+        shows, and after its answer the old one does not come back."""
+        async with _session(w.p) as call:
+            agent, run_id, _old = await _asked_and_finished(w, call)
+            reopened = await _act(call, w.person, run_id, type="prompt", body="One more thing")
+            assert reopened.status_code == 201, reopened.text
+            after_reopen = await call(w.person, "GET", f"/projects/agent-runs/{run_id}", None)
+            asked = await _act(call, agent, run_id, **_select("New question?"))
+            new = asked.json()["activity"]["id"]
+            while_asked = await call(w.person, "GET", f"/projects/agent-runs/{run_id}", None)
+            answered = await _act(call, w.person, run_id, type="prompt", selected=["pg"])
+            assert answered.status_code == 201, answered.text
+            after_answer = await call(agent, "GET", f"/projects/agent-runs/{run_id}", None)
+        assert after_reopen.json()["run"]["open_elicitation"] is None
+        assert while_asked.json()["run"]["open_elicitation"]["id"] == new
+        assert after_answer.json()["run"]["open_elicitation"] is None
