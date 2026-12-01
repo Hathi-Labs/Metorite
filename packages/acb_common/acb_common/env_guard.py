@@ -181,6 +181,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # moves what the chat can do and spends model tokens, so only the owner
     # writes it (work_plan.md §6 D4). The `TOOL_` prefix covers it too.
     "TOOL_SEARCH_ORGS",
+    # STL-1 (D244): the orgs whose chat loads packs with no count of packs and
+    # a guard of 128 tools. It moves what the chat can do and spends model
+    # tokens, so only the owner writes it (work_plan.md §6 D4).
+    "SEAMLESS_TOOLS_ORGS",
     # Task 3559: the folder where the touch-target e2e spec writes its report
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
@@ -210,6 +214,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # child spends model tokens at the org's cost, so only the owner writes it
     # (work_plan.md §6 D4).
     "SPAWN_SUBAGENTS_ORGS",
+    # RSA-2 (one_assistant_context.md §10.8): the orgs whose chat runs with no
+    # Email or Projects specialist. It moves what the chat can do, so only the
+    # owner writes it (work_plan.md §6 D4). The name has no `TOOL_` prefix, so
+    # no prefix covers it.
+    "SPECIALISTS_RETIRED_ORGS",
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
@@ -256,10 +265,22 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
     "API_CONNECTIONS_ORGS",
+    # api_connections.md API-4: the orgs whose chat holds the API tools. It
+    # opens an egress path for the chat of the org, so only the operator
+    # writes it.
+    "API_CHAT_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
     "INTEGRATION_ACCESS_ORGS",
+    # integrations_console.md §3.8.4 LNK-2: the orgs whose admins may approve
+    # the pairing of a program on a customer's machine. It opens a credential
+    # path for the org, so only the owner writes it.
+    "LINK_CONNECTOR_ORGS",
+    # Task 4701: the orgs whose console draws the new integrations catalog.
+    # It changes what each member of the org sees, so only the operator writes
+    # it.
+    "INTEGRATIONS_CATALOG_ORGS",
     # projects_ai_chat.md §32 EAC-1: the orgs whose chat shows the card of a
     # new task as a form that the member edits. It changes what a card writes,
     # so only the operator writes it.
@@ -290,6 +311,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
     "MCP_MAIL_PRECEDENCE_ORGS",
+    # IN-8e (integrations_console.md §3.6.12): the orgs whose admin may give
+    # the org's own OAuth client for an MCP server. It opens a path for a
+    # client secret, so only the owner writes it.
+    "MCP_OAUTH_OWN_CLIENT_ORGS",
     # WS-63 PZ-34: the orgs whose chat opens with the briefing block. It puts
     # the member's other chats into a run, so only the operator writes it. The
     # `ASSISTANT_PROFILE_` prefix below does not cover it.
@@ -333,6 +358,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # SW-68a: MY_WORK_PLAN_ORDER_ORGS turns on the plan order of `my_work`. It
     # changes which task an agent takes first, so only the operator writes it.
     "MY_WORK_PLAN_ORDER_ORGS",
+    # WS-OPS OPM-1: OPS_APPS_ORGS opens the Operations listings for an org. A
+    # tenant that set it could open them for every org on the box.
+    "OPS_APPS_ORGS",
     # SW-45: AGENT_CLAIM_SCOPE_MODES warns on or refuses an agent claim outside
     # the member's own apps. A tenant that set it would change the claims of
     # every org, so only the operator writes it.
@@ -450,6 +478,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
+    # machine and sends a bell to the members and the admins of an org, so
+    # only the owner writes it.
+    "AGENT_LIMIT_ALERTS_ORGS",
+    # WS-MCP SW-108b-1: AGENT_DISPATCH_RECORD_ORGS lets an orchestrator write a
+    # dispatch record for an org. A tenant must not open it for another org,
+    # so only the owner writes it.
+    "AGENT_DISPATCH_RECORD_ORGS",
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
@@ -532,9 +568,24 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_STATE",
     # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
     "KEEPER_LANE_SLICE",
+    # task 4578: the name prefixes that make a session a lane. A tenant must
+    # never save it.
+    "KEEPER_LANE_PREFIXES",
     # CIV-ORCH (task 4058): the lane keeper's cursor of orch-events.log, for
     # tests. A tenant must never save it.
     "KEEPER_ORCH_CURSOR",
+    # LANE-LIFE-1 (task 4629): the lane keeper's life mode (off, dry or on).
+    # It moves only by an enforcement-flip. A tenant must never save it.
+    "KEEPER_LIFE_MODE",
+    # LANE-LIFE-2 (task 4630): the worktree root of scripts/worktree.sh, which
+    # lane_release.py reads to find the slug of a worktree. A tenant must
+    # never save it.
+    "METORITE_WT_ROOT",
+    # LANE-LIFE-2: the session id of the caller, which exempts only that one
+    # session in a self-release of its lane. A tenant must never save it.
+    "CLAUDE_CODE_SESSION_ID",
+    # LANE-LIFE-2: the folder of the slot leases of dev_db.sh.
+    "METORITE_SCRATCH_LEASE_DIR",
     # CIV-LIVE (task 4060): the stop log that the weekly review reads, and a
     # fixed time for its test (delivery_review.sh). A tenant must never save these.
     "LANE_STOPS", "LANE_STOPS_NOW",
@@ -574,6 +625,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # tar reads TAR_OPTIONS as extra flags, so it could add or drop files in
     # the off-box copy (H-123).
     "GNUPGHOME", "TAR_OPTIONS",
+    # MCAP-1 (task 4489): the machine health reporter finds its env file, its
+    # state file and its log folder on Windows from these. It runs on a
+    # member's machine, never on a box. The match upper-cases a name, so the
+    # reporter's SystemDrive is listed as SYSTEMDRIVE.
+    "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
+    # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
+    # from the profile folder.
+    "USERPROFILE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

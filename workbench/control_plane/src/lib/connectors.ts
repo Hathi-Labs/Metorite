@@ -7,7 +7,7 @@
  * reader is `acb_common.connector_list`. The file holds no credential.
  * Spec: `project-docs/specs/integrations_console.md` §3.7 rule 3.
  */
-import { CONNECTOR_ROWS } from "@/lib/connectors.generated";
+import { CONNECTOR_ROWS, MCP_CATALOG } from "@/lib/connectors.generated";
 
 export type SigninKind = "one_click" | "admin_consent" | "key" | "mcp_address";
 
@@ -28,6 +28,42 @@ export type Connector = {
    */
   chat_reads?: boolean;
 };
+
+/** INT-UX (§3.10.3): `oauth` registers the client itself, `oauth_own_app` needs your own app. */
+export type McpSignin = "oauth" | "oauth_own_app" | "key";
+
+/** One address of a catalog server, such as a sandbox or a region. */
+export type McpVariant = { id: string; label: string; url: string };
+
+/**
+ * One MCP server card of the console (`mcp_catalog` of the connector list).
+ * It holds no credential. `connector` names a row of the same provider, or "".
+ */
+export type McpCatalogEntry = {
+  /** The server name that the add form fills in. */
+  id: string;
+  label: string;
+  line: string;
+  /** Other words that the search matches. */
+  aliases: readonly string[];
+  /** The vendor domain, for the logo. */
+  domain: string;
+  connector: string;
+  signin: McpSignin;
+  /** The first one is the default. */
+  variants: readonly McpVariant[];
+  /** What the customer turns on first, or "". */
+  note: string;
+  /** The vendor page that names the URL, and the date that somebody read it. */
+  docs_url: string;
+  checked: string;
+  /** `key` only: the header that carries the token. */
+  header?: { name: string; prefix: string; hint: string };
+};
+
+export function mcpCatalog(): readonly McpCatalogEntry[] {
+  return MCP_CATALOG;
+}
 
 /** False only for a row that says that no chat tool reads it yet (`connector_list.chat_reads`). */
 export function chatReads(row: Pick<Connector, "chat_reads">): boolean {

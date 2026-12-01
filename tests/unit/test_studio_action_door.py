@@ -197,8 +197,9 @@ class _FakeDB:
         if sql == objects_store._OBJECT_BY_NAME_SQL:
             for o in w.objects:
                 if (o["org"], o["package"], o["name"]) == (self.org, p["pid"], p["name"]):
+                    # OPM-1a: the two object options close the row.
                     return _Result([(o["id"], o["package"], o["name"], None, ANA, NOW, NOW, [],
-                                     None)])
+                                     None, o.get("append_only", False), o.get("writer"))])
             return _Result()
         if sql == objects_store._VIEW_SQL:
             # C8a: the rules, the grants (an open object) and the owner of the package.
@@ -1283,9 +1284,10 @@ class TestTheTables:
         """The class table and the A2 ``uses`` grammar list the same verbs, in
         the same order. A verb in one and not the other fails here. The
         aggregate (D4b) is the sixth, after the five record verbs, the tree
-        (D18-2a) the seventh and the history (C4a-2) the eighth. The name of the test stays."""
+        (D18-2a) the seventh, the history (C4a-2) the eighth and the render
+        (D13c) the ninth. The name of the test stays."""
         assert tuple(OBJECT_OP_CLASSES) == OBJECT_OPS
-        assert (*RECORD_OPS, "aggregate", "tree", "history") == OBJECT_OPS
+        assert (*RECORD_OPS, "aggregate", "tree", "history", "render") == OBJECT_OPS
         assert len(RECORD_OPS) == 5
         for verb in OBJECT_OPS:
             ref = parse_uses(f"object:visit.{verb}")
@@ -1298,7 +1300,7 @@ class TestTheTables:
         assert set(OBJECT_OP_CLASSES.values()) <= set(CLASSES) - {"X"}
         assert OBJECT_OP_CLASSES == {"list": "A", "get": "A", "create": "B",
                                      "update": "B", "delete": "C", "aggregate": "A",
-                                     "tree": "A", "history": "A"}
+                                     "tree": "A", "history": "A", "render": "B"}
 
     def test_parse_uses_names_the_source_of_each_form(self):
         assert parse_uses(f"workflow:{WORKFLOW}").source == "workflow"
@@ -1349,12 +1351,13 @@ class TestTheTables:
         (``plan_workflow_write``) and the write of a workflow node
         (``run_workflow_write``) each run the same check once. I11a adds one:
         ``_run_live`` runs the same second check after the body read of a
-        live preview read."""
+        live preview read. D13c adds two: ``_render_steps`` runs the same check
+        in session A, after the body read, and in session B, after the render."""
         from pathlib import Path
 
         src = Path(invoke.__file__).read_text(encoding="utf-8")
         assert src.count("packages_store.get_package(") == 1
-        assert src.count("await _check(") == 5
+        assert src.count("await _check(") == 7
         assert src.count("_declared(package") == 1
 
     def test_each_refusal_is_one_short_sentence(self):

@@ -28,8 +28,16 @@
  * At phone width each row is a two-line card (WS-53 CRM-Q17b item 7,
  * `RecordCards`): the name, then the next columns on one muted line. The
  * whole card is one button, so the keyboard opens the record too.
+ *
+ * The keys of a list (WS-53 CRM-X9, task 4601): `j` and `k` move a row cursor,
+ * Enter opens the record under it, and `?` shows the shared shortcuts sheet.
+ * `listKey` in ../lib/recordNav.ts holds every rule. The cursor moves the
+ * focus to the row's open button, so a screen reader names the row. While a
+ * record is open, the record sheet owns `j` and `k`, and this list listens for
+ * nothing. Fence: `crmX9.test.ts`.
  */
 
+import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
@@ -38,11 +46,13 @@ import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { ShortcutsSheet } from "@/components/ShortcutsSheet";
 import { relativeTime } from "@/lib/taskCard";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   MAX_COLUMNS,
   chosenDefs,
+  contactValue,
   columnGroups,
   effectiveColumns,
   fieldMatches,
@@ -66,6 +76,15 @@ import { useCrmModeValue } from "../lib/modeContext";
 import { COLUMNS, shownColumns } from "../lib/columns";
 import { SORTS } from "../lib/filters";
 import { money, shortDate, shortEmail } from "../lib/format";
+import {
+  LIST_OVERLAY,
+  LIST_ROW_ATTR,
+  keepCursor,
+  listKey,
+  listListens,
+  listShortcuts,
+  moveCursor,
+} from "../lib/recordNav";
 import type { EntitySlug, Status } from "../lib/types";
 
 type Row = Record<string, unknown>;
@@ -90,6 +109,23 @@ function text(row: Row, key: string): string {
  * no edit here, and adding a formatted one fails visibly (raw value on screen)
  * rather than silently.
  */
+function contactLink(kind: "email" | "phone", raw: unknown): React.ReactNode {
+  const value = contactValue(kind, raw);
+  if (value.kind === "empty") return "—";
+  if (value.kind === "text") return value.text;
+  if (value.kind !== "mailto" && value.kind !== "tel") return String(raw);
+  // crm-link-external: a mailto or tel href leaves the app, so it skips pushView.
+  return (
+    <a
+      href={value.href}
+      onClick={(event) => event.stopPropagation()}
+      className="cc-link rounded-sm"
+    >
+      {value.text}
+    </a>
+  );
+}
+
 const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode> = {
   amount: (r) => money(r.amount as number | null, (r.currency as string) || "INR"),
   expected_close_date: (r) => shortDate(r.expected_close_date as string | null),
@@ -115,6 +151,11 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
       </span>
     );
   },
+  // CRM-UX-2: an email or a phone opens the mail or dial app, by the guards of
+  // `contactValue`. A value that fails a guard stays text. The click does not
+  // reach the row, so it does not open the record.
+  email: (r) => contactLink("email", r.email),
+  phone: (r) => contactLink("phone", r.phone),
   last_activity_at: (r) => relativeTime(r.last_activity_at as string | null) || "—",
   converted_deal_id: (r) =>
     r.converted_deal_id ? (
@@ -134,12 +175,32 @@ function cell(key: string, row: Row, ctx: CellContext): React.ReactNode {
  */
 function cellTitle(key: string, row: Row, node: React.ReactNode): string | undefined {
   if (typeof node === "string") return node && node !== "—" ? node : undefined;
+  if ((key === "email" || key === "phone") && row[key]) return String(row[key]);
   if (key === "status_name" && row.status_name) return String(row.status_name);
   return undefined;
 }
 
 /** A cell's content: one line, cut with an ellipsis (CRM-Q17a-2 item 3). */
 export const ONE_LINE = "block max-w-xs truncate";
+
+/**
+ * The row under the key cursor (CRM-X9). The ring token is the one focus
+ * colour, so it shows in light and dark and follows a changed accent. A board
+ * card wears the same ring (`TaskCardShell`).
+ */
+const CURSOR_RING = "ring-2 ring-inset ring-ring";
+
+/**
+ * The same mark on a table row. A browser draws no box shadow or outline on a
+ * `<tr>` of a collapsed table that it can be trusted with, so the row takes a
+ * tint, and its first cell a bar of the ring token (`CursorBar`).
+ */
+const ROW_CURSOR = "bg-secondary/60";
+
+/** The bar at the start of the cursor row. It takes no space and no click. */
+function CursorBar() {
+  return <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-ring" />;
+}
 
 export default function RecordList({
   entity,
@@ -152,6 +213,8 @@ export default function RecordList({
   direction,
   onSort,
   selectedId = null,
+  otherCardOpen = false,
+  recordKeys = true,
   onOpen,
   fieldDefs = null,
   columnKeys,
@@ -163,6 +226,9 @@ export default function RecordList({
   loadingMore = false,
   hasMore = true,
   emptyNote,
+  filtered = false,
+  onClearFilters,
+  onNew,
 }: {
   /** The collection, or a generic module (`module:Products`, CRM-Q6b). */
   entity: EntitySlug | `module:${string}`;
@@ -178,6 +244,10 @@ export default function RecordList({
   onSort: (key: string) => void;
   /** The record that the card shows. Its row is marked (ORC-1, D181). */
   selectedId?: string | null;
+  /** A record card of the other kind is open (core beside module). */
+  otherCardOpen?: boolean;
+  /** False when the open record of this list has no `j` and `k` keys. */
+  recordKeys?: boolean;
   onOpen: (id: string) => void;
   /** What each custom field means (CRM-Q4). The member may show up to five as columns. */
   fieldDefs?: FieldDef[] | null;
@@ -209,6 +279,12 @@ export default function RecordList({
    * reads it in place of "Nothing matches this view.", which is for a filter.
    */
   emptyNote?: string;
+  /** A filter is in force, so an empty list is the filter's doing. */
+  filtered?: boolean;
+  /** Clears every filter. Offered on a filtered empty list. */
+  onClearFilters?: () => void;
+  /** Opens a new record. Absent in Mirror mode, where a record is made in Zoho. */
+  onNew?: () => void;
 }) {
   // CRM-C2: the Stage dot reads the mode, so it agrees with the board.
   const mode = useCrmModeValue();
@@ -251,8 +327,86 @@ export default function RecordList({
   }
   const sortable = new Set(sortKeys ?? SORTS[entity as EntitySlug].map((s) => s.key));
 
+  // CRM-X9: the row cursor. It follows the rows on screen: a filter, a sort,
+  // a page or an empty list drops a cursor whose row left (`keepCursor`).
+  // The state re-seats while rendering, as `picked` does above.
+  const ids = rows.map((row) => String(row.id));
+  const [cursorState, setCursor] = useState<string | null>(null);
+  const cursor = keepCursor(ids, cursorState);
+  if (cursor !== cursorState) setCursor(cursor);
+  // The record that the sheet shows becomes the cursor, so after the sheet
+  // closes, `j` goes on from the last record the member read.
+  const [seenSelected, setSeenSelected] = useState(selectedId);
+  if (selectedId !== seenSelected) {
+    setSeenSelected(selectedId);
+    if (selectedId !== null && ids.includes(selectedId)) setCursor(selectedId);
+  }
+  const [showingKeys, setShowingKeys] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  // The listener reads the newest rows and cursor through a ref, so it binds
+  // once for each open or close of a record, not on each render.
+  const latest = useRef({ ids, cursor, onOpen });
+  useEffect(() => {
+    latest.current = { ids, cursor, onOpen };
+  });
+  /** Moves the focus to a row's open button, and the row into view. */
+  const focusRow = (id: string) => {
+    const target = listRef.current?.querySelector<HTMLElement>(`[${LIST_ROW_ATTR}="${CSS.escape(id)}"]`);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
+  };
+  // A docked record card leaves the focus on its row (`CardPanel`). When `j`
+  // or `k` in the card steps the record, the focus steps with it, so the
+  // focus and the ring agree, and the card gives the focus back to this row.
+  // A focus anywhere else stays where it is.
+  useEffect(() => {
+    if (selectedId === null) return;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !active.hasAttribute(LIST_ROW_ATTR)) return;
+    if (!listRef.current?.contains(active) || active.getAttribute(LIST_ROW_ATTR) === selectedId) return;
+    focusRow(selectedId);
+  }, [selectedId]);
+  useEffect(() => {
+    // An open record: the record sheet owns `j` and `k` (CRM-X4), and no
+    // list key may replace the card that is on screen.
+    if (!listListens(selectedId, otherCardOpen)) return;
+    const onKey = (event: KeyboardEvent) => {
+      const overlayOpen = document.querySelector(LIST_OVERLAY) !== null;
+      const action = listKey(event, overlayOpen);
+      if (action === null) return;
+      const now = latest.current;
+      if (action === "help") {
+        event.preventDefault();
+        setShowingKeys(true);
+        return;
+      }
+      if (action === "open") {
+        if (now.cursor === null) return;
+        event.preventDefault();
+        now.onOpen(now.cursor);
+        return;
+      }
+      const next = moveCursor(now.ids, now.cursor, action === "next" ? 1 : -1);
+      if (next === null) return;
+      event.preventDefault();
+      setCursor(next);
+      // The focus moves to the row's open button: a screen reader names the
+      // row, and Enter there is the button's own click on the same row.
+      focusRow(next);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedId, otherCardOpen]);
+
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
+      {showingKeys && (
+        <ShortcutsSheet
+          sections={listShortcuts(recordKeys)}
+          intro="The keys work in a list when no field has focus. Anything without keys is one ⌘K away."
+          onClose={() => setShowingKeys(false)}
+        />
+      )}
       {chooserOpen && (
         <ColumnChooser
           groups={groups}
@@ -261,7 +415,19 @@ export default function RecordList({
           onClose={() => onChooserClose?.()}
         />
       )}
-      <div className="flex-1 overflow-auto">
+      {/* `scroll-pt-9` keeps a row that a key scrolls to below the sticky
+          header (DESIGN_SYSTEM §11 M4). */}
+      <div
+        ref={listRef}
+        className="flex-1 overflow-auto scroll-pt-9"
+        // The cursor follows the focus too: Tab to a row, or the focus that
+        // the record card gives back when it closes. Then the ring, the focus
+        // and the next `j` agree.
+        onFocus={(event) => {
+          const id = event.target.getAttribute(LIST_ROW_ATTR);
+          if (id !== null) setCursor(id);
+        }}
+      >
         {loading && rows.length === 0 ? (
           // CRM-U15: the first read of a list shows rows to come, not blank space.
           <SkeletonRows className="p-4" />
@@ -280,6 +446,7 @@ export default function RecordList({
               extra={extra}
               ctx={{ statuses, mode }}
               onOpen={onOpen}
+              cursorId={cursor}
             />
           </>
         ) : (
@@ -290,6 +457,13 @@ export default function RecordList({
                   <th
                     key={column.key}
                     className="whitespace-nowrap px-4 py-2 text-left font-medium text-muted-foreground"
+                    aria-sort={
+                      column.sort && sort === column.sort
+                        ? direction === "asc"
+                          ? "ascending"
+                          : "descending"
+                        : undefined
+                    }
                   >
                     {column.sort && sortable.has(column.sort) ? (
                       <button
@@ -326,7 +500,7 @@ export default function RecordList({
                   onClick={() => onOpen(String(row.id))}
                   aria-current={String(row.id) === selectedId ? "true" : undefined}
                   className={`cursor-pointer border-b border-border/60 hover:bg-secondary/40 tech-transition ${
-                    String(row.id) === selectedId ? "bg-primary/10" : ""
+                    String(row.id) === selectedId ? "bg-primary/10" : String(row.id) === cursor ? ROW_CURSOR : ""
                   }`}
                 >
                   {columns.map((column, index) => {
@@ -335,14 +509,16 @@ export default function RecordList({
                     return (
                       <td
                         key={column.key}
-                        className={`whitespace-nowrap px-4 py-2 text-muted-foreground ${column.className ?? ""}`}
+                        className={`whitespace-nowrap px-4 py-2 text-muted-foreground ${index === 0 ? "relative " : ""}${column.className ?? ""}`}
                       >
+                        {index === 0 && String(row.id) === cursor ? <CursorBar /> : null}
                         {index === 0 ? (
                           // The row opens on a click, and Tab cannot reach a row. So
                           // the first cell is a real button: the keyboard opens the
                           // record here (DESIGN_SYSTEM §9, fence `crmRowKeyboard.test.ts`).
                           <button
                             type="button"
+                            {...{ [LIST_ROW_ATTR]: String(row.id) }}
                             title={title}
                             onClick={(event) => {
                               event.stopPropagation();
@@ -382,9 +558,19 @@ export default function RecordList({
           </table>
         )}
         {!loading && rows.length === 0 && (
-          <p className="p-8 text-center text-xs text-muted-foreground">
-            {emptyNote ?? "Nothing matches this view."}
-          </p>
+          // CRM-UX-2: the shared empty state. A filtered list offers the way
+          // out, and an empty Native list offers "New".
+          <EmptyState
+            icon="Search"
+            message={emptyNote ?? "Nothing matches this view."}
+            action={
+              filtered && onClearFilters
+                ? { label: "Clear filters", onClick: onClearFilters }
+                : !filtered && onNew
+                  ? { label: "New", icon: "Plus", onClick: onNew }
+                  : undefined
+            }
+          />
         )}
         {!loading && onLoadMore && hasMore && rows.length > 0 && rows.length < total && (
           <div className="flex justify-center p-3">
@@ -435,7 +621,8 @@ export function PhoneSort({
         value={sort ?? ""}
         defaultValue=""
         onChange={(next) => {
-          if (next && next !== sort) onSort(next);
+          // "" is the default order: it clears the sort (CRM-UX-2).
+          if (next !== (sort ?? "")) onSort(next);
         }}
         options={[{ value: "", label: DEFAULT_ORDER }, ...options]}
       />
@@ -471,12 +658,15 @@ export function RecordCards({
   extra,
   ctx,
   onOpen,
+  cursorId = null,
 }: {
   rows: Row[];
   columns: ReadonlyArray<{ key: string; label: string }>;
   extra: FieldDef[];
   ctx: CellContext;
   onOpen: (id: string) => void;
+  /** The card under the key cursor (CRM-X9). */
+  cursorId?: string | null;
 }) {
   return (
     <ul className="divide-y divide-border/60" aria-label="Records">
@@ -498,8 +688,11 @@ export function RecordCards({
           <li key={String(row.id)}>
             <button
               type="button"
+              {...{ [LIST_ROW_ATTR]: String(row.id) }}
               onClick={() => onOpen(String(row.id))}
-              className="flex w-full min-w-0 flex-col gap-0.5 px-4 py-2.5 text-left hover:bg-secondary/40 tech-transition"
+              className={`flex w-full min-w-0 flex-col gap-0.5 px-4 py-2.5 text-left hover:bg-secondary/40 tech-transition ${
+                String(row.id) === cursorId ? CURSOR_RING : ""
+              }`}
             >
               <span className="block w-full truncate text-sm font-medium text-foreground">{name}</span>
               <span className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
@@ -507,7 +700,13 @@ export function RecordCards({
                   <span>—</span>
                 ) : (
                   details.slice(0, CARD_DETAILS).map((d, i) => (
-                    <span key={d.key} className="inline-flex min-w-0 items-center gap-1.5 truncate" title={d.label}>
+                    // The status is one or two short words: it keeps its width,
+                    // and the longer details give way (CRM-UX-0 P1, task 4593).
+                    <span
+                      key={d.key}
+                      className={`inline-flex items-center gap-1.5 ${d.key === "status_name" ? "shrink-0" : "min-w-0 truncate"}`}
+                      title={d.label}
+                    >
                       {i > 0 ? <span aria-hidden="true">·</span> : null}
                       <span className="truncate">{d.node}</span>
                     </span>

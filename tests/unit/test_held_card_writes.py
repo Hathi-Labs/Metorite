@@ -79,6 +79,9 @@ KEPT_PROJECTS = frozenset({
     "reopen_reminder", "report_save", "reschedule_reminder", "resolve_reminder",
     "save_view", "set_epic_contract", "set_my_overlay", "set_recurrence", "set_reminder",
     "triage_intake",
+    # WS-SF SF-7a: the repository of a project, class B, one card.
+    "set_project_github_repo",
+    "check_known_bug",  # WS-SF SF-5b: one card, the mailbox line in a held chat
     "unarchive_task", "unlink_tasks", "update_field", "update_project",
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
@@ -121,6 +124,15 @@ OFF_CRM = frozenset({
     "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
     "crm_map_conversion_field",
     "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+    # P-3g (task 3957): a record delete is class C, the removal of a deal
+    # contact is a DELETE, and no owner decision keeps the other two.
+    "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+    "crm_remove_deal_contact",
+    # P-3h (task 3958): Sync now spends the Zoho API credits of the org, and no
+    # owner decision keeps the hold of a module.
+    "crm_sync_now", "crm_set_module_sync",
+    # P-3i (task 3959): no owner decision keeps the rename of a record type.
+    "crm_rename_records",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but

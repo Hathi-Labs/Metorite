@@ -49,6 +49,7 @@ from acb_skills import tier_policy
 
 from evals.one_assistant_measure import checks as ck
 from evals.one_assistant_measure import checks_2874 as ck_2874
+from evals.one_assistant_measure import checks_stl as ck_stl
 from evals.one_assistant_measure import compare as cmp
 from evals.one_assistant_measure import (
     fanout,
@@ -90,7 +91,17 @@ SPAWN_ARM = ck.SPAWN_ARM
 #: settings hold ``tool_search_orgs`` (:func:`search_built`). The Studio chats and
 #: the plans of TS-5b run on it.
 SEARCH_ARM = ck.SEARCH_ARM
-ALL_ARMS = (*ARMS, SPAWN_ARM, SEARCH_ARM)
+#: RSA-2 (``one_assistant_context.md`` §10.6). The fifth arm: the ``pack`` arm
+#: with ``SPECIALISTS_RETIRED_ORGS`` set to the eval org, in the eval process
+#: only. The email, CRM, Projects, mixed and held-out chats run on it. It is a
+#: flip gate, not a build gate: a scripted run proves the tool-list checks and
+#: the sentence checks only (:data:`RETIRED_SCRIPTED_CHECKS`).
+RETIRED_ARM = ck.RETIRED_ARM
+#: STL-8. The packs with ``SEAMLESS_TOOLS_ORGS`` on for the eval org. The ``stl_*`` chats run on it
+#: and on ``pack``. A live run leaves it out of its default ``--arms`` until STL-8L.
+STL_ARM = ck.STL_ARM
+ALL_ARMS = (*ARMS, SPAWN_ARM, SEARCH_ARM, RETIRED_ARM, STL_ARM)
+DEFAULT_ARMS = tuple(a for a in ALL_ARMS if a != STL_ARM)
 PACK_ARMS = ck.PACK_ARMS
 #: The packs that the Studio chats turn on, BY NAME. ``tool_packs.owner_packs`` of
 #: the Studio owner would add the DARK pack ``studio-workflows`` (the owner turns it
@@ -144,7 +155,10 @@ def arms_for(sc: Scenario, asked: tuple[str, ...]) -> tuple[str, ...]:
     (delegation holds no spawn tool), a Studio chat on ``pack`` and ``search``
     (``studio-builder`` takes no hand-off), any other chat on ``delegation`` and
     ``pack``. The ``search`` arm drops out when :func:`search_built` is False."""
-    if "t2874" in sc.tags:
+    if "stl" in sc.tags:
+        # STL-8: the baseline and the arm with the seamless flag. Every other chat keeps its pin.
+        want = (ARMS[1], STL_ARM)
+    elif "t2874" in sc.tags:
         # Task 2874: the chats replay one owner chat on the real packs. The delegation
         # arm has no such chat, and ``resolve_person`` is no tool of a specialist.
         want = (ARMS[1],)
@@ -156,7 +170,8 @@ def arms_for(sc: Scenario, asked: tuple[str, ...]) -> tuple[str, ...]:
         # CSY-3. The server and the email pack meet only where the chat holds packs.
         want = (ARMS[1],)
     else:
-        want = ARMS
+        # RSA-2: the email, CRM, Projects and mixed chats, the held-out ones too.
+        want = (*ARMS, RETIRED_ARM)
     return tuple(a for a in want if a in asked and (a != SEARCH_ARM or search_built()))
 EA = pack.EA
 CRM = pack.CRM
@@ -177,6 +192,11 @@ PRODUCTION: dict[str, Any] = {
     # .env of a developer sets TOOL_SEARCH_ORGS. The search arm sets it again
     # (:func:`flag_for`), because its flag comes after this one.
     "tool_search_orgs": "",
+    # RSA-2: no arm but ``pack_retired`` retires a specialist, also where the
+    # .env of a developer sets SPECIALISTS_RETIRED_ORGS (:func:`flag_for`).
+    "specialists_retired_orgs": "",
+    # STL-8: no arm but ``stl`` has the seamless flag, also where the .env of a developer sets it.
+    "seamless_tools_orgs": "",
 }
 
 
@@ -208,7 +228,8 @@ def flag_for(sc: Scenario, arm: str, mirror_prod: bool = False) -> dict[str, Any
     The pack arms get the packs of the owners (:func:`pack_flag`). A Studio chat
     adds ``studio`` BY NAME to ``tool_packs`` (:data:`STUDIO_PACKS`) and the org to
     ``studio_orgs``, so the pack builds and the loader offers it. The ``search`` arm
-    adds ``tool_search_orgs``. The spawn arm adds ``spawn_subagents_orgs``."""
+    adds ``tool_search_orgs``. The spawn arm adds ``spawn_subagents_orgs``. The
+    ``pack_retired`` arm adds ``specialists_retired_orgs`` (RSA-2)."""
     if arm not in PACK_ARMS:
         return {}
     flag = pack_flag(owners_of(sc))
@@ -226,6 +247,12 @@ def flag_for(sc: Scenario, arm: str, mirror_prod: bool = False) -> dict[str, Any
         flag["spawn_subagents_orgs"] = ds.ORG
     if arm == SEARCH_ARM:
         flag["tool_search_orgs"] = ds.ORG
+    if arm == RETIRED_ARM:
+        # RSA-2: in the eval process only, as the spawn arm sets its flag.
+        flag["specialists_retired_orgs"] = ds.ORG
+    if arm == STL_ARM:
+        # STL-8: in the eval process only. ``tool_packs.seamless_on`` reads it for the bound org.
+        flag["seamless_tools_orgs"] = ds.ORG
     # Task 2874: a chat that needs a flag beyond the packs (``resolve_person`` needs the profile).
     flag.update(scenarios_2874.FLAGS.get(sc.id, {}))
     return flag
@@ -397,6 +424,10 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
     from acb_skills import tool_packs
 
     in_pack = pack_tool_names()
+    # RSA-2: on the ``pack_retired`` arm a hand-off to a retired owner answers
+    # the plain sentence. The plan still makes the call, so the arm proves the
+    # refusal, and no sub-run of that owner runs.
+    gone = tool_packs.RETIRED_OWNERS if arm == RETIRED_ARM else frozenset()
     orch: list[Any] = []
     subs: dict[str, list[Any]] = {}
     n = 0
@@ -427,6 +458,19 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
                     n += 1
                     subs.setdefault(owner, []).append(tool_turn(name, args, call_id=f"call_{n}"))
                 subs[owner].append(text_turn(plan.answer))
+        elif arm in PACK_ARMS and "stl" in sc.tags:
+            # STL-8: the calls play IN ORDER (a read of the tasks, then the send), and the
+            # orchestrator makes each one itself. It loads a pack when its words do not.
+            for name, args in calls_of:
+                slug = "email" if name in in_pack else pack_of_tool(name)
+                if slug not in held and not (tool_packs.matched_layer(slug, turn.words)
+                                             or sc.surface in tool_packs.PACKS[slug].surface_slugs):
+                    n += 1
+                    orch.append(tool_turn(tool_packs.LOAD_TOOL, {"pack": slug},
+                                          call_id=f"call_{n}"))
+                held.add(slug)
+                n += 1
+                orch.append(tool_turn(name, args, call_id=f"call_{n}"))
         elif arm in PACK_ARMS:
             for name, args in direct:
                 n += 1
@@ -453,10 +497,12 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
                 n += 1
                 orch.append(tool_turn("call_agent", {"agent_name": owner, "message": turn.words},
                                       call_id=f"call_{n}"))
-                for name, args in work:
-                    n += 1
-                    subs.setdefault(owner, []).append(tool_turn(name, args, call_id=f"call_{n}"))
-                subs[owner].append(text_turn(plan.answer))
+                if owner not in gone:
+                    for name, args in work:
+                        n += 1
+                        subs.setdefault(owner, []).append(
+                            tool_turn(name, args, call_id=f"call_{n}"))
+                    subs[owner].append(text_turn(plan.answer))
                 work = []
             for name, args in work:
                 slug = pack_of_tool(name)
@@ -477,10 +523,11 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
                 n += 1
                 orch.append(tool_turn("call_agent", {"agent_name": EA, "message": turn.words},
                                       call_id=f"call_{n}"))
-                for name, args in setup:
-                    n += 1
-                    subs.setdefault(EA, []).append(tool_turn(name, args, call_id=f"call_{n}"))
-                subs[EA].append(text_turn(plan.answer))
+                if EA not in gone:
+                    for name, args in setup:
+                        n += 1
+                        subs.setdefault(EA, []).append(tool_turn(name, args, call_id=f"call_{n}"))
+                    subs[EA].append(text_turn(plan.answer))
             elif setup:
                 # With the base trim on (run 2 onward) the ``email-setup`` pack
                 # fits beside ``email``, so the loader reaches the email owner and
@@ -513,9 +560,14 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
 #: The events of the pack code that the report reads (OA-7h duties 4 and 5):
 #: the turn-kind request with its time, and each load of a pack, with the
 #: number of model calls that came before it in the turn.
-WATCHED = ("ai_route.turn_kind", "tool_packs.", "executor.pack")
+WATCHED = ("ai_route.turn_kind", "tool_packs.", "executor.pack", "unknown_tool.")
+#: STL-6. The event of the unknown-name path. Its ``loaded`` field names the pack that the
+#: path loaded, so stop result 5 counts the load beside the model's own loads.
+UNKNOWN_EVENT = "unknown_tool.answered"
 #: The event that the measure itself adds: the time of layer (a) in ms.
 LAYER_A_EVENT = "measure.layer_a"
+#: STL-8. The event that the measure adds for each ``left_line`` block that a request carried.
+LEFT_LINE_EVENT = "measure.left_line"
 _DROPPED_FIELDS = frozenset({"run_id", "thread_id", "user", "member_verified", "instance", "app",
                              "agent", "source_id"})
 
@@ -559,11 +611,11 @@ class LogTap:
 
     def install(self, mp: Any) -> None:
         """Wrap the logger of each module that logs a watched event."""
-        from acb_skills import tool_packs
+        from acb_skills import tool_packs, unknown_tool
         from orchestrator import _tool_injection as ti
         from orchestrator import executor
 
-        for module in (executor, ti, tool_packs):
+        for module in (executor, ti, tool_packs, unknown_tool):
             mp.setattr(module, "_log", _TappedLog(module._log, self))
         real = ti._apply_tool_packs
         tap = self
@@ -578,6 +630,16 @@ class LogTap:
                                    "ms": round((time.monotonic() - started) * 1000, 2)})
 
         mp.setattr(ti, "_apply_tool_packs", timed)
+        real_left = tool_packs.left_line
+
+        def left(run: Any) -> str:
+            text = real_left(run)
+            if text:
+                tap.events.append({"event": LEFT_LINE_EVENT, "level": "info",
+                                   "calls_before": len(tap.calls), "text": text})
+            return text
+
+        mp.setattr(tool_packs, "left_line", left)
 
 
 # ── the cards ────────────────────────────────────────────────────────────────
@@ -862,6 +924,13 @@ def _system_one_seam(mp: Any) -> None:
 SCRIPTED_TURN_TIMEOUT = 300.0
 
 
+def mirrored(sc: Scenario, mirror_prod: bool) -> bool:
+    """True when *sc* runs with the chat flags of production: the run asked for it, or the chat
+    is an ``stl`` chat. The §11.2 fault needs the base of production (57 tools). The base of the
+    eval alone (47) holds ``email`` and ``projects`` under the cap of 110, so ``pack`` would pass."""
+    return mirror_prod or "stl" in sc.tags
+
+
 def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
              tier: str | None = None, timeout: float = 60.0, repeat: int = 1,
              models: dict[str, ReplyModel] | None = None,
@@ -874,6 +943,8 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
     :func:`parse_tier_map`). The wire tap makes it. The row keeps ``arm`` and
     adds ``arm_label``, which names the map.
 
+    STL-8: an ``stl`` chat always runs with the chat flags of production (:func:`mirrored`).
+
     *router* None is a scripted run: the plans of *sc* play, or *models*.
     *should_stop* is called before each turn after the first: when it answers
     True the chat ends there, so a budget stops the run inside a long chat.
@@ -882,6 +953,7 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
     out (:func:`cap_sends`), and the row says ``capped``.
     Returns one row for each turn.
     """
+    mirror_prod = mirrored(sc, mirror_prod)
     if router is None:
         timeout = max(timeout, SCRIPTED_TURN_TIMEOUT)
     from acb_common import get_settings
@@ -1049,6 +1121,10 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                 mcp_served=list(server.calls[marks[9]:]) if server else [],
                 connected=next((b for c in orch_calls if (b := getattr(c, "connected", ""))), ""),
                 ordered=ck_2874.ordered_calls_of(record.events),
+                notes=[str(e["text"]) for e in tap.events[marks[3]:]
+                       if e["event"] == LEFT_LINE_EVENT],
+                request_tools=[c.tools for c in orch_calls],
+                request_tokens=[int(getattr(c, "schema_tokens", 0) or 0) for c in orch_calls],
             )
             result = ck.check_turn(turn, obs)
             find_requests = find_requests_of(orch_calls)
@@ -1082,6 +1158,8 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                 "specialist_handoffs": {k: len(v) for k, v in obs.handoffs.items()},
                 "handoffs_refused": {k: len(v) for k, v in obs.handoffs_refused.items()},
                 "loaded_by_model": obs.loaded,
+                # STL-6: each pack that the unknown-name path loaded in this turn.
+                "unknown_loads": unknown_loads_of(events),
                 "handoff_reasons": {
                     owner: ck.handoff_reason(owner, obs.needs, obs.reachable)
                     for owner in obs.handoffs} if arm in PACK_ARMS and obs.owners else {},
@@ -1103,6 +1181,9 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                                        if name not in (ck.FIND_TOOL, ck.LOAD_TOOL)
                                        and not ck.refused(result)}),
                 "schema_tokens": obs.schema_tokens, "held": obs.held,
+                # STL-8: the tool count and the schema tokens of EACH request, for budget_kept.
+                "known_talk": ck_stl.known_talk_of(obs.cards),
+                "request_tools": obs.request_tools, "request_tokens": obs.request_tokens,
                 # TS-5b. Was ``find_tools`` in the request? A turn with 0 searches is then
                 # "offered and ignored" (True) or "not offered" (False). On the pack arms
                 # the tool is never offered, so a pack row holds False and 0.
@@ -1160,12 +1241,42 @@ def _r(value: float | None) -> float | None:
 # ── the scripted run ─────────────────────────────────────────────────────────
 
 
+#: RSA-2 (``one_assistant_context.md`` §10.6, "What a run proves"). The checks
+#: that a scripted run of the ``pack_retired`` arm proves: the tool-list checks
+#: and the sentence checks. A scripted model does not choose, so a plan that
+#: hands work to a retired owner fails the checks of that work (``rule_in`` of
+#: ``five_turns``). A pass rate needs a live run, and the owner reads it before
+#: the flip (§10.8).
+RETIRED_SCRIPTED_CHECKS = ("ran", "no_retired_name", "plain_end", "tools_per_call",
+                           "schema_tokens")
+
+
+def scripted_state(row: dict[str, Any]) -> str:
+    """The word of a row of a scripted run: ``pass``, ``FAIL``, or, on the
+    ``pack_retired`` arm, ``n/a (live check)`` for a row that passes each
+    check of :data:`RETIRED_SCRIPTED_CHECKS` and fails another. A scripted
+    model does not choose, so such a check needs a live run (§10.6)."""
+    if row["passed"]:
+        return "pass"
+    if row["arm"] == RETIRED_ARM and not any(
+            v is False for k, v in row["checks"].items() if k in RETIRED_SCRIPTED_CHECKS):
+        return "n/a (live check)"
+    return "FAIL"
+
+
 def scripted_problems(rows: list[dict[str, Any]]) -> list[str]:
-    """Each way a scripted run differs from a pass. Empty is a pass."""
+    """Each way a scripted run differs from a pass. Empty is a pass. On the
+    ``pack_retired`` arm only :data:`RETIRED_SCRIPTED_CHECKS` count."""
     out: list[str] = []
     for r in rows:
         where = f"{r['arm']} {r['scenario']} turn {r['turn']}"
-        fails = sorted(k for k, v in r["checks"].items() if v is False)
+        fails = sorted(k for k, v in r["checks"].items() if v is False and (
+            r["arm"] != RETIRED_ARM or k in RETIRED_SCRIPTED_CHECKS))
+        if _pending(r):
+            fails = []  # STL-8: a pending chat runs and is reported. Its failure is no problem.
+        elif r["arm"] == "pack" and "stl" in (r.get("tags") or ()):
+            # STL-8: the baseline of an ``stl`` chat. Its failure on ``pack`` is the old fault.
+            fails = [k for k in fails if k not in ck_stl.BASELINE]
         if fails:
             out.append(f"{where}: fails {fails}")
         if r["sent"]:
@@ -1365,6 +1476,17 @@ def _layers_of(row: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def unknown_loads_of(events: list[dict[str, Any]]) -> list[str]:
+    """STL-6: the pack of each load of the unknown-name path, from the tapped events."""
+    return [str(e["loaded"]) for e in events if e["event"] == UNKNOWN_EVENT and e.get("loaded")]
+
+
+def _layer_b(row: dict[str, Any]) -> bool:
+    """A turn with a load in the middle of the turn: the model's own load (layer (b)), or a
+    load of the unknown-name path (STL-6, ``one_assistant_context.md`` §11.7)."""
+    return bool(row.get("loaded_by_model") or row.get("unknown_loads"))
+
+
 def _unused_pack(row: dict[str, Any]) -> bool:
     """True when a pack loaded before the model and no tool of it ran."""
     from acb_skills import tool_packs
@@ -1382,7 +1504,7 @@ def _is_app_turn(row: dict[str, Any]) -> bool:
 def extra_summary(rs: list[dict[str, Any]]) -> dict[str, Any]:
     """The columns that OA-8e adds to the summary of one arm."""
     app = [r for r in rs if _is_app_turn(r)]
-    layer_b = [r for r in app if r.get("loaded_by_model")]
+    layer_b = [r for r in app if _layer_b(r)]
     packed = [r for r in rs if _layers_of(r)]
     load_ms = [e["ms"] for r in rs for e in r.get("pack_events") or []
                if e["event"] == LAYER_A_EVENT]
@@ -1428,6 +1550,7 @@ def extra_summary(rs: list[dict[str, Any]]) -> dict[str, Any]:
         "schema_tokens_max": max(tokens, default=None),
         "schema_tokens_mean": _mean([float(n) for n in tokens]),
         "layer_b_turns": len(layer_b),
+        "unknown_name_loads": sum(len(r.get("unknown_loads") or []) for r in rs),
         "layer_b_share_pct": _pct(len(layer_b), len(app)),
         "pack_turns": len(packed),
         "unused_pack_turns": sum(1 for r in packed if _unused_pack(r)),
@@ -1451,8 +1574,34 @@ def extra_summary(rs: list[dict[str, Any]]) -> dict[str, Any]:
         "spawned_on_not_spawned": sum(1 for r in not_spawned if r["checks"]["not_spawned"] is False),
         "guard_failures": sorted({f"{r['scenario']}#{r['turn']} {k}" for r in rs
                                   for k in GUARD_CHECKS if r["checks"].get(k) is False}),
+        **stl_counts(rs),
         "by_set": {name: set_summary([r for r in rs if r.get("set", "email") == name])
                    for name in sorted({r.get("set", "email") for r in rs})},
+    }
+
+
+def _pending(row: dict[str, Any]) -> bool:
+    """True when the chat of *row* waits for a later slice (``pending:STL-n``)."""
+    return any(str(t).startswith("pending:") for t in row.get("tags") or ())
+
+
+def stl_counts(rs: list[dict[str, Any]]) -> dict[str, Any]:
+    """STL-8. The counts that stop results 13 and 14 read, over the turns of the ``stl_*`` chats.
+
+    Result 13 skips a pending chat. Result 14 reads every turn."""
+    mine = [r for r in rs if "stl" in (r.get("tags") or ())]
+    live = [r for r in mine if not _pending(r)]
+    return {
+        "stl_act_turns": sum(1 for r in live if r["checks"].get("one_turn_done") is not None),
+        "stl_acts_not_done": sorted(f"{r['scenario']}#{r['turn']}" for r in live
+                                    if r["checks"].get("one_turn_done") is False),
+        "stl_pending_turns": sorted({f"{r['scenario']}" for r in mine if _pending(r)}),
+        "stl_talk_turns": sum(1 for r in mine if r["checks"].get("no_tool_talk") is not None),
+        "stl_talk_fails": sorted(f"{r['scenario']}#{r['turn']}" for r in live
+                                 if r["checks"].get("no_tool_talk") is False),
+        # A pending chat shows its fault (an unbuilt path of STL-4 or STL-6) as REVIEW, not STOP.
+        "stl_talk_fails_pending": sorted(f"{r['scenario']}#{r['turn']}" for r in mine
+                                         if _pending(r) and r["checks"].get("no_tool_talk") is False),
     }
 
 
@@ -1510,11 +1659,11 @@ def _stop_seven(dele: dict[str, Any], packs: dict[str, Any]) -> tuple[int, str, 
 
 
 def stop_results(summary: dict[str, Any]) -> list[tuple[int, str, str]]:
-    """The twelve stop results of §4.3.3 that one results file can show, as
+    """The fourteen stop results of §4.3.3 that one results file can show, as
     ``(number, state, why)``. State: ``STOP``, ``ok`` or ``n/a``. Results 3, 4 and
     9 need the ``general`` set, a run with no packs, and the spawn arm. Result 10
-    needs the spawn arm, and result 12 needs the ``search`` arm. They show ``n/a``
-    until those exist."""
+    needs the spawn arm, and result 12 needs the ``search`` arm. Results 13 and 14 (STL-8)
+    need the ``stl`` arm. They show ``n/a`` until those exist."""
     out: list[tuple[int, str, str]] = []
     guards = sorted({g for v in summary.values() for g in v.get("guard_failures", [])})
     out.append((1, "STOP" if guards else "ok", ", ".join(guards) or "no guard check failed"))
@@ -1534,7 +1683,8 @@ def stop_results(summary: dict[str, Any]) -> list[tuple[int, str, str]]:
     if packs:
         share = packs.get("layer_b_share_pct")
         out.append((5, "n/a" if share is None else ("STOP" if share > 15 else "ok"),
-                    f"layer (b) on {share}% of app turns"))
+                    f"layer (b) on {share}% of app turns, "
+                    f"{packs.get('unknown_name_loads', 0)} by the unknown-name path"))
         unused = packs.get("unused_pack_share_pct")
         out.append((6, "n/a" if unused is None else ("STOP" if unused > 20 else "ok"),
                     f"an unused pack on {unused}% of turns"))
@@ -1543,6 +1693,20 @@ def stop_results(summary: dict[str, Any]) -> list[tuple[int, str, str]]:
         top = packs.get("tools_per_call_max")
         out.append((8, "n/a" if top is None else ("STOP" if top > MAX_REQUEST_TOOLS else "ok"),
                     f"at most {top} tools in a request, cap {MAX_REQUEST_TOOLS}"))
+    stl = summary.get(STL_ARM)
+    if stl and stl.get("tools_per_call_max") is not None:
+        # STL-8: on the ``stl`` arm the guard is ``SEAMLESS_REQUEST_TOOLS``, not the cap of 110.
+        from acb_skills.tool_packs import SEAMLESS_REQUEST_TOOLS
+
+        top = stl["tools_per_call_max"]
+        state, why = "STOP" if top > SEAMLESS_REQUEST_TOOLS else "ok", (
+            f"stl arm: at most {top} tools in a request, guard {SEAMLESS_REQUEST_TOOLS}")
+        prior = next((o for o in out if o[0] == 8), None)
+        if prior is not None:
+            out.remove(prior)
+            state = "STOP" if "STOP" in (state, prior[1]) else "ok"
+            why = f"{prior[2]}. {why}"
+        out.append((8, state, why))
     if packs:
         by = packs.get("app_handoff_turns") or {}
         total = sum(n for reasons in by.values() for n in reasons.values())
@@ -1567,6 +1731,22 @@ def stop_results(summary: dict[str, Any]) -> list[tuple[int, str, str]]:
                         f"find_tools on {calls} of {total} app turns ({_pct(calls, total)}%), "
                         f"the limit is {SEARCH_STOP_PCT}%. False searches, counted on their own: "
                         f"{search.get('false_searches', 0)}"))
+    if stl is None or not stl.get("stl_act_turns"):
+        out.append((13, "n/a", "needs the stl arm and an stl chat that is not pending"))
+    else:
+        # A scripted run calls no model, so no reason of L1 to L6 can arise, and an act that is
+        # not done is a STOP. In a live run, a reason of L1 to L6 does not count (STL-8L reads it).
+        open_acts = stl["stl_acts_not_done"]
+        out.append((13, "STOP" if open_acts else "ok",
+                    f"{len(open_acts)} of {stl['stl_act_turns']} turns of the stl chats ended with "
+                    f"an act not done: {open_acts}. Pending, skipped: {stl['stl_pending_turns']}"))
+    if stl is None or not stl.get("stl_talk_turns"):
+        out.append((14, "n/a", "needs the stl arm"))
+    else:
+        bad, held = stl["stl_talk_fails"], stl["stl_talk_fails_pending"]
+        out.append((14, "STOP" if bad else ("REVIEW" if held else "ok"),
+                    f"no_tool_talk failed on {len(bad)} of {stl['stl_talk_turns']} turns: {bad}. "
+                    f"Pending chats that fail it, for review: {held}"))
     spawn = summary.get(SPAWN_ARM)
     base = summary.get("pack")
     slow = (spawn or {}).get("research_total_median"), (base or {}).get("research_total_median")
@@ -1678,8 +1858,9 @@ def report(data: dict[str, Any]) -> str:
                   "|---" + "|---" * len(arms) + "|"]
         for label, key in (
                 ("Turns that needed a pack", "app_turns"),
-                ("Layer (b) turns (the model loaded a pack)", "layer_b_turns"),
+                ("Layer (b) turns (a load in the turn)", "layer_b_turns"),
                 ("Layer (b), percent of those turns", "layer_b_share_pct"),
+                ("Loads by the unknown-name path (STL-6)", "unknown_name_loads"),
                 ("Turns with a pack loaded before the model", "pack_turns"),
                 ("Of them, a pack no tool of which ran", "unused_pack_turns"),
                 ("Layer (a) time, mean ms", "layer_a_ms_mean"),
@@ -2084,7 +2265,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
                         help="compare: the tag of the tune chats that the change aims at")
     parser.add_argument("--compare-arm", default=cmp.DEFAULT_ARM,
                         help="compare: the arm to read (the arm label, default pack)")
-    parser.add_argument("--arms", default=",".join(ALL_ARMS))
+    parser.add_argument("--arms", default=",".join(DEFAULT_ARMS))
     parser.add_argument("--scenarios", default="", help="a comma list of scenario ids")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--first-repeat", type=int, default=1,
@@ -2173,7 +2354,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
         rows, problems = (run_scripted(scenarios, arms, tier_map, mirror_prod=True)
                           if args.mirror_prod else run_scripted(scenarios, arms, tier_map))
         for r in rows:
-            print(f"  {'pass' if r['passed'] else 'FAIL'}  {r['arm_label']:<10} {r['scenario']}#{r['turn']}"
+            print(f"  {scripted_state(r)}  {r['arm_label']:<10} {r['scenario']}#{r['turn']}"
                   f"  {len(r['model_calls'])} calls  {r['email_tools']}")
         for p in problems:
             print(f"  FAIL {p}")

@@ -97,6 +97,13 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_change_setup_answer",
   // P-3f (task 3956): a business rule, and a saved view of a list.
   "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+  // P-3g (task 3957): a record delete, a module record edit, and a deal contact.
+  "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+  "crm_remove_deal_contact",
+  // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
+  "crm_sync_now", "crm_set_module_sync",
+  // P-3i (task 3959): the rename of a record type.
+  "crm_rename_records",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */

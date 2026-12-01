@@ -29,7 +29,7 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 
 import { NO_DATA_MARK, batonBoard, personRowText, stationText, toneMark } from "../lib/agentBaton";
-import { RAIL_LABEL } from "../lib/agentMap";
+import { type MapAdvice, RAIL_LABEL } from "../lib/agentMap";
 import { programStrip } from "../lib/agentProgram";
 import {
   type LensCounts,
@@ -90,6 +90,9 @@ export interface AgentsPhoneProps {
   initialPages?: Record<string, number>;
   find?: string;
   onFind?: (find: string) => void;
+  /** AMR-18: the one suggestion of the map read, as a row under the group list. */
+  advice?: MapAdvice | null;
+  adviceOwner?: { email: string; projectId: string } | null;
 }
 
 /** The height of one card of a long list with the gap below it, in rem. */
@@ -265,7 +268,7 @@ export function AgentsPhone(props: AgentsPhoneProps) {
             )}
           </div>
         ) : null}
-        {!find.trim() ? <AgentProgramStrip groups={program} compact /> : null}
+        {!find.trim() ? <AgentProgramStrip groups={program} compact advice={props.advice} adviceOwner={props.adviceOwner} /> : null}
         {!find.trim() ? (
           <section aria-label={RAIL_LABEL} data-agent-phone-rail="" className="flex flex-col gap-1.5">
             <h3 className="text-xs font-medium text-muted-foreground">{RAIL_LABEL}</h3>
@@ -372,9 +375,9 @@ export function AgentsPhone(props: AgentsPhoneProps) {
                     <Icon name="Bot" size={16} aria-hidden />
                   </span>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm font-semibold text-foreground" title={g.orch ? undefined : STARTED_DIRECTLY_TIP}>
-                      {groupName(g)}
-                    </span>
+                    <span className="truncate text-sm font-semibold text-foreground">{groupName(g)}</span>
+                    {/* AMR-5c: a phone has no hover, so the tip of the group reads as a line. */}
+                    {g.orch ? null : <span className="text-[11px] text-muted-foreground">{STARTED_DIRECTLY_TIP}</span>}
                     <TileCounts counts={c} />
                   </span>
                 </>

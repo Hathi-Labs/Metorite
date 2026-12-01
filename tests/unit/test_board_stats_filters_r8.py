@@ -15,9 +15,9 @@ from tests.unit import _board_stats_r8 as shared
 from tests.unit._board_stats_r8 import (
     _DB_GATE,
     CALLERS,
-    FILTERS,
     _list_all,
     _stats,
+    filters,
 )
 
 world = shared.world
@@ -32,7 +32,7 @@ class TestTheCountEqualsTheList:
 
     @pytest.mark.parametrize("who", sorted(CALLERS))
     async def test_every_filter_for_every_caller(self, armed, board, who):
-        for query in FILTERS:
+        for query in filters():
             rows, total = await _list_all(armed, who, query)
             stats = await _stats(armed, who, query)
             assert stats["total"] == total == len(rows), (who, query)

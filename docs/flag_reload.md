@@ -45,6 +45,15 @@ default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
 The policy store does not read it until SW-46 (`agent_policies.FLAGS_NOT_YET`).
 A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_DISPATCH_RECORD_ORGS` turns on the dispatch record of SW-108b-1 for
+each org: the MCP tool `dispatch_task` and its route
+`POST /projects/agent-runs/{run_id}/dispatches`. `*` lists every org, and the
+default is empty. Empty means the edge does not list the tool and the route
+answers 404. The route also needs `AGENT_MAP_ORGS`. Its one reader is
+`acb_auth.agent_oauth.dispatch_record_allowed`. A reload applies a change on
+the gateway, and the edge restarts through `scripts/flag_flip.py`
+(`EDGE_FLAGS`). The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
 with a process spawn whose `env=` is off the allowlist (task 691,
 `box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the
@@ -71,6 +80,18 @@ each call. For a listed org it also answers `detail=summary` and `session=`
 (`agent_coordination.md` §3.12.9). A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`AGENT_LIMIT_ALERTS_ORGS` turns on the Claude limit of a machine for each org
+(`agent_coordination.md` §3.12.20, LIMIT-1b). For a listed org, the machine
+record keeps the `limits` of a report, and `GET /agent-machines` returns them.
+A run that matches a limit reads `paused_limit`, and the sweep of SW-10a sends
+it no `agent_quiet` nudge. Each incident sends one bell.
+
+`*` lists every org, and the default is empty. Empty means each write sets the
+three limit columns to NULL, and each field is absent or null. The route still
+needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE
@@ -95,13 +116,30 @@ reader is `acb_skills.tier_policy.turn_kind_nowait_on`. Each delegated run asks
 it at its start, so a reload applies to the next run. A flip stays OWNER-GATE
 (`enforcement-flip`).
 
-`API_CONNECTIONS_ORGS` turns on the API connections of the chat
-(`api_connections.md` §4, D-API-8). API-1 declares it, and the rung 1 slices
-read it. `*` lists every org, and the default is empty. Empty gives no org an
-API connection in the chat. Its one reader is
+`API_CHAT_ORGS` gives the chat of an org the shared API tools
+(`api_connections.md` §2.4 and §4.2, API-4): `api_find_operations`,
+`api_describe_operation` and `api_read`. The attach needs this flag AND
+`API_CONNECTIONS_ORGS`. `*` lists every org, and the default is empty. Empty
+attaches no API tool and no brief line. Its one reader is
+`acb_common.api_connections_flag.api_chat_allowed`.
+
+A reload applies a change, and each tool call reads both flags again. The flip
+stays OWNER-GATE (`enforcement-flip`).
+
+The org also needs `CONNECTED_SYSTEMS_ORGS`. The "Connected systems" block is
+the only text that names a connection to the model, and the executor shows it
+only for an org of that flag (`executor._connected_systems_block`). Without
+it the attach adds no tool and logs `api.no_brief_block`.
+
+`API_CONNECTIONS_ORGS` turns on the API connections of an org
+(`api_connections.md` §4, D-API-8): the call routes, the connect flow and the
+console. `*` lists every org, and the default is empty. Empty gives no org an
+API connection. Its one reader is
 `acb_common.api_connections_flag.api_connections_allowed`. A reload applies a
-change. The flip waits for the rung 1 demo, and it stays OWNER-GATE
-(`enforcement-flip`).
+change.
+
+Production holds `*` (owner, 2026-12-01). So the chat tools of API-4 need
+`API_CHAT_ORGS` too. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`
@@ -513,6 +551,20 @@ and each emit asks it. A
 workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
+(`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
+of leads, deals, contacts and organizations take `custom.<key>.has`,
+`.starts`, `.not`, `.empty`, `.from` and `.to`. The boards, the export, the
+aggregate and the spreadsheet tool take them too. `*` lists every org, and the
+default is empty. Empty keeps the 422 of a word and the SQL of every other
+filter, byte for byte. A saved view then leaves out each word and names it in
+`skipped_filters`.
+
+Its one reader is `gateway.routes.crm.flags.core_filter_words_allowed`. The
+list filters and the read of the saved views ask it on each call. A reload
+applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -552,6 +604,16 @@ so the flip is `enforcement-flip`.
 ⚠️ Since task 3870 the same flag turns on the delete walk of that weekly read.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
+
+`CRM_PRODUCTS_ORGS` turns on the catalog product of the CRM
+(`operations_apps.md` §5.1, OPM-1b). For each listed org, `GET /crm/products`
+and `POST /crm/products` read and add products. `*` lists every org, and the
+default is empty. Empty answers 404 on both routes, and makes no `apps` row of
+the system package `crm`.
+
+Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
 
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
@@ -717,6 +779,16 @@ run. Any value other than empty is OWNER-GATE, and only the owner flips it.
 The five tools join each request, so the flip takes the trade of the tool cap
 in `chat_parity.md`, PAR-8b facts for the owner.
 
+`INTEGRATIONS_CATALOG_ORGS` shows the new integrations catalog in the console
+of each listed org (task 4701). `*` lists every org, and the default is empty.
+Empty draws the catalog for no org. The flag opens no data and no route. Its
+one reader is
+`gateway.integrations_catalog_flag.integrations_catalog_allowed`, and each
+shell read asks it. `GET /auth/me/shell` serves the answer as
+`integrations_catalog`, so a reload applies at the next shell read. The flip
+is owner-only until the owner approves the captures (D145, `work_plan.md` §6.0
+D4).
+
 `INTEGRATION_ACCESS_ORGS` opens the two admin routes that set who can use each
 integration (`integrations_console.md` §3.9.4, ACC-1). Off,
 `GET /admin/integration-access` and `PUT /admin/integration-access/{service}`
@@ -728,6 +800,21 @@ an integration back.
 Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
+
+`LINK_CONNECTOR_ORGS` opens the pairing of a local connector
+(`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
+the console answers 404 for its admins. With the list empty, the two public
+routes of the agent edge, `/connectors/pair/start` and `/connectors/pair/poll`,
+answer 404 too. `*` lists every org, and the default is empty.
+
+Its two readers are `acb_auth.connector_pairing.link_connector_allowed` and
+`link_connector_any`. Each request asks them, so a reload applies at once in
+the gateway. The edge reads its env file at start only. So the key is in
+`EDGE_FLAGS`, and `scripts/flag_flip.py` writes it into the root `.env` and
+`apps/services/agent_edge/.env`. Then it sends SIGHUP to the gateway and
+restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
+Only the owner flips it (`--owner-approved`), because a pairing gives a
+program on a customer's machine read access to the books.
 
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
@@ -795,6 +882,20 @@ read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
 
+`OPS_APPS_ORGS` turns on the listings of the Operations apps
+(`operations_apps.md` §11 and §13, OPM-1). For each listed org,
+`GET /studio/templates` lists the `operations` listing, and
+`POST /studio/packages/from-template` installs it. `*` lists every org, and the
+default is empty. Empty leaves the listing out of the list, and an install of
+it answers 422 `unknown_template`. A publish of a draft with its id answers 422
+too. **A flip needs both flags.** The list, the install and the publish serve
+the listing only to an org on `OPS_APPS_ORGS` and on `STUDIO_LOGIC_ORGS`
+(OPM-1c). Its posting action is the logic module `ops_post_stock`.
+
+Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
+asks it on each call. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs
 (PKG-10b). A reload that widens it to `*` widens the delete to every org at
@@ -831,6 +932,13 @@ SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its
 one reader is `acb_auth.sandbox_capabilities.door_orgs`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`SEAMLESS_TOOLS_ORGS` lets the chat of each listed org load tool packs with
+no count of packs and a guard of 128 tools (STL-1). It acts only where `TOOL_PACKS`
+gives a pack. `*` lists every org, and the default is empty. Its one reader is
+`acb_skills.tool_packs.seamless_on`. The apply of the tool packs asks it at
+the start of each run, so a reload applies to the next run. Any value other
+than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `SECRET_STARTUP_CHECK` sets what a service does at start when a secret that
 it needs is empty or public (task 574, `docs/secrets_drop.md` §6). `shadow`
@@ -873,6 +981,13 @@ needs `TASK_VECTORS_ORGS`.
 Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
+Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
+§10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
+asks it at the start of each run, so a reload applies to the next run. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
@@ -923,6 +1038,15 @@ An `org` need fails in an org with no approved org install. It fails in a privat
 Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
+
+`STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
+(`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
+action makes a PDF of one record and puts it in a `file` field of that record.
+`*` lists every org, and the default is empty. Empty means each render gets
+`source_not_open`, and the catalog lists no render row. Its one reader is
+`gateway.routes.studio.flags.documents_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`

@@ -199,12 +199,15 @@ _READERS = {
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
     "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
+    "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
@@ -212,8 +215,11 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
+    "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
+    "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
@@ -221,6 +227,10 @@ _READERS = {
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
+    "WHATSAPP_FORWARD_GUARD_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
+    ),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
 }
 
@@ -600,6 +610,24 @@ def test_api_connections_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert not api_connections_allowed(None)
 
 
+def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """IN-8e, integrations_console.md §3.6.12 (row O26). The reload list holds
+    the key, and the one reader of the switch sees a change with no restart.
+    ``MCP_OAUTH_ENABLED`` must be on too, and it does not reload."""
+    from gateway.connections.mcp_oauth import own_client_allowed
+
+    assert fr.reloadable("MCP_OAUTH_OWN_CLIENT_ORGS")
+    monkeypatch.setenv("MCP_OAUTH_ENABLED", "true")
+    monkeypatch.setenv("MCP_OAUTH_OWN_CLIENT_ORGS", "")
+    get_settings.cache_clear()
+    assert not own_client_allowed("acme")
+    env(**{**_START, "MCP_OAUTH_OWN_CLIENT_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_OAUTH_OWN_CLIENT_ORGS",)
+    assert own_client_allowed("ACME ")
+    assert not own_client_allowed("globex")
+    assert not own_client_allowed(None)
+
+
 def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """ACC-1, integrations_console.md §3.9.4. The reload list holds the key,
     and the one reader of the switch of the two rule routes sees a change
@@ -615,6 +643,22 @@ def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert integration_access_allowed("ACME ")
     assert not integration_access_allowed("globex")
     assert not integration_access_allowed(None)
+
+
+def test_integrations_catalog_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 4701. The reload list holds the key, and the one reader of the new
+    integrations catalog sees a change with no restart."""
+    from gateway.integrations_catalog_flag import integrations_catalog_allowed
+
+    assert fr.reloadable("INTEGRATIONS_CATALOG_ORGS")
+    monkeypatch.setenv("INTEGRATIONS_CATALOG_ORGS", "")
+    get_settings.cache_clear()
+    assert not integrations_catalog_allowed("acme")
+    env(**{**_START, "INTEGRATIONS_CATALOG_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("INTEGRATIONS_CATALOG_ORGS",)
+    assert integrations_catalog_allowed("ACME ")
+    assert not integrations_catalog_allowed("globex")
+    assert not integrations_catalog_allowed(None)
 
 
 def test_connection_model_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

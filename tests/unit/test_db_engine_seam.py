@@ -377,12 +377,17 @@ H2_CONVERTED_PACKAGES: tuple[str, ...] = (
 #: tenant-DISCOVERY read `_resolve_account`, which reads only through the
 #: SECURITY DEFINER resolver (H2_TENANT_DISCOVERY_SITES below).
 H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
-    "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
+    # WS-WB WB-1b: 3, with the tenant-discovery read `_resolve_waba` of an
+    # account event (H2_TENANT_DISCOVERY_SITES below).
+    "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 3,
     "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/outbound.py": 1,
+    # WS-WB WB-1a: the tenant-discovery read of the `wa_event` retention
+    # sweep (H2_TENANT_DISCOVERY_SITES below).
+    "apps/services/gateway/gateway/routes/whatsapp/org_events.py": 1,
 }
 
 #: The unconverted remainder OUTSIDE routes/projects at the time the Projects
@@ -490,7 +495,14 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: `_dispatch_document`, `_mark` and the task write go through it (-2). A
 #: member request passes `bound=True` and opens `tenant_session()`.
 #: `test_notes_meeting_owner_r8.py` fences the request paths under FORCE RLS.
-H2_BASELINE_ELSEWHERE = 48
+#: 48 → 33: task 4778 slice B1 (2026-12-01). The base measured 47 already. The
+#: spawned notes jobs bind the tenant of the meeting at their entry through
+#: `live.job_meeting_org`, and their sessions moved to `_tenant_session()`:
+#: `pipeline` (-3), `summaries` (-5), `speaker_id` (-2), `live_speakers`
+#: (-1), `live_session` (-1) and `meeting_bot` (-2). `dispatch` and
+#: `settings` keep theirs for slice B2. `test_notes_jobs_bound_r8.py` fences
+#: the jobs under FORCE RLS.
+H2_BASELINE_ELSEWHERE = 33
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files
@@ -746,6 +758,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "entries above it does NOT go blind under FORCE RLS: it reads only "
         "through the SECURITY DEFINER `wa_account_for_phone_number_id`, "
         "granted to `acb_app` alone, and the route binds the org it returns",
+    ("apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py",
+     "_resolve_waba"):
+        "WS-WB WB-1b: which tenant owns the WhatsApp Business Account of an "
+        "account event, which names no number. The org is the answer, so the "
+        "read cannot run bound. It reads only through the SECURITY DEFINER "
+        "`wa_org_accounts_for_waba_id`, which returns verified org rows only, "
+        "and the route binds the org only when the rows name exactly one",
     ("apps/services/gateway/gateway/routes/whatsapp_channel/inbound.py",
      "_active_links_for_phone"):
         "WS-47 WAC-2: is the sender of a bot-number message linked, and in "
@@ -772,6 +791,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "through the SECURITY DEFINER `whatsapp_member_link_for_code`, "
         "granted to `acb_app` alone, and the redemption then writes inside "
         "`tenant_session` with the org it returns",
+    ("apps/services/gateway/gateway/routes/whatsapp/org_events.py",
+     "_organization_ids"):
+        "WS-WB WB-1a: which organizations the `wa_event` retention sweep "
+        "looks at. It lists the RLS-EXEMPT `organization` table, so it does "
+        "not go blind, and it lists every org so a `*` flag value keeps no "
+        "row for ever. Each delete after it binds one organization with "
+        "`tenant_session`",
     ("apps/services/gateway/gateway/my_day_loop.py",
      "_organization_ids"):
         "WS-58 MD-5b: which organizations the `my_day` loop looks at. It "
@@ -1018,7 +1044,9 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "that only the token acts open, and it MUST start unbound: an outside "
         "agent sends only an opaque token, so the edge finds the token BEFORE "
         "it knows the tenant. The first read touches only `agent_token`, or "
-        "`sandbox_capabilities` for the sandbox door (SBX-2), which both "
+        "`sandbox_capabilities` for the sandbox door (SBX-2), or "
+        "`connector_pairing` and `connector_link_credential` for a local "
+        "connector (LNK-2, through `agent_tokens._run`), which all "
         "are RLS-EXEMPT (`gen_tenant_migration.EXEMPT`, external_agent_access.md "
         "§10.3). Before it touches the tenant-scoped `agent_connection`, the "
         "act binds the tenant FROM THE TOKEN ROW inside the same transaction, "

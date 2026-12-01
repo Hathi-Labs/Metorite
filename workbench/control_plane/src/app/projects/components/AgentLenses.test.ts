@@ -70,7 +70,7 @@ describe("the toolbar (AMR-5)", () => {
     const out = toolbar(lenses());
     expect(words(out)).toEqual(["Everyone", "Active", "All"]);
     // In a narrow column the words of the switch hide, and stay its names.
-    expect(out).toContain('<span class="@max-[32rem]:sr-only">Active</span>');
+    expect(out).toContain('<span class="@max-[40rem]:sr-only">Active</span>');
     expect(out).toContain('aria-label="Agents shown"');
     expect(out).toContain('aria-label="Find a session, task or subagent"');
     expect(out).toContain("People");
@@ -92,7 +92,7 @@ describe("the toolbar (AMR-5)", () => {
     expect(lenses()).not.toContain("data-agent-question-pager");
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     expect(source).toContain("{stops.length > 0 ? (");
-    expect(source).toContain('<span className="@max-[32rem]:sr-only">{NEEDS_YOU}</span> {stops.length}');
+    expect(source).toContain("<span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}");
     for (const way of ["goQuestion(-1)", "goQuestion(1)"]) expect(source).toContain(way);
   });
   it("opens the legend from one button, and keeps it shut at the start", () => {
@@ -187,7 +187,8 @@ describe("the phone view", () => {
   it("names the sessions that no orchestrator started (G7)", () => {
     const out = phone({ initialPath: [{ kind: "person", person: "ana@x.test" }] });
     expect(out).toContain("Started directly");
-    expect(out).toContain('title="Sessions that a person started, not an orchestrator."');
+    // AMR-5c: a touch screen shows no `title`, so the tip is a line of the row.
+    expect(out).toContain(">Sessions that a person started, not an orchestrator.</span>");
     expect(out).not.toContain("No orchestrator");
   });
   it("draws one level: the orchestrators of a person, then their sessions", () => {

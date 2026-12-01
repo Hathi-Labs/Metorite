@@ -14,6 +14,7 @@ transport of ``acb_skills.crm_tools``, so the member header is real too.
 from __future__ import annotations
 
 import ast
+import re
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,7 +35,18 @@ from tests.unit._crm_agent_fakes import (
 )
 
 _M = load_agent_module("crm_assistant_mirror_test")
-_WRITES = {"create_lead", "update_deal_status", "convert_lead", "crm_update_record"}
+_WRITES = {"create_lead", "update_deal_status", "convert_lead", "crm_update_record",
+           # P-3g (task 3957): the delete, the module edit and the deal contacts.
+           "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+           "crm_remove_deal_contact"}
+
+#: A write of a record route that stays in a Mirror run, with its reason. A
+#: Metorite-only note or task saves in Mirror mode (CRM-Z6).
+_KEPT_IN_MIRROR = {"log_activity"}
+
+#: The paths of the records that Zoho owns in Mirror mode: the four record
+#: types and the records of a module.
+_RECORD_PATH = re.compile(r"^/crm/(?:leads|deals|contacts|organizations|modules/[^/]+/records)(?:/|$)")
 
 
 def _names(agents: list[Any]) -> set[str]:
@@ -59,7 +71,7 @@ def _gateway(monkeypatch, answer: Any, status: int = 200) -> list[dict]:
     return calls
 
 
-async def test_a_mirror_run_lacks_the_three_record_writes(monkeypatch) -> None:
+async def test_a_mirror_run_lacks_the_record_writes(monkeypatch) -> None:
     calls = _gateway(monkeypatch, {"mode": "mirror"})
     agents = _M.build_agents()
     assert _names(agents) >= _WRITES
@@ -70,6 +82,41 @@ async def test_a_mirror_run_lacks_the_three_record_writes(monkeypatch) -> None:
     assert "crm_list_records" in held and "search_crm" in held
     assert [c["url"].split("8080")[-1] for c in calls] == ["/crm/mode"]
     assert calls[0]["headers"]["X-User-Email"] == "rep@fracktal.in"
+
+
+#: P-3h (task 3958): the tools of the Zoho connection and the sync. Their
+#: routes serve Mirror mode only, so a Mirror run keeps all five.
+_SYNC_TOOLS = {"crm_zoho_connection", "crm_sync_status", "crm_sync_health",
+               "crm_sync_now", "crm_set_module_sync"}
+
+
+async def test_a_mirror_run_keeps_the_five_sync_tools(monkeypatch) -> None:
+    """Mutation: add a sync tool to ``MIRROR_RECORD_WRITES`` -> red."""
+    _gateway(monkeypatch, {"mode": "mirror"})
+    agents = _M.build_agents()
+    assert _names(agents) >= _SYNC_TOOLS, "non-vacuity: the agent holds the five"
+    await ti._drop_mirror_record_writes(agents)
+    assert _names(agents) >= _SYNC_TOOLS
+    assert not _SYNC_TOOLS & ti.MIRROR_RECORD_WRITES
+
+
+#: P-3i (task 3959): the tools of the cutover, the settings and the record
+#: names. A Mirror run keeps all five. The rename is a settings write, not a
+#: record write, so it is not in ``MIRROR_RECORD_WRITES``. The tool reads
+#: ``GET /crm/settings`` and refuses Mirror mode before its card
+#: (``test_crm_setup_admin_tools.py``).
+_SETUP_ADMIN_TOOLS = {"crm_cutover_preview", "crm_cutover_status", "crm_settings",
+                      "crm_record_counts", "crm_rename_records"}
+
+
+async def test_a_mirror_run_keeps_the_five_setup_admin_tools(monkeypatch) -> None:
+    """Mutation: add the rename to ``MIRROR_RECORD_WRITES`` -> red."""
+    _gateway(monkeypatch, {"mode": "mirror"})
+    agents = _M.build_agents()
+    assert _names(agents) >= _SETUP_ADMIN_TOOLS, "non-vacuity: the agent holds the five"
+    await ti._drop_mirror_record_writes(agents)
+    assert _names(agents) >= _SETUP_ADMIN_TOOLS
+    assert not _SETUP_ADMIN_TOOLS & ti.MIRROR_RECORD_WRITES
 
 
 async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
@@ -137,6 +184,23 @@ def test_each_assembly_site_runs_the_filter_after_the_own_scope() -> None:
             assert getattr(call.value.func, "id", None) == "_drop_mirror_record_writes"
             pairs += 1
     assert pairs == 3
+
+
+def test_each_record_write_of_the_manifest_leaves_a_mirror_run() -> None:
+    """P-3g (task 3957): each chat tool of a write row of a record route is in
+    the dropped set, unless it is a Metorite-only note. Mutation: a new record
+    write with no line in ``MIRROR_RECORD_WRITES`` -> red."""
+    from acb_common.app_manifests.crm import CRM
+
+    tools = {
+        tool for row in CRM.routes
+        if row.method != "GET" and _RECORD_PATH.match(row.path)
+        for tool in (row.tool, *row.also) if tool
+    }
+    assert {"crm_delete_record", "crm_add_deal_contact", "crm_update_module_record",
+            "log_activity"} <= tools, "non-vacuity: the rows name the record writes"
+    assert tools - _KEPT_IN_MIRROR <= ti.MIRROR_RECORD_WRITES, sorted(
+        tools - _KEPT_IN_MIRROR - ti.MIRROR_RECORD_WRITES)
 
 
 def test_the_dropped_set_keeps_log_activity() -> None:

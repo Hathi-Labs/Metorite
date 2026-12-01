@@ -186,8 +186,21 @@ async def test_no_line_holds_an_argument_a_result_or_a_url() -> None:
     fn = _function()
     calls, _ = await _run(_gate(fn, {"readOnlyHint": True}), fn, _Ran())
     assert set(calls[0]) <= {"event", "log_level", "server", "tool", "outcome", "ms",
-                             "read_only", "org", "source", "run_id"}
+                             "read_only", "org", "source", "run_id", "kind"}
     assert SECRET_ARG not in repr(calls)
+    # API-4 (api_connections.md §2.4): a call of an MCP server says kind=mcp.
+    assert calls[0]["kind"] == "mcp"
+
+
+def test_the_kind_of_the_line_comes_from_a_closed_list() -> None:
+    """API-4: ``mcp`` or ``api``. Any other value logs ``mcp``."""
+    assert _maf_mcp.MCP_CALL_KINDS == ("mcp", "api")
+    with structlog.testing.capture_logs() as logs:
+        _maf_mcp.log_mcp_call(server="s", tool="t", outcome="ok", read_only=True, ms=1,
+                              kind="api")
+        _maf_mcp.log_mcp_call(server="s", tool="t", outcome="ok", read_only=True, ms=1,
+                              kind="other")
+    assert [e["kind"] for e in logs if e["event"] == "mcp.call"] == ["api", "mcp"]
 
 
 @pytest.mark.parametrize(("ctx_source", "expected"),

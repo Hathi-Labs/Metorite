@@ -116,6 +116,19 @@ export const CUSTOM_PARAM = "cf.";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * The relation filters of a list (CRM-UI-4): "the records of this company" and
+ * "the records of this contact". The URL name is the wire name. `?contact=`
+ * is another parameter: it opens a record.
+ *
+ * The gateway decides which list takes which (`core.related_filters`), and it
+ * refuses the rest with a 422. So a value is sent as it is. A value dropped
+ * here would show the whole list under a link that named one record.
+ */
+export const LINKED_PARAMS = ["company_id", "contact_id"] as const;
+export type LinkedParam = (typeof LINKED_PARAMS)[number];
+export type Linked = Partial<Record<LinkedParam, string>>;
+
 export type CrmView = {
   /** Which view is behind the sheet. `deals` is the landing tab. */
   tab: NonEntityTab | EntitySlug;
@@ -160,6 +173,12 @@ export type CrmView = {
   /** The saved view in effect (`?view=`), or null. */
   viewId: string | null;
   /**
+   * The relation filters of a list (CRM-UI-4). A list only: a board reads none.
+   * A saved view never holds one. Optional, so an older view still
+   * type-checks: absent reads as none.
+   */
+  linked?: Linked;
+  /**
    * The generic module of a `module` tab (`?module=`, WS-53 CRM-Q6b). Optional,
    * so a view built before CRM-Q6b still type-checks: absent reads as none.
    */
@@ -195,6 +214,7 @@ export const DEFAULT_VIEW: CrmView = {
   ranges: {},
   custom: {},
   viewId: null,
+  linked: {},
   module: null,
   moduleRecord: null,
   section: null,
@@ -261,6 +281,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     ranges: parseRanges(params),
     custom: parseCustom(params),
     viewId: params.get("view") || null,
+    linked: isEntity(tab) ? parseLinked(params) : {},
     module: tab === "module" ? moduleName : null,
     moduleRecord: record ? null : moduleRecord,
     // Only the settings tab has a section, as only a module tab has a module.
@@ -283,6 +304,20 @@ export function parseModuleRecord(value: string | null): OpenModuleRecord | null
   // The gateway returns a UUID in lower case, so the sheet compares the same form.
   const id = value.slice(at + 1).toLowerCase();
   return isModuleName(name) && id ? { module: name, id } : null;
+}
+
+function parseLinked(params: URLSearchParams): Linked {
+  const out: Linked = {};
+  for (const key of LINKED_PARAMS) {
+    const value = params.get(key);
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+/** Is the list narrowed to the records of one company or contact? */
+export function hasLinked(view: Pick<CrmView, "linked">): boolean {
+  return LINKED_PARAMS.some((key) => Boolean(view.linked?.[key]));
 }
 
 function parseRanges(params: URLSearchParams): Partial<Record<RangeKey, string>> {
@@ -313,6 +348,8 @@ function parseLayout(
   params: URLSearchParams,
 ): CrmLayout {
   if (!hasBoard(tab)) return "list";
+  // A board cannot filter by a relation (CRM-UI-4), whatever the URL says.
+  if (LINKED_PARAMS.some((key) => params.get(key))) return "list";
   if (raw === "board" || raw === "list") return raw;
   if (legacy) return legacy;
   // An old list link such as `?tab=deals&status=X` carries a filter. The board
@@ -384,6 +421,12 @@ export function serializeView(view: CrmView): string {
   }
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length > 0) params.set(`${CUSTOM_PARAM}${key}`, items.join(","));
+  }
+  if (isEntity(view.tab)) {
+    for (const key of LINKED_PARAMS) {
+      const value = view.linked?.[key];
+      if (value) params.set(key, value);
+    }
   }
   if (view.viewId) params.set("view", view.viewId);
   if (view.record) {
@@ -465,6 +508,7 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     ranges: {},
     custom: {},
     viewId: null,
+    linked: {},
     module: null,
     moduleRecord: null,
     section: null,
@@ -491,6 +535,8 @@ export function selectSection(view: CrmView, section: SettingsSectionId): CrmVie
  * on the oldest and smallest rows.
  */
 export function applySort(view: CrmView, key: string): CrmView {
+  // The empty key is the default order of the phone choice (CRM-UX-2).
+  if (!key) return { ...view, sort: null, dir: "desc" };
   if (view.sort === key) {
     return { ...view, dir: view.dir === "asc" ? "desc" : "asc" };
   }
@@ -500,6 +546,8 @@ export function applySort(view: CrmView, key: string): CrmView {
 /** The list or board switch. A tab with no board stays a list. */
 export function selectLayout(view: CrmView, layout: CrmLayout): CrmView {
   if (!hasBoard(view.tab) || layout === view.layout) return view;
+  // The board would drop the relation filter without a word (CRM-UI-4).
+  if (layout === "board" && hasLinked(view)) return view;
   // A status lane is a list filter and a board column at once. Keep it off the
   // board, where the columns already are the statuses.
   return { ...view, layout, record: view.record, statusId: layout === "board" ? null : view.statusId };

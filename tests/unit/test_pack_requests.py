@@ -227,6 +227,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "my_led_projects": ("which projects do I lead?",),
     "nudge_task": ("nudge the assignee of the quote task",),
     "revert_activity": ("undo that change",),
+    # WS-SF SF-7a: the GitHub repository of a project.
+    "set_project_github_repo": ("link the github repo acme/widgets to this project",),
     "unarchive_project": ("unarchive the project Website Relaunch",),
     "unarchive_task": ("restore the archived task",),
     "watch": ("watch this task",),
@@ -266,6 +268,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
         "the agent asked me which box to use. tell it the staging box.",
         "reply to the agent's question: use the staging box",
     ),
+    # WS-SF SF-5b: the stored verdict, and the card of one verdict. Each says
+    # "known bug", a word of the authority pack.
+    "triage_verdict": ("show the triage verdict: is this report a known bug?",),
+    "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
@@ -388,6 +394,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "disconnect_integration": ("disconnect the zoho integration", "remove the plugin weather",
                                "disconnect github"),
     "set_mcp_server": ("turn on always confirm for the MCP server tools-a",),
+    # WS-SF SF-7a: the issues of a GitHub repository.
+    "set_github_repo_issues": ("turn on the github issues of acme/widgets",),
     # -- people: four reads of the People app and of Reach (P-5b-1, task 3114) --
     "people_directory": ("search the people directory for Priya",
                          "who works here in sales?"),
@@ -421,12 +429,35 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_copilot_instructions": ("show my copilot instructions",),
     # P-5b-5 (task 3946): the send of my own brief, on one card each time.
     "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
+    # -- notes: eight reads of one meeting and of the live state (task 4271) --
+    "notes_meeting_note": ("show my edited meeting notes of the sales sync",),
+    "notes_meeting_actions": ("list the meeting action items of the sales sync",
+                              "what action items came out of my meetings"),
+    "notes_meeting_agenda": ("show the meeting agenda of the board review",),
+    "notes_agenda_progress": ("how far through the meeting agenda are we",),
+    "notes_bot_diagnostics": ("why did the notetaker not join my call",),
+    "notes_live_session": ("is the copilot on in my live meeting",),
+    "notes_live_sessions": ("which live meetings do I have now",),
+    "notes_bot_status": ("is the notetaker set up",),
     # -- notes: four writes of the Note Taker setup (task 4117) --
     "notes_update_settings": ("change my note taker settings",
                               "turn off live transcription"),
     "notes_set_copilot_instructions": ("replace my copilot instructions with: be brief",),
     "notes_add_glossary_term": ("add Metorite to my notes glossary",),
     "notes_delete_glossary_term": ("remove a term from my transcript glossary",),
+    # -- notes: seven writes of one meeting of the member (task 4345) --
+    "notes_update_meeting": ("rename my meeting notes of the sales sync to Pilot review",),
+    "notes_set_meeting_note": ("replace my edited meeting notes of the sales sync",),
+    "notes_set_meeting_scratch": ("save my rough notes for the meeting transcript",),
+    "notes_set_meeting_brief": ("set the meeting brief of the board review",),
+    "notes_set_meeting_agenda": ("replace the meeting agenda of the board review",),
+    "notes_set_meeting_attendees": ("add Dev to the meeting attendees of the sales sync",),
+    "notes_name_meeting_speakers": ("name the speakers of the meeting transcript",),
+    # -- notes: the create, the delete and the action decisions (task 4645) --
+    "notes_create_meeting": ("add a meeting to my meeting library for the board review",),
+    "notes_delete_meeting": ("delete my meeting notes of the old sales sync",),
+    "notes_approve_action": ("approve the meeting action items of the sales sync",),
+    "notes_reject_action": ("reject a meeting action item of the sales sync",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -502,6 +533,22 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                                            "list my calendar connections"),
     "my_tasks_suggest_title": ("improve the title of this task", "suggest a title for this task"),
     "my_tasks_enrich": ("fill in the details of this task", "enrich this task"),
+    # -- settings (PAR-5, task 3108) --
+    "settings_read": ("am I on dark mode?", "what is my time zone?",
+                      "which number system do we use?",
+                      # Task 4662: the parts access and models.
+                      "what are my roles and my rights?", "which apps can I open?",
+                      "which model tiers does the chat use?",
+                      "which model does each tier use?", "what access do I have?"),
+    "profile_read": ("what do you know about me?", "show my assistant profile"),
+    "settings_set_appearance": ("switch me to light mode", "make the density compact"),
+    "settings_set_time_zone": ("change my time zone to Europe/London",),
+    "settings_star_app": ("star the app CRM in my sidebar",),
+    "settings_set_number_system": ("show numbers in million and billion",
+                                   "use lakh and crore for the number system"),
+    "settings_set_org_appearance": ("set the default look of the company to light mode",),
+    "settings_set_logo_style": ("show the logo in dark mode on a plate",),
+    "settings_remove_logo": ("remove the logo of our company",),
     # P-1b (task 3922): a task from a mail, or from a reply that the member sent.
     "my_tasks_draft_from_mail": ("make a task from this email", "draft a task from my reply"),
     "my_tasks_capture_from_mail": ("turn this email into a task",
@@ -563,6 +610,16 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # so these turns load no pack. A bare "unpin" once loaded projects-authority.
     ("unpin this chat", ()),
     ("pin this chat", ()),
+)
+
+
+#: Task 4662: turns that name an access, a role, a right or a model tier, but
+#: do not ask to read the member's settings. None of them loads the pack
+#: ``settings``.
+SETTINGS_NOT_ASKED: tuple[str, ...] = (
+    "my access card", "restore my access", "my roles in the project",
+    "my rights as a tenant", "model tier pricing", "set the model tier of this agent",
+    "the llm settings of this workflow", "give Kim my permissions", "renew my access pass",
 )
 
 
@@ -643,3 +700,10 @@ def test_a_turn_about_a_seat_elsewhere_does_not_load_org_admin(words: str) -> No
     "seat" or "seats" to ``_ORG_ADMIN_WORDS`` -> red."""
     assert tp.matched_layer("org-admin", words) is None, words
     assert "org-admin" not in _chosen(words)
+
+
+@pytest.mark.parametrize("words", SETTINGS_NOT_ASKED)
+def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: str) -> None:
+    """Task 4662. Mutation: put back the bare words "my access", "my roles",
+    "my rights", "my permissions", "model tier" or "llm settings" -> red."""
+    assert "settings" not in _chosen(words), (words, _chosen(words))

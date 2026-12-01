@@ -29,7 +29,7 @@ Sub-agents have no Metorite tools, so you post for them.
 | Step | Call |
 |---|---|
 | 1 Select | `my_work`. For a waiting run, `get_agent_run` first. Then `claim_task` (send `agent_label`, `host`, `host_kind`, `model` and `role`), then `get_task_context`, and post one `post_agent_activity` thought: the slice, the tier and the plan |
-| Every dispatch and report | A `post_agent_activity` thought on each open run: who runs, on what, and how long you expect to wait. A run with no line for 5 minutes shows idle. When you dispatch a lane, you are an orchestrator. Send `role: orchestrator` on your claim. Hold one open run on a coordination task of your own, and keep it open while a lane runs. Do not finish it while a lane runs. Before a quiet stretch, post `waiting` on `agent`. Put the run id in each hand-off. A lane passes that id as `dispatched_by` on each claim and each start, keeps it in its note header, and sends its own role (`builder`, `verifier`, `reviewer` or `merger`) (SW-108). A server that does not know the input refuses the claim. Then claim again without it |
+| Every dispatch and report | A `post_agent_activity` thought on each open run: who runs, on what, and how long you expect to wait. A run with no line for 5 minutes shows idle. When you dispatch a lane, you are an orchestrator. Send `role: orchestrator` on your claim. Hold one open run on a coordination task of your own, and keep it open while a lane runs. Do not finish it while a lane runs. Before a quiet stretch, post `waiting` on `agent`. Before each hand-off, call `dispatch_task` for each task that you give out, with the lane's `agent_label` when you know it. So the link exists when a lane forgets `dispatched_by`. The claim of the lane takes the link from that record when the label matches, or when the record has no label and the lane sends no `dispatched_by`. The tool works only where the organization turned on dispatch records. Where it is off, the tool is not listed, and the lane still needs `dispatched_by`. Put the run id in each hand-off. A lane passes that id as `dispatched_by` on each claim and each start, keeps it in its note header, and sends its own role (`builder`, `verifier`, `reviewer` or `merger`) (SW-108). A server that does not know the input refuses the claim. Then claim again without it |
 | Before a wait of more than 2 minutes | While your own sub-agents work, post a thought at least once a minute. The run stays working, so set no wait. Only for CI, a deploy, a review or a person, or an external agent, post a `post_agent_activity` thought with `waiting: {on, until_minutes, note}`. `on` is `ci`, `review`, `deploy`, `member` or `agent`. `until_minutes` is 1 to 120. The run then shows waiting, not idle, until the time ends or your next line. A wait on a person for longer than 120 minutes is a question (`ask_on_task`) |
 | 3 Branch | Push the branch at its first commit. `add_task_reference` with the branch URL |
 | 4b Preview | `post_agent_activity` as a `response`, then `ask_on_task`. Read the answer with `get_agent_run` and `after` set to the question's seq. Do not report `AWAITING-OWNER` before that read. If the owner answers in chat and not on the task, record the answer with `record_outside_decision` before you go on |
@@ -179,6 +179,10 @@ behaviour.
   "Approve the flag flip" and "Change it". Flip the flag only after Approve.
   A new page, screen, navigation entry or flow with no flag still waits for
   **Approve** before the merge. A HIGH slice keeps its full loop.
+- **Who may Approve a HIGH slice or a shared-seam change (D243.5).** The
+  owner or Ishaan. Add `ishaanpilar@hathilabs.com` as an assignee before you
+  call `ask_on_task`, so that he can answer. The first answer binds. A flag
+  flip and the Approve of a new screen stay the owner's.
 - `engineering_practice.md` §1.3 owns this step.
 
 **5 — Verify.** Dispatch `ws-verifier`. It checks each behaviour criterion on
@@ -355,7 +359,7 @@ PREVIEW:  APPROVED | AWAITING-OWNER | skipped (nothing to see) — <the URL>
 VERIFY:   PASS | FAIL — <the decisive evidence>
 TIER:     HIGH | STANDARD | LOW — <one line why>
 REVIEW:   APPROVE | n findings | skipped (LOW)
-GATE:     pr-check PASS + premerge PASS | bot DONE at <sha> (handed over) | local-staging PASS (migration or build path) | FAIL at <step>
+GATE:     pr-check PASS + premerge PASS | bot DONE at <sha> (handed over) | local-staging PASS (migration or build path, from LD-9) | FAIL at <step>
 PR:       <url, or why none>
 BOARD:    <the task's status and run state (finished | awaiting | released), and the WS row>
 OWNER NEEDS TO: <gated actions, or "nothing">

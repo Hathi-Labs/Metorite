@@ -36,6 +36,12 @@ signature.
    API read never runs before the answer: it goes to a background task.
 8. **The answer.** 200 ``{"ok": true}``.
 
+**Issues (WS-SF SF-7, ``software_factory.md`` §4.2).** An ``issues`` event
+goes to the one apply function, ``github_issues.apply_issue``, with the org of
+the installation. It writes only for a repo that this org turned on, keyed on
+``repository.id`` and ``installation.id``. A pull request is skipped. It calls
+GitHub never, and a new task emits its event after the answer.
+
 **Idempotent and ordered (§8.6).** A ``pull_request`` write needs GitHub's
 ``updated_at`` to be newer than the row's ``pr_updated_at``. The auto-link
 writes through the unique key of ``pm_task_refs``. So a replay that passes
@@ -63,7 +69,7 @@ from typing import Any
 from acb_common import get_logger, get_settings, tenant_redis
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from gateway import github_sync
+from gateway import github_issues, github_sync
 from gateway.connections import github as github_connection
 from gateway.connections import github_app, store
 from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
@@ -92,7 +98,7 @@ HANDLER_DB_BUDGET_S = 5.0
 #: §8.4: the events with a handler. Any other event is 202, ignored.
 HANDLED_EVENTS: frozenset[str] = frozenset({
     "installation", "installation_repositories", "pull_request",
-    "check_suite", "check_run", "status",
+    "check_suite", "check_run", "status", "issues",
 })
 
 #: The ``pull_request`` actions that write (§8.4), and those that auto-link (§10.1).
@@ -406,6 +412,24 @@ async def _on_checks(
     return [github_sync.checks_job(org, full_name, sha)]
 
 
+async def _on_issues(
+    db: Any, org: str, installation_id: int, action: str, payload: dict[str, Any],
+) -> list[Job]:
+    """§4.2: one issue of an opted-in repo. The org is the installation's."""
+    if action not in github_issues.ISSUE_ACTIONS:
+        return []
+    repository = _obj(payload.get("repository"))
+    repo_id = github_issues.positive_id(repository.get("id"))
+    issue = github_issues.parse_issue(payload.get("issue"))
+    if repo_id is None or issue is None:
+        return []
+    outcome = await github_issues.apply_issue(
+        db, org, installation_id=installation_id, repo_id=repo_id, issue=issue,
+        action=action, full_name=repository.get("full_name"),
+    )
+    return [outcome.emit_all] if outcome.events else []
+
+
 async def _handle(
     db: Any, org: str, event: str, payload: dict[str, Any], installation_id: int,
     delivery: str,
@@ -420,6 +444,8 @@ async def _handle(
         return await _on_pull_request(db, org, action, payload, delivery)
     if event in CHECK_EVENTS:
         return await _on_checks(db, org, event, action, payload)
+    if event == "issues":
+        return await _on_issues(db, org, installation_id, action, payload)
     return []
 
 

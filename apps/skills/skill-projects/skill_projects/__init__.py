@@ -69,6 +69,7 @@ from skill_projects.guarded import (
 from skill_projects.inbox import (
     calendar,
     capture_intake,
+    check_known_bug,
     create_area,
     intake_queue,
     list_project_updates,
@@ -85,6 +86,7 @@ from skill_projects.inbox import (
     project_views,
     save_view,
     triage_intake,
+    triage_verdict,
     watchers,
 )
 from skill_projects.nav import open_in_app, show_view
@@ -154,6 +156,7 @@ from skill_projects.writes import (
     resolve_reminder,
     set_epic_contract,
     set_my_overlay,
+    set_project_github_repo,
     set_recurrence,
     set_reminder,
     unarchive_task,
@@ -179,6 +182,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "find_tasks",
     # WS-SF SF-2: the tasks most like a report
     "find_similar_tasks",
+    # WS-SF SF-5b: the stored triage verdicts of the intake queue
+    "triage_verdict",
     "list_tasks",
     "my_work",
     "people_for",
@@ -272,6 +277,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "update_status",
     "update_tag",
     "update_type",
+    # Class B — the GitHub repository of a project (WS-SF SF-7a, task 4380)
+    "set_project_github_repo",
     # Class B — a task's URL references (WS-57 TR-3)
     "add_task_ref",
     "remove_task_ref",
@@ -297,6 +304,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "mark_notifications_read",
     "save_view",
     "triage_intake",
+    # Class B — WS-SF SF-5b: the verdict card of one intake item
+    "check_known_bug",
     # Class B — WS-66 RM-3 (D114), the member's reminders. One card each
     # until CF-6 gives them an act-at-once door with Undo.
     "set_reminder",

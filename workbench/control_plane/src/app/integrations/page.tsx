@@ -20,6 +20,11 @@
  * sees only the AI agents view. The org table of that view also needs
  * `integrations:manage`. The gateway refuses each org route anyway.
  *
+ * INT-UX (§3.10, task 4698): while the shell read says `integrations_catalog`,
+ * the rail holds Browse (the home), Connected, MCP servers and API connections
+ * (`CATALOG_VIEWS`). An address with an ask or a provider return opens
+ * Connected. With the flag off, the console draws as before.
+ *
  * WS-STU I8a (Connect in place): `?add=mcp&name=<server>&return=<path>` opens the Add form with the
  * server name filled in, for a member who may add a server. After the add, the browser goes to the
  * `return` path only when `safeStudioReturn` passes it: a path of this site under `/studio/`. Any
@@ -41,6 +46,7 @@ import { useViewMode } from "@/components/ViewModeProvider";
 import { railClass, useRailFold } from "@/lib/railFold";
 import { ShellJob } from "@/lib/shell/doJob";
 import { usePhoneBar, useSheetTab } from "@/lib/shell/phoneBarEvent";
+import { useIntegrationsCatalogOn } from "@/lib/shell/shellPrefs";
 
 import { canUseFeature } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
@@ -48,13 +54,14 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import AddMcpModal from "./components/AddMcpModal";
 import AgentsView from "./components/AgentsView";
 import ApiKeysView from "./components/ApiKeysView";
+import CatalogView from "./components/CatalogView";
 import * as api from "./lib/api";
 import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections } from "./components/ConnectionsView";
 import IntegrationsRail from "./components/IntegrationsRail";
 import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
-import { READ_DENIED, addMcpAsk, consoleAccess, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
-import { INTEGRATION_VIEWS, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
+import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
+import { isReturnAddress, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
 function IntegrationsPageInner() {
   const router = useRouter();
@@ -63,11 +70,18 @@ function IntegrationsPageInner() {
   const { access, loading: accessLoading } = useAccess();
   // EA-4b: the org views need the feature. Without it, AI agents only.
   const hasFeature = canUseFeature(access, "integrations");
+  const catalog = useIntegrationsCatalogOn();
   const requested = searchParams.get("view");
-  const view = parseView(requested, accessLoading || hasFeature);
+  // INT-UX: an ask or a provider return lands on Connected, also after its own
+  // query leaves the address.
+  const returning = isReturnAddress(searchParams);
+  const [cameBack, setCameBack] = useState(returning);
+  if (returning && !cameBack) setCameBack(true);
+  const asked = requested ?? (cameBack ? "connections" : null);
+  const view = parseView(asked, accessLoading || hasFeature, catalog);
   // No rail rows until the access resolves, so a member never sees the org
   // views flash and go.
-  const views = accessLoading ? [] : visibleViews(hasFeature);
+  const views = accessLoading ? [] : visibleViews(hasFeature, catalog);
   const consoleGate = consoleAccess(access);
   const canRead = hasFeature && consoleGate.canRead;
   const canManage = hasFeature && consoleGate.canManage;
@@ -109,7 +123,8 @@ function IntegrationsPageInner() {
   const addRef = useRef<HTMLDivElement | null>(null);
 
   function choose(next: ViewId): void {
-    router.push(viewHref(next), { scroll: false });
+    setCameBack(false);
+    router.push(viewHref(next, {}, catalog), { scroll: false });
     if (isMobile) closeDrawer();
   }
 
@@ -160,7 +175,7 @@ function IntegrationsPageInner() {
       </div>
     ) : null;
 
-  const current = INTEGRATION_VIEWS.find((v) => v.id === view)!;
+  const current = visibleViews(true, catalog).find((v) => v.id === view)!;
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-background">
@@ -169,7 +184,7 @@ function IntegrationsPageInner() {
         // Plain text. On a phone the Views tab opens the rail, so a title that
         // opened it too would repeat a tab (navigation_shell.md §9.2 rule 5).
         title={isMobile ? current.label : "Integrations"}
-        subtitle={viewLine(view)}
+        subtitle={viewLine(view, catalog)}
         actions={actions}
       />
 
@@ -190,16 +205,18 @@ function IntegrationsPageInner() {
               the pane lost it (EA-4b). AI agents is every member's view. */}
           {accessLoading ? null : view === "agents" ? (
             <AgentsView canManageOrg={canManage} />
+          ) : view === "browse" || view === "mcp" || view === "apis" ? (
+            <CatalogView mode={view} canRead={canRead} canManage={canManage} onAddCustom={() => setAddingMcp(true)} />
           ) : view === "connections" ? (
             canRead ? (
-              <ConnectionsView canManage={canManage} />
+              <ConnectionsView canManage={canManage} catalog={catalog} />
             ) : (
               <EmptyState icon="Lock" message={READ_DENIED} />
             )
           ) : view === "keys" ? (
-            <ApiKeysView />
+            <ApiKeysView canRead={canRead} canManage={canManage} />
           ) : view === "plugins" ? (
-            <PluginsView />
+            <PluginsView canManage={canManage} />
           ) : (
             <SkillsView />
           )}
@@ -222,7 +239,11 @@ function IntegrationsPageInner() {
             ...(mcpOpen
               ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
               : []),
-            { kind: "item" as const, label: "API key", onSelect: () => router.push(viewHref("keys")) },
+            {
+              kind: "item" as const,
+              label: "API key",
+              onSelect: () => router.push(viewHref("keys", {}, catalog)),
+            },
           ]}
         />
       )}
@@ -236,6 +257,11 @@ function IntegrationsPageInner() {
 
       {addingMcp && (
         <AddMcpModal
+          existingNames={
+            list.data
+              ? list.data.flatMap((row) => (row.kind === "mcp" ? (mcpName(row) ?? []) : []))
+              : null
+          }
           initialName={prefill?.name}
           backToStudio={prefill?.returnTo != null}
           onClose={() => {
@@ -253,7 +279,7 @@ function IntegrationsPageInner() {
               window.location.assign(back);
               return;
             }
-            if (view !== "connections") router.push(viewHref("connections"));
+            if (view !== "connections") router.push(viewHref("connections", {}, catalog));
           }}
         />
       )}

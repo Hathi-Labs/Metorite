@@ -71,7 +71,18 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: conversion map (59 to 50).
 #: P-3f (task 3956, CRM-M2g, CRM-M2h, CRM-M2l) paid nine rows of the business
 #: rules, the saved views and the digests (50 to 41).
-PLANNED_CEILING = 41
+#: P-3g (task 3957, CRM-M2c, CRM-M2d, CRM-M2l) paid eight rows of the records
+#: (the four deletes, the module timeline and edit, and the two deal contact
+#: writes), and the four CSV export rows became class X (41 to 29).
+#: P-3h (task 3958, CRM-M2k, CRM-M2l) paid five rows of the Zoho connection and
+#: the sync: three reads, Sync now and the hold of a module (29 to 24). The
+#: owner answer e060acd8 on task 3958 paid the disconnect with the org-admin
+#: tool disconnect_integration, and made the Zoho stage import class X (24 to 22).
+#: P-3i (task 3959, CRM-M2g, CRM-M2l) paid five rows: the reads of the cutover
+#: preview and status, the settings and the record counts, and the rename of
+#: the record types (22 to 17). Then the cutover start, the switch, the reset and
+#: the settings PATCH became class X (question 61a5bd20, task 3959) (17 to 13).
+PLANNED_CEILING = 13
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
@@ -152,8 +163,21 @@ def unrouted(acts: dict[str, r.Action], rows: tuple[Route, ...]) -> list[str]:
     return out
 
 
+#: A CRM row whose tool sends ANOTHER route that runs the same one function.
+#: Each entry is ``(row) -> (the route that the tool sends, the function that
+#: both handlers call)``. P-3h (task 3958, owner answer e060acd8): the org-admin
+#: tool disconnect_integration sends the Integrations disconnect, and its
+#: handler calls ``connection.disconnect_zoho`` for the Zoho row, as the CRM
+#: route does. ``test_a_shared_logic_row_runs_one_function`` proves each entry.
+SHARED_LOGIC: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("POST", "/crm/connection/disconnect"): (
+        "POST", "/integrations/connections/{}/disconnect", "disconnect_zoho"),
+}
+
+
 def false_claims(rows: tuple[Route, ...]) -> list[str]:
-    """Each tool of a row whose own source does not send the route."""
+    """Each tool of a row whose own source does not send the route, or the
+    route of its :data:`SHARED_LOGIC` entry."""
     registered = r.registered_tools()
     bad: list[str] = []
     for row in rows:
@@ -165,7 +189,10 @@ def false_claims(rows: tuple[Route, ...]) -> list[str]:
                 bad.append(f"{where}: {tool} is not a registered chat tool")
             elif r.tool_routes(tool) is None:
                 bad.append(f"{where}: no file of TOOL_SOURCES defines {tool}")
-            elif not r.reaches(tool, row.method, _shape(row.path)):
+            elif not r.reaches(tool, row.method, _shape(row.path)) and not (
+                (row.method, row.path) in SHARED_LOGIC
+                and r.reaches(tool, *SHARED_LOGIC[(row.method, row.path)][:2])
+            ):
                 bad.append(f"{where}: {tool} does not send this route")
     return bad
 
@@ -276,6 +303,37 @@ def test_a_new_client_method_fails() -> None:
 def test_every_tool_claim_is_true() -> None:
     bad = false_claims(_rows())
     assert not bad, "These tool claims are false:\n  " + "\n  ".join(bad)
+
+
+def _calls_of(fn: object) -> set[str]:
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    return {getattr(node.func, "id", None) or getattr(node.func, "attr", "")
+            for node in ast.walk(tree) if isinstance(node, ast.Call)}
+
+
+def test_a_shared_logic_row_runs_one_function() -> None:
+    """Each entry of SHARED_LOGIC: the CRM handler and the handler of the other
+    route both call the one function. Mutation: the Integrations disconnect
+    gets its own Zoho logic -> red."""
+    pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
+    from gateway.routes import integrations_connections as ic
+    from gateway.routes.crm import connection
+
+    assert set(SHARED_LOGIC) == {("POST", "/crm/connection/disconnect")}
+    assert "disconnect_zoho" in _calls_of(connection.disconnect_crm_connection)
+    assert "disconnect_zoho" in _calls_of(ic._disconnect_registry)
+    assert "_disconnect_registry" in _calls_of(ic.disconnect_connection)
+
+
+def test_a_shared_logic_entry_does_not_open_another_row() -> None:
+    """Mutation: the map accepts any row -> red."""
+    other = Route("POST", "/crm/reset", "disconnect_integration", "C", off_door="x")
+    assert false_claims((other,)) == [
+        "POST /crm/reset: disconnect_integration does not send this route"]
 
 
 def test_a_false_claim_fails() -> None:

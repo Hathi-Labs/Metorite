@@ -29,6 +29,12 @@
  * machine card in the dock. The switch "Group by machine" puts the machine
  * level back, and "N machines" of the scale group turns it on.
  *
+ * AMR-21 (task 4379): under All, the desktop has a switch "Map | List" beside
+ * Active and All. List draws the whole map as the foldable outline
+ * (`AgentsOutline`), with the same folds, Find, selection and details dock.
+ * The choice stays for each account (`lib/agentMapLayout.ts`). Map is the
+ * default. The phone keeps its outline and shows no switch.
+ *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
  * panel, of the question card or of the session details ("Release all runs",
  * SW-62 item 4), and each keeps its own route.
@@ -38,6 +44,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
+import { chatScope } from "@/lib/sessions";
 import Icon from "@/components/Icon";
 import { type ModeOption, ModeSwitch } from "@/components/ModeSwitch";
 import Button from "@/components/ui/Button";
@@ -50,6 +57,7 @@ import { Switch } from "@/components/ui/Switch";
 import { agentMapApi, questionsApi } from "../lib/api";
 import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
 import { QUESTIONS_COPY } from "../lib/agentQuestions";
+import { DEFAULT_LAYOUT, type MapLayout, readLayout, writeLayout } from "../lib/agentMapLayout";
 import {
   FOLDS_KEPT_MAX,
   type MapPrefs,
@@ -62,6 +70,7 @@ import {
 } from "../lib/agentMapPrefs";
 import { type ProgramFilter, type ScaleFilter, programStrip, scaleFacts, sessionsCut, topologyFacts } from "../lib/agentProgram";
 import {
+  type OutlineRow,
   type TreeFolds,
   FOLDED_TREE,
   OPEN_TREE,
@@ -110,6 +119,7 @@ import {
   type MapMode,
   type MapView,
   NEW_VIEW,
+  blankCanvas,
   bucketView,
   endedIds,
   foldView,
@@ -125,11 +135,11 @@ import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentS
 import { AgentDetails, type LensSelection, machineSelection, selectedSessionId, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
-import { AgentsOutline } from "./AgentsOutline";
+import { AgentsOutline, type ListScrolled, type ScrollMemory } from "./AgentsOutline";
 import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
-import { type AgentMachine, machinesButtonText } from "../lib/agentMachines";
+import { type AgentMachine, MACHINES_BUTTON, machinesButtonText } from "../lib/agentMachines";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
 const MODES: readonly ModeOption<MapMode>[] = [
@@ -137,6 +147,14 @@ const MODES: readonly ModeOption<MapMode>[] = [
   { id: "all", icon: "Layers", label: "All", title: "Idle and done too" },
 ];
 export const MODE_SWITCH_LABEL = "Agents shown";
+/** AMR-21. The two ways the desktop draws the whole map, under All. */
+export const MAP_WORD = "Map";
+export const LIST_WORD = "List";
+export const LAYOUT_SWITCH_LABEL = "Draw the agents as";
+const LAYOUTS: readonly ModeOption<MapLayout>[] = [
+  { id: "map", icon: "Network", label: MAP_WORD, title: "The map of cards and lines" },
+  { id: "list", icon: "ListTree", label: LIST_WORD, title: "The same tree as a list that folds" },
+];
 export const PEOPLE_LABEL = "People";
 export const ME = "Me";
 /** The value of the "Me" option of the People filter. */
@@ -163,8 +181,23 @@ export const MAP_MEASURE = "agents-view:first-map";
 /**
  * One row with the dock open too: in a narrow column the switch keeps its icons
  * and hides its words. A hidden word stays the name of its control.
+ * AMR-21: the words hide below 40 rem, not 32. The column of a 1024 px window
+ * is 504 to 512 px wide, and at 1440 with the dock open it is 568 to 576 px,
+ * as the scroll bar takes its room or not (measured in the rig). At the top of
+ * each range the old rule kept the words, and the row wrapped. 40 rem gives
+ * one row in both, with a margin. It is the width where People narrows too.
+ * Each control keeps a `title`, so an icon alone still has its tip.
  */
-const MODE_WORD = "@max-[32rem]:sr-only";
+export const MODE_WORD = "@max-[40rem]:sr-only";
+/**
+ * AMR-21: the words of Map and List hide below an 80 rem toolbar. So the
+ * switch adds no row at 1600 with the question pager, and none at 1440 and
+ * 1024 with no pill and no pager. Each button keeps its word as its name, and
+ * its title as its tip.
+ */
+export const LAYOUT_WORD = "@max-[80rem]:sr-only";
+/** AMR-21. The tip of the "Needs you" button, for the icon and the count alone. */
+export const NEEDS_YOU_TIP = "Go to the questions that need you";
 /** The phone view takes over at this width (the owner's mockup). */
 export const PHONE_QUERY = "(max-width: 760px)";
 /** The dock stands beside the lens from this width. Under it, the details are a `Modal`. */
@@ -235,12 +268,16 @@ function useQuestionTexts(map: AgentMap | null, projectId: string | undefined): 
 
 /**
  * Marks the paint of the map, and measures it from the answer of the read that it
- * draws. Each answer is measured once (AMR-4).
+ * draws. Each answer is measured once (AMR-4). AMR-5c: an answer that draws no
+ * map (words in place of it) is never measured, also when a later view draws it.
  */
 function useMapTiming(drawn: boolean, map: AgentMap | null) {
   const measured = useRef<number | null>(null);
   useEffect(() => {
-    if (!drawn) return undefined;
+    if (!drawn) {
+      if (map) measured.current = performance.getEntriesByName(MAP_RESPONSE_MARK).at(-1)?.startTime ?? measured.current;
+      return undefined;
+    }
     // Two frames: the first draws the cards, and the second runs after that paint.
     let second = 0;
     const first = requestAnimationFrame(() => {
@@ -288,6 +325,8 @@ export interface AgentLensesProps {
    * the page reads the kept choice itself.
    */
   onModeChange?: (mode: MapMode) => void;
+  /** AMR-21: a test fixes Map or List. Absent, the kept choice of the account applies. */
+  initialLayout?: MapLayout;
   /** MCAP-3: a test gives the machine read. Without it the view reads `/api/agent-machines`. */
   machinesRead?: MachinesRead;
 }
@@ -308,6 +347,7 @@ export function AgentLenses({
   viewerEmail,
   readSession,
   onModeChange,
+  initialLayout,
   machinesRead,
 }: AgentLensesProps) {
   const nowMs = useNowMs(nowGiven);
@@ -320,6 +360,22 @@ export function AgentLenses({
   const [view, setView] = useState<MapView>(NEW_VIEW);
   const [subsOf, setSubsOf] = useState<string | null>(null);
   const [focus, setFocus] = useState<GraphFocus | null>(null);
+  /**
+   * AMR-21: the jump (by its `n`) and the Find that the desktop List already
+   * scrolled to. It lives here, above Map or List, Active or All and the empty
+   * views, so each one scrolls once only while this view lives. A new mount of
+   * the outline then replays no old jump.
+   */
+  const listScrolledRef = useRef<ListScrolled>({ n: null, find: "" });
+  const listScrolled = useMemo<ScrollMemory>(
+    () => ({
+      read: () => listScrolledRef.current,
+      keep: (done) => {
+        listScrolledRef.current = done;
+      },
+    }),
+    [],
+  );
   const [questionAt, setQuestionAt] = useState(0);
   const [selection, setSelection] = useState<LensSelection | null>(null);
   const [picked, setPicked] = useState<StationPick | null>(null);
@@ -342,12 +398,33 @@ export function AgentLenses({
   const [machineId, setMachineId] = useState<string | null>(null);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
-  const signedIn = useAccess().access.email;
+  const { access } = useAccess();
+  const signedIn = access.email;
   const me = viewerEmail ?? signedIn;
+  /**
+   * AMR-21: Map or List, kept for each account (`<email>|<orgId>`). A new
+   * account reads its own choice on this render, so no account sees another's.
+   */
+  const accountScope = chatScope(me, access.organization?.id);
+  const [layout, setLayout] = useState<MapLayout>(initialLayout ?? DEFAULT_LAYOUT);
+  const [layoutRead, setLayoutRead] = useState<string | null>(null);
+  if (initialLayout === undefined && accountScope && layoutRead !== accountScope) {
+    setLayoutRead(accountScope);
+    setLayout(readLayout(accountScope));
+  }
+  const pickLayout = useCallback(
+    (next: MapLayout) => {
+      setLayout(next);
+      writeLayout(accountScope, next);
+    },
+    [accountScope],
+  );
   // AMR-7: All on the canvas is the whole map, from the tree read. Active keeps the summary.
   const treeOn = mode === "all";
   // The canvas draws the whole map. The phone draws it as the outline (AMR-7 item 10).
   const whole = treeOn && !phone;
+  // AMR-21: List is the outline on the desktop, under All only. Active keeps its summary map.
+  const listOn = whole && layout === "list";
   // AMR-7: under All the page reads only the tree (`detail=tree`), which holds the
   // whole summary. An answer with no `cut` is not a tree: the tree did not load.
   const shown = map;
@@ -552,7 +629,10 @@ export function AgentLenses({
   );
   if (contextGone) setSelection(null);
   const stops = useMemo(() => (model ? questionStops(model, questions.order) : []), [model, questions.order]);
-  const drawn = !phone && model !== null && model.sessions.length > 0;
+  const inScope = !model ? [] : scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
+  const blank = blankCanvas(inScope, { mode, find, selected, nameOf });
+  // AMR-5c: the words of an empty view are no map, so they set no first-map measure.
+  const drawn = !phone && model !== null && model.sessions.length > 0 && blank === null;
   useMapTiming(drawn, map);
 
   /** Closes the details when their session is under a node that folds. */
@@ -619,6 +699,28 @@ export function AgentLenses({
     else if (node.kind === "context") setSelection({ kind: "context", id: node.context.id });
     // AMR-7: a machine node (Group by machine) opens the details of its person.
     else if (node.kind === "machine") setSelection({ kind: "person", person: node.person });
+  }, []);
+  /**
+   * AMR-21: a chevron of the List. It is the fold of the canvas: a fold that
+   * hides the open session closes its details, as on the canvas.
+   */
+  const onOutlineFold = useCallback(
+    (id: string, deep: boolean) => {
+      if (!shape) return;
+      const next = toggleFold(treeFolds, shape, id, deep);
+      keepFolds(next);
+      if (isFolded(next, id)) dropSelection((s) => hiddenBy(shape, id).has(s.id));
+    },
+    [shape, treeFolds, keepFolds, dropSelection],
+  );
+  /**
+   * AMR-21: on the desktop List, a person row and a machine row open the dock,
+   * as their nodes do on the canvas (§3.12.13 rule 4). A machine row opens the
+   * details of its person. The chevron still folds.
+   */
+  const onOutlineRow = useCallback((row: OutlineRow) => {
+    if (row.kind === "person") setSelection({ kind: "person", person: row.person });
+    else if (row.kind === "machine" && row.sessions[0]) setSelection({ kind: "person", person: row.sessions[0].person });
   }, []);
   /** AMR-20: the host chip of a card opens the card of its machine in the dock. */
   const onMachine = useCallback((s: LensSession) => setSelection(machineSelection(s)), []);
@@ -844,13 +946,16 @@ export function AgentLenses({
       ) : null}
     </div>
   ) : null;
-  /** The live slot of the cue: always there and empty, so it never moves a control. */
+  /**
+   * The live region of the cue. AMR-21: it takes no width while no new choice
+   * loads (`sr-only`), so it leaves no hole in the toolbar. A new choice of
+   * Active or All changes the controls beside it anyway.
+   */
   const cue = (
-    // A slot of a fixed width: the cue shows and hides, and no control beside it moves.
     <span
       aria-live="polite"
       data-agent-loading-cue={stale ? "" : undefined}
-      className="inline-block w-16 shrink-0 truncate text-xs text-muted-foreground"
+      className={stale ? "shrink-0 whitespace-nowrap text-xs text-muted-foreground" : "sr-only"}
     >
       {stale ? LOADING_CUE : null}
     </span>
@@ -872,6 +977,8 @@ export function AgentLenses({
       variant="secondary"
       size="sm"
       icon="Server"
+      aria-label={machinesButtonText(machinesCount)}
+      title={machinesButtonText(machinesCount)}
       selected={machinesOpen}
       data-agent-machines-button=""
       onClick={() => {
@@ -879,7 +986,9 @@ export function AgentLenses({
         if (machines.read.kind === "error") machines.reload();
       }}
     >
-      {machinesButtonText(machinesCount)}
+      {/* AMR-21 rule 5: below 40 rem the word hides, as every other word of the toolbar. The name and the tip keep it. */}
+      <span className={MODE_WORD}>{MACHINES_BUTTON}</span>
+      {machinesCount === null ? null : ` (${machinesCount})`}
     </Button>
   ) : null;
   const machinesPanel = machinesShown ? (
@@ -966,6 +1075,8 @@ export function AgentLenses({
           onAnswered={onRefresh}
           find={find}
           onFind={setFind}
+          advice={map?.advice ?? null}
+          adviceOwner={projectId ? { email: mine, projectId } : null}
         />
         {truncated}
         {sheet}
@@ -974,18 +1085,10 @@ export function AgentLenses({
     );
   }
 
-  const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
   // Decision G6: under Active with no active agent, say so and offer them all.
-  const idle =
-    mode === "active" && !find.trim() && selected === null && inScope.length > 0 && !inScope.some(isActive);
+  const idle = blank === "idle";
   const emptyWords =
-    inScope.length === 0
-      ? choice === ME_VALUE
-        ? NO_AGENT_OF_YOURS
-        : NO_MATCH_COPY
-      : find.trim() && !inScope.some((s) => matchesFind(s, find, nameOf(s.person)))
-        ? NO_MATCH_COPY
-        : null;
+    blank === "empty" && choice === ME_VALUE ? NO_AGENT_OF_YOURS : blank === "empty" || blank === "no-match" ? NO_MATCH_COPY : null;
   const questionStop = selected ? stops.indexOf(selected) : -1;
   const at = questionStop >= 0 ? questionStop : Math.min(questionAt, Math.max(stops.length - 1, 0));
   const goQuestion = (by: number) => {
@@ -1006,7 +1109,7 @@ export function AgentLenses({
         }}
       >
         <div className="@container shrink-0 border-b border-border">
-          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[32rem]:gap-x-1">
+          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[40rem]:gap-x-1">
             <SelectButton
               label={PEOPLE_LABEL}
               widthClass="w-36 @max-[40rem]:w-28 @max-[24rem]:w-24"
@@ -1036,18 +1139,30 @@ export function AgentLenses({
             />
             {cue}
             {whole ? (
+              // AMR-21: Map or List, under All only. The phone shows no switch.
+              <span className="flex shrink-0" data-agent-layout-switch={layout}>
+                <ModeSwitch
+                  modes={LAYOUTS}
+                  mode={layout}
+                  onPick={pickLayout}
+                  label={LAYOUT_SWITCH_LABEL}
+                  labelClass={LAYOUT_WORD}
+                />
+              </span>
+            ) : null}
+            {whole ? (
               <div role="group" aria-label="Folds of the map" className="flex items-center gap-0.5" data-agent-tree-folds="">
-                <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
+                <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} title={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
                   <span className={MODE_WORD}>{COLLAPSE_ALL}</span>
                 </Button>
-                <Button variant="ghost" size="sm" icon="ChevronsUpDown" aria-label={EXPAND_ALL} onClick={() => keepFolds(OPEN_TREE)}>
+                <Button variant="ghost" size="sm" icon="ChevronsUpDown" aria-label={EXPAND_ALL} title={EXPAND_ALL} onClick={() => keepFolds(OPEN_TREE)}>
                   <span className={MODE_WORD}>{EXPAND_ALL}</span>
                 </Button>
               </div>
             ) : null}
             {whole ? (
               // AMR-20: the machine level of SW-106, off by default.
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground" data-agent-group-machine="">
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title={GROUP_BY_MACHINE_LABEL} data-agent-group-machine="">
                 <Switch checked={byMachine} onChange={setByMachine} label={GROUP_BY_MACHINE_LABEL} />
                 <span className={MODE_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
               </label>
@@ -1096,10 +1211,10 @@ export function AgentLenses({
                   aria-label={QUESTIONS_COPY.previous}
                   onClick={() => goQuestion(-1)}
                 />
-                <Button variant="ghost" size="sm" onClick={() => goQuestion(0)}>
+                <Button variant="ghost" size="sm" title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                     <Icon name={lensIcon("you")} size={14} className="text-warning" aria-hidden />
-                    <span className="@max-[32rem]:sr-only">{NEEDS_YOU}</span> {stops.length}
+                    <span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}
                   </span>
                 </Button>
                 <Button
@@ -1122,6 +1237,8 @@ export function AgentLenses({
           onScale={onScale}
           workingOn={workingOnly}
           topologyOn={topologyOnly}
+          advice={map?.advice ?? null}
+          adviceOwner={projectId ? { email: mine, projectId } : null}
         />
         {emptyWords ? (
           <p data-agent-lens-empty="" className="p-4 text-sm text-muted-foreground">
@@ -1134,6 +1251,31 @@ export function AgentLenses({
               Show all {inScope.length}
             </Button>
           </div>
+        ) : listOn && shape ? (
+          // AMR-21: the whole map as the outline, at full width. The toolbar
+          // above holds its Find and its folds, so it draws no tools of its own.
+          // Fit, zoom, the legend and the minimap belong to the canvas only.
+          <AgentsOutline
+            tree={shape}
+            folds={treeFolds}
+            subs={treeSubs}
+            failed={treeFailed}
+            find={find}
+            onFind={setFind}
+            onFold={onOutlineFold}
+            onOpenRow={onOutlineRow}
+            focus={focus}
+            scrolled={listScrolled}
+            bounded
+            onCollapseAll={() => foldTo(FOLDED_TREE)}
+            onExpandAll={() => keepFolds(OPEN_TREE)}
+            onOpenSession={openSession}
+            nameOf={nameOf}
+            tools={false}
+            selectedId={selectionNodeId(selection)}
+            // MCAP-3: a machine row of the Machines panel selects the rows of its agents, as it lights their cards.
+            selectedIds={selectionNodeIds(model, selection, machinesOpen, pickedMachine)}
+          />
         ) : (
           <AgentGraphLens
             model={model}

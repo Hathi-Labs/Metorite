@@ -510,6 +510,8 @@ def instructions(scopes: Iterable[str] = (), *, handles: bool = False) -> str:
         # Task 3648: the stages come BEFORE the routine, so Claude Code's cut
         # at 4096 characters leaves them. The routine may be cut.
         text += prompts.LANE_RULE
+        # Task 4594: the host rule follows the lane rule, before the routine.
+        text += prompts.HOST_RULE
     text += _ROUTINE_INSTRUCTIONS + prompts.PR_RULE
     if not runs:
         text += prompts.LANE_RULE_NO_RUNS

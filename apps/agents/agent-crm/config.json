@@ -1,7 +1,7 @@
 {
   "name": "CRM Assistant",
   "app": "crm",
-  "description": "Works the native CRM — finds leads, deals, contacts and organizations, reads the pipeline by stage, opens a record and reads its history, totals and reports; and creates a lead, moves a deal between stages, logs a note/call/meeting/task and converts a lead into a deal. Every write asks the acting user to approve it first and does nothing if nobody is there to ask. It cannot delete a CRM record.",
+  "description": "Works the native CRM — finds leads, deals, contacts and organizations, reads the pipeline by stage, opens a record and reads its history, totals and reports; and creates a lead, moves a deal between stages, logs a note/call/meeting/task and converts a lead into a deal. Every write asks the acting user to approve it first and does nothing if nobody is there to ask.",
   "version": "0.1.0",
   "author": "Metorite",
   "tags": [
@@ -99,6 +99,21 @@
     "crm_list_views",
     "crm_edit_view",
     "crm_delete_view",
-    "crm_list_digests"
+    "crm_list_digests",
+    "crm_delete_record",
+    "crm_module_timeline",
+    "crm_update_module_record",
+    "crm_add_deal_contact",
+    "crm_remove_deal_contact",
+    "crm_zoho_connection",
+    "crm_sync_status",
+    "crm_sync_health",
+    "crm_sync_now",
+    "crm_set_module_sync",
+    "crm_cutover_preview",
+    "crm_cutover_status",
+    "crm_settings",
+    "crm_record_counts",
+    "crm_rename_records"
   ]
 }

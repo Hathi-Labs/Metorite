@@ -13,11 +13,15 @@
  * its field and has a remove button. "+ Filter" opens one panel that lists
  * every field the member can filter by, in groups, with a search box.
  * Picking a field opens its editor in the same panel. The editors are the
- * controls of the old second row: a choice list for a picklist, two days for
- * a range, a text box for one number or one day (`EqualsFilter`).
+ * controls of the old second row: a checkbox list for a picklist, two days
+ * and four presets for a range, a text box for one number or one day
+ * (`EqualsFilter`).
  *
  * On a phone the row is Search and one "Filters (n)" button. The button
  * opens a sheet with the same Stage, Owner, chips and field list.
+ *
+ * A relation filter (CRM-UI-4) draws as the first chip, with a remove button
+ * and no editor. On a phone it stays on the row, outside the sheet.
  *
  * The choices live in `lib/filterBar.ts` and `lib/filterFields.ts`. This file
  * is markup and local state only. It adds no second look: the house `Button`,
@@ -29,6 +33,7 @@ import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import AnchoredPanel from "@/components/ui/AnchoredPanel";
 import Button from "@/components/ui/Button";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
@@ -39,13 +44,16 @@ import { filterWord } from "@/lib/shell/registry";
 import type { FieldDef } from "../lib/fields";
 import {
   ANY,
+  DATE_PRESETS,
   SOURCE_OPTIONS,
+  applyDatePreset,
   booleanFilterOptions,
   customFilters,
   dateFilterValue,
   numberFilterValue,
   optionsOf,
   ownerOptions,
+  pickInOptionOrder,
   picklistDefs,
   searchBoxStart,
   searchBoxSync,
@@ -67,6 +75,7 @@ import {
   groupFields,
   removeFilter,
   stageOptions,
+  type FilterChip,
   type FilterField,
 } from "../lib/filterFields";
 import type { Chip } from "../lib/filters";
@@ -74,6 +83,7 @@ import { clearFilters } from "../lib/savedViews";
 import type { EntitySlug } from "../lib/types";
 import type { CrmView } from "../lib/urlState";
 import { useFieldLayout } from "../lib/useCrmMode";
+import { useLinkedWords } from "../lib/useLinkedWords";
 import { viewLabel, type SourceLabels } from "../lib/views";
 
 export type FilterBarProps = {
@@ -142,7 +152,9 @@ export default function FilterBar({
       ? customFilters(layout.fields, true)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
   const fields = filterFields(entity, custom, entity === null ? true : mirror);
-  const chips = activeFilterChips(view, fields);
+  const linkedWords = useLinkedWords(view.linked, labels);
+  const chips = activeFilterChips(view, fields, undefined, linkedWords);
+  const linkedChips = chips.filter((chip) => chip.fixed);
   const listNoun = entity ? viewLabel(entity, labels) : (noun ?? "records");
   const stageName = entity === "leads" ? "Status" : "Stage";
   const stageChoices = stageOptions(stages, stageName);
@@ -241,6 +253,15 @@ export default function FilterBar({
             </Button>
           ) : null}
         </div>
+        {linkedChips.length > 0 ? (
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <ChipRow
+              chips={linkedChips}
+              onOpen={() => {}}
+              onRemove={(id) => onChange(removeFilter(view, id))}
+            />
+          </div>
+        ) : null}
         {notes}
         <Modal
           open={sheet}
@@ -256,7 +277,7 @@ export default function FilterBar({
             </div>
             <div className="flex flex-wrap items-center gap-1">
               <ChipRow
-                chips={chips}
+                chips={chips.filter((chip) => !chip.fixed)}
                 onOpen={(id) => setSheetStep(id)}
                 onRemove={(id) => onChange(removeFilter(view, id))}
               />
@@ -356,13 +377,16 @@ export default function FilterBar({
   );
 }
 
-/** The chips of the filters in force. A chip reopens its editor. The cross removes it. */
+/**
+ * The chips of the filters in force. A chip reopens its editor. The cross
+ * removes it. A fixed chip has no editor.
+ */
 function ChipRow({
   chips,
   onOpen,
   onRemove,
 }: {
-  chips: ReadonlyArray<{ id: string; label: string }>;
+  chips: ReadonlyArray<FilterChip>;
   onOpen: (id: string, el: HTMLElement) => void;
   onRemove: (id: string) => void;
 }) {
@@ -374,14 +398,20 @@ function ChipRow({
           className="inline-flex items-center rounded-md bg-secondary"
           data-testid="crm-filter-chip"
         >
-          <Button
-            variant="ghost"
-            size="sm"
-            title="Change this filter"
-            onClick={(e) => onOpen(chip.id, e.currentTarget)}
-          >
-            {chip.label}
-          </Button>
+          {chip.fixed ? (
+            <span className="max-w-60 truncate py-1 pl-2.5 pr-1 text-xs text-foreground" title={chip.label}>
+              {chip.label}
+            </span>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              title="Change this filter"
+              onClick={(e) => onOpen(chip.id, e.currentTarget)}
+            >
+              {chip.label}
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon-xs"
@@ -525,6 +555,21 @@ function FieldEditor({
         role="group"
         aria-label={`${range.label} dates`}
       >
+        {/* A preset fills fixed days. A saved view keeps them (CRM-UI-1a). */}
+        <div className="flex flex-wrap gap-1" role="group" aria-label={`${range.label} presets`}>
+          {DATE_PRESETS.map((preset) => (
+            <Button
+              key={preset.id}
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                onChange(applyDatePreset(view, range.from, range.to, preset.id))
+              }
+            >
+              {preset.label}
+            </Button>
+          ))}
+        </div>
         <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           From
           <Input
@@ -547,6 +592,10 @@ function FieldEditor({
             onChange={(e) => onChange(setRange(view, range.to, e.target.value))}
           />
         </label>
+        {/* The gateway reads a day in the CRM zone, not the member's (task 4638). */}
+        <p className="text-xs text-muted-foreground">
+          Days count in the CRM&apos;s time zone.
+        </p>
         <Button size="sm" onClick={onDone}>
           Done
         </Button>
@@ -598,24 +647,101 @@ function FieldEditor({
     );
   }
   const options = optionsOf(def);
-  const known = chosen.every((c) => options.some((o) => o.value === c));
   return (
-    <Choices
-      label={def.label}
-      value={chosen[0] ?? ANY}
-      options={[
-        { value: ANY, label: `Any ${def.label.toLowerCase()}` },
-        ...options,
-        // A saved view can name an option that the field no longer lists.
-        ...(known || chosen.length === 0
-          ? []
-          : [{ value: chosen[0], label: chosen.join(", ") }]),
-      ]}
-      onPick={(next) => {
-        onChange(setCustom(view, def.key, next));
-        onDone();
-      }}
-    />
+    <>
+      <PickMany
+        label={def.label}
+        chosen={chosen}
+        options={[
+          ...options,
+          // A saved view can name an option that the field no longer lists.
+          ...chosen
+            .filter((c) => !options.some((o) => o.value === c))
+            .map((c) => ({ value: c, label: c })),
+        ]}
+        onToggle={(next) =>
+          onChange(
+            pickInOptionOrder(view, def.key, next, options.map((o) => o.value)),
+          )
+        }
+      />
+      <div className="flex items-center justify-between gap-2">
+        {chosen.length > 0 ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onChange(setCustom(view, def.key, ANY))}
+          >
+            Clear
+          </Button>
+        ) : (
+          <span />
+        )}
+        <Button size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </div>
+    </>
+  );
+}
+
+/**
+ * The options of a picklist filter, one house `Checkbox` each (CRM-UI-1a).
+ * A record that holds any ticked option is found.
+ *
+ * ⚠️ The values travel joined by commas, so an option with a comma cannot
+ * be one of several. Its box is off, and the row says why in muted text. A
+ * ticked comma value (an old saved view) keeps its box on, so the member can
+ * untick it (task 4638).
+ */
+function PickMany({
+  label,
+  chosen,
+  options,
+  onToggle,
+}: {
+  label: string;
+  chosen: readonly string[];
+  options: ReadonlyArray<{ value: string; label: string }>;
+  onToggle: (value: string) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="flex max-h-60 flex-col overflow-y-auto"
+    >
+      {options.map((option) => {
+        const comma = option.value.includes(",");
+        const ticked = chosen.includes(option.value);
+        const off = comma && !ticked;
+        return (
+          <label
+            key={option.value}
+            className={`flex items-start gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground ${
+              off ? "" : "cursor-pointer hover:bg-muted"
+            }`}
+          >
+            <Checkbox
+              size="sm"
+              checked={ticked}
+              disabled={comma && !ticked}
+              onChange={() => onToggle(option.value)}
+            />
+            <span className="flex min-w-0 flex-col">
+              <span className={`truncate ${off ? "text-muted-foreground" : ""}`}>
+                {option.label}
+              </span>
+              {comma ? (
+                <span className="text-muted-foreground">
+                  A value with a comma cannot be a filter.
+                </span>
+              ) : null}
+            </span>
+          </label>
+        );
+      })}
+    </div>
   );
 }
 

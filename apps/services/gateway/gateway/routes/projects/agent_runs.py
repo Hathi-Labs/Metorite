@@ -27,6 +27,7 @@ decisions EA12-1 to EA12-13) and row EA-12a of §15.
     GET  /projects/agent-runs/{run_id}/children   → {rows}  (SW-39)
     POST /projects/agent-runs/{run_id}/jobs       → {run, created, moved}  (SW-116)
     PUT  /projects/agent-runs/{run_id}/plan       → {activity, run}           (SW-32)
+    POST /projects/agent-runs/{run_id}/dispatches → {dispatch}            (SW-108b-1)
 
 An outside agent works on a task inside a RUN. The run holds typed
 ACTIVITIES: ``prompt``, ``thought``, ``action``, ``response``,
@@ -132,6 +133,7 @@ from acb_common.brand import branded, product_name
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
+from gateway.routes.projects import limit_pause
 from gateway.routes.projects.attachments import served_url
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
 from gateway.routes.projects.claim_gate import check_claim_gate
@@ -202,7 +204,7 @@ from gateway.routes.projects.notifications import (
 from gateway.routes.projects.tasks import archive_task_in
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 _log = get_logger("gateway.projects.agent_runs")
 
@@ -287,6 +289,10 @@ DISPATCH_DROPS: dict[str, str] = {
     "self": branded("Metorite kept no dispatcher: a run cannot dispatch itself."),
     "loop": branded("Metorite kept no dispatcher: that run would make a loop of dispatchers."),
     "no_run": branded("Metorite kept no dispatcher, because the claim opened no run."),
+    # SW-108b-2: a dispatch record for the label of the session wins over the
+    # sent value. The text names no run, so no id of the record leaks.
+    "replaced": branded("Metorite kept the dispatcher of the dispatch record for your"
+                        " session, and not the run that you sent."),
 }
 #: ``wait_s`` of the long poll, at most.
 MAX_WAIT_S = 20
@@ -1064,6 +1070,89 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
+#: Task 4594 (MCP-HOST). The place of the newest OTHER run of the same member,
+#: client stamp and connection, in any status and with any session key, that
+#: has a host. A connection is usually one machine. The stamp cannot tell two
+#: machines apart (spec 3.12), so this is display data only. A terminal move
+#: clears ``session_key`` (``_move_run``), so the key cannot find a finished
+#: run. The model has its own read (:data:`_SESSION_MODEL_SQL`).
+#: ``created_at >= :since`` bounds the read, so the
+#: index ``pm_agent_runs_member`` (organization, member, created_at) serves
+#: it. RLS keeps it in the bound tenant, and ``BOUND_ORG_SQL`` is defence in
+#: depth.
+_SESSION_PLACE_SQL = (
+    "SELECT r.agent_host, r.agent_host_kind"
+    "  FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.client_via = :via"
+    "   AND r.created_at >= :since"
+    "   AND r.task_id IS NOT NULL AND r.parent_run_id IS NULL"
+    "   AND r.agent_host IS NOT NULL"
+    "   AND r.connection_id = CAST(:cid AS uuid)"
+    " ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+)
+
+#: Task 4594. The model of a run of the same session. It is a second read,
+#: because the newest run of the connection may be of another lane.
+_SESSION_MODEL_SQL = (
+    "SELECT r.agent_model FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.client_via = :via"
+    "   AND r.created_at >= :since"
+    "   AND r.task_id IS NOT NULL AND r.parent_run_id IS NULL"
+    "   AND r.agent_model IS NOT NULL"
+    "   AND r.connection_id = CAST(:cid AS uuid)"
+    "   AND r.session_key = CAST(:sk AS text)"
+    " ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+)
+
+#: Task 4594. The read takes a run that is at most this many hours old.
+SESSION_PLACE_CONNECTION_HOURS = 12
+
+
+async def _session_place(db: Any, user: UserContext, place: AgentPlace, *,
+                         via: str, child: bool = False) -> AgentPlace:
+    """Task 4594 (MCP-HOST, owner 2026-11-30). A new run of an agent that sent
+    no host takes the host and the kind of the newest OTHER run of the same
+    member, client stamp and connection. That run is at most
+    :data:`SESSION_PLACE_CONNECTION_HOURS` hours old, in any status.
+
+    A null model fills only from a run of the same non-null session key,
+    because one box token serves many lanes. The label is never inherited,
+    because the claim gate reads it (``claim_gate.py``, LBB-2). The order of
+    strength: the body, then the box name (:func:`_box_place`), then this
+    read. It fills the host and the kind together, and only when both are
+    ``None``. With *child*, only the host and the kind. A person's start gets
+    no read. It reads other runs only, so a value that
+    :func:`_clear_run_label` cleared stays cleared.
+
+    Display data only: no gate, no holder rule and no session key reads it.
+    Fence: ``test_agent_run_place_model_r8.py``.
+    """
+    if getattr(user, "agent", None) is None:
+        return place
+    connection = _agent_connection(user)
+    if connection is None:
+        return place
+    session = _agent_session(user)
+    host_open = place.host is None and place.host_kind is None
+    model_open = place.model is None and not child and session is not None
+    if not host_open and not model_open:
+        return place
+    binds = {
+        "me": _member(user), "via": via, "sk": session, "cid": connection,
+        "since": await _clock(db) - timedelta(hours=SESSION_PLACE_CONNECTION_HOURS),
+    }
+    host, kind, model = place.host, place.host_kind, place.model
+    if host_open:
+        row = (await db.execute(text(_SESSION_PLACE_SQL), binds)).fetchone()
+        if row is not None:
+            host, kind = row.agent_host, row.agent_host_kind
+    if model_open:
+        model = (await db.execute(text(_SESSION_MODEL_SQL), binds)).scalar()
+    return AgentPlace(host=host, model=model, host_kind=kind, role=place.role)
+
+
 def agent_label_of(user: UserContext, value: str | None) -> str | None:
     """SW-7b. The cleaned ``agent_label`` of the body of a claim or a start.
 
@@ -1286,6 +1375,10 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     strands: dict[str, Any] = {}
     notes: dict[str, Any] = {}
     answers: dict[str, dict[str, Any]] = {}
+    # LIMIT-1b (§3.12.20): the paused word of each run, only while
+    # AGENT_LIMIT_ALERTS_ORGS holds the org, so a flag-off wire is unchanged.
+    limits_on = bool(ids) and limit_pause.limits_on()
+    paused = await limit_pause.paused_of(db, ids) if limits_on else {}
     if ids:
         for found in (await db.execute(text(_OPEN_ELICITATIONS_SQL), {"ids": ids})).fetchall():
             questions[str(found.run_id)] = _activity_out(found)
@@ -1394,6 +1487,10 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
         if answer_change_enabled():
             # SW-43. Only with the flag on, so a flag-off wire is unchanged.
             out[-1]["answer"] = answers.get(key)
+        if limits_on:
+            # LIMIT-1b: `usage_limit`, `credits_out` or null. Display data
+            # only: no gate, holder rule or visibility helper reads it.
+            out[-1]["paused_limit"] = paused.get(key)
     return out
 
 
@@ -3047,6 +3144,184 @@ def warn_dispatch(result: dict[str, Any], dropped: str | None) -> None:
     result["dispatched_by_dropped"] = dropped
 
 
+#: SW-108b-2 (``agent_coordination.md`` §3.12.10, Q4). The newest open
+#: dispatch record of the task for the label of the session, in the window of
+#: the map (``agent_summary.MAP_ENDED_WINDOW_S``). A NULL label takes only a
+#: row with no label. The pick takes NO lock: :func:`_take_dispatch` locks the
+#: dispatcher run first (:data:`_DISPATCHER_SHARE_SQL`), and the record after
+#: it (:data:`_DISPATCH_LOCK_SQL`). A delete of the dispatcher run locks that
+#: run first and the record after it, through the CASCADE of
+#: ``dispatcher_run_id``. So both take the two rows in one order, and no
+#: deadlock forms (review P2 of 2026-11-30). The org predicate is defence in
+#: depth beside FORCE RLS. The label test is display data: it picks the line
+#: of a map, and it chooses no run, holder or session. The label fence names
+#: this statement as its one display exemption of the table.
+_DISPATCH_PICK_SQL = (
+    "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
+    " WHERE d.organization_id = CAST(:org AS uuid)"
+    "   AND d.task_id = CAST(:tid AS uuid)"
+    "   AND d.used_by_run_id IS NULL"
+    "   AND d.created_at > now() - make_interval(secs => :window)"
+    "   AND d.agent_label IS NOT DISTINCT FROM CAST(:label AS text)"
+    " ORDER BY d.created_at DESC, d.id DESC LIMIT 1"
+)
+
+#: SW-108b-2, the first lock. The KEY SHARE lock on the dispatcher run, the
+#: lock that the foreign key of :func:`set_run_dispatcher` takes later. A run
+#: that a delete removed gives no row, and the claim takes no record.
+#: ``NOWAIT`` (delta review of 2026-11-30): the claim never waits on the
+#: dispatcher run. A run that another transaction holds (a delete, a bulk
+#: delete, the CASCADE ``SET NULL`` of a delete) gives 55P03, and
+#: :func:`_take_dispatch` maps it to no record. So no wait cycle can pass
+#: through the dispatcher run.
+_DISPATCHER_SHARE_SQL = (
+    "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) AND task_id IS NOT NULL"
+    " FOR KEY SHARE NOWAIT"
+)
+
+#: SW-108b-2, the second lock. The record of the pick, by its id, while it is
+#: unused. ``FOR UPDATE`` holds it until the claim commits, so two claims
+#: never take one record. A record that another claim used, or that a delete
+#: removed, gives no row.
+_DISPATCH_LOCK_SQL = (
+    "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
+    " WHERE d.id = CAST(:id AS uuid) AND d.used_by_run_id IS NULL FOR UPDATE"
+)
+
+#: SW-108b-2 (Q6). The claim marks the row that it took. The test of
+#: ``used_by_run_id`` holds again here, so a row is used once.
+_DISPATCH_MARK_SQL = (
+    "UPDATE pm_agent_dispatches SET used_by_run_id = CAST(:rid AS uuid)"
+    " WHERE id = CAST(:id AS uuid) AND used_by_run_id IS NULL"
+)
+
+#: SW-108b-2 (review P2). A lock error inside :func:`_take_dispatch` rolls
+#: back to its savepoint, and the claim takes no record: a deadlock (40P01)
+#: or a lock that is not available (55P03). That is the SW-107 result.
+_DISPATCH_LOCK_ERRORS = frozenset({"40P01", "55P03"})
+
+#: SW-108b-2 (Q3). The label of the session, as the claim or the start wrote
+#: it on its own run.
+_RUN_LABEL_SQL = (
+    "SELECT agent_label FROM pm_agent_runs WHERE id = CAST(:rid AS uuid)"
+    " AND task_id IS NOT NULL"
+)
+
+
+def _dispatch_record_on(user: UserContext) -> bool:
+    """SW-108b-1 and SW-108b-2. The dispatch record is dark until both
+    ``AGENT_DISPATCH_RECORD_ORGS`` (``agent_oauth.dispatch_record_allowed``)
+    and ``AGENT_MAP_ORGS`` (:func:`_child_writes_on`) allow the org of the
+    signed context. The route and the claim read the same two flags."""
+    return (agent_oauth.dispatch_record_allowed(getattr(user, "organization_id", None))
+            and _child_writes_on(user))
+
+
+async def _take_dispatch(db: Any, user: UserContext, vis: Any, task_id: str,
+                         run_id: str, label: str | None) -> Any:
+    """SW-108b-2 (Q5). Take the open record of *task_id* for *label*, or
+    return ``None``.
+
+    The steps, in this order: the pick with no lock, the KEY SHARE lock on
+    the dispatcher run, the lock on the record by its id. Then the record
+    wins only when *user* sees its dispatcher run through the ONE sight rule
+    (``agent_summary.run_seen_by``), and when :func:`set_run_dispatcher`
+    links that run with no drop. Then the claim marks the record used. A
+    record that fails a test stays unused, and it makes no warning, so a
+    hidden dispatcher leaks no id.
+
+    The steps run in a savepoint. A lock error of
+    :data:`_DISPATCH_LOCK_ERRORS` rolls them back, and the claim takes no
+    record and passes, as SW-107 did."""
+    try:
+        async with _savepoint(db):
+            return await _take_dispatch_steps(db, user, vis, task_id, run_id, label)
+    except DBAPIError as exc:
+        if _sqlstate_of(exc) not in _DISPATCH_LOCK_ERRORS:
+            raise
+        return None
+
+
+def _sqlstate_of(exc: BaseException) -> str | None:
+    """The SQLSTATE of *exc*, or of a driver error under it. SQLAlchemy wraps
+    the asyncpg error, so the walk reads ``orig`` and ``__cause__``."""
+    seen: BaseException | None = exc
+    for _ in range(5):
+        if seen is None:
+            return None
+        code = getattr(seen, "sqlstate", None) or getattr(seen, "pgcode", None)
+        if isinstance(code, str):
+            return code
+        seen = getattr(seen, "orig", None) or seen.__cause__
+    return None
+
+
+async def _take_dispatch_steps(db: Any, user: UserContext, vis: Any, task_id: str,
+                               run_id: str, label: str | None) -> Any:
+    """The steps of :func:`_take_dispatch`, inside its savepoint."""
+    from gateway.routes.projects.agent_summary import MAP_ENDED_WINDOW_S, run_seen_by
+
+    pick = (await db.execute(text(_DISPATCH_PICK_SQL), {
+        "org": str(vis.organization_id), "tid": task_id, "window": MAP_ENDED_WINDOW_S,
+        "label": label,
+    })).fetchone()
+    if pick is None:
+        return None
+    dispatcher = str(pick.dispatcher_run_id)
+    if (await db.execute(text(_DISPATCHER_SHARE_SQL), {"d": dispatcher})).fetchone() is None:
+        return None
+    row = (await db.execute(text(_DISPATCH_LOCK_SQL), {"id": str(pick.id)})).fetchone()
+    if row is None:
+        return None
+    if not await run_seen_by(db, user, vis, dispatcher):
+        return None
+    if await set_run_dispatcher(db, run_id, dispatcher) is not None:
+        return None
+    await db.execute(text(_DISPATCH_MARK_SQL), {"rid": run_id, "id": str(row.id)})
+    return row
+
+
+async def resolve_run_dispatcher(db: Any, user: UserContext, vis: Any, task_id: str,
+                                 run_id: str | None, sent: str | None) -> str | None:
+    """SW-108b-2 (``agent_coordination.md`` §3.12.10, Q1 to Q6). Set the
+    dispatcher of the caller's own run *run_id* on *task_id*. Return ``None``,
+    or the code of :data:`DISPATCH_DROPS` for :func:`warn_dispatch`.
+
+    The claim and the start call it after the run opens, and before
+    ``lock_task``. *sent* is the ``dispatched_by`` of the worker, already
+    checked by :func:`dispatched_by_of`.
+
+    While a flag of :func:`_dispatch_record_on` is off, for a person, and
+    with no run, it is exactly :func:`set_run_dispatcher`, and it reads no
+    record. Else the sources come in this order:
+
+    1. The session has a label: the record of that label wins over *sent*.
+       The answer is ``replaced`` when *sent* names another run.
+    2. Else *sent*, through :func:`set_run_dispatcher`.
+    3. Else a record with no label.
+
+    The lock order is the own run (the claim already wrote it), then the
+    KEY SHARE lock on the dispatcher run, then the record (``FOR UPDATE``),
+    then the task row of the caller. The KEY SHARE lock is ``NOWAIT``, so
+    the claim never waits on the dispatcher run. A dispatcher run that
+    another transaction holds means no record for this claim. A delete of
+    the dispatcher run takes the run before the record too. A lock error
+    gives no record and no 500 (:func:`_take_dispatch`). Display data
+    only: no gate, holder rule, visibility rule or session key reads a
+    record."""
+    if run_id is None or getattr(user, "agent", None) is None or not _dispatch_record_on(user):
+        return await set_run_dispatcher(db, run_id, sent)
+    label = (await db.execute(text(_RUN_LABEL_SQL), {"rid": run_id})).scalar()
+    if label is not None:
+        taken = await _take_dispatch(db, user, vis, task_id, run_id, label)
+        if taken is not None:
+            return "replaced" if sent is not None and sent != str(taken.dispatcher_run_id) else None
+    if sent is not None:
+        return await set_run_dispatcher(db, run_id, sent)
+    await _take_dispatch(db, user, vis, task_id, run_id, None)
+    return None
+
+
 #: SW-7b. The clear of the label when the run passes to the next session.
 #: SW-104: the machine, its kind and the model of that session go with it.
 _CLEAR_LABEL_SQL = (
@@ -3245,7 +3520,10 @@ async def start_agent_run(
         own_session = _agent_session(user)
         existing = await _gate_task(db, task_id, me, via=client_via,
                                     connection=own_connection, session=own_session)
+        asked = place
         if existing is None:
+            # Task 4594: a new run of an agent session takes the place.
+            place = await _session_place(db, user, place, via=client_via)
             ts = await _clock(db)
             made = (await db.execute(text(_INSERT_RUN_SQL), {
                 "tid": task_id, "me": me, "cid": connection_id, "via": client_via,
@@ -3273,10 +3551,13 @@ async def start_agent_run(
             await _set_run_link(db, str(existing.id), link)
             # SW-7b: and the label of its session.
             await _set_run_label(db, str(existing.id), label)
-            # SW-104: and its machine, its kind and its model.
-            await _set_run_place(db, str(existing.id), place)
+            # SW-104: and its machine, its kind and its model. Task 4594: only
+            # what the caller sent, never a value that the inherit added.
+            await _set_run_place(db, str(existing.id), asked)
             # SW-107: and its dispatcher, checked in this tenant session.
-            dropped = await set_run_dispatcher(db, str(existing.id), dispatched_by)
+            # SW-108b-2: a dispatch record of the task may give it.
+            dropped = await resolve_run_dispatcher(db, user, vis, task_id, str(existing.id),
+                                                   dispatched_by)
             existing = await _load_run(db, str(existing.id))
         if existing is not None:
             # The open run is the answer (EA12-6). A member's instruction is
@@ -3293,7 +3574,9 @@ async def start_agent_run(
             created = False
         else:
             # SW-107: the new run's dispatcher. Only an agent sends one.
-            dropped = await set_run_dispatcher(db, str(made.id), dispatched_by)
+            # SW-108b-2: a dispatch record of the task may give it.
+            dropped = await resolve_run_dispatcher(db, user, vis, task_id, str(made.id),
+                                                   dispatched_by)
             run = await _load_run(db, str(made.id))
             if via is None:
                 # The member's instruction is the first prompt. It is the act
@@ -3851,6 +4134,9 @@ async def start_child_run(
         if int(open_now or 0) >= MAX_OPEN_CHILDREN:
             raise HTTPException(status_code=429, detail=CHILD_CAP_REFUSED)
         place = await _box_place(db, user, place)
+        # Task 4594: a child takes the host and the kind of the connection, never
+        # the model.
+        place = await _session_place(db, user, place, via=parent.client_via, child=True)
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
@@ -4210,6 +4496,130 @@ async def report_job(
         row = (await db.execute(text(_CHILDREN_SQL), {
             "rid": parent_id, "child": str(made.id), "limit": 1})).fetchone()
     return {"run": child_run_out(row), "created": True, "moved": False}
+
+
+# ── The dispatch record (WS-MCP SW-108b-1, agent_coordination.md §3.12.10) ─
+
+#: The action name of the activity that each dispatch record leaves on the
+#: run of the orchestrator. Its parameters are empty: the activity holds no
+#: task id and no label (§3.12.12 rule 8).
+DISPATCH_ACTION = "dispatch_task"
+#: The 403 of a person. Only the agent of a run records a dispatch.
+DISPATCH_PERSON_REFUSED = "Only the agent of a run records a dispatch."
+#: The coded 403 of a run that is not the caller's own run.
+DISPATCH_RUN_NOT_OWN_TEXT = (
+    "That run belongs to another member, another agent client or another session.")
+#: The coded 409 of an own run that ended or that stops.
+DISPATCH_RUN_NOT_OPEN_TEXT = "That run ended. Record a dispatch from an open run."
+#: The open status that takes no dispatch: the member asked the run to stop.
+DISPATCH_STOPPING_STATUS = "stopping"
+
+_INSERT_DISPATCH_SQL = (
+    "INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id, agent_label, created_by)"
+    " VALUES (CAST(:tid AS uuid), CAST(:rid AS uuid), CAST(:label AS text), :by)"
+    " RETURNING id, task_id, dispatcher_run_id, agent_label, created_at"
+)
+
+
+class DispatchIn(BaseModel):
+    """``POST /projects/agent-runs/{run_id}/dispatches`` (SW-108b-1). The task
+    that the orchestrator gives out, and the session label of the lane that
+    takes it. The label is display data: :func:`clean_agent_label` shapes it,
+    and nothing grants on it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str = Field(pattern=DISPATCHED_BY_PATTERN)
+    agent_label: str | None = Field(default=None, max_length=AGENT_LABEL_INPUT_MAX)
+
+
+def dispatch_out(row: Any) -> dict[str, Any]:
+    """The wire of one dispatch record. ``run_id`` is the dispatcher run."""
+    return {
+        "id": str(row.id),
+        "task_id": str(row.task_id),
+        "run_id": str(row.dispatcher_run_id),
+        "agent_label": row.agent_label,
+        "created_at": row.created_at.isoformat() if row.created_at is not None else None,
+    }
+
+
+def _own_open_run(run: Any, user: UserContext, *, own: bool) -> None:
+    """SW-108b-1. The run of a dispatch is the caller's own open task run.
+    *own* is the answer of :func:`may_end_run`. The run must also carry the
+    caller's connection, and its session key when it has one. A miss is the
+    coded 403. An own run that ended is the coded 409. So is a run that is
+    ``stopping``: the member asked it to stop, and the activity of a
+    dispatch would move it to ``stopped``."""
+    connection = str(run.connection_id) if run.connection_id is not None else None
+    session = getattr(run, "session_key", None)
+    if (not own or connection != _agent_connection(user)
+            or (session is not None and session != _agent_session(user))):
+        raise _refusal(403, agent_oauth.RUN_DISPATCH_NOT_OWN, DISPATCH_RUN_NOT_OWN_TEXT)
+    if run.status not in OPEN_STATUSES or run.status == DISPATCH_STOPPING_STATUS:
+        raise _refusal(409, agent_oauth.RUN_DISPATCH_NOT_OPEN, DISPATCH_RUN_NOT_OPEN_TEXT)
+
+
+@router.post("/agent-runs/{run_id}/dispatches", status_code=201, dependencies=_ENABLED)
+async def dispatch_task(
+    run_id: str, payload: DispatchIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch record").
+    The orchestrator records one task that it gives out from its own open
+    run *run_id*. Answers ``{dispatch}``, 201.
+
+    The checks, in this order:
+
+    1. Dark: while ``AGENT_DISPATCH_RECORD_ORGS``
+       (``agent_oauth.dispatch_record_allowed``) or ``AGENT_MAP_ORGS`` leaves
+       out the caller's organization, the route answers 404 before any read.
+    2. A person gets 403 :data:`DISPATCH_PERSON_REFUSED`.
+    3. The write scope and the client stamp.
+    4. The label goes through :func:`clean_agent_label`. A blank label
+       stores NULL.
+    5. A run that the caller cannot see is 404 (:func:`_load_visible_run`).
+    6. The lock. A run that is not a task run is 404.
+    7. A run of another member, client, connection or session is 403
+       ``dispatch_run_not_own`` (:func:`_own_open_run`).
+    8. An own run that ended or that is ``stopping`` is 409
+       ``dispatch_run_not_open``.
+    9. A task that the caller cannot see, an unknown task and a task of
+       another organization are one 404 (``load_visible_task``).
+
+    Then one row of ``pm_agent_dispatches``, with the org of the bound
+    tenant (the DEFAULT) and the actor, in lower case, as ``created_by``. Then one ``action``
+    activity on the run, with no parameters, so the activity holds no task
+    id and no label (§3.12.12 rule 8). As a plan write, it ends a wait.
+
+    Display data only. No gate, holder rule, visibility rule or session key
+    reads the row. SW-108b-1 has no read of the table. SW-108b-2 (task 4579)
+    lets a claim take an open row. Fences: ``test_agent_run_dispatch_r8.py``
+    (``TestTheDispatchRecord``) and ``test_agent_label_fence.py``
+    (``TestTheDispatchRecordGrantsNothing``)."""
+    if not _dispatch_record_on(user):
+        raise HTTPException(status_code=404, detail="Agent run not found")
+    if getattr(user, "agent", None) is None:
+        raise HTTPException(status_code=403, detail=DISPATCH_PERSON_REFUSED)
+    _require_write_scope(user)
+    _agent_via(user)  # 403 for a connection with no client stamp
+    label = clean_agent_label(payload.agent_label)
+    run_id = _parse_uuid(run_id, "Agent run")
+    task_id = _parse_uuid(payload.task_id, "Task")
+    async with _tenant_session() as db:
+        await _load_visible_run(db, user, run_id)
+        run = await _lock_run(db, run_id)
+        if getattr(run, "kind", "run") != "run" or run.task_id is None:
+            raise HTTPException(status_code=404, detail="Agent run not found")
+        _own_open_run(run, user, own=await may_end_run(db, run, user))
+        task = await load_visible_task(db, await resolve_visibility(db, user), task_id)
+        row = (await db.execute(text(_INSERT_DISPATCH_SQL), {
+            "tid": str(task.id), "rid": run_id, "label": label, "by": _member(user),
+        })).one()
+        await _write_activity(
+            db, run, user, kind="action", key=None, body=None,
+            action=DISPATCH_ACTION, parameters={},
+        )
+    return {"dispatch": dispatch_out(row)}
 
 
 @router.get("/agent-runs", dependencies=_ENABLED)
@@ -6088,6 +6498,105 @@ async def bump_cleared(user: UserContext, recipients: list[str]) -> None:
     await _bump_cleared(user, recipients)
 
 
+# ── The run that a request for changes wakes (SW-18b) ─────────────────────
+
+#: SW-18b (G1, option A, decided 2026-11-30, task 349, answer f5d51cda). The
+#: run of a task that a request for changes wakes: the open run of the task,
+#: whoever started it, else the newest run that an agent wrote on. The index
+#: ``pm_agent_runs_one_open_per_task`` allows one open run that is not a
+#: child, so the first arm is unique. The read names its subject, so it never
+#: finds a child run or an app run. It does not read ``started_by``: a run of
+#: a member start (EA-12d) holds the member's email there, and an agent works
+#: on it. The org arm is defence in depth beside FORCE RLS.
+_REVIEW_RUN_SQL = (
+    "SELECT r.id FROM pm_agent_runs r"
+    " WHERE r.task_id = CAST(:tid AS uuid) AND r.task_id IS NOT NULL"
+    f"   AND r.organization_id = {BOUND_ORG_SQL}"
+    "   AND (r.status = ANY(:open) OR r.last_agent_activity_at IS NOT NULL)"
+    " ORDER BY (r.status = ANY(:open)) DESC, r.created_at DESC, r.id DESC LIMIT 1"
+)
+
+#: SW-18b (G2). The codes of the state of the run of G1. Each one is the
+#: ``wake_skipped`` of the answer, or the ``error`` of a 409.
+REVIEW_RUN_QUEUED = "run_queued"
+REVIEW_RUN_STOPPING = "run_stopping"
+REVIEW_RUN_ENDED = "run_ended"
+REVIEW_CONNECTION_GONE = "connection_gone"
+REVIEW_QUESTION_OPEN = "question_open"
+REVIEW_ARCHIVE_PENDING = "archive_pending"
+#: SW-18b (G2). The states that refuse the request with 409. Nothing changes.
+REVIEW_WAKE_REFUSALS: frozenset[str] = frozenset({
+    REVIEW_RUN_QUEUED, REVIEW_RUN_STOPPING, REVIEW_QUESTION_OPEN, REVIEW_ARCHIVE_PENDING,
+})
+
+
+async def lock_review_run(db: Any, task_id: str) -> Any | None:
+    """The run of G1 for *task_id*, locked for the caller's transaction, or
+    ``None`` (SW-18b). A request for changes calls it BEFORE its write of the
+    task row, so the lock order is the order of the approve: the run first,
+    then the task row. The row is read again after the lock, so the state
+    that :func:`review_wake_skip` reads is the state that the wake moves."""
+    found = (await db.execute(text(_REVIEW_RUN_SQL), {
+        "tid": task_id, "open": list(AGENT_RUN_OPEN_STATUSES),
+    })).fetchone()
+    if found is None:
+        return None
+    return await _lock_run(db, str(found.id))
+
+
+async def review_wake_skip(db: Any, run: Any) -> str | None:
+    """The G2 code of *run*, a row of :func:`lock_review_run`, or ``None``
+    when the request wakes it (SW-18b). The rows go in order of precedence,
+    and the first match wins:
+
+    * A revoked or expired connection (``connection_gone``): no wake.
+    * ``created`` and ``stopping``: the status machine takes no member prompt
+      there (:data:`_MOVES`), so 409.
+    * Any other status that takes no member prompt (``run_ended``): no wake.
+    * Q, the newest open question (:func:`_newest_open_question`), is a plain
+      question: a member prompt would answer it (:func:`_answer`), so 409.
+    * Q is an archive request that :func:`_answer` refuses a prompt for: the
+      run is ``awaiting`` and the request has not expired. 409.
+    * Else ``None``: the prompt answers no question, and the run wakes.
+    """
+    if getattr(run, "connection_gone", False) is True:
+        return REVIEW_CONNECTION_GONE
+    if run.status == "created":
+        return REVIEW_RUN_QUEUED
+    if run.status == "stopping":
+        return REVIEW_RUN_STOPPING
+    if run.status not in _MOVES["member_prompt"]:
+        return REVIEW_RUN_ENDED
+    question = await _newest_open_question(db, str(run.id))
+    if question is None:
+        return None
+    request = archive_request_of(question)
+    if request is None:
+        return REVIEW_QUESTION_OPEN
+    if run.status == "awaiting" and not _request_expired(request, await _clock(db)):
+        return REVIEW_ARCHIVE_PENDING
+    return None
+
+
+async def wake_for_changes(db: Any, run: Any, user: UserContext, body: str) -> list[str]:
+    """Wake *run* with the request for changes of a person (SW-18b), in the
+    caller's transaction. *run* is a row of :func:`lock_review_run`, and
+    :func:`review_wake_skip` returned ``None`` for it.
+
+    ONE member ``prompt`` through :func:`_write_activity`, the one write path
+    of an activity, with ``content.review_changes``. It is quiet: the timeline
+    keeps the comment, and no bell goes out. A ``completed`` run opens again
+    (:func:`_clear_for_reopen`), and the run then reads ``needs_agent``
+    ``answered``. It returns the members whose question rows the move marked
+    read, for :func:`bump_cleared` after the commit: an ``awaiting`` run with
+    an expired archive request leaves ``awaiting``."""
+    written = await _write_activity(
+        db, run, user, kind="prompt", key=None, body=body, quiet=True,
+        extra={"review_changes": True},
+    )
+    return written.cleared
+
+
 async def _server_closed(db: Any, run_id: str) -> bool:
     found = (await db.execute(text(_SERVER_CLOSED_SQL), {"rid": run_id})).fetchone()
     return found is not None and bool(found.closed)
@@ -6148,6 +6657,8 @@ async def _agent_open_run(db: Any, user: UserContext, task_id: str, me: str,
         await _set_run_label(db, str(existing.id), label)
         await _set_run_place(db, str(existing.id), place)
         return str(existing.id), False
+    asked = place or AgentPlace()
+    place = await _session_place(db, user, asked, via=via)
     ts = await _clock(db)
     made = (await db.execute(text(_INSERT_RUN_SQL), {
         "tid": task_id, "me": me, "cid": str(user.agent.connection_id),  # type: ignore[union-attr]
@@ -6165,7 +6676,7 @@ async def _agent_open_run(db: Any, user: UserContext, task_id: str, me: str,
     if existing is not None:
         await _set_run_link(db, str(existing.id), link)
         await _set_run_label(db, str(existing.id), label)
-        await _set_run_place(db, str(existing.id), place)
+        await _set_run_place(db, str(existing.id), asked)
     return (str(existing.id) if existing is not None else None), False
 
 

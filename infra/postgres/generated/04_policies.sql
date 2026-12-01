@@ -684,6 +684,20 @@ CREATE POLICY gtd_rollover_log_tenant_isolation ON calendar_rollover_log
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
 
+ALTER TABLE pm_github_issues ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_github_issues FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_github_issues_tenant_isolation ON pm_github_issues;
+CREATE POLICY pm_github_issues_tenant_isolation ON pm_github_issues
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_github_repos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_github_repos FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_github_repos_tenant_isolation ON pm_github_repos;
+CREATE POLICY pm_github_repos_tenant_isolation ON pm_github_repos
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
 ALTER TABLE pm_import_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_import_runs FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_import_runs_tenant_isolation ON pm_import_runs;
@@ -1150,6 +1164,13 @@ ALTER TABLE wa_contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wa_contacts FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS wa_contacts_tenant_isolation ON wa_contacts;
 CREATE POLICY wa_contacts_tenant_isolation ON wa_contacts
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE wa_event ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wa_event FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS wa_event_tenant_isolation ON wa_event;
+CREATE POLICY wa_event_tenant_isolation ON wa_event
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
 
@@ -1885,5 +1906,19 @@ ALTER TABLE pm_alignment_findings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_alignment_findings FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_alignment_findings_tenant_isolation ON pm_alignment_findings;
 CREATE POLICY pm_alignment_findings_tenant_isolation ON pm_alignment_findings
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_agent_dispatches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_agent_dispatches FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_agent_dispatches_tenant_isolation ON pm_agent_dispatches;
+CREATE POLICY pm_agent_dispatches_tenant_isolation ON pm_agent_dispatches
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_agent_dispatch_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_agent_dispatch_runs FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs;
+CREATE POLICY pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);

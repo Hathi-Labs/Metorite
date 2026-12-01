@@ -349,7 +349,7 @@ Each epic writes its owning spec in its first slice. Until then this table and t
 | WS-CX CRM complete (2732) | CRX-n | `crm_complete.md` (CRX-0, task 2733) | Records and objects, products and prices, the task store, workflows (D205.5, D205.7) |
 | WS-HX app harness (2757) | HX-n | a contribution point section of `package_host.md` (HX-0, task 2762) | Signals and delivery, setup items, the manifest |
 | WS-CH CRM sales harness (2758) | SLH-n | `crm_complete.md` (SLH-0, task 2770) | Signals and delivery, setup items |
-| WS-MIR CRM mirror and connectors (2790) | MIR-n | `crm_connectors.md` (MIR-0, task 2791) | Import and mapping, connections |
+| WS-MIR CRM mirror and connectors (2790) | MIR-n | `crm_connectors.md` (MIR-0, task 4700) | Import and mapping, connections |
 | WS-MKT app marketplace (2818) | MKT-n | `app_marketplace.md` (MKT-0, task 2820, written) | The manifest, actions and the door, records and objects |
 | WS-OPS operations apps (2819) | OPM-n | `operations_apps.md` (OPM-0, task 2824) | Records and objects, products and prices, the task store, workflows, files |
 | WS-CON company content (3039) | CON-n | `company_context.md` §16 (CON-0, task 3040) | Files, knowledge and retrieval, the organization identity |
@@ -409,7 +409,7 @@ The order is rung 1, 2, 4, 3, 6, then 5. Each rung ends in its demo on productio
 | 1 | 4164 | "Tell me everything about Acme" gives one card from every app | `knowledge_graph.md` KG-6, KG-7, KG-8 and the R1 rows that lane-kg writes (ids KG-15 to KG-19 are kept for them) |
 | 2 | 4165 | A Zoho Books customer and a CRM company show as one entity, with the reason. An admin splits them with one click | `knowledge_graph.md` KG-20 to KG-23, and KG-31 (D236.2) |
 | 4 | 4167 | "I worry about cash flow" becomes a watch after one tap, and the next answers lead with cash | `personalization.md` PZ-54 to PZ-57, `memory_architecture.md` MEM-10 to MEM-14, KG-11 (task 795) |
-| 3 | 4166 | A new database gets a proposed map. An admin certifies it, and the chat answers over it | `semantic_model.md` SEM-13c, SEM-13e (task 4509), SEM-14, SEM-15, SEM-16, SEM-18, SEM-18a, SEM-18b, SEM-19 to SEM-21, SEM-9b |
+| 3 | 4166 | A new database gets a proposed map. An admin certifies it, and the chat answers over it | `semantic_model.md` SEM-13c, SEM-13e-1 (task 4576), SEM-13e-2 (task 4577), SEM-13e-3 (task 4509), SEM-14, SEM-15, SEM-16, SEM-18, SEM-18a, SEM-18b, SEM-19 to SEM-21, SEM-9b |
 | 6 | 4169 | Three signals of one account give ONE nudge to its owner. The team lead gets it after 2 days with no act | `proactive_loop.md` LOOP-28 to LOOP-34, `proactive_reach.md` RE-11, `knowledge_graph.md` KG-29 and KG-30 (D236.3 and D236.1) |
 | 5 | 4168 | "Why did collections slow in October?" joins four sources, shows the evidence and says "consistent with" | `knowledge_graph.md` KG-24 to KG-28 |
 

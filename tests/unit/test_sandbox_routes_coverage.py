@@ -79,9 +79,8 @@ KEPT_OFF: frozenset[str] = frozenset({
     # CRM: a write, a model call or the evidence cache
     "/crm/aggregate", "/crm/terms/resolve", "/crm/mapping/plans", "/crm/notes/search",
     "/crm/questions", "/crm/questions/ask",
-    # CRM: a file download
-    "/crm/export/leads.csv", "/crm/export/deals.csv", "/crm/export/contacts.csv",
-    "/crm/export/organizations.csv",
+    # CRM: a file download. P-3g (task 3957) made the four CSV rows class X,
+    # and a class X row is never a sandbox row (``Route``).
     # CRM: the timelines that hold mail (SBX-2b)
     "/crm/leads/{record_id}/timeline", "/crm/deals/{record_id}/timeline",
     "/crm/contacts/{record_id}/timeline", "/crm/organizations/{record_id}/timeline",
@@ -298,7 +297,6 @@ WRITE_KEPT_OFF: frozenset[tuple[str, str]] = frozenset({
     ("PATCH", "/projects/comments/{activity_id}"),
     ("POST", "/crm/change-history/{change_id}/undo"),
     ("POST", "/crm/statuses/{kind}"),
-    ("PATCH", "/crm/settings"),
     ("POST", "/crm/connection/disconnect"),
 })
 

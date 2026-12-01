@@ -81,16 +81,20 @@ BLOCKS: tuple[str, ...] = (
 RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
 
 #: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
-#: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a) and the change
-#: history of one record (C4a-2). No action is added for the aggregate, the tree
-#: or the history by itself, so a package declares it.
-OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history")
+#: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a), the change
+#: history of one record (C4a-2) and the render of one record into a PDF in its
+#: ``file`` field (STU-D13c). No action is added for the aggregate, the tree,
+#: the history or the render by itself, so a package declares it.
+#: :data:`RENDER_OP` names the render, so the door and the catalog read one name.
+RENDER_OP = "render"
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP)
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
 #: (``catalog_rows``) gives the class of each other source. A read is A, and an
 #: aggregate, a tree and a history are reads. A create or an update is B, because the app can undo
-#: it. A delete is C. ``test_studio_action_door.py`` holds these keys equal to
+#: it. A delete is C. A render (D13c) is B: it reads one record and writes one
+#: field of that record. ``test_studio_action_door.py`` holds these keys equal to
 #: :data:`OBJECT_OPS`.
 OBJECT_OP_CLASSES: dict[str, str] = {
     "list": "A",
@@ -101,6 +105,7 @@ OBJECT_OP_CLASSES: dict[str, str] = {
     "aggregate": "A",
     "tree": "A",
     "history": "A",
+    "render": "B",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).
@@ -179,6 +184,11 @@ RESERVED_BLOCKS: dict[str, str] = {"code": "L1", "custom": "L1", "customUi": "L1
 _DATA_KEYS = frozenset({"set", "where", "when", "args"})
 
 _NAME = NAME_PATTERN
+#: OPM-1a. The name of one logic module, as ``logic:<name>`` and the object
+#: option ``writer`` name it. ``gateway.studio.logic.MODULES`` holds modules by
+#: this name. The CHECK ``studio_objects_writer_name`` (migration 562) holds
+#: the same shape.
+LOGIC_NAME = _NAME
 _DASHED = r"[a-z][a-z0-9_-]{0,47}"
 _OPS = "|".join(OBJECT_OPS)
 
@@ -198,7 +208,7 @@ _USES_RE = re.compile(
     rf"(?:object:(?P<obj>{_NAME})\.(?P<op>{_OPS})"
     rf"|integration:(?P<integ>{_NAME}(?:\.{_NAME})?)"
     rf"|workflow:(?P<wf>{UUID_PATTERN})"
-    rf"|logic:(?P<logic>{_NAME})"
+    rf"|logic:(?P<logic>{LOGIC_NAME})"
     rf"|mcp:(?P<mcp_server>{MCP_SERVER_NAME})\.(?P<mcp_tool>{MCP_TOOL_NAME})"
     rf"|(?P<app>{APP_ID_PATTERN})\.(?P<appop>{OP_PATTERN}))"
 )
@@ -372,6 +382,14 @@ class ObjectDef(_Strict):
     access: list[dict[str, Any]] | None = None
     #: The tabs of the record page of this object (STU-AF5b). None means the defaults.
     record: RecordDef | None = None
+    #: OPM-1a. A record of the object never changes and never goes. The store
+    #: and a database trigger refuse an update and a delete. A publish cannot
+    #: turn it off again.
+    append_only: bool = False
+    #: OPM-1a. The one logic module that may create, change and delete records
+    #: of the object. None means any path. The store checks it, and the
+    #: database does not.
+    writer: str | None = Field(default=None, pattern=rf"^{LOGIC_NAME}$")
 
 
 class ActionDef(_Strict):
@@ -1212,6 +1230,36 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
     _check_access(m, out)
 
 
+def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
+    """OPM-1a repair round 1. The ``writer`` of an object names a logic module
+    that an action of this manifest runs (``logic:<name>``). Else no path could
+    ever write a record of the object. OPM-1c repair rounds 1 and 2: such an
+    object takes no ``access`` grant with a row filter or a ``hide``."""
+    runs: set[str] = set()
+    for a in m.actions:
+        ref = parse_uses(a.uses)
+        if ref is not None and ref.logic is not None:
+            runs.add(ref.logic)
+    for oi, o in enumerate(m.objects):
+        if o.writer is not None and o.writer not in runs:
+            out.append(_err(
+                f"$.objects[{oi}].writer",
+                "A writer names a logic module that an action of this app runs, as "
+                f"`logic:{o.writer}`." + _got(o.writer)))
+        if o.writer is not None and isinstance(o.access, list):
+            # OPM-1c repair rounds 1 and 2: the module reads as the caller, so a
+            # row filter (`where`) or a field filter (`hide`) could hide data from
+            # it, and its sums would be wrong. A grant that reads all rows of all
+            # fields hides nothing, so it stays allowed.
+            for gi, grant in enumerate(o.access):
+                if isinstance(grant, dict) and (grant.get("read") != "all" or grant.get("hide")):
+                    out.append(_err(
+                        f"$.objects[{oi}].access[{gi}]",
+                        "An object with a writer takes only grants that read all rows and "
+                        f"hide no field, because the logic module `{o.writer}` reads each "
+                        'record as the caller. Use "read": "all" and no `hide`.'))
+
+
 def _check_access(m: Manifest, out: list[ManifestError]) -> None:
     """C8a. The roles and the grants run through the one parser of the object
     store (`studio_access`). A grant names a declared role, a `where` names a
@@ -1538,6 +1586,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[Man
     _dupes([v.id for v in m.views], "$.views", "view id", out)
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
     _check_objects(m, objects, out)
+    _check_writers(m, out)
     for ai, a in enumerate(m.actions):
         bad = _check_uses(a, f"$.actions[{ai}].uses", objects, catalog)
         if bad:

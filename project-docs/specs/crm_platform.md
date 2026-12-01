@@ -2,6 +2,8 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
+> **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
 > **Built 2026-11-29, task 4282:** a filter value keeps "+", "#" and a leading minus, and a no-break space no longer hides a record (§18.16.6).
@@ -9234,7 +9236,7 @@ means that the slice works in Mirror mode with no write-back (CRM-Z9).
 | **CRM-I2** Targets and the forecast by month | A target for each member, the forecast by month against it, "₹X to go", and a Home card | AGENT-SAFE (UX-Q2 answered) | M to L | Nothing | Y |
 | **CRM-X6 and CRM-X7** Win moments and streaks | A calm toast and a flash when a deal is won. A private count of working days with a logged call, meeting or note | AGENT-SAFE (UX-Q1 answered) | S and M | CRM-I2 for "% of target". CRM-S1 or CRM-X5 for the counts | Y |
 | **CRM-I3** Deal brief | A "Brief" button that writes 4 to 6 lines about one deal and suggests the next step | OWNER-GATE: UX-Q3 | M | The AI meter (H-171) | Y |
-| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
+| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts. ✅ Built 2026-12-01 (task 4601): the row cursor, Enter and the `?` sheet. The keys that compose in the sheet stay open | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
 | **CRM-X10** Mobile | One lane at a time with a lane picker, lists as cards on a phone, "Log this call" after a tap to call, and a composer that stays in view | AGENT-SAFE | M | CRM-X4 | Y |
 | **CRM-X11** Reports you can click | A period picker, a compare with the period before, charts on `LiveChart`, and a bar that opens the deals behind it | AGENT-SAFE. A scheduled send waits for UX-Q4 | M | CRM-X1 | Y |
 | **CRM-Q13** Tags, and Follow | Zoho tags as chips and as a filter. Follow a record, and its changes reach "Needs you" | AGENT-SAFE. A new Zoho scope is an owner act (§12) | M | CRM-I1 | Y |
@@ -9277,7 +9279,7 @@ names the question as the audit asked it.
 
 | Question | Answer | Effect |
 |---|---|---|
-| **UX-Q1.** Win moments and streaks. Is a win moment on by default? Does the team see a win, or only the owner of the deal? Is a streak private? | **Calm.** The deal owner sees a short toast and a card flash. The team sees a "wins this week" line. A streak is private to its member. No confetti by default | CRM-X6 and CRM-X7 become AGENT-SAFE. The gateway never sends one member's streak to another member |
+| **UX-Q1.** Win moments and streaks. Is a win moment on by default? Does the team see a win, or only the owner of the deal? Is a streak private? | **Calm.** The deal owner sees a short toast and a card flash. The team sees a "wins this week" line. A streak is private to its member. No confetti by default | CRM-X6 and CRM-X7 become AGENT-SAFE. The gateway never sends one member's streak to another member. ⚠️ *Amended by D240 (2026-11-30): the streak (CRM-X7) is dropped, and the win moment stays.* |
 | **UX-Q2.** Targets. Monthly or quarterly? For each member or each team? Who sets a target, and who sees the progress of the others? | **Monthly, for each member.** An admin sets a monthly ₹ target for each rep. Everyone sees the team total. Each rep sees their own progress | CRM-I2 becomes AGENT-SAFE. Its `crm_targets` row holds one member and one month. The report route gives a rep the team total and their own row only |
 | **UX-Q5.** Idle days for each stage in Mirror mode. May an admin set `max_dwell_days` while Zoho owns the stages? | **Yes, as a Metorite-only setting.** The limit lives only in Metorite and never writes to Zoho. A stale deal shows its colour and reaches "Needs you" | CRM-I1 builds it. It unlocks that one column in `components/PipelineSettings.tsx` and in the mirror write guard, and `test_crm_mirror_readonly.py` names the column. No Zoho write path reads it |
 | **UX-Q6.** Zoho write-back for Fracktal (CRM-Z9, §12) | **Build it, flag off.** The flag defaults to off. The owner checks write-back on a test deal, then turns it on for Fracktal | CRM-Z9 is AGENT-SAFE to build. Turning the flag on for an org stays the owner's act (§12). The consent note is §19.9. CRM-Z9 needs its own spec audit before dispatch |
@@ -13112,3 +13114,158 @@ Left out on purpose. The stage edit Modal and the field dialog stay. The pipelin
 3. The `visual-review` captures of the SaveMark in its three states, in the four contexts.
 
 Fences (R7): the tests that hold each changed string and each beat. In build mode the slice adds no new fence file (`engineering_practice.md` §7a).
+
+## 21. The CRM UX plan (2026-11-30)
+
+**Status.** 📝 Planned 2026-11-30, task 4590. This section plans work. A slice
+is built only when its task says so.
+
+**Owner ask.** Make the CRM a better experience, with navigation and filters
+first. Compare it with Zoho, HubSpot and Odoo. Task 4590 holds the exact words.
+
+**Evidence.** One research pass read the CRM code at `c8ddca7f0d` and the help
+pages of the three products on 2026-11-30. Nobody ran the app. So each builder
+makes a defect red before the repair. Each "no such thing" claim rests on a
+narrow search, so check it again at dispatch.
+
+### 21.1 The ladder (D211)
+
+This ladder covers UX only. Its steps do not replace the rungs of the CRM
+project, so its slices take no `Rung N` tag.
+
+| Step | What a person can do after it | Slices (task) | Demo task |
+|---|---|---|---|
+| **0** Repair | The Leads board obeys its search. The phone sort works | UX-1 (4598), and the sort part of UX-2 (4599) | none |
+| **1** Find fast | Filter, save a view, see its count, move with the keys | UX-2 (4599), UI-1a (4600), UI-3 (3707), X9 (4601) | 4604 |
+| **2** Filter by anything | Filter by any field and operator, from a sidebar | Q34-4b (3711), UI-1g (4622), UI-1 (3705), UI-2 (3706) | 3704 |
+| **3** Work the deal | Related lists, a shaped board, a clear save, a phone | UI-4 (3708), UI-5 (3709), U17b (1318), X8b (4602), X10 (4603) | 4605 |
+
+**Later, one line each.**
+
+- An activities view, CRM-X5. It waits for follow-ups in the task store
+  (task 663).
+- Bulk select, owner change and stage change (task 2735). It is tier HIGH, and
+  it changes the gateway.
+- Reports that open the deals behind a bar, CRM-X11.
+- Pipeline health and idle days, CRM-I1 (task 1435).
+- Recent and favourite records, and counts on the rail.
+- Pipelines: tasks 2043 to 2046 already own them.
+
+### 21.2 The gaps, ranked
+
+The letters point to §21.5.
+
+| # | Gap | What the others do | What we do today | Slice |
+|---|---|---|---|---|
+| 1 | The Leads board drops search and "Converted" | Filters apply on a board (H4) | `loadLeadBoard` sends neither | UX-1 |
+| 2 | Filters take one value and a few shapes | Text, number, date and empty operators (Z1, H1). Operators by field type (O1) | One value, equals, and a date from and to | UI-1a, UI-1, UI-2 |
+| 3 | A saved view shows no count | Not verified | Chips with save, share and delete | UI-3 |
+| 4 | An empty list gives no way out | Not verified | One grey line | UX-2 |
+| 5 | Sort has two faults, and fixed mail and phone cells are plain text | Header sort (Z1), call and mail on a phone (H7) | "Default order" does nothing on a phone | UX-2 |
+| 6 | A list has no row cursor | Shortcut hints and a command key (O3, H5) | `j` and `k` work inside a record only | X9 |
+| 7 | A related list has no "View all" | Association cards (H8) | Counts and "Showing 50 of 73" | UI-4 |
+| 8 | A board cannot be shaped | Card fields (H4), folded stages (O5) | Lane counts. The Deals board also sorts cards and hides empty stages | X8b |
+| 9 | A phone board has no lane picker | Synced views and call actions (H7) | The phone list has two-line cards and a filter sheet | X10 |
+| 10 | No bulk change | Mass update and bulk edit (Z1, H3) | No row selection | Later (2735) |
+| 11 | No activities screen | Activities on a card and a list (O2) | The next activity shows on a card | Later (CRM-X5) |
+
+UI-5 and U17b close no gap of this table. They finish older slices.
+
+### 21.3 The slices
+
+Every slice is AGENT-SAFE. Every UI slice takes the captures of the visual
+review. A fence file below is new unless the row says so.
+
+| Slice | Task | Tier | Done when | Fence |
+|---|---|---|---|---|
+| **CRM-UX-1** Leads board | 4598 | LOW | The Leads board draws the search box. Each lead lane request carries the search and "Converted". A lane reads past 50 leads | `crmLeadBoard.test.ts` |
+| **CRM-UX-2** List polish | 4599 | LOW | An empty list offers a way out. "Default order" clears the sort. Deals sort by owner. Fixed mail and phone cells are links, as custom ones are | `crmListPolish.test.ts` |
+| **CRM-UX-3** Deals board rail | 4627 | STANDARD | ✅ Built 2026-12-01, the owner approved option A. On the Deals board the CRM rail starts folded, the title bar toggle opens it, and the browser keeps the choice for each member and organization | `crmUx3.test.ts` |
+| **CRM-UI-1a** Filter editors | 4600 | STANDARD | A member picks several picklist values. A date preset fills both ends | `crmUI1a.test.ts` |
+| **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
+| **CRM-X9** Keyboard ✅ built 2026-12-01 on `crm-x9-mt-4ec80d84`, not merged | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
+| **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a module list goes through the one filter builder (CRM-Q34-4, §18.17). It does not change a core list | The task names it |
+| **CRM-UI-1g** Core operators on custom fields | 4622 | HIGH | The core list, board, export and aggregate take `.has`, `.starts`, `.not`, `.empty`, `.from` and `.to` on `custom.<key>`, behind `CRM_CORE_FILTER_WORDS_ORGS`, with a real database test. The fixed columns are task 4639 | `test_crm_filter_ops_r8.py` |
+| **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
+| **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
+| **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
+| **CRM-UI-5** Timeline and related filters | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4) | `crmUI5.test.ts` |
+| **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
+| **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
+| **CRM-X10** Phone | 4603 | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
+
+**Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
+no gateway code. Then build UI-3 and X9.
+
+**The gateway limit of step 2.** A core list takes only equals, "one of" and the
+date ranges today. Each other operator needs gateway work. Build UI-1g (task
+4622) before UI-1 on a core list. Task 3711 covers `custom.<key>` of a module
+list only. A module list takes the operator words on `field.<key>` only, behind
+`CRM_MODULE_FIND_ORGS`. The CRM screen sends `custom.<key>`, which takes no
+word.
+
+**What CRM-UI-4 built.**
+
+- A company has "View all" on its contacts and on its deals. A contact has it
+  on its deals. The address holds `company_id` or `contact_id`.
+- The list sends the same filter as the related list. It sends no
+  `pipeline_id`, because a related list covers every pipeline.
+- The filter draws as a chip that the member can remove. While it is on, the
+  list has no board switch, no pipeline picker and no "Save view". A board
+  cannot filter by a relation, and a saved view cannot hold one.
+- Each related list shows "Last touched", from its newest `last_activity_at`.
+  A list with no activity shows no line.
+- The contacts of a deal have no "View all". The contact list route has no
+  filter for a deal, so that link needs gateway work.
+
+**What this table changes in section 19.2.**
+
+- CRM-X8: UI-1a takes several picklist values. UX-1 takes "Load more" in a lead
+  lane. The choice of lane sum stays open in section 19.2.
+- CRM-X9: the keys that compose in the sheet stay open in section 19.2.
+- CRM-X10: the phone list cards are built. X10 keeps the composer.
+- CRM-U4: UX-2 takes the empty state of the list. The skeletons stay in CRM-U4.
+
+### 21.4 Rules for each slice
+
+1. Use the shared parts: `src/lib/savedViews/`, `ViewChips`, `filterModel`,
+   `EmptyState`, `statusAccent` and the controls in `src/components/ui/`.
+2. AI Studio also imports `src/lib/filterModel.ts`. Add a function, and keep
+   `setCustom` as it is, because the CRM and its test use it.
+3. The CRM chat tools are outside this plan (task 3957 and wave P-3,
+   task 3678).
+4. Two tasks touch the same screens. Task 4593 captures and repairs them.
+   Task 2045 changes the Leads board.
+5. The CRM board uses its own drag code. CRM-U3 owns the move to
+   `src/lib/boardDrop.ts`. A slice that changes drag does that move first.
+6. Projects has a shortcut sheet,
+   `src/app/projects/components/ShortcutsSheet.tsx`. X9 moves it to a shared
+   place, and it adds no second sheet.
+
+**Owner question UX-Q7.** The first click on a name column sorts Z to A today,
+on purpose, and a test pins it. Should a text column start A to Z?
+*Recommendation:* yes, for text columns only. No slice changes it before the
+answer.
+
+### 21.5 Sources
+
+"Page" means that the research pass read the page. "Search" means that it read a
+search result only. Each was read on 2026-11-30.
+
+| Key | Read as | Address |
+|---|---|---|
+| Z1 | Page | https://help.zoho.com/portal/en/kb/articles/list-view |
+| H1 | Page | https://knowledge.hubspot.com/records/view-and-filter-records |
+| H3 | Page | https://knowledge.hubspot.com/records/bulk-edit-records |
+| H4 | Page | https://knowledge.hubspot.com/records/manage-records-in-board-view |
+| H5 | Search | https://knowledge.hubspot.com/account-management/search-within-your-hubspot-account |
+| H7 | Page | https://knowledge.hubspot.com/records/work-with-records-in-the-hubspot-mobile-app |
+| H8 | Search | https://knowledge.hubspot.com/records/work-with-records |
+| O1 | Page | https://www.odoo.com/documentation/19.0/applications/essentials/search.html |
+| O2 | Page | https://www.odoo.com/documentation/19.0/applications/essentials/activities.html |
+| O3 | Page | https://www.odoo.com/documentation/19.0/applications/essentials/keyboard_shortcuts.html |
+| O5 | Search | https://www.odoo.com/documentation/19.0/applications/essentials/stages.html |
+
+**Not verified.** Empty states and onboarding in all three products. Mobile in
+Zoho and Odoo. The record page of Odoo. A second read of Z1 failed, so the Z1
+claims rest on one read.

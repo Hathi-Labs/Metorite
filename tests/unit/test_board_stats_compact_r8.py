@@ -14,8 +14,8 @@ import pytest
 from tests.unit import _board_stats_r8 as shared
 from tests.unit._board_stats_r8 import (
     _DB_GATE,
-    FILTERS,
     _list_all,
+    filters,
 )
 
 world = shared.world
@@ -30,7 +30,7 @@ class TestTheCountEqualsTheList:
 
     @pytest.mark.parametrize("who", ["human", "agent", "pinned", "org_b"])
     async def test_the_compact_list_reads_the_same_rows(self, armed, board, who):
-        for query in FILTERS:
+        for query in filters():
             plain, total = await _list_all(armed, who, query)
             compact, ctotal = await _list_all(armed, who, query, compact=True)
             assert ctotal == total

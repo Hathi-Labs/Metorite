@@ -61,6 +61,7 @@ import {
   templatesApi,
   mapDetail,
 } from "./lib/api";
+import { type WaitRequest, nextWaitRequest, takenWait } from "./lib/askPerson";
 import { readPrefs } from "./lib/agentMapPrefs";
 import type { MapMode } from "./lib/agentScale";
 import {
@@ -107,6 +108,11 @@ import { PhoneProjectTitle, ProjectHeaderTitle } from "./components/ProjectHeade
 import { ViewTabs } from "./components/ViewTabs";
 import { BacklogCanvas } from "./components/BacklogCanvas";
 import { WorkStyleDialog } from "./components/WorkStyleDialog";
+import { GitHubRepoDialog } from "./components/GitHubRepoDialog";
+import { useProjectRepo } from "./components/useProjectRepo";
+import {
+  GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
+} from "./lib/githubRepo";
 import { probeSprints } from "./lib/backlogCanvas";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
 import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
@@ -183,7 +189,7 @@ import {
 import { epicOptions, filterByEpic } from "./lib/epicFilter";
 import { TaskPanel } from "./components/TaskPanel";
 import type { TaskWhere } from "@/components/TaskPanelHeader";
-import { ShortcutsSheet } from "./components/ShortcutsSheet";
+import { SequenceIntro, ShortcutsSheet } from "@/components/ShortcutsSheet";
 import { TriageRail } from "./components/TriageRail";
 import { AssistantRail } from "./components/AssistantRail";
 import SidePanelEditor from "@/components/SidePanelEditor";
@@ -232,6 +238,7 @@ import {
   availableCommands,
   isSequenceKey,
   isTypingTarget,
+  shortcutSections,
   stepSequence,
 } from "./lib/commands";
 import {
@@ -1513,7 +1520,10 @@ function ProjectsWorkspace() {
    */
   const [waitOn, setWaitOn] = useState(false);
   const [waitProbed, setWaitProbed] = useState(false);
-  const [waitFor, setWaitFor] = useState<{ taskId: string; n: number } | null>(null);
+  const [waitFor, setWaitFor] = useState<WaitRequest | null>(null);
+  /** AP-9c (F4): the number of each request only grows. */
+  const waitSeq = useRef(0);
+  const takeWait = useCallback((n: number) => setWaitFor((cur) => takenWait(cur, n)), []);
   /**
    * WS-55 EA-13e (EA3-43, EA3-49) — "Agent work" and the count button of the
    * strip. Page state like "Waiting on me": both filter the loaded rows in
@@ -1522,6 +1532,9 @@ function ProjectsWorkspace() {
    * open "Ask an agent" dialog, or null while it is closed.
    */
   const [agentWork, setAgentWork] = useState(false);
+  // SF-7a (task 4380): the Issues filter, held as the project it is on for.
+  // Page state, never a saved view.
+  const [issuesFor, setIssuesFor] = useState<string | null>(null);
   const [agentFocus, setAgentFocus] = useState<AnyAgentFocus | null>(null);
   const [agentSummary, setAgentSummary] = useState<{
     projectId: string;
@@ -1534,7 +1547,7 @@ function ProjectsWorkspace() {
    * on, the list takes the place of the canvas, and a pick in the view switch
    * turns it off. `attentionFor` is the project the lens is on for, so a new
    * project opens on its board with no effect to reset it. `attention` holds
-   * the last answer, and the header badge and the toggle read its total.
+   * the last answer, and the one toggle reads its total (HDR-1).
    */
   const [attentionFor, setAttentionFor] = useState<string | null>(null);
   /**
@@ -2189,6 +2202,41 @@ function ProjectsWorkspace() {
     const row = flatten(visibleRoots).find((e) => e.node.id === selected.id);
     return row ? spansMultipleProjects(row.node) : false;
   }, [visibleRoots, selected]);
+  // SF-7a (task 4380). One read of the repository link drives the menu item,
+  // the command, the dialog and the Issues filter. Dark means absent.
+  const [repoNonce, setRepoNonce] = useState(0);
+  const [repoDialogFor, setRepoDialogFor] = useState<ProjectRow | null>(null);
+  const selectedTakesRepo =
+    !app && selected != null && takesRepo(selectedLevel, selected);
+  // With no such project selected, one read of the first one tells the row
+  // menu whether the feature is on.
+  const probeRepoId = useMemo(
+    () => firstRepoNode(visibleRoots, (id) => levelOf(visibleRoots, id)),
+    [visibleRoots]
+  );
+  const repo = useProjectRepo(
+    selected && selectedTakesRepo ? selected.id : probeRepoId,
+    repoNonce
+  );
+  // The filter belongs to one project, so another selection clears it.
+  if (issuesFor && issuesFor !== selected?.id) setIssuesFor(null);
+  const issuesOffered =
+    selectedTakesRepo && hasRepoLink(repo.read, selected?.id) && takesIssuesFilter(mode);
+  const fromIssues = issuesOffered && issuesFor === selected?.id;
+  const treeMenuActions: ProjectMenuHandlers = useMemo(
+    () =>
+      repo.on
+        ? {
+            ...projectMenuActions,
+            onGitHubRepo: (project) => {
+              setApp(null);
+              setSelected(project);
+              setRepoDialogFor(project);
+            },
+          }
+        : projectMenuActions,
+    [repo.on, projectMenuActions]
+  );
   const dashboardOnly =
     !app && Boolean(selected) && showsDashboard(selectedLevel);
   /** Any surface that is not a project's board — no views, no composer. */
@@ -2399,7 +2447,7 @@ function ProjectsWorkspace() {
             onCommitCreate={(name) => void submitProject(name)}
             onCancelCreate={() => setCreating(undefined)}
             onPicked={() => setSheet(null)}
-            actions={projectMenuActions}
+            actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
             onManageFields={manageRoot(setManagingFields)}
             onManageTags={manageRoot(setManagingTags)}
@@ -2522,8 +2570,10 @@ function ProjectsWorkspace() {
         waitingOnMe,
         agentFocus,
         agentWork,
+        fromIssues: fromIssues && project.id === selected?.id,
       }),
-    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork]
+    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork,
+      fromIssues, selected?.id]
   );
 
   const loadProject = useCallback(
@@ -3793,6 +3843,7 @@ function ProjectsWorkspace() {
         else if (what === "tags") setManagingTags(selected);
         else if (what === "statuses") setManagingStatuses(selected);
         else if (what === "lifecycle") setManagingLifecycle(selected);
+        else if (what === "github") setRepoDialogFor(selected);
       },
       // Not while it is open: a re-seed remounts the pane and drops an edit.
       // A named section (PST-1, "Space default statuses") is a request to go
@@ -3804,7 +3855,7 @@ function ProjectsWorkspace() {
       showShortcuts: () => setShowingShortcuts(true),
       waitOnSomeone: () => {
         const id = openTaskIdRef.current;
-        if (id) setWaitFor((cur) => ({ taskId: id, n: (cur?.n ?? 0) + 1 }));
+        if (id) setWaitFor(nextWaitRequest(waitSeq, id));
       },
     }),
     [router, setPanelMode, selected, openSettings, allRoots, app],
@@ -3820,6 +3871,7 @@ function ProjectsWorkspace() {
         ? offeredModes
         : undefined,
     agentsOn,
+    githubRepo: repo.on && selectedTakesRepo,
     hasProject: Boolean(selected),
     isRoot: Boolean(selected && isTrueRoot(selected)),
     filtered: isFiltered(filters),
@@ -3858,7 +3910,8 @@ function ProjectsWorkspace() {
     Boolean(managingLifecycle) ||
     Boolean(savingTemplateOf) ||
     Boolean(pickingUnder) ||
-    Boolean(workStyleFor);
+    Boolean(workStyleFor) ||
+    Boolean(repoDialogFor);
 
   // The listener is attached ONCE and reads through this, rather than being
   // re-subscribed on every filter keystroke. Written from an effect rather
@@ -5062,6 +5115,21 @@ function ProjectsWorkspace() {
                 {WORK_STYLE_LABEL}
               </button>
             ) : null}
+            {/* SF-7a: dark means absent. A company project or sub-project only. */}
+            {repo.on && selected && takesRepo(selectedLevel, selected) ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
+                onClick={() => {
+                  setManageOpen(false);
+                  setRepoDialogFor(selected);
+                }}
+              >
+                <Icon name="GitBranch" className="h-3.5 w-3.5 text-muted-foreground" />
+                {GITHUB_REPO_LABEL}
+              </button>
+            ) : null}
             <div className="my-1 h-px bg-border" role="separator" />
             <button
               type="button"
@@ -5534,6 +5602,12 @@ function ProjectsWorkspace() {
           onEpic={setEpicId}
           agentWork={agentWork}
           onAgentWork={agentRunsOn ? setAgentWork : undefined}
+          fromIssues={fromIssues}
+          onFromIssues={
+            issuesOffered
+              ? (next) => setIssuesFor(next && selected ? selected.id : null)
+              : undefined
+          }
           holdFocus={agentRunsOn ? holdFocus : null}
           onHoldFocus={agentRunsOn ? onHoldFocus : undefined}
           people={people}
@@ -5869,7 +5943,7 @@ function ProjectsWorkspace() {
                       const task = tasks.find((t) => t.id === taskId);
                       if (!task) return;
                       void openWithStatuses(task).then(() =>
-                        setWaitFor((cur) => ({ taskId, n: (cur?.n ?? 0) + 1 })),
+                        setWaitFor(nextWaitRequest(waitSeq, taskId)),
                       );
                     }
                   : undefined
@@ -5888,6 +5962,7 @@ function ProjectsWorkspace() {
               onClearFilters={() => changeFilters(EMPTY_FILTERS)}
               waitingOnMe={waitingOnMe}
               agentWork={agentWork}
+              fromIssues={fromIssues}
               me={me}
               statuses={statuses}
               tags={tags}
@@ -6003,6 +6078,7 @@ function ProjectsWorkspace() {
         setMovingTasks([openTask.id]);
       }}
       waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
+      onWaitTaken={takeWait}
       statuses={panelStatuses}
       fields={fields}
       tags={tags}
@@ -6323,9 +6399,13 @@ function ProjectsWorkspace() {
 
       {/* WS-27ab — `?`, and the palette's own Keyboard-shortcuts command. The
           sheet is PRINTED from the registry, so it cannot advertise a key the
-          keyboard does not honour. */}
+          keyboard does not honour. The sheet is the shared one (CRM-X9). */}
       {showingShortcuts ? (
-        <ShortcutsSheet onClose={() => setShowingShortcuts(false)} />
+        <ShortcutsSheet
+          sections={shortcutSections()}
+          intro={<SequenceIntro example="g p" />}
+          onClose={() => setShowingShortcuts(false)}
+        />
       ) : null}
 
       {managingTags ? (
@@ -6355,6 +6435,19 @@ function ProjectsWorkspace() {
           // task rows on screen are stale until they reload.
           onTasksTouched={() => {
             if (selected) void loadProject(selected);
+          }}
+        />
+      ) : null}
+
+      {/* SF-7a (task 4380) — the GitHub repository of one project. */}
+      {repoDialogFor ? (
+        <GitHubRepoDialog
+          project={repoDialogFor}
+          onClose={() => setRepoDialogFor(null)}
+          // A link changed, so the menu and the filter read it again.
+          onChanged={() => {
+            setIssuesFor(null);
+            setRepoNonce((n) => n + 1);
           }}
         />
       ) : null}
@@ -6592,7 +6685,7 @@ function ProjectsWorkspace() {
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
               onCancelCreate={() => setCreating(undefined)}
-              actions={projectMenuActions}
+              actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}
               onManageTags={manageSpace(setManagingTags)}

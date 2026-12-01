@@ -774,7 +774,7 @@ def test_the_answer_says_what_to_do_when_the_hand_off_stays_refused() -> None:
     run.leaves(PLAN)
     line = tp.made_room_line(run, (PLAN,))
     assert line == (tp.LOAD_MADE_ROOM_ASKED.format(labels=_label(PLAN))
-                    + tp.LOAD_MADE_ROOM_TELL), line
+                    + tp.LEGACY_LOAD_MADE_ROOM_TELL), line
     assert "call_agent" not in line
 
 
@@ -792,7 +792,7 @@ def test_a_pack_only_owner_that_leaves_names_no_hand_off() -> None:
     assert tp.pack_only_refusal("studio-builder") is not None
     line = tp.made_room_line(run, ("studio",))
     assert line == (tp.LOAD_MADE_ROOM_ASKED.format(labels=_label("studio"))
-                    + tp.LOAD_MADE_ROOM_TELL), line
+                    + tp.LEGACY_LOAD_MADE_ROOM_TELL), line
     assert "call_agent" not in line
 
 

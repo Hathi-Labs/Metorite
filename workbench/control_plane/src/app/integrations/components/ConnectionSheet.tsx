@@ -105,6 +105,8 @@ export function DescriptionEditor({
 export interface SheetBodyProps {
   row: Connection;
   canManage: boolean;
+  /** The address of the member who reads the panel, for "You manage this connection." */
+  viewer?: string;
   busy?: boolean;
   testing?: boolean;
   now?: number;
@@ -137,6 +139,7 @@ export interface SheetBodyProps {
 export function SheetBody({
   row,
   canManage,
+  viewer,
   busy,
   testing,
   now,
@@ -151,7 +154,7 @@ export function SheetBody({
   onConnect,
   connecting,
 }: SheetBodyProps) {
-  const plan = panelPlan(row, canManage);
+  const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
   const error = errorMessage(row.last_error);

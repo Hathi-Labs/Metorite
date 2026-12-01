@@ -3,6 +3,7 @@
 Spec: ``project-docs/specs/integrations_console.md`` §3.6.3 to §3.6.6.
 
     POST  /integrations/mcp/{name}/oauth/start
+    GET   /integrations/mcp/{name}/oauth/client     (IN-8e)
     GET   /integrations/mcp/oauth/callback
     GET   /integrations/mcp/oauth/client-metadata
 
@@ -31,7 +32,17 @@ and the pending flow in Redis under the nonce of the state, through
 and deleted in ONE command, so a replayed state finds nothing. Then ``iss``
 (RFC 9207), then a provider ``error``, then the code for tokens through the
 guard, then the save on the registry row under its row lock, then the revoke
-of the old refresh token, best effort, after the commit.
+of the old refresh token, best effort, after the commit. Last, a dark producer
+queues a profile of the server through the guard of
+``connections/profile_trigger.py`` (SEM-13e-3).
+
+**The admin's own client (IN-8e, §3.6.12).** For an org on
+``MCP_OAUTH_OWN_CLIENT_ORGS``, the start reads an optional raw body of at most
+4096 bytes by hand, so the route declares no body model, its OpenAPI schema
+does not change, and no 422 can echo a secret. For any other org the body is
+not read. The form route answers what the console shows, and never a secret.
+The client secret goes only into the sealed pending record, the sealed blob
+of the row and the token endpoint of the discovered issuer.
 
 **Tenancy (R5).** The org and the member come from the server-side
 ``UserContext``, never from the request. The registry is read and written
@@ -50,10 +61,10 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
 from acb_common import get_logger, tenant_redis
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from gateway.connections import mcp as mcp_registry
-from gateway.connections import mcp_oauth, store
+from gateway.connections import mcp_oauth, profile_trigger, store
 from gateway.connections.mcp_oauth import OAuthFailed
 from gateway.db import tenant_session
 from gateway.routes.email.transport.signing import (
@@ -62,6 +73,7 @@ from gateway.routes.email.transport.signing import (
     verify_state,
 )
 from pydantic import BaseModel
+from starlette.requests import ClientDisconnect
 
 _log = get_logger("gateway.integrations.mcp_oauth")
 
@@ -69,6 +81,7 @@ MANAGE_PERMISSION = "integrations:manage"
 
 #: The route paths, after the router prefix.
 START_ROUTE = "/mcp/{name}/oauth/start"
+CLIENT_ROUTE = "/mcp/{name}/oauth/client"
 CALLBACK_ROUTE = "/mcp/oauth/callback"
 CLIENT_METADATA_ROUTE = "/mcp/oauth/client-metadata"
 
@@ -82,11 +95,20 @@ RETURN_FAILED = "/integrations?mcp_connect_error="
 
 #: A failure that the customer's URL caused, and not the provider.
 _CLIENT_FAULTS = frozenset({"refused", "insecure_endpoint"})
+#: IN-8e: the status of each refusal of the admin's own client.
+_OWN_CLIENT_STATUS = {"bad_client": 400, "client_secret_required": 400, "client_changed": 409}
 
 
 async def require_mcp_oauth() -> None:
     """404 unless ``MCP_OAUTH_ENABLED`` is on. It reads nothing else."""
     if not mcp_oauth.oauth_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_own_client(user: UserContext = Depends(get_current_user)) -> None:
+    """404 unless ``MCP_OAUTH_OWN_CLIENT_ORGS`` holds the org of the session.
+    It runs before the permission, so a dark route is 404 for every caller."""
+    if not mcp_oauth.own_client_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 
@@ -104,6 +126,16 @@ router = APIRouter(
 
 class StartOut(BaseModel):
     url: str
+
+
+class ClientOut(BaseModel):
+    """The form of the admin's own client (IN-8e). Never a secret."""
+
+    redirect_uri: str
+    client_id: str
+    has_secret: bool
+    token_host: str
+    error: str
 
 
 def _organization(user: UserContext) -> str:
@@ -146,10 +178,11 @@ def _pending_record(
         "name": name, "member": member, "server_url": plan.server_url,
         "resource": plan.resource, "issuer": plan.issuer,
         "iss_required": plan.iss_required, "token_endpoint": plan.token_endpoint,
-        "revocation_endpoint": plan.revocation_endpoint,
+        "revocation_endpoint": mcp_oauth.revocation_for(plan, client),
         "client_id": client.client_id, "registration": client.kind,
         "token_auth": client.token_auth, "scope": plan.scope,
         "verifier": verifier, "client_secret_sealed": sealed,
+        "authorization_endpoint": plan.authorization_endpoint,
     }, separators=(",", ":"))
 
 
@@ -172,6 +205,7 @@ def _pending_from(raw: Any) -> mcp_oauth.Pending | None:
             token_auth=str(data["token_auth"]),
             scope=str(data["scope"]) if data.get("scope") else None,
             verifier=str(data["verifier"]), client_secret=secret,
+            authorization_endpoint=str(data.get("authorization_endpoint") or ""),
         )
     except (TypeError, ValueError, KeyError, AttributeError):
         return None
@@ -188,6 +222,52 @@ async def _take_pending(org: str, nonce: str) -> Any:
     with tenant_redis.organization_scope(org):
         client = _redis()
         return await client.getdel(client.key(PENDING_NAMESPACE, nonce))
+
+
+# ── The admin's own client (IN-8e) ──────────────────────────────────────────
+
+
+async def _read_body(request: Request) -> bytes:
+    """The raw body, read by hand. More than ``MAX_CLIENT_BODY`` bytes is
+    ``bad_client``, before the rest of the body is read."""
+    cap = mcp_oauth.MAX_CLIENT_BODY
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > cap:
+        raise OAuthFailed("bad_client")
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > cap:
+                raise OAuthFailed("bad_client")
+    except ClientDisconnect:
+        # The browser left before the body arrived. A 400, never a 500.
+        raise OAuthFailed("bad_client") from None
+    return bytes(body)
+
+
+async def _stored_client(org: str, name: str) -> mcp_oauth.StoredClient | None:
+    """The ``customer`` client of the row of *name* in *org*, from its sealed
+    blob. The row lock ends with the session, before any fetch."""
+    async with tenant_session(org) as db:
+        found = await store.lock_row(
+            db, org, mcp_registry.provider_for(name), mcp_registry.OWNING_APP)
+    return mcp_oauth.stored_client(found[1] if found is not None else None)
+
+
+async def _server(org: str, name: str) -> Any:
+    if not mcp_registry.NAME_RE.match(name or ""):
+        raise HTTPException(status_code=404, detail="no_server")
+    server = next((s for s in await mcp_registry.list_servers(org) if s.name == name), None)
+    if server is None or not server.url:
+        raise HTTPException(status_code=404, detail="no_server")
+    return server
+
+
+def _start_status(code: str) -> int:
+    if code in _OWN_CLIENT_STATUS:
+        return _OWN_CLIENT_STATUS[code]
+    return 400 if code in _CLIENT_FAULTS else 502
 
 
 # ── Routes ──────────────────────────────────────────────────────────────────
@@ -207,23 +287,28 @@ async def client_metadata() -> JSONResponse:
     dependencies=[require_permission(MANAGE_PERMISSION)],
 )
 async def start_mcp_oauth(
-    name: str, user: UserContext = Depends(get_current_user),
+    name: str, request: Request, user: UserContext = Depends(get_current_user),
 ) -> StartOut:
     """The consent URL of one MCP server of the caller's org."""
+    # ⚠️ The docstring is the OpenAPI description, so IN-8e keeps it as it
+    # was (§3.6.12: the schema of the start does not change). IN-8e: for an
+    # org on MCP_OAUTH_OWN_CLIENT_ORGS, an optional body names the org's own
+    # client, and a stored customer client serves a start with no body. For
+    # any other org the body is not read.
     org = _organization(user)
     member = _member(user)
-    if not mcp_registry.NAME_RE.match(name or ""):
-        raise HTTPException(status_code=404, detail="no_server")
-    server = next((s for s in await mcp_registry.list_servers(org) if s.name == name), None)
-    if server is None or not server.url:
-        raise HTTPException(status_code=404, detail="no_server")
+    server = await _server(org, name)
+    own = mcp_oauth.own_client_allowed(org)
     try:
+        ask = mcp_oauth.parse_client_ask(await _read_body(request)) if own else None
+        stored = await _stored_client(org, name) if own else None
         plan = await mcp_oauth.discover(server.url)
-        client = await mcp_oauth.register(plan)
+        client = mcp_oauth.own_client(plan, ask, stored) if own else None
+        if client is None:
+            client = await mcp_oauth.register(plan)
     except OAuthFailed as exc:
         _log.warning("mcp.oauth_start_failed", name=name, code=exc.code)
-        status = 400 if exc.code in _CLIENT_FAULTS else 502
-        raise HTTPException(status_code=status, detail=exc.code) from None
+        raise HTTPException(status_code=_start_status(exc.code), detail=exc.code) from None
     try:
         state = sign_state(purpose=mcp_oauth.STATE_PURPOSE, org=org, member=member)
     except SigningUnavailable as exc:
@@ -242,6 +327,32 @@ async def start_mcp_oauth(
         raise HTTPException(status_code=503, detail="pending_unavailable") from None
     _log.info("mcp.oauth_started", name=name, registration=client.kind)
     return StartOut(url=mcp_oauth.consent_url(plan, client, state=state, verifier=verifier))
+
+
+@router.get(
+    CLIENT_ROUTE, response_model=ClientOut,
+    dependencies=[Depends(require_own_client), require_permission(MANAGE_PERMISSION)],
+)
+async def mcp_oauth_client(
+    name: str, user: UserContext = Depends(get_current_user),
+) -> ClientOut:
+    """The form of the admin's own client (IN-8e, §3.6.12). It runs
+    discovery, so the console can name the host that gets the secret. A
+    failed discovery answers an empty ``token_host`` and a short code."""
+    org = _organization(user)
+    server = await _server(org, name)
+    stored = await _stored_client(org, name)
+    host, error = "", ""
+    try:
+        host = mcp_oauth.token_host(await mcp_oauth.discover(server.url))
+    except OAuthFailed as exc:
+        error = exc.code
+    return ClientOut(
+        redirect_uri=mcp_oauth.redirect_uri(),
+        client_id=stored.client_id if stored is not None else "",
+        has_secret=bool(stored is not None and stored.secret),
+        token_host=host, error=error,
+    )
 
 
 @router.get(CALLBACK_ROUTE, dependencies=[require_permission(MANAGE_PERMISSION)])
@@ -303,6 +414,11 @@ async def mcp_oauth_callback(
     _audit(user, org, pending.name, registration=pending.registration,
            issuer=pending.issuer)
     _log.info("mcp.oauth_connected", name=pending.name, registration=pending.registration)
+    # 8. SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    #    CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    #    trigger guards the import and the call, so a fault never changes
+    #    this answer.
+    await profile_trigger.queue_profile(org, pending.name, profile_trigger.CONNECT)
     return RedirectResponse(f"{RETURN_OK}{pending.name}", status_code=302)
 
 

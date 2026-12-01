@@ -18,6 +18,7 @@ from acb_common.studio_consent import (
     TOP_LEVEL_PARTS,
     USES_SOURCES,
     consent,
+    consent_hash,
     widens,
 )
 from acb_common.studio_manifest import (
@@ -26,6 +27,7 @@ from acb_common.studio_manifest import (
     RECORD_OPS,
     Manifest,
     UsesRef,
+    manifest_hash,
     parse_uses,
     validate_manifest,
 )
@@ -366,7 +368,7 @@ def test_every_field_of_the_manifest_schema_has_a_consent_part() -> None:
 #: in NO_REACH, and a review of that reason.
 _NONE_FIELDS = {
     "Manifest.studio", "Manifest.name", "Manifest.purpose", "Manifest.pages", "Manifest.nav",
-    "ObjectDef.label",
+    "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer",
     "FieldDef.label", "FieldDef.required", "FieldDef.options", "FieldDef.min", "FieldDef.max",
     "FieldDef.units", "FieldDef.normal", "FieldDef.critical", "FieldDef.conversions", "FieldDef.system",
     "FieldDef.format", "FieldDef.prefix", "FieldDef.pad", "FieldDef.reset",
@@ -463,3 +465,25 @@ def test_the_app_keys_a_field_shape_a_record_tab_a_view_source_and_a_need_widen(
     relabel = _m(name="Shop 2", objects=[{**_m()["objects"][0], "label": "Orders"},
                                          _m()["objects"][1]])
     assert widens(_m(), relabel) == []
+
+
+# --- the hash of a consent (J6b-1) ------------------------------------------
+
+
+def test_the_consent_hash_is_stable_and_leaves_out_run_as() -> None:
+    """J6b-1: the one hash that an installer sends back. It is the hash of the
+    consent with no ``run_as`` key. The key order of the manifest and a
+    display text do not change it. A change that widens changes it."""
+    agreed = consent(_m())
+    assert "run_as" in agreed
+    del agreed["run_as"]
+    assert consent_hash(_m()) == manifest_hash(agreed)
+    assert consent_hash(_m()) == consent_hash(dict(reversed(list(_m().items()))))
+    assert consent_hash(_m()) != manifest_hash(consent(_m()))
+    assert consent_hash(_m()) != manifest_hash(consent(_m(), run_as="sam@x.test"))
+    relabel = _m(name="Shop 2", purpose="Other text.")
+    assert consent_hash(relabel) == consent_hash(_m())
+    wider = _m(actions=[*_m()["actions"], {"id": "note_del", "uses": "object:note.delete"}])
+    assert widens(_m(), wider) and consent_hash(wider) != consent_hash(_m())
+    assert consent_hash(None) == consent_hash({}) == consent_hash("not a manifest")
+    assert len(consent_hash(_m())) == 64

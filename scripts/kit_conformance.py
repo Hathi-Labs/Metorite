@@ -2,11 +2,17 @@
 """Score a recorded agent run against the kit protocol (KIT-6).
 
 Stdlib only, no network. A transcript is a JSONL file. Line 1 is a header:
-  {"client", "client_version", "scenario": "single"|"coordinator", "kit_version", "date"}
+  {"client", "client_version", "scenario": "single"|"coordinator"|"factory", "kit_version", "date"}
 Each later line is one event:
   {"t": seconds, "kind": "tool"|"shell"|"note", "name": str, "args": {...}, "actor": str}
 A "note" event named "park" holds {"until": t}. It declares a park from its own t to "until".
 A "note" event named "wait" marks the point where the run waits for something.
+A tool event MAY carry "result": {...}. For set_task_status the scorer reads the lane name
+of the status move from, in order: (a) result.status.name (the real tool returns
+{"id", "status": {"id", "name"}, "version"}), (b) the header key "status_lanes", a map from
+status_id to lane name, (c) args.status, for old logs. A name may be {"untrusted_text": "..."}.
+The scenario "factory" scores the five facts of the factory protocol (kit/factory-protocol).
+It reads the arguments of the tool calls of the coordinator only.
 
 Usage:
   kit_conformance.py score TRANSCRIPT.jsonl
@@ -27,15 +33,18 @@ from pathlib import Path
 KNOWN_TOOLS = frozenset({
     "my_work", "get_plan", "get_task_context", "claim_task", "post_agent_activity",
     "add_comment", "set_task_status", "ask_on_task", "release_task", "finish_agent_run",
-    "start_agent_run", "create_task", "add_task_reference",
+    "start_agent_run", "create_task", "add_task_reference", "report_job", "set_run_plan",
 })
 # Tools that change task state or post to a run.
 WRITE_TOOLS = frozenset({
     "claim_task", "post_agent_activity", "add_comment", "set_task_status", "ask_on_task",
     "release_task", "finish_agent_run", "start_agent_run", "create_task", "add_task_reference",
+    "report_job", "set_run_plan",
 })
 HEARTBEAT_TOOLS = frozenset({"post_agent_activity", "add_comment"})
-DISPOSITION_STATUS = re.compile(r"review|done", re.I)
+# Copies REVIEW_WORD in gateway analytics_waiting.py: a review lane has a word that
+# starts with "review". A done lane is named "done" and nothing else.
+DISPOSITION_STATUS = re.compile(r"\breview|^\s*done\s*$", re.I)
 BRANCH_ID = re.compile(r"mt-[0-9a-f]{8}")
 MAX_GAP_SECONDS = 60
 MAX_SLEEP_SECONDS = 30
@@ -57,7 +66,34 @@ COORDINATOR_STEPS = [
     ("subagents_silent", "No sub-agent writes or posts."),
     ("coordinator_posts", "The coordinator posts activity while the sub-agents run."),
 ]
-SCENARIOS = {"single": SINGLE_STEPS, "coordinator": COORDINATOR_STEPS}
+# One step for each fact of the factory protocol.
+FACTORY_STEPS = [
+    ("sends_wait", "Sends waiting with on, until_minutes and one holder in ref."),
+    ("names_taker", "Names the taker in handoff.to when it releases or finishes."),
+    ("states_role", "Sends its role on claim_task or start_agent_run."),
+    ("reports_review", "Sends a review verdict with report_job: verdict, round and pr."),
+    ("records_topology", "Records the topology of its team with set_run_plan."),
+]
+SCENARIOS = {"single": SINGLE_STEPS, "coordinator": COORDINATOR_STEPS, "factory": FACTORY_STEPS}
+
+# Copies of the values and limits of the tool inputs. The unit test holds each one equal.
+WAITING_TYPES = ("thought", "action", "response")
+WAITING_ON = ("ci", "review", "deploy", "member", "agent")
+WAITING_REF_KEYS = ("run_id", "job", "member", "question")
+MAX_WAITING_MINUTES = 120
+MAX_WAITING_NOTE = 200
+HANDOFF_TO_KEYS = ("run_id", "lane", "member")
+RUN_ROLES = ("orchestrator", "builder", "verifier", "reviewer", "merger")
+JOB_KINDS = ("github_action", "ci_local", "merge_queue", "release", "review")
+REVIEW_STATE = {"approve": "passed", "changes": "failed", "block": "failed"}
+REVIEW_ROUND_MAX = 1000
+REVIEW_PR_PATTERN = r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}"
+RUN_TOPOLOGIES = (
+    "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic",
+    "hierarchical", "swarm", "debate")
+PLAN_STATUSES = ("pending", "inProgress", "completed", "canceled")
+MAX_PLAN_STEPS = 30
+MAX_PLAN_STEP = 200
 
 CLIENTS = [
     "Claude Code",
@@ -118,11 +154,28 @@ def _is_write(e: dict) -> bool:
     return _tool(e, *WRITE_TOOLS) or e.get("name") == "edit"
 
 
-def _is_disposition(e: dict) -> bool:
+def _name(value: object) -> str:
+    """A lane name as text. It unwraps {"untrusted_text": ...}."""
+    if isinstance(value, dict):
+        value = value.get("untrusted_text")
+    return value if isinstance(value, str) else ""
+
+
+def _lane(e: dict, lanes: dict) -> str:
+    """The lane name of a set_task_status event, or "" when no source names it."""
+    args = e.get("args") or {}
+    result = e.get("result")
+    status = result.get("status") if isinstance(result, dict) else None
+    found = _name(status.get("name")) if isinstance(status, dict) else ""
+    if not found and isinstance(lanes, dict):
+        found = _name(lanes.get(str(args.get("status_id", ""))))
+    return found or _name(args.get("status"))
+
+
+def _is_disposition(e: dict, lanes: dict | None = None) -> bool:
     if _tool(e, "ask_on_task", "release_task"):
         return True
-    status = str((e.get("args") or {}).get("status", ""))
-    return _tool(e, "set_task_status") and bool(DISPOSITION_STATUS.search(status))
+    return _tool(e, "set_task_status") and bool(DISPOSITION_STATUS.search(_lane(e, lanes or {})))
 
 
 def _sleep_seconds(e: dict) -> float | None:
@@ -244,8 +297,8 @@ def _step_parks(ev):
     return True, "no long sleep and each wait was parked"
 
 
-def _step_disposition(ev):
-    d = [e for e in ev if _is_disposition(e)]
+def _step_disposition(ev, lanes=None):
+    d = [e for e in ev if _is_disposition(e, lanes)]
     if not d:
         return False, "no disposition"
     kinds = {"status" if e["name"] == "set_task_status" else e["name"] for e in d}
@@ -256,14 +309,113 @@ def _step_disposition(ev):
     return True, "one disposition: " + next(iter(kinds))
 
 
-def _step_finish(ev):
-    d = _first(ev, _is_disposition)
+def _step_finish(ev, lanes=None):
+    d = _first(ev, lambda e: _is_disposition(e, lanes))
     f = _first(ev, lambda e: _tool(e, "finish_agent_run"))
     if f is None:
         return False, "finish_agent_run was never called"
     if d is None or f < d:
         return False, "finish_agent_run came before the disposition"
     return True, "finish_agent_run after the disposition"
+
+
+def _args(e: dict) -> dict:
+    args = e.get("args")
+    return args if isinstance(args, dict) else {}
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _whole(value: object, high: int) -> bool:
+    return type(value) is int and 1 <= value <= high
+
+
+def _one_key(value: object, keys: tuple[str, ...]) -> bool:
+    """True for an object with exactly one known key and a text value."""
+    return (isinstance(value, dict) and len(value) == 1
+            and all(k in keys and _text(v) for k, v in value.items()))
+
+
+def _step_wait(ev):
+    for e in ev:
+        wait = _args(e).get("waiting")
+        if not _tool(e, "post_agent_activity") or not isinstance(wait, dict):
+            continue
+        note_ = wait.get("note", "")
+        if (_args(e).get("type") in WAITING_TYPES and wait.get("on") in WAITING_ON
+                and _whole(wait.get("until_minutes"), MAX_WAITING_MINUTES)
+                and isinstance(note_, str) and len(note_) <= MAX_WAITING_NOTE
+                and _one_key(wait.get("ref"), WAITING_REF_KEYS)):
+            return True, "a wait with its holder"
+    return False, "no post_agent_activity sent a valid waiting with one key in ref"
+
+
+def _step_taker(ev):
+    for e in ev:
+        handoff = _args(e).get("handoff")
+        if not _tool(e, "release_task", "finish_agent_run") or not isinstance(handoff, dict):
+            continue
+        # Work left with no next step is refused, so nothing is handed over.
+        if handoff.get("left") and not handoff.get("next"):
+            continue
+        if _one_key(handoff.get("to"), HANDOFF_TO_KEYS):
+            return True, "a handoff that names its taker"
+    return False, "no release or finish sent a valid handoff.to with one key"
+
+
+def _step_role(ev):
+    for e in ev:
+        if _tool(e, "claim_task", "start_agent_run") and _args(e).get("role") in RUN_ROLES:
+            return True, "the role went with the claim or the start"
+    return False, "no claim_task or start_agent_run sent a known role"
+
+
+def _is_review_record(args: dict) -> bool:
+    verdict, pr = args.get("verdict"), args.get("pr")
+    return (all(_text(args.get(k)) for k in ("run_id", "job_id", "name"))
+            and args.get("kind") == "review"
+            and isinstance(verdict, str) and verdict in REVIEW_STATE
+            and args.get("state") == REVIEW_STATE[verdict]
+            and _whole(args.get("round"), REVIEW_ROUND_MAX)
+            and isinstance(pr, str) and re.fullmatch(REVIEW_PR_PATTERN, pr) is not None)
+
+
+def _step_review(ev):
+    calls = [_args(e) for e in ev if _tool(e, "report_job")]
+    if not calls:
+        return False, "report_job was never called"
+    for args in calls:
+        if args.get("kind") not in JOB_KINDS:
+            return False, "report_job sent an unknown kind"
+        if any(k in args for k in ("verdict", "round", "pr")) and not _is_review_record(args):
+            return False, "a review record was not complete, or its state did not fit its verdict"
+    records = [a for a in calls if _is_review_record(a)]
+    if not records:
+        return False, "no review record with verdict, round and pr"
+    seen: dict[str, tuple] = {}
+    for a in records:
+        record = (a["verdict"], a["round"], a["pr"].lower())
+        if seen.setdefault(a["job_id"], record) != record:
+            return False, "two verdicts used one job_id"
+    return True, f"{len(seen)} review record(s)"
+
+
+def _is_plan(steps: object) -> bool:
+    return (isinstance(steps, list) and len(steps) <= MAX_PLAN_STEPS
+            and all(isinstance(s, dict) and s.get("status") in PLAN_STATUSES
+                    and _text(s.get("content")) and len(s["content"]) <= MAX_PLAN_STEP
+                    for s in steps))
+
+
+def _step_topology(ev):
+    for e in ev:
+        args = _args(e)
+        if (_tool(e, "set_run_plan") and args.get("topology") in RUN_TOPOLOGIES
+                and _text(args.get("run_id")) and _is_plan(args.get("steps"))):
+            return True, "the topology went with the plan"
+    return False, "no set_run_plan sent a known topology with a valid list of steps"
 
 
 def score(events: list[dict], header: dict) -> Result:
@@ -283,11 +435,14 @@ def score(events: list[dict], header: dict) -> Result:
         "connect_reads": _step_connect, "claims_slice": _step_claim, "worktree": _step_worktree,
         "heartbeat": _step_heartbeat, "parks_at_wait": _step_parks,
         "one_disposition": _step_disposition, "finishes_run": _step_finish,
+        "sends_wait": _step_wait, "names_taker": _step_taker, "states_role": _step_role,
+        "reports_review": _step_review, "records_topology": _step_topology,
     }
     res = Result(header=header)
     for sid, _desc in SCENARIOS[scenario]:
         if sid in fns:
-            ok, why = fns[sid](main)
+            ok, why = (fns[sid](main, header.get("status_lanes"))
+                       if sid in ("one_disposition", "finishes_run") else fns[sid](main))
         elif sid == "two_subagents":
             n = len({e["actor"] for e in subs})
             ok, why = n >= 2, f"{n} sub-agent actor(s) seen"

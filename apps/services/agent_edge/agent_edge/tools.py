@@ -1416,6 +1416,10 @@ class Tool:
     #: :attr:`box`, its scope is a plain read scope, and a runner token never
     #: covers it (:func:`_covered`).
     box_read: bool = False
+    #: SW-108b-1. True for ``dispatch_task``. It shows only for an
+    #: organization of ``agent_oauth.dispatch_record_allowed``
+    #: (:func:`offered`), and the gateway route reads the same flag.
+    dispatch_record: bool = False
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -9132,7 +9136,8 @@ _DISPATCHED_BY_INPUT: dict[str, Any] = {
         " Use the run id from its hand-off. It is display data only. A run"
         " that your organization does not have, your own run, or a loop of"
         " dispatchers is dropped, and the result has warning. A new value"
-        " replaces the old one.")}
+        " replaces the old one. A dispatch record for your session label wins"
+        " over this value, and then the result has warning.")}
 
 #: SW-107. The fixed text of each dropped ``dispatched_by``, by the code of
 #: the gateway (``agent_runs.DISPATCH_DROPS``). The edge never shows the
@@ -9142,6 +9147,9 @@ DISPATCH_TEXTS: Mapping[str, str] = {
     "self": "Metorite kept no dispatcher: a run cannot dispatch itself.",
     "loop": "Metorite kept no dispatcher: that run would make a loop of dispatchers.",
     "no_run": "Metorite kept no dispatcher, because the claim opened no run.",
+    # SW-108b-2: a dispatch record for your session won. No run id leaves.
+    "replaced": ("Metorite kept the dispatcher of the dispatch record for your"
+                 " session, and not the run that you sent."),
 }
 
 
@@ -11938,6 +11946,10 @@ _ASK_INPUT: dict[str, Any] = {
         "external_link": _LINK_INPUT,
         "attachment_ids": _ATTACHMENT_IDS_INPUT,
         "idempotency_key": _KEY_INPUT,
+        "agent_label": _LABEL_INPUT,
+        "host": _HOST_INPUT,
+        "model": _MODEL_INPUT,
+        "host_kind": _HOST_KIND_INPUT,
         "for": {
             "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
             "description": (
@@ -12005,8 +12017,11 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
                                [str(i).lower() for i in args[IMAGES_INPUT]])
+    # Task 4594: the start carries the label and the place. Never ``role``.
+    place = {k: v for k, v in _place_body(args).items() if k != "role"}
     created, run = await _start(ctx, str(args["task_id"]), key,
-                                _str_or_none(args.get("external_link")))
+                                _str_or_none(args.get("external_link")),
+                                _str_or_none(args.get("agent_label")), place)
     run_id = _id(run.get("id"))
     if run_id is None:
         raise ToolError(TEXT_BUSY)
@@ -12054,6 +12069,7 @@ ASK_ON_TASK = Tool(
         " session, a later session must ask again, unless the run is yours."
         " The my_work text holds the rule."
         " Send external_link, an https link to your session, when you have one."
+        " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once. When the decision belongs to another"
         " person, such as the owner for a merge approval, a flip or money, or a"
@@ -12069,7 +12085,8 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for"},
+            ASK_FOR_INPUT: "for", "agent_label": "agent_label", "host": "host",
+            "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
     method="POST",
@@ -13269,6 +13286,127 @@ REPORT_JOB = Tool(
 )
 
 
+# ── dispatch_task (WS-MCP SW-108b-1, agent_coordination.md §3.12.10) ────────
+
+#: SW-108b-1. The dispatch records of one run. Each call writes one record:
+#: a task that the orchestrator gives out from its own open run.
+RUN_DISPATCHES_ROUTE = "/projects/agent-runs/{run_id}/dispatches"
+#: The body keys of the POST, and no other (agent edge rule 18). The run id
+#: goes in the path.
+DISPATCH_BODY_KEYS: tuple[str, ...] = ("task_id", "agent_label")
+#: The keys of one dispatch record, as the edge shows it.
+DISPATCH_ROW_KEYS: tuple[str, ...] = ("id", "task_id", "run_id", "agent_label",
+                                      "created_at")
+#: The one text of every gateway 404 of the route: an unknown or hidden run,
+#: a run that is not a task run, an unknown or hidden task, and the map flag
+#: that is off. So the agent cannot tell them apart.
+TEXT_DISPATCH_NOT_FOUND = (
+    "No open run of yours has that run_id, or you cannot see that task, or"
+    " dispatch records are off for this organization. Send the run_id of"
+    " your own open run and the id of a task that you can see.")
+#: The fixed text of each coded refusal of the gateway, by its code. The edge
+#: never shows the gateway's message.
+TEXT_DISPATCH_NOT_OWN = (
+    "That run is not your own run. Record a dispatch only from the open run"
+    " of this session.")
+TEXT_DISPATCH_NOT_OPEN = (
+    "That run ended or stops. Record a dispatch only from an open run of this"
+    " session.")
+#: The text of a call while ``agent_dispatch_record_orgs`` leaves out the
+#: organization. The edge sends no request then.
+TEXT_DISPATCH_RECORD_OFF = "Dispatch records are turned off in this organization."
+DISPATCH_RECORD_TEXTS: Mapping[str, str] = {
+    agent_oauth.RUN_DISPATCH_NOT_OWN: TEXT_DISPATCH_NOT_OWN,
+    agent_oauth.RUN_DISPATCH_NOT_OPEN: TEXT_DISPATCH_NOT_OPEN,
+}
+
+_DISPATCH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {**_RUN_ID_INPUT,
+                   "description": "Your own open run, which gives the task out. The"
+                                  " run_id from claim_task or start_agent_run."},
+        "task_id": {**_TASK_INPUT,
+                    "description": "The task that you give out to a lane."},
+        "agent_label": {**_LABEL_INPUT, "description": (
+            "The session name of the lane that takes the task, when you know"
+            " it. It is display data only, and it grants nothing.")},
+    },
+    "required": ["run_id", "task_id"],
+    "additionalProperties": False,
+}
+
+_DISPATCH_ROW_SCHEMA = _object({
+    "id": {"type": "string"}, "task_id": {"type": "string"}, "run_id": {"type": "string"},
+    "agent_label": _UNTRUSTED_OR_NULL, "created_at": _NULLABLE_STRING,
+})
+_DISPATCH_OUTPUT: dict[str, Any] = _object({
+    "dispatch": {"anyOf": [_DISPATCH_ROW_SCHEMA, {"type": "null"}]},
+})
+
+
+def dispatch_row(raw: Any) -> dict[str, Any] | None:
+    """The pinned keys of one dispatch record, or ``None``. The three ids
+    leave only in the shape of an id. The label is text that an agent wrote,
+    so it leaves as ``untrusted_text``."""
+    if not isinstance(raw, dict):
+        return None
+    ids = [_id(raw.get(key)) for key in ("id", "task_id", "run_id")]
+    if None in ids:
+        return None
+    label = raw.get("agent_label")
+    return {
+        "id": ids[0], "task_id": ids[1], "run_id": ids[2],
+        "agent_label": untrusted(label) if isinstance(label, str) else None,
+        "created_at": _str_or_none(raw.get("created_at")),
+    }
+
+
+async def _dispatch_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """POST one dispatch record (SW-108b-1). The body holds the keys of
+    :data:`DISPATCH_BODY_KEYS` only. The gateway takes the member, the
+    connection, the session and the organization from the signed context.
+    Each refusal maps to a fixed text."""
+    _refuse_nul(args, ("agent_label",))
+    payload: dict[str, Any] = {"task_id": str(args["task_id"])}
+    if args.get("agent_label") is not None:
+        payload["agent_label"] = str(args["agent_label"])
+    _, body = await _write(
+        ctx, "POST", RUN_DISPATCHES_ROUTE, TEXT_DISPATCH_NOT_FOUND,
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
+        coded=DISPATCH_RECORD_TEXTS, coded_statuses=(403, 409))
+    found = body if isinstance(body, dict) else {}
+    return {"dispatch": dispatch_row(found.get("dispatch"))}
+
+
+DISPATCH_TASK = Tool(
+    name="dispatch_task",
+    title="Record a dispatch",
+    description=(
+        "Record that you give a task out to a lane, from your own open run."
+        " Call it before each hand-off. The claim of the lane takes the"
+        " link to your run from the record when the label of the lane matches,"
+        " or when the record has no label and the lane sends no dispatched_by. Send"
+        " the session name of the lane as agent_label when you know it. The run must be your own open run of this session, and"
+        " you must see the task. A record is display data: it holds no task,"
+        " no claim and no access. It works only where dispatch records and the"
+        " agent map are on for the organization, and elsewhere it answers not"
+        " found." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_WRITE,
+    input_schema=_DISPATCH_INPUT,
+    output_schema=_DISPATCH_OUTPUT,
+    route=RUN_DISPATCHES_ROUTE,
+    params={"run_id": "run_id", "task_id": "task_id", "agent_label": "agent_label"},
+    not_found=TEXT_DISPATCH_NOT_FOUND,
+    run=_dispatch_task,
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    runs=True,
+    dispatch_record=True,
+)
+
+
 # ── report_box_health (WS-MCP SW-77a, agent_coordination.md SW-77a) ─────────
 #
 # The heartbeat of a box. Only a box token with ``box:runner`` holds the scope
@@ -13279,10 +13417,11 @@ REPORT_JOB = Tool(
 # of each value live once, in ``agent_oauth`` (``BOX_*``).
 
 #: The keys of the heartbeat body. The body holds these keys only (rule 18).
+#: MCAP-1 (§3.12.19) adds the capacity keys of ``agent_oauth.BOX_CAPACITY_KEYS``.
 BOX_HEALTH_BODY_KEYS: tuple[str, ...] = (
     "mem_free_mb", "disk_free_mb", "load_1m", "sessions", "sign_in_state",
     "account_state", "quota_state", "account_note", "ci_lane_busy", "leases",
-    "idle_counts")
+    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits")
 #: The fixed texts of the tool.
 TEXT_BOX_ONLY = (
     "Only an agent box with a runner token (the scope box:runner) can report"
@@ -13294,6 +13433,46 @@ TEXT_BOX_HEALTH_OFF = "The box heartbeat is turned off in this organization."
 TEXT_BOX_HEALTH_REFUSED = (
     "Metorite refused a value of the heartbeat. Check each range and list.")
 TEXT_BOX_NOTE_CONTROL = "The input 'account_note' holds a control character."
+#: MCAP-1 fix round. The label and the version refuse a control character
+#: and a format character, such as a bidi override (``agent_oauth.box_text_refused``).
+TEXT_BOX_TEXT_REFUSED = "The input {name!r} holds a control character or a format character."
+#: The schema pattern of the label and the version: the characters of the
+#: Basic Multilingual Plane that ``agent_oauth.BOX_TEXT_REFUSED_BMP`` lists.
+#: :func:`_report_box_health` checks the whole rule, above U+FFFF too.
+_BOX_TEXT_PATTERN = rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
+#: LIMIT-1b. The schema pattern of a lane: the pattern of the label, and no
+#: character of ``agent_oauth.BOX_LIMIT_LANE_REFUSED`` (an ``@``).
+_BOX_LANE_PATTERN = (
+    rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}{re.escape(agent_oauth.BOX_LIMIT_LANE_REFUSED)}]+$")
+#: The two inputs of the box that are free text.
+_BOX_TEXT_KEYS: tuple[str, ...] = ("host_label", "reporter_version")
+#: LIMIT-1b (§3.12.20). The fixed text of a limit that the schema cannot
+#: refuse: a kind twice, a lane with a format character above U+FFFF, or a
+#: time that the calendar refuses.
+TEXT_BOX_LIMITS_REFUSED = "The input 'limits' holds a value that is not valid."
+_BOX_LIMIT_TIME = {"type": "string", "pattern": f"^{agent_oauth.BOX_LIMIT_TIME_PATTERN}$"}
+#: LIMIT-1b. One open limit of the box. ``kind``, ``since`` and ``lanes`` are
+#: needed, and null is a value of ``resets_at`` and ``account_masked``.
+_BOX_LIMIT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_KINDS),
+                 "description": "subscription: a usage limit of the coding subscription."
+                                " api_credits: the API credits ran out."},
+        "since": {**_BOX_LIMIT_TIME, "description": "When the limit started, an ISO time."},
+        "resets_at": {**_BOX_LIMIT_TIME, "description": "When the limit resets, or null."},
+        "account_masked": {"type": "string",
+                           "pattern": f"^{agent_oauth.BOX_ACCOUNT_MASKED_PATTERN}$",
+                           "description": "The account as a***@domain, or null."},
+        "lanes": {"type": "array", "maxItems": agent_oauth.BOX_LIMIT_LANES_MAX,
+                  "items": {"type": "string", "minLength": 1,
+                            "maxLength": agent_oauth.BOX_LIMIT_LANE_MAX,
+                            "pattern": _BOX_LANE_PATTERN},
+                  "description": "The lanes that stopped on this limit. No @."},
+    },
+    "required": ["kind", "since", "lanes"],
+    "additionalProperties": False,
+}
 
 _BOX_COUNT: dict[str, Any] = {"type": "integer", "minimum": 0,
                               "maximum": agent_oauth.BOX_COUNT_MAX}
@@ -13334,6 +13513,44 @@ _BOX_HEALTH_INPUT: dict[str, Any] = {
             "description": "The counts of scripts/idle_work.py for each state: what"
                            " it did and what it would do. Counts only.",
         },
+        # MCAP-1 (§3.12.19): the capacity fields. A field that the OS cannot
+        # give stays out of the call, and the record then holds null.
+        "mem_total_mb": {"type": "integer", "minimum": 0, "maximum": agent_oauth.BOX_MB_MAX,
+                         "description": "The total memory of the box, in MB."},
+        "mem_free_min_15m_mb": {"type": "integer", "minimum": 0,
+                                "maximum": agent_oauth.BOX_MB_MAX,
+                                "description": "The lowest free memory of the last 15"
+                                               " minutes, in MB."},
+        "cpu_count": {"type": "integer", "minimum": agent_oauth.BOX_CPU_COUNT_MIN,
+                      "maximum": agent_oauth.BOX_CPU_COUNT_MAX,
+                      "description": "The count of logical CPUs."},
+        "cpu_pct": {"type": "number", "minimum": 0, "maximum": agent_oauth.BOX_PCT_MAX,
+                    "description": "The mean CPU use of the last minute, in percent."},
+        "cpu_pct_peak_15m": {"type": "number", "minimum": 0,
+                             "maximum": agent_oauth.BOX_PCT_MAX,
+                             "description": "The highest cpu_pct of the last 15 minutes."},
+        "disk_total_mb": {"type": "integer", "minimum": 0, "maximum": agent_oauth.BOX_MB_MAX,
+                          "description": "The total disk of the main volume, in MB."},
+        "disk_busy_pct": {"type": "number", "minimum": 0, "maximum": agent_oauth.BOX_PCT_MAX,
+                          "description": "The busy time of the busiest disk in the last"
+                                         " minute, in percent. Best effort."},
+        "os": {"type": "string", "enum": list(agent_oauth.BOX_OS_WORDS),
+               "description": "The operating system of the box."},
+        "host_label": {"type": "string", "minLength": 1,
+                       "maxLength": agent_oauth.BOX_HOST_LABEL_MAX,
+                       "pattern": _BOX_TEXT_PATTERN,
+                       "description": "The display label of the box, such as VJ PC. No"
+                                      " control character and no format character."},
+        "reporter_version": {"type": "string", "minLength": 1,
+                             "maxLength": agent_oauth.BOX_REPORTER_VERSION_MAX,
+                             "pattern": _BOX_TEXT_PATTERN,
+                             "description": "The version of the reporter script."},
+        # LIMIT-1b (§3.12.20): the Claude capacity that the box ran out of.
+        # Absent means unknown. An empty list means no limit.
+        "limits": {"type": "array", "maxItems": agent_oauth.BOX_LIMITS_MAX,
+                   "items": _BOX_LIMIT_INPUT,
+                   "description": "The open limits of the box, at most one of each kind."
+                                  " No raw address, no token and no error text."},
     },
     "additionalProperties": False,
 }
@@ -13348,6 +13565,33 @@ def is_box_runner(caller: Any) -> bool:
             and agent_oauth.BOX_RUNNER in caller.scopes)
 
 
+def box_limits_ok(limits: Any) -> bool:
+    """LIMIT-1b. The rules of ``limits`` that the schema cannot hold: each
+    kind once, each lane by the whole rule of ``host_label`` (above U+FFFF
+    too) and with no ``@`` (``agent_oauth.box_lane_refused``), and each time
+    a real date with a UTC time (``agent_oauth.box_limit_time``). The
+    gateway checks them again."""
+    if not isinstance(limits, list):
+        return True
+    kinds = [item.get("kind") for item in limits if isinstance(item, dict)]
+    if len(set(kinds)) != len(kinds):
+        return False
+    for item in limits:
+        if not isinstance(item, dict):
+            return False
+        for lane in item.get("lanes") or ():
+            if isinstance(lane, str) and agent_oauth.box_lane_refused(lane):
+                return False
+        for key in ("since", "resets_at"):
+            value = item.get(key)
+            if isinstance(value, str):
+                try:
+                    agent_oauth.box_limit_time(value)
+                except ValueError:
+                    return False
+    return True
+
+
 async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """POST the heartbeat. A caller that is not a box with ``box:runner``
     gets :data:`TEXT_BOX_ONLY` and sends no request."""
@@ -13356,6 +13600,12 @@ async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, An
     note = args.get("account_note")
     if isinstance(note, str) and _BOX_NOTE_CONTROL.search(note):
         raise ToolError(TEXT_BOX_NOTE_CONTROL)
+    for name in _BOX_TEXT_KEYS:
+        value = args.get(name)
+        if isinstance(value, str) and agent_oauth.box_text_refused(value):
+            raise ToolError(TEXT_BOX_TEXT_REFUSED.format(name=name))
+    if not box_limits_ok(args.get("limits")):
+        raise ToolError(TEXT_BOX_LIMITS_REFUSED)
     body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
     _, answer = await _write(
         ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,
@@ -13373,9 +13623,11 @@ REPORT_BOX_HEALTH = Tool(
         "The Metorite runner on an agent box calls this each minute. It sends"
         " the free memory and disk, the load, the count of sessions, the"
         " sign-in, account and quota states, whether the CI lane is busy, the"
-        " lease counts and the idle work counts. Metorite keeps one record for"
-        " each box. Only a runner token (the scope box:runner) can call it. A"
-        " coding session never calls it."
+        " lease counts and the idle work counts. It can also send the totals,"
+        " the CPU count and use, the busiest disk, the OS, a display label and"
+        " the reporter version. Metorite keeps one record for each box. Only a"
+        " runner token (the scope box:runner) can call it. A coding session"
+        " never calls it."
     ),
     required_scope=agent_oauth.BOX_RUNNER,
     input_schema=_BOX_HEALTH_INPUT,
@@ -13408,6 +13660,8 @@ _BOX_STATE_WORDS: dict[str, frozenset[str]] = {
 }
 _NULLABLE_NUMBER: dict[str, Any] = {"type": ["number", "null"]}
 _NULLABLE_BOOLEAN: dict[str, Any] = {"type": ["boolean", "null"]}
+#: MCAP-1. The closed OS words of a box.
+_BOX_OS_WORDS = frozenset(agent_oauth.BOX_OS_WORDS)
 _MACHINE_SCHEMA = _object({
     "connection_id": _NULLABLE_STRING,
     "member": {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA, {"type": "null"}]},
@@ -13424,7 +13678,32 @@ _MACHINE_SCHEMA = _object({
     "leases": {"type": "object", "additionalProperties": {"type": "integer"}},
     "idle_counts": {"type": "object", "additionalProperties": _object(
         {leaf: {"type": "integer"} for leaf in agent_oauth.BOX_IDLE_LEAF_KEYS})},
+    # MCAP-1 (§3.12.19). The label and the version are text of the box, so
+    # each leaves as untrusted text.
+    "mem_total_mb": _NULLABLE_INTEGER,
+    "mem_free_min_15m_mb": _NULLABLE_INTEGER,
+    "cpu_count": _NULLABLE_INTEGER,
+    "cpu_pct": _NULLABLE_NUMBER,
+    "cpu_pct_peak_15m": _NULLABLE_NUMBER,
+    "disk_total_mb": _NULLABLE_INTEGER,
+    "disk_busy_pct": _NULLABLE_NUMBER,
+    "os": _NULLABLE_STRING,
+    "host_label": _UNTRUSTED_OR_NULL,
+    "reporter_version": _UNTRUSTED_OR_NULL,
+    # LIMIT-1b (§3.12.20). The fresh open limits of the box, or null. The
+    # account and the lanes are text of the box, so each leaves as untrusted
+    # text.
+    "limits": {"anyOf": [{"type": "null"}, {"type": "array", "items": _object({
+        "kind": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_KINDS)},
+        "since": _NULLABLE_STRING,
+        "resets_at": _NULLABLE_STRING,
+        "account_masked": _UNTRUSTED_OR_NULL,
+        "lanes": {"type": "array", "items": _UNTRUSTED_SCHEMA},
+    })}]},
 })
+# LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
+# does not hold the org, so the key is not required.
+_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"] if k != "limits"]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -13444,6 +13723,51 @@ def _box_load(value: Any) -> float | None:
         return None
     load = float(value)
     return load if math.isfinite(load) and 0 <= load <= agent_oauth.BOX_LOAD_MAX else None
+
+
+def _box_int(value: Any, low: int, high: int) -> int | None:
+    """MCAP-1. An integer of a box from *low* to *high*, else ``None``."""
+    found = _int_or_none(value)
+    return found if found is not None and low <= found <= high else None
+
+
+def _box_pct(value: Any) -> float | None:
+    """MCAP-1. A percent of a box as a finite number from 0 to 100, else
+    ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    pct = float(value)
+    return pct if math.isfinite(pct) and 0 <= pct <= agent_oauth.BOX_PCT_MAX else None
+
+
+def _box_text(value: Any) -> dict[str, str] | None:
+    """MCAP-1. Text of a box (the label, the version) as untrusted text."""
+    return untrusted(value) if isinstance(value, str) else None
+
+
+_BOX_LIMIT_KINDS = frozenset(agent_oauth.BOX_LIMIT_KINDS)
+
+
+def _box_limits(value: Any) -> list[dict[str, Any]] | None:
+    """LIMIT-1b. The limits of a box with the pinned keys only, at most
+    ``BOX_LIMITS_MAX``. An item whose kind is not in the closed list drops
+    out. A time out of the ISO shape reads ``None``."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        if not isinstance(item, dict) or item.get("kind") not in _BOX_LIMIT_KINDS:
+            continue
+        lanes = item.get("lanes")
+        out.append({
+            "kind": item["kind"],
+            "since": _map_time(item.get("since")),
+            "resets_at": _map_time(item.get("resets_at")),
+            "account_masked": _box_text(item.get("account_masked")),
+            "lanes": [untrusted(lane) for lane in (lanes if isinstance(lanes, list) else ())
+                      if isinstance(lane, str)][:agent_oauth.BOX_LIMIT_LANES_MAX],
+        })
+    return out[:agent_oauth.BOX_LIMITS_MAX]
 
 
 def machine(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -13474,6 +13798,21 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
             for k, v in (idle.items() if isinstance(idle, dict) else ())
             if k in agent_oauth.BOX_IDLE_KEYS and isinstance(v, dict)
         },
+        "mem_total_mb": _box_int(row.get("mem_total_mb"), 0, agent_oauth.BOX_MB_MAX),
+        "mem_free_min_15m_mb": _box_int(row.get("mem_free_min_15m_mb"), 0,
+                                        agent_oauth.BOX_MB_MAX),
+        "cpu_count": _box_int(row.get("cpu_count"), agent_oauth.BOX_CPU_COUNT_MIN,
+                              agent_oauth.BOX_CPU_COUNT_MAX),
+        "cpu_pct": _box_pct(row.get("cpu_pct")),
+        "cpu_pct_peak_15m": _box_pct(row.get("cpu_pct_peak_15m")),
+        "disk_total_mb": _box_int(row.get("disk_total_mb"), 0, agent_oauth.BOX_MB_MAX),
+        "disk_busy_pct": _box_pct(row.get("disk_busy_pct")),
+        "os": _map_word(row.get("os"), _BOX_OS_WORDS),
+        "host_label": _box_text(row.get("host_label")),
+        "reporter_version": _box_text(row.get("reporter_version")),
+        # LIMIT-1b: the key only when the gateway sends it, that is while
+        # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
+        **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
     }
 
 
@@ -13505,8 +13844,11 @@ LIST_AGENT_MACHINES = Tool(
         " organization sees every box. Each box gives its last report time,"
         " the free memory and disk, the load, the count of sessions, the"
         " sign-in, account and quota states, whether the CI lane is busy, the"
-        " lease counts and the idle work counts. offline is true when the last"
-        " report is older than 3 minutes. Each value is display data that the"
+        " lease counts and the idle work counts. It also gives the totals, the"
+        " CPU count and use, the busiest disk, the OS, the label and the"
+        " reporter version, or null when the box did not send one. offline is"
+        " true when the last report is older than 3 minutes. Each value is"
+        " display data that the"
         " box sent. This changes nothing." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
@@ -14731,6 +15073,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     REPORT_SUBAGENT,
     # WS-MCP SW-116: a lane hook reports an external job. On the runs flag too.
     REPORT_JOB,
+    # WS-MCP SW-108b-1: an orchestrator records a task that it gives out.
+    # On the runs flag, and only for an org of AGENT_DISPATCH_RECORD_ORGS.
+    DISPATCH_TASK,
     DELETE_TASK,
     # WS-MCP SW-77a: the heartbeat of a box. It shows only to a box token with
     # box:runner, and only for an organization of AGENT_BOX_HEALTH_ORGS.
@@ -14743,6 +15088,30 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # EA-3c-5: shows only on a 2026-07-28 request with both flags on.
     OPEN_SESSION,
 )}
+
+
+def _off_text(tool: Tool, organization_id: object) -> str:
+    """The fixed text of a call of a tool that :func:`offered` refuses, in
+    the order of its flags. The writes flag is the last reason."""
+    if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
+        return TEXT_PLAYBOOK_OFF
+    if tool.resources and not agent_oauth.resources_allowed(organization_id):
+        return TEXT_CONTEXT_OFF
+    if tool.images and not agent_oauth.image_upload_allowed(organization_id):
+        return TEXT_IMAGES_OFF
+    if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
+        return TEXT_MARKS_OFF
+    if tool.door and not agent_oauth.door_apps():
+        return TEXT_APPS_OFF
+    if tool.runs and not agent_oauth.runs_enabled():
+        return TEXT_RUNS_OFF
+    if tool.checks and not agent_oauth.task_checks_enabled():
+        return TEXT_CHECKS_OFF
+    if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
+        return TEXT_BOX_HEALTH_OFF
+    if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
+        return TEXT_DISPATCH_RECORD_OFF
+    return TEXT_WRITES_OFF
 
 
 def offered(tool: Tool, organization_id: object = None) -> bool:
@@ -14758,7 +15127,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     only for an organization that ``agent_resources_orgs`` names (EA-5).
     ``report_box_health`` only for an organization that
     ``agent_box_health_orgs`` names (SW-77a), and ``list_agent_machines``
-    too (SW-77b)."""
+    too (SW-77b). ``dispatch_task`` only for an organization that
+    ``agent_dispatch_record_orgs`` names (SW-108b-1)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -14770,6 +15140,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
         return False
     if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
+        return False
+    if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -14872,27 +15244,7 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
     if tool.session_handle and not ctx.handles:
         return error_result(TEXT_SESSIONS_OFF)
     if not offered(tool, ctx.caller.lookup.organization_id):
-        if tool.playbook and not agent_oauth.playbook_allowed(ctx.caller.lookup.organization_id):
-            return error_result(TEXT_PLAYBOOK_OFF)
-        if tool.resources and not agent_oauth.resources_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_CONTEXT_OFF)
-        if tool.images and not agent_oauth.image_upload_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_IMAGES_OFF)
-        if tool.marks and not agent_oauth.sequence_marks_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_MARKS_OFF)
-        if tool.door and not agent_oauth.door_apps():
-            return error_result(TEXT_APPS_OFF)
-        if tool.runs and not agent_oauth.runs_enabled():
-            return error_result(TEXT_RUNS_OFF)
-        if tool.checks and not agent_oauth.task_checks_enabled():
-            return error_result(TEXT_CHECKS_OFF)
-        if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_BOX_HEALTH_OFF)
-        return error_result(TEXT_WRITES_OFF)
+        return error_result(_off_text(tool, ctx.caller.lookup.organization_id))
     if not tool.box and agent_oauth.box_scopes_in(ctx.caller.scopes):
         # SW-77a: a runner token reaches the box tools only. No request.
         return error_result(TEXT_BOX_RUNNER_ONLY)
@@ -15024,6 +15376,10 @@ __all__ = [
     "DELETE_COMMENT",
     "DELETE_TASK",
     "DESCRIBE_APP",
+    "DISPATCH_BODY_KEYS",
+    "DISPATCH_RECORD_TEXTS",
+    "DISPATCH_ROW_KEYS",
+    "DISPATCH_TASK",
     "DOOR_APPS_ROUTE",
     "DOOR_APP_ROUTE",
     "DOOR_LIMIT_ARG",
@@ -15177,6 +15533,7 @@ __all__ = [
     "RESERVE_ROUTE",
     "RUN_ACTIVITY_KEYS",
     "RUN_CHILDREN_ROUTE",
+    "RUN_DISPATCHES_ROUTE",
     "RUN_JOBS_ROUTE",
     "RUN_KEYS",
     "RUN_STATES",
