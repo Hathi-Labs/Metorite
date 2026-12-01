@@ -350,7 +350,10 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     caller = routes.ChatCaller(organization_id=org, email=member, has_permission=has)
     rows = await routes.chat_connections(caller)
     usable = [c for c in rows if c.usable]
-    notes = [(f"api:{c.name}", server_brief.reason_line(c.label, c.name, "reconnect"))
+    # The label of a template that is not T1 is third-party text, so its
+    # reconnect line names the connection only.
+    notes = [(f"api:{c.name}", server_brief.reason_line(
+        c.label if c.first_party else c.name, c.name, "reconnect"))
              for c in rows if not c.usable]
     clash = sorted(_maf_mcp._names_held(agent) & set(TOOL_NAMES)) if usable else []
     if clash:

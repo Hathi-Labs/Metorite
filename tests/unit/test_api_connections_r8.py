@@ -453,6 +453,7 @@ async def test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b(ns, monk
     from tests.unit._maf_mcp_fakes import native_agent
 
     monkeypatch.setattr(get_settings(), "api_chat_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "connected_systems_orgs", "*", raising=False)
     await _seed(ns, ns.org_b, f.credential(f.S_ACCESS_B, f.S_REFRESH_B, books_org=f.BOOKS_ORG_B))
     has = build_access(f.ADMIN_PERMS).has
 

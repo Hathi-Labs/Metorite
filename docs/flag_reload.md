@@ -114,6 +114,11 @@ attaches no API tool and no brief line. Its one reader is
 A reload applies a change, and each tool call reads both flags again. The flip
 stays OWNER-GATE (`enforcement-flip`).
 
+The org also needs `CONNECTED_SYSTEMS_ORGS`. The "Connected systems" block is
+the only text that names a connection to the model, and the executor shows it
+only for an org of that flag (`executor._connected_systems_block`). Without
+it the attach adds no tool and logs `api.no_brief_block`.
+
 `API_CONNECTIONS_ORGS` turns on the API connections of an org
 (`api_connections.md` §4, D-API-8): the call routes, the connect flow and the
 console. `*` lists every org, and the default is empty. Empty gives no org an

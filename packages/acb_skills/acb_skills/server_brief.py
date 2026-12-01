@@ -187,19 +187,25 @@ def api_brief(label: str, name: str, summary: str = "", ops: Iterable[str] = (),
 
     Pure: the same input gives the same bytes. It holds no host, no client id
     and no credential, because its input holds none. *first_party* puts the
-    template's text under :data:`METORITE_HEADER`. Else the text goes under
-    :data:`DOCUMENT_HEADER`, after :func:`server_text`. It never writes the MCP
+    template's label and text under :data:`METORITE_HEADER`. Else the label and
+    the text go under :data:`DOCUMENT_HEADER`, each after :func:`server_text`,
+    and the first line names the connection only. It never writes the MCP
     line "Tools (named <name>_<tool>)", because the tools take the connection
     as an argument."""
-    shown = escape(_cut(" ".join(str(label or name or "").split()), LABEL_CHARS)) or escape(name)
-    lines = [f"- {shown} (API connection {escape(name)})"]
     if first_party:
+        shown = escape(_cut(" ".join(str(label or name or "").split()), LABEL_CHARS)) or escape(name)
+        lines = [f"- {shown} (API connection {escape(name)})"]
         text = escape(_cut(" ".join(str(summary or "").split()), DESCRIPTION_CHARS))
-        header = METORITE_HEADER
+        if text:
+            lines.append(f"  {METORITE_HEADER} {text}")
     else:
-        text, header = server_text(summary), DOCUMENT_HEADER
-    if text:
-        lines.append(f"  {header} {text}")
+        # The label of a T2 or T3 template is third-party text too, so it
+        # never stands on the first line as Metorite's words (acceptance 10).
+        lines = [f"- API connection {escape(name)}"]
+        said = [f"{part}: {text}" for part, text in (
+            ("Label", server_text(label)), ("Text", server_text(summary))) if text]
+        if said:
+            lines.append(f"  {DOCUMENT_HEADER} {'. '.join(said)}")
     names = _op_names(ops)
     if names:
         where = "Operations" if first_party else DOCUMENT_OPS_HEADER

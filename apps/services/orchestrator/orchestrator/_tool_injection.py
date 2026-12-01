@@ -6921,6 +6921,8 @@ async def _inject_api_connections(
     * ``API_CONNECTIONS_ORGS`` AND ``API_CHAT_ORGS`` hold the org, which is
       *organization_id* (the server's stamp) or the run binding, never the
       payload (R11);
+    * ``CONNECTED_SYSTEMS_ORGS`` holds the org too, because the brief block
+      is the only text that names a connection to the model;
     * the agent is a native MAF agent, and a person watches the run;
     * the run has a verified member, and *is_authorized* carries the folded
       permission check (:data:`RUN_PERMISSION_ATTR`). A check of None, or a
@@ -6954,6 +6956,13 @@ async def _inject_api_connections(
         from orchestrator import _maf_mcp, api_tools
 
         if not api_tools.flags_on(str(org)):
+            return
+        if not _maf_mcp.connected_systems_org_allowed(str(org)):
+            # The "Connected systems" block is the only text that names a
+            # connection, and it shows only for an org of CONNECTED_SYSTEMS_ORGS
+            # (``executor._connected_systems_block``). With no block the model
+            # cannot name a connection, so no tool attaches.
+            _log.info("api.no_brief_block", agent=agent_name)
             return
         if not _maf_mcp.is_native_maf_agent(agent) or not _maf_mcp._person_present():
             return

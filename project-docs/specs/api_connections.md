@@ -405,6 +405,10 @@ as a tool, the API ops join `find_tools` in that slice, and
   by default. `acb_common.api_connections_flag.api_chat_allowed` is its one
   reader, and its flip is OWNER-GATE (`enforcement-flip`). Each tool call
   reads both flags again.
+- **The brief flag.** The org also needs `CONNECTED_SYSTEMS_ORGS`. The
+  "Connected systems" block is the only text that names a connection to the
+  model, and `executor._connected_systems_block` shows it only for an org of
+  that flag. Without it the attach adds no tool and logs `api.no_brief_block`.
 - No attach for a run with no member, a batch run, or a run with no egress.
   "No member" also covers a run with no grant check, a run with no verified
   member, and a run inside `no_person_scope`.
@@ -1002,7 +1006,8 @@ stops before these acts. The owner does them, or grants them by date in
   (`enforcement-flip`). The owner set it to `*` on production (2026-12-01).
 - The flip of `API_CHAT_ORGS` to a value that is not empty
   (`enforcement-flip`). §4.0 puts API-10a-ui (task 4278) before the chat calls
-  a connection, so that slice lands first, or the owner waives it.
+  a connection, so that slice lands first, or the owner waives it. The same
+  org must be in `CONNECTED_SYSTEMS_ORGS`, or no tool attaches (§2.4).
 
 **Rung 2a, Salesforce (task 4592).** API-11 (task 4596, §2.13): HIGH (egress, a
 credential). AGENT-SAFE to build dark. The first live sign-in is OWNER-GATE.
@@ -1052,7 +1057,7 @@ double with the write hints.
 
 | # | Done when | Fence |
 |---|---|---|
-| 1 | With either flag off, no API tool attaches and the brief has no API line. The context is byte for byte the context of before | `test_api_chat_tools.py` |
+| 1 | With either flag off, no API tool attaches and the brief has no API line. The context is byte for byte the context of before. With `CONNECTED_SYSTEMS_ORGS` off for the org, no tool attaches either, because no block names a connection | `test_api_chat_tools.py` |
 | 2 | With no member, nothing attaches: `member_present` false, no grant check, no verified member, `no_person_scope`. A grant check of None never means allow | `test_api_chat_tools.py` |
 | 3 | No attach in a batch run (`_batch_thread`) or in a run with no egress | `test_api_chat_tools.py` |
 | 4 | No attach when the run holds the email pack, or when the agent is in `UNTRUSTED_INPUT_AGENTS` | `test_api_chat_tools.py` |
