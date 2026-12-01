@@ -458,8 +458,8 @@ async def test_an_agent_outside_the_list_shows_no_card(gw: WriteGateway, card: C
     with _run():
         skills = await ar.agent_registry_set_skills("ghost", turn_off=["memory"])
         rename = await ar.agent_registry_rename("ghost", "Ghost")
-    assert skills == {"ok": False, "error": ar._NOT_LISTED}
-    assert rename == {"ok": False, "error": ar._NOT_LISTED}
+    assert skills == {"ok": False, "error": ar._ASK_AGENT}
+    assert rename == {"ok": False, "error": ar._ASK_AGENT}
     assert gw.handled() == ["get_me", "list_agents", "get_me", "list_agents"]
     assert card.cards == []
 
@@ -596,13 +596,14 @@ async def test_a_403_of_the_rename_names_the_operator_and_not_an_admin(
     """The tool read ``agents:manage`` first, so a 403 is the org gate of the
     route. An admin of the org cannot open it. Mutation: answer with
     ``_NO_RIGHT`` -> red."""
-    gw.force["patch_agent"] = (403, {"detail": f"Missing agents:manage {OPENAI_KEY}"})
+    gw.force["patch_agent"] = (403, {"detail": f"Forbidden for this organization {OPENAI_KEY}"})
     with _run():
         out = await ar.agent_registry_rename("sales", "Sales Bot")
     assert out["error"].startswith(ar.OPERATOR_ONLY)
     assert "Ask an admin" not in out["error"]
-    # The route's own words follow, after the scrub, so a changed role shows.
-    assert "agents:manage" in out["error"] and OPENAI_KEY not in out["error"]
+    # The route's own words follow, after the scrub.
+    assert "Forbidden for this organization" in out["error"]
+    assert OPENAI_KEY not in out["error"]
 
 
 @pytest.mark.parametrize("reason", ["a​b", f"key {OPENAI_KEY}", "TOKEN=abc123xyz",
@@ -880,17 +881,151 @@ async def test_with_the_switch_on_a_read_then_a_write_gets_the_held_answer(
     assert card.cards == [] and pack_gw.writes() == []
 
 
+@pytest.mark.parametrize("order", [WRITES, WRITES[::-1]])
 async def test_with_the_switch_on_a_second_write_works_too(
-        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch) -> None:
+        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch,
+        order: tuple[str, str]) -> None:
     """A write marks nothing, so a second write in the same chat still shows
-    its card and writes. Mutation: let a write reach ``_framed`` -> red."""
+    its card and writes, in both orders. Mutation: let either write reach
+    ``_framed`` -> red."""
     _switch(monkeypatch, "*")
     tools = await _pack_session(WRITES)
-    first = await _call_in_session(tools[WRITES[1]], agent="sales", display_name="Sales Bot")
-    second = await _call_in_session(tools[WRITES[0]], agent="sales", turn_off=["memory"])
-    assert "'ok': True" in str(first) and "'ok': True" in str(second), (first, second)
+    args = {WRITES[0]: {"agent": "sales", "turn_off": ["memory"]},
+            WRITES[1]: {"agent": "sales", "display_name": "Sales Bot"}}
+    outs = [await _call_in_session(tools[n], **args[n]) for n in order]
+    assert all("'ok': True" in str(o) for o in outs), outs
     assert len(card.cards) == 2
-    assert [w["handler"] for w in pack_gw.writes()] == ["patch_agent", "set_agent_skills"]
+    handler = {WRITES[0]: "set_agent_skills", WRITES[1]: "patch_agent"}
+    assert [w["handler"] for w in pack_gw.writes()] == [handler[n] for n in order]
+
+
+@pytest.mark.parametrize("name", WRITES)
+async def test_with_the_switch_on_the_display_name_finds_the_agent(
+        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch, name: str) -> None:
+    """The member says "Sales Bot", the display name of the agent ``sales``.
+    The write finds the one agent with no read that marks the chat. The card
+    names both, and the send goes to ``sales``. Mutation: refuse a display
+    name, or send it as the path -> red."""
+    _switch(monkeypatch, "*")
+    pack_gw.agents[0]["display_name"] = "Sales Bot"
+    tools = await _pack_session((name,))
+    kwargs = ({"agent": " sales bot ", "display_name": "Revenue Bot"} if name == WRITES[1]
+              else {"agent": "Sales Bot", "turn_off": ["memory"]})
+    out = await _call_in_session(tools[name], **kwargs)
+    assert "'ok': True" in str(out), out
+    (shown,) = card.cards
+    assert "sales" in shown["detail"] and "«Sales Bot»" in shown["detail"], shown
+    (sent,) = pack_gw.writes()
+    assert sent["path"] == ("/agent/sales" if name == WRITES[1] else "/agent/sales/skills")
+
+
+@pytest.mark.parametrize("name", WRITES)
+async def test_two_agents_with_one_display_name_get_no_card(gw: WriteGateway, card: Card,
+                                                            name: str) -> None:
+    """Only a unique match passes. Mutation: take the first match -> red."""
+    gw.agents[0]["display_name"] = "Bot"
+    gw.agents[1]["display_name"] = " bot "
+    with _run():
+        out = (await ar.agent_registry_rename("Bot", "New") if name == WRITES[1]
+               else await ar.agent_registry_set_skills("Bot", turn_off=["memory"]))
+    assert out == {"ok": False, "error": ar._TWO_AGENTS}
+    assert card.cards == [] and gw.writes() == []
+
+
+def _write_texts() -> list[str]:
+    """Each string that a write path can return: the constants and f-string
+    parts inside the two writes and each helper of the module that they call,
+    and each module constant that those functions name. Docstrings are out."""
+    tree = ast.parse((REPO / "packages/acb_skills/acb_skills/agent_registry_tools.py")
+                     .read_text(encoding="utf-8"))
+    funcs = {n.name: n for n in tree.body
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    consts: dict[str, ast.AST] = {}
+    for n in tree.body:
+        if isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            for t in targets:
+                if isinstance(t, ast.Name) and n.value is not None:
+                    consts[t.id] = n.value
+    texts: list[str] = []
+    seen: set[str] = set()
+    todo = list(WRITES)
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        node = funcs.get(name) or consts.get(name)
+        if node is None:
+            continue
+        body = node.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else [node]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and body and isinstance(
+                body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant):
+            body = body[1:]
+        parts = list(body)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            parts += list(node.args.defaults) + list(node.args.kw_defaults or [])
+        for part in parts:
+            if part is None:
+                continue
+            for sub in ast.walk(part):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    texts.append(sub.value)
+                elif isinstance(sub, ast.Name):
+                    todo.append(sub.id)
+    return texts
+
+
+def test_no_refusal_of_a_write_names_a_tool() -> None:
+    """A text that names a tool sends the model to it, and a read of this pack
+    holds the writes. Mutation: put "Read agent_registry_list" back in a text
+    that a write returns -> red."""
+    texts = _write_texts()
+    assert any("Ask the member for the name" in t for t in texts), "non-vacuity"
+    tools = {t for fam in sf.SKILL_FAMILIES.values() for t in fam["tools"]}
+    named = sorted({(w, t) for t in texts for w in re.findall(r"[a-z]+(?:_[a-z]+)+", t)
+                    if w in tools})
+    assert named == [], named
+
+
+def test_each_switchable_family_is_in_the_refusals_and_the_docstring() -> None:
+    """Mutation: drop a family from the docstring -> red."""
+    families = ar.switchable_families()
+    assert families and "core" not in families and "apps" not in families
+    doc = " ".join((ar.agent_registry_set_skills.__doc__ or "").split())
+    for family in families:
+        assert re.search(rf"(?<![\w-]){re.escape(family)}(?![\w-])", doc), family
+
+
+async def test_a_refusal_of_a_family_lists_the_families(gw: WriteGateway, card: Card) -> None:
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["dragons"])
+    assert "memory" in out["error"] and "agent-registry" in out["error"]
+    assert "agent_registry" not in out["error"]
+
+
+async def test_a_lost_answer_of_a_clear_never_reads_as_done(gw: WriteGateway,
+                                                            card: Card) -> None:
+    """A failed read of the aliases gives "" for each agent. So after a lost
+    answer, a "" read never proves that a clear saved. Mutation: accept "" ->
+    red."""
+    gw.agents[0]["display_name"] = "Old Name"
+    gw.write_fault = (503, True)
+    with _run():
+        out = await ar.agent_registry_rename("sales", "")
+    assert out == {"ok": False, "error": ar._RENAME_UNCONFIRMED, "status": 503,
+                   "decision": "approved"}
+
+
+async def test_a_403_that_names_a_right_gives_the_words_of_the_route(
+        gw: WriteGateway, card: Card) -> None:
+    """A route detail that names a missing right is the member's role, not the
+    operator gate. Mutation: answer with ``OPERATOR_ONLY`` -> red."""
+    gw.force["patch_agent"] = (403, {"detail": "Missing permission agents:manage"})
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert ar.OPERATOR_ONLY not in out["error"]
+    assert "agents:manage" in out["error"] and out["status"] == 403
 
 
 def test_no_check_of_a_write_marks_the_chat() -> None:
@@ -911,7 +1046,8 @@ def test_no_check_of_a_write_marks_the_chat() -> None:
         for node in ast.walk(funcs[name]):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 todo.append(node.func.id)
-    assert {"_listed", "_skills_state", "_display_name", "_feature_refusal"} <= seen
+    assert {"_resolve", "_agents", "_skills_state", "_display_name",
+            "_feature_refusal"} <= seen
     assert not seen & {"_framed", "_mark_read", "mark_untrusted_answer"}, seen
 
 

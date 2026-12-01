@@ -1865,8 +1865,8 @@ yourself. No registry agent exists to hand a task to.
   one card first, and the server decides who may do it. Only the platform operator's
   organization can rename an agent.
 - For these two writes, do NOT read the list or the skills first. Call the write at once
-  with the agent name and the families that the member gave. The write checks the name
-  and the families itself, and its card shows the change. A read of this pack makes the
+  with the agent name, or its display name, and the families that the member gave. The
+  write checks the name and the families itself, and its card shows the change. A read of this pack makes the
   chat hold these writes.
 - The chat changes only the skills, the display name and the avatar of an agent. To
   register, pull or remove an agent, or to review a commit, tell the member to use the

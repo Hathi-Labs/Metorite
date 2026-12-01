@@ -1116,18 +1116,29 @@ _SKILLS_NOT_DONE = "The agent keeps its skills."
 _RENAME_TITLE = "Change the name of this agent?"
 _RENAME_NOT_DONE = "The agent keeps its name."
 
-_NO_FAMILY = ("Name at least one skill family to turn off or to turn back on. Read "
-              "agent_registry_skills for the families. Nothing changed.")
+#: The families that a member can switch: each family of ``SKILL_FAMILIES`` but
+#: ``core`` and ``apps``. A static first-party list, so a refusal can name it
+#: and never send the model to a read that marks the chat.
+_FAMILY_LIST = "The families are: {families}."
+_NO_FAMILY = ("Name at least one skill family to turn off or to turn back on. "
+              + _FAMILY_LIST + " Nothing changed.")
 _ALWAYS_ON = ("The family {family} is always on: {why} No switch changes it. "
               "Nothing changed.")
-_UNKNOWN_FAMILY = ("No skill family is called {family}. Read agent_registry_skills for the "
-                   "families. Nothing changed.")
+_UNKNOWN_FAMILY = ("No skill family is called {family}. " + _FAMILY_LIST
+                   + " Nothing changed.")
 _TWICE = ("The family {family} is in both lists. Name it once: to turn off or to turn "
           "back on. Nothing changed.")
-_SAME_SKILLS = ("The agent already has these skills, so nothing changes. Read "
-                "agent_registry_skills for its switches.")
+_SAME_SKILLS = ("The agent already has these skills, so nothing changes. Tell the member, "
+                "and ask what to change.")
 _SKILLS_CHANGED = ("The skill switches of the agent changed after the card showed, so "
-                   "nothing was sent. Read them again, then ask again.")
+                   "nothing was sent. Call the same write again, and a new card shows the "
+                   "change.")
+#: The agent of a write, when no name and no display name matches one agent.
+#: The text names no tool, because a read of this pack holds the writes.
+_ASK_AGENT = ("No agent of your Agent Registry has that name. Ask the member for the name "
+              "of the agent as the Agents page shows it. Nothing changed.")
+_TWO_AGENTS = ("Two or more agents of your Agent Registry show that name. Ask the member "
+               "for the name of the agent as the Agents page shows it. Nothing changed.")
 _CARD_TOO_LONG = ("The change does not fit whole on one card, so nothing was sent. Change "
                   "fewer families at a time, or give a shorter reason.")
 _BAD_TEXT = "{field}: This text holds a character that cannot show. Remove it. Nothing changed."
@@ -1153,9 +1164,42 @@ _RENAME_UNCONFIRMED = ("The Agent Registry did not confirm the rename. Read the 
 #: A guillemet would let a name or a reason fake the frame of a card value.
 _GUILLEMET = "{field}: Remove « and ». Nothing changed."
 _NAME_CHANGED = ("The name of the agent changed after the card showed, so nothing was sent. "
-                 "Read agent_registry_list again, then ask again.")
-_NOT_LISTED_NOW = ("The agent is not in your Agent Registry now, so nothing was sent. Read "
-                   "agent_registry_list again.")
+                 "Call the same write again, and a new card shows the change.")
+_NOT_LISTED_NOW = ("The agent is not in your Agent Registry now, so nothing was sent. Ask "
+                   "the member which agent they mean.")
+#: A route detail that names a right, as ``require_permission`` writes it.
+_RIGHT_NAMED = re.compile(r"\b[a-z][a-z_]*:[a-z_*][a-z_:*]*\b")
+
+
+def switchable_families() -> tuple[str, ...]:
+    """The families that a member can switch, in the order of the catalog."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    return tuple(f for f in SKILL_FAMILIES if f not in NON_TOGGLEABLE)
+
+
+async def _resolve(member: str, raw: Any) -> tuple[str, str, dict[str, Any] | None]:
+    """``(slug, display name, None)`` of the ONE agent of the member's list
+    that *raw* names, or ``("", "", the refusal)``.
+
+    The member often says the display name ("Sales Bot"). So a name that is no
+    slug of the list matches a display name, after strip and casefold. Only a
+    unique match passes. The one list read is ``_agents``, which marks nothing,
+    and the refusal names no tool."""
+    agents, refused = await _agents(member)
+    if agents is None:
+        return "", "", refused
+    slug = _agent_name(raw)
+    found = [a for a in agents if slug and a.get("name") == slug]
+    if not found:
+        key = str(raw or "").strip().casefold()
+        found = [a for a in agents
+                 if key and str(a.get("display_name") or "").strip().casefold() == key]
+    if len(found) > 1:
+        return "", "", _refusal(_TWO_AGENTS)
+    if not found:
+        return "", "", _refusal(_ASK_AGENT)
+    return str(found[0]["name"]), str(found[0].get("display_name") or "").strip(), None
 
 
 def _text_refusal(value: str, field: str, limit: int) -> dict[str, Any] | None:
@@ -1196,14 +1240,15 @@ def _family_refusal(off: list[str], on: list[str]) -> dict[str, Any] | None:
     from acb_skills.skill_families import SKILL_FAMILIES
 
     if not off and not on:
-        return _refusal(_NO_FAMILY)
+        return _refusal(_NO_FAMILY.format(families=", ".join(switchable_families())))
     for slug in off + on:
         if hidden_problem(slug, "family") or not slug.isprintable():
             return _refusal(_BAD_TEXT.format(field="family"))
         if slug in NON_TOGGLEABLE:
             return _refusal(_ALWAYS_ON.format(family=slug, why=_ALWAYS_ON_WHY[slug]))
         if slug not in SKILL_FAMILIES:
-            return _refusal(_UNKNOWN_FAMILY.format(family=_line(slug, 64)))
+            return _refusal(_UNKNOWN_FAMILY.format(
+                family=_line(slug, 64), families=", ".join(switchable_families())))
     for slug in off:
         if slug in on:
             return _refusal(_TWICE.format(family=slug))
@@ -1223,7 +1268,7 @@ async def _skills_state(member: str, name: str) -> tuple[dict[str, Any] | None,
     ``(None, the refusal)``."""
     status, body = await _send("GET", f"/agent/{_q(name)}/skills", member)
     if status == 404:
-        return None, _refusal(_NOT_LISTED, status=404)
+        return None, _refusal(_NOT_LISTED_NOW, status=404)
     if status != 200:
         return None, _fail(status, body, member)
     if (not isinstance(body, dict) or not isinstance(body.get("settings"), list)
@@ -1277,10 +1322,16 @@ def skills_plan(state: dict[str, Any], off: list[str], on: list[str],
             "reason": typed, "replaced": replaced, "locked": sorted(locked)}
 
 
-def _skills_card(name: str, plan: dict[str, Any]) -> tuple[str, str]:
+def _agent_label(name: str, shown: str) -> str:
+    """The agent on a card: its name, and its display name when it has one, so
+    the card names the row that the route writes."""
+    return f"{name} («{_line(shown, MAX_DISPLAY_NAME_CHARS)}»)" if shown else name
+
+
+def _skills_card(name: str, plan: dict[str, Any], shown: str = "") -> tuple[str, str]:
     """``(detail, context)`` of the skills card. The context holds the whole plan."""
     going, coming = plan["going_off"], plan["coming_on"]
-    detail = (f"The agent {name} changes its skills: {len(going)} "
+    detail = (f"The agent {_agent_label(name, shown)} changes its skills: {len(going)} "
               f"{'family goes' if len(going) == 1 else 'families go'} off and {len(coming)} "
               f"{'comes' if len(coming) == 1 else 'come'} back on. The change applies from "
               "its next run, for each member of your organization.")
@@ -1306,8 +1357,17 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
 
     Call it at once with the names that the member gave. Do not read the list or the skills first: the tool checks the agent and each family itself.
 
+    The families that a member can switch:
+        memory, documents, compute, history, crm, coding, workflows, email, email-setup,
+        crm-records, projects, projects-plan, projects-structure, projects-bulk,
+        projects-reminders, projects-reports, projects-authority, projects-waiting,
+        calendar-day, mail-tasks, calendar-day-state, projects-cycles, settings, studio,
+        studio-more, studio-approvals, studio-workflows, studio-repair, studio-apps,
+        studio-views, studio-share, org-admin, people, calendar-connections, notes,
+        chat-threads, chat-files, agent-registry.
+
     Args:
-        agent: the name of the agent, as the member gave it.
+        agent: the name or the display name of the agent, as the member gave it.
         turn_off: the skill families to turn off, such as memory or documents.
         turn_on: the skill families to turn back on.
         reason: why, in a few words. Empty keeps the stored reason of each family.
@@ -1326,7 +1386,8 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
     no_page = await _feature_refusal(member, REGISTRY_FEATURE, SKILLS_CAPABILITY)
     if no_page is not None:
         return no_page
-    name, missing = await _listed(member, agent)
+    # The member may give the display name. The one list read marks nothing.
+    name, shown, missing = await _resolve(member, agent)
     if missing is not None:
         return missing
     state, failed = await _skills_state(member, name)
@@ -1338,7 +1399,7 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
         return _refusal(_ALWAYS_ON.format(family=locked[0], why="the server keeps it on."))
     if not plan["going_off"] and not plan["coming_on"]:
         return _refusal(_SAME_SKILLS)
-    detail, context = _skills_card(name, plan)
+    detail, context = _skills_card(name, plan, shown)
     if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
         return _refusal(_CARD_TOO_LONG)
     # The card is called in this body, before the one send of the write.
@@ -1385,7 +1446,7 @@ async def _skills_answer(code: int, body: Any, member: str, name: str,
 
 
 async def _display_name(member: str, name: str,
-                        missing: str = _NOT_LISTED) -> tuple[str | None, dict[str, Any] | None]:
+                        missing: str = _NOT_LISTED_NOW) -> tuple[str | None, dict[str, Any] | None]:
     """The display name of the agent in the member's own list, or ``(None, the
     refusal)``. An agent that the list does not hold gives *missing*."""
     agents, refused = await _agents(member)
@@ -1404,7 +1465,7 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     Call it at once with the name that the member gave. Do not read the list first: the tool checks the agent itself.
 
     Args:
-        agent: the name of the agent, as the member gave it. It never changes.
+        agent: the name or the display name of the agent, as the member gave it. The name never changes.
         display_name: the new display name. Empty clears it, so the agent shows its name.
 
     Only the platform operator's organization can rename an agent. The route refuses each other org.
@@ -1422,13 +1483,11 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     no_page = await _feature_refusal(member, REGISTRY_FEATURE, RENAME_CAPABILITY)
     if no_page is not None:
         return no_page
-    name = _agent_name(agent)
-    if not name:
-        return _refusal(_BAD_AGENT)
-    # The one read of the list finds the agent and its name now.
-    old, failed = await _display_name(member, name)
-    if old is None:
-        return failed or _refusal(_NO_ANSWER)
+    # The one read of the list finds the agent, by its name or by the display
+    # name that the member gave, and its display name now. It marks nothing.
+    name, old, missing = await _resolve(member, agent)
+    if missing is not None:
+        return missing
     if old == new:
         return _refusal(_SAME_NAME)
     was = f"«{_line(old, MAX_DISPLAY_NAME_CHARS)}»" if old else f"its name {name}"
@@ -1445,7 +1504,7 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
         _RENAME_TITLE, detail, "", non_interactive_default="deny", responder=member)
     if answer is not True:
         return _not_done(_RENAME_NOT_DONE)
-    again, failed = await _display_name(member, name, _NOT_LISTED_NOW)
+    again, failed = await _display_name(member, name)
     if again is None:
         return {**(failed or _refusal(_NO_ANSWER)), "decision": "approved"}
     if again != old:
@@ -1457,8 +1516,10 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     _log.info("agent_registry_tool.rename_sent", status=code)
     if code in _UNCONFIRMED:
         # The list read marks nothing (``_display_name`` never calls ``_framed``).
-        now, _why = await _display_name(member, name, _NOT_LISTED_NOW)
-        if now != new:
+        # A failed read of the aliases gives "" for each agent
+        # (``agent._load_agent_aliases``), so "" never proves that a clear saved.
+        now, _why = await _display_name(member, name)
+        if not new or now != new:
             return _refusal(_RENAME_UNCONFIRMED, status=code, decision="approved")
         code = 200
     if code == 403:
@@ -1466,6 +1527,9 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
         # likely the org gate of the route (``_require_registry_operator``).
         # The route's own words follow, so a changed role still shows.
         detail = _route_detail(code, body, member)
+        if _RIGHT_NAMED.search(detail):
+            # The route names a right that the member lacks: its words decide.
+            return {**_fail(code, body, member), "decision": "approved"}
         return _refusal(f"{OPERATOR_ONLY} Nothing changed. {detail}".strip(), status=403,
                         decision="approved")
     if code != 200:

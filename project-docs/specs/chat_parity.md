@@ -1811,8 +1811,10 @@ in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
   timeout does not stop the route. So after no answer, or a 502, 503 or 504,
   each write reads again. When the stored state matches the change, the tool
   answers the success. Else it tells the model to read the state before it
-  asks again. It never says that nothing changed. A 403 of the rename names
-  the operator gate, then the words of the route. A migration that keys the table by
+  asks again. It never says that nothing changed. A failed read of the aliases
+  gives "" for each agent, so an empty name never proves that a clear saved.
+  A 403 of the rename names the operator gate, then the words of the route.
+  When the route names a missing right, the words of the route stand alone. A migration that keys the table by
   tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
   this case, and the test fails when that migration lands.
 
@@ -1847,6 +1849,11 @@ The acceptance criteria. Each has a test in
   text, and each read of this pack marks the chat. So the rules and the
   docstrings tell the model to call a write at once, with the name that the
   member gave. The write checks the name itself, and its checks mark nothing.
+  The member often says the display name. So a write that finds no agent of
+  that name matches the display names of the list, after strip and casefold.
+  Only one match passes, and the card names the name and the display name. No
+  refusal of a write names a tool. A refusal of a family lists the families
+  that a member can switch.
   After a list read, a write in the same chat gets the held answer and no
   card. A write marks nothing, so a second write in the same chat still
   works. §7 item 23 asks the owner about the mark of a read. Neither write is on
