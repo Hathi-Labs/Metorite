@@ -36,8 +36,9 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   The same test goes red.
 * M3. ``similar.hydrate_sql``: drop the clause on a step of the walk (``n``).
   ``test_r8_each_step_of_a_pointer_is_under_the_clause`` goes red.
-* M4. ``similar.hydrate_sql``: drop the clause on a step back (``c``). The
-  same test goes red, and so does
+* M4. ``relations.report_counts_sql`` (SF-4b, the one count that
+  ``reporters`` reads): drop the clause on a step back (``c``). The same
+  test goes red, and so does
   ``test_r8_reporters_count_the_visible_duplicates_and_merges``.
 * M5. ``similar.query_vector``: drop the ``user.agent`` check.
   ``test_r8_an_outside_agent_makes_no_embed_call`` goes red.
@@ -618,7 +619,8 @@ def test_r8_each_step_of_a_pointer_is_under_the_clause(w: Any) -> None:
     gets no row and A gets the visible task. Mutation: drop the clause on the
     step (``n``) -> C gets it -> red. Back from the visible task, the private
     step hides the capture behind it from the count of C. Mutation: drop the
-    clause on the step back (``c``) -> C counts 3 -> red."""
+    clause on the step back (``c`` of ``relations.report_counts_sql``) -> C
+    counts 3 -> red."""
     shown = _bug(w, w.team_a, TITLE)
     private = _untyped(w, w.own, "My note of the leak")
     _merge(w, private, shown)

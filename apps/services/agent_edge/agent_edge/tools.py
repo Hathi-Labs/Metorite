@@ -9136,7 +9136,8 @@ _DISPATCHED_BY_INPUT: dict[str, Any] = {
         " Use the run id from its hand-off. It is display data only. A run"
         " that your organization does not have, your own run, or a loop of"
         " dispatchers is dropped, and the result has warning. A new value"
-        " replaces the old one.")}
+        " replaces the old one. A dispatch record for your session label wins"
+        " over this value, and then the result has warning.")}
 
 #: SW-107. The fixed text of each dropped ``dispatched_by``, by the code of
 #: the gateway (``agent_runs.DISPATCH_DROPS``). The edge never shows the
@@ -9146,6 +9147,9 @@ DISPATCH_TEXTS: Mapping[str, str] = {
     "self": "Metorite kept no dispatcher: a run cannot dispatch itself.",
     "loop": "Metorite kept no dispatcher: that run would make a loop of dispatchers.",
     "no_run": "Metorite kept no dispatcher, because the claim opened no run.",
+    # SW-108b-2: a dispatch record for your session won. No run id leaves.
+    "replaced": ("Metorite kept the dispatcher of the dispatch record for your"
+                 " session, and not the run that you sent."),
 }
 
 
@@ -11942,6 +11946,10 @@ _ASK_INPUT: dict[str, Any] = {
         "external_link": _LINK_INPUT,
         "attachment_ids": _ATTACHMENT_IDS_INPUT,
         "idempotency_key": _KEY_INPUT,
+        "agent_label": _LABEL_INPUT,
+        "host": _HOST_INPUT,
+        "model": _MODEL_INPUT,
+        "host_kind": _HOST_KIND_INPUT,
         "for": {
             "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
             "description": (
@@ -12009,8 +12017,11 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
                                [str(i).lower() for i in args[IMAGES_INPUT]])
+    # Task 4594: the start carries the label and the place. Never ``role``.
+    place = {k: v for k, v in _place_body(args).items() if k != "role"}
     created, run = await _start(ctx, str(args["task_id"]), key,
-                                _str_or_none(args.get("external_link")))
+                                _str_or_none(args.get("external_link")),
+                                _str_or_none(args.get("agent_label")), place)
     run_id = _id(run.get("id"))
     if run_id is None:
         raise ToolError(TEXT_BUSY)
@@ -12058,6 +12069,7 @@ ASK_ON_TASK = Tool(
         " session, a later session must ask again, unless the run is yours."
         " The my_work text holds the rule."
         " Send external_link, an https link to your session, when you have one."
+        " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once. When the decision belongs to another"
         " person, such as the owner for a merge approval, a flip or money, or a"
@@ -12073,7 +12085,8 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for"},
+            ASK_FOR_INPUT: "for", "agent_label": "agent_label", "host": "host",
+            "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
     method="POST",
@@ -13371,8 +13384,9 @@ DISPATCH_TASK = Tool(
     title="Record a dispatch",
     description=(
         "Record that you give a task out to a lane, from your own open run."
-        " Call it before each hand-off. The record lets a later release link"
-        " the lane to your run when the lane does not send dispatched_by. Send"
+        " Call it before each hand-off. The claim of the lane takes the"
+        " link to your run from the record when the label of the lane matches,"
+        " or when the record has no label and the lane sends no dispatched_by. Send"
         " the session name of the lane as agent_label when you know it. The run must be your own open run of this session, and"
         " you must see the task. A record is display data: it holds no task,"
         " no claim and no access. It works only where dispatch records and the"

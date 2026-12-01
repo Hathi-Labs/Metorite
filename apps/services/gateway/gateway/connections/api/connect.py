@@ -37,12 +37,17 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
-from gateway.connections.api.template import Template, build
-from gateway.crm_sources.base import SourceCredential, UntrustedHost
+from gateway.connections.api.template import Template, build, suffix_host
+from gateway.crm_sources.base import (
+    NeedsReconnect,
+    SourceCredential,
+    SourceError,
+    UntrustedHost,
+)
 from gateway.crm_sources.zoho.auth import (
     META_ACCOUNTS_SERVER,
     META_API_DOMAIN,
@@ -85,6 +90,9 @@ MAX_NAME = 100
 GRANT_ADMIN = "admin"
 
 META_ORGANIZATION_ID = "organization_id"
+#: The client id of the customer's own app (API-11). It is public: the
+#: secret stays in the sealed blob.
+META_CLIENT_ID = "client_id"
 META_TEMPLATE_VERSION = "template_version"
 META_OPS_HASH = "ops_hash"
 META_GRANT = "grant"
@@ -95,10 +103,30 @@ PUBLIC_META_KEYS: tuple[str, ...] = (
     META_API_DOMAIN,
     META_ACCOUNTS_SERVER,
     META_ORGANIZATION_ID,
+    META_CLIENT_ID,
     META_TEMPLATE_VERSION,
     META_OPS_HASH,
     META_GRANT,
 )
+
+# ── Client credentials (API-11, §2.13) ──────────────────────────────────────
+
+#: A client id or a client secret of the customer's app: 8 to 512 printable
+#: ASCII characters with no space.
+CLIENT_TEXT = re.compile(r"[\x21-\x7e]{8,512}")
+
+#: The life of a token of the client credentials flow. The answer names no
+#: ``expires_in``, so the gateway takes 600 seconds, and ``needs_refresh``
+#: asks for a new token within 5 minutes of the end.
+CLIENT_TOKEN_LIFE = timedelta(seconds=600)
+
+#: The refusals of a token request that only a new connect repairs. The row
+#: then reads ``needs_reconnect``, and nothing retries (§2.13).
+CLIENT_STOP_CODES: frozenset[str] = frozenset(
+    {"invalid_client_id", "invalid_client", "invalid_grant"})
+
+#: The shape of a provider error code that the gateway passes on.
+_ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 
 
 class ContextUnreadable(ValueError):
@@ -128,11 +156,97 @@ def template_host(template: Template, api_domain: str) -> str:
 
     The token answer names the API domain, so it is input from outside.
     ``exchange_code`` checks it against the Zoho list already. This check
-    binds it to the template too (§2.3, step 7).
+    binds it to the template too (§2.3, step 7). A template with a host
+    suffix takes ``https://`` plus a host of ``template.suffix_host``, the
+    same rule as ``call.check_host`` (API-11).
     """
+    if template.host_suffix:
+        host = api_domain.removeprefix("https://") if isinstance(api_domain, str) else ""
+        if host == api_domain or suffix_host(host, template.host_suffix) is None:
+            raise UntrustedHost("The API domain is not a host of the template")
+        return api_domain
     if api_domain not in {origin for _, origin in template.hosts}:
         raise UntrustedHost("The API domain is not a host of the template")
     return api_domain
+
+
+def admin_host(template: Template, raw: object) -> str | None:
+    """The origin of the host that the admin typed, or ``None`` (§2.13).
+
+    It trims spaces, ONE leading ``https://`` and ONE trailing ``/``. It
+    never parses the rest as a URL: the rest must pass the one rule of the
+    suffix as it is. The origin is ``https://`` plus the matched host.
+    """
+    if not template.host_suffix or not isinstance(raw, str) or len(raw) > 300:
+        return None
+    host = raw.strip().removeprefix("https://").removesuffix("/")
+    if suffix_host(host, template.host_suffix) is None:
+        return None
+    return f"https://{host}"
+
+
+def client_text_ok(value: object) -> bool:
+    """True for a client id or secret of :data:`CLIENT_TEXT`."""
+    return isinstance(value, str) and CLIENT_TEXT.fullmatch(value) is not None
+
+
+def token_url(template: Template, origin: str) -> str:
+    """The token URL on *origin*, a host that passed the rule (§2.13)."""
+    return f"{template_host(template, origin)}{template.sign_in.token_path}"
+
+
+def token_body(client_id: str, client_secret: str) -> bytes:
+    """The form body of a client credentials request. The caller never logs
+    it, because it holds the secret."""
+    return urlencode({"grant_type": "client_credentials", "client_id": client_id,
+                      "client_secret": client_secret}).encode("ascii")
+
+
+def client_meta(template: Template, origin: str, client_id: str) -> dict[str, str]:
+    """The ``provider_meta`` of a client credentials row: the API host, the
+    client id, the template version, the op hash and the grant (§2.13). The
+    sealed blob holds the same keys, so a refresh reads its host there."""
+    meta = {
+        META_API_DOMAIN: template_host(template, origin),
+        META_CLIENT_ID: client_id,
+        META_TEMPLATE_VERSION: str(template.version),
+        META_OPS_HASH: ops_hash(template),
+        META_GRANT: GRANT_ADMIN,
+    }
+    return {k: meta[k] for k in PUBLIC_META_KEYS if k in meta}
+
+
+def client_token(origin: str, status: int, body: bytes, *, now: datetime,
+                 provider_meta: Mapping[str, str], client_secret: str) -> SourceCredential:
+    """The credential of a token answer of the client credentials flow.
+
+    *origin* is the checked host that the request went to. The answer must
+    name ``instance_url`` equal to it, else :class:`UntrustedHost`. A code of
+    :data:`CLIENT_STOP_CODES` raises :class:`NeedsReconnect` with that code.
+    Each other failure raises :class:`SourceError`. No error text holds a
+    token, the secret or the answer.
+    """
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    raw_error = data.get("error")
+    error = raw_error if isinstance(raw_error, str) and _ERROR_CODE.fullmatch(raw_error) else ""
+    if error in CLIENT_STOP_CODES:
+        dead = NeedsReconnect(f"The token request was refused ({error})")
+        dead.code = error
+        raise dead
+    token = data.get("access_token")
+    if status >= 300 or error or not isinstance(token, str) or not token:
+        failed = SourceError(f"The token request failed ({error or status})")
+        failed.code = error
+        raise failed
+    if data.get("instance_url") != origin:
+        raise UntrustedHost("The token answer names another host")
+    return SourceCredential(
+        access_token=token, refresh_token="", expires_at=now + CLIENT_TOKEN_LIFE,
+        provider_meta=dict(provider_meta), client_secret=client_secret)
 
 
 def organizations_url(host: str) -> str:
@@ -212,14 +326,21 @@ def read_answer_ok(template: Template, op: str, body: bytes) -> bool:
     """True when *body* is a JSON object that holds the list of *op*.
 
     The list key is the ``items`` key of the op's total mark. An op with no
-    mark needs only a JSON object.
+    mark needs only a JSON object. API-11: an op with no mark also takes a
+    JSON list, because the Salesforce ``recent`` read answers one.
     """
+    row = template.op(op)
+    if row is None:
+        return False
+    try:
+        listed = json.loads(body)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return False
+    if isinstance(listed, list):
+        return row.total is None
     try:
         data = _json(body)
     except ContextUnreadable:
-        return False
-    row = template.op(op)
-    if row is None:
         return False
     if row.total is not None and not isinstance(data.get(row.total.items), list):
         return False
@@ -352,8 +473,12 @@ def pending_from(raw: Any, open_value: Any) -> PendingPick | None:
 
 
 __all__ = [
+    "CLIENT_STOP_CODES",
+    "CLIENT_TEXT",
+    "CLIENT_TOKEN_LIFE",
     "GRANT_ADMIN",
     "MAX_ORGANIZATIONS",
+    "META_CLIENT_ID",
     "META_GRANT",
     "META_OPS_HASH",
     "META_ORGANIZATION_ID",
@@ -368,8 +493,12 @@ __all__ = [
     "ZOHO_ORG_ID",
     "ContextUnreadable",
     "PendingPick",
+    "admin_host",
     "auth_headers",
     "call_url",
+    "client_meta",
+    "client_text_ok",
+    "client_token",
     "credential_from_text",
     "credential_text",
     "mark_state",
@@ -382,5 +511,7 @@ __all__ = [
     "provider_meta",
     "read_answer_ok",
     "template_host",
+    "token_body",
+    "token_url",
     "unmark_state",
 ]
