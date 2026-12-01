@@ -1752,8 +1752,21 @@ async def delete_custom_api(
     service_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Delete a custom API definition."""
+    """Delete a custom API definition and its stored keys.
+
+    🔒 It removes the ``custom:<service_id>:*`` keys of the caller's
+    organization (bug 3766). So a later definition with the same id starts with
+    no key. The keys go first. If that step fails, the definition stays, and
+    the admin can delete it again. With no bound tenant, it removes nothing.
+    """
+    org = current_tenant()
     try:
+        if org:
+            from acb_llm.key_store import get_key_store
+
+            await get_key_store().delete_custom_service(
+                service_id, organization_id=str(org),
+            )
         await _custom_api_sql(
             "DELETE FROM custom_api_definitions WHERE service_id = :service_id",
             service_id=service_id,
