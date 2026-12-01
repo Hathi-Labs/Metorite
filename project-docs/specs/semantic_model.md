@@ -2315,9 +2315,10 @@ SEM-13e-1: B1 to B5.
 - **B3 (R8, as the app role).** `read_shape` gives the highest row of the
   hash. It gives None for another hash, another connection, another org and
   the flag off. Mutations: drop the hash, the connection or the flag check,
-  and its case fails. Drop the policy, and the first write of org A fails,
-  because FORCE RLS with no policy denies each row. A drop of the `_BOUND_ORG`
-  filter keeps the case of another org green, so a source case in
+  and its case fails. The R8 database makes a dropped policy again from
+  `generated/04_policies.sql`, so no R8 case fences the policy.
+  `test_the_migration_holds_the_shape_of_section_10_4` fences it. A drop of the
+  `_BOUND_ORG` filter keeps the case of another org green, so a source case in
   `test_semantic_shape_only.py` fences the filter. Mutation: drop it from a
   statement of a read.
 - **B4.** `test_semantic_shape_only.py`: only `profiler.py` calls `read_shape`,
@@ -2927,7 +2928,8 @@ names the mutation that must turn it red.
   the old draft and the archived row fail.
 - B2 (R8): prefer the approved row, and `read_shape` gives the approved row.
 - B3 (R8): drop the hash, the connection or the flag check of a read, and its
-  case fails. Drop the policy, and the first write of org A fails. Drop
+  case fails. Drop `CREATE POLICY` from migration 464, and the migration
+  shape case of `test_semantic_shape_only.py` fails. Drop
   `_BOUND_ORG` from a statement of a read, and the source case of
   `test_semantic_shape_only.py` fails.
 - B4: call `read_shape` or `read_row` from another module, and the source case

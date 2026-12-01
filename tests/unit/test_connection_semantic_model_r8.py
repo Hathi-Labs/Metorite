@@ -41,7 +41,7 @@ A hermetic fake agrees with any SQL that it gets, so none of this could be
 proved without the database.
 
 Mutations, each red here: drop the partial unique index (case 6, the
-second approved row). Drop the policy (case 3, the read of org B). Drop the
+second approved row). Drop the
 connection select ``_LOCK_SQL`` AND the ``FROM integration_connections`` of
 ``_INSERT_SQL`` (case 4: the insert names the connection by its id alone,
 and the foreign key check skips RLS). A drop of only one of the two keeps
@@ -49,9 +49,9 @@ case 4 green, because each one guards the other. Swap the two steps of
 ``approve`` (case 7, the index trips). Count the compact JSON in
 ``body_bytes`` (case 10: the CHECK of the migration trips, not ``too_big``).
 
-Not a fence here: a drop of ``FORCE`` in the migration. The template of this
-suite applies ``generated/04``, which forces RLS again, and the app role does
-not own the table. The fence of ``FORCE`` is
+Not a fence here: a drop of the policy or of ``FORCE`` in the migration. The
+template of this suite applies ``generated/04``, which makes the policy and
+forces RLS again, and the app role does not own the table. The fence of both is
 ``test_semantic_shape_only.py::test_the_migration_holds_the_shape_of_section_10_4``.
 Case 2 (two concurrent drafts) shows that the lock orders the writers. A drop
 of the lock does not turn it red on each run, because the race window is
@@ -271,9 +271,10 @@ async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
 
 
 async def test_3_org_b_cannot_read_a_row_of_org_a(db) -> None:
-    """Mutation: drop the policy, and org B reads the row of org A. A drop of
-    ``FORCE`` in the migration does not turn this suite red (see the module
-    docstring). Its fence is the hermetic migration-shape test."""
+    """Org B reads and writes nothing of org A, on the real policy. A drop of
+    the policy or of ``FORCE`` in the migration does not turn this suite red
+    (see the module docstring). Their fence is the hermetic migration-shape
+    test."""
     from acb_common.db import tenant_session
 
     cid = _connection(db, db.org_a)
@@ -819,9 +820,8 @@ async def test_13_b2_read_shape_gives_the_newer_ai_draft_not_the_approved_row(db
 async def test_13_b3_read_shape_gives_the_highest_row_of_its_hash_and_none_else(
         db, monkeypatch) -> None:
     """B3, as the app role. Mutations: drop the hash, the connection or the
-    flag check of the read, and its case fails. Drop the policy, and the
-    writer and the read of org A fail (no policy under FORCE RLS denies each
-    row). The ``_BOUND_ORG`` filter has its source case in
+    flag check of the read, and its case fails. The policy and the
+    ``_BOUND_ORG`` filter have their source cases in
     ``test_semantic_shape_only.py``."""
     from acb_common import get_settings
 

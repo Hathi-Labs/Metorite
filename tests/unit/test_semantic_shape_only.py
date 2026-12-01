@@ -806,7 +806,15 @@ def test_the_migration_holds_the_shape_of_section_10_4() -> None:
     assert "UNIQUE (organization_id, connection_id, version)" in sql
     for name in ("approval_pair", "draft_unapproved", "approved_set"):
         assert f"connection_semantic_models_{name} CHECK" in sql
-    assert "FORCE  ROW LEVEL SECURITY" in sql and "WITH CHECK" in sql
+    # Comment lines are out, so a comment cannot satisfy the next asserts.
+    code = re.sub(r"(?m)^\s*--.*$", "", sql)
+    assert "FORCE  ROW LEVEL SECURITY" in code
+    # The one fence of the policy. The R8 template replays generated/04, so
+    # a policy dropped from this file turns no R8 case red. Mutation: delete
+    # the CREATE POLICY statement, or one of its two clauses.
+    own = r"\(organization_id = current_setting\(''app\.tenant_id'', true\)::uuid\)"
+    assert re.search(r"EXECUTE format\(\s*'CREATE POLICY %I ON %I '\s*"
+                     rf"'USING\s+{own} '\s*'WITH CHECK {own}',", code)
     assert "DROP TABLE" not in sql.upper().replace("DROP POLICY", "")
 
 
