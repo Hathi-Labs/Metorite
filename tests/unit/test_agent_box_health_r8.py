@@ -1523,8 +1523,9 @@ def test_the_edge_keeps_each_value_in_its_shape() -> None:
     assert box["ci_lane_busy"] is None and box["leases"] == {"db": 2}
     assert box["idle_counts"] == {"S1": {"did": 0, "would": 3}}
     assert isinstance(box["member"], dict)
+    # LIMIT-1b: the gateway sent no `limits`, so the edge omits the key too.
     assert set(box) == set(tools.LIST_AGENT_MACHINES.output_schema["properties"][
-        "machines"]["items"]["properties"])
+        "machines"]["items"]["properties"]) - {"limits"}
     # MCAP-1: a capacity value out of its shape reads None, and the text of a
     # box (the label, the version) leaves as untrusted text only.
     for key in agent_oauth.BOX_CAPACITY_KEYS:
