@@ -1,0 +1,89 @@
+"""The Studio objects of the system package ``crm`` (WS-OPS OPM-1b, task 4609).
+
+Spec: ``project-docs/specs/operations_apps.md`` §5.1 and §17 (OPS-Q4), and
+``building_blocks.md`` D205.5 and D205.7. A CRM object is a Studio object of
+the system package ``crm``. The catalog product is the first one.
+
+**Why a module and not ``shell/crm.json``.** The loader of the shell files
+(``shell_manifest.py``) takes four envelope keys only, and ``objects`` is not
+one of them. So the shell file keeps the jobs, the nav and the anchors, and
+this module holds the objects of the same package. :data:`MANIFEST` is a
+manifest of ``kind: system`` with the id ``crm``, and
+``acb_common.studio_manifest.validate_manifest`` takes it.
+
+**The one store.** ``gateway/studio/packages_store.ensure_system_package``
+reads :data:`MANIFEST`. It keeps one ``apps`` row of the package for each
+org, as the anchor of the objects, and it brings the objects to this list
+through ``objects_store.sync_objects``. No other path writes them.
+
+**One owner of ``product``.** No other manifest of the repo declares an
+object named ``product``. Fence: ``tests/unit/test_crm_product_owner.py``.
+
+Pure data, as each module of this folder: the standard library only.
+"""
+
+from __future__ import annotations
+
+import re
+
+#: The id of the system package. ``apps.owner_email`` and ``apps.slug`` of its
+#: anchor row are ``system:crm`` (``packages_store.system_owner``).
+PACKAGE = "crm"
+
+#: The name of the catalog product object.
+PRODUCT = "product"
+
+#: The code system of the HSN or SAC code of a product (a ``coded`` field).
+HSN_SAC_SYSTEM = "in-gst-hsn-sac"
+
+#: An HSN or SAC code is 4, 6 or 8 digits. The route refuses each other value.
+HSN_SAC_RE = re.compile(r"[0-9]{4}(?:[0-9]{2}){0,2}", re.ASCII)
+
+#: The GST rates in percent, as the options of a select field.
+#: Verify on gst.gov.in. The GST Council changes the slabs. A change of this
+#: list is a change of the field options, and ``sync_objects`` refuses a
+#: changed option list on a stored object (``field_changed``).
+GST_RATES: tuple[str, ...] = (
+    "0", "0.1", "0.25", "1.5", "3", "5", "12", "18", "28", "40",
+)
+
+#: The unit quantity codes (UQC) of GST, as the options of a select field.
+#: Verify on gst.gov.in. The list is the UQC table of the GST returns.
+UQC_CODES: tuple[str, ...] = (
+    "BAG", "BAL", "BDL", "BKL", "BOU", "BOX", "BTL", "BUN", "CAN", "CBM",
+    "CCM", "CMS", "CTN", "DOZ", "DRM", "GGK", "GMS", "GRS", "GYD", "KGS",
+    "KLR", "KME", "LTR", "MLT", "MTR", "MTS", "NOS", "OTH", "PAC", "PCS",
+    "PRS", "QTL", "ROL", "SET", "SQF", "SQM", "SQY", "TBS", "TGM", "THD",
+    "TON", "TUB", "UGS", "UNT", "YDS",
+)
+
+#: The catalog product (§5.1). It holds no price: the price list is a later
+#: slice (D205.7). ``sku`` is the one hot field, and the rule ``one_sku``
+#: keeps it unique in the org.
+PRODUCT_OBJECT: dict = {
+    "name": PRODUCT,
+    "label": "Product",
+    "fields": [
+        {"key": "sku", "type": "text", "label": "SKU", "required": True, "hot": True},
+        {"key": "name", "type": "text", "label": "Name", "required": True},
+        {"key": "hsn_sac", "type": "coded", "label": "HSN or SAC code",
+         "system": HSN_SAC_SYSTEM},
+        {"key": "gst_rate", "type": "select", "label": "GST rate (%)",
+         "options": list(GST_RATES)},
+        {"key": "unit", "type": "select", "label": "Unit (UQC)", "options": list(UQC_CODES)},
+    ],
+    "rules": [{"name": "one_sku", "kind": "unique", "fields": ["sku"]}],
+}
+
+#: The manifest of the Studio objects of the system package ``crm``.
+MANIFEST: dict = {
+    "studio": 1,
+    "kind": "system",
+    "id": PACKAGE,
+    "objects": [PRODUCT_OBJECT],
+}
+
+
+def hsn_sac_ok(code: object) -> bool:
+    """True when *code* is an HSN or SAC code of 4, 6 or 8 digits."""
+    return isinstance(code, str) and HSN_SAC_RE.fullmatch(code) is not None
