@@ -204,13 +204,21 @@ _COLUMNS = (
     "ext_created_at, ext_modified_at"
 )
 
+#: MIR-1b (``crm_connectors.md`` §4.7): a row of the Salesforce mirror is
+#: neither counted nor held. The literal matches
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
 _COUNTS_SQL = (
     "SELECT module, count(*) AS n FROM crm_module_records "
-    "WHERE module = ANY(CAST(:modules AS text[])) GROUP BY module"
+    "WHERE module = ANY(CAST(:modules AS text[])) "
+    "AND ext_source IS DISTINCT FROM 'salesforce' GROUP BY module"
 )
 
 #: The modules that hold a record. Row level security keeps it in the tenant.
-_HELD_SQL = "SELECT DISTINCT module FROM crm_module_records"
+_HELD_SQL = (
+    "SELECT DISTINCT module FROM crm_module_records "
+    "WHERE ext_source IS DISTINCT FROM 'salesforce'"
+)
 
 _ONE_SQL = (
     f"SELECT {_COLUMNS} FROM crm_module_records "

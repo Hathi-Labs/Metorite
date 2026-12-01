@@ -1,0 +1,832 @@
+"""The Salesforce mirror: the runner, the claim and the delete of the copy
+(WS-MIR MIR-1b, ``crm_connectors.md`` §4.5 to §4.8).
+
+The routes (``routes/integrations_salesforce_mirror.py``) call :func:`start`,
+:func:`state` and :func:`delete_copy`. They name no door of the mirror.
+
+**The stores (§4.6).** No new table.
+
+* Records: ``crm_module_records``, ``ext_source = 'salesforce'``, module
+  ``SF_<Object>``, through ``core.upsert_module_records_from_source``.
+* Fields: ``crm_field_defs``, entity ``module:SF_<Object>``,
+  ``source = 'salesforce'``.
+* State: ``crm_sync_cursors`` rows whose key starts with ``salesforce:``.
+  ``salesforce:lock`` is the run lock, ``salesforce:run`` is the summary of
+  the last run, ``salesforce:budget`` is the 24-hour spend, and
+  ``salesforce:obj:<Object>`` is the keyset cursor of one object.
+* The runner writes NO row of ``crm_sync_runs``. The Zoho cutover reads the
+  newest row there.
+
+**The lock.** The claim is one short transaction: ``SELECT ... FOR UPDATE``
+on ``salesforce:lock``, then ``{run_id, heartbeat}``. A heartbeat older than
+15 minutes is stale, and a new claim takes it over. Each page write locks the
+same row and checks ``run_id`` in its own transaction, so a run that was
+taken over writes nothing. The page, its cursor, the heartbeat and the spend
+commit together. No transaction stays open across a request.
+
+**The budget (§4.5).** A run may spend 20 percent of the daily limit of the
+org in 24 hours, with a floor of :data:`BUDGET_FLOOR` calls. The runner
+passes the calls left into the adapter, which refuses the call that would
+pass them. The adapter also stops when Salesforce shows less than 20 percent
+of the limit left.
+
+**The credential (§4.1).** The refresh is ``shared_token.fresh_credential``
+over ``api_egress.refresher(SALESFORCE)``, so the chat and the mirror share
+one token. Before the first request, the run refuses a row whose plain
+``api_domain`` differs from the sealed one, and checks the host with
+``call.check_host``.
+
+**Logs.** A log line holds an object name, a count and a code. It holds no
+record value, no field value, no token and no secret.
+
+Two limits of this slice. The run reads no delete feed: MIR-1c adds the
+deletes. Each JSON answer is parsed on the event loop by the adapter.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import json
+import uuid
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from acb_common import get_logger
+from acb_common.db import tenant_session
+from sqlalchemy import text
+
+from gateway.connections import shared_token, store
+from gateway.crm_sources.base import (
+    BudgetExhausted,
+    NeedsReconnect,
+    SourceCredential,
+    SourceCursor,
+    SourceError,
+    SourceRecord,
+    UntrustedHost,
+)
+from gateway.crm_sync import runs
+from gateway.crm_sync.runs import CursorRow, RunLost
+from gateway.routes.crm.core import savepoint, upsert_module_records_from_source
+
+_log = get_logger("crm.salesforce_mirror")
+
+#: The ``ext_source`` of each mirrored row, and the ``source`` of each field.
+EXT_SOURCE = "salesforce"
+#: The module of an object is ``SF_<Object>``. The prefix keeps a Salesforce
+#: object apart from a Zoho module with the same name (§4.6).
+MODULE_PREFIX = "SF_"
+#: Each cursor key of the mirror starts with it.
+KEY_PREFIX = "salesforce:"
+LOCK_KEY = f"{KEY_PREFIX}lock"
+RUN_KEY = f"{KEY_PREFIX}run"
+BUDGET_KEY = f"{KEY_PREFIX}budget"
+OBJECT_KEY_PREFIX = f"{KEY_PREFIX}obj:"
+
+#: The connection of API-11 (``api_connections.md`` §2.13).
+PROVIDER = "api:salesforce"
+OWNING_APP = "integrations"
+
+#: A heartbeat older than this is a dead run (§4.6).
+STALE_AFTER = timedelta(minutes=15)
+#: The most Salesforce runs at once in one gateway process (§4.8).
+MAX_RUNS = 2
+#: The share of the daily limit that a mirror may spend in 24 hours, and the
+#: floor of that spend (§4.5).
+BUDGET_PERCENT = 20
+BUDGET_FLOOR = 500
+
+STATUS_RUNNING = "running"
+STATUS_OK = "ok"
+STATUS_STOPPED = "stopped"
+STATUS_FAILED = "failed"
+
+#: The codes of a stop of the adapter that end the whole run. Any other code
+#: of a read of ``User`` means that the connection cannot read users, and the
+#: run goes on with no owner.
+_RUN_STOP_CODES = frozenset({
+    "session_invalid", "disconnected", "transport_error", "egress_refused",
+    "redirect", "encoded", "http_429",
+})
+
+
+# ── The flag ────────────────────────────────────────────────────────────────
+
+
+@functools.lru_cache(maxsize=16)
+def _parse_orgs(raw: str) -> frozenset[str]:
+    return frozenset(p.strip().lower() for p in raw.split(",") if p.strip())
+
+
+def mirror_allowed(organization_id: str | None) -> bool:
+    """True when ``SALESFORCE_MIRROR_ORGS`` holds the org, or holds ``*``.
+
+    The one reader of the flag. Default OFF, and a fault reads as off. The
+    reader runs on each call, so a reload (SIGHUP) applies a change."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "salesforce_mirror_orgs", "") or "")
+    except Exception:
+        return False
+    listed = _parse_orgs(raw)
+    return "*" in listed or org in listed
+
+
+# ── Refusals that a route turns into a status ───────────────────────────────
+
+
+class NoConnection(Exception):
+    """The org has no connected Salesforce connection."""
+
+
+class RunActive(Exception):
+    """A Salesforce run of the org holds the lock."""
+
+
+class TooManyRuns(Exception):
+    """This process runs :data:`MAX_RUNS` Salesforce runs already."""
+
+
+# ── The lock row ────────────────────────────────────────────────────────────
+
+_ENSURE_SQL = (
+    "INSERT INTO crm_sync_cursors (organization_id, module, last_run_at, last_status, "
+    "cursor_state) VALUES (CAST(:org AS uuid), :module, now(), 'ok', '{}'::jsonb) "
+    "ON CONFLICT (organization_id, module) DO NOTHING"
+)
+
+_LOCK_SQL = (
+    "SELECT cursor_state, now() AS db_now FROM crm_sync_cursors "
+    "WHERE organization_id = CAST(:org AS uuid) AND module = :module FOR UPDATE"
+)
+
+_SET_STATE_SQL = (
+    "UPDATE crm_sync_cursors SET cursor_state = CAST(:state AS jsonb), "
+    "last_run_at = now(), last_status = :status "
+    "WHERE organization_id = CAST(:org AS uuid) AND module = :module"
+)
+
+
+def _state_of(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        value = json.loads(value)
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _when(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        found = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return found if found.tzinfo is not None else None
+
+
+async def _lock_row(db: Any, org: str, module: str) -> tuple[dict[str, Any], datetime]:
+    """Lock the row *module* of *org*, made first when it is absent, and give
+    its state and the time of the database.
+
+    A row that a start over deleted while this waited gives no row, so the
+    row is made again and locked again."""
+    params = {"org": org, "module": module}
+    for _ in range(3):
+        await db.execute(text(_ENSURE_SQL), params)
+        row = (await db.execute(text(_LOCK_SQL), params)).first()
+        if row is not None:
+            return _state_of(row.cursor_state), row.db_now
+    raise RunLost("the lock row of the Salesforce mirror went away")
+
+
+def _active(lock: Mapping[str, Any], db_now: datetime) -> bool:
+    """True when *lock* names a run whose heartbeat is not stale."""
+    beat = _when(lock.get("heartbeat"))
+    return bool(lock.get("run_id")) and beat is not None and beat > db_now - STALE_AFTER
+
+
+async def _set_state(db: Any, org: str, module: str, state: Mapping[str, Any],
+                     status: str = "ok") -> None:
+    await db.execute(text(_SET_STATE_SQL), {
+        "org": org, "module": module, "state": json.dumps(state, default=str),
+        "status": status,
+    })
+
+
+async def run_active(db: Any, org: str) -> bool:
+    """Lock ``salesforce:lock`` of *org* in the caller's transaction, and say
+    whether a live run holds it.
+
+    The CRM start over and the delete of the copy call it first, so a page
+    write of a run waits for them, and then finds no lock of its own."""
+    lock, db_now = await _lock_row(db, org, LOCK_KEY)
+    return _active(lock, db_now)
+
+
+async def claim(org: str, run_id: str) -> bool:
+    """Take the run lock of *org* for *run_id*, in one short transaction.
+
+    False when a live run holds it. A stale heartbeat is taken over."""
+    async with tenant_session(org) as db:
+        lock, db_now = await _lock_row(db, org, LOCK_KEY)
+        if _active(lock, db_now):
+            return False
+        await _set_state(db, org, LOCK_KEY,
+                         {"run_id": run_id, "heartbeat": db_now.isoformat()}, STATUS_RUNNING)
+    return True
+
+
+async def _owned(db: Any, org: str, run_id: str) -> datetime:
+    """Check that *run_id* still holds the lock, and beat. Else :class:`RunLost`."""
+    lock, db_now = await _lock_row(db, org, LOCK_KEY)
+    if lock.get("run_id") != run_id:
+        raise RunLost("the Salesforce run lock was taken over")
+    await _set_state(db, org, LOCK_KEY,
+                     {"run_id": run_id, "heartbeat": db_now.isoformat()}, STATUS_RUNNING)
+    return db_now
+
+
+# ── The budget (§4.5) ───────────────────────────────────────────────────────
+
+
+def _hour(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H")
+
+
+def _window(hours: Mapping[str, Any], db_now: datetime) -> dict[str, int]:
+    """The hour buckets of the last 24 hours. The bucket of the hour 24
+    hours ago stays too, so the sum errs on the high side."""
+    oldest = (db_now - timedelta(hours=24)).astimezone(UTC).replace(
+        minute=0, second=0, microsecond=0)
+    kept: dict[str, int] = {}
+    for key, value in hours.items():
+        try:
+            start = datetime.strptime(key, "%Y-%m-%dT%H").replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            continue
+        if start >= oldest and isinstance(value, int) and not isinstance(value, bool):
+            kept[key] = max(value, 0)
+    return kept
+
+
+def allowance(limit: Any) -> int:
+    """The calls of 24 hours: 20 percent of the daily *limit*, at least
+    :data:`BUDGET_FLOOR`. An unknown limit gives the floor."""
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+        return max(limit * BUDGET_PERCENT // 100, BUDGET_FLOOR)
+    return BUDGET_FLOOR
+
+
+def budget_view(state: Mapping[str, Any], db_now: datetime) -> dict[str, int | None]:
+    """The spend of the last 24 hours, the allowance and the calls left."""
+    hours = state.get("hours")
+    spent = sum(_window(hours if isinstance(hours, Mapping) else {}, db_now).values())
+    limit = state.get("limit") if isinstance(state.get("limit"), int) else None
+    most = allowance(limit)
+    return {"spent_24h": spent, "allowance": most, "left": max(most - spent, 0),
+            "daily_limit": limit}
+
+
+async def _spend(db: Any, org: str, calls: int, limit: int | None, db_now: datetime) -> None:
+    """Add *calls* to the hour of *db_now*, and keep the daily *limit*."""
+    state, _ = await _lock_row(db, org, BUDGET_KEY)
+    hours = state.get("hours")
+    kept = _window(hours if isinstance(hours, Mapping) else {}, db_now)
+    if calls > 0:
+        key = _hour(db_now)
+        kept[key] = kept.get(key, 0) + calls
+    out: dict[str, Any] = {"hours": kept}
+    known = limit if limit is not None else state.get("limit")
+    if isinstance(known, int) and not isinstance(known, bool):
+        out["limit"] = known
+    await _set_state(db, org, BUDGET_KEY, out)
+
+
+# ── The record values ───────────────────────────────────────────────────────
+
+
+def module_of(sobject: str) -> str:
+    """The module of a Salesforce object in the mirror tables."""
+    return f"{MODULE_PREFIX}{sobject}"
+
+
+def _object_key(sobject: str) -> str:
+    return f"{OBJECT_KEY_PREFIX}{sobject}"
+
+
+def _clean(value: Any) -> Any:
+    """*value* with no NUL in any text. Postgres refuses NUL in ``jsonb``
+    and in ``text``."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {str(k).replace("\x00", ""): _clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
+
+
+def _time(value: Any) -> datetime | None:
+    from gateway.crm_sources.salesforce import soql
+
+    return soql.parse_time(value)
+
+
+def _record_values(
+    record: SourceRecord, name_field: str | None, owners: Mapping[str, str], link: str | None,
+) -> dict[str, Any]:
+    fields = _clean(record.fields)
+    name = fields.get(name_field) if name_field else None
+    owner = owners.get(str(fields.get("OwnerId") or ""))
+    return {
+        "name": name if isinstance(name, str) else None,
+        "owner_email": owner,
+        "fields": fields,
+        "ext_url": link,
+        "ext_created_at": _time(fields.get("CreatedDate")),
+        "ext_modified_at": _time(fields.get("LastModifiedDate")) or record.modified_at,
+    }
+
+
+#: The fields of one object. A replay of the same definition changes
+#: nothing, not even ``updated_at``. Only a ``salesforce`` row is updated.
+_FIELD_DEF_SQL = (
+    "INSERT INTO crm_field_defs (entity, key, label, type, options, source, "
+    "provider_api_name, position, visible, updated_at) VALUES (:entity, :key, :label, "
+    ":type, CAST(:options AS jsonb), 'salesforce', :key, :position, true, now()) "
+    "ON CONFLICT (organization_id, entity, key) DO UPDATE SET label = EXCLUDED.label, "
+    "type = EXCLUDED.type, options = EXCLUDED.options, position = EXCLUDED.position, "
+    "updated_at = now() WHERE crm_field_defs.source = 'salesforce' AND "
+    "(crm_field_defs.label, crm_field_defs.type, crm_field_defs.options, "
+    "crm_field_defs.position) IS DISTINCT FROM (EXCLUDED.label, EXCLUDED.type, "
+    "EXCLUDED.options, EXCLUDED.position)"
+)
+
+
+def _field_def_params(sobject: str, definition: Mapping[str, Any], position: int) -> dict[str, Any] | None:
+    key = definition.get("name")
+    if not isinstance(key, str) or not key:
+        return None
+    label = definition.get("label")
+    values = definition.get("picklistValues")
+    options = [
+        {"label": str(v.get("label") or v.get("value") or ""), "value": str(v.get("value") or "")}
+        for v in values if isinstance(v, dict)
+    ] if isinstance(values, list) and values else None
+    return {
+        "entity": f"module:{module_of(sobject)}",
+        "key": key,
+        "label": _clean(label) if isinstance(label, str) and label else key,
+        "type": str(definition.get("type") or "string"),
+        "options": json.dumps(_clean(options)) if options else None,
+        "position": position,
+    }
+
+
+# ── The run ─────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Run:
+    """One run of one org. Each write is its own transaction."""
+
+    org: str
+    run_id: str
+    started_at: str
+    source: Any = None
+    recorded: int = 0
+    written: int = 0
+    failed: int = 0
+    objects: int = 0
+    skipped: dict[str, str] = field(default_factory=dict)
+    owners: dict[str, str] = field(default_factory=dict)
+
+    @contextlib.asynccontextmanager
+    async def tx(self) -> AsyncIterator[tuple[Any, datetime]]:
+        """One transaction that holds the lock of this run, and records the
+        calls spent since the last one."""
+        async with tenant_session(self.org) as db:
+            db_now = await _owned(db, self.org, self.run_id)
+            yield db, db_now
+            await self._record_spend(db, db_now)
+
+    async def _record_spend(self, db: Any, db_now: datetime) -> None:
+        src = self.source
+        if src is None:
+            return
+        calls = int(src.credits_used) - self.recorded
+        usage = src.api_usage
+        await _spend(db, self.org, calls, usage[1] if usage else None, db_now)
+        self.recorded += calls
+
+    def summary(self, status: str, code: str | None, finished_at: str | None) -> dict[str, Any]:
+        src = self.source
+        return {
+            "run_id": self.run_id,
+            "status": status,
+            "code": code,
+            "started_at": self.started_at,
+            "finished_at": finished_at,
+            "objects": self.objects,
+            "written": self.written,
+            "failed": self.failed,
+            "rows_partial": int(getattr(src, "rows_partial", 0) or 0),
+            "calls": int(getattr(src, "credits_used", 0) or 0),
+            "skipped": dict(sorted(self.skipped.items())),
+        }
+
+
+def _refresh_for(org: str, row_id: str) -> Any:
+    """The ``refresh`` of the adapter (§4.1): the stored token of the API-11
+    row, refreshed and stored when due."""
+    from gateway.connections import api_egress
+    from gateway.connections.api.salesforce import SALESFORCE
+    from gateway.crm_sources.zoho import auth
+
+    async def _refresh() -> SourceCredential | None:
+        return await shared_token.fresh_credential(
+            org, provider=PROVIDER, owning_app=OWNING_APP,
+            refresh=api_egress.refresher(SALESFORCE),
+            needs_refresh=auth.needs_refresh, now=auth.utcnow,
+            accept=lambda found: found.id == row_id,
+        )
+
+    return _refresh
+
+
+async def _source_for(org: str, budget: int) -> Any:
+    """The adapter of *org*, or a stop code.
+
+    It reads the stored credential, refuses a row whose plain host differs
+    from the sealed one, and checks the host by the rule of API-11."""
+    from gateway.connections import api as api_templates
+    from gateway.connections.api import call
+    from gateway.connections.api.salesforce import SALESFORCE
+    from gateway.crm_sources.salesforce import SalesforceSource
+    from gateway.crm_sources.zoho import auth
+
+    async with tenant_session(org) as db:
+        row = await store.get(db, org, PROVIDER, OWNING_APP)
+    if row is None or row.status != store.STATUS_CONNECTED:
+        return "disconnected"
+    refresh = _refresh_for(org, row.id)
+    try:
+        credential = await refresh()
+    except NeedsReconnect:
+        return "needs_reconnect"
+    except SourceError:
+        return "refresh_failed"
+    if credential is None:
+        return "disconnected"
+    domain = credential.provider_meta.get(auth.META_API_DOMAIN)
+    if row.provider_meta.get(auth.META_API_DOMAIN) != domain:
+        return "untrusted_host"
+    try:
+        call.check_host(SALESFORCE, domain, api_templates.CLIENT_HOSTS)
+    except UntrustedHost:
+        return "untrusted_host"
+    return SalesforceSource(credential, refresh=refresh, budget=budget)
+
+
+async def _write_run(run: _Run, status: str, code: str | None, *, final: bool) -> None:
+    """Write the summary of *run*. A final write also frees the lock. A run
+    that was taken over writes nothing."""
+    async with run.tx() as (db, db_now):
+        finished = db_now.isoformat() if final else None
+        await _set_state(db, run.org, RUN_KEY, run.summary(status, code, finished), status)
+        if final:
+            await _set_state(db, run.org, LOCK_KEY,
+                             {"run_id": None, "heartbeat": db_now.isoformat()}, status)
+
+
+async def _owners(run: _Run) -> None:
+    """The email of each Salesforce user who is an active member of the org.
+    A refused read of ``User`` leaves the owners empty, and the run goes on."""
+    from gateway.crm_sources.salesforce.client import STOP_CODES, SalesforceStop
+
+    try:
+        users = await run.source.list_users()
+    except SalesforceStop as exc:
+        if exc.code in STOP_CODES or exc.code in _RUN_STOP_CODES or exc.code.startswith("http_5"):
+            raise
+        _log.info("crm.salesforce_mirror.users_unreadable code=%s", exc.code)
+        return
+    async with tenant_session(run.org) as db:
+        members = await runs.member_emails(db, run.org)
+    for user in users:
+        email = user.fields.get("Email")
+        if isinstance(email, str) and email.strip().lower() in members:
+            run.owners[user.ext_id] = email.strip().lower()
+
+
+async def _field_defs(run: _Run, sobject: str) -> None:
+    definitions = await run.source.list_field_defs(sobject)
+    async with run.tx() as (db, _):
+        for position, definition in enumerate(definitions):
+            params = _field_def_params(sobject, definition, position)
+            if params is not None:
+                await db.execute(text(_FIELD_DEF_SQL), params)
+
+
+def _cursor_of(row: CursorRow | None) -> tuple[SourceCursor | None, dict[str, Any]]:
+    state = dict(row.state or {}) if row is not None else {}
+    since = _when(state.get("since"))
+    after = state.get("after") if isinstance(state.get("after"), str) else None
+    if since is None and after is None:
+        return None, state
+    return SourceCursor(since=since, page_token=after), state
+
+
+async def _read_object(run: _Run, sobject: str) -> None:
+    """Read one object page by page from its cursor. Each page, its cursor,
+    the heartbeat and the spend commit in one transaction."""
+    src = run.source
+    described = await src.described(sobject)
+    name_field = next(
+        (str(d["name"]) for d in described.defs if d.get("nameField") is True and d.get("name")),
+        None)
+    module = module_of(sobject)
+    key = _object_key(sobject)
+    async with tenant_session(run.org) as db:
+        found = await runs.read_cursors(db, run.org, key)
+    row = found.get(key)
+    cursor, state = _cursor_of(row)
+    initial_done = row.initial_done_at if row is not None else None
+    while True:
+        page = await src.list_changed(sobject, cursor)
+        last = page.records[-1] if page.records else None
+        nxt = page.next_cursor
+        if nxt is None and last is not None:
+            # The object ends on this page. The cursor is its last row, so the
+            # next run reads only what changed after it.
+            since = None if described.keyset == "Id" else last.modified_at
+            if described.keyset == "Id" or since is not None:
+                nxt_state = SourceCursor(since=since, page_token=last.ext_id)
+            else:
+                nxt_state = cursor
+        else:
+            nxt_state = nxt if nxt is not None else cursor
+        async with run.tx() as (db, db_now):
+            for record in page.records:
+                values = _record_values(record, name_field, run.owners,
+                                        src.deep_link(sobject, record.ext_id))
+                try:
+                    async with savepoint(db):
+                        written = await upsert_module_records_from_source(
+                            db, EXT_SOURCE, module, record.ext_id, values)
+                except Exception as exc:  # one bad record must not lose the page
+                    run.failed += 1
+                    _log.warning("crm.salesforce_mirror.record_failed sobject=%s error=%s",
+                                 sobject, type(exc).__name__)
+                    continue
+                run.written += int(written)
+            done = nxt is None
+            if done and initial_done is None:
+                initial_done = db_now
+            state = {
+                **{k: v for k, v in state.items() if k not in ("since", "after", "skipped")},
+                "since": nxt_state.since.isoformat() if nxt_state and nxt_state.since else None,
+                "after": nxt_state.page_token if nxt_state else None,
+                "done": bool(state.get("done")) or done,
+                "keyset": described.keyset,
+            }
+            if done:
+                state["read_at"] = db_now.isoformat()
+            await runs.write_cursor(db, run.org, CursorRow(
+                key, nxt_state.since if nxt_state else None, state, initial_done, None,
+            ), "ok")
+        if nxt is None:
+            _log.info("crm.salesforce_mirror.object_read sobject=%s rows=%s",
+                      sobject, len(page.records))
+            return
+        cursor = nxt
+
+
+async def _skip(run: _Run, sobject: str, code: str) -> None:
+    run.skipped[sobject] = code
+    key = _object_key(sobject)
+    async with run.tx() as (db, _):
+        found = await runs.read_cursors(db, run.org, key)
+        row = found.get(key)
+        state = {**(dict(row.state or {}) if row is not None else {}), "skipped": code}
+        await runs.write_cursor(db, run.org, CursorRow(
+            key, row.last_pulled_at if row else None, state,
+            row.initial_done_at if row else None, None), "skipped")
+
+
+async def execute(org: str, run_id: str) -> str:
+    """Run the mirror of *org* once, as the holder of *run_id*. Returns the
+    final status. It never raises, except a cancel."""
+    from gateway.crm_sources.salesforce.client import SalesforceObjectSkipped, SalesforceStop
+
+    run = _Run(org=org, run_id=run_id, started_at=datetime.now(UTC).isoformat())
+    status, code = STATUS_OK, None
+    try:
+        async with tenant_session(org) as db:
+            budget_state, db_now = await _lock_row(db, org, BUDGET_KEY)
+        left = int(budget_view(budget_state, db_now)["left"] or 0)
+        await _write_run(run, STATUS_RUNNING, None, final=False)
+        if left <= 0:
+            raise BudgetExhausted("The Salesforce mirror budget is spent", used=0, budget=0)
+        made = await _source_for(org, left)
+        if isinstance(made, str):
+            status = STATUS_FAILED if made == "untrusted_host" else STATUS_STOPPED
+            code = made
+        else:
+            run.source = made
+            discovered = await made.discover()
+            names = sorted(str(o["name"]) for o in discovered.get("objects") or [])
+            run.objects = len(names)
+            run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
+            await _write_run(run, STATUS_RUNNING, None, final=False)
+            await _owners(run)
+            for sobject in names:
+                try:
+                    await _field_defs(run, sobject)
+                    await _read_object(run, sobject)
+                except SalesforceObjectSkipped as exc:
+                    await _skip(run, sobject, exc.code)
+    except RunLost:
+        _log.info("crm.salesforce_mirror.run_lost")
+        return "lost"
+    except BudgetExhausted:
+        status, code = STATUS_STOPPED, "budget"
+    except SalesforceStop as exc:
+        status, code = STATUS_STOPPED, exc.code
+    except NeedsReconnect:
+        status, code = STATUS_STOPPED, "needs_reconnect"
+    except UntrustedHost:
+        status, code = STATUS_FAILED, "untrusted_host"
+    except SourceError:
+        status, code = STATUS_FAILED, "source_error"
+    except asyncio.CancelledError:
+        await asyncio.shield(_finish(run, STATUS_STOPPED, "cancelled"))
+        raise
+    except Exception as exc:
+        _log.warning("crm.salesforce_mirror.run_failed error=%s", type(exc).__name__)
+        status, code = STATUS_FAILED, "error"
+    await _finish(run, status, code)
+    return status
+
+
+async def _finish(run: _Run, status: str, code: str | None) -> None:
+    try:
+        await _write_run(run, status, code, final=True)
+    except RunLost:
+        return
+    except Exception as exc:  # the class only
+        _log.warning("crm.salesforce_mirror.finish_failed error=%s", type(exc).__name__)
+        return
+    _log.info("crm.salesforce_mirror.finished status=%s code=%s objects=%s written=%s",
+              status, code, run.objects, run.written)
+
+
+# ── The start of a run (the route) ──────────────────────────────────────────
+
+#: The runs of this process. A reserved slot holds ``None`` until its task
+#: starts, so two starts in the same moment cannot both pass the cap.
+_runs: dict[str, asyncio.Task[Any] | None] = {}
+
+
+def _slots_used() -> int:
+    return sum(1 for task in _runs.values() if task is None or not task.done())
+
+
+async def start(org: str) -> str:
+    """Start a run of *org* in the background, and give its id.
+
+    Raises :class:`TooManyRuns`, :class:`NoConnection` or :class:`RunActive`.
+    The claim commits before the task starts."""
+    if _slots_used() >= MAX_RUNS:
+        raise TooManyRuns()
+    run_id = str(uuid.uuid4())
+    _runs[run_id] = None
+    try:
+        async with tenant_session(org) as db:
+            row = await store.get(db, org, PROVIDER, OWNING_APP)
+        if row is None or row.status != store.STATUS_CONNECTED:
+            raise NoConnection()
+        if not await claim(org, run_id):
+            raise RunActive()
+        task = asyncio.get_running_loop().create_task(
+            execute(org, run_id), name="salesforce-mirror")
+    except BaseException:
+        _runs.pop(run_id, None)
+        raise
+    _runs[run_id] = task
+    task.add_done_callback(lambda _t: _runs.pop(run_id, None))
+    return run_id
+
+
+# ── The state (the route) ───────────────────────────────────────────────────
+
+_COUNTS_SQL = (
+    "SELECT module, count(*) AS n FROM crm_module_records "
+    "WHERE organization_id = CAST(:org AS uuid) AND ext_source = 'salesforce' "
+    "GROUP BY module"
+)
+
+_NOW_SQL = "SELECT now() AS db_now"
+
+
+async def state(org: str) -> dict[str, Any]:
+    """The run, each object with its count and cursor, each skip with its
+    code, and the budget. Object names, counts and codes only."""
+    async with tenant_session(org) as db:
+        rows = await runs.read_cursors(db, org, KEY_PREFIX)
+        counts = {str(r.module): int(r.n) for r in
+                  (await db.execute(text(_COUNTS_SQL), {"org": org})).fetchall()}
+        db_now = (await db.execute(text(_NOW_SQL))).scalar()
+    lock = dict((rows.get(LOCK_KEY).state or {}) if rows.get(LOCK_KEY) else {})
+    last = dict((rows.get(RUN_KEY).state or {}) if rows.get(RUN_KEY) else {})
+    budget = dict((rows.get(BUDGET_KEY).state or {}) if rows.get(BUDGET_KEY) else {})
+    objects: dict[str, dict[str, Any]] = {}
+    for key, row in rows.items():
+        if not key.startswith(OBJECT_KEY_PREFIX):
+            continue
+        sobject = key[len(OBJECT_KEY_PREFIX):]
+        cursor = dict(row.state or {})
+        objects[sobject] = {
+            "name": sobject, "module": module_of(sobject), "count": 0,
+            "done": bool(cursor.get("done")), "since": cursor.get("since"),
+            "read_at": cursor.get("read_at"), "skipped": cursor.get("skipped"),
+        }
+    for module, n in counts.items():
+        sobject = module.removeprefix(MODULE_PREFIX)
+        entry = objects.setdefault(sobject, {
+            "name": sobject, "module": module, "count": 0, "done": False, "since": None,
+            "read_at": None, "skipped": None})
+        entry["count"] = n
+    skipped = last.get("skipped") if isinstance(last.get("skipped"), dict) else {}
+    run = {k: last.get(k) for k in (
+        "status", "code", "started_at", "finished_at", "objects", "written", "failed",
+        "rows_partial", "calls")} if last else None
+    return {
+        "active": _active(lock, db_now),
+        "run": run,
+        "objects": [objects[k] for k in sorted(objects)],
+        "skipped": [{"name": k, "code": v} for k, v in sorted(skipped.items())],
+        "budget": budget_view(budget, db_now),
+    }
+
+
+# ── The delete of the copy (the route) ──────────────────────────────────────
+
+_DELETE_RECORDS_SQL = (
+    "DELETE FROM crm_module_records WHERE organization_id = CAST(:org AS uuid) "
+    "AND ext_source = 'salesforce'"
+)
+_DELETE_FIELDS_SQL = (
+    "DELETE FROM crm_field_defs WHERE organization_id = CAST(:org AS uuid) "
+    "AND source = 'salesforce'"
+)
+#: Every cursor of the mirror, but the 24-hour spend: a delete of the copy
+#: gives no API calls back to the Salesforce org.
+_DELETE_CURSORS_SQL = (
+    "DELETE FROM crm_sync_cursors WHERE organization_id = CAST(:org AS uuid) "
+    "AND module LIKE 'salesforce:%' AND module <> :budget"
+)
+
+
+async def delete_copy(org: str) -> dict[str, int]:
+    """Delete every mirrored Salesforce row, field and cursor of *org*, in one
+    transaction. :class:`RunActive` while a live run holds the lock. Returns
+    what went from each table."""
+    async with tenant_session(org) as db:
+        if await run_active(db, org):
+            raise RunActive()
+        params = {"org": org, "budget": BUDGET_KEY}
+        records = (await db.execute(text(_DELETE_RECORDS_SQL), params)).rowcount or 0
+        fields = (await db.execute(text(_DELETE_FIELDS_SQL), params)).rowcount or 0
+        cursors = (await db.execute(text(_DELETE_CURSORS_SQL), params)).rowcount or 0
+    _log.info("crm.salesforce_mirror.deleted records=%s fields=%s", records, fields)
+    return {"crm_module_records": int(records), "crm_field_defs": int(fields),
+            "crm_sync_cursors": int(cursors)}
+
+
+__all__ = [
+    "BUDGET_FLOOR",
+    "EXT_SOURCE",
+    "KEY_PREFIX",
+    "MAX_RUNS",
+    "MODULE_PREFIX",
+    "NoConnection",
+    "RunActive",
+    "TooManyRuns",
+    "allowance",
+    "claim",
+    "delete_copy",
+    "execute",
+    "mirror_allowed",
+    "module_of",
+    "run_active",
+    "start",
+    "state",
+]
