@@ -552,6 +552,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_STATE",
     # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
     "KEEPER_LANE_SLICE",
+    # task 4578: the name prefixes that make a session a lane. A tenant must
+    # never save it.
+    "KEEPER_LANE_PREFIXES",
     # CIV-ORCH (task 4058): the lane keeper's cursor of orch-events.log, for
     # tests. A tenant must never save it.
     "KEEPER_ORCH_CURSOR",
