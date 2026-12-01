@@ -586,7 +586,7 @@ Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and t
 
 ### 14.3 Done when, files and fences
 
-**WB-45. A forward is not an order.** ✅ Built dark, task 4559, no migration. Tier HIGH (untrusted input, a shared seam). Files: `routes/whatsapp_channel/inbound.py`, `bot_run.py`, `flags.py`, `acb_common/flag_registry.py`, `acb_skills/untrusted.py` (the label `FORWARDED MESSAGE` in `FRAME_LABELS`), `tests/unit/test_flag_reload.py` (one `_READERS` line) and `tests/unit/test_wac_bot_run_r8.py` (the history read). The flag is in `OWNER_ONLY_FLAGS`.
+**WB-45. A forward is not an order.** ✅ Built dark, task 4559, no migration. Tier HIGH (untrusted input, a shared seam). Files: `routes/whatsapp_channel/inbound.py`, `bot_run.py`, `flags.py`, `acb_common/flag_registry.py`, `acb_skills/untrusted.py` (the label `FORWARDED MESSAGE` in `FRAME_LABELS`), `tests/unit/test_flag_reload.py` (one `_READERS` line) and `tests/unit/test_wac_bot_run_r8.py` (the history read). The repair round adds `acb_skills/handoff.py` (`FOREIGN_TURNS`), `routes/agent.py` (the web door) and `tests/unit/test_handoff_words.py`. The flag is in `OWNER_ONLY_FLAGS`.
 
 - A new per-org flag `WHATSAPP_FORWARD_GUARD_ORGS`, default empty, has one reader in `flags.py`: `forward_guard_on(org)`. It reads the settings on each call, so a reload applies. No org reads as off.
 - With the flag off, the turn record, the payload and the `run_agent` arguments are the same, byte for byte, as today. No artifact context is bound. A test proves it.
@@ -597,10 +597,13 @@ Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and t
 - A forwarded "Confirm" or "Cancel" settles no act, and the act stays `pending`. A forwarded "YES <code>" keeps the H-391 reply.
 - A forwarded "YES" or "2" settles no pending CRM ask. The code writes no rule or reply, and the ask stays.
 - A forwarded turn runs no quick view, and the run offers no CRM follow-up question.
-- The turn after a forward reads the earlier forward in a block of the same frame. The history read takes the forward mark of each turn.
+- With the flag on, a later turn of the same thread reads each earlier forward of its history as one `FORWARDED MESSAGE` block. The block uses the frame of that later run, with its own new token. The history read takes the forward mark of each turn.
+- With the flag on, a past forward never counts as the member's words. `build_payload` names its index in `acb_skills.handoff.FOREIGN_TURNS`, and `handoff.member_turns` skips it. So the head of each delegated task, and of each nested delegation, holds no forward. The current forward binds no typed words.
+- With the flag on, a web door refuses a thread that holds a forwarded turn with 409 `forwarded_thread`. The web chat sends each turn of the thread as a plain member turn, so a web run cannot keep the forward apart. The doors are `POST /agent/run/stream`, `/agent/run` and `/agent/run/async`. A fault of the read refuses. With the flag off, the door reads no row.
 - One `is_forwarded` definition remains (M12): the second one, which needs `is True`. A value that is not `True` reads as not forwarded. The HMAC check limits the sender to Meta.
 - Model behaviour that no test can prove: whether the reply describes the forward well, and whether the model never claims to have acted. Both are advisory (R7).
-- Fence: `tests/unit/test_wa_forward_path.py`, and the R8 case of the history read in `tests/unit/test_wac_bot_run_r8.py`.
+- Fence: `tests/unit/test_wa_forward_path.py`, `tests/unit/test_handoff_words.py`, and the R8 case of the history read and the web door read in `tests/unit/test_wac_bot_run_r8.py`.
+- Known gap, with the flag off: a past forward counts as the member's words in each delegation head, as it did before WB-45. Task 4715 holds it.
 
 The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468). It relaxes the zero-proposal rule above for its own card. WAC-5 must send a forwarded voice note through this guard, because a voice note runs nothing today.
 

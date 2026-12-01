@@ -27,6 +27,13 @@ for byte.
 member's kept decisions go into the same block, after the limits, under
 :data:`DECISIONS_LINE`. With no decision, the head is the OA-4 head, byte
 for byte.
+
+**WB-45, the words of another person** (``whatsapp_bots.md`` §14.3). A
+route that puts a turn of another person into ``messages``, such as a
+forwarded WhatsApp message, names its index in :data:`FOREIGN_TURNS`.
+:func:`member_turns` skips that turn, so it never reaches a head as the
+member's words. The mark is the route's, never a guess from the text. A
+payload with no key reads as before, byte for byte.
 """
 from __future__ import annotations
 
@@ -36,6 +43,7 @@ from typing import Any
 __all__ = [
     "CONSTRAINTS_MARK",
     "DECISIONS_LINE",
+    "FOREIGN_TURNS",
     "HEAD_MARK",
     "MEMBER_TURNS",
     "TASK_MARK",
@@ -47,6 +55,13 @@ __all__ = [
 
 #: The artifact-context key of the member's own messages of the chat.
 MEMBER_TURNS = "member_turns"
+
+#: The payload key of the turns of ``messages`` that another person wrote
+#: (WB-45). Its value is a list of indexes into ``messages``. A route that
+#: built the list from its own record sets it, and only for such a turn.
+#: :func:`member_turns` skips each turn that it names. A client that sends
+#: the key can only drop its own words, so the key grants nothing.
+FOREIGN_TURNS = "foreign_turns"
 
 #: The most messages that a task carries, the newest kept.
 MAX_TURNS = 8
@@ -179,6 +194,15 @@ def _outside_block(words: str, framed: bool) -> str:
     return lead if paste else words
 
 
+def _foreign(payload: Any) -> frozenset[int]:
+    """The indexes of :data:`FOREIGN_TURNS` in *payload* (WB-45). A value of
+    another shape names no turn. A bool is not an index."""
+    raw = payload.get(FOREIGN_TURNS) if isinstance(payload, Mapping) else None
+    if not isinstance(raw, (list, tuple)):
+        return frozenset()
+    return frozenset(i for i in raw if isinstance(i, int) and not isinstance(i, bool))
+
+
 def member_turns(
     parent: Mapping[str, Any], payload: Mapping[str, Any], *, typed: str | None = None,
 ) -> list[str]:
@@ -189,7 +213,9 @@ def member_turns(
     member's words. A top-level run reads the user messages of the history
     in *payload*, then *typed*, the member's typed words of this turn
     (default: :func:`_typed_now`). It never reads ``payload["message"]``,
-    because the server rewrites it on a Continue turn. It keeps the newest
+    because the server rewrites it on a Continue turn. It skips each turn
+    that :data:`FOREIGN_TURNS` names, because another person wrote it
+    (WB-45). It keeps the newest
     :data:`MAX_TURNS`, clips each to :data:`TURN_CHARS`, and drops the oldest
     until the total fits :data:`TOTAL_CHARS`. Pass the context that the run
     READ before it set its own.
@@ -200,7 +226,10 @@ def member_turns(
     framed = _paste_frame_on()
     turns: list[str] = []
     history = payload.get("messages") if isinstance(payload, Mapping) else None
-    for message in history if isinstance(history, list) else []:
+    foreign = _foreign(payload)
+    for index, message in enumerate(history if isinstance(history, list) else []):
+        if index in foreign:
+            continue
         if isinstance(message, Mapping) and message.get("role") == "user":
             text = _outside_block(_typed(_text(message.get("content"))), framed)
             if text.strip():

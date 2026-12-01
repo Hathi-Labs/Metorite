@@ -587,6 +587,16 @@ SELECT COALESCE(custom_events, CAST('[]' AS jsonb))
  WHERE session_id = :sid AND id = :mid AND role = 'user'
 """
 
+#: WB-45: True when a thread holds a member turn that Meta marked forwarded.
+#: The containment test of :data:`_FORWARDED_SQL`, over the whole thread.
+_THREAD_FORWARD_SQL = """
+SELECT EXISTS (
+  SELECT 1 FROM chat_message
+   WHERE session_id = :sid AND role = 'user'
+     AND COALESCE(custom_events, CAST('[]' AS jsonb))
+         @> CAST('[{"name": "forwarded"}]' AS jsonb))
+"""
+
 #: The reply that a try already wrote into the thread. A retry sends it again
 #: with no second run of the agent.
 _STORED_REPLY_SQL = """
@@ -998,6 +1008,27 @@ async def _turn_forwarded(session_id: str, message_id: str) -> bool:
             )).scalar())
     except Exception as exc:  # the record names the class only
         _log.warning("whatsapp_channel.run.forwarded_unread",
+                     error_type=type(exc).__name__)
+        return True
+
+
+async def thread_holds_forward(organization_id: str, session_id: str) -> bool:
+    """True when the thread holds a forwarded member turn (WB-45).
+
+    The web doors of ``routes/agent.py`` ask it for an org of
+    ``WHATSAPP_FORWARD_GUARD_ORGS``. The web chat sends the thread's turns
+    as plain member turns, so a web run there would read the forward as the
+    member's words. The read binds *organization_id*, which the caller takes
+    from the session, never from the request (R5). A fault reads as True, so
+    the door refuses (fail closed).
+    """
+    try:
+        async with tenant_session(organization_id) as db:
+            return bool((await db.execute(
+                text(_THREAD_FORWARD_SQL), {"sid": session_id},
+            )).scalar())
+    except Exception as exc:  # the record names the class only
+        _log.warning("whatsapp_channel.run.thread_forward_unread",
                      error_type=type(exc).__name__)
         return True
 
@@ -1610,8 +1641,10 @@ def build_payload(message: str, history: list[dict[str, str]],
     WB-45: *frame* is the ``UntrustedFrame`` of a guarded run, or None. With
     a frame, each past member turn that Meta marked forwarded is one block of
     :data:`FORWARD_LABEL`, and so is *message* when *forwarded*. The frame's
-    note goes last in ``system_context``. With None, the payload is the same
-    as before WB-45. The mark :data:`HISTORY_FORWARDED` never reaches it.
+    note goes last in ``system_context``. ``handoff.FOREIGN_TURNS`` names
+    the index of each such past turn, so no delegation head reads it as the
+    member's words. With None, the payload is the same as before WB-45. The
+    mark :data:`HISTORY_FORWARDED` never reaches it.
     """
     prior = [model_turn(_framed_turn(m, frame)) for m in history]
     rule = (SCOPE_RULE_WRITES if native and writes
@@ -1643,7 +1676,20 @@ def build_payload(message: str, history: list[dict[str, str]],
     }
     if memory_context:
         payload["memory_context"] = memory_context
+    if frame is not None:
+        # WB-45: the forwards of ``messages`` are another person's words, so
+        # no delegation head takes them as the member's (``handoff``).
+        foreign = [i for i, m in enumerate(history) if _is_forward(m)]
+        if foreign:
+            from acb_skills.handoff import FOREIGN_TURNS
+
+            payload[FOREIGN_TURNS] = foreign
     return payload
+
+
+def _is_forward(turn: dict[str, Any]) -> bool:
+    """True for a past member turn with the mark :data:`HISTORY_FORWARDED`."""
+    return turn.get(HISTORY_FORWARDED) is True and turn.get("role") == "user"
 
 
 def _framed_turn(turn: dict[str, Any], frame: Any) -> dict[str, Any]:
@@ -1652,7 +1698,7 @@ def _framed_turn(turn: dict[str, Any], frame: Any) -> dict[str, Any]:
     if HISTORY_FORWARDED not in turn:
         return turn
     plain = {k: v for k, v in turn.items() if k != HISTORY_FORWARDED}
-    if frame is None or plain.get("role") != "user" or turn[HISTORY_FORWARDED] is not True:
+    if frame is None or not _is_forward(turn):
         return plain
     return {**plain, "content": frame.wrap(FORWARD_LABEL, str(plain.get("content") or ""))}
 
@@ -1662,9 +1708,7 @@ def _forward_frame(guard: bool, forwarded: bool,
     """The ``UntrustedFrame`` of a run, or None (WB-45). A run gets one, with
     a new token, when the guard is on and the turn or a past member turn is
     a forward. Every block of the run shares it."""
-    if not guard or not (forwarded or any(
-            t.get(HISTORY_FORWARDED) is True and t.get("role") == "user"
-            for t in history)):
+    if not guard or not (forwarded or any(_is_forward(t) for t in history)):
         return None
     from acb_skills.untrusted import UntrustedFrame
 
