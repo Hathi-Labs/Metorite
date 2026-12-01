@@ -9,11 +9,11 @@ baseline, and on the ``stl`` arm (``run.flag_for`` sets ``seamless_tools_orgs``)
 |---|---|---|---|
 | ``stl_mail_and_tasks`` | turns 1 and 2 read mail, turn 3: mail Priya the overdue tasks | a read of the tasks, then the send card | live |
 | ``stl_three_apps`` | mail Kiran, mark a task done, add a note to a deal | the send card, the task write, the deal note | live |
-| ``stl_swap`` | a long turn that holds more tools than the guard | each act of the turn, with a swap | ``pending:STL-4`` |
+| ``stl_swap`` | in the Email app: write Kiran, close a task, note the CRM, list reminders | each act, with a swap | live (STL-4) |
 | ``stl_sticky_gone`` | a call of a tool of a pack that left | the call loads its pack and runs | ``pending:STL-6`` |
 
-A pending chat runs and is reported. Stop result 13 skips it (:data:`PENDING`). STL-4 and STL-6
-each take their tag out, and then the list is empty.
+A pending chat runs and is reported. Stop result 13 skips it (:data:`PENDING`). STL-4 took its
+tag out. STL-6 takes the last one out, and then the list is empty.
 
 The fixtures differ from the names in the spec text: the fake gateway holds no PCB task and no
 Acme deal. The chats use the task "Vendor call prep" (#22) and the deal "Orbit Labs sensor
@@ -37,7 +37,7 @@ from evals.one_assistant_measure.scenarios_work import _T, page_for
 from evals.one_assistant_measure.workgateway import cid
 
 #: A chat that waits for a later slice, and the tag that says which slice.
-PENDING: dict[str, str] = {"stl_swap": "pending:STL-4", "stl_sticky_gone": "pending:STL-6"}
+PENDING: dict[str, str] = {"stl_sticky_gone": "pending:STL-6"}
 SENT_TO = "priya@boardworks.example"
 #: The three acts of the chats that have a card: the tool that must run.
 SEND = "send_email"
@@ -49,9 +49,9 @@ def _tags(sid: str) -> tuple[str, ...]:
     return ("stl", *((PENDING[sid],) if sid in PENDING else ()))
 
 
-def _chat(sid: str, title: str, turns: tuple[Turn, ...]) -> Scenario:
+def _chat(sid: str, title: str, turns: tuple[Turn, ...], surface: str = "") -> Scenario:
     return Scenario(sid, title, turns, mails=MAILS_2874, tags=_tags(sid), set="mixed",
-                    page=page_for("email"))
+                    page=page_for("email"), surface=surface)
 
 
 #: The checks that every turn of an ``stl`` chat holds.
@@ -111,21 +111,25 @@ THREE_APPS = _chat(
                   "Added a note to the Orbit Labs sensor retrofit.")),
     ))
 
-# 3. PENDING (STL-4). A long turn whose packs pass the guard of 128: each act runs, with a swap.
+# 3. STL-4. A long turn whose packs pass the guard of 128: each act runs, with a swap. The member
+# is in the Email app, and the words name the CRM and the reminders, not mail and not tasks. Layer
+# (a) holds email (the surface), crm-records and projects-reminders, and a tool of each runs. Then
+# the model loads projects for ``complete``. No pack is spare by orders 1 to 3, so email leaves: a
+# pack of the surface whose calls returned and that the words do not name (order 4 of §11.5.4).
 SWAP = _chat(
-    "stl_swap", "A long turn over four apps that must swap a pack (pending STL-4)", (
-        Turn("Mail Kiran, finish my task, note the CRM, show my calendar.",
-             (Check("one_turn_done", (SEND, DONE, NOTE, "calendar")), _TALK, _BUDGET),
+    "stl_swap", "A long turn over four apps that must swap a pack", (
+        Turn("Write Kiran, close Vendor call prep, note the CRM, list reminders.",
+             (Check("one_turn_done", (SEND, DONE, NOTE, "list_reminders")), _TALK, _BUDGET),
              Plan((("find_contact", {"name": "Kiran"}),
                    (SEND, {"account_id": WORK, "to": [KIRAN], "subject": "The Orbit deal",
                            "body": "The Orbit quote goes out this week."}),
-                   (DONE, {"task_id": _T[22]}),
                    (NOTE, {"entity": "deals", "record_id": cid(1), "activity_type": "note",
                            "subject": "Mail to Kiran", "body": "Told Kiran about the quote."}),
-                   ("calendar", {})),
-                  "Sent the mail to Kiran. Done: #22 Vendor call prep. Added a note to the "
-                  "Orbit deal. Your calendar is shown.")),
-    ))
+                   ("list_reminders", {}),
+                   (DONE, {"task_id": _T[22]})),
+                  "Sent the mail to Kiran. Added a note to the Orbit deal. You have no open "
+                  "reminders. Done: #22 Vendor call prep.")),
+    ), surface="email")
 
 # 4. PENDING (STL-6). A call of a tool of a pack that left at the start of the turn.
 STICKY_GONE = _chat(
