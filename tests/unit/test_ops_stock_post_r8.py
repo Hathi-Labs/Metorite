@@ -63,6 +63,7 @@ from tests.unit.test_ops_listings_r8 import (  # noqa: F401
     TID,
     WRITER,
     ZED,
+    _product,
     _route,
     world,
 )
@@ -114,7 +115,7 @@ def _create(w: Any, action: str, data: dict[str, Any]) -> str:
 
 
 def _item(w: Any, name: str) -> str:
-    return _create(w, "item_stock_create", {"name": name, "product": {"id": str(uuid.uuid4())},
+    return _create(w, "item_stock_create", {"name": name, "product": {"id": _product(w)},
                                             "kind": "raw"})
 
 
@@ -299,7 +300,7 @@ def test_r8_a_reversal_that_leaves_a_negative_value_refuses(ops) -> None:
 def test_r8_a_batch_must_be_of_the_item_and_serials_refuse(ops) -> None:
     w = ops
     tracked = _create(w, "item_stock_create", {"name": "Resin", "product": {
-        "id": str(uuid.uuid4())}, "kind": "raw", "tracking": "batch"})
+        "id": _product(w)}, "kind": "raw", "tracking": "batch"})
     mine = _create(w, "batch_create", {"item": {"id": tracked}, "batch_no": "B1"})
     theirs = _create(w, "batch_create", {"item": {"id": w.items[0]}, "batch_no": "B2"})
     line = {"item": tracked, "location": w.loc[0], "qty": 1, "rate": _rate(5)}
