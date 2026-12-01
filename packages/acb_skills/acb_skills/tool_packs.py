@@ -5437,6 +5437,7 @@ class LoadSkillTools(FunctionMiddleware):
     async def _admit(
         self, found: Pack, ctx: dict[str, Any], live: Sequence[Any], run: PackRun,
         extra_live: Sequence[Any] = (), *, spare: Sequence[str] = (), layer: str = "model",
+        names: Iterable[str] = (), gone: Iterable[str] = (),
     ) -> str | tuple[tuple[Any, ...], bool, str, list[str], tuple[str, ...]]:
         """The guards and the build of ONE pack: steps 4 to 6 of the class
         text, for a load by the model (:meth:`_load`) and for a load by layer
@@ -5450,7 +5451,8 @@ class LoadSkillTools(FunctionMiddleware):
         OA-7i fix round 1: a refusal for a pack of a ``via_loader`` owner marks
         the owner in ``run.via_failed`` and answers :data:`LOAD_NO_PATH`, so the
         hand-off to the owner opens again for the rest of the run."""
-        admitted = await self._admit_pack(found, ctx, live, run, extra_live, spare, layer)
+        admitted = await self._admit_pack(
+            found, ctx, live, run, extra_live, spare, layer, names=names, gone=gone)
         if isinstance(admitted, str) and found.owner in run.via_loader:
             run.via_failed.add(found.owner)
             return _no_path(found, run)
@@ -5459,7 +5461,11 @@ class LoadSkillTools(FunctionMiddleware):
     async def _admit_pack(
         self, found: Pack, ctx: dict[str, Any], live: Sequence[Any], run: PackRun,
         extra_live: Sequence[Any] = (), spare: Sequence[str] = (), layer: str = "model",
+        *, names: Iterable[str] = (), gone: Iterable[str] = (),
     ) -> str | tuple[tuple[Any, ...], bool, str, list[str], tuple[str, ...]]:
+        # STL-5: *names* are more names that the build skips (the live list
+        # of a set, beside its copy), and *gone* the packs that leave for an
+        # earlier pack of the set. Both are empty for a load of one pack.
         slug = found.slug
         if (_tool_count(slug) > MAX_PACK_TOOLS
                 or _room_for(run, live, 0, spare) is None):
@@ -5470,7 +5476,8 @@ class LoadSkillTools(FunctionMiddleware):
                 label=_label(slug), owner=found.owner))
         from acb_skills.tool_guard import tool_name
 
-        build = await self._build(slug, ctx, frozenset(tool_name(t) for t in live))
+        build = await self._build(
+            slug, ctx, frozenset(tool_name(t) for t in live) | frozenset(names))
         tools = tuple(getattr(build, "tools", None) or ())
         if build is None or not tools:
             return _refused(slug, "unavailable", LOAD_UNAVAILABLE.format(label=_label(slug)))
@@ -5486,7 +5493,8 @@ class LoadSkillTools(FunctionMiddleware):
             _refused_detail(slug, "cap_tools", run, live, len(tools), spare, layer)
             return _refused(slug, "cap_tools", _past_cap(found, run))
         held = getattr(build, "held", True) is not False
-        before = tuple(s for s in run.holds() if s not in leaving)
+        out = {*leaving, *gone}
+        before = tuple(s for s in run.holds() if s not in out)
         try:
             rules = _rules_block(found, held, (*before, slug), run.via_loader, ctx)
         except Exception as exc:  # RuntimeError: nothing loads
@@ -5666,6 +5674,9 @@ class LoadSkillTools(FunctionMiddleware):
         slugs = slugs[:MAX_LOAD_SET]
         live = getattr(context, "tools", None)
         work: list[Any] = list(live) if isinstance(live, list) else []
+        from acb_skills.tool_guard import tool_name
+
+        live_names = frozenset(tool_name(t) for t in work)
         spare = [s for s in run.spare() if s not in slugs]
         refusals: list[str] = []
         loaded: list[tuple[Pack, tuple[Any, ...], bool, str, list[str], bool]] = []
@@ -5675,7 +5686,13 @@ class LoadSkillTools(FunctionMiddleware):
             if isinstance(found, str):
                 refusals.append(found)
                 continue
-            admitted = await self._admit(found, dict(ctx), work, run, spare=spare)
+            # P2-2: the build skips each name of the live list too, so no
+            # tool of a pack that leaves meets its twin in the one add_tools.
+            # P2-1: the rules and the closing lines leave out the packs that
+            # leave for an earlier pack of the set.
+            admitted = await self._admit(
+                found, dict(ctx), work, run, spare=spare,
+                names=live_names, gone=leaving)
             if isinstance(admitted, str):
                 refusals.append(admitted)
                 continue

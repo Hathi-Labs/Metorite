@@ -1296,3 +1296,61 @@ async def test_texts_hold_no_tool_talk_for_the_member(seamless, store, monkeypat
     for text in texts:
         found = [phrase for phrase in _NO_TALK if phrase in text.lower()]
         assert not found, (found, text)
+
+
+def _own_packs(monkeypatch, owner: str, packs: dict[str, tuple[str, ...]],
+               swaps: dict[str, tuple[str, str]] | None = None) -> None:
+    """Register *packs* of *owner*, each with its tool names, and a stub owner
+    that builds a probe for each name once. *swaps* gives a pack its
+    ``handoff_swap``, with the old line in its rules."""
+    swaps = swaps or {}
+    for slug, names in packs.items():
+        monkeypatch.setitem(sf.SKILL_FAMILIES, slug, {
+            "label": slug.upper(), "summary": slug, "description": slug, "owner": owner,
+            "tools": names,
+        })
+        old = swaps.get(slug, ("", ""))[0]
+        monkeypatch.setitem(tp.PACKS, slug, tp.Pack(
+            slug=slug, rules=f"{slug} RULES. {old}".strip(), handoff_swap=swaps.get(slug, ())))
+    monkeypatch.setitem(ti._PACK_OWNER_MODULES, owner, _stub_owner(tuple(dict.fromkeys(
+        name for names in packs.values() for name in names))))
+
+
+async def test_set_completed_lines_see_earlier_leaving_packs(seamless, store, monkeypatch) -> None:
+    """Review P2-1. ``oa`` leaves for ``px``, the first pack of the set, so
+    the load of ``ob`` does not complete the packs of ``o-agent``, and its
+    answer carries no line that closes the hand-off. Mutation: drop *gone*
+    from the ``before`` filter of ``_admit_pack`` -> "Each tool of o-agent
+    is now yours" -> red."""
+    _x_packs(monkeypatch, {"px": 2})
+    _own_packs(monkeypatch, "o-agent",
+               {"oa": tuple(f"oa_t{i}" for i in range(4)), "ob": ("ob_t0", "ob_t1")},
+               swaps={"oa": ("OA OLD LINE.", "OA ROUTE LINE.")})
+    run = _sticky_run(("oa",))
+    live = await _pack_live(("oa",), 124)
+    loader = _set_loader(run, ("px", "ob"))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["px", "ob"]}, live)
+    assert run.left == {"oa"} and run.holds() == ("px", "ob"), "non-vacuity: oa left"
+    assert "Loaded the OB tools (2 tools)." in answer
+    assert "Each tool of o-agent" not in answer and "OA OLD LINE." not in answer, answer
+
+
+async def test_set_builds_against_live_and_work_names(seamless, store, monkeypatch) -> None:
+    """Review P2-2. ``sa`` and ``sb`` share ``shared_t``. ``sa`` leaves for
+    ``px``, the first pack of the set, but its tools stay in the live list
+    until after the one ``add_tools``. So ``sb`` builds without ``shared_t``,
+    and the set loads with no error. Mutation: build with the names of the
+    copy only -> ``add_tools`` raises for ``shared_t`` and nothing loads -> red."""
+    _x_packs(monkeypatch, {"px": 3})
+    _own_packs(monkeypatch, "s-agent", {
+        "sa": ("sa_t0", "sa_t1", "sa_t2", "shared_t"), "sb": ("sb_t0", "shared_t")})
+    run = _sticky_run(("sa",))
+    live = await _pack_live(("sa",), 122)
+    loader = _set_loader(run, ("px", "sb"))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["px", "sb"]}, live)
+    assert run.left == {"sa"} and run.holds() == ("px", "sb"), answer
+    assert "Loaded the SB tools (1 tools)." in answer and "Not loaded" not in answer
+    names = _names(live)
+    assert len(names) == len(set(names)) and "sb_t0" in names
