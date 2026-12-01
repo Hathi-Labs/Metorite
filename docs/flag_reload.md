@@ -522,6 +522,20 @@ and each emit asks it. A
 workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
+(`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
+of leads, deals, contacts and organizations take `custom.<key>.has`,
+`.starts`, `.not`, `.empty`, `.from` and `.to`. The boards, the export, the
+aggregate and the spreadsheet tool take them too. `*` lists every org, and the
+default is empty. Empty keeps the 422 of a word and the SQL of every other
+filter, byte for byte. A saved view then leaves out each word and names it in
+`skipped_filters`.
+
+Its one reader is `gateway.routes.crm.flags.core_filter_words_allowed`. The
+list filters and the read of the saved views ask it on each call. A reload
+applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not

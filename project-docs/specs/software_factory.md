@@ -6,14 +6,21 @@ is task 4306.
 
 SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
-of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
+of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3). SF-3d (task 4583)
+is BUILT, dark behind `TRIAGE_VERDICT_ORGS`: an exact key costs no embed, and
+the daily cap holds the embed (§3.3, §3.3b).
+
+SF-4 (task 4310) is BUILT and dark (§3.4). SF-4b (task 4415) is BUILT: one
+report count, of the reports that the reader can open (§3.4).
+SF-4c (task 4606) is BUILT: an index serves the ruling arm of the count, so
+no step reads all the rulings of the organization (§3.4).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
 
-SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
-half of SF-10 (task 4318) is BUILT (§5.3). Apart from the slices below,
-nothing else in §3 to §8 is built.
+SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
+first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
+(§5.3). Apart from the slices below, nothing else in §3 to §8 is built.
 
 **SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
 `kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
@@ -314,9 +321,11 @@ The build gate is AGENT-SAFE. The flip is OWNER-GATE, gate
    So a declined capture and an archive give no row.
 9. A search by a task leaves out the task, its parents, its subtasks, each
    linked task and the target of its merge.
-10. `reporters` counts the task of the answer and each visible task whose
-    pointers reach it within 5 steps, once each. So the duplicates of a task
-    that a merge folded into it count too.
+10. `reporters` is the one report count, `relations.report_counts` (SF-4b,
+    task 4415). It counts the task of the answer, and each task that the
+    reader can open whose merge, duplicate ruling or `duplicates` link
+    reaches it within 5 steps, once each. A hidden step ends that walk. A
+    link joins the count only, and rule 8 never follows a link.
 11. The order is the exact hits, then the similar and the lexical hits in
     turns: similar 1, lexical 1, similar 2, lexical 2. No score floor applies.
     So a task with no vector yet still shows beside the vector hits. A task
@@ -512,8 +521,17 @@ no job.
 - A payer that is not an address gets no embed call.
 - A failed embed gives no vector. The verdict then runs on the exact and the
   lexical layers.
-- An exact-key hit still costs one embed call, because the vector comes before
-  the session. An embed draws no credit (D19.2).
+- The probe (SF-3d, task 4583). With the feature not `off`, and an item with a
+  source and a reference, one short session reads the exact layer only
+  (`find_similar_tasks(..., exact_only=True)`). It asks for one row more,
+  because the item's own intake row holds the same reference.
+- An exact-key hit on the probe returns at once. It makes no embed call, no
+  reservation and no model call. An item with no reference gets no probe.
+- After a probe miss, the verdict calls its hook `reserve`, with no session
+  open. False ends the run: no embed call and no model call. The caller knows
+  the reason from its own hook. Then the embed runs. An embed draws no credit
+  (D19.2).
+- With the mode `off`, the verdict runs no probe and calls no `reserve`.
 - No caller of the verdict serves an outside agent (AD-11).
 
 **Done when:** a pure test covers the skip on an exact key and the rung-0
@@ -536,16 +554,194 @@ row for each intake item. An edit runs it again. The rail (SF-4) and chat
 
 - **Accept a duplicate:** this writes the `duplicates` link, adds the reporter
   to the known bug, raises its report count, and closes the intake item.
-- **Accept a new bug:** this files the task where the verdict suggests.
+- **Accept a new bug:** this files the task. Today it takes the default lane
+  only (rule 16).
 - **Dismiss:** the item stays as it is.
 - An undone attach is remembered, so the same pair is never suggested again.
+
+**Status: BUILT (task 4310), dark.** SF-4 shipped a stub read that returned
+no rows. SF-3b (task 4384) added `pm_alignment_findings` and its read.
+SF-4d (task 4649, §3.4.1) replaced the stub with a read of the route
+`GET /projects/intake/verdicts`. That route is dark behind
+`TRIAGE_VERDICT_ORGS`. With no rows, the rail looks and acts as it did before.
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The attach: `attach: true` on `POST /projects/intake/{task_id}/duplicate`. It writes the `duplicates` link and one activity on the known bug, and it returns `report_count` | `routes/projects/intake.py` (`duplicate_intake`, `report_count`, `reporter_of`) |
+| The undo: `POST /projects/intake/{task_id}/undo-duplicate` | `routes/projects/intake.py` (`undo_duplicate_intake`) |
+| The verdict line, Accept, "Dismiss suggestion" and Undo | `src/app/projects/components/TriageRail.tsx` |
+| The one report count (SF-4b, task 4415), on the relations read (`report_count`), in SF-2 (`reporters`) and in the attach | `routes/projects/relations.py` (`report_counts`, `report_counts_sql`, `get_relations`) |
+| The verdict type, the read (a stub until SF-4d) and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
+| The undo in the chat: the `undo_duplicate` action of `triage_intake`. Its card and its receipt say what happens to the link (rule 10) | `skill_projects/inbox.py` (`_undo_link_line`) |
+
+**The rules:**
+1. A report link is a `duplicates` row of `pm_task_links`. Its
+   `source_task_id` is the intake item, and its `target_task_id` is the
+   known bug.
+2. The report count holds the bug itself. It also holds each task that the
+   reader can open and that reaches the bug within 5 steps. A merge, a
+   duplicate ruling and a report link are the steps. Each task counts once. A hidden step ends the walk. No column and no
+   table holds the count. `relations.report_counts` is the one count.
+3. The attach writes the link through `relations.insert_task_link`, in the
+   transaction of the ruling.
+4. The activity on the bug holds one short label and no number. The label
+   is the `source` word of an outside capture, such as "email". For a member
+   capture, it is the member. It holds at most 80 characters.
+5. The activity on the bug holds no id, no `source_ref` and no text of the
+   intake item. A reader of the bug may not see the item.
+6. The attach writes no watcher, no assignee and no mail (D-PC-13).
+7. The ruling activity on the intake item records `link_id` and
+   `attached`. It also records `attached_link_preexisting` when a member made
+   the link by hand before. Only readers of the item see this row.
+8. The undo is legal only from the status `duplicate`. It puts the item back
+   in the queue. No route did this before. `unarchive_task` leaves the
+   wrapper at `duplicate`.
+9. The undo reads the newest ruling activity of the item. It removes only
+   that `link_id`, through `relations.delete_task_link`.
+10. The undo removes no link after a plain ruling. It keeps a link that
+    existed before the attach, and it answers `link_kept: true`.
+11. The undo answers 404 when it finds the link and cannot remove it. This
+    happens to a signed agent whose pin hides the bug. Nothing is written.
+12. The undo answers 422 when the item was archived again after the ruling.
+13. Each of the five rulings locks the `pm_intake` row (`FOR UPDATE`). So
+    two rulings on one item run one after the other.
+14. The rail remembers an undone pair in the browser, under the key
+    `cc-triage-undone:<project id>`.
+15. Dismiss changes nothing on the server.
+16. Accept on a new bug uses the accept route, into the default lane. No
+    route takes a project, an epic and a rung in one call. So the suggestion
+    shows as words, and the member moves the task.
+17. A candidate that the member cannot open hides the verdict line (D12).
+18. A duplicate line reads "Same as #N title, 2 reports". The title opens
+    the known bug. The count is the CURRENT count, before this attach.
+19. The rail reads the count from `report_count` on
+    `GET /projects/tasks/{id}/relations`. It counts only the reports that the
+    reader can open. SF-2 search and the attach give the same number.
+20. When the count read fails, the line shows no count.
+21. A related line shows the title as a link that opens the task, and the
+    sentence. It has no Accept, because a related task is a suggestion only.
+22. A new-bug line shows "Suggested: Project > Epic" and a rung chip. The
+    rail reads the project name from `GET /projects/nodes/{id}`. It reads the
+    epic title from the task read.
+23. The line leaves out each name that the member cannot read. It never
+    shows an id.
+24. A rung 0 chip uses the danger tone of `Badge`. Another rung uses the
+    neutral tone.
+25. Each line has "Dismiss suggestion". The item row keeps Decline.
+
+**Privacy of the count (owner ruling, 2026-11-30, "visible only"):** each
+"N reports" count holds only the reports that the reader can open. A report
+from an item that the reader cannot see does not count, and the walk does not
+go on behind it. So the number gives no data about a hidden item (D12). The
+`links` list of the same read also shows only the tasks that the reader can
+see. SF-4b (task 4415) built this.
+
+**What the timeline still shows:** each attach writes one "Reported again"
+row on the bug. The row stays when the reader cannot open the item. It holds
+the reporter's label and no number. So a reader of the bug can see that a
+report exists, and who reported it. The reader cannot open the item, and the
+row holds no id, no title and no `source_ref` of it. The owner's ruling keeps
+this row and its label.
+
+**Cost of the count:** each step of the walk reads only the rows that point
+at the task of that step. `idx_pm_tasks_merged_into` serves the merges, and
+`idx_pm_task_links_target_task_id` serves the links. On tables with no
+statistics, the planner can take the organization index for a step. The R8
+plan test runs ANALYZE first.
+
+**SF-4c (task 4606) removed the read of all the rulings.** Before SF-4c, no
+index held `pm_intake.duplicate_of_task_id`. So the statement read each
+ruling of the organization into a CTE, and each step of the walk scanned that
+CTE. Migration 565 adds the partial index `idx_pm_intake_duplicate_of` on
+`duplicate_of_task_id`, for the rows with the status `duplicate`. The ruling
+arm is now a third step arm of the walk, like the merge arm and the link arm.
+
+The count does not change: the same visibility, the same depth and the same
+dedupe. The R8 plan test proves that each arm looks up by the step value. The
+old form of the statement fails the same test. An R8 test compares the old
+and the new counts on one graph.
+
+**Follow-up (not in SF-4c):** SF-2 search still reads all the rulings of the
+organization once for each search. `POINTER_EDGES_SQL` of `relations.py`, which `similar.py` uses, holds
+that read, and the new index does not serve it. A later slice can make that
+walk a lateral walk too.
+
+**Verify:**
+
+    uv run pytest tests/unit/test_projects_intake_attach.py tests/unit/test_projects_intake.py tests/unit/test_similar_tasks.py
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_projects_intake_attach_r8.py -rs
+    npx vitest run src/app/projects/lib/triageVerdict.test.ts src/app/projects/components/TriageRail.test.ts
+
+#### 3.4.1 The verdict route for the Triage rail (SF-4d, task 4649)
+
+**Status: BUILT, dark (2026-12-01). HIGH: a tenancy read.** The route
+answers no rows until the owner adds an org to `TRIAGE_VERDICT_ORGS`.
+
+**Scope.**
+- `GET /projects/intake/verdicts?project_id=` in `routes/projects/intake.py`.
+  The first statement reads the flag (`flags.triage_verdict_allowed`). With
+  the flag off, the route answers `{"rows": []}`. It opens no session and
+  sends no SQL.
+- The guard is the guard of `GET /projects/intake`. A hidden `project_id` is
+  a 404.
+- The items are the page of the queue that `GET /projects/intake` serves.
+  The route reads them through the same SQL, with the same `Page` cap.
+- `align.triage.read_triage_findings` reads the verdicts of those items in
+  one statement. It uses the one builder `read_sql` and the one row rule of
+  `read_triage_finding`. So each read rule of §3.3b holds.
+- A request never asks for a `shadow` row. A GET writes nothing, so
+  `surfaced_at` does not change.
+- Each row holds `task_id`, `verdict`, `target_task_id`, `reason` and
+  `suggested` (`project_id`, `epic_id`, `rung`). It holds no `visibility`
+  and no `score`.
+- The client reads the route through `intakeApi.verdicts`. `readVerdicts`
+  maps each row to the `TriageVerdict` type. A failed read gives no rows.
+- The manifest row of the route is class X, and `intakeApi.verdicts` is in
+  `UI_EXEMPT`. This is the idiom of `releaseSession` (SW-62). A class A row
+  needs a tool. A PLANNED tool in `UI_ACTIONS` adds debt, and the ratchet of
+  `acb_skills.chat_parity` has no Projects wave to pay it. SF-5b builds
+  `triage_verdict`, makes the row class A and moves the method to
+  `UI_ACTIONS`.
+- The route is in no door set (no `MCP_ROUTES` row).
+
+**Done when.**
+1. A member reads only the verdicts that the read rules allow. A hidden
+   subject or target hides the row. A hidden suggestion comes back empty.
+2. Two orgs never meet.
+3. With the flag off, the route sends no SQL.
+4. A shadow row, a stale hash and a ruled item are absent.
+5. A hidden project is a 404.
+6. With the flag off, the rail draws what it drew before.
+
+**Files.**
+
+| Part | Path |
+|---|---|
+| The batch read | `apps/services/gateway/gateway/align/triage.py` (`read_sql`, `_finding_of`, `read_triage_findings`) |
+| The route | `apps/services/gateway/gateway/routes/projects/intake.py` (`list_intake_verdicts`) |
+| The manifest rows | `apps/skills/skill-projects/skill_projects/manifest.py` |
+| The client | `src/app/projects/lib/api.ts` (`intakeApi.verdicts`), `src/app/projects/lib/triageVerdict.ts` |
+| The tests | `tests/unit/test_triage_verdict_route_r8.py`, `tests/unit/test_alignment_findings.py`, `triageVerdict.test.ts`, `TriageRail.test.ts` |
+
+**Verify.**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_triage_verdict_route_r8.py tests/unit/test_alignment_findings.py tests/unit/test_alignment_findings_r8.py -rs
+    uv run pytest tests/unit/test_projects_chat_coverage.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py -q
+    npx vitest run src/app/projects/lib/triageVerdict.test.ts src/app/projects/components/TriageRail.test.ts
+
+**Gate.** The route and the client are AGENT-SAFE, HIGH. The flip of
+`TRIAGE_VERDICT_ORGS` is OWNER-GATE.
 
 ### 3.5 In chat and over the MCP (SF-5, task 4311)
 
 A member pastes a report or forwards an email and asks "is this a known bug?"
-The assistant captures it, runs the verdict and draws one card with Accept and
-Dismiss. These call the same act as the rail. An agent gets the same verdict
-over the MCP.
+The assistant captures it, reads the verdict and draws a card for the ruling.
+Approve calls the same act as the rail. A read of the verdict over the MCP
+waits for an owner ruling (SF-5c below).
 
 The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
 name only a route that is on main. `test_projects_chat_coverage.py` and
@@ -553,32 +749,61 @@ name only a route that is on main. `test_projects_chat_coverage.py` and
 
 **The similar-search doors are in SF-2 (task 4308).** SF-2 ships the route GET
 /projects/search/similar, the chat tool `find_similar_tasks` (pack
-`projects-reminders`) and the MCP tool `find_similar_tasks`. SF-5 builds none
+`projects-authority`) and the MCP tool `find_similar_tasks`. SF-5 builds none
 of them.
 
-**SF-5b: the verdict card (task 4385).** It starts when SF-3b and SF-4 merge.
+**SF-5b: the verdict card in chat (task 4385). STANDARD.** SF-3b, SF-4 and
+SF-4d are on main, so it can start. The spec audit of 2026-12-01 replaced the
+first text of this slice, because that text could not be built.
 
-- The chat tool `check_known_bug` captures the text through `capture_intake`,
-  reads the stored verdict, and shows one held `_confirm` card. Accept calls the
-  Accept route of SF-4. Dismiss calls the Dismiss route of SF-4. The card is
-  "needs the member" (`projects_ai_chat.md` §24.2), never a second answer card.
-- The MCP tool `triage_verdict` reads the same stored verdict.
-- It reads the stored verdict through one route over `read_triage_finding`
-  (§3.3b). §3.3b ships the read and the flag `TRIAGE_VERDICT_ORGS`, and no
-  route. SF-4 adds the one GET route, because the Triage rail needs it first.
-  SF-5b's chat tool and MCP tool name that route, so no second route exists.
-- It needs the Accept and Dismiss routes of SF-4, with the F3 row of the new
-  `intakeApi` method in `manifest.UI_ACTIONS`
-  (`tests/unit/test_projects_ui_actions.py`).
-- Done when the scripted case passes, the vitest of the card passes, and the F3
-  row maps the SF-4 method to `check_known_bug`.
-- The owner preview of the card gates the flip of its flag (D218). The captures
-  show the duplicate verdict and the new verdict. Each is in `/chat` and in the
-  Projects rail chat, in dark and light, at 1440 and 390 px.
+- **Two steps and two cards.** A write tool shows exactly one card, and only
+  reads come before it (`tests/unit/test_projects_agent_writes.py`). So
+  `capture_intake` captures the text with its own card. Then
+  `check_known_bug(task_id)` reads the verdict of that item and shows one held
+  `_confirm` card. The card is "needs the member" (`projects_ai_chat.md`
+  §24.2), never a second answer card.
+- **The wait (PROPOSED).** A job computes the verdict after the capture. So the
+  route gets one optional `task_id` filter, with the same read rules and no
+  second route. The tool reads it again and again, for at most 45 seconds.
+- **No verdict.** The tool shows no card. It says "No verdict is available
+  yet." It names no cause, because the route answers the same empty list for
+  each cause.
+- **Approve and Reject.** `duplicate_of`: Approve calls the duplicate route of
+  SF-4 with `attach: true`. `new`: Approve calls the accept route, and the item
+  goes to the default lane (§3.4 rule 16). `related_to`: no Accept and no card
+  (§3.4 rule 21). Reject writes nothing. No server route dismisses a verdict
+  (§3.4 rule 15).
+- **Tools.** `check_known_bug` is class B. The read tool `triage_verdict` is
+  class A. It moves the verdict route from class X to class A. The route row
+  leaves `PENDING_TOOL` in `test_projects_chat_x_pin.py`. The F3 row maps
+  `intakeApi.verdicts` to `check_known_bug` in `manifest.UI_ACTIONS`.
+- **Non-goals.** No MCP tool, no new route, no Dismiss route, no suggested
+  project or epic on Accept, and no change to `TOOL_PACKS`.
+- **Done when** the new ops eval case PO-29 passes, the card vitests pass, and
+  the F3 row is in place.
+- **Preview before the merge (D218).** The two tools show in chat while
+  `TRIAGE_VERDICT_ORGS` is off. So this slice waits for the owner preview
+  before it merges. The captures show the duplicate verdict and the new
+  verdict. Each is in `/chat` and in the Projects rail chat, in dark and light,
+  at 1440 and 390 px.
+
+**Files.** `apps/skills/skill-projects/skill_projects/` (`inbox.py`,
+`manifest.py`, `__init__.py`), `routes/projects/intake.py` (the filter),
+`packages/acb_common/acb_common/app_manifests/projects.py`,
+`apps/agents/agent-projects/config.json`, `skill_families.py`, the egress pin,
+the pack `projects-authority`, `chatPlacement.ts`, `ProjectToolCards.tsx` and
+`evals/projects_ops/`.
+
+**SF-5c: the MCP read (task 4660). HIGH. It waits for an owner ruling.** D11
+says that a connected agent sees no task that waits in triage (§3.2 rule 7).
+Each subject of a verdict waits in triage.
+
+So the tool `triage_verdict` over the MCP needs the owner to relax D11 for verdicts. The question is on task
+4660.
 
 **Fences.** Run them for SF-5b:
 
-    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py -q
+    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_chat_x_pin.py tests/unit/test_projects_door_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py tests/unit/test_projects_agent.py tests/unit/test_projects_agent_writes.py tests/unit/test_projects_packs.py tests/unit/test_pack_guards.py tests/unit/test_pack_requests.py tests/unit/test_delegation_no_egress.py -q
     cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts src/lib/chatCardConformance.test.ts src/lib/cardFields.test.ts
 
 **Gates.** The build is AGENT-SAFE. Each flag flip is OWNER-GATE after the owner
@@ -607,8 +832,9 @@ and never make a second model call.
 its enqueue, its gate, the shared daily cap and the read
 `read_triage_finding`.
 
-**Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 and SF-5
-add them. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+**Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 adds the
+UI, SF-4d (task 4649) adds the route, SF-5b adds the chat tools, and SF-5c
+holds the MCP read. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
 index. No change to `align.check` or to its dedupe key. No change to
 `verdict.py`.
 
@@ -703,7 +929,8 @@ entries: `project_id`, `subject_id`, `rule_id`, `target_task_id`,
 **The purges.** `answered_by` is the only person column. SF-4 sets the purge
 rule for the values that it writes: the accept and the dismiss of a triage
 verdict. ALN-7 sets the purge rule for the values that it writes: the answer
-to a rule finding. Until each slice lands, no code writes `answered_by`. So
+to a rule finding. Until each slice lands, no code writes `answered_by`. No
+code writes the state `accepted` or `dismissed` yet (§3.4 rule 15, §3.5). So
 the member purge (`routes/admin/members.py` `_PURGE_DELETES`) has nothing to
 delete, and this slice adds no entry.
 
@@ -762,9 +989,21 @@ SF-15 name the payer of an item that has no member.
 `crm_sync/note_labels.py` into ONE shared helper,
 `gateway/jobs/daily_cap.py`. It does not add a third private copy.
 
-The job wraps the `ask` argument of `triage_verdict` with one reservation. So an
-exact hit, which makes no model call, spends no part of the cap. Over the
-cap, the job re-queues for the next UTC day, and the item is never lost.
+One check is the embed and the model call of one item (SF-3d, task 4583).
+The job passes the hook `reserve` to `triage_verdict`. The hook takes ONE
+unit of the cap, after the exact probe misses and before the embed. The
+`ask` of the job only counts the call. It takes no second unit. So an exact
+hit spends no part of the cap, and the mode `shadow` spends a unit as `on`
+does.
+
+Over the cap, the job makes no embed and no model call, and it
+re-queues for the next UTC day. The item is never lost. Each day that the
+cap stays full, the item spends nothing.
+
+**No give-back.** The job never gives a unit back after a reservation. A
+verdict of `None`, a failed embed or a failed model call keeps its unit. So
+the counter can count high, and never low. The cap is a ceiling on spend,
+and a low count can let spend pass it.
 
 **The order of the run.** Each step stops before any model call:
 1. The gate, as above.
@@ -796,8 +1035,8 @@ the mode `off`, the job still writes a `shadow` row for an exact hit. This is sa
 job makes no model call and spends no credit, and a `shadow` row reaches no
 one.
 
-**A dismissal, an edit and a revert.** A member dismisses the verdict of
-hash H. Then an edit makes hash H2, and the job writes an open row for H2.
+**A dismissal, an edit and a revert.** This is the rule for a later slice that
+writes a dismissal. A member dismisses the verdict of hash H. Then an edit makes hash H2, and the job writes an open row for H2.
 Then a revert makes H again. Step 5 stops the job, because the H row is
 dismissed. The open H2 row stays, and read rule 4 hides it, because its hash
 is stale.
@@ -831,8 +1070,9 @@ takes them. None of them changes who may see a row.
   a row follows from it.
 - The read hides a row whose hash is stale, and no change to who may see a
   row follows from it.
-- The daily cap counts only real model calls, and no change to who may see a
-  row follows from it.
+- The daily cap counts one unit for each check that misses the exact key: the
+  embed and the model call (SF-3d). No change to who may see a row follows
+  from it.
 - An exact hit with the mode off writes a `shadow` row, and no change to who
   may see a row follows from it.
 
@@ -1543,8 +1783,12 @@ adds no second team rule.
 ### 6.2 The capacity advisor (SF-12, task 4321)
 
 **Built 2026-11-29: `packages/acb_common/acb_common/capacity_advice.py`.**
-No route, tool or screen calls it yet. SF-14 and the map slices add the
-callers.
+The map read of AMR-18 is the first caller. SF-14 and the other map slices
+add more callers.
+
+**Callers: AMR-18 is the first** (task 4301, `agent_coordination.md` §5.12).
+The map read passes the person waits of an admin only, so only rule 3 can
+fire there.
 
 `advise_capacity(scope)` is one pure function with no model call. It returns at
 most ONE suggestion, with its reason and its numbers. The first rule that
@@ -1870,9 +2114,14 @@ the gaps as "not found", not "does not exist".
 | SF-2b | F1 | The email capture calls the one read of similar tasks, `similar.find_my_similar_tasks` (BUILT, live) | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-3b | F1 | The ALN findings store, with the stored verdict (BUILT, dark) | HIGH | 4384 |
+| SF-3d | F1 | The exact probe and the daily cap before the embed (BUILT, dark) | HIGH | 4583 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
+| SF-4d | F1 | The verdict route for the Triage rail (dark) | HIGH | 4649 |
+| SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
+| SF-4c | F1 | An index on the ruling pointer, so each step of the report count is an index lookup and reads no set of the organization (BUILT) | HIGH | 4606 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
-| SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
+| SF-5b | F1 | The verdict card in chat (after SF-4d, with the owner preview before the merge) | STANDARD | 4385 |
+| SF-5c | F1 | `triage_verdict` over the MCP (waits for an owner ruling on D11) | HIGH | 4660 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
@@ -1884,7 +2133,7 @@ the gaps as "not found", not "does not exist".
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
 | SF-10c | F3 | A review record from a person | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
-| SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
+| SF-12 | F4 | The capacity advisor (BUILT, pure module; AMR-18 is its first caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
 | SF-14 | F4 | "Set up my factory" in chat and over the MCP | STANDARD | 4323 |
 | SF-15 | F5 | The report page | HIGH | 4325 |
@@ -1927,6 +2176,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The write-back sends only fixed words, through `installation_call` only, and one comment per step | `tests/unit/test_github_writeback.py`, `tests/unit/test_github_writeback_r8.py` | Binds at SF-8a |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
+| A report link points from the intake item to the known bug. Search, the relations read and the attach give one count, of the reports that the reader can open (SF-4b) | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
+| Each arm of the report count, and the task of each step, looks up by the step value on the inner side of a Nested Loop over the walk. The ruling arm reads `idx_pm_intake_duplicate_of`, and no `rulings` CTE exists (SF-4c) | `test_no_step_of_the_count_scans_every_link` and `test_the_new_count_equals_the_old_count` in `tests/unit/test_projects_intake_attach_r8.py`, `tests/unit/test_projects_intake_attach.py` | Binds now |
 | A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
 | A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
 | The first-review share counts only whole, visible round-1 records, and never shows that a hidden one exists in a count | `tests/unit/test_agent_review_read_r8.py` | Binds now |
@@ -1937,10 +2188,12 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The scenario `factory` scores each of the five facts, and its values equal the tool inputs | `tests/unit/test_kit_conformance.py` | Binds now. A live run is advisory |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
-| SF-3b: one shared daily cap, which counts only real model calls | `test_one_cap_helper_and_no_private_copy` and `test_the_cap_counts_only_real_model_calls` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3b and SF-3d: one shared daily cap, with one unit for each check that misses the exact key, taken before the embed. Over the cap, no embed and no model call, on each day | `test_one_cap_helper_and_no_private_copy`, `test_the_cap_counts_one_unit_for_each_check`, `test_over_the_cap_the_job_queues_for_tomorrow` and `test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3d: an exact key makes no embed call and no reservation. A full cap makes no embed and no model call. An item with no reference gets no probe | `tests/unit/test_triage_verdict.py`, `test_r8_real_sf2_rows_reach_the_model` in `tests/unit/test_triage_verdict_r8.py`, `test_exact_only_runs_only_the_exact_layer` in `tests/unit/test_similar_tasks.py` | Binds now |
 | SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds now |
 | SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
 | SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |
+| SF-4d: the verdict route shows only what the read rules allow, two orgs never meet, flag off means no SQL, and no shadow, stale or ruled row | `tests/unit/test_triage_verdict_route_r8.py` | Binds now |
 | SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds now |
 | SF-3b: `TRIAGE_VERDICT_ORGS` spends credits, so `scripts/flag_flip.py` refuses an agent flip (`OWNER_ONLY_FLAGS`) | `tests/unit/test_flag_flip.py` | Binds now |
 | SF-3b: a failed enqueue never fails the capture or the edit (the savepoint) | `test_r8_a_failed_enqueue_leaves_the_capture_and_the_edit_intact` in `tests/unit/test_alignment_findings_r8.py` | Binds now |

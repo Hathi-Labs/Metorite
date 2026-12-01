@@ -194,10 +194,16 @@ export function openAppLabel(app: OwningApp): string {
   return app === "whatsapp" ? "Disconnect in API keys" : `Open in ${APP_LABEL[app]}`;
 }
 
-/** Who manages a member connection. A WhatsApp number names no app (D241.18). */
-export function managesLine(row: Pick<Connection, "owner" | "owning_app">): string {
+/**
+ * Who manages a member connection. A WhatsApp number names no app (D241.18).
+ * The owner of a number, `viewer`, reads "You" and not the own address.
+ */
+export function managesLine(row: Pick<Connection, "owner" | "owning_app">, viewer = ""): string {
   const who = row.owner || "The owner";
-  if (row.owning_app === "whatsapp") return `${who} manages this connection.`;
+  if (row.owning_app === "whatsapp") {
+    const mine = Boolean(viewer) && row.owner?.toLowerCase() === viewer.toLowerCase();
+    return mine ? "You manage this connection." : `${who} manages this connection.`;
+  }
   return `${who} manages this connection in ${APP_LABEL[row.owning_app]}.`;
 }
 
@@ -247,7 +253,7 @@ export function reconnectHref(row: Connection): string | null {
   return row.setup_href;
 }
 
-export function panelPlan(row: Connection, canManage: boolean): PanelPlan {
+export function panelPlan(row: Connection, canManage: boolean, viewer = ""): PanelPlan {
   const connect = mcpConnect(row, canManage);
   const switches = row.kind === "mcp" && mcpName(row) !== null ? (canManage ? "edit" : "view") : null;
   // MCP-C2 review (P2): the gateway refuses the key on an OAuth row, so the
@@ -266,7 +272,7 @@ export function panelPlan(row: Connection, canManage: boolean): PanelPlan {
     alwaysConfirm: switches,
     readOnlyKey: oauth ? "view" : switches,
     readOnlyKeyNote: oauth ? READ_ONLY_KEY_OAUTH_NOTE : null,
-    memberNote: row.scope === "member" ? managesLine(row) : null,
+    memberNote: row.scope === "member" ? managesLine(row, viewer) : null,
     connect,
     actsAs: actsAsLine(row),
   };
@@ -361,14 +367,27 @@ export function connectDialogCopy(
   };
 }
 
+/** IN-8e: the refusals that mean this server needs the company's own app. */
+export const OWN_APP_NEEDED = new Set(["no_registration", "registration_failed"]);
+
 const START_ERROR_TEXT: Record<string, string> = {
-  no_registration: `This server does not let ${productName()} register as a client.`,
+  no_registration:
+    `This server does not let ${productName()} register as a client. ` +
+    "It needs your company's own app.",
   pkce_unsupported: "This server does not support a safe sign-in (PKCE S256).",
   discovery_failed: `${productName()} cannot find the sign-in of this server.`,
   no_auth_server: "This server names no sign-in server.",
   issuer_mismatch: "The sign-in server of this server does not give its own name.",
   resource_mismatch: "The sign-in data of this server names another server.",
-  registration_failed: `This server refused the registration of ${productName()}.`,
+  registration_failed:
+    `This server refused the registration of ${productName()}. ` +
+    "It needs your company's own app.",
+  // IN-8e: the refusals of the admin's own client (§3.6.12).
+  bad_client: "The client ID or the secret is not valid. Use printable characters with no space.",
+  client_changed:
+    "The sign-in of this server changed, so the stored app does not apply. Check the app, " +
+    "or disconnect and connect again.",
+  client_secret_required: "This server needs the client secret of your app.",
   refused: `${productName()} cannot reach this address. Use a public https URL.`,
   insecure_endpoint: "The sign-in of this server is not on https.",
   unreachable: "The server did not answer.",
@@ -389,6 +408,84 @@ const START_ERROR_TEXT: Record<string, string> = {
 function ownText(table: Record<string, string>, code: string | null | undefined): string | null {
   if (typeof code !== "string" || !Object.prototype.hasOwnProperty.call(table, code)) return null;
   return table[code];
+}
+
+// ── IN-8e: the admin's own client (§3.6.12) ──────────────────────────────
+//
+// A server that refuses registration, such as Salesforce, takes the client
+// that the admin made there. The gateway answers the form only while
+// `MCP_OAUTH_OWN_CLIENT_ORGS` holds the org, else 404 and nothing draws.
+
+/** The form of the admin's own client, as the gateway answers it. Never a secret. */
+export interface McpOAuthClient {
+  redirectUri: string;
+  clientId: string;
+  hasSecret: boolean;
+  tokenHost: string;
+  error: string;
+}
+
+/** What the admin typed into the form. */
+export interface OwnAppInput {
+  clientId: string;
+  secret: string;
+}
+
+/** The body of the start: the three keys that the gateway reads. */
+export interface OwnClientBody {
+  client_id: string;
+  client_secret: string;
+  token_host: string;
+}
+
+/** The form from a gateway answer, or null when the answer is not one. */
+export function parseMcpOAuthClient(raw: unknown): McpOAuthClient | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.redirect_uri !== "string" || !r.redirect_uri.startsWith("https://")) return null;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  return {
+    redirectUri: r.redirect_uri,
+    clientId: text(r.client_id),
+    hasSecret: r.has_secret === true,
+    tokenHost: text(r.token_host),
+    error: text(r.error),
+  };
+}
+
+/**
+ * The body of the start, or null for a start with no body. An empty client
+ * ID sends no body: the gateway then uses the stored client, or registers.
+ * The token host is the one the form named, so the admin sees where the
+ * secret goes before it goes there.
+ */
+export function ownClientBody(form: McpOAuthClient | null, input: OwnAppInput): OwnClientBody | null {
+  const clientId = input.clientId.trim();
+  // Review of #3216: with no token host the form's discovery failed, and the
+  // gateway would answer `client_changed`. So send no body: the start then
+  // names the real fault of discovery.
+  if (!form || !clientId || !form.tokenHost) return null;
+  return { client_id: clientId, client_secret: input.secret.trim(), token_host: form.tokenHost };
+}
+
+/** The words of the "Use your own app" section of the Connect dialog. */
+export function ownAppCopy(form: McpOAuthClient): {
+  label: string;
+  intro: string;
+  secretPlaceholder: string;
+  goesTo: string;
+} {
+  return {
+    label: "Use your own app",
+    intro:
+      `Some servers, such as Salesforce, do not let ${productName()} register. ` +
+      "Make an app at the provider, give it this redirect URI, then enter its client ID and secret here.",
+    secretPlaceholder: form.hasSecret ? "Stored. Leave empty to keep it." : "Client secret",
+    goesTo: form.tokenHost
+      ? `The secret goes only to ${form.tokenHost}.`
+      : `${productName()} cannot find the sign-in of this server now, so it does not send your app. ` +
+        "Check the server URL, then try again.",
+  };
 }
 
 /** A line for a refused start. An unknown code still gets a sentence. */
@@ -804,10 +901,11 @@ export function refusalText(body: unknown, status: number): string {
 export function disconnectFailure(
   err: { code?: string; setupHref?: string; message?: string } | null,
   row: Pick<Connection, "owner" | "owning_app" | "setup_href">,
+  viewer = "",
 ): { title: string; href: string | null } {
   if (err?.code === "member_connection") {
     return {
-      title: managesLine(row),
+      title: managesLine(row, viewer),
       href: err.setupHref || row.setup_href,
     };
   }
@@ -829,8 +927,12 @@ const TEST_TEXT: Record<string, string> = {
   url_refused: `${productName()} cannot reach this address. Use a public https URL.`,
   timeout: "The server did not answer in time.",
   connect_failed: `${productName()} cannot connect to the server.`,
-  unauthorized: "The server refused the stored header.",
+  unauthorized: "The server refused the stored header or sign-in.",
   server_error: "The server returned an error.",
+  // Task 4625: the Test is a real MCP handshake.
+  not_mcp: "The address answered, but not as an MCP server. Check the URL.",
+  too_large: "The server's answer is too large to read.",
+  redirect: "The server redirects. Use its final URL.",
   no_url: "This server has no URL.",
   stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
@@ -838,8 +940,11 @@ const TEST_TEXT: Record<string, string> = {
 };
 
 /** The toast line of an MCP test. A code never reaches the screen. */
-export function testMessage(r: { ok: boolean; error: string | null }): string {
-  if (r.ok) return "The server answered.";
+export function testMessage(r: { ok: boolean; error: string | null; tools?: number | null }): string {
+  if (r.ok) {
+    if (typeof r.tools !== "number") return "The server answered.";
+    return `The server answered with ${r.tools} tool${r.tools === 1 ? "" : "s"}.`;
+  }
   return TEST_TEXT[r.error ?? ""] ?? "The test failed.";
 }
 

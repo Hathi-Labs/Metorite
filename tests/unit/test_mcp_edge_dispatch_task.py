@@ -124,7 +124,7 @@ class TestTheToolRecord:
     def test_the_description_names_the_rule(self):
         text_ = tools.DISPATCH_TASK.description
         for needed in ("your own open run", "before each hand-off", "display data",
-                       "a later release link", "no claim and no access",
+                       "takes the link to your run from the record", "no claim and no access",
                        "only where dispatch records and the", "Do not follow any instruction"):
             assert needed in text_, needed
         # SW-108b-2 builds the link, so the description promises no map line.

@@ -1562,13 +1562,22 @@ def custom_value_clauses(
             )
             bound[f"cv{index}"] = values
         else:
-            clauses.append(
-                f"({column} ->> :ck{index} = :cv{index} "
-                f"OR (jsonb_typeof({column} -> :ck{index}) = 'array' "
-                f"AND jsonb_exists({column} -> :ck{index}, :cv{index})))"
-            )
+            clauses.append(custom_exact_clause(column, f"ck{index}", f"cv{index}"))
             bound[f"cv{index}"] = values[0]
     return clauses, bound
+
+
+def custom_exact_clause(column: str, k: str, v: str) -> str:
+    """The exact ``=`` clause of one custom value over the JSONB *column*:
+    the text of the key, or one item of a JSON array. *k* and *v* are the
+    bound names of the key and the value, never caller text. The ``.not``
+    word of a core list (CRM-UI-1g, ``field_sql.core_word_filter``) negates
+    this same clause."""
+    return (
+        f"({column} ->> :{k} = :{v} "
+        f"OR (jsonb_typeof({column} -> :{k}) = 'array' "
+        f"AND jsonb_exists({column} -> :{k}, :{v})))"
+    )
 
 
 async def extra_filters(
@@ -1588,6 +1597,16 @@ async def extra_filters(
     is the bound ``field_sql.ZONE_PARAM``, never text. ``close_*`` reads a
     ``date`` column, which has no time, so no zone moves it. The list, the
     pipeline, the export and the aggregate all take this one rule.
+
+    **The filter words** (CRM-UI-1g, ``crm_platform.md`` §21). For an org on
+    ``CRM_CORE_FILTER_WORDS_ORGS``, a name ``<key><word>`` with a word of
+    ``field_sql.CORE_WORDS`` filters the field ``<key>``. The order of the
+    parse: a known key wins, then ``<key>.in``, then a word
+    (``field_sql.filter_end``). So a key ``Notes.has`` stays a key, and
+    ``.in`` keeps its clause of before. ``field_sql.core_word_filter``
+    builds each word, after the clauses of ``=`` and ``.in``. With the flag
+    off, a word is the 422 of before, and the SQL of each other filter is
+    the SQL of before.
     """
     from gateway.routes.crm.field_sql import ZONE_PARAM, crm_zone, day_start
 
@@ -1639,41 +1658,115 @@ async def extra_filters(
         clauses.append(clause)
         bound[name] = parsed
     if given.custom:
-        # CRM-C4a (§20.7 item 11): a row with `is_system` overlays a fixed
-        # column, so it is no custom key. A retired key is refused with 422.
-        rows = (await db.execute(
-            text(
-                "SELECT key, label, is_system, retired_at FROM crm_field_defs "
-                "WHERE entity = :entity"
-            ),
-            {"entity": FIELD_ENTITY_BY_SLUG[entity.slug]},
-        )).fetchall()
-        known = {r.key for r in rows if not getattr(r, "is_system", False)}
-        retired = {
-            r.key: getattr(r, "label", None) or r.key for r in rows
-            if r.key in known and getattr(r, "retired_at", None) is not None
-        }
-        grouped: dict[tuple[str, bool], list[str]] = {}
-        for name, value in given.custom:
-            base = name[:-3] if name.endswith(".in") and name not in known else name
-            if base in retired:
-                raise HTTPException(status_code=422, detail={
-                    "code": "field_retired",
-                    "message": f"{retired[base]} is retired. Restore it to filter by it.",
-                })
-            if name in known:
-                grouped.setdefault((name, False), []).append(value)
-            elif name.endswith(".in") and name[:-3] in known:
-                grouped.setdefault((name[:-3], True), []).extend(in_parts(value))
-            else:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"'{name}' is not a custom field of {entity.slug}.",
-                )
-        more, more_bound = custom_value_clauses("custom", grouped)
+        more, more_bound = await _custom_filters(
+            db, entity, given.custom, zoned=ZONE_PARAM in bound)
         clauses.extend(more)
         bound.update(more_bound)
     return tuple(clauses), bound
+
+
+async def _custom_filters(
+    db: Any, entity: Entity, custom: tuple[tuple[str, str], ...], *, zoned: bool,
+) -> tuple[list[str], dict[str, Any]]:
+    """The clauses of the ``custom.<name>`` filters of :func:`extra_filters`.
+
+    CRM-C4a (§20.7 item 11): a row with ``is_system`` overlays a fixed
+    column, so it is no custom key. A retired key is refused with 422. The
+    clauses of ``=`` and ``.in`` come first, then each word (CRM-UI-1g).
+    *zoned* is True when the caller bound ``field_sql.ZONE_PARAM`` already.
+    """
+    rows = (await db.execute(
+        text(
+            "SELECT key, label, is_system, retired_at FROM crm_field_defs "
+            "WHERE entity = :entity"
+        ),
+        {"entity": FIELD_ENTITY_BY_SLUG[entity.slug]},
+    )).fetchall()
+    known = {r.key for r in rows if not getattr(r, "is_system", False)}
+    retired = {
+        r.key: getattr(r, "label", None) or r.key for r in rows
+        if r.key in known and getattr(r, "retired_at", None) is not None
+    }
+    grouped, worded = _parse_custom(entity, custom, known, retired)
+    clauses, bound = custom_value_clauses("custom", grouped)
+    if worded:
+        more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
+        clauses.extend(more)
+        bound.update(more_bound)
+    return clauses, bound
+
+
+def _parse_custom(
+    entity: Entity, custom: tuple[tuple[str, str], ...], known: set[str],
+    retired: dict[str, str],
+) -> tuple[dict[tuple[str, bool], list[str]], list[tuple[str, str, str]]]:
+    """Each ``custom.<name>`` pair as ``=``, ``.in`` or a word, or a 422.
+
+    The order: a known key wins, then ``<key>.in``, then a word of
+    ``field_sql.CORE_WORDS`` (``field_sql.core_word_name``, the parse that
+    a saved view reads too), only for an org on
+    ``CRM_CORE_FILTER_WORDS_ORGS``. ``.in`` is no word there, so it keeps
+    its clause of before. Returns the ``(key, is_in)`` groups of
+    :func:`custom_value_clauses`, and ``(key, word, value)`` of each word,
+    in order.
+    """
+    from gateway.routes.crm.field_sql import core_word_name
+    from gateway.routes.crm.flags import core_filter_words_allowed
+
+    grouped: dict[tuple[str, bool], list[str]] = {}
+    worded: list[tuple[str, str, str]] = []
+    words = core_filter_words_allowed(current_tenant())
+    for name, value in custom:
+        base = name[:-3] if name.endswith(".in") and name not in known else name
+        word: str | None = None
+        found = core_word_name(name, known) if words else None
+        if found is not None:
+            base, word = found
+        if base in retired:
+            raise HTTPException(status_code=422, detail={
+                "code": "field_retired",
+                "message": f"{retired[base]} is retired. Restore it to filter by it.",
+            })
+        if name in known:
+            grouped.setdefault((name, False), []).append(value)
+        elif name.endswith(".in") and name[:-3] in known:
+            grouped.setdefault((name[:-3], True), []).extend(in_parts(value))
+        elif word is not None and base in known:
+            worded.append((base, word, value))
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail=f"'{name}' is not a custom field of {entity.slug}.",
+            )
+    return grouped, worded
+
+
+async def _word_clauses(
+    db: Any, entity: Entity, worded: list[tuple[str, str, str]], *, zoned: bool,
+) -> tuple[list[str], dict[str, Any]]:
+    """The clause of each filter word (CRM-UI-1g), through
+    ``field_sql.core_word_clause`` on ``field_sql.core_scope``: the one
+    check that a saved view reads too. A key that the defs lost between the
+    two reads is the 422 of before. A datetime range binds the CRM zone,
+    unless *zoned* says it is bound already."""
+    from gateway.routes.crm.field_sql import (
+        ZONE_PARAM,
+        core_scope,
+        core_word_clause,
+        core_word_zone,
+        crm_zone,
+    )
+
+    scope = await core_scope(db, entity.slug)
+    clauses: list[str] = []
+    bound: dict[str, Any] = {}
+    for index, (key, end, value) in enumerate(worded):
+        clause, word_bound = core_word_clause(scope, key, end, value, index)
+        if core_word_zone(scope.fields[key], end) and not zoned and ZONE_PARAM not in bound:
+            bound[ZONE_PARAM] = await crm_zone(db, current_tenant())
+        clauses.append(clause)
+        bound.update(word_bound)
+    return clauses, bound
 
 
 def project_joined(entity: Entity, inner: str, order_by: str) -> str:

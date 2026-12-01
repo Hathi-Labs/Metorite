@@ -126,3 +126,32 @@ export function writeMinimap(email: string, on: boolean, store?: Store): void {
     // A full or a blocked store: the choice lasts for this page only.
   }
 }
+
+/* ── AMR-18: the dismiss of the one suggestion ──────────────────────────── */
+
+/**
+ * A key of its own for each member and each project. It holds one value: the
+ * `${kind}:${subject}` of the last dismissed advice.
+ */
+export const adviceDismissKey = (email: string, projectId: string): string =>
+  `metorite.agents-map-advice:${email.trim().toLowerCase()}:${projectId}`;
+
+/** The value that a dismiss keeps. A new kind or a new subject gives a new value, so it draws again. */
+export const adviceDismissValue = (advice: { kind: string; subject: string }): string => `${advice.kind}:${advice.subject}`;
+
+/** The dismissed value of one member in one project, or null. A blocked store gives null. */
+export function readAdviceDismiss(email: string, projectId: string, store?: Store): string | null {
+  try {
+    return storeOf(store)?.getItem(adviceDismissKey(email, projectId)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeAdviceDismiss(email: string, projectId: string, value: string, store?: Store): void {
+  try {
+    storeOf(store)?.setItem(adviceDismissKey(email, projectId), value);
+  } catch {
+    // A full or a blocked store: the dismiss lasts for this page only.
+  }
+}

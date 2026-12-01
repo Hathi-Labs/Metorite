@@ -339,7 +339,7 @@ async def test_the_view_list_reads_one_list_and_names_the_status(monkeypatch) ->
     assert "«Big pumps» · yours, private · list" in out
     assert "search: «pump»; status: «Negotiation»" in out
     assert "custom fields: «region» is «South»" in out
-    assert "retired fields: «old_key»" in out
+    assert "filters that the CRM cannot apply now: «old_key»" in out
     assert _STAGE_ID not in out
 
 
@@ -411,15 +411,16 @@ async def test_a_view_change_keeps_each_filter_that_it_does_not_name(monkeypatch
 
 
 async def test_a_view_change_with_retired_filters_refuses(monkeypatch) -> None:
-    """The read drops a filter of a retired field, so a PATCH of the filters
-    from that read would drop it from the stored view too."""
+    """The read drops a filter that the CRM cannot apply now (a retired
+    field, or a word of CRM-UI-1g), so a PATCH of the filters from that read
+    would drop it from the stored view too."""
     cards = approve(monkeypatch)
     state = _State()
     state.views[0]["skipped_filters"] = ["old_key"]
     calls = _gateway(monkeypatch, state)
     out = await _M.crm_edit_view("change", "deals", "Big pumps", search="")
     assert cards == [] and writes(calls) == []
-    assert "retired fields" in out
+    assert "filters that the CRM cannot apply now" in out
 
 
 async def test_a_view_change_after_the_card_writes_nothing(monkeypatch) -> None:
