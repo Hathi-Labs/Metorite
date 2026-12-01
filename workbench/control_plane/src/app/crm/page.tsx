@@ -24,7 +24,7 @@
 import Icon from "@/components/Icon";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppTopBar } from "@/components/AppTopBar";
+import { AppTopBar, railLabel } from "@/components/AppTopBar";
 import { useMobileDrawer } from "@/components/AppShell";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
@@ -616,6 +616,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     writeBoardRail(memberScope, next);
     setPickedBoardRail({ scope: memberScope, open: next });
   };
+  // A rail row can lead to the Deals board, where the rail folds under it.
+  // The focus then goes to the toggle that opens the rail again.
+  const focusInRail = useRef(false);
+  useEffect(() => {
+    if (railOpen || !focusInRail.current) return;
+    focusInRail.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const label = railLabel({ open: false, noun: "the views" });
+    document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus();
+  }, [railOpen]);
   const mayCreate = canCreate(ctx.mode);
 
   /** A board drop, or the status pill in the sheet. Same request either way. */
@@ -945,6 +955,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         {!isMobile && railOpen ? (
           <nav
             aria-label="CRM views"
+            onFocus={() => {
+              focusInRail.current = true;
+            }}
+            onBlur={(e) => {
+              // A rail that folds gives no next target, so the mark stays.
+              if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+                focusInRail.current = false;
+              }
+            }}
             className={`w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2 ${railClass(rail.settled)}`}
           >
             <CrmRail
