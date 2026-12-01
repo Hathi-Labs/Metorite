@@ -1416,6 +1416,10 @@ class Tool:
     #: :attr:`box`, its scope is a plain read scope, and a runner token never
     #: covers it (:func:`_covered`).
     box_read: bool = False
+    #: SW-108b-1. True for ``dispatch_task``. It shows only for an
+    #: organization of ``agent_oauth.dispatch_record_allowed``
+    #: (:func:`offered`), and the gateway route reads the same flag.
+    dispatch_record: bool = False
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -11938,6 +11942,10 @@ _ASK_INPUT: dict[str, Any] = {
         "external_link": _LINK_INPUT,
         "attachment_ids": _ATTACHMENT_IDS_INPUT,
         "idempotency_key": _KEY_INPUT,
+        "agent_label": _LABEL_INPUT,
+        "host": _HOST_INPUT,
+        "model": _MODEL_INPUT,
+        "host_kind": _HOST_KIND_INPUT,
         "for": {
             "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
             "description": (
@@ -12005,8 +12013,11 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
                                [str(i).lower() for i in args[IMAGES_INPUT]])
+    # Task 4594: the start carries the label and the place. Never ``role``.
+    place = {k: v for k, v in _place_body(args).items() if k != "role"}
     created, run = await _start(ctx, str(args["task_id"]), key,
-                                _str_or_none(args.get("external_link")))
+                                _str_or_none(args.get("external_link")),
+                                _str_or_none(args.get("agent_label")), place)
     run_id = _id(run.get("id"))
     if run_id is None:
         raise ToolError(TEXT_BUSY)
@@ -12054,6 +12065,7 @@ ASK_ON_TASK = Tool(
         " session, a later session must ask again, unless the run is yours."
         " The my_work text holds the rule."
         " Send external_link, an https link to your session, when you have one."
+        " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once. When the decision belongs to another"
         " person, such as the owner for a merge approval, a flip or money, or a"
@@ -12069,7 +12081,8 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for"},
+            ASK_FOR_INPUT: "for", "agent_label": "agent_label", "host": "host",
+            "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
     method="POST",
@@ -13266,6 +13279,126 @@ REPORT_JOB = Tool(
     method="POST",
     annotations=dict(WRITE_ANNOTATIONS),
     runs=True,
+)
+
+
+# ── dispatch_task (WS-MCP SW-108b-1, agent_coordination.md §3.12.10) ────────
+
+#: SW-108b-1. The dispatch records of one run. Each call writes one record:
+#: a task that the orchestrator gives out from its own open run.
+RUN_DISPATCHES_ROUTE = "/projects/agent-runs/{run_id}/dispatches"
+#: The body keys of the POST, and no other (agent edge rule 18). The run id
+#: goes in the path.
+DISPATCH_BODY_KEYS: tuple[str, ...] = ("task_id", "agent_label")
+#: The keys of one dispatch record, as the edge shows it.
+DISPATCH_ROW_KEYS: tuple[str, ...] = ("id", "task_id", "run_id", "agent_label",
+                                      "created_at")
+#: The one text of every gateway 404 of the route: an unknown or hidden run,
+#: a run that is not a task run, an unknown or hidden task, and the map flag
+#: that is off. So the agent cannot tell them apart.
+TEXT_DISPATCH_NOT_FOUND = (
+    "No open run of yours has that run_id, or you cannot see that task, or"
+    " dispatch records are off for this organization. Send the run_id of"
+    " your own open run and the id of a task that you can see.")
+#: The fixed text of each coded refusal of the gateway, by its code. The edge
+#: never shows the gateway's message.
+TEXT_DISPATCH_NOT_OWN = (
+    "That run is not your own run. Record a dispatch only from the open run"
+    " of this session.")
+TEXT_DISPATCH_NOT_OPEN = (
+    "That run ended or stops. Record a dispatch only from an open run of this"
+    " session.")
+#: The text of a call while ``agent_dispatch_record_orgs`` leaves out the
+#: organization. The edge sends no request then.
+TEXT_DISPATCH_RECORD_OFF = "Dispatch records are turned off in this organization."
+DISPATCH_RECORD_TEXTS: Mapping[str, str] = {
+    agent_oauth.RUN_DISPATCH_NOT_OWN: TEXT_DISPATCH_NOT_OWN,
+    agent_oauth.RUN_DISPATCH_NOT_OPEN: TEXT_DISPATCH_NOT_OPEN,
+}
+
+_DISPATCH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {**_RUN_ID_INPUT,
+                   "description": "Your own open run, which gives the task out. The"
+                                  " run_id from claim_task or start_agent_run."},
+        "task_id": {**_TASK_INPUT,
+                    "description": "The task that you give out to a lane."},
+        "agent_label": {**_LABEL_INPUT, "description": (
+            "The session name of the lane that takes the task, when you know"
+            " it. It is display data only, and it grants nothing.")},
+    },
+    "required": ["run_id", "task_id"],
+    "additionalProperties": False,
+}
+
+_DISPATCH_ROW_SCHEMA = _object({
+    "id": {"type": "string"}, "task_id": {"type": "string"}, "run_id": {"type": "string"},
+    "agent_label": _UNTRUSTED_OR_NULL, "created_at": _NULLABLE_STRING,
+})
+_DISPATCH_OUTPUT: dict[str, Any] = _object({
+    "dispatch": {"anyOf": [_DISPATCH_ROW_SCHEMA, {"type": "null"}]},
+})
+
+
+def dispatch_row(raw: Any) -> dict[str, Any] | None:
+    """The pinned keys of one dispatch record, or ``None``. The three ids
+    leave only in the shape of an id. The label is text that an agent wrote,
+    so it leaves as ``untrusted_text``."""
+    if not isinstance(raw, dict):
+        return None
+    ids = [_id(raw.get(key)) for key in ("id", "task_id", "run_id")]
+    if None in ids:
+        return None
+    label = raw.get("agent_label")
+    return {
+        "id": ids[0], "task_id": ids[1], "run_id": ids[2],
+        "agent_label": untrusted(label) if isinstance(label, str) else None,
+        "created_at": _str_or_none(raw.get("created_at")),
+    }
+
+
+async def _dispatch_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """POST one dispatch record (SW-108b-1). The body holds the keys of
+    :data:`DISPATCH_BODY_KEYS` only. The gateway takes the member, the
+    connection, the session and the organization from the signed context.
+    Each refusal maps to a fixed text."""
+    _refuse_nul(args, ("agent_label",))
+    payload: dict[str, Any] = {"task_id": str(args["task_id"])}
+    if args.get("agent_label") is not None:
+        payload["agent_label"] = str(args["agent_label"])
+    _, body = await _write(
+        ctx, "POST", RUN_DISPATCHES_ROUTE, TEXT_DISPATCH_NOT_FOUND,
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
+        coded=DISPATCH_RECORD_TEXTS, coded_statuses=(403, 409))
+    found = body if isinstance(body, dict) else {}
+    return {"dispatch": dispatch_row(found.get("dispatch"))}
+
+
+DISPATCH_TASK = Tool(
+    name="dispatch_task",
+    title="Record a dispatch",
+    description=(
+        "Record that you give a task out to a lane, from your own open run."
+        " Call it before each hand-off. The record lets a later release link"
+        " the lane to your run when the lane does not send dispatched_by. Send"
+        " the session name of the lane as agent_label when you know it. The run must be your own open run of this session, and"
+        " you must see the task. A record is display data: it holds no task,"
+        " no claim and no access. It works only where dispatch records and the"
+        " agent map are on for the organization, and elsewhere it answers not"
+        " found." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_WRITE,
+    input_schema=_DISPATCH_INPUT,
+    output_schema=_DISPATCH_OUTPUT,
+    route=RUN_DISPATCHES_ROUTE,
+    params={"run_id": "run_id", "task_id": "task_id", "agent_label": "agent_label"},
+    not_found=TEXT_DISPATCH_NOT_FOUND,
+    run=_dispatch_task,
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    runs=True,
+    dispatch_record=True,
 )
 
 
@@ -14731,6 +14864,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     REPORT_SUBAGENT,
     # WS-MCP SW-116: a lane hook reports an external job. On the runs flag too.
     REPORT_JOB,
+    # WS-MCP SW-108b-1: an orchestrator records a task that it gives out.
+    # On the runs flag, and only for an org of AGENT_DISPATCH_RECORD_ORGS.
+    DISPATCH_TASK,
     DELETE_TASK,
     # WS-MCP SW-77a: the heartbeat of a box. It shows only to a box token with
     # box:runner, and only for an organization of AGENT_BOX_HEALTH_ORGS.
@@ -14743,6 +14879,30 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # EA-3c-5: shows only on a 2026-07-28 request with both flags on.
     OPEN_SESSION,
 )}
+
+
+def _off_text(tool: Tool, organization_id: object) -> str:
+    """The fixed text of a call of a tool that :func:`offered` refuses, in
+    the order of its flags. The writes flag is the last reason."""
+    if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
+        return TEXT_PLAYBOOK_OFF
+    if tool.resources and not agent_oauth.resources_allowed(organization_id):
+        return TEXT_CONTEXT_OFF
+    if tool.images and not agent_oauth.image_upload_allowed(organization_id):
+        return TEXT_IMAGES_OFF
+    if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
+        return TEXT_MARKS_OFF
+    if tool.door and not agent_oauth.door_apps():
+        return TEXT_APPS_OFF
+    if tool.runs and not agent_oauth.runs_enabled():
+        return TEXT_RUNS_OFF
+    if tool.checks and not agent_oauth.task_checks_enabled():
+        return TEXT_CHECKS_OFF
+    if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
+        return TEXT_BOX_HEALTH_OFF
+    if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
+        return TEXT_DISPATCH_RECORD_OFF
+    return TEXT_WRITES_OFF
 
 
 def offered(tool: Tool, organization_id: object = None) -> bool:
@@ -14758,7 +14918,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     only for an organization that ``agent_resources_orgs`` names (EA-5).
     ``report_box_health`` only for an organization that
     ``agent_box_health_orgs`` names (SW-77a), and ``list_agent_machines``
-    too (SW-77b)."""
+    too (SW-77b). ``dispatch_task`` only for an organization that
+    ``agent_dispatch_record_orgs`` names (SW-108b-1)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -14770,6 +14931,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
         return False
     if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
+        return False
+    if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -14872,27 +15035,7 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
     if tool.session_handle and not ctx.handles:
         return error_result(TEXT_SESSIONS_OFF)
     if not offered(tool, ctx.caller.lookup.organization_id):
-        if tool.playbook and not agent_oauth.playbook_allowed(ctx.caller.lookup.organization_id):
-            return error_result(TEXT_PLAYBOOK_OFF)
-        if tool.resources and not agent_oauth.resources_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_CONTEXT_OFF)
-        if tool.images and not agent_oauth.image_upload_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_IMAGES_OFF)
-        if tool.marks and not agent_oauth.sequence_marks_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_MARKS_OFF)
-        if tool.door and not agent_oauth.door_apps():
-            return error_result(TEXT_APPS_OFF)
-        if tool.runs and not agent_oauth.runs_enabled():
-            return error_result(TEXT_RUNS_OFF)
-        if tool.checks and not agent_oauth.task_checks_enabled():
-            return error_result(TEXT_CHECKS_OFF)
-        if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_BOX_HEALTH_OFF)
-        return error_result(TEXT_WRITES_OFF)
+        return error_result(_off_text(tool, ctx.caller.lookup.organization_id))
     if not tool.box and agent_oauth.box_scopes_in(ctx.caller.scopes):
         # SW-77a: a runner token reaches the box tools only. No request.
         return error_result(TEXT_BOX_RUNNER_ONLY)
@@ -15024,6 +15167,10 @@ __all__ = [
     "DELETE_COMMENT",
     "DELETE_TASK",
     "DESCRIBE_APP",
+    "DISPATCH_BODY_KEYS",
+    "DISPATCH_RECORD_TEXTS",
+    "DISPATCH_ROW_KEYS",
+    "DISPATCH_TASK",
     "DOOR_APPS_ROUTE",
     "DOOR_APP_ROUTE",
     "DOOR_LIMIT_ARG",
@@ -15177,6 +15324,7 @@ __all__ = [
     "RESERVE_ROUTE",
     "RUN_ACTIVITY_KEYS",
     "RUN_CHILDREN_ROUTE",
+    "RUN_DISPATCHES_ROUTE",
     "RUN_JOBS_ROUTE",
     "RUN_KEYS",
     "RUN_STATES",

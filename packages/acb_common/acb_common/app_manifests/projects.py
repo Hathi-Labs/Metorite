@@ -258,6 +258,11 @@ _JOB_REPORT = (
     "signed agent reports an external job under its run, through its hook. "
     "MCP_ROUTES stays its allowlist."
 )
+_DISPATCH_RECORD = (
+    "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
+    "signed agent records a task that it gives out from its own open run. "
+    "MCP_ROUTES stays its allowlist."
+)
 _STAGE_TIMES = (
     "The stage entry times of a project scope feed the flow figures of the Agents "
     "map (SF-9, AMR-14). No door tool reads them yet."
@@ -663,6 +668,8 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
+        Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X",
+              reason=_DISPATCH_RECORD),
         Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
               reason=_SESSION_RELEASE),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),
@@ -691,6 +698,8 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B", off_door=LATER),
+        Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B",
+              off_door=LATER),
         Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/notifications/read", "mark_notifications_read", "B",
               off_door=LATER),

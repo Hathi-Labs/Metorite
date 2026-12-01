@@ -9,7 +9,8 @@ No database here. The R8 half, on a real Postgres, is
 ``tests/unit/test_alignment_findings_r8.py``. This file proves the rules
 that need no SQL: the gate reads no database, the dedupe key, SF-2 missing
 writes no row and makes no model call, a ``None`` verdict writes no row, the
-cap counts only real model calls, the payer rule, the order of the run, and
+cap counts one unit for each check that misses the exact key (SF-3d), over
+the cap no embed and no model call, the payer rule, the order of the run, and
 the source fences of the seam.
 
 **The mutations (R7).** Each line below makes a named test go red.
@@ -18,8 +19,12 @@ the source fences of the seam.
   ``test_the_flag_off_sends_no_sql`` goes red.
 * M2. ``triage.run_job``: drop the ``find is None`` step.
   ``test_sf2_missing_writes_no_row_and_makes_no_call`` goes red.
-* M3. ``triage._capped_ask``: drop the reservation.
+* M3. ``triage._reserve``: drop the reservation.
   ``test_over_the_cap_the_job_queues_for_tomorrow`` goes red.
+* M5. ``verdict.triage_verdict``: call ``reserve`` after the embed.
+  ``test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day`` goes red.
+* M6. ``triage._capped_ask``: reserve a second unit before the call.
+  ``test_the_cap_counts_one_unit_for_each_check`` goes red.
 * M4. ``intake.capture_intake``: drop the ``enqueue_triage`` call.
   ``test_the_seam_capture_enqueues_after_the_intake_insert`` goes red.
 """
@@ -205,6 +210,7 @@ class Box:
         self.written: list[tuple[v.Verdict, str]] = []
         self.asked: list[str] = []
         self.verdict_calls: list[dict[str, Any]] = []
+        self.embeds = 0
         self.redis = FakeRedis()
         from acb_common import tenant_redis
         from acb_common.tenant_redis import TenantRedis
@@ -243,8 +249,13 @@ class Box:
             return {"answer": True}
 
         async def fake_verdict(item_: Any, **kw: Any) -> Any:
+            """The order of the real verdict: an exact hit (``model``
+            False) spends nothing. A miss reserves, then embeds, then asks."""
             self.verdict_calls.append(kw)
             if model:
+                if not await kw["reserve"]():
+                    return None
+                self.embeds += 1
                 raw = await kw["ask"](v.FEATURE, build=None, read=None)
                 if raw is None:
                     return None
@@ -334,27 +345,86 @@ def test_the_mode_shadow_writes_a_shadow_row(gate: Any, monkeypatch: Any) -> Non
     assert box.written == [(NEW, "shadow")]
 
 
-def test_the_cap_counts_only_real_model_calls(gate: Any, monkeypatch: Any) -> None:
+def test_the_cap_counts_one_unit_for_each_check(gate: Any, monkeypatch: Any) -> None:
+    """An exact hit reserves nothing. A miss reserves ONE unit for its embed
+    and its model call, in the mode ``on`` and in the mode ``shadow``. A
+    verdict of None keeps its unit: the count is never given back."""
     exact = v.Verdict(kind="duplicate_of", reason=v.EXACT_REASON, task_id=OTHER,
                       origin="exact", score=1.0)
     box = Box(monkeypatch, model=False, verdict=exact)
     box.run()
     assert box.written == [(exact, "live")] and box.redis.store == {}
-    box = Box(monkeypatch, verdict=NEW)
+    for mode in ("on", "shadow"):
+        box = Box(monkeypatch, verdict=NEW)
+        monkeypatch.setattr(triage, "mode_for", lambda f, m=mode: m)
+        box.run()
+        assert box.redis.store[box.key()] == "1" and box.asked == [v.FEATURE]
+    box = Box(monkeypatch, verdict=None)
     box.run()
-    assert box.redis.store[box.key()] == "1"
+    assert box.redis.store[box.key()] == "1" and box.written == []
 
 
 def test_over_the_cap_the_job_queues_for_tomorrow(gate: Any, monkeypatch: Any) -> None:
     box = Box(monkeypatch, verdict=NEW, used=triage.DAILY_CAP)
     box.run()
-    assert box.asked == [] and box.written == []
+    assert box.asked == [] and box.written == [] and box.embeds == 0
     (again,) = box.enqueued
     assert again["kind"] == trigger.TRIAGE_KIND and again["payload"] == {"task_id": TASK}
     assert again["dedupe_key"] == trigger.triage_dedupe_key(TASK, ITEM.digest)
     assert again["run_at"] == daily_cap.next_utc_day(datetime.now(UTC))
     assert box.redis.store[box.key()] == str(triage.DAILY_CAP), "the count is given back"
     assert triage.DAILY_CAP == 300
+
+
+def _real_verdict(box: Box, monkeypatch: Any) -> list[str]:
+    """Run the REAL ``verdict.triage_verdict`` in *box*: only its reads,
+    its finder and its embed door are fakes. Returns the embed calls."""
+    from gateway.routes.projects import core
+
+    embeds: list[str] = []
+    monkeypatch.setattr(triage.v, "triage_verdict", _TRIAGE_VERDICT)
+
+    async def embed(org: Any, user: Any, words: str) -> list[float]:
+        embeds.append(words)
+        return [0.5]
+
+    async def resolve(db: Any, member: str) -> Any:
+        return SimpleNamespace(email=member, params={})
+
+    async def none(*a: Any, **k: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(v, "default_query_vector", lambda: embed)
+    monkeypatch.setattr(core, "resolve_visibility_for", resolve)
+    monkeypatch.setattr(v, "visible_candidates", none)
+    monkeypatch.setattr(v, "visible_projects", lambda *a, **k: _empty_dict())
+    monkeypatch.setattr(v, "visible_open_epics", none)
+    monkeypatch.setattr(triage, "finder", lambda: none)
+    return embeds
+
+
+async def _empty_dict() -> dict[str, str]:
+    return {}
+
+
+_TRIAGE_VERDICT = v.triage_verdict
+
+
+def test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day(
+        gate: Any, monkeypatch: Any) -> None:
+    """The real verdict, over the cap: no embed and no model call. The job
+    queues itself for tomorrow. Tomorrow, still over, it spends nothing again."""
+    box = Box(monkeypatch, verdict=NEW, used=triage.DAILY_CAP)
+    embeds = _real_verdict(box, monkeypatch)
+    for day in (1, 2):
+        box.run()
+        assert embeds == [] and box.asked == [] and box.written == []
+        assert len(box.enqueued) == day
+        assert box.redis.store[box.key()] == str(triage.DAILY_CAP)
+    box.redis.store[box.key()] = "0"
+    box.run()
+    assert len(embeds) == 1 and box.asked == [v.FEATURE]
+    assert box.redis.store[box.key()] == "1"
 
 
 def test_a_bad_payload_gives_up(gate: Any, monkeypatch: Any) -> None:
@@ -414,7 +484,7 @@ def test_one_cap_helper_and_no_private_copy() -> None:
 
     src = inspect.getsource(note_labels.reserve_request)
     assert "daily_cap.reserve" in src and "incr" not in src
-    assert "daily_cap.reserve" in inspect.getsource(triage._capped_ask)
+    assert "daily_cap.reserve" in inspect.getsource(triage._reserve)
     assert ".incr(" not in inspect.getsource(triage)
 
 
@@ -442,7 +512,9 @@ def test_the_job_registers_detached_idempotent_own_rows(gate: Any) -> None:
 
 
 def test_the_seam_capture_enqueues_after_the_intake_insert() -> None:
-    src = inspect.getsource(intake.capture_intake)
+    # SF-7 (task 4314): the route and the GitHub path share one capture core.
+    assert "await capture_task_in(" in inspect.getsource(intake.capture_intake)
+    src = inspect.getsource(intake.capture_task_in)
     wrapper = src.index('insert_row(db, "pm_intake"')
     call = src.index("await enqueue_triage(")
     assert wrapper < call, "the job is queued after the wrapper exists"

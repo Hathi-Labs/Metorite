@@ -367,14 +367,27 @@ export function connectDialogCopy(
   };
 }
 
+/** IN-8e: the refusals that mean this server needs the company's own app. */
+export const OWN_APP_NEEDED = new Set(["no_registration", "registration_failed"]);
+
 const START_ERROR_TEXT: Record<string, string> = {
-  no_registration: `This server does not let ${productName()} register as a client.`,
+  no_registration:
+    `This server does not let ${productName()} register as a client. ` +
+    "It needs your company's own app.",
   pkce_unsupported: "This server does not support a safe sign-in (PKCE S256).",
   discovery_failed: `${productName()} cannot find the sign-in of this server.`,
   no_auth_server: "This server names no sign-in server.",
   issuer_mismatch: "The sign-in server of this server does not give its own name.",
   resource_mismatch: "The sign-in data of this server names another server.",
-  registration_failed: `This server refused the registration of ${productName()}.`,
+  registration_failed:
+    `This server refused the registration of ${productName()}. ` +
+    "It needs your company's own app.",
+  // IN-8e: the refusals of the admin's own client (§3.6.12).
+  bad_client: "The client ID or the secret is not valid. Use printable characters with no space.",
+  client_changed:
+    "The sign-in of this server changed, so the stored app does not apply. Check the app, " +
+    "or disconnect and connect again.",
+  client_secret_required: "This server needs the client secret of your app.",
   refused: `${productName()} cannot reach this address. Use a public https URL.`,
   insecure_endpoint: "The sign-in of this server is not on https.",
   unreachable: "The server did not answer.",
@@ -395,6 +408,84 @@ const START_ERROR_TEXT: Record<string, string> = {
 function ownText(table: Record<string, string>, code: string | null | undefined): string | null {
   if (typeof code !== "string" || !Object.prototype.hasOwnProperty.call(table, code)) return null;
   return table[code];
+}
+
+// ── IN-8e: the admin's own client (§3.6.12) ──────────────────────────────
+//
+// A server that refuses registration, such as Salesforce, takes the client
+// that the admin made there. The gateway answers the form only while
+// `MCP_OAUTH_OWN_CLIENT_ORGS` holds the org, else 404 and nothing draws.
+
+/** The form of the admin's own client, as the gateway answers it. Never a secret. */
+export interface McpOAuthClient {
+  redirectUri: string;
+  clientId: string;
+  hasSecret: boolean;
+  tokenHost: string;
+  error: string;
+}
+
+/** What the admin typed into the form. */
+export interface OwnAppInput {
+  clientId: string;
+  secret: string;
+}
+
+/** The body of the start: the three keys that the gateway reads. */
+export interface OwnClientBody {
+  client_id: string;
+  client_secret: string;
+  token_host: string;
+}
+
+/** The form from a gateway answer, or null when the answer is not one. */
+export function parseMcpOAuthClient(raw: unknown): McpOAuthClient | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.redirect_uri !== "string" || !r.redirect_uri.startsWith("https://")) return null;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  return {
+    redirectUri: r.redirect_uri,
+    clientId: text(r.client_id),
+    hasSecret: r.has_secret === true,
+    tokenHost: text(r.token_host),
+    error: text(r.error),
+  };
+}
+
+/**
+ * The body of the start, or null for a start with no body. An empty client
+ * ID sends no body: the gateway then uses the stored client, or registers.
+ * The token host is the one the form named, so the admin sees where the
+ * secret goes before it goes there.
+ */
+export function ownClientBody(form: McpOAuthClient | null, input: OwnAppInput): OwnClientBody | null {
+  const clientId = input.clientId.trim();
+  // Review of #3216: with no token host the form's discovery failed, and the
+  // gateway would answer `client_changed`. So send no body: the start then
+  // names the real fault of discovery.
+  if (!form || !clientId || !form.tokenHost) return null;
+  return { client_id: clientId, client_secret: input.secret.trim(), token_host: form.tokenHost };
+}
+
+/** The words of the "Use your own app" section of the Connect dialog. */
+export function ownAppCopy(form: McpOAuthClient): {
+  label: string;
+  intro: string;
+  secretPlaceholder: string;
+  goesTo: string;
+} {
+  return {
+    label: "Use your own app",
+    intro:
+      `Some servers, such as Salesforce, do not let ${productName()} register. ` +
+      "Make an app at the provider, give it this redirect URI, then enter its client ID and secret here.",
+    secretPlaceholder: form.hasSecret ? "Stored. Leave empty to keep it." : "Client secret",
+    goesTo: form.tokenHost
+      ? `The secret goes only to ${form.tokenHost}.`
+      : `${productName()} cannot find the sign-in of this server now, so it does not send your app. ` +
+        "Check the server URL, then try again.",
+  };
 }
 
 /** A line for a refused start. An unknown code still gets a sentence. */

@@ -1227,7 +1227,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
-                held = await _untrusted_answer_hold(tool_name, kwargs)
+                held = await _untrusted_answer_hold(tool_name, kwargs, args)
                 if held is not None:
                     return held
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
@@ -1252,7 +1252,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             # A sync tool cannot wait for a card, so it is refused. A
             # WhatsApp run waits for no card (WS-47 WAC-P4): it parks the
             # call, or runs the call that the member confirmed.
-            held = _untrusted_answer_hold_sync(tool_name, kwargs)
+            held = _untrusted_answer_hold_sync(tool_name, kwargs, args)
             if held is not None:
                 return held
         return fn(*args, **kwargs)
@@ -1265,7 +1265,8 @@ _WA_PARKED = "parked"
 _WA_TOO_LONG = "too_long"
 
 #: The most characters of the call's view on the web card: the context limit
-#: of ``ask_tools.request_confirmation``. Review P1-1.
+#: of ``ask_tools.request_confirmation``. Review P1-1. Task 2126: a view
+#: that does not fit is never cut, and the call asks no card.
 WEB_CALL_VIEW_CHARS = 4000
 
 
@@ -1275,33 +1276,84 @@ def _whatsapp_hold_text(verdict: str | None, tool_name: str) -> str | None:
     if verdict == _WA_PARKED:
         return _whatsapp_parked_text()
     if verdict == _WA_TOO_LONG:
-        from acb_skills.whatsapp_acts import EGRESS_TOO_LONG_TEXT
+        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
 
-        return EGRESS_TOO_LONG_TEXT.format(tool=tool_name)
+        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
     return None
 
 
-async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
+def _too_long_for_web_card(tool_name: str, call_kwargs: dict[str, Any]) -> bool:
+    """True when the web card cannot show this call whole (task 2126).
+
+    Owner decision of 2026-11-30: "Refuse a step that does not fit on the
+    card". Only a run that can show a card asks it, so a run with no card
+    channel keeps its own refusal. A fault reads False, and then
+    :func:`_untrusted_answer_card` fails closed on its own check."""
+    if _untrusted_answer_card_refusal() is not None:
+        return False
+    try:
+        from acb_skills.egress import egress_call_view
+
+        return egress_call_view(tool_name, call_kwargs, WEB_CALL_VIEW_CHARS) is None
+    except Exception:
+        return False
+
+
+def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | None:
+    """The refusal of a call with positional arguments, or None (task 2126, F5).
+
+    The card and the WhatsApp Confirm show the named arguments only. A call
+    that also passes a value by position would run a part that no member saw,
+    so it asks nothing and runs nothing."""
+    if not positional:
+        return None
+    from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+
+    _log.info("permission.untrusted_answer_refused", tool=tool_name,
+              outcome="positional_arguments")
+    return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+
+
+async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
+                                 positional: tuple[Any, ...] = ()) -> str | None:
     """Why an egress call after an untrusted answer does not run, or None.
 
     WS-47 WAC-P4: a WhatsApp run asks with its Confirm buttons where the web
     asks with a card. The call that the member confirmed runs (None). A
     call that now waits for the buttons answers the parked text. Every other
-    run asks the card (:func:`_untrusted_answer_card`), and a no refuses."""
+    run asks the card (:func:`_untrusted_answer_card`), and a no refuses.
+
+    Task 2126: a call that the card of its channel cannot show whole asks
+    nothing and runs nothing. It answers
+    ``egress.EGRESS_CALL_TOO_LONG_TEXT``, which holds no argument text. So
+    does a call with a positional argument (:func:`_positional_refusal`)."""
+    refused = _positional_refusal(tool_name, positional)
+    if refused is not None:
+        return refused
     verdict = _whatsapp_untrusted_answer(tool_name, call_kwargs)
     if verdict == _WA_APPROVED:
         return None
     held = _whatsapp_hold_text(verdict, tool_name)
     if held is not None:
         return held
+    if _too_long_for_web_card(tool_name, call_kwargs):
+        from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+
+        _log.info("permission.untrusted_answer_refused", tool=tool_name,
+                  outcome="view_too_long")
+        return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
     if await _untrusted_answer_card(tool_name, call_kwargs):
         return None
     return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
 
 
-def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
+def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any],
+                                positional: tuple[Any, ...] = ()) -> str | None:
     """:func:`_untrusted_answer_hold` for a sync tool, which cannot wait for
     a card: only the WhatsApp answer can let it run."""
+    refused = _positional_refusal(tool_name, positional)
+    if refused is not None:
+        return refused
     verdict = _whatsapp_untrusted_answer(tool_name, call_kwargs)
     if verdict == _WA_APPROVED:
         return None
@@ -1446,8 +1498,10 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
 
     WS-47 review P1-1: the card shows the call through
     ``egress.egress_call_view``, the one builder that WhatsApp uses too. The
-    recipients, the subject and the attachments come first and whole. A call
-    whose key fields do not fit gets no card, and so a no."""
+    recipients, the subject and the attachments come first and whole. Task
+    2126: the other arguments show whole too. A call that does not fit gets
+    no card, and so a no. :func:`_untrusted_answer_hold` checks the fit
+    first, so the model reads why."""
     refusal = _untrusted_answer_card_refusal()
     if refusal is not None:
         _log.info("permission.untrusted_answer_refused", tool=tool_name, outcome=refusal)
@@ -2286,6 +2340,56 @@ def _drop_own_tools(agents: list[Any], names: frozenset[str]) -> None:
 _BROKER_ONLY_SHELL_TOOLS: frozenset[str] = frozenset({"run_command"})
 
 
+def _register_host_shell_callables() -> None:
+    """Record the platform's host shell callables by identity (task 4375).
+
+    The injection records them too, but only after
+    :func:`_drop_own_shell_tools` runs. A record made here first lets the
+    identity match of :func:`_own_shell_refusal` see them on the first run of
+    a process. The record is idempotent.
+    """
+    from acb_skills.code_tools import code_task, run_script
+    from acb_skills.dep_tools import install_dependency
+    from acb_skills.egress import _register_platform_callable
+
+    for fn in (code_task, run_script, install_dependency):
+        _register_platform_callable(fn)
+
+
+def _own_shell_refusal(withheld: frozenset[str]) -> Callable[[Any], bool]:
+    """The test of an OWN tool that a run with *withheld* must not hold (D85).
+
+    True for a tool that carries a withheld name, whatever its identity. It
+    keeps one case: a :data:`_BROKER_ONLY_SHELL_TOOLS` tool that is the
+    platform's own callable (``egress._platform_owned``), because the broker
+    runs it. True too for a tool of ANY name whose callable is a platform host
+    shell callable (task 4375). So ``tool(install_dependency, name="add_pkg")``
+    goes. With no *withheld* name, nothing is refused. A fault refuses.
+    """
+    if not withheld:
+        return lambda _item: False
+    host = withheld - _BROKER_ONLY_SHELL_TOOLS
+    try:
+        from acb_skills.egress import _platform_owned
+    except Exception:  # no identity check means no exemption
+        def _platform_owned(item: Any, name: str) -> bool:  # type: ignore[misc]
+            return False
+    # With no record, the name test still holds.
+    with contextlib.suppress(Exception):
+        _register_host_shell_callables()
+
+    def _refused(item: Any) -> bool:
+        try:
+            name = _tool_name(item)
+            if name in withheld:
+                return not (name in _BROKER_ONLY_SHELL_TOOLS and _platform_owned(item, name))
+            return any(_platform_owned(item, n) for n in host)
+        except Exception:
+            return True
+
+    return _refused
+
+
 def _drop_own_shell_tools(
     agents: list[Any], agent_name: str | None, withheld: frozenset[str],
 ) -> None:
@@ -2295,32 +2399,18 @@ def _drop_own_shell_tools(
     ship its own tool named ``run_script``, ``code_task`` or
     ``install_dependency``. In a run that withholds the shell tools, this
     drops it whatever its identity, and logs ``executor.own_shell_tool_refused``
-    (task 3848). It walks every slot of :func:`_tool_pool_slots`, so a tuple
-    pool and the legacy Copilot ``_default_options["tools"]`` lose it too. It
-    keeps one case: a :data:`_BROKER_ONLY_SHELL_TOOLS` tool that is the
-    platform's own callable (``egress._platform_owned``), because the broker
-    runs it. So app-builder's harness keeps its ``run_command``, and an
-    agent's own ``run_command`` goes. A fault keeps nothing: it fails closed.
+    (task 3848). It drops a platform host shell callable under another name
+    too (task 4375). :func:`_own_shell_refusal` is the test. It walks every
+    slot of :func:`_tool_pool_slots`, so a tuple pool and the legacy Copilot
+    ``_default_options["tools"]`` lose it too. So app-builder's harness keeps
+    its ``run_command``, and an agent's own ``run_command`` goes. A fault
+    keeps nothing: it fails closed.
     """
     if not withheld:
         return
-    try:
-        from acb_skills.egress import _platform_owned
-    except Exception:  # no identity check means no exemption
-        def _platform_owned(item: Any, name: str) -> bool:  # type: ignore[misc]
-            return False
-
-    def _refused(item: Any) -> bool:
-        name = _tool_name(item)
-        if name not in withheld:
-            return False
-        try:
-            return not (name in _BROKER_ONLY_SHELL_TOOLS and _platform_owned(item, name))
-        except Exception:
-            return True
-
+    refused = _own_shell_refusal(withheld)
     for agent in agents:
-        for name in _filter_tool_slots(agent, _refused):
+        for name in _filter_tool_slots(agent, refused):
             _log.warning("executor.own_shell_tool_refused", agent=agent_name, tool=name)
 
 
@@ -4777,10 +4867,15 @@ def _pack_base_names(
     hold brings no pack (``skill_packs.pack_needs``)."""
     from acb_skills.skill_families import SKILL_FAMILIES
 
-    names = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
+    shell = _withheld_shell_tools(agent_name, agent_config)
+    # Task 4375: `_drop_own_shell_tools` takes these out of the own pools
+    # before the run, so they cost no place in the base.
+    refused = _own_shell_refusal(shell)
+    names = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool
+             if not refused(t)}
     gone = _facts_removed()
     names -= gone  # `_add_crm_facts_block` drops an agent's own copy too
-    withheld = (_withheld_shell_tools(agent_name, agent_config)
+    withheld = (shell
                 | _floor_opt_out(agent_name, agent_config)
                 | _whatsapp_withheld() | _image_withheld() | gone
                 # SBX-19: never in the base. It takes a place only after the

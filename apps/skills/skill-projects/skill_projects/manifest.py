@@ -126,6 +126,11 @@ _JOB_REASON = (
     "A job is an external job of an open run, such as CI or the merge queue. Only a "
     "signed agent reports one, through its hook (SW-116). The chat runs no job."
 )
+#: WS-MCP SW-108b-1.
+_DISPATCH_REASON = (
+    "A dispatch record names a task that an orchestrator gives out from its own open run. "
+    "Only a signed agent records one, through dispatch_task (SW-108b). The chat gives out no task."
+)
 #: WS-SF SF-9.
 _STAGE_TIMES_REASON = (
     "The stage entry times of a project scope feed the flow figures of the Agents map "
@@ -683,6 +688,7 @@ MANIFEST: tuple[Route, ...] = (
     # SW-116: the jobs of a run. A pair of MCP_WRITE_ROUTES, the route of
     # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
     Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", _JOB_REASON),
+    Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X", _DISPATCH_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).
@@ -725,6 +731,10 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B"),
     Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B"),
     Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B"),
+    # WS-SF SF-4 (task 4310): the Undo of an attach on the Triage rail. The
+    # app can undo it, so class B. The chat undoes it with the
+    # `undo_duplicate` action of `triage_intake`.
+    Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -1668,11 +1678,20 @@ _AGENT_OVERVIEW_REASON = (
     "such section."
 )
 
+_REVIEW_READ_REASON = (
+    "A field of the review-round read (SF-10b, shape=reviews). The chat has no "
+    "review-round tool, and software_factory.md gives the MCP tool to SF-14."
+)
+
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
+    # WS-SF SF-4 (task 4310): the attach of the Triage rail. SF-5 gives it to the chat.
+    ("POST", "/projects/intake/{task_id}/duplicate"): {
+        "attach": "The attach of a report to a known bug on the Triage rail (SF-4). SF-5 (task 4311) gives it to the chat.",
+    },
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
     ("GET", "/projects/agent-work/landing"): {
@@ -1847,6 +1866,9 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "show_quiet": _AGENT_OVERVIEW_REASON,
         "detail": _AGENT_OVERVIEW_REASON,
         "session": _AGENT_OVERVIEW_REASON,
+        "pr": _REVIEW_READ_REASON,
+        "run": _REVIEW_READ_REASON,
+        "days": _REVIEW_READ_REASON,
     },
     # WS-MCP SW-18a: the approve of agent work. No chat tool sends a field yet.
     ("POST", "/projects/tasks/{task_id}/agent-review"): {
@@ -2187,6 +2209,7 @@ UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
     "projectsApi.summary": "project_summary",
+    "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
     "projectsApi.createProject": "create_project",
     "projectsApi.patchProject": "update_project",
@@ -2345,6 +2368,7 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.decline": "triage_intake",
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
+    "intakeApi.undoDuplicate": "triage_intake",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
     "export.exportPath": "export_tasks",
 }
