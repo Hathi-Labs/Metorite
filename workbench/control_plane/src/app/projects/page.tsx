@@ -1539,7 +1539,7 @@ function ProjectsWorkspace() {
    * on, the list takes the place of the canvas, and a pick in the view switch
    * turns it off. `attentionFor` is the project the lens is on for, so a new
    * project opens on its board with no effect to reset it. `attention` holds
-   * the last answer, and the header badge and the toggle read its total.
+   * the last answer, and the one toggle reads its total (HDR-1).
    */
   const [attentionFor, setAttentionFor] = useState<string | null>(null);
   /**
