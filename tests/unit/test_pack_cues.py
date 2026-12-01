@@ -106,10 +106,10 @@ WHEN = {
     "calendar-connections": (
         "Load to sync a connected Google or Outlook calendar now, or to show or hide "
         "your tasks in it."),
-    # Task 3963: the notes pack of the same owner.
+    # Task 3963: the notes pack of the same owner. Task 4271 added the reads of one meeting.
     "notes": (
-        "Load for your meetings or a transcript, or to read or change Note Taker "
-        "settings, copilot instructions or glossary."),
+        "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
+        "or Note Taker settings, copilot instructions, glossary."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (
