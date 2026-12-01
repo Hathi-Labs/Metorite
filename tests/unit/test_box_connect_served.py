@@ -596,7 +596,7 @@ def test_a_yes_installs_claude_and_the_script_goes_on(
     assert "put ~/.local/bin on your PATH" in out
     assert out.index(_INSTALL_PROMPT) < out.index(_PROMPT), "the offer comes before the token prompt"
     assert fresh.env_file().exists()
-    assert [c["argv"] for c in fresh.calls()][0][:2] == ["mcp", "add-json"]
+    assert fresh.calls()[0]["argv"][:2] == ["mcp", "add-json"]
     assert list(fresh.tmp.iterdir()) == [], "the temp file of the installer is gone"
     (call,) = offer.curl_calls()
     assert call["argv"][-1] == "https://claude.ai/install.sh"
