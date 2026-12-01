@@ -458,6 +458,30 @@ async def test_a_hung_call_gives_up_its_turn_at_its_own_timeout(ddgs_only, monke
     assert not wsp._DDGS_LOCK.locked()
 
 
+@pytest.mark.asyncio
+async def test_a_cancelled_holder_gives_up_its_turn(ddgs_only) -> None:
+    fake = ddgs_only(_FakeDdgs(hold=0.2))
+    holder = asyncio.create_task(wsp.search("a"))
+
+    async def inside_the_call() -> None:
+        while not fake.live:
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(inside_the_call(), 5)
+    assert wsp._DDGS_LOCK.locked()
+    holder.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+    try:
+        out = await asyncio.wait_for(wsp.search("b"), 3)
+    finally:
+        # A leaked lock must fail this test only, not each later one.
+        leaked = wsp._DDGS_LOCK.locked()
+        if leaked:
+            wsp._DDGS_LOCK.release()
+    assert "https://d.example/b" in out and not leaked
+
+
 def test_the_turn_works_across_event_loops(ddgs_only) -> None:
     fake = ddgs_only(_FakeDdgs(hold=0.05))
     outs: list[str] = []
