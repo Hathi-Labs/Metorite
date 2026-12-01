@@ -744,7 +744,9 @@ by D15/D16) — read their banners before citing either.
     Each litellm entry is a request API or not, with its reason. Each function on
     the face of a request API is a verb or a named non-verb. A verb passed to
     another call, such as `asyncify(litellm.completion)`, takes its key where it is
-    passed. Fence: `tests/unit/test_llm_call_credentials.py`.
+    passed. Fence: `tests/unit/test_llm_call_credentials.py`. ADVISORY (R7), with no
+    fence: a verb in a dict or a list, a verb that a function returns, a module that
+    `importlib` loads, and a direct call into `litellm.llms` or `litellm_core_utils`.
   - **D58.3 — do NOT adopt LiteLLM Proxy as the billing or entitlement plane.** Its
     headline features — virtual keys, team budgets, spend logs, rate limits — **duplicate
     `llm_api_key`, `credit_ledger`, `usage_event`, `model_rate_card` and

@@ -73,6 +73,26 @@ Mutations this file catches (each one red):
 * m13. Pass a verb as a value to another call with no key
   (``asyncify(litellm.completion)``, ``partial(litellm.acompletion, model=m)``).
   Task 4569 (H-43d). ``TestAVerbPassedAsAValue`` holds the shapes.
+
+ADVISORY (R7): shapes that no test in this file fails on. Task 4569 left them
+open on purpose, because a static scan cannot follow them with no false
+positives:
+
+* A verb held in a dict or a list (``{"chat": litellm.acompletion}``), or a
+  verb that a function returns (``return litellm.acompletion``). The scan sees
+  a call of a verb, a name bound to a verb, and a verb passed to a call.
+* A litellm module loaded by ``importlib.import_module`` or ``__import__``.
+  The scan reads ``import`` statements only.
+* A direct call of a provider handler under ``litellm.llms``, of a
+  ``ModelInfo`` method, or of an internal helper under ``litellm_core_utils``.
+  Such a call can read the env key, and this fence does not see it. Examples:
+  ``AnthropicModelInfo().get_models()`` falls back to ``ANTHROPIC_API_KEY``,
+  and ``_execute_chat_completion_agentic_plan`` calls ``litellm.acompletion``.
+  The face nets read module-level functions only, not class methods.
+
+By design, a verb passed to ``inspect.signature`` or ``callable`` reads as an
+unkeyed call. The fix is ``partial(verb, **creds)``. If such a read is ever
+needed, add a named allowlist with its reason, in the style of a noqa.
 """
 from __future__ import annotations
 
@@ -1264,10 +1284,16 @@ _NO_REQUEST_API: dict[str, str] = {
     "timeout": "a timeout decorator. No request.",
     "utils": "about 150 helpers. Its request functions are named in _SUBMODULE_VERBS.",
     # Not walked: deep internal trees. Importing their faces loads hundreds of
-    # modules, and no caller reaches a verb through them.
+    # modules. ADVISORY (R7): see the module docstring. A direct call into
+    # ``llms`` or ``litellm_core_utils`` can read the env key, and this fence
+    # does not see it.
     "integrations": "logging and guardrail callbacks. Not walked.",
-    "litellm_core_utils": "the internal helpers of the verbs. Not walked.",
-    "llms": "the provider handlers. The verbs call them with the key of the call. Not walked.",
+    "litellm_core_utils": (
+        "the internal helpers of the verbs. ADVISORY: a direct call of a helper can "
+        "read the env key, and this fence does not see it. Not walked."),
+    "llms": (
+        "the provider handlers. ADVISORY: a direct call of a handler or a ModelInfo "
+        "method can read the env key, and this fence does not see it. Not walked."),
     "proxy": "the LiteLLM Proxy server, which D58.3 does not adopt. Not walked.",
     "proxy_auth": "the auth of the LiteLLM Proxy. Not walked.",
     "repositories": "the database repositories of the LiteLLM Proxy. Not walked.",
