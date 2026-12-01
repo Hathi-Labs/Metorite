@@ -1180,20 +1180,101 @@ async def test_a_loss_in_the_second_of_the_connect_lapses(granted, monkeypatch):
 
 
 async def test_an_old_lapse_after_a_reverify_clears_nothing(granted, meta, monkeypatch):
-    """C: a lapse older than the new claim, also one with another body."""
+    """C: a lapse clears the first claim. The org verifies again. A replay of
+    the old lapse, and an old lapse with another body, keep the new claim.
+    The lapse is 50 seconds old, so it is not in the second of the new claim
+    (the one exception of §14.3)."""
     p = granted
     _flag(monkeypatch, p.org_a)
-    waba, pa = _digits(), _digits()
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_accounts SET waba_verified_at = now() - "
+                       "interval '100 seconds' WHERE id = CAST(:a AS uuid)"), {"a": acct})
+    pa = _one(p.admin_engine, "SELECT phone_number_id FROM wa_accounts "
+              "WHERE id = CAST(:a AS uuid)", a=acct).phone_number_id
     meta["numbers"][waba] = [pa]
-    out = await _connect(p.app_url, p.org_a, waba, pa)
     old = _now() - 50
-    raw = _body(_partner("2949482758682047", waba, old, "PARTNER_REMOVED"))
-    assert (await _post(p.app_url, raw)).status_code == 200
-    assert _claim(p.admin_engine, out.account_id).waba_verified_at is not None
+    lapse = _body(_partner("2949482758682047", waba, old, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, lapse)).status_code == 200
+    assert _claim(p.admin_engine, acct).waba_verified_at is None
 
+    again = await _connect(p.app_url, p.org_a, waba, pa)
+    assert again.account_id == acct
+    assert _claim(p.admin_engine, acct).waba_verified_at is not None
+
+    assert (await _post(p.app_url, lapse)).status_code == 200
     raw = _body(_partner("2949482758682047", waba, old, "PARTNER_APP_UNINSTALLED"))
     assert (await _post(p.app_url, raw)).status_code == 200
-    assert _claim(p.admin_engine, out.account_id).waba_verified_at is not None
+    row = _claim(p.admin_engine, acct)
+    assert (row.waba_verified_at is not None, row.account_state) == (True, None)
+
+
+@pytest.mark.parametrize("state", [None, "disconnected"])
+async def test_a_reverify_starts_the_state_again_at_the_time_of_the_connect(
+    granted, meta, monkeypatch, state,
+):
+    """D: a state of none or of a lapse goes NULL at the time of the connect.
+    So an event that is newer than the old state time, and older than the
+    connect, changes nothing (WB-1b P3 gap 1)."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_accounts SET account_state = :s, account_state_at = "
+                       "now() - interval '1000 seconds' WHERE id = CAST(:a AS uuid)"),
+                  {"s": state, "a": acct})
+    pa = _one(p.admin_engine, "SELECT phone_number_id FROM wa_accounts "
+              "WHERE id = CAST(:a AS uuid)", a=acct).phone_number_id
+    meta["numbers"][waba] = [pa]
+
+    await _connect(p.app_url, p.org_a, waba, pa)
+
+    row = _state(p.admin_engine, acct)
+    assert row.account_state is None
+    assert row.account_state_at is not None
+    assert row.account_state_at.timestamp() >= _now() - 30, "the reset kept the old time"
+    raw = _body(_account_update(waba, _now() - 500, event="ACCOUNT_RESTRICTION", ban=None))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    assert _state(p.admin_engine, acct).account_state is None
+
+
+async def test_a_lapse_that_names_one_number_clears_only_its_claim(granted, monkeypatch):
+    """The lapse keeps the number filter of its event (WB-1b P3 gap 2)."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    one = _seed(p.admin_engine, org=p.org_a, waba=waba, phone="+91 98765 43210")
+    two = _seed(p.admin_engine, org=p.org_a, waba=waba, phone="+91 91234 56789")
+
+    raw = _body(_account_update(waba, _now() + 100, event="ACCOUNT_DELETED", ban=None,
+                                phone_number="+91 91234 56789"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    assert _claim(p.admin_engine, two).waba_verified_at is None
+    row = _claim(p.admin_engine, one)
+    assert (row.waba_verified_at is not None, row.account_state) == (True, None)
+
+
+async def test_a_lapse_that_only_clears_the_claim_is_done(granted, monkeypatch):
+    """A newer state stays, and the lapse still clears the claim. Its ledger
+    row says done, not stale_or_no_row (WB-1b P3 gap 2)."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    now = _now()
+    raw = _body(_account_update(waba, now + 200, event="ACCOUNT_RESTRICTION", ban=None))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    raw = _body(_partner("2949482758682047", waba, now + 100, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    row = _claim(p.admin_engine, acct)
+    assert (row.waba_verified_at, row.account_state) == (None, "restricted")
+    last = _ledger(p.admin_engine, p.org_a, "account")[-1]
+    assert (last.state, last.error_code) == ("done", None)
 
 
 async def test_a_member_row_of_the_same_org_is_never_verified_again(

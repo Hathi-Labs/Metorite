@@ -57,6 +57,12 @@ Mutations this file catches (each one red):
 * m6. ``AssemblyAISTT.transcribe`` uses ``api_key()``, not ``resolve_api_key()``.
 * m7. The ``/v1`` door drops ``call_credentials``, or reads the env key.
 * m8. The prewarm drops ``call_credentials``, or reads the env key.
+* m9. Restore the first-boot seed in ``client._ensure_keys_loaded`` (task 4382).
+* m10. Key the miss cache by provider alone, or keep a miss after ``put``.
+* m11. Call a litellm verb through ``fn = getattr(litellm, "acompletion")``
+  and ``await fn(model=m)``, with no key. A walrus and a tuple unpack are
+  seen too. The verb set comes from the installed litellm, so a verb outside
+  the old hand list is seen too.
 """
 from __future__ import annotations
 
@@ -158,7 +164,6 @@ def _set_byok(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
 @pytest.fixture()
 def clean_process(monkeypatch: pytest.MonkeyPatch):
     """No provider key in ``os.environ`` or in litellm, before and after."""
-    import acb_llm.client as client
     import litellm
     from acb_common.settings import get_settings
 
@@ -166,7 +171,6 @@ def clean_process(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv(env, raising=False)
     for attr in _LITELLM_ATTRS:
         monkeypatch.setattr(litellm, attr, None, raising=False)
-    monkeypatch.setattr(client, "_keys_loaded", False)
     saved = dict(os.environ)
     yield
     # A leaked write must not reach the next test.
@@ -318,6 +322,110 @@ class TestNoTenant:
         await _start_with_one_org_then_add_a_second(store)
         await _complete_as(_ORG_A)
         assert calls[-1].get("api_key") == _KEY_A
+
+
+class TestNoFirstBootSeed:
+    """Task 4382 (H-43b): no platform env key is copied into an org's store.
+
+    A seeded copy wins over the env with BYOK on. A rotated platform key then
+    left the sole org on the old key, and its calls looked BYOK-served.
+    """
+
+    async def test_the_startup_hook_writes_no_row(self, store, byok_on, platform) -> None:
+        from acb_llm.client import _ensure_keys_loaded
+
+        store.rows.clear()
+        store.executed = 0
+        await _ensure_keys_loaded()
+        assert store.rows == {}, "the startup hook seeded the store from the env"
+        assert store.executed == 0
+
+    async def test_a_rotated_platform_key_reaches_the_next_call(
+        self, store, calls, byok_on, platform, monkeypatch,
+    ) -> None:
+        from acb_llm.client import _ensure_keys_loaded
+
+        store.rows.clear()  # the sole org brought no key
+        await _ensure_keys_loaded()
+        await _complete_as(None)
+        monkeypatch.setenv(_ENV, "sk-test-rotated-0010")
+        await _complete_as(None)
+        assert [c.get("api_key") for c in calls] == [_PLATFORM, "sk-test-rotated-0010"]
+
+    def test_the_lifespan_writes_no_provider_key_into_the_store(self) -> None:
+        """The gateway lifespan held a second copy of the seed."""
+        source = _read(ROOT / "apps/services/gateway/gateway/main.py")
+        tree = ast.parse(source)
+        life = next(
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
+        )
+        puts = [
+            n.lineno for n in ast.walk(life)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "put"
+        ]
+        assert puts == [], f"the gateway lifespan writes the key store at {puts}"
+        assert "PROVIDER_ENV_VARS" not in ast.get_source_segment(source, life)
+
+
+class TestTheMissCache:
+    """Task 4382 (H-43b): ``provider_key`` keeps a miss per ``(org, provider)``.
+
+    ``keep_miss=True`` is the flag that ``provider_key`` passes. A ``put``
+    ends the miss at once.
+    """
+
+    async def test_a_second_miss_reads_no_sql(self, store) -> None:
+        store.executed = 0
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        assert store.executed == 1
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        assert store.executed == 1, "the second miss read the store again"
+
+    async def test_a_miss_of_one_org_never_answers_for_another(self, store) -> None:
+        store.rows.pop((_ORG_A, "deepseek"))
+        assert await store.get("deepseek", organization_id=_ORG_A, keep_miss=True) == ""
+        assert await store.get("deepseek", organization_id=_ORG_B, keep_miss=True) == _KEY_B
+
+    async def test_a_put_after_a_miss_is_seen_at_once(self, store) -> None:
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        await store.put("openai", "sk-test-put-0011", organization_id=_ORG_A)
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == "sk-test-put-0011"
+
+    async def test_a_miss_ends_after_the_ttl(self, store, monkeypatch) -> None:
+        import acb_llm.key_store as key_store
+
+        assert await store.get("openai", organization_id=_ORG_A, keep_miss=True) == ""
+        store.rows[(_ORG_A, "openai")] = "sk-test-other-process-0012"
+        later = key_store.time.monotonic() + key_store.MISS_TTL_S + 1
+        # Only the key store's clock moves. The real ``time`` module stays.
+        monkeypatch.setattr(key_store, "time", types.SimpleNamespace(monotonic=lambda: later))
+        assert await store.get(
+            "openai", organization_id=_ORG_A, keep_miss=True,
+        ) == "sk-test-other-process-0012"
+
+    async def test_no_sole_org_is_kept_and_a_sole_org_is_not(self, store) -> None:
+        store.org_count = 1
+        store.executed = 0
+        assert await store._resolve_org(None, keep_none=True) == _ORG_B
+        assert await store._resolve_org(None, keep_none=True) == _ORG_B
+        assert store.executed == 2, "a sole org was kept, so it can outlive org #2"
+        store.org_count = 2
+        assert await store._resolve_org(None, keep_none=True) == ""
+        assert await store._resolve_org(None, keep_none=True) == ""
+        assert store.executed == 3, "the fail-closed answer was not kept"
+
+    async def test_an_integration_read_keeps_no_miss(self, store) -> None:
+        """Only the model-call path keeps a miss. A plain ``get`` sees a new row."""
+        assert await store.get("zoho-crm:client_id", organization_id=_ORG_A) == ""
+        store.rows[(_ORG_A, "zoho-crm:client_id")] = "zoho-test-0013"
+        assert await store.get("zoho-crm:client_id", organization_id=_ORG_A) == "zoho-test-0013"
+        store.org_count = 2
+        store.executed = 0
+        await store._resolve_org(None)
+        await store._resolve_org(None)
+        assert store.executed == 2
 
 
 # ── Every direct site ───────────────────────────────────────────────────────
@@ -529,7 +637,11 @@ async def _run(rec: _Recorder, site: Any, org: str | None) -> list[str | None]:
 
 
 async def _warm_latch() -> None:
-    """Run the once-per-process seed now, so a later count sees calls only."""
+    """Run the startup hook now, so a later count sees calls only.
+
+    Since task 4382 the hook does nothing. It stays here so that a restored
+    seed would show in the counts of the tests that call it.
+    """
     from acb_llm.client import _ensure_keys_loaded
 
     await _ensure_keys_loaded()
@@ -924,14 +1036,147 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig")
 
 
-#: The litellm call verbs. A ``Router`` holds keys in its model list, so it is
-#: a verb too: each one outside the Console Router is a finding.
-_LITELLM_VERBS = frozenset({
+#: The FLOOR of the litellm call verbs: names that send a provider key and
+#: that the derived set below may not lose. A ``Router`` holds keys in its
+#: model list, so it is a verb too: each one outside the Console Router is a
+#: finding. Task 4382 (H-43b) added the rerank, moderation, retry, batch and
+#: image-edit verbs. Several of these take ``*args, **kwargs`` only, so the
+#: derivation cannot see them. A litellm upgrade that drops one fails
+#: ``test_each_verb_is_a_real_litellm_name``.
+_VERB_FLOOR = frozenset({
     "completion", "acompletion", "atranscription", "transcription",
     "embedding", "aembedding", "aresponses", "responses",
     "atext_completion", "text_completion", "image_generation",
     "aimage_generation", "speech", "aspeech", "Router",
+    "rerank", "arerank", "moderation", "amoderation",
+    "completion_with_retries", "acompletion_with_retries",
+    "batch_completion", "batch_completion_models",
+    "batch_completion_models_all_responses",
+    "image_edit", "aimage_edit", "image_variation", "aimage_variation",
+    "ocr", "aocr",
+    # Review round 2: these take bare ``**kwargs``, so no signature shows a
+    # key. Each one forwards to a verb that sends one.
+    # Forward to completion / acompletion:
+    "completion_with_fallbacks", "async_completion_with_fallbacks",
+    "config_completion", "adapter_completion", "aadapter_completion",
+    "aadapter_generate_content",
+    # Forward to responses / aresponses:
+    "responses_with_retries", "aresponses_with_retries",
+    # Forward to run_thread (assistants, streamed):
+    "run_thread_stream", "arun_thread_stream",
+    # Forward to the RAG ingest path (an embedding and a vector-store write):
+    "ingest", "aingest",
+    # Review round 3: the derivation cannot see how these get a key.
+    "ahealth_check",           # sends a probe call with the key in model_params
+    "file_content_streaming",  # resolves the provider env key and fetches the file
+    "compress",                # calls embedding() when embedding_model is set
+    "maybe_run_chat_completion_agentic_loop",  # a follow-up acompletion with the first call's kwargs
 })
+
+#: Public litellm functions that send no request to a model provider. The
+#: complete-class net (``test_every_public_litellm_function_is_classified``)
+#: needs each public litellm function in this set or in the verb set. Read a
+#: new one before you add it here. Classified 2026-11-30 (task 4382, review
+#: round 3) on the installed litellm.
+_NOT_A_VERB = frozenset({
+    # Build or filter request params. They return a dict and send nothing.
+    "get_litellm_params", "get_optional_params", "get_optional_params_add_message",
+    "get_optional_params_embeddings", "get_optional_params_image_gen",
+    "get_optional_params_transcription", "get_optional_rerank_params",
+    "add_provider_specific_params_to_optional_params",
+    "add_trusted_model_credentials_to_litellm_params", "filter_out_litellm_params",
+    "get_non_default_completion_params", "get_non_default_transcription_params",
+    "get_standard_openai_params", "get_requester_metadata",
+    "pre_process_non_default_params", "peek_reasoning_summary_aliases",
+    "strip_reasoning_summary_aliases_from_optional_params",
+    "validate_openai_optional_params", "validate_and_fix_openai_messages",
+    "validate_and_fix_openai_tools", "validate_and_fix_thinking_param",
+    "validate_chat_completion_tool_choice", "normalize_drop_params",
+    "drop_params_env_flag", "flatten_form_field_values", "safe_deep_copy",
+    # Map a model or a provider, or read the local model map. No request.
+    "get_llm_provider", "declared_authenticating_provider", "get_vertex_ai_model_route",
+    "responses_api_bridge_check", "supports_httpx_timeout", "is_bedrock_pricing_only_model",
+    "is_openai_finetune_model", "add_known_models", "decode_video_id_with_provider",
+    "http2_enabled", "get_configured_request_timeout",
+    # Read a credential or a secret. They return it and send it nowhere.
+    "get_openai_credentials", "get_azure_credentials", "get_api_key_from_env",
+    "get_secret", "get_secret_bool", "get_secret_str", "get_litellm_gateway_api_key",
+    # Count tokens or build a tokenizer. create_pretrained_tokenizer can fetch
+    # a tokenizer from Hugging Face with an HF token, not a provider key.
+    "token_counter", "admission_input_tokens", "admitted_prompt_token_counter",
+    "create_tokenizer", "create_pretrained_tokenizer",
+    # Format prompts and messages, or read a response.
+    "prompt_factory", "custom_prompt", "function_call_prompt", "map_system_message_pt",
+    "ollama_pt", "stringify_json_tool_call_content", "add_system_prompt_to_messages",
+    "get_completion_messages", "get_content_from_model_response",
+    "update_messages_with_model_file_ids", "convert_file_document_to_url_document",
+    "get_mime_type", "calculate_request_duration", "get_audio_file_for_health_check",
+    # Build or convert a response object, or join stream chunks.
+    "convert_to_model_response_object", "convert_model_response_to_streaming",
+    "stream_chunk_builder", "stream_chunk_builder_text_completion", "exception_type",
+    # Mock answers. They return a fixed value and send nothing.
+    "mock_completion", "mock_embedding", "mock_image_generation",
+    "mock_responses_api_response", "mock_completion_streaming_obj",
+    "async_mock_completion_streaming_obj", "should_run_mock_completion",
+    # Process setup: cache, clients, config, logging and the decorator.
+    # get_model_cost_map fetches the public cost map URL, with no key.
+    "enable_cache", "disable_cache", "update_cache", "close_litellm_async_clients",
+    "set_global_bitbucket_config", "set_global_gitlab_config", "rust", "identify",
+    "read_config_args", "print_verbose", "mark_litellm_import_complete",
+    "get_model_cost_map", "client",
+    # Run a function that the caller passes in. The callee is the verb, and a
+    # verb passed as a value is not a call this scan sees.
+    "asyncify", "run_async_function",
+    # Wraps a CustomLLM's own methods. The custom handler is the caller's code.
+    "custom_chat_llm_router",
+})
+
+
+def _derive_litellm_verbs() -> frozenset[str]:
+    """Every public litellm function that can send a provider key.
+
+    Task 4382 (H-43b), review round 1. A hand list missed whole families
+    (files, batches, fine-tuning, assistants, vector stores, video, realtime,
+    passthrough). So the set comes from the installed litellm: a public
+    function that takes ``api_key``, or that takes ``model`` or
+    ``custom_llm_provider`` and ``**kwargs`` (a key can ride in kwargs).
+    The twin of a found name counts too (``x`` and ``ax``), because an async
+    twin often takes ``*args, **kwargs`` only and hides its parameters.
+    """
+    import inspect
+
+    import litellm
+
+    found: set[str] = set()
+    for name in dir(litellm):
+        if name.startswith("_") or name in _NOT_A_VERB:
+            continue
+        obj = getattr(litellm, name, None)
+        if not (inspect.isfunction(obj) or inspect.iscoroutinefunction(obj)):
+            continue
+        try:
+            params = inspect.signature(obj).parameters
+        except (TypeError, ValueError):
+            continue
+        var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if "api_key" in params or (
+            var_kw and ("model" in params or "custom_llm_provider" in params)
+        ):
+            found.add(name)
+    for name in list(found):
+        twin = name[1:] if name.startswith("a") else f"a{name}"
+        obj = getattr(litellm, twin, None)
+        if twin not in _NOT_A_VERB and (
+            inspect.isfunction(obj) or inspect.iscoroutinefunction(obj)
+        ):
+            found.add(twin)
+    return frozenset(found)
+
+
+_DERIVED_VERBS = _derive_litellm_verbs()
+
+#: The litellm call verbs: the derived set and the floor.
+_LITELLM_VERBS = _DERIVED_VERBS | _VERB_FLOOR
 #: A bare call of one of these names counts even with no litellm import in the
 #: module, because the name is litellm's own and a re-export can carry it.
 _ASYNC_VERBS = frozenset(v for v in _LITELLM_VERBS if v.startswith("a"))
@@ -965,6 +1210,42 @@ class _Aliases:
                         self.putenv.add(local)
                     if node.module == "litellm" and a.name in _LITELLM_VERBS:
                         self.verbs[local] = a.name
+
+    def value_verb(self, v: ast.AST) -> str | None:
+        """The verb that *v* evaluates to: ``getattr(litellm, 'x')`` or ``litellm.x``."""
+        verb = _getattr_verb(v, self)
+        if verb is None and isinstance(v, ast.Attribute) and self.is_litellm(v.value) \
+                and v.attr in _LITELLM_VERBS:
+            verb = v.attr
+        return verb
+
+    def bind_verb_names(self, tree: ast.AST) -> None:
+        """Local names bound to a verb: ``fn = getattr(litellm, 'x')`` or ``fn = litellm.x``.
+
+        Task 4382 (H-43b), review rounds 1 and 2. ``fn = getattr(litellm, v)``
+        with a name that is not a constant binds ``<dynamic>``. A walrus
+        (``fn := ...``) and a tuple unpack (``fn, g = getattr(...), None``)
+        bind too.
+        """
+        for node in ast.walk(tree):
+            pairs: list[tuple[ast.AST, ast.AST]] = []
+            if isinstance(node, ast.Assign):
+                pairs = [(t, node.value) for t in node.targets]
+            elif isinstance(node, ast.NamedExpr) or (
+                isinstance(node, ast.AnnAssign) and node.value is not None
+            ):
+                pairs = [(node.target, node.value)]
+            for target, value in pairs:
+                if (isinstance(target, ast.Tuple | ast.List)
+                        and isinstance(value, ast.Tuple | ast.List)
+                        and len(target.elts) == len(value.elts)):
+                    pairs_in = list(zip(target.elts, value.elts, strict=True))
+                else:
+                    pairs_in = [(target, value)]
+                for t, v in pairs_in:
+                    verb = self.value_verb(v)
+                    if verb is not None and isinstance(t, ast.Name):
+                        self.verbs[t.id] = verb
 
     def is_environ(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
@@ -1178,8 +1459,29 @@ def _is_cred_call(node: ast.AST | None) -> bool:
     return isinstance(node, ast.Call) and _func_name(node.func) in _CRED_FUNCS
 
 
+def _getattr_verb(f: ast.AST, al: _Aliases) -> str | None:
+    """The verb of ``getattr(<litellm alias>, <name>)``, the callee of a call.
+
+    Task 4382 (H-43b). A constant name counts when it is a verb. A name that
+    is not a constant counts as ``<dynamic>``, because it can be any verb.
+    """
+    if not (isinstance(f, ast.Call) and isinstance(f.func, ast.Name)
+            and f.func.id == "getattr" and len(f.args) >= 2
+            and al.is_litellm(f.args[0])):
+        return None
+    name = f.args[1]
+    if isinstance(name, ast.Constant):
+        return name.value if name.value in _LITELLM_VERBS else None
+    return "<dynamic>"
+
+
 def _verb_name(call: ast.Call, al: _Aliases) -> str | None:
     f = call.func
+    if isinstance(f, ast.NamedExpr):  # `(fn := getattr(litellm, "x"))(...)`
+        f = f.value
+    got = _getattr_verb(f, al)
+    if got is not None:
+        return got
     if isinstance(f, ast.Name):
         if f.id in al.verbs:
             return al.verbs[f.id]
@@ -1218,6 +1520,7 @@ def _unkeyed_verb_calls(tree: ast.AST) -> list[int]:
     that calls ``call_credentials`` and drops the answer is NOT keyed.
     """
     al = _Aliases(tree)
+    al.bind_verb_names(tree)
     parent: dict[int, ast.AST] = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
@@ -1279,8 +1582,128 @@ class TestEveryLitellmCallNamesItsKey:
             f"import litellm as ll\nasync def f(m):\n    return ll.{verb}(model=m)",
             f"from litellm import {verb} as x\nasync def f(m):\n    return x(model=m)",
             f"from litellm import {verb}\nasync def f(m):\n    return {verb}(model=m)",
+            f"import litellm\nasync def f(m):\n    return getattr(litellm, '{verb}')(model=m)",
+            f"import litellm as ll\nasync def f(m):\n    return getattr(ll, '{verb}')(model=m)",
         ):
             assert _unkeyed_verb_calls(ast.parse(source)) == [3], source
+
+    @pytest.mark.parametrize("source", [
+        pytest.param(
+            "import litellm\nasync def f(m, v):\n    return await getattr(litellm, v)(model=m)",
+            id="getattr-dynamic-name"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n    fn = getattr(litellm, 'acompletion')\n"
+            "    return await fn(model=m)",
+            id="getattr-into-a-local-name"),
+        pytest.param(
+            "import litellm\nasync def f(m, v):\n    fn = getattr(litellm, v)\n"
+            "    return await fn(model=m)",
+            id="getattr-dynamic-into-a-local-name"),
+        pytest.param(
+            "import litellm as ll\nasync def f(m):\n    fn = ll.arerank\n"
+            "    return await fn(model=m)",
+            id="attribute-into-a-local-name"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n"
+            "    return await (fn := getattr(litellm, 'acompletion'))(model=m)",
+            id="walrus-called-at-once"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n"
+            "    if (fn := getattr(litellm, 'acompletion')):\n        return await fn(model=m)",
+            id="walrus-then-a-local-name"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n    fn, g = getattr(litellm, 'acompletion'), None\n"
+            "    return await fn(model=m)",
+            id="tuple-unpack"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n    return await getattr(litellm, 'arerank')(model=m, api_key=None)",
+            id="getattr-api-key-none"),
+    ])
+    def test_a_getattr_call_shape_is_seen(self, source: str) -> None:
+        assert len(_unkeyed_verb_calls(ast.parse(source))) == 1
+
+    @pytest.mark.parametrize("source", [
+        pytest.param(
+            "import litellm\nasync def f(m, k):\n    return await getattr(litellm, 'arerank')(model=m, api_key=k)",
+            id="getattr-keyed"),
+        pytest.param(
+            "import litellm\nasync def f(m, k):\n    fn = getattr(litellm, 'acompletion')\n"
+            "    return await fn(model=m, api_key=k)",
+            id="getattr-local-name-keyed"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n    return getattr(litellm, 'get_llm_provider')(m)",
+            id="getattr-not-a-verb"),
+        pytest.param(
+            "import litellm\ncost = getattr(litellm, 'model_cost', None)",
+            id="getattr-not-called"),
+    ])
+    def test_a_getattr_that_is_not_an_unkeyed_verb_passes(self, source: str) -> None:
+        assert _unkeyed_verb_calls(ast.parse(source)) == []
+
+    def test_the_derived_set_holds_every_family(self) -> None:
+        """The derivation from litellm finds the families a hand list missed.
+
+        Review round 1 of task 4382 named each of these. The floor alone
+        cannot be a subset test: some floor verbs take ``*args, **kwargs``
+        only, so the derivation sees them through their twin or not at all.
+        """
+        named = {
+            "anthropic_messages", "agenerate_content", "video_generation",
+            "avideo_generation", "search", "asearch",
+            "acreate_batch", "allm_passthrough_route", "acreate_file",
+            "acreate_fine_tuning_job", "acreate_assistants",
+            "avector_store_file_create", "acreate_realtime_client_secret",
+            "aembedding", "atranscription",
+        }
+        assert _DERIVED_VERBS, "the derivation found no litellm verb"
+        missing = sorted(named - _DERIVED_VERBS)
+        assert missing == [], f"the derivation lost {missing}"
+        # `ocr` and `aocr` take `*args, **kwargs` only, so the floor holds them.
+        assert {"ocr", "aocr"} <= _VERB_FLOOR
+        assert _VERB_FLOOR <= _LITELLM_VERBS
+        assert not (_NOT_A_VERB & _LITELLM_VERBS)
+
+    def test_every_public_litellm_function_is_classified(self) -> None:
+        """The complete-class net (review round 3).
+
+        Each public function that a litellm module defines must be a verb
+        (derived or in the floor) or a named non-verb. A shape of a key that
+        the derivation cannot see then needs no second guess: a new litellm
+        function fails here until a reviewer reads it and classifies it. A
+        function re-exported from another package is not litellm's own.
+        """
+        import inspect
+        import warnings
+
+        import litellm
+
+        own: set[str] = set()
+        for name in dir(litellm):
+            if name.startswith("_"):
+                continue
+            obj = getattr(litellm, name, None)
+            if not (inspect.isfunction(obj) or inspect.iscoroutinefunction(obj)):
+                continue
+            module = getattr(obj, "__module__", "") or ""
+            if module == "litellm" or module.startswith("litellm."):
+                own.add(name)
+        assert len(own) > 100, f"the scan found {len(own)} litellm functions, so it checks little"
+        unclassified = sorted(own - _LITELLM_VERBS - _NOT_A_VERB)
+        assert unclassified == [], (
+            f"public litellm functions in no set: {unclassified}. Read each one. "
+            "Add one that can send a provider key to _VERB_FLOOR, and one that "
+            "sends no request to _NOT_A_VERB, in its group."
+        )
+        gone = sorted(n for n in _NOT_A_VERB if not hasattr(litellm, n))
+        if gone:  # a removed helper is harmless. Drop it from the set.
+            warnings.warn(f"_NOT_A_VERB names a function litellm no longer has: {gone}", stacklevel=1)
+
+    @pytest.mark.parametrize("verb", sorted(_LITELLM_VERBS))
+    def test_each_verb_is_a_real_litellm_name(self, verb: str) -> None:
+        """A misspelt verb would guard nothing, so each one must exist."""
+        import litellm
+
+        assert hasattr(litellm, verb), f"litellm has no {verb!r}"
 
     @pytest.mark.parametrize("source", [
         pytest.param(
