@@ -45,6 +45,14 @@ f. No session is open and no writer slot is held while ``render_pdf`` runs.
 * M8. ``_render_steps``: call ``render_pdf`` inside session A. Red:
   ``test_no_session_is_open_and_no_writer_slot_is_held_during_render_pdf``
   (and 31 more).
+* Round 2 (P0), run 2026-12-01. Mm5: build the PDF from the stored fields
+  and data, not the live projection. Red:
+  ``test_a_field_that_the_live_version_does_not_declare_leaves_the_pdf``.
+  Mm6: drop the version compare of ``_render_store``. Red:
+  ``test_a_publish_between_the_sessions_is_409_and_puts_no_file``. Mm7: drop
+  the hidden check of the title. Red: both title tests. Mm8: keep the hidden
+  pairs. Red: three tests, ``test_a_key_that_some_reader_may_not_see_leaves_the_pdf``
+  first.
 * The compare of ``updated_at`` (M3) and the lock order (M6) live in
   ``objects_store.lock_record``, which this file fakes. The R8 twin fences
   them.
@@ -68,6 +76,7 @@ from acb_common.studio_manifest import parse_uses
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway import app_requests, pdf_render
+from gateway.package_host import resolve
 from gateway.routes.studio import actions, invoke
 from gateway.studio import files_store, objects_store, packages_store, record_document
 
@@ -82,7 +91,11 @@ WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 16
 
 MANIFEST: dict[str, Any] = {
     "studio": 1, "id": "invoices", "name": "Invoices", "purpose": "Bill the work.",
-    "objects": [{"name": "invoice", "fields": [{"key": "title", "type": "text"}]},
+    "objects": [{"name": "invoice", "fields": [
+        {"key": "title", "type": "text"}, {"key": "pdf", "type": "file"},
+        {"key": "other", "type": "file"}, {"key": "photos", "type": "file", "many": True},
+        {"key": "amount", "type": "money"}, {"key": "customer", "type": "relation", "to": "customer"},
+        {"key": "note", "type": "text"}]},
                 {"name": "customer", "fields": [{"key": "name", "type": "text"}]}],
     "actions": [{"id": "slip", "uses": "object:invoice.render"},
                 {"id": "peek", "uses": "object:invoice.get"},
@@ -301,7 +314,9 @@ class _World(SimpleNamespace):
             record=objects_store.Record(rid, inv.id, {
                 "title": "INV 7", "amount": {"minor": 1234550, "currency": "INR"},
                 "customer": {"id": cid}, "note": "Bring the kit"}, ANA, ANA, NOW, NOW),
-            lock=None, write_raises=None, render_raises=None, logo=None, checks=0)
+            lock=None, write_raises=None, render_raises=None, logo=None, checks=0,
+            hidden=frozenset(), versions=[1, 1], live_manifest=json.loads(json.dumps(MANIFEST)),
+            title_viewers=[])
 
     @asynccontextmanager
     async def session(self, *_a: Any) -> Any:
@@ -331,8 +346,20 @@ class _World(SimpleNamespace):
         self.log.append("get_record")
         return self.record if record_id == self.rid else None
 
-    async def titles(self, db: Any, object_id: str, ids: Any, **_k: Any) -> Any:
+    async def titles(self, db: Any, object_id: str, ids: Any, **kw: Any) -> Any:
+        self.title_viewers.append(kw.get("viewer"))
         return {i: ("Acme Ltd" if i == self.cid else None) for i in ids}
+
+    async def live_version(self, db: Any, *, app_id: str) -> Any:
+        """Round 2. The live version: the first read is session A, the next
+        is session B. ``versions`` moves it between them."""
+        self.log.append("live")
+        number = self.versions.pop(0) if len(self.versions) > 1 else self.versions[0]
+        return resolve.LiveVersion(version=number, published_at=NOW, manifest=self.live_manifest)
+
+    async def reader_hidden_keys(self, db: Any, *, package_id: str, object_id: str) -> Any:
+        self.log.append("hidden")
+        return self.hidden
 
     async def lock_record(self, db: Any, object_id: str, record_id: str, *, package_id: str,
                           viewer: Any, updated_at: Any) -> Any:
@@ -391,6 +418,8 @@ def rw(monkeypatch):
             (objects_store, "get_object_by_name", w.by_name),
             (objects_store, "get_record", w.get_record), (objects_store, "record_titles", w.titles),
             (objects_store, "lock_record", w.lock_record),
+            (resolve, "live_version", w.live_version),
+            (objects_store, "reader_hidden_keys", w.reader_hidden_keys),
             (objects_store, "apply_writes", w.apply_writes), (files_store, "put_file", w.put_file),
             (pdf_render, "render_pdf", w.render_pdf),
             (record_document, "load_org_setting", lambda key: w.logo),
@@ -703,3 +732,62 @@ def test_lock_record_takes_the_apps_row_first_then_the_org_lock() -> None:
         "_LOCK_RECORD_SQL")
     assert objects_store._SHARE_PACKAGE_SQL.endswith(" FOR KEY SHARE")
     assert "FROM apps" in objects_store._SHARE_PACKAGE_SQL
+
+
+# ── Round 2 (P0): the PDF is at most as wide as the narrowest reader ──────
+
+
+def test_a_key_that_some_reader_may_not_see_leaves_the_pdf(rw) -> None:
+    """``reader_hidden_keys`` names ``amount``: no pair holds it. Mutation:
+    drop ``f.key in hidden`` from ``record_layout``, and this goes red."""
+    rw.hidden = frozenset({"amount"})
+    assert _render(rw).status_code == 200
+    src = json.dumps(rw.renders[0]["source"], ensure_ascii=False)
+    assert "12345.50" not in src and "Amount" not in src
+    assert rw.renders[0]["source"]["title"] == "Invoice — INV 7"
+
+
+def test_a_hidden_title_field_gives_the_record_id_as_title_and_file_name(rw) -> None:
+    rw.hidden = frozenset({"title"})
+    r = _render(rw)
+    assert r.status_code == 200
+    src = rw.renders[0]["source"]
+    assert src["title"] == f"Invoice — {rw.rid}"
+    assert "INV 7" not in json.dumps(src, ensure_ascii=False)
+    assert r.json()["file"]["name"] == f"Invoice — {rw.rid}.pdf"
+
+
+def test_a_field_that_the_live_version_does_not_declare_leaves_the_pdf(rw) -> None:
+    """The stored object holds ``note`` (a draft or a newer field), and the
+    live version does not declare it. A viewer of the live version never
+    reads it, so the PDF does not print it."""
+    fields = rw.live_manifest["objects"][0]["fields"]
+    rw.live_manifest["objects"][0]["fields"] = [f for f in fields if f["key"] != "note"]
+    assert _render(rw).status_code == 200
+    assert "Bring the kit" not in json.dumps(rw.renders[0]["source"], ensure_ascii=False)
+
+
+def test_the_relation_titles_are_read_as_the_narrowest_reader(rw) -> None:
+    assert _render(rw).status_code == 200
+    assert rw.title_viewers and all(v == objects_store.ANY_READER for v in rw.title_viewers)
+    assert objects_store.ANY_READER.roles == frozenset()
+    assert objects_store.ANY_READER.email.endswith(".invalid")
+
+
+def test_a_publish_between_the_sessions_is_409_and_puts_no_file(rw) -> None:
+    """Session A read version 1, and session B finds version 2 under the
+    ``apps`` row lock. Mutation: drop the version compare of ``_render_store``,
+    and this goes red."""
+    rw.versions = [1, 2]
+    r = _render(rw)
+    assert (r.status_code, _code(r)) == (409, "app_changed")
+    assert rw.puts == [] and rw.writes == []
+    order = [x for x in rw.log if x in ("lock_record", "live")]
+    assert order == ["live", "lock_record", "live"]
+
+
+def test_record_layout_leaves_out_each_hidden_key_and_hides_the_title() -> None:
+    got = _layout({"title": "INV 7", "note": "kit", "amount": {"minor": 1, "currency": "INR"}},
+                  hidden=frozenset({"note", "title"}))
+    assert [p["label"] for p in got["fields"]] == ["Amount"]
+    assert got["title"] == "Invoice — rec-1"

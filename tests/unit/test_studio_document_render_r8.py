@@ -28,6 +28,15 @@ d. A render write and a publish of the same package never deadlock. One test
    holds the ``apps`` row as a publish does and takes the org lock while the
    render waits. Another runs renders and publishes at once.
 
+e. Round 2 (P0). An employee viewer opens the PDF of the owner's render, and
+   its text, its title and its file name hold no value that the employee
+   grant hides and no title of a relation target that the employee may not
+   read. A later publish that adds a hide closes an older file, and a viewer
+   of an older version reads no file. The row rule of the record binds the
+   serve route. Before round 2 the first three of these were red (run
+   2026-12-01 with the round 2 code stashed: MARKNAME, MARKBANK and MARKDEPT
+   in the text, and two 200 answers where 404 is due).
+
 Run (a PRIVATE ladder database, one R8 suite at a time)::
 
     ~/lanes/r8run uv run pytest tests/unit/test_studio_document_render_r8.py -q -rs
@@ -44,6 +53,15 @@ not a pass.
   ``test_r8_a_refusal_after_the_render_leaves_no_file_row[changed]``.
 * M4. ``invoke._render_store``: drop ``raise _Undo``. Red:
   ``test_r8_a_refusal_after_the_render_leaves_no_file_row[append_only]``.
+* Mm1. ``objects_store.reader_hidden_keys``: add nothing to the union. Red:
+  the employee test, the later-publish test and
+  ``test_r8_reader_hidden_keys_is_the_union_of_each_role``.
+* Mm2. ``invoke._render_read``: read the relation titles as the owner. Red:
+  ``test_r8_an_employee_viewer_reads_no_hidden_value_of_the_pdf``.
+* Mm3. ``files._read``: drop the check of the file time. Red:
+  ``test_r8_a_later_publish_that_adds_a_hide_closes_an_older_file``.
+* Mm4. ``files._read``: drop the check of the live version. Red:
+  ``test_r8_a_viewer_of_an_older_version_reads_no_file``.
 """
 
 from __future__ import annotations
@@ -63,7 +81,7 @@ from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from gateway import pdf_render
 from gateway.routes.studio import files, invoke, packages
 from gateway.studio import objects_store, packages_store, record_document
@@ -121,7 +139,7 @@ async def _route(route: str, org: str, email: str, pid: str | None = None,
     kwargs: dict[str, Any] = {"user": _user(org, email)}
     if pid is not None:
         kwargs["package_id"] = pid
-    if route in ("create_package", "publish"):
+    if route in ("create_package", "publish", "save_draft"):
         kwargs["request"] = _Request(payload)
     token = bind_tenant(org)
     try:
@@ -396,8 +414,11 @@ def test_r8_renders_and_publishes_of_one_package_never_deadlock(world) -> None:
             assert not isinstance(answer, BaseException), repr(answer)
             status, detail = answer
             # 429: one member makes one PDF at a time (render_pdf). 503: a
-            # bounded lock wait, or no free slot of the renderer.
-            assert status in (200, 429, 503), (status, detail)
+            # bounded lock wait, or no free slot of the renderer. 409
+            # app_changed (round 2): a publish came between the two sessions.
+            assert status in (200, 409, 429, 503), (status, detail)
+            if status == 409:
+                assert detail["code"] == "app_changed", detail
             if status == 503:
                 assert detail["code"] in ("store_busy", "render_failed"), detail
             ran += status == 200 and isinstance(detail, dict) and "file" in detail
@@ -405,3 +426,247 @@ def test_r8_renders_and_publishes_of_one_package_never_deadlock(world) -> None:
     rows = _admin(world, "SELECT count(*) FROM studio_record_files "
                          "WHERE package_id = CAST(:p AS uuid)", p=world.pid)[0][0]
     assert rows == ran
+
+
+# ── e. Round 2 (P0): a viewer reads no value of the PDF that it may not see ─
+#
+# Org A: Owen owns the app ``hr``. Ana is in the group ``ops``, and the app is
+# installed for ``ops``. The object ``employee`` has two roles: ``hr`` reads
+# all, and ``employee`` reads the records where ``employee = $me`` and may not
+# see ``name`` (the title field) or ``bank_account``. Its relation ``dept``
+# points at an object that only ``hr`` reads. C8b is not built, so the serve
+# route reads a viewer with no role. The fixture ``as_employee`` gives each
+# viewer of the route the role ``employee`` through one patch of
+# ``files.Viewer``, as ``test_studio_record_files_r8.py`` does, so the real
+# row rule and the real hide run in the real SQL.
+
+ANA = f"ana.{TAG}@d13c.test"
+OPS = f"group:ops{TAG}"
+PUBLISHER = ("feature:studio", "studio:publish")
+MARKS = ("MARKNAME", "MARKBANK", "MARKDEPT")
+
+
+def _hr(mid: str, *, hide_salary: bool = False, extra: bool = False) -> dict[str, Any]:
+    hide = ["name", "bank_account", *(["salary"] if hide_salary else [])]
+    fields = [{"key": "name", "type": "text"}, {"key": "employee", "type": "person", "hot": True},
+              {"key": "bank_account", "type": "text"}, {"key": "salary", "type": "text"},
+              {"key": "dept", "type": "relation", "to": "dept"},
+              {"key": "payslip", "type": "file"}]
+    if extra:
+        fields.append({"key": "newer", "type": "text"})
+    return {
+        "studio": 1, "id": mid, "name": "HR", "purpose": "Pay the team.",
+        "roles": ["hr", "employee"],
+        "objects": [
+            {"name": "employee", "label": "Employee", "fields": fields, "access": [
+                {"role": "hr", "read": "all", "write": "all"},
+                {"role": "employee", "read": {"where": "employee = $me"}, "hide": hide}]},
+            {"name": "dept", "fields": [{"key": "title", "type": "text"}],
+             "access": [{"role": "hr", "read": "all"}]},
+        ],
+        "actions": [{"id": "slip", "uses": "object:employee.render"},
+                    {"id": "peek", "uses": "object:employee.get"},
+                    {"id": "dept_get", "uses": "object:dept.get"}],
+    }
+
+
+async def _install(org: str, pid: str) -> tuple[int, Any]:
+    from tests.unit._install_consent import with_consent
+
+    payload = await with_consent(org, OWEN, pid, {"scope": OPS})
+    response = Response()
+    token = bind_tenant(org)
+    try:
+        await packages.install_package(pid, request=_Request(payload), response=response,
+                                       user=UserContext(email=OWEN, role=UserRole.EMPLOYEE,
+                                                        access=build_access(list(PUBLISHER)),
+                                                        organization_id=org))
+        return 200, None
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+async def _hr_record(org: str, pid: str, name: str, data: dict[str, Any]) -> str:
+    async with tenant_session(org) as db:
+        obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+        assert obj is not None
+        rec = await objects_store.create_record(db, OWEN, obj.id, data, package_id=pid,
+                                                viewer=Viewer(OWEN))
+        return str(rec.id)
+
+
+async def _render_hr(org: str, pid: str, rid: str) -> tuple[int, Any]:
+    where = f"/studio/apps/{pid}/actions/slip"
+    headers = {direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, OWEN, "POST", where)}
+    request = _Request({"id": rid, "field": "payslip"}, headers=headers, path=where)
+    token = bind_tenant(org)
+    try:
+        return 200, await invoke.invoke_action(pid, "slip", request=request,
+                                               user=_user(org, OWEN))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+async def _get_hr(org: str, email: str, pid: str, rid: str, fid: str) -> tuple[int, Any]:
+    token = bind_tenant(org)
+    try:
+        return 200, await files.get_record_file(pid, "employee", rid, fid,
+                                                user=_user(org, email))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+def _pdf_text(body: bytes) -> str:
+    import pymupdf
+
+    with pymupdf.open(stream=body, filetype="pdf") as doc:
+        return "\n".join(page.get_text() for page in doc)
+
+
+@pytest.fixture
+def hr(world, monkeypatch):
+    """The app ``hr`` of Owen, installed for ``ops`` (Ana), with one employee
+    record of Ana and one dept record."""
+    p = world.p
+    monkeypatch.setattr(get_settings(), "package_host_orgs", world.a)
+    with p.admin_engine.begin() as c:
+        ana = str(c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+            "VALUES (:e, :e, 'employee', 'active', :org) RETURNING id"),
+            {"e": ANA, "org": world.a}).scalar_one())
+        owen = str(c.execute(text("SELECT id FROM app_user WHERE email = :e"),
+                             {"e": OWEN}).scalar_one())
+        gid = str(c.execute(text(
+            "INSERT INTO org_group (organization_id, slug, display_name) "
+            "VALUES (:org, :s, :s) RETURNING id"),
+            {"org": world.a, "s": OPS.removeprefix("group:")}).scalar_one())
+        for uid in (ana, owen):
+            c.execute(text("INSERT INTO org_group_member (group_id, user_id, organization_id) "
+                           "VALUES (:g, :u, :org)"), {"g": gid, "u": uid, "org": world.a})
+    h = SimpleNamespace(mid=f"d13c{TAG}-hr")
+
+    async def setup() -> None:
+        status, got = await _route("create_package", world.a, OWEN, payload=_hr(h.mid))
+        assert status == 200, got
+        h.pid = str(got["package"]["id"])
+        assert (await _route("publish", world.a, OWEN, h.pid, payload={}))[0] == 200
+        status, got = await _install(world.a, h.pid)
+        assert status == 200, got
+        h.dept = await _hr_record(world.a, h.pid, "dept", {"title": "MARKDEPT"})
+        h.rid = await _hr_record(world.a, h.pid, "employee", {
+            "name": "MARKNAME", "employee": ANA, "bank_account": "MARKBANK",
+            "salary": "MARKSALARY", "dept": {"id": h.dept}})
+
+    _run(world, setup)
+    yield h
+    invoke._READS_IN_FLIGHT.clear()
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM package_install WHERE app_id IN "
+                       "(SELECT id FROM apps WHERE slug LIKE :t)"), {"t": _SLUG_LIKE})
+        c.execute(text("DELETE FROM org_group WHERE slug = :s"),
+                  {"s": OPS.removeprefix("group:")})
+
+
+@pytest.fixture
+def as_employee(monkeypatch):
+    """C8b gives a viewer its roles. Until then, each viewer of the serve
+    route gets the role ``employee``, so the real row rule and hide run."""
+    monkeypatch.setattr(files, "Viewer",
+                        lambda email: Viewer(email, roles=frozenset({"employee"})))
+
+
+def _leaks(text_or_name: str) -> list[str]:
+    return [m for m in MARKS if m in text_or_name]
+
+
+def test_r8_an_employee_viewer_reads_no_hidden_value_of_the_pdf(world, hr, as_employee) -> None:
+    """The reviewer's P0. Owen renders Ana's record. Ana opens the PDF as an
+    employee: the bytes hold no ``name``, no ``bank_account`` and no title of
+    the dept that she may not read, also in the title and the file name.
+    Before round 2 this test is red: the PDF held all three."""
+    async def go() -> Any:
+        status, got = await _render_hr(world.a, hr.pid, hr.rid)
+        assert status == 200, got
+        served = await _get_hr(world.a, ANA, hr.pid, hr.rid, got["file"]["id"])
+        return got, served
+
+    got, (status, served) = _run(world, go)
+    assert status == 200, served
+    text_of = _pdf_text(served.body)
+    assert _leaks(text_of) == [], text_of
+    assert _leaks(got["file"]["name"]) == [] and _leaks(
+        served.headers["content-disposition"]) == []
+    # What every reader may see stays: the salary and the dept id.
+    assert "MARKSALARY" in text_of and hr.dept in text_of
+    assert hr.rid in text_of and got["file"]["name"] == f"Employee — {hr.rid}.pdf"
+
+
+def test_r8_a_later_publish_that_adds_a_hide_closes_an_older_file(world, hr, as_employee) -> None:
+    """A PDF printed ``salary``. A later publish hides ``salary`` from the
+    employee, and the install moves to that version. The older file is 404 for
+    Ana, and a new render leaves ``salary`` out and serves."""
+    async def go() -> Any:
+        _s, old = await _render_hr(world.a, hr.pid, hr.rid)
+        before = await _get_hr(world.a, ANA, hr.pid, hr.rid, old["file"]["id"])
+        assert (await _route("save_draft", world.a, OWEN, hr.pid,
+                             payload=_hr(hr.mid, hide_salary=True)))[0] == 200
+        assert (await _route("publish", world.a, OWEN, hr.pid, payload={}))[0] == 200
+        moved = await _install(world.a, hr.pid)
+        after = await _get_hr(world.a, ANA, hr.pid, hr.rid, old["file"]["id"])
+        # The owner still reads the file that the field holds.
+        owner_old = await _get_hr(world.a, OWEN, hr.pid, hr.rid, old["file"]["id"])
+        _s, new = await _render_hr(world.a, hr.pid, hr.rid)
+        fresh = await _get_hr(world.a, ANA, hr.pid, hr.rid, new["file"]["id"])
+        return before, moved, after, fresh, owner_old
+
+    before, moved, after, fresh, owner_old = _run(world, go)
+    assert before[0] == 200 and "MARKSALARY" in _pdf_text(before[1].body)
+    assert moved[0] == 200, moved
+    assert after[0] == 404
+    assert fresh[0] == 200 and "MARKSALARY" not in _pdf_text(fresh[1].body)
+    assert owner_old[0] == 200  # the owner reads each file
+
+
+def test_r8_a_viewer_of_an_older_version_reads_no_file(world, hr, as_employee) -> None:
+    """A publish adds the field ``newer``, and the group install stays at the
+    older version. Each file is 404 for Ana until the install moves."""
+    async def go() -> Any:
+        assert (await _route("save_draft", world.a, OWEN, hr.pid,
+                             payload=_hr(hr.mid, extra=True)))[0] == 200
+        assert (await _route("publish", world.a, OWEN, hr.pid, payload={}))[0] == 200
+        _s, got = await _render_hr(world.a, hr.pid, hr.rid)
+        pinned = await _get_hr(world.a, ANA, hr.pid, hr.rid, got["file"]["id"])
+        await _install(world.a, hr.pid)
+        moved = await _get_hr(world.a, ANA, hr.pid, hr.rid, got["file"]["id"])
+        return pinned, moved
+
+    pinned, moved = _run(world, go)
+    assert pinned[0] == 404
+    assert moved[0] == 200
+
+
+def test_r8_the_row_rule_of_the_record_binds_the_serve_route(world, hr, as_employee) -> None:
+    """A record of another employee: Ana reads no file of it."""
+    async def go() -> Any:
+        other = await _hr_record(world.a, hr.pid, "employee", {
+            "name": "Ben", "employee": f"ben.{TAG}@d13c.test"})
+        _s, got = await _render_hr(world.a, hr.pid, other)
+        return await _get_hr(world.a, ANA, hr.pid, other, got["file"]["id"])
+
+    assert _run(world, go)[0] == 404
+
+
+def test_r8_reader_hidden_keys_is_the_union_of_each_role(world, hr) -> None:
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            obj = await objects_store.get_object_by_name(db, "employee", package_id=hr.pid)
+            return await objects_store.reader_hidden_keys(
+                db, package_id=hr.pid, object_id=obj.id)
+
+    assert _run(world, go) == frozenset({"name", "bank_account"})

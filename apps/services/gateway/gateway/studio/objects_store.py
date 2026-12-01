@@ -2488,6 +2488,41 @@ async def get_record(db: Any, object_id: str, record_id: str, *,
     return None if view is None or rec is None else view.shown(rec)
 
 
+#: D13c. The narrowest reader of a member: no role and no address of a real
+#: member (``.invalid`` is a reserved name). It reads an open object, and no
+#: record of an object with ``access``. The render reads the relation titles
+#: as this reader, so a PDF names a related record only when every member may
+#: read it.
+ANY_READER = Viewer("any-reader@studio.invalid")
+
+
+async def reader_hidden_keys(db: Any, *, package_id: str, object_id: str) -> frozenset[str] | None:
+    """D13c. Each key of the object *object_id* that SOME reader may not see
+    on SOME record, or None when the package holds no such object.
+
+    The readers are :data:`ANY_READER` and a reader with each one role of the
+    grants of the object. A reader with more roles sees more, never less. For
+    each, the one rule of C8a decides: ``_View.maybe_hidden``, with the
+    formula taint and the roll-up taint of that reader (:func:`_tainted`). The
+    answer is the union. A PDF that leaves these keys out shows no reader a
+    value that the reader may not see, whoever opens the file. The owner
+    passes no rule, so no owner view is in the union."""
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    row = (await db.execute(text(_VIEW_SQL), {"oid": oid, "pid": pid})).first()
+    if row is None:
+        return None
+    rules = stored_rules(_json(row[0]))
+    grants = stored_access(_json(row[1]))
+    roles = sorted({g.role for g in grants or ()})
+    out: frozenset[str] = frozenset()
+    for one in ((), *((r,) for r in roles)):
+        reader = Viewer(ANY_READER.email, roles=frozenset(one))
+        scope = scope_for(grants, reader, owner=False, rules=rules)
+        view = _View(scope, rules, await _tainted(db, pid, rules, reader, False))
+        out |= view.maybe_hidden()
+    return out
+
+
 async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: str,
                        viewer: Viewer) -> tuple[_View | None, Record | None]:
     """The one gate of a record read (C8a): the view of *viewer*, and the

@@ -11,6 +11,13 @@ thread. The door writes the file and the field (point 7).
 
 **The mapping (point 3).** No template and no option: D13d owns the template.
 
+**One PDF for every reader (round 2, P0).** The serve route gives one file to
+each member who reads its field. So the door passes the fields and the values
+of the live version as a viewer of it reads them, the keys that some reader
+may not see (``objects_store.reader_hidden_keys``), and the relation titles
+that a member with no role reads. :func:`record_layout` leaves out each such
+key, and a hidden title field gives the record id as the title.
+
 * The title is the object label, or the object name, then " — ", then the
   title of the record (``studio_fields.record_title``). With no title text,
   the record id stands in its place.
@@ -45,7 +52,7 @@ import asyncio
 import base64
 import binascii
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -58,6 +65,7 @@ from acb_common.studio_fields import (
     FieldSpec,
     is_blank,
     record_title,
+    title_key_of,
 )
 
 from gateway import pdf_render
@@ -219,25 +227,35 @@ def value_text(field: FieldSpec, value: Any, names: Mapping[str, str | None]) ->
 
 
 def _title(object_label: str | None, object_name: str, fields: Sequence[FieldSpec],
-           record_id: str, data: Mapping[str, Any]) -> str:
+           record_id: str, data: Mapping[str, Any], hidden: Collection[str]) -> str:
+    """The object label or name, the dash, and the record title. When some
+    reader may not see the title field, the record id stands in its place."""
     head = object_label or object_name
-    return _cut(f"{head}{_DASH}{record_title(fields, data) or record_id}",
-                pdf_render.MAX_RECORD_LABEL_CHARS)
+    key = title_key_of(fields)
+    words = None if key is None or key in hidden else record_title(fields, data)
+    return _cut(f"{head}{_DASH}{words or record_id}", pdf_render.MAX_RECORD_LABEL_CHARS)
 
 
 def record_layout(*, object_label: str | None, object_name: str, fields: Sequence[FieldSpec],
                   record_id: str, data: Mapping[str, Any],
-                  names: Mapping[str, str | None] | None) -> dict[str, Any]:
+                  names: Mapping[str, str | None] | None,
+                  hidden: Collection[str] = frozenset()) -> dict[str, Any]:
     """The D13a layout of one record: ``{title, fields}`` with no logo (point
-    3). *data* is the record as the viewer reads it, so a hidden key is not
-    there. Pure: no I/O. Raises :class:`RenderTooLarge` for a record past a cap."""
+    3). Pure: no I/O. Raises :class:`RenderTooLarge` for a record past a cap.
+
+    The PDF is at most as wide as the narrowest reader (the P0 repair of
+    round 2). *fields* and *data* are those of the live version as a viewer
+    reads it (``InstalledApp.project``). *hidden* is each key that some reader
+    may not see (``objects_store.reader_hidden_keys``): no pair holds one, and
+    when it holds the title field the title is the record id. *names* are the
+    relation titles that every member may read, else None for an id."""
     encoded = json.dumps(dict(data), ensure_ascii=False, default=str).encode("utf-8")
     if len(encoded) > MAX_RECORD_BYTES:
         raise RenderTooLarge(_RECORD_TOO_LARGE)
     seen = names or {}
     pairs: list[dict[str, str]] = []
     for f in fields:
-        if f.type == "file" or f.lines is not None or f.key not in data:
+        if f.type == "file" or f.lines is not None or f.key not in data or f.key in hidden:
             continue
         value = data[f.key]
         if is_blank(value):
@@ -247,7 +265,7 @@ def record_layout(*, object_label: str | None, object_name: str, fields: Sequenc
             "value": _cut(value_text(f, value, seen), pdf_render.MAX_RECORD_CELL_CHARS)})
     if len(pairs) > pdf_render.MAX_RECORD_FIELDS:
         raise RenderTooLarge(_TOO_MANY_PAIRS)
-    return {"title": _title(object_label, object_name, fields, record_id, data),
+    return {"title": _title(object_label, object_name, fields, record_id, data, hidden),
             "fields": pairs}
 
 

@@ -281,6 +281,15 @@ The render is in no executor set, so a workflow write never reaches it.
 * An append-only object and an object with a ``writer`` get 422
   ``access_denied`` in session A, before any child process starts.
 * A failed render answers the status of the renderer with ``render_failed``.
+* Round 2 (P0): one PDF serves every reader of the file field, so it holds
+  only what every reader may see. Session A projects the record onto the live
+  version (``resolve.live_version``), leaves out each key of
+  ``objects_store.reader_hidden_keys``, and reads the relation titles as
+  ``objects_store.ANY_READER``. A hidden title field gives the record id as
+  the title. Session B answers 409 ``app_changed`` when a publish came
+  between the two sessions. The serve route adds the other half: a viewer
+  reads a file only at the live version, and only a file no older than its
+  publish (``routes/studio/files.py``).
 
 Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
 and ``test_studio_document_render_logs.py``.
@@ -789,6 +798,9 @@ RENDER_FIELD_TEXT = (
     "Field `{key}` is not a file field of this object that holds one file. Name a file "
     "field with no many.")
 RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the PDF again."
+#: Round 2 (P0). A publish of the package came between the read and the write.
+APP_CHANGED = "app_changed"
+APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
 
 #: C13. The codes and the sentences of a refused list of lines.
 TOO_MANY_LINES = "too_many_lines"
@@ -2913,13 +2925,21 @@ _FIELD_KEY = re.compile(NAME_PATTERN)
 
 @dataclasses.dataclass(frozen=True)
 class _RenderRead:
-    """What session A of a render read (D13c): the object, the record as the
-    viewer reads it, the titles of its relation cells, and the file field."""
+    """What session A of a render read (D13c): the stored object, the record,
+    the file field, and what the PDF may show. The PDF shows the fields and
+    the values of the LIVE version as a viewer of it reads them (*fields*,
+    *data*), less each key that some reader may not see (*hidden*). *names*
+    holds the relation titles that every member may read. *version* is the
+    live version, and session B refuses when it moved."""
 
     obj: objects_store.StudioObject
     record: objects_store.Record
     names: dict[str, str | None] | None
     field: str
+    fields: tuple[FieldSpec, ...] = ()
+    data: dict[str, Any] = dataclasses.field(default_factory=dict)
+    hidden: frozenset[str] = frozenset()
+    version: int = 0
 
 
 def _render_input(raw: bytes) -> tuple[str, str] | None:
@@ -2997,8 +3017,20 @@ async def _render_read(db: Any, member: str, package: packages_store.Package, re
     if rec is None:
         out.missing = True
         return None
-    names = await _relation_names(db, package, obj, [rec], viewer)
-    return _RenderRead(obj, rec, names, key)
+    # Round 2 (P0): the PDF is at most as wide as the narrowest reader. Each
+    # reader of the file reads the live version, so the PDF reads it too.
+    live = await _resolve.live_version(db, app_id=package.id)
+    app = None if live is None else _viewer.version_app(package.id, live.version, live.manifest)
+    hidden = await objects_store.reader_hidden_keys(db, package_id=package.id, object_id=obj.id)
+    if live is None or app is None or hidden is None or obj.name not in app.object_names:
+        out.object_missing = True
+        return None
+    shown = app.project_record(obj.name, rec)
+    # Relation titles as the narrowest reader: a title of a record that some
+    # member may not read stays an id.
+    names = await _relation_names(db, app, obj, [shown], objects_store.ANY_READER)
+    return _RenderRead(obj, rec, names, key, fields=app.project(obj).fields,
+                       data=dict(shown.data), hidden=hidden, version=live.version)
 
 
 async def _render_pdf(read: _RenderRead, member: str, org: str,
@@ -3008,8 +3040,8 @@ async def _render_pdf(read: _RenderRead, member: str, org: str,
     sets the refusal of *out* and gives None."""
     try:
         layout = record_document.record_layout(
-            object_label=read.obj.label, object_name=read.obj.name, fields=read.obj.fields,
-            record_id=read.record.id, data=read.record.data, names=read.names)
+            object_label=read.obj.label, object_name=read.obj.name, fields=read.fields,
+            record_id=read.record.id, data=read.data, names=read.names, hidden=read.hidden)
         logo = await record_document.org_logo()
         source = record_document.render_source(layout, logo)
     except (record_document.RenderTooLarge, record_document.LogoType) as exc:
@@ -3067,6 +3099,14 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
         return
     if rec is None:
         out.missing = True
+        return
+    # Round 2 (P0): the apps row is held now, so no publish moves the version
+    # under the write. A version that moved since session A changes what a
+    # reader may see, so nothing is written.
+    live = await _resolve.live_version(db, app_id=package.id)
+    if live is None or live.version != read.version:
+        out.fail = _Fail("refused", APP_CHANGED, HTTPException(status_code=409, detail={
+            "code": APP_CHANGED, "message": APP_CHANGED_TEXT}))
         return
     name = record_document.file_name(title)
     update = UsesRef(source="object", object=obj.name, op="update")

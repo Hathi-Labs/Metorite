@@ -91,6 +91,8 @@ def _seed(rw: Any) -> list[str]:  # noqa: F811
         data[spec.key] = value
     fields = tuple(spec for spec, _v, _m in _SPECS)
     rw.objects["invoice"] = _obj(fields=fields, label="Invoice")
+    # Round 2: the live version declares each field, so the PDF prints each.
+    rw.live_manifest["objects"][0]["fields"] = [{"key": f.key, "type": f.type} for f in fields]
     rw.record = objects_store.Record(rw.rid, rw.objects["invoice"].id, data, ANA, ANA, NOW, NOW)
 
     async def _titles(db: Any, object_id: str, ids: Any, **_k: Any) -> Any:
