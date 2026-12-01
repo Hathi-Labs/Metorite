@@ -1442,7 +1442,9 @@ place. The project gets an Issues filter.
    no command and no filter.
 2. The Issues filter is page state. It is on for one project, and another
    selection clears it. The list and the board take it. The table, the
-   calendar, the timeline and the export do not.
+   calendar, the timeline and the export do not. The lane counts come from
+   the same list read, so they agree with the filter. `GET
+   /projects/tasks/stats` takes no Issues filter, and no screen reads it.
 3. The picker of the repo list never chooses a project for the admin. It starts
    with the stored intake project, or the linked one.
 4. With no installation, the dialog draws the GitHub card with no token field
