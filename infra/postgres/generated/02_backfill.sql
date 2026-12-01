@@ -300,6 +300,12 @@ UPDATE my_tasks_reviews SET organization_id = (SELECT id FROM organization WHERE
 UPDATE calendar_rollover_log SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE pm_github_issues SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE pm_github_repos SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE pm_import_runs SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
@@ -499,6 +505,9 @@ UPDATE wa_commitments SET organization_id = (SELECT id FROM organization WHERE s
  WHERE organization_id IS NULL;
 
 UPDATE wa_contacts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE wa_event SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
 UPDATE wa_group_summaries SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
@@ -814,4 +823,7 @@ UPDATE pm_task_vectors SET organization_id = (SELECT id FROM organization WHERE 
  WHERE organization_id IS NULL;
 
 UPDATE pm_alignment_findings SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE pm_agent_dispatches SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;

@@ -220,9 +220,14 @@ def test_the_four_write_sites_enqueue() -> None:
     """ALN-1's four sites call :func:`enqueue_embed` too, on the session of
     the write. A bulk create (``align`` False) leaves it to the reconcile."""
     for fn in (tasks.create_task_in, tasks.patch_task, tasks.move_task_in,
-               intake.capture_intake):
+               intake.capture_task_in):
         source = inspect.getsource(fn)
         assert "await enqueue_embed(db, " in source, fn.__name__
+    # SF-7: the capture core holds the enqueue, and the route calls the core
+    # on the session of its write.
+    route = inspect.getsource(intake.capture_intake)
+    assert route.index("async with _tenant_session() as db:") < route.index(
+        "await capture_task_in(") < route.index("await emit(")
     assert "before=before" in inspect.getsource(tasks.patch_task).split("enqueue_embed(")[1][:80]
 
 

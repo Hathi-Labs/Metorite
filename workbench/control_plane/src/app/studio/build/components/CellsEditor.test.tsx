@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { addCell, moveCell, moveCellToTab, setCellSpan } from "@/lib/studio/pageLayout";
-import { BROKEN_NOTE, CELL_CAP_NOTE, TAB_CAP_NOTE, TAB_NAME_HINT, USE_TABS_HINT, applyFrame, layoutView, viewChoices } from "@/lib/studio/pagesTabModel";
+import { BROKEN_NOTE, CELL_CAP_NOTE, SECTIONS_NOTE, TAB_CAP_NOTE, TAB_NAME_HINT, USE_TABS_HINT, applyFrame, layoutView, viewChoices } from "@/lib/studio/pagesTabModel";
 import { COUNT_WHY, LAST_CELL_WHY, addTab, layoutAct, removeCellGuarded, removeTab } from "@/lib/studio/tabEdit";
 import CellsEditor from "./CellsEditor";
 
@@ -171,6 +171,24 @@ describe("CellsEditor markup", () => {
     expect(html).toContain(BROKEN_NOTE);
     expect(html).not.toContain("Add cell");
     expect(html).not.toContain("<input");
+  });
+});
+
+describe("a page with sections (STU-AF7b)", () => {
+  const sections = [{ id: "open", title: "Open", cells: [{ view: "orders" }] }];
+  it("draws one sentence that names sections, and no layout picker", () => {
+    for (const page of [
+      { id: "home", sections },
+      { id: "home", sections, layout: "list_detail", regions: { list: ["orders"] } },
+      { id: "home", sections, cells: [{ view: "form" }] },
+    ]) {
+      const html = draw(base([page]));
+      expect(html).toContain(SECTIONS_NOTE);
+      expect(html).not.toContain(BROKEN_NOTE);
+      expect(html).not.toContain("Layout preset of the home page");
+      expect(html).not.toContain("Add cell");
+    }
+    expect(SECTIONS_NOTE).toBe("This page uses sections, so you cannot change its layout here. Change it in the Code tab.");
   });
 });
 
