@@ -3169,8 +3169,8 @@ async def _holds(member: str, org: str) -> bool:
 
 def test_r8_f10b2a_a_direct_close_visit_writes_the_declared_status(dworld) -> None:
     """Acceptance 1. A direct POST of `close_visit` with empty data writes
-    ``status=done``. Mutation: drop the merge in ``_run_executor``, and this
-    test goes red."""
+    ``status=done``. Mutation: drop the ``_with_set`` call in
+    ``_run_object_write``, and this test goes red."""
     w = dworld
     assert _data_of(w, w.rec)["status"] == "planned"
     status, got = _run(w, lambda: _dcall(w.a, ANA, w.pkg, "close_visit",
@@ -3361,3 +3361,20 @@ def test_r8_f10b2a_a_plain_update_behaves_as_before(dworld) -> None:
     assert first[0] == 200 and second[0] == 200, (first, second)
     assert first[1]["record"]["data"]["status"] == "done"
     assert _data_of(w, w.rec) == {**_DATA, "notes": "Plain", "status": "planned"}
+
+
+def test_r8_f10b2a_an_update_body_with_no_data_runs_the_set_action(dworld) -> None:
+    """Review P3. A direct POST of `close_visit` with only the id merges the
+    set into empty data, and writes ``status=done``. A plain update with no
+    data is still 422 ``bad_input``, and writes nothing."""
+    w = dworld
+
+    async def go() -> tuple[Any, Any]:
+        return (await _dcall(w.a, ANA, w.pkg, "close_visit", {"id": w.rec}),
+                await _dcall(w.a, ANA, w.pkg, "visit_update", {"id": w.rec}))
+
+    closed, plain = _run(w, go)
+    assert closed[0] == 200, closed
+    assert closed[1]["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, **_CLOSE}
+    assert plain[0] == 422 and plain[1][0]["code"] == "bad_input", plain

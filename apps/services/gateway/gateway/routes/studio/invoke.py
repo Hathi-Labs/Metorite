@@ -1016,11 +1016,16 @@ def _with_set(op: str, raw: bytes, out: _Outcome) -> bytes | None:
     """The body *raw* with the declared ``set`` of *out* merged into its
     ``data`` (F10b-2a, decision 3), or None after it set the refusal of a key
     conflict on *out*. A body of the wrong keys stays as it was, so the write
-    path refuses it with ``bad_input``. With no ``set``, *raw* is the answer."""
+    path refuses it with ``bad_input``. With no ``set``, *raw* is the answer.
+    A body with no ``data`` key merges into empty data, so ``{"id": ...}``
+    alone runs a set-action of an update."""
     if not out.set_values:
         return raw
-    body = _write_input(op, raw)
-    if body is None or "data" not in body:
+    parsed = _json_object(raw)
+    filled = raw if parsed is None or "data" in parsed else json.dumps(
+        {**parsed, "data": {}}).encode("utf-8")
+    body = _write_input(op, filled)
+    if body is None:
         return raw
     data, clash = _merge_set(body["data"], out.set_values)
     if clash:
@@ -2418,6 +2423,9 @@ class WorkflowWritePlan:
     op: str
     uses: str
     digest: str
+    #: F10b-2a. The data that the digest binds: the node data with the
+    #: declared ``set`` merged in. The parked question shows this data.
+    data: Any = None
 
 
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
@@ -2447,7 +2455,8 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
     return WorkflowWritePlan(
         package_name=str(package.name), object=str(ref.object), op=str(ref.op), uses=uses,
         digest=workflow_write_digest(package_id=pid, action=str(action), uses=uses,
-                                     record_id=record_id, data=data))
+                                     record_id=record_id, data=data),
+        data=data)
 
 
 async def _holds_studio(member: str, org: str) -> bool:
