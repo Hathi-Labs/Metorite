@@ -230,7 +230,11 @@ def _old_env_value_body() -> str:
     body = SCRIPT.read_text(encoding="utf-8")
     start = body.index("env_value() {")
     end = body.index("\n}\n", start) + 2
-    return body[:start] + _OLD_ENV_VALUE + body[end:]
+    guard = '[ "$(env_lines_differ GATEWAY_INTERNAL_TOKEN)" = 1 ]'
+    assert guard in body
+    # The old script had neither the last-line reader nor the guard on lines
+    # that disagree.
+    return (body[:start] + _OLD_ENV_VALUE + body[end:]).replace(guard, "false")
 
 
 @pytest.mark.parametrize("token_line", [
@@ -284,3 +288,38 @@ def test_the_old_env_value_goes_red(tmp_path: Path, token_line: str) -> None:
     """Mutation: the old first-line reader keeps the LLM key as the token."""
     _, out, _ = _run(tmp_path, BASE + token_line + "\n", _old_env_value_body())
     assert "kept it" in out
+
+
+@pytest.mark.parametrize("first", ["", "old-llm-key", '"old-llm-key"'])
+def test_a_bad_first_token_line_before_a_distinct_last_line_is_replaced(
+        tmp_path: Path, first: str) -> None:
+    """Review of task 4691: vps_apply.sh copies the FIRST token line into the
+    workbench, and the gateway reads the LAST. Lines that disagree rotate, so
+    every token line holds the same new value."""
+    kept = "c" * 64
+    env_text = BASE + f"GATEWAY_INTERNAL_TOKEN={first}\nGATEWAY_INTERNAL_TOKEN={kept}\n"
+    kv, out, _ = _run(tmp_path, env_text)
+    assert "wrote a new random token" in out
+    tokens = kv["GATEWAY_INTERNAL_TOKEN"]
+    assert len(tokens) == 2 and len(set(tokens)) == 1
+    assert _HEX64.match(tokens[0]) and tokens[0] != kept
+
+
+def test_two_equal_distinct_token_lines_are_kept(tmp_path: Path) -> None:
+    kept = "d" * 64
+    kv, out, _ = _run(tmp_path, BASE + f"GATEWAY_INTERNAL_TOKEN={kept}\n"
+                      f'GATEWAY_INTERNAL_TOKEN="{kept}"\n')
+    assert "kept it" in out
+    assert kv["GATEWAY_INTERNAL_TOKEN"] == [kept, f'"{kept}"']
+
+
+def test_without_the_disagree_guard_a_bad_first_line_is_kept(tmp_path: Path) -> None:
+    """Mutation: drop the guard on lines that disagree, and the empty first line
+    stays for vps_apply.sh to copy."""
+    guard = '[ "$(env_lines_differ GATEWAY_INTERNAL_TOKEN)" = 1 ]'
+    body = SCRIPT.read_text(encoding="utf-8").replace(guard, "false")
+    kept = "c" * 64
+    env_text = BASE + f"GATEWAY_INTERNAL_TOKEN=\nGATEWAY_INTERNAL_TOKEN={kept}\n"
+    kv, out, _ = _run(tmp_path, env_text, body)
+    assert "kept it" in out
+    assert kv["GATEWAY_INTERNAL_TOKEN"] == ["", kept]
