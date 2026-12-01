@@ -248,6 +248,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_align_trigger.py.
     align_jobs_orgs: str = ""
 
+    # `api_chat_orgs` (WS-API API-4, task 3790, 2026-12-01) lists the
+    # organization ids whose chat holds the shared API tools
+    # (`api_connections.md` §2.4, §4.2), in the grammar of `crm_orgs`. The
+    # attach needs this flag AND `api_connections_orgs`, because production
+    # holds `api_connections_orgs=*`. Default empty means NO organization.
+    # The one reader is `acb_common.api_connections_flag.api_chat_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The flip is gate `enforcement-flip`. Fences:
+    # tests/unit/test_api_chat_tools.py, tests/unit/test_flag_reload.py.
+    api_chat_orgs: str = ""
+
     # `api_connections_orgs` (WS-API API-1, task 3787, D228, 2026-11-19)
     # lists the organization ids that may use an API connection in the chat
     # (`api_connections.md` §4, D-API-8), in the grammar of `crm_orgs`.

@@ -260,6 +260,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
     "API_CONNECTIONS_ORGS",
+    # api_connections.md API-4: the orgs whose chat holds the API tools. It
+    # opens an egress path for the chat of the org, so only the operator
+    # writes it.
+    "API_CHAT_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
