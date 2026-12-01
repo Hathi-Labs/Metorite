@@ -11819,7 +11819,7 @@ ASK_AUDIENCE_TEXT = (
     " sees the question under For me. An owner, admin or manager may answer"
     " too, and gets the notification only when named in for. With the flag"
     " off, the notification goes to the member, the assignees and the"
-    " watchers of the task, and For me is off."
+    " watchers of the task and of its projects, and For me is off."
 )
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.

@@ -2411,7 +2411,8 @@ async def _comment(
     if question:
         if not member_only and agent_questions_allowed(getattr(run, "organization_id", None)):
             recipients = await question_audience(db, run, [
-                *audience, await _task_creator(db, task_id), addressee])
+                *await _task_assignees(db, task_id), await _task_creator(db, task_id),
+                addressee])
         else:
             recipients = [run.member_email, *audience]
         await notify(
@@ -2425,6 +2426,17 @@ async def _comment(
             actor_id=author, activity_id=str(comment.id), excerpt=snippet,
         )
     return linked
+
+
+async def _task_assignees(db: Any, task_id: str) -> list[str]:
+    """SW-126. The assignees of one task, as written. The pool of
+    :func:`question_audience` offers them, and not the watchers: no watcher
+    is in the answer set unless named, so a column per watcher of a long
+    project chain is waste (and Postgres refuses 1664 columns)."""
+    return [r.assignee for r in (await db.execute(
+        text("SELECT assignee FROM pm_task_assignees WHERE task_id = CAST(:tid AS uuid)"),
+        {"tid": task_id},
+    )).fetchall() if r.assignee]
 
 
 async def _task_creator(db: Any, task_id: str) -> str | None:
@@ -5269,7 +5281,9 @@ async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[s
     :func:`person_may_answer_sql`, the texts that For me reads
     (``agent_questions.questions_sql``) and that the write route reads
     (:func:`may_answer_run`). *pool* only offers people. It never decides.
-    The caller offers ``task_audience()``, the creator and the addressee.
+    The caller offers the assignees, the creator and the addressee: the
+    people whom the answer set can name. The pool stays small, so the one
+    SELECT has a few columns.
     The role half of the answer set (:func:`holds_answer_role`) gets no bell:
     an owner, admin or manager reads Everyone, and gets the bell only when
     the agent names them in ``for``.
