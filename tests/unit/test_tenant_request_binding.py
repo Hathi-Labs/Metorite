@@ -2019,7 +2019,46 @@ def test_the_run_window_lets_branch_1a_read_the_run_header(monkeypatch, tripwire
     assert answer.status_code == 200, answer.text
     assert answer.json()["run_agent"] == "planner"
     assert "x-run-agent" in armed.header_reads
-    assert tripwire_armed._RUN_WINDOW.get() is False
+
+
+def test_the_override_shuts_the_run_window_in_its_own_context(monkeypatch):
+    """The override shuts the window again when ``get_current_user`` returns.
+    One task runs the override, reads the window, and then reads the run
+    header as branch 0 would, so every step sees the SAME context. With the
+    reset in the override gone, the window stays open and this turns red."""
+    import asyncio
+
+    from starlette.requests import Request
+
+    from tests.unit import _branch_zero_tripwire as tripwire
+
+    _run_app(monkeypatch)  # the bearer, the identity and the access
+    armed = tripwire.arm(monkeypatch, deps)
+    override = tripwire.current_user_override(armed)
+    headers = [(k.lower().encode(), v.encode()) for k, v in _RUN_CALL.items()]
+    real = Request({"type": "http", "method": "GET", "path": "/whoami",
+                    "query_string": b"", "headers": headers})
+
+    async def one_task():
+        user = await override(x_user_email=_RUN_CALL["X-User-Email"], x_user_role=None,
+                              authorization=_RUN_CALL["Authorization"], request=real)
+        window = tripwire._RUN_WINDOW.get()
+        try:
+            tripwire.wrap(real).headers.getlist("X-Run-Agent")
+            tripped = False
+        except tripwire.TripwireError:
+            tripped = True
+        return user.run_agent, window, tripped
+
+    try:
+        run_agent, window, tripped = asyncio.run(one_task())
+    finally:
+        found = list(tripwire.VIOLATIONS)
+        tripwire.VIOLATIONS.clear()
+    assert run_agent == "planner"
+    assert window is False
+    assert tripped, "a read after the override returned did not trip"
+    assert found == ["the header 'X-Run-Agent' (type str)"]
 
 
 def test_an_executor_thread_never_inherits_the_run_window():
