@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 /**
  * Contrast gate — every theme, every mode.
  *
@@ -24,6 +26,7 @@ import { describe, expect, it } from "vitest";
 import {
   AA_LARGE_TEXT,
   AA_NORMAL_TEXT,
+  accentFill,
   accentInk,
   contrast,
   contrastRatio,
@@ -304,38 +307,70 @@ describe("theme contrast", () => {
   });
 });
 
-describe("accentInk", () => {
+describe("accentInk and accentFill (UI-INK, task 4788)", () => {
   /**
    * The bug: an accent override replaced `--primary` but not the ink drawn on
    * it, so Graphite dark (primary near-white, therefore primary-foreground
    * near-black) rendered black-on-red for every primary-filled surface — the
    * sidebar logo mark, every primary button, every active pill.
+   *
+   * Task 4788 (owner, 2026-12-01): a mid blue drew BLACK text on the member's
+   * chat bubble. The text must be white, and the contrast sets itself.
    */
-  it("picks the ink that is actually legible on the fill", () => {
-    expect(accentInk("#ffffff")).toBe("#000000");
-    expect(accentInk("#000000")).toBe("#ffffff");
-    // The five presets offered in Settings → Appearance.
-    for (const preset of [
-      "hsl(206 100% 42%)", // Azure
-      "hsl(258 60% 55%)",  // Violet
-      "hsl(158 64% 38%)",  // Emerald
-      "hsl(32 95% 48%)",   // Amber
-      "hsl(347 77% 50%)",  // Rose
-    ]) {
-      const ink = accentInk(preset);
-      expect(ink, preset).not.toBe("");
-      // The claim is not "an ink was chosen" but "this ink is readable".
-      expect(contrast(ink, preset)!, `${ink} on ${preset}`).toBeGreaterThanOrEqual(4.5);
+  const PRESETS = [
+    "hsl(206 100% 42%)", // Azure
+    "hsl(258 60% 55%)",  // Violet
+    "hsl(158 64% 38%)",  // Emerald
+    "hsl(32 95% 48%)",   // Amber
+    "hsl(347 77% 50%)",  // Rose
+  ];
+  const MORE = [
+    "#0a84ff", "#0078d6", "#0068d6", "#104020", "#8fd694", "#ffcc00", "#ff2d55", "#777777",
+    "#000000", "#ffffff",
+  ];
+
+  it("gives every accent a pair that reads at 4.5 : 1", () => {
+    for (const accent of [...PRESETS, ...MORE]) {
+      const pair = accentFill(accent)!;
+      expect(pair, accent).not.toBeNull();
+      expect(accentInk(accent)).toBe(pair.ink);
+      expect(contrast(pair.ink, pair.fill)!, `${pair.ink} on ${pair.fill} (${accent})`).toBeGreaterThanOrEqual(4.5);
     }
   });
 
-  it("beats the alternative ink on every preset", () => {
-    // A weaker test would pass by always answering black. This asserts the
-    // CHOICE — that the other option would have been worse.
-    for (const preset of ["hsl(206 100% 42%)", "hsl(32 95% 48%)", "hsl(347 77% 50%)"]) {
-      const chosen = accentInk(preset);
-      const other = chosen === "#000000" ? "#ffffff" : "#000000";
-      expect(contrast(chosen, preset)!, preset).toBeGreaterThan(contrast(other, preset)!);
+  it("draws white on a blue, and darkens the fill only when white needs it", () => {
+    for (const blue of ["#0a84ff", "#007aff", "hsl(206 100% 42%)"]) {
+      expect(accentFill(blue)!.ink, blue).toBe("#ffffff");
+      expect(accentFill(blue)!.fill, blue).not.toBe(blue);
+    }
+    for (const deep of ["#0068d6", "#104020", "#000000", "hsl(258 60% 55%)"]) {
+      expect(accentFill(deep), deep).toEqual({ fill: deep, ink: "#ffffff" });
+    }
+    // Rose is just past 4.5 or just under it: white either way.
+    expect(accentInk("hsl(347 77% 50%)")).toBe("#ffffff");
+  });
+
+  it("keeps a light accent as it is, with black ink", () => {
+    for (const light of ["#ffffff", "#ffcc00", "#8fd694", "hsl(32 95% 48%)"]) {
+      expect(accentFill(light), light).toEqual({ fill: light, ink: "#000000" });
+    }
+  });
+
+  it("darkens toward the same hue, and no further than white needs", () => {
+    const { fill } = accentFill("#0a84ff")!;
+    expect(fill).toBe("#0975e3");
+    const was = parseColor("#0a84ff")!;
+    const now = parseColor(fill)!;
+    expect(Math.abs(now.g / now.b - was.g / was.b)).toBeLessThan(0.02);
+    expect(contrast("#ffffff", fill)!).toBeLessThan(4.75);
+  });
+
+  it("matches the glass dark default of globals.css", () => {
+    const css = readFileSync(join(__dirname, "../../app/globals.css"), "utf-8");
+    const dark = css.slice(css.indexOf('html[data-look="glass"] {\n  /* SF Pro'));
+    expect(dark.slice(0, dark.indexOf("\n}"))).toContain(`--primary-fill: ${accentFill("#0a84ff")!.fill};`);
+    for (const ns of ["primary", "accent", "sidebar-primary"]) {
+      expect(css).toContain(`--background-color-${ns}: var(--primary-fill, var(--${ns}));`);
     }
   });
 

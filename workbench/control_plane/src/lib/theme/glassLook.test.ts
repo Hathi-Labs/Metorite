@@ -46,6 +46,9 @@ function block(css: string, head: string): Record<string, string> {
 
 /** Tokens glass adds that classic does not define. Each has a fallback in `@theme inline`. */
 const GLASS_ONLY_TOKENS = [
+  // UI-INK (task 4788): the surface under the accent ink. The `@theme inline`
+  // bridge falls back to the accent, so classic draws as before.
+  "--primary-fill",
   "--background-grouped",
   "--field",
   "--segment",
@@ -421,11 +424,12 @@ const PAIRS: Pair[] = [
   { fg: "--tooltip-foreground", bg: "--tooltip", min: AA },
   { fg: "--muted-foreground", bg: "--background", min: AA },
   { fg: "--muted-foreground", bg: "--card", min: AA },
-  { fg: "--primary-foreground", bg: "--primary", min: AA },
+  // UI-INK: a filled surface paints `--primary-fill`, so the ink is measured on it.
+  { fg: "--primary-foreground", bg: "--primary-fill", min: AA },
   { fg: "--secondary-foreground", bg: "--secondary", under: SURFACES, min: AA },
   { fg: "--foreground", bg: "--muted", under: SURFACES, min: AA },
-  { fg: "--accent-foreground", bg: "--accent", min: AA },
-  { fg: "--sidebar-primary-foreground", bg: "--sidebar-primary", min: AA },
+  { fg: "--accent-foreground", bg: "--primary-fill", min: AA },
+  { fg: "--sidebar-primary-foreground", bg: "--primary-fill", min: AA },
   { fg: "--sidebar-foreground", bg: "--sidebar-background", under: SURFACES, min: AA },
   { fg: "--primary", bg: "--background", min: AA },
   { fg: "--primary", bg: "--card", min: AA },

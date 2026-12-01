@@ -31,7 +31,8 @@ export const GLASS_CC_SOURCE: Readonly<Record<string, string>> = {
   "--cc-muted": "--muted-foreground",
   "--cc-border": "--border",
   "--cc-secondary": "--secondary",
-  "--cc-primary": "--primary",
+  // UI-INK: a sandboxed button fills with the fill that carries the ink.
+  "--cc-primary": "--primary-fill",
   "--cc-primary-fg": "--primary-foreground",
   // `--accent` IS the tint in glass (`--accent: var(--primary)`).
   "--cc-accent": "--primary",
@@ -53,8 +54,8 @@ export const GLASS_CC_COLOURS: Readonly<Record<ThemeMode, Readonly<Record<string
     "--cc-muted": "#98989d",
     "--cc-border": "rgb(84 84 88 / 0.5)",
     "--cc-secondary": "rgb(118 118 128 / 0.24)",
-    "--cc-primary": "#0a84ff",
-    "--cc-primary-fg": "#000000",
+    "--cc-primary": "#0975e3",
+    "--cc-primary-fg": "#ffffff",
     "--cc-accent": "#0a84ff",
     "--cc-success": "#30d158",
     "--cc-warning": "#ffb340",

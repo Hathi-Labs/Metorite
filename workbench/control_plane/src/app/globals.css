@@ -293,6 +293,9 @@
    Rules for these blocks:
      • They come AFTER `:root` and `.light`. themes.test.ts reads the FIRST
        `:root {` and `.light {` in this file as classic.
+     • `--primary-fill` is the surface under `--primary-foreground` (UI-INK).
+       For the glass blue in dark it is a darker shade, so white reads. A
+       member's accent sets the pair inline (`accentFill`).
      • `html[data-look="glass"]` (0,1,1) out-specifies `:root` (0,1,0), and
        `…].light` (0,2,1) out-specifies `.light`. The density and accent
        inline styles on <html> still win over both.
@@ -350,11 +353,12 @@ html[data-look="glass"] {
 
   /* The tint. Apple's dark-mode blue: 4.5 : 1 as text on black and on dark
      cards. A member's or an organization's accent replaces it inline.
-     The ink on it is black, not Apple's white: white on #0a84ff is 3.65 : 1,
-     under AA for a button's label. `accentInk()` makes the same choice for
-     an accent this light. Open for the owner: glass_look.md §9 Q3. */
+     A filled surface takes `--primary-fill`, a darker shade, with white ink
+     (owner, 2026-12-01, task 4788). It answers glass_look.md §9 Q3.
+     `accentFill()` gives the same pair. */
   --primary: #0a84ff;
-  --primary-foreground: #000000;
+  --primary-fill: #0975e3;
+  --primary-foreground: #ffffff;
 
   /* Fills are translucent, as Apple's are, so they read on any surface. */
   --secondary: rgb(118 118 128 / 0.24);
@@ -440,7 +444,7 @@ html[data-look="glass"] {
   --sidebar-background: rgb(30 30 32 / 0.66);
   --sidebar-foreground: #f5f5f7;
   --sidebar-primary: #0a84ff;
-  --sidebar-primary-foreground: #000000;
+  --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: rgb(118 118 128 / 0.28);
   --sidebar-accent-foreground: #f5f5f7;
   --sidebar-border: rgb(255 255 255 / 0.08);
@@ -466,6 +470,7 @@ html[data-look="glass"].light {
   /* Apple blue, a shade deeper than iOS's #007aff, so text in the tint
      passes 4.5 : 1 on white and on the grouped grey. */
   --primary: #0068d6;
+  --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
 
   --secondary: rgb(120 120 128 / 0.12);
@@ -562,6 +567,7 @@ html[data-look="glass"].light {
 html[data-look="glass"][data-brand="aroh"] {
   /* Ink by accentInk(): this green is light, so the ink is black. */
   --primary: #5cc85e;
+  --primary-fill: var(--primary);
   --primary-foreground: #000000;
   --ring: #5cc85e;
   --sidebar-primary: #5cc85e;
@@ -569,6 +575,7 @@ html[data-look="glass"][data-brand="aroh"] {
 }
 html[data-look="glass"][data-brand="aroh"].light {
   --primary: #24451e;
+  --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
   --ring: #24451e;
   --sidebar-primary: #24451e;
@@ -614,6 +621,12 @@ html[data-look="glass"][data-brand="aroh"].light {
   --color-tooltip-foreground: var(--tooltip-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  /* UI-INK (task 4788): a filled surface takes the fill, which carries the
+     ink at 4.5 : 1. Tailwind reads `--background-color-*` before `--color-*`
+     for the `bg-` utilities only, so `text-primary` and rings keep the accent. */
+  --background-color-primary: var(--primary-fill, var(--primary));
+  --background-color-accent: var(--primary-fill, var(--accent));
+  --background-color-sidebar-primary: var(--primary-fill, var(--sidebar-primary));
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
