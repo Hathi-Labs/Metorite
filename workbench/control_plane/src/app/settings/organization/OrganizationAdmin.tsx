@@ -77,8 +77,6 @@ import {
   shouldStayOpen,
   type InviteOutcome,
 } from "./lib/inviteSeat";
-import {
-} from "@/app/settings/billing/lib/manage";
 import SeatsTab from "./SeatsTab";
 import { orgTabFromSearch } from "./lib/orgTab";
 import type {
@@ -1398,7 +1396,7 @@ function InviteDialog({
       };
       const emailChannel = inviteBody.email_channel ?? "disabled";
 
-      const result = afterInvite(null, emailChannel);
+      const result = afterInvite(emailChannel);
       setOutcome(result);
       // Refresh the roster, so the new member appears.
       if (memberExists(result)) await onDone();
