@@ -92,6 +92,10 @@ was restored. Each turned its named test red.
   ``test_the_decide_runs_with_no_session_open``.
 * Read the body before the compare:
   ``test_b1_a_second_run_of_one_shape_asks_nothing_and_saves_no_row``.
+* The review repair. Skip an entity whose copy gives no item:
+  ``test_an_entity_whose_copy_gives_no_item_asks_only_on_an_admin_press``.
+  Drop the guard of a row that went between the reads:
+  ``test_a_same_hash_whose_row_went_between_the_reads_asks_nothing``.
 """
 
 from __future__ import annotations
@@ -1750,3 +1754,49 @@ def test_the_copy_takes_the_closed_words_only() -> None:
                        "text": "Its unit is currency."}]
     assert PLANTED not in json.dumps([entities, fields])
 
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_an_entity_whose_copy_gives_no_item_asks_only_on_an_admin_press(dw, again) -> None:
+    """Review P2 (D1). The stored item of ``invoices`` holds a purpose that
+    left the catalogue, so the copy gives no item. On a same hash an admin
+    press in ``on`` asks about the entity again. A run that is not the
+    admin's, on a new hash, asks nothing for it and keeps no item. Mutation:
+    skip the entity when ``_has_ai`` is true and the copy gives no item, and
+    the admin press sends no request."""
+    dw.tools = [_tool("invoices")]
+    _run(dw)
+    stored = _with_ai(dw.saved[0]["body"], entities=[_purpose("invoices", "retired")])
+    dw.rows[-1].body, dw.rows[-1].made_by = stored, "ai"
+    dw.decides.clear()
+    dw.script = {"purpose": _answer("invoice")}
+    if not again:
+        _new_tool(dw)
+    out = _again(dw) if again else _run(dw)
+    if again:
+        assert out.outcome == profiler.SAVED and out.base == "draft"
+        assert _asked(dw) == ["invoices"] and out.requests == 1
+        assert shape_only(dw.saved[-1]["body"]) is None
+    else:
+        assert out.outcome == profiler.SAVED and out.base is None
+        assert out.requests == 0 and out.decide is None and dw.decides == []
+        assert dw.saved[-1]["body"]["ai"] == {}
+
+
+def test_a_same_hash_whose_row_went_between_the_reads_asks_nothing(dw, monkeypatch) -> None:
+    """Fail closed. On a same hash, ``read_model_row`` gives None because the
+    row went between the two reads. The run ends ``same`` with no request
+    and no row. Mutation: drop the guard, and every entity asks."""
+    dw.tools = [_tool("bills"), _tool("invoices")]
+    _run(dw)
+
+    async def _gone(db: Any, cid: Any, version: Any = None) -> Any:
+        return None
+
+    monkeypatch.setattr(semantic_model, "read_model_row", _gone)
+    dw.decides.clear()
+    dw.script = {"purpose": _answer("invoice")}
+    out = _again(dw)
+    assert out.outcome == profiler.SAME and out.base == "draft"
+    assert out.requests == 0 and out.decide is None and dw.decides == []
+    assert len(dw.saved) == 1 and len(dw.rows) == 1

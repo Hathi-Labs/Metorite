@@ -2211,10 +2211,14 @@ both reads in the first session, before the decide step, and no session
 stays open across the decide step (D6). A run of a same hash with `again`
 false ends `same` before the body read.
 
+On a same hash, the row can go
+between the two reads, and `read_model_row` gives None. Then the run fails
+closed: it ends `same` with no request and no row.
+
 **The compare (SEM-13e-1).** SEM-13e-1 replaces the call of `read_approved` in
 `profile` with `read_shape`, so `profile` calls no `read_approved` after it.
 `profile` gets the keyword `again`, true only for the reason `admin`. `_write`
-(`connections/profiler.py:734-805`) calls `read_shape` with the digest in its
+(`connections/profiler.py:738-812`) calls `read_shape` with the digest in its
 first session. A row ends the run `same`, with no decide call and no row.
 `Profile` gets the field `base`, the state of the row of the same hash, or
 None for a new hash.
@@ -2262,8 +2266,10 @@ The decisions of the reuse (made by the audit of 2026-12-01, no owner
 decision). Each one has a test in `test_connection_profiler.py`.
 
 - **D1.** An entity has an `ai` item when `ai.entities` holds its key, or
-  `ai.fields` holds an item with its entity. An entity copies or asks, never
-  both. Else a field-only entity asks again, and its new items repeat the
+  `ai.fields` holds an item with its entity. The copy of D5 must also give
+  at least one item. A closed word can leave the catalogue. Then the copy gives
+  no item, and the entity counts as an entity with no `ai` item. So it asks
+  only on an admin press in `on`. An entity copies or asks, never both. Else a field-only entity asks again, and its new items repeat the
   copied ones. `shape_only` then refuses the body with `duplicate`, and the
   credits are lost.
 - **D2.** "The same shape" compares the full set of field key:type pairs of
@@ -2316,7 +2322,7 @@ does what the table says. `requests` is the field of `Profile`.
 | The handler raised or timed out | unknown | The job fails. No follow-up |
 
 A `stopped:*` or `failed:*` run returns before the decide step
-(`profiler.py:600-602`, `842-847`). So its follow-up is the first spend of
+(`profiler.py:600-602`, `849-854`). So its follow-up is the first spend of
 that shape. One run takes 30 s of reads and 120 s for 12 requests
 (`decide_features.py:422`). The total is under `HANDLER_TIMEOUT` (240 s).
 
@@ -3054,6 +3060,10 @@ names the mutation that must turn it red.
   session open.
 - B1 (SEM-13e-2): read the body before the compare, and a same hash with
   `again` false reads a body.
+- D1 (review repair): skip an entity whose copy gives no item. Then an admin
+  press does not ask about an entity with a retired closed word.
+- The base row (review repair): drop the guard of a row that went between
+  the two reads, and each entity asks.
 - B8: drop the flag check of the seed, and the seed queues a job.
 - B9: retry at once after `refused:model:*`, and the handler queues a job.
   Queue an `admin` follow-up with another reason, and the case fails.

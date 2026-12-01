@@ -696,8 +696,9 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
     *base* is the body of the base row, or None. An entity with the same
     field key:type pairs in *base* and an ``ai`` item there copies its
     items and asks nothing. An entity with the same shape and no ``ai``
-    item asks only when *ask_kept* is true. A new or changed entity asks.
-    An entity copies or asks, never both."""
+    item asks only when *ask_kept* is true. So does an entity whose copy
+    gives no item (a closed word left the catalogue). A new or changed
+    entity asks. An entity copies or asks, never both."""
     base = base if isinstance(base, Mapping) else {}
     entities: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
@@ -708,12 +709,15 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
         shape = _field_shape(base, entity)
         if shape is None or shape != _field_shape(body, entity):
             continue
-        if _has_ai(base, entity):
-            more_entities, more_fields = _copy(base, entity)
+        more_entities, more_fields = (_copy(base, entity) if _has_ai(base, entity)
+                                      else ([], []))
+        if more_entities or more_fields:
             entities.extend(more_entities)
             fields.extend(more_fields)
             skip.add(entity)
         elif not ask_kept:
+            # No item, or a copy that gave no item because a closed word left
+            # the catalogue: the entity asks only under the rule of again.
             skip.add(entity)
     return entities, fields, skip
 
@@ -764,6 +768,9 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
         # The base row: the row of the same hash, else the highest version.
         base = await semantic_model.read_model_row(
             db, connection_id, None if same is None else same.version)
+        if same is not None and base is None:
+            # The row went between the two reads. Fail closed: no request.
+            return Profile(SAME, **done)
     copied_entities, copied_fields, skip = _reuse(
         body, None if base is None else base.body, ask_kept=ask_kept)
     fresh: dict[str, Any] = {}
