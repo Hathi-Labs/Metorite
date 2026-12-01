@@ -608,7 +608,7 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     orchestrator does not hold it. Mutation: add a tool the owner lacks, or
     drop one of the 10 -> red."""
     scope = _crm_own_tool_scope()
-    # 75: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
+    # 80: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
     # crm_create_pipeline of CRM-M3a, the two set-up writes of CRM-M2e (task
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
@@ -618,13 +618,14 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # 3955), the eight tools of the Field studio and the lead conversion map
     # (task 3952), the seven tools of the business rules, the saved views and
     # the digests (P-3f, task 3956), the five tools of the records (P-3g,
-    # task 3957), and the five tools of the Zoho connection and the sync
-    # (P-3h, task 3958).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 = 75. The owner chooses
-    # the pack of a tool, so those fifty are in no pack yet: with the 12 shared
-    # reads, 62 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5
-    # = 62).
-    assert len(scope) == 75, "non-vacuity: the owner declares 75 tools"
+    # task 3957), the five tools of the Zoho connection and the sync (P-3h,
+    # task 3958), and the five tools of the cutover, the settings and the
+    # record names (P-3i, task 3959).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 80. The owner
+    # chooses the pack of a tool, so those fifty-five are in no pack yet: with
+    # the 12 shared reads, 67 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
+    # + 8 + 7 + 5 + 5 + 5 = 67).
+    assert len(scope) == 80, "non-vacuity: the owner declares 80 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -651,7 +652,10 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_zoho_connection", "crm_sync_status", "crm_sync_health", "crm_sync_now",
         "crm_set_module_sync"}
-    assert len(scope - set(family["tools"])) == 62
+    assert scope - set(family["tools"]) >= {
+        "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
+        "crm_rename_records"}
+    assert len(scope - set(family["tools"])) == 67
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
