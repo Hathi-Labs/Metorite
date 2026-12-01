@@ -836,7 +836,9 @@ its enqueue, its gate, the shared daily cap and the read
 
 **Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 adds the
 UI, SF-4d (task 4649) adds the route, and SF-5b adds the chat tools. SF-5c
-(no MCP read) closed by the owner's D11 ruling. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+(no MCP read) closed by the owner's D11 ruling.
+
+No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
 index. No change to `align.check` or to its dedupe key. No change to
 `verdict.py`.
 
