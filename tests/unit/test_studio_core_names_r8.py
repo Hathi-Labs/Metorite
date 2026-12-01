@@ -558,6 +558,71 @@ async def test_r8_a_stored_target_outside_the_list_saves_publishes_and_reads(wor
                 c.execute(text(sql), {"i": pid})
 
 
+def _ledger_manifest(mid: str, to: str = "crm.company",
+                     purpose: str = "A ledger of an old app.") -> dict[str, Any]:
+    roll = {"name": "how_many", "kind": "rollup", "target": "entries", "source": "entry",
+            "via": "account", "agg": "count"}
+    return {"studio": 1, "id": mid, "name": "Old ledger", "purpose": purpose,
+            "objects": [
+                {"name": "account", "fields": [{"key": "entries", "type": "number"}],
+                 "rules": [roll]},
+                {"name": "entry", "fields": [
+                    {"key": "account", "type": "relation", "to": "account", "hot": True},
+                    {"key": "org", "type": "relation", "to": to}]}],
+            "actions": [{"id": "find", "uses": "object:account.list"}]}
+
+
+async def test_r8_a_rollup_over_an_object_with_a_stored_old_target_saves_and_publishes(
+        world) -> None:
+    """Repair round 2, F1. The object `entry` holds `org -> crm.organization`
+    from before REL-R4a, and the roll-up of `account` reads `entry`. The app
+    saves, publishes and syncs, as on main."""
+    mid = f"ledger-{TAG}-{uuid.uuid4().hex[:6]}"
+    url = world.p.app_url.render_as_string(hide_password=False)
+    async with tenant_engine_scope(url):
+        async with tenant_session(world.a) as db:
+            pid = (await packages_store.create_package(db, OWEN, _ledger_manifest(mid))).id
+        async with tenant_session(world.a) as db:
+            assert await packages_store.publish_version(db, OWEN, pid, "v1", catalog={})
+            assert await objects_store.sync_objects(db, OWEN, package_id=pid,
+                                                    objects=_ledger_manifest(mid)["objects"])
+    try:
+        path = "'{objects,1,fields,1,to}'"
+        with world.p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE studio_object_fields SET spec = jsonb_set(spec, '{to}', "
+                "to_jsonb(CAST(:to AS text))) WHERE key = 'org' AND object_id IN ("
+                "SELECT id FROM studio_objects WHERE package_id = CAST(:p AS uuid))"),
+                {"to": _OLD_TO, "p": pid})
+            for table, key in (("apps", "id"), ("app_versions", "app_id")):
+                c.execute(text(
+                    f"UPDATE {table} SET manifest = jsonb_set(manifest, {path}, "
+                    f"to_jsonb(CAST(:to AS text))) WHERE {key} = CAST(:p AS uuid)"),
+                    {"to": _OLD_TO, "p": pid})
+
+        async def go() -> Any:
+            async with tenant_session(world.a) as db:
+                assert await packages_store.update_manifest(
+                    db, OWEN, pid, _ledger_manifest(mid, _OLD_TO, "The ledger of the team."))
+            async with tenant_session(world.a) as db:
+                version = await packages_store.publish_version(db, OWEN, pid, "v2", catalog={})
+                assert version is not None and version.manifest is not None
+                assert await objects_store.sync_objects(
+                    db, OWEN, package_id=pid, objects=version.manifest["objects"])
+                obj = await objects_store.get_object_by_name(db, "entry", package_id=pid)
+                assert obj is not None and obj.fields[1].to == _OLD_TO
+                return version.version
+
+        assert await _scoped(world, go) == 2
+    finally:
+        with world.p.admin_engine.begin() as c:
+            for sql in ("DELETE FROM app_audit WHERE app_id = CAST(:i AS uuid)",
+                        "DELETE FROM studio_objects WHERE package_id = CAST(:i AS uuid)",
+                        "DELETE FROM app_versions WHERE app_id = CAST(:i AS uuid)",
+                        "DELETE FROM apps WHERE id = CAST(:i AS uuid)"):
+                c.execute(text(sql), {"i": pid})
+
+
 def test_r8_suite_is_async_safe() -> None:
     """The suite uses pytest-asyncio auto mode, as ``test_find_related_r8.py`` does."""
     assert asyncio.iscoroutinefunction(test_r8_flag_off_the_answer_equals_main)

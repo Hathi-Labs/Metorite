@@ -214,6 +214,19 @@ describe("the target rule of a relation (REL-R4a, the shared table)", () => {
     expect(errors).toEqual(c.ok ? [] : ["$.objects[0].fields[1].to"]);
   });
 
+  it("takes a held target that only the stored objects hold, at its own field only", () => {
+    // REL-R4a repair round 2: the draft dropped the field, and the live objects still hold it.
+    const c = { name: "x", to: "crm.organization", objects: ["visit"], ok: true };
+    const draft = draftOf(c, { key: "link", type: "relation", to: c.to });
+    const dropped = draftOf(c, null);
+    const rows = { objects: [{ name: "visit", fields: [{ key: "link", type: "relation", to: c.to }] }] };
+    const errors = (stored: unknown) => checkDraft(draft, stored).filter((p) => p.severity === "error").map((p) => p.path);
+    expect(errors([dropped, rows])).toEqual([]);
+    expect(errors(dropped)).toEqual(["$.objects[0].fields[1].to"]);
+    const moved = { objects: [{ name: "visit", fields: [{ key: "other", type: "relation", to: c.to }] }] };
+    expect(errors([dropped, moved])).toEqual(["$.objects[0].fields[1].to"]);
+  });
+
   it("names the targets that the server takes in the refusal of a dotted target", () => {
     const c = { name: "x", to: "crm.widget", objects: ["visit"], ok: false };
     const [problem] = checkDraft(draftOf(c, { key: "link", type: "relation", to: c.to }));

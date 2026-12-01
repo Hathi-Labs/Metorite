@@ -178,8 +178,9 @@ function Ide({ pkg }: { pkg: string }) {
   const hash = useMemo(() => draftHash(manifest), [manifest]);
   const outline = useMemo(() => buildOutline(manifest, { frame: APP_FRAME }), [manifest]);
   const { server } = editor.state;
-  // REL-R4a: the stored draft tells the check which old relation targets the app holds.
-  const stored = draft?.manifest;
+  // REL-R4a: the stored draft and the stored objects tell the check which old relation targets the app
+  // holds. The objects are the synced live version, so a field that the draft dropped can come back.
+  const stored = useMemo(() => [draft?.manifest, { objects: draft?.objects ?? [] }], [draft]);
   const checked = useMemo(() => [...server, ...checkDraft(manifest, stored)], [server, manifest, stored]);
   // A refusal of a publish is shown in the panel too, but it never blocks the next try.
   const problems = useMemo(() => [...checked, ...publishProblems], [checked, publishProblems]);

@@ -17,7 +17,8 @@ Gate: AGENT-SAFE. After REL-R1. The owner answer of REL-R4 (2026-11-15, task 338
     - A save (`packages_store.update_manifest`) reads the stored draft, and the live version when the draft does not hold the target.
     - A publish and a rollback read the stored manifest itself. Each write of a draft runs A2, so a stored manifest holds such a target only from before this row.
     - The sync of the objects (`objects_store._plan_sync`) takes the `to` that the stored field holds at the same key.
-    - The chat tools give the stored draft to the check of a save and a publish.
+    - Each check of A2 reads the held targets: the field check, the rules, the roll-up sources, the lines and the access. A2 parses each field once (`studio_manifest._object_fields`), and the other checks read that result (repair round 2).
+    - The chat tools read the held targets of the stored app, the draft and then the live version, from server reads (`studio_tools._stored_held`). `studio_validate`, `studio_patch`, `studio_outline` and `studio_plan` use them, so the chat plans and publishes such an app. The manifest under check never decides that a target is held.
     - A new field with such a target, and a changed `to`, get the refusal. No migration runs, and no second validator exists.
     - The door collects no id of a held target, with the flag on or off, and gives it no name.
 3. **The template.** `studio_templates/field_visits.json` names `crm.company`. An old draft that holds `crm.account` saves and publishes through the alias.
@@ -51,7 +52,7 @@ Gate: AGENT-SAFE. After REL-R1. The owner answer of REL-R4 (2026-11-15, task 338
 ## Done when
 
 - A2 refuses `crm.widget` and `projects.foo`. It takes the seven targets and `crm.account`. An old draft that holds `crm.account` saves and publishes.
-- An app with a stored `to: crm.organization` saves, publishes and reads. The same `to` on a new field is refused, and so is a changed `to`.
+- An app with a stored `to: crm.organization` saves, publishes and reads, in the Studio and from the chat. A roll-up that reads such an object passes too. The same `to` on a new field is refused, and so is a changed `to`.
 - The browser check of a target gives the answer of A2 for each case of the shared table.
 - Each id of one CRM kind past 100 gets its name. A chunk that fails gives `null` to its own ids only.
 - With the flag on, a member with `feature:crm` gets the CRM title of a company, a contact, a lead and a deal. The `names` of a get and of a list hold it.

@@ -48,14 +48,19 @@ const offListTarget = (to: unknown): to is string =>
 
 const heldKey = (object: string, key: string, to: string) => JSON.stringify([object, key, to]);
 
-/** The held targets of the stored draft, the twin of `studio_manifest.held_targets`. */
+/**
+ * The held targets of the stored app, the twin of `studio_manifest.held_targets`. *stored* is one stored
+ * manifest, or a list of them. A manifest is never a list, so a list always means several.
+ */
 function heldTargets(stored: unknown): Set<string> {
   const out = new Set<string>();
-  if (!isObject(stored)) return out;
-  for (const o of list(stored.objects)) {
-    if (typeof o.name !== "string") continue;
-    for (const f of list(o.fields)) {
-      if (f.type === "relation" && typeof f.key === "string" && offListTarget(f.to)) out.add(heldKey(o.name, f.key, f.to));
+  for (const doc of Array.isArray(stored) ? stored : [stored]) {
+    if (!isObject(doc)) continue;
+    for (const o of list(doc.objects)) {
+      if (typeof o.name !== "string") continue;
+      for (const f of list(o.fields)) {
+        if (f.type === "relation" && typeof f.key === "string" && offListTarget(f.to)) out.add(heldKey(o.name, f.key, f.to));
+      }
     }
   }
   return out;
@@ -72,8 +77,10 @@ const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.fi
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
 /**
- * The quick checks of a draft. *stored* is the stored draft: a relation target outside the closed list
- * passes at a field where it holds the same target (REL-R4a). The server also reads the live version.
+ * The quick checks of a draft. *stored* is the stored app: the stored draft, or a list such as the
+ * stored draft and the stored objects. A relation target outside the closed list passes at a field
+ * where the stored app holds the same target (REL-R4a). The server reads the stored draft and the live
+ * version, and it stays the gate.
  */
 export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   if (!isObject(manifest)) {
