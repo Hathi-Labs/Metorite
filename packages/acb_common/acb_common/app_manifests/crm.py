@@ -65,12 +65,14 @@ _CONNECTION = (
     "agent. The door stays off."
 )
 
-#: An export file is a download of the app. The door gives the records. The
-#: chat may export records as a file (DOC-6, owner 2026-11-28), and an outside
-#: agent may not.
-_EXPORT = (
-    "An export file is a download of the app. The door reads the records through "
-    "its own ops."
+#: P-3g (task 3957): the CSV file of a list is a download of the app's Export
+#: menu, the exempt kind ``download``. The chat makes the same records as a
+#: file with make_document (DOC-6), and the rows never pass through the model.
+#: An outside agent reads the records through the door's own ops.
+_CSV = (
+    "The CSV file of a list is a download of the app's Export menu. The chat "
+    "makes the same records as a file with make_document (format spreadsheet, "
+    "chat_parity.md DOC-6), so no row passes through the model."
 )
 
 #: DOC-6: the Excel file of a CRM query. No UI action sends it. The platform
@@ -131,9 +133,11 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("DELETE", "/crm/leads/{record_id}", "", "C", planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/leads/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/leads", "create_lead", "B", off_door=_DOOR_WRITE, sandbox_write=True),
-        Route("GET", "/crm/export/leads.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/leads.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/leads.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/deals", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -144,10 +148,12 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("DELETE", "/crm/deals/{record_id}", "", "C", planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/deals/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/deals", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("GET", "/crm/export/deals.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/deals.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/deals.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/contacts", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -159,11 +165,12 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/contacts/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("DELETE", "/crm/contacts/{record_id}", "", "C",
-              planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/contacts/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/contacts", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("GET", "/crm/export/contacts.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/contacts.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/contacts.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/organizations", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -175,11 +182,12 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/organizations/{record_id}", "crm_update_record", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
-        Route("DELETE", "/crm/organizations/{record_id}", "", "C",
-              planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/organizations/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/organizations", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("GET", "/crm/export/organizations.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/organizations.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/organizations.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/export/all.zip", "", "X", reason=_DOWNLOAD),
         Route("GET", "/crm/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
@@ -291,10 +299,11 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/modules/{module}/records/{record_id}", "crm_get_module_record", "A",
               off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/modules/{module}/records/{record_id}/timeline", "", "A",
-              planned="CRM-M2l", off_door=_DOOR_READ, sandbox=True),
-        Route("PATCH", "/crm/modules/{module}/records/{record_id}", "", "B",
-              planned="CRM-M2d", off_door=_DOOR_WRITE, sandbox_write=True),
+        # P-3g (task 3957): the timeline read, and the edit on one card.
+        Route("GET", "/crm/modules/{module}/records/{record_id}/timeline",
+              "crm_module_timeline", "A", off_door=_DOOR_READ, sandbox=True),
+        Route("PATCH", "/crm/modules/{module}/records/{record_id}",
+              "crm_update_module_record", "B", off_door=_DOOR_WRITE, sandbox_write=True),
         # ── aggregate ──
         Route("GET", "/crm/aggregate", "crm_aggregate", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/aggregate/stage-dwell", "crm_stage_dwell", "A", off_door=_DOOR_READ,
@@ -319,10 +328,12 @@ CRM = App(
         # ── deals ──
         Route("GET", "/crm/deals/{deal_id}/contacts", "crm_deal_contacts", "A",
               off_door=_DOOR_READ, sandbox=True),
-        Route("POST", "/crm/deals/{deal_id}/contacts", "", "B",
-              planned="CRM-M2d", off_door=_DOOR_WRITE, sandbox_write=True),
-        Route("DELETE", "/crm/deals/{deal_id}/contacts/{contact_id}", "", "B",
-              planned="CRM-M2d", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the add and the removal, each on one card. The
+        # DELETE is on `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("POST", "/crm/deals/{deal_id}/contacts", "crm_add_deal_contact", "B",
+              off_door=_DOOR_WRITE, sandbox_write=True),
+        Route("DELETE", "/crm/deals/{deal_id}/contacts/{contact_id}",
+              "crm_remove_deal_contact", "B", off_door=_DOOR_WRITE),
         # ── digests ──
         # P-3f (task 3956): the chat reads the weekly digests.
         Route("GET", "/crm/digests", "crm_list_digests", "A", off_door=_DOOR_READ),

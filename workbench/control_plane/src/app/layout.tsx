@@ -31,7 +31,7 @@ const inter = Inter({
 import AppShell from "@/components/AppShell";
 import StagingBand from "@/components/StagingBand";
 import { deployTitle } from "@/lib/deploy/deployEnv";
-import { brand } from "@/lib/brand";
+import { brand, brandAttributes } from "@/lib/brand";
 import Providers from "@/components/Providers";
 import { UndoProvider } from "@/components/UndoProvider";
 import { ToastProvider } from "@/components/ui/Toast";
@@ -83,6 +83,9 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${fontVariables} h-full antialiased`}
       {...lookAttributes}
+      // AROH-3d: `data-brand` only for a brand that is not Metorite, so a
+      // Metorite page renders the same <html> as before (`lib/brand.ts`).
+      {...brandAttributes()}
     >
       <body className="h-full bg-background text-foreground antialiased">
         {/* Applies the stored density and accent before anything paints, so

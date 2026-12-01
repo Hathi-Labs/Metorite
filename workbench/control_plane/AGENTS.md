@@ -199,6 +199,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the gateway's `prose_of` share the `markdown_cases` of
    `tests/fixtures/task_ref_cases.json`. Fences:
    `components/markdownChatGolden.test.ts` and `lib/taskRefs.test.ts`.
+   The word form `task 123` links in the chat reply ONLY (task 1595,
+   `taskRefs.ts` rule 8). It links only a task that the reply used
+   (`lib/turnTasks.ts`), or by the «title» after it. Never look a word-form
+   number up on its own (`TaskWordRef`). The prop `wordForm` holds what was used,
+   and only `MessageBubble` passes it. The card, a generative-UI card
+   and the gateway's saved links keep the bare `#123`.
+   The fences of the word form are `lib/taskRefs.test.ts` and
+   `components/chatTaskPills.test.ts`, over `lib/taskRefWordForm.cases.json`.
    **Untrusted HTML has one DOMPurify policy,** `src/lib/untrustedHtml.ts`.
    The email pane and the `.docx` viewer use it. A new raw-HTML sink
    (`dangerouslySetInnerHTML`, an `innerHTML` write, a `srcdoc`) fails

@@ -546,6 +546,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # CIV-ORCH (task 4058): the lane keeper's cursor of orch-events.log, for
     # tests. A tenant must never save it.
     "KEEPER_ORCH_CURSOR",
+    # LANE-LIFE-1 (task 4629): the lane keeper's life mode (off, dry or on).
+    # It moves only by an enforcement-flip. A tenant must never save it.
+    "KEEPER_LIFE_MODE",
     # CIV-LIVE (task 4060): the stop log that the weekly review reads, and a
     # fixed time for its test (delivery_review.sh). A tenant must never save these.
     "LANE_STOPS", "LANE_STOPS_NOW",

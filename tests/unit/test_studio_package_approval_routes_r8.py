@@ -60,6 +60,7 @@ from gateway.routes.studio import packages
 from gateway.studio import packages_store as store
 from sqlalchemy import text
 
+from tests.unit._install_consent import with_consent
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -111,6 +112,10 @@ async def _call(route: str, org: str, email: str, grants: tuple[str, ...] = PUBL
     """Call the real handler *route* with *org* bound. Answers the status and
     the answer, or the status and the detail of a refusal."""
     handler = getattr(packages, route)
+    if route == "install_package":
+        # J6b-1: the hash of the live consent, as a client that read it sends.
+        kwargs["payload"] = await with_consent(
+            org, email, kwargs.get("package_id"), kwargs.get("payload"))
     kwargs["user"] = _user(org, email, grants)
     response = Response()
     response.status_code = None  # type: ignore[assignment]
