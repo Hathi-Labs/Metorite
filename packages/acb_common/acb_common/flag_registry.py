@@ -1225,6 +1225,22 @@ class FlagRegistry(BaseSettings):
 
     knowledge_orgs: str = ""
 
+    # ── Local connectors: the pairing (WS-LNK LNK-2, integrations_console.md §3.8.4) ──
+    #
+    # LINK_CONNECTOR_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. Off for an org, the approve and
+    # lookup routes of `routes/integrations_connectors.py` answer 404 for its
+    # admins. With the list empty, the two public routes of the agent edge
+    # (`/connectors/pair/start` and `/connectors/pair/poll`) answer 404 too.
+    # `acb_auth.connector_pairing.link_connector_allowed` and
+    # `link_connector_any` are the one readers. The gateway and the edge both
+    # read it, so both units need the same value. A SIGHUP reload applies a
+    # change in the gateway (`docs/flag_reload.md`). A pairing gives a program
+    # on a customer's machine read access to the books, and its answers go to
+    # the model vendors, so only the owner flips it (LNK-Q2). Fences:
+    # tests/unit/test_connector_pairing.py, tests/unit/test_flag_flip.py.
+    link_connector_orgs: str = ""
+
     # ── MCP servers on native MAF agents (WS-8c, agent_architecture.md §12.2) ─
     #
     # `MAF_MCP_ORGS` lists the organization ids whose native MAF agents get
@@ -1855,6 +1871,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     home_tools_orgs
     image_analysis_orgs
     integration_access_orgs
+    link_connector_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
     module_run_orgs

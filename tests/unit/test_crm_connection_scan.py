@@ -41,10 +41,37 @@ def _names(roots: list[Path], needle: str, *, exempt: Path | None = None) -> lis
                     hits.append(path.resolve().as_posix())
                     break
     return hits
+#: WS-LNK LNK-2: the ONE reader of the table outside the store. The door finds
+#: a link credential before it knows the tenant, and the agent edge may not
+#: import the gateway, so ``acb_auth.connector_pairing`` reads the row of the
+#: credential itself. It reads three plain columns of one row, by its id and
+#: the org of the credential row, after the bind. It never names the blob,
+#: and it writes nothing (``test_the_link_reader_only_reads_plain_columns``).
+_LINK_READER = _REPO / "packages/acb_auth/acb_auth/connector_pairing.py"
+
+
 def test_only_the_store_names_the_connections_table() -> None:
     assert _STORE.exists()
     readers = _names([_REPO / "apps", _REPO / "packages"], _BLOB, exempt=_STORE)
+    readers = [r for r in readers if r != _LINK_READER.resolve().as_posix()]
     assert readers == [], f"Only connections/store.py may name the connections table: {readers}"
+
+
+def test_the_link_reader_only_reads_plain_columns() -> None:
+    """LNK-2: the one other reader names the table in ONE statement, a SELECT
+    of ``provider``, ``status`` and the transport, by id AND org. It names
+    no blob column and no write verb."""
+    tree = ast.parse(_LINK_READER.read_text(encoding="utf-8"))
+    sql = [n.value for n in ast.walk(tree)
+           if isinstance(n, ast.Constant) and isinstance(n.value, str) and _BLOB in n.value
+           and "FROM" in n.value]
+    assert len(sql) == 1, sql
+    statement = " ".join(sql[0].split())
+    assert statement.startswith("SELECT provider, status, provider_meta ->> 'transport'")
+    assert f"FROM {_BLOB} WHERE id = CAST(:connection_id AS uuid) " \
+        "AND organization_id = CAST(:org AS uuid)" in statement
+    for word in ("credentials_encrypted", "UPDATE", "INSERT", "DELETE"):
+        assert word not in statement, word
     assert _names([_STORE.parent], _BLOB) == [_STORE.resolve().as_posix()], (
         "the fence is vacuous if the store no longer names the table"
     )
