@@ -3,7 +3,7 @@
 // Pure, so the vitest setup (no DOM) tests every rule. `components/FilterBar.tsx`
 // draws what this file decides.
 
-import { ANY, setCustom, setRange } from "@/lib/filterModel";
+import { ANY, setCustom, setRange, toggleCustom } from "@/lib/filterModel";
 
 import { isDateValue, toWire } from "./fieldLayout";
 import type { FieldDef } from "./fields";
@@ -52,6 +52,32 @@ export function dateFilters(entity: EntitySlug | null, mirror = false): DateFilt
   ];
   if (entity === "deals") out.push({ label: "Closing", from: "close_from", to: "close_to" });
   return out;
+}
+
+// ── The order of the values of a picklist filter (task 4638) ───────────────
+//
+// `toggleCustom` puts a new value at the end. A saved view compares its
+// arrays in order, so an untick and a tick again made the view read
+// "changed". The CRM editor keeps the values in option order instead.
+// `toggleCustom` and `stableJson` stay as they are, because AI Studio shares
+// them.
+
+/**
+ * Tick or untick one option, then put the values in the order of `options`.
+ * A value that the field no longer lists goes last, in its old order.
+ */
+export function pickInOptionOrder(
+  view: CrmView,
+  key: string,
+  value: string,
+  options: readonly string[],
+): CrmView {
+  const next = toggleCustom(view, key, value);
+  const items = next.custom[key];
+  if (next === view || !items) return next;
+  const listed = options.filter((o) => items.includes(o));
+  const unlisted = items.filter((v) => !options.includes(v));
+  return { ...next, custom: { ...next.custom, [key]: [...listed, ...unlisted] } };
 }
 
 // ── The date presets of a range filter (CRM-UI-1a) ─────────────────────────
