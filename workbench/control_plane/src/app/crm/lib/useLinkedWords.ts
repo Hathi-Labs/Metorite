@@ -27,11 +27,22 @@ export function linkedWord(noun: string, row: Row | undefined, failed: boolean, 
   return `${title}: ${name}`;
 }
 
-/** The record of one end of a relation filter. No id, no request. */
+const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Is this id from the address a record id? The name read puts the id in a
+ * request path. So a hand-edited address with `../` or any other text must
+ * never reach that path. The list still sends it as a query value, and the
+ * server refuses it there.
+ */
+export function readableId(id: string | undefined): id is string {
+  return id !== undefined && RECORD_ID.test(id);
+}
+
+/** The record of one end of a relation filter. No record id, no request. */
 function useLinkedRecord(entity: EntitySlug, id: string | undefined) {
-  return useCachedResource<Row>(id ? `crm:linked:${entity}:${id}` : null, () =>
-    api.getRecord<Row>(entity, String(id)),
-  );
+  const key = readableId(id) ? `crm:linked:${entity}:${id}` : null;
+  return useCachedResource<Row>(key, () => api.getRecord<Row>(entity, String(id)));
 }
 
 export function useLinkedWords(linked: Linked | undefined, labels: SourceLabels | null): Linked {
@@ -40,12 +51,14 @@ export function useLinkedWords(linked: Linked | undefined, labels: SourceLabels 
   const out: Linked = {};
   if (linked?.company_id) {
     out.company_id = linkedWord(
-      pickerNoun("organizations", labels), company.data, company.error !== null, "organizations",
+      pickerNoun("organizations", labels), company.data,
+      company.error !== null || !readableId(linked.company_id), "organizations",
     );
   }
   if (linked?.contact_id) {
     out.contact_id = linkedWord(
-      pickerNoun("contacts", labels), contact.data, contact.error !== null, "contacts",
+      pickerNoun("contacts", labels), contact.data,
+      contact.error !== null || !readableId(linked.contact_id), "contacts",
     );
   }
   return out;

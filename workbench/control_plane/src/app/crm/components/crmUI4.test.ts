@@ -38,6 +38,7 @@ import {
   viewHref,
   type CrmView,
 } from "../lib/urlState";
+import { readableId } from "../lib/useLinkedWords";
 import { defaultViewOf } from "../lib/useViewActions";
 import type { EntitySlug } from "../lib/types";
 import FieldsPanel from "./FieldsPanel";
@@ -352,5 +353,19 @@ describe("the wires of the page", () => {
     expect(page).toContain("picker={linked ? null : picker}");
     expect(page).toContain("!linked && hasBoard(view.tab)");
     expect(page).toMatch(/isEntity\(view\.tab\) && !linked \? suggestionFor/);
+  });
+});
+
+describe("CRM-UI-4 an id from the address never reaches a request path unchecked", () => {
+  it("reads a name only for a record id", () => {
+    expect(readableId("0b6f3f0a-1111-4222-8333-0123456789ab")).toBe(true);
+    for (const bad of ["../../health/probe", "..%2F..%2Fhealth", " ", "", "abc", undefined]) {
+      expect(readableId(bad)).toBe(false);
+    }
+  });
+
+  it("gates the read key on that check", () => {
+    const source = readFileSync(new URL("../lib/useLinkedWords.ts", import.meta.url), "utf-8");
+    expect(source).toMatch(/const key = readableId\(id\) \? `crm:linked:/);
   });
 });
