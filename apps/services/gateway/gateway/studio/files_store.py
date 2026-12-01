@@ -21,20 +21,27 @@ runs no row rule. The route runs the door order first, and calls
 :func:`put_file` has no caller yet. D13c (the ``document.render`` action) is
 the first writer. The id of the new file goes into the ``file`` field of the
 record after the write.
+
+**The check of a write (D13b-2).** :func:`held_files` is the one read that
+``objects_store._apply_write`` runs for the ``file`` values that an update
+sets. A value must name a row of this table for the same org, package,
+object, record and field. The SQL stays here, so one module still names the
+table.
 """
 
 from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 
-__all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "FileStoreError", "RecordFile", "put_file",
-           "read_file"]
+__all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "FileStoreError", "RecordFile", "held_files",
+           "put_file", "read_file"]
 
 #: The most bytes of one file. The CHECK ``studio_record_files_size`` holds the
 #: same number, and it is ``pdf_render.MAX_DOCUMENT_PDF_BYTES``.
@@ -53,6 +60,18 @@ _READ_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
     "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
     "AND field_key = :key AND id = CAST(:fid AS uuid)"
+)
+
+#: D13b-2. The files of one record among the pairs ``(field_key, id)`` of one
+#: write, in ONE statement. ``id = ANY`` reads the primary key. The pair test
+#: binds the field key of each id.
+_HELD_SQL = (
+    "SELECT field_key, id::text FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
+    "AND id = ANY(CAST(:fids AS uuid[])) "
+    "AND (field_key, id) IN (SELECT k, f FROM unnest(CAST(:keys AS text[]), "
+    "CAST(:fids AS uuid[])) AS w(k, f))"
 )
 
 _INSERT_SQL = (
@@ -108,6 +127,24 @@ async def read_file(db: Any, *, package_id: str, object_id: str, record_id: str,
         return None
     return RecordFile(id=str(row[0]), name=str(row[1]), mime=str(row[2]),
                       size_bytes=int(row[3]), content=bytes(row[4]), created_at=row[5])
+
+
+async def held_files(db: Any, *, package_id: str, object_id: str, record_id: str,
+                     wanted: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+    """D13b-2. Each pair ``(field_key, file_id)`` of *wanted* that names a file
+    of the field *field_key* of the record *record_id*, in the package
+    *package_id* and the bound org. One statement reads all the pairs of one
+    write. A pair of another org, package, object, record or field is not in
+    the answer, and neither is an id that names no row. No pair runs no
+    statement. A bad id raises :class:`FileStoreError` before a statement."""
+    if not wanted:
+        return set()
+    keys = [_key(k) for k, _ in wanted]
+    fids = [_id(f, "file_id") for _, f in wanted]
+    rows = (await db.execute(text(_HELD_SQL), {
+        "pid": _id(package_id, "package_id"), "oid": _id(object_id, "object_id"),
+        "rid": _id(record_id, "record_id"), "keys": keys, "fids": fids})).all()
+    return {(str(r[0]), str(r[1])) for r in rows}
 
 
 async def put_file(db: Any, member: str, *, package_id: str, object_id: str,

@@ -1806,9 +1806,14 @@ def _apply_own_tool_scope(agents: list[Any], own_scope: list[str] | None) -> Non
 #: CRM-C7 item 4). Zoho owns the records there, so each would answer 409.
 #: ``log_activity`` and ``crm_update_task`` stay: a Metorite-only note or
 #: task saves in Mirror mode (CRM-Z6), and the activity route has no Mirror gate.
+#: P-3g (task 3957): the delete of a record, the edit of a module record, and
+#: the add and the removal of a deal contact. Each route checks the Mirror
+#: gate (``core.assert_writable``), so each would answer 409 there too.
 MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     "create_lead", "update_deal_status", "convert_lead",
     "crm_update_record",
+    "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+    "crm_remove_deal_contact",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
