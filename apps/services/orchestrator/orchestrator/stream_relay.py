@@ -1954,20 +1954,22 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
     terminal event so a stuck UI recovers.
 
     *organization_id* (task 4831, defence in depth): the session's tenant.
-    When the caller gives it, a live run whose run record names another org,
-    or no org, is not touched, and the answer is False. So is a run whose
-    record Redis does not give (``run_liveness.run_control_verdict``). With
-    no *organization_id*, the function acts as before.
+    When the caller gives it, a live run that ``run_liveness.
+    run_control_verdict`` calls ``foreign`` is not touched, and the answer is
+    False. ``unknown`` (Redis did not answer) does not refuse here: the
+    routes answer 503 first for a thread with no row
+    (``gateway.rooms.refuse_run_of_another_org``). A saved room has a member
+    that the database names, so its Stop still cancels the local task when
+    Redis is down. With no *organization_id*, the function acts as before.
     """
     if organization_id is not _ORG_UNCHECKED:
         from orchestrator.run_liveness import (  # noqa: PLC0415
             RUN_FOREIGN,
-            RUN_UNKNOWN,
             run_control_verdict,
         )
 
         verdict = await run_control_verdict(thread_id, organization_id)
-        if verdict in (RUN_FOREIGN, RUN_UNKNOWN):
+        if verdict == RUN_FOREIGN:
             _log.warning(
                 "stream_relay.cancel_refused_other_org",
                 thread_id=thread_id[:12], verdict=verdict,

@@ -203,3 +203,40 @@ def test_org_b_cannot_start_a_run_on_a_live_thread_of_org_a(graph_as_app, fake_r
     assert _ALICE not in str(refused.detail)
     assert alive is True
     _no_row(graph_as_app, tid)
+
+
+@pytest.mark.parametrize("actor_key", ["expired", "present"])
+def test_org_b_cannot_supersede_on_a_live_run_of_org_a(graph_as_app, fake_redis, actor_key):  # noqa: F811
+    """``POST /chat/sessions/{id}/supersede``, the fifth door. An edit stops
+    the run it replaces (``settle_active_run``).
+
+    * ``expired``: ``cc:runactor`` lives one hour and nothing refreshes it.
+      With no actor, the edit used to stop org A's run.
+    * ``present``: the edit used to answer 409 with the name of A's member.
+    """
+    from gateway.routes.chat import SupersedeRequest, supersede_message
+
+    a, b = graph_as_app.org_a, graph_as_app.org_b
+    tid = _tid()
+
+    async def _go():
+        task = await _start_run(tid, a)
+        if actor_key == "expired":
+            await fake_redis.delete(stream_relay._run_actor_key(tid))
+        try:
+            outcome: object = await supersede_message(
+                tid, SupersedeRequest(superseded_id="u-1"), user=_user(_CAROL, b),
+            )
+        except HTTPException as exc:
+            outcome = exc
+        await asyncio.sleep(0)
+        alive = not task.done()
+        task.cancel()
+        return outcome, alive
+
+    outcome, alive = asyncio.run(_go())
+    assert alive, f"org B stopped org A's run: {outcome!r}"
+    assert isinstance(outcome, HTTPException), f"org B got {outcome!r}"
+    assert outcome.status_code == 404, outcome.detail
+    assert _ALICE not in str(outcome.detail)
+    _no_row(graph_as_app, tid)

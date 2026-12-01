@@ -575,6 +575,55 @@ def resolve_room_access(
 
 
 # ---------------------------------------------------------------------------
+# A thread with no row: its live run decides (task 4831)
+# ---------------------------------------------------------------------------
+
+async def refuse_run_of_another_org(
+    room: RoomAccess | None, thread_id: str | None, organization_id: str | None,
+) -> None:
+    """Raise 404 or 503 when *room* is a thread with no row and its live run
+    may not be the caller's org's (task 4831, ``projects_ai_chat.md`` §21.19).
+
+    ``_unsaved_thread`` gives a thread with no ``chat_session`` row to the
+    caller. A run can be live on such a thread, and the run keys carry no
+    tenant. So that answer holds only for a thread with no live run, or for a
+    run that ``run_liveness.run_control_verdict`` places in the caller's org.
+
+    * ``foreign``: 404 "Session not found", the answer of a session of another
+      tenant, so the route says nothing of that org.
+    * ``unknown`` (Redis did not answer): 503. The run may be somebody else's.
+      A thread with no row cannot start a run with no Redis either.
+
+    A room of a saved thread, a failed lookup and ``None`` (no rooms layer)
+    pass. The room check of the caller decides those. Every route that stops,
+    steers, answers, edits or starts a run on a thread that the request names
+    calls this ONE guard after its room check. *organization_id* is the
+    session's (R5). Fences: ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    if not thread_id or room is None:
+        return
+    if not getattr(room, "unknown_session", False) or getattr(room, "resolve_failed", False):
+        return
+    from fastapi import HTTPException
+    from orchestrator.run_liveness import (
+        RUN_FOREIGN,
+        RUN_UNKNOWN,
+        run_control_verdict,
+    )
+
+    verdict = await run_control_verdict(thread_id, organization_id)
+    if verdict == RUN_FOREIGN:
+        _log.warning("rooms.run_of_another_org_refused", session_id=thread_id[:12])
+        raise HTTPException(status_code=404, detail="Session not found")
+    if verdict == RUN_UNKNOWN:
+        raise HTTPException(
+            status_code=503,
+            detail="We could not check this conversation's run. Try again in a moment.",
+        )
+
+
+# ---------------------------------------------------------------------------
 # The membership predicate, as SQL
 # ---------------------------------------------------------------------------
 

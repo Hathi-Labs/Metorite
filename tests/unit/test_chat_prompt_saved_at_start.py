@@ -132,7 +132,7 @@ def world(monkeypatch):
         yield {"type": "RUN_STARTED", "threadId": thread_id}
         yield {"type": "RUN_FINISHED", "threadId": thread_id}
 
-    async def _no_run(thread_id, actor):
+    async def _no_run(thread_id, actor, **_kw):
         return False
 
     monkeypatch.setattr(agent, "assert_can_run_agent_in_session", _noop)
@@ -150,6 +150,15 @@ def world(monkeypatch):
     monkeypatch.setattr(acb_memory, "get_session_memory", _no_memory)
     monkeypatch.setattr(acb_memory, "add_episode", _noop)
     monkeypatch.setattr(chat_supersede, "settle_active_run", _no_run)
+
+    # Task 4831: no live run on these threads. With no Redis, the run guard
+    # of a thread with no row (`rooms.refuse_run_of_another_org`) answers 503.
+    from orchestrator import run_liveness
+
+    async def _idle(_thread_id, _org):
+        return run_liveness.RUN_IDLE
+
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _idle)
     return w
 
 

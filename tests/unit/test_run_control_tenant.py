@@ -2,9 +2,9 @@
 
 ``run_liveness.run_control_verdict`` reads the org of a live run from its run
 record, or from the caller's own live-run index. ``stream_relay.cancel_run``
-refuses a run of another org when the caller names its org. The gateway's
-``_refuse_run_of_another_org`` answers 404 for a thread with no row whose live
-run is not the caller's org's. The R8 half is
+refuses a run of another org when the caller names its org. The ONE gateway
+guard, ``gateway.rooms.refuse_run_of_another_org``, answers 404 for a thread
+with no row whose live run is not the caller's org's. The R8 half is
 ``test_run_control_tenant_r8.py``.
 """
 from __future__ import annotations
@@ -169,15 +169,14 @@ def _room(**kw):
     return SimpleNamespace(**base)
 
 
-def _guard(room, org, monkeypatch, verdict, *, fail_closed=True):
-    from gateway.routes import agent
+def _guard(room, org, monkeypatch, verdict):
+    from gateway.rooms import refuse_run_of_another_org
 
     async def _v(_tid, _org):
         return verdict
 
     monkeypatch.setattr(run_liveness, "run_control_verdict", _v)
-    return asyncio.run(agent._refuse_run_of_another_org(
-        room, _TID, org, fail_closed=fail_closed))
+    return asyncio.run(refuse_run_of_another_org(room, _TID, org))
 
 
 @pytest.mark.parametrize("verdict", ["idle", "own"])
@@ -198,14 +197,63 @@ def test_the_guard_fails_closed_on_an_unknown_run(monkeypatch):
     assert refused.value.status_code == 503
 
 
-def test_a_run_door_passes_an_unknown_run(monkeypatch):
-    """With no Redis a run door can neither steer nor stop a run, so it
-    keeps its old path (``fail_closed=False``)."""
-    room = _room(unknown_session=True)
-    assert _guard(room, _ORG_B, monkeypatch, "unknown", fail_closed=False) is None
-    with pytest.raises(HTTPException) as refused:
-        _guard(room, _ORG_B, monkeypatch, "foreign", fail_closed=False)
-    assert refused.value.status_code == 404
+def test_one_guard_serves_every_door():
+    """The agent routes and the chat routes import the ONE copy."""
+    import inspect
+
+    from gateway import rooms
+    from gateway.routes import agent, chat
+
+    assert not hasattr(agent, "_refuse_run_of_another_org")
+    assert chat.refuse_run_of_another_org is rooms.refuse_run_of_another_org
+    src = inspect.getsource(agent)
+    assert src.count("await refuse_run_of_another_org(") == 4
+    assert "async def refuse_run_of_another_org" not in src
+
+
+def test_cancel_run_with_no_redis_still_stops_a_local_task(monkeypatch):
+    """P2a: an unreadable Redis is ``unknown``, not ``foreign``. A Stop on a
+    saved room passes the room check, and its local task still ends."""
+    async def _boom():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(stream_relay, "_get_client", _boom)
+    monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_BACKGROUND_CHILDREN", {})
+    held: list = []
+
+    async def _go():
+        task = _local_task(held)
+        stopped = await stream_relay.cancel_run(_TID, organization_id=_ORG_A)
+        return stopped, task.done()
+
+    assert asyncio.run(_go()) == (True, True)
+
+
+def test_the_stop_route_on_a_saved_room_with_no_redis_stops_its_run(monkeypatch):
+    """P2a, through the route: a member's own saved chat, Redis down."""
+    from acb_auth import UserContext
+    from acb_auth.roles import UserRole
+    from gateway.routes import agent
+
+    async def _boom():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(stream_relay, "_get_client", _boom)
+    monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_BACKGROUND_CHILDREN", {})
+    monkeypatch.setattr(agent, "_thread_room", lambda *_a: _room(can_cancel=True))
+    user = UserContext(email="alice@a.test", role=UserRole.EMPLOYEE, organization_id=_ORG_A)
+    held: list = []
+
+    async def _go():
+        task = _local_task(held)
+        answer = await agent.cancel_agent_run(_TID, user=user)
+        return answer, task.done()
+
+    answer, done = asyncio.run(_go())
+    assert answer == {"ok": True, "cancelled": True, "threadId": _TID}
+    assert done is True
 
 
 @pytest.mark.parametrize("room", [
