@@ -102,11 +102,16 @@ from acb_common.studio_manifest import (
     BLOCKS,
     LAYOUTS,
     MAX_CELLS_PER_PAGE,
+    MAX_CELLS_PER_SECTION,
     MAX_COLS,
+    MAX_COUNT_LABEL,
+    MAX_HEADER_TEXT,
     MAX_NAV_COUNTS,
     MAX_NAV_ROWS,
     MAX_NAV_SECTIONS,
     MAX_PAGES,
+    MAX_SECTION_TITLE,
+    MAX_SECTIONS_PER_PAGE,
     MAX_TABS_PER_PAGE,
     NAV_ICONS,
     OBJECT_OPS,
@@ -1339,6 +1344,15 @@ FRAME_EXAMPLE: dict[str, Any] = {
 _C0 = {"view": "all-tasks", "span": 2}
 _C1 = {"view": "by-status"}
 
+#: One page with a `header` and `sections` for the `frame` part (STU-AF7). The test adds the
+#: object `visit` and the two views of `FRAME_EXAMPLE`, and validates the result.
+SECTIONS_EXAMPLE: dict[str, Any] = {
+    "id": "today", "title": "Today",
+    "header": {"text": "The visits of your team.", "count": {"object": "visit", "label": "visits"}},
+    "sections": [{"id": "open", "title": "Open", "cells": [_C0]},
+                 {"id": "stats", "title": "Stats", "cells": [_C1]}],
+}
+
 #: The tab and cell acts for the `frame` part (AF-8e). `studio_patch` has no `move`, so each act
 #: is more than one op. A cell or a tab is copied BY VALUE. Each `ops` list is an example that
 #: runs on `FRAME_EXAMPLE`, and the test applies it and validates the result.
@@ -1449,7 +1463,7 @@ def _describe_design() -> dict[str, Any]:
 def _describe_layouts() -> dict[str, Any]:
     """The page presets and their regions, from the model (STU-LY-8)."""
     return {
-        "note": "A page with a `layout` has `regions` and no tabs, cells or side. "
+        "note": "A page with a `layout` has `regions` and no tabs, cells, sections or side. "
                 "One primary layout for each page. When two fit, give the second its own page. "
                 "Tell the member your choice in one sentence. They may change it.",
         "presets": {
@@ -1478,18 +1492,29 @@ def _describe_frame() -> dict[str, Any]:
             "nav_sections": MAX_NAV_SECTIONS,
             "nav_rows_per_section": MAX_NAV_ROWS,
             "nav_counts": MAX_NAV_COUNTS,
+            "sections_per_page": MAX_SECTIONS_PER_PAGE,
+            "cells_per_section": MAX_CELLS_PER_SECTION,
+            "header_text_chars": MAX_HEADER_TEXT,
+            "section_title_chars": MAX_SECTION_TITLE,
+            "count_label_chars": MAX_COUNT_LABEL,
         },
         "rules": [
-            "A page has tabs or cells, not both. A page with a `layout` has `regions` instead of both.",
+            "A page has `tabs`, `cells` or `sections`, only one of them. A page with a `layout` has `regions` instead.",
             "A cell names a view id that the manifest declares.",
             "A span is at most the columns of the page.",
             "A nav needs pages, so write `pages` before `nav`.",
             "Each rail row names a page id that the manifest declares.",
             "The cell cap is for each list: the flat `cells` of a page, or the `cells` of each tab.",
             "A tab id is unique in its page. A tab has a title and a `cells` list.",
-            "A page that loses its last cell or its last tab needs the other list, so it is never empty.",
+            "A page that loses its last cell, tab or section needs one of the other two lists, so it is never empty.",
+            "A section folds. It has a dashed `id` that is unique in its page, a `title` and `cells`.",
+            "A section has 1 to `cells_per_section` cells. All sections of a page together hold at most `cells_per_list`.",
+            "A page may have a `header`, a page with a `layout` too: a `text` of one sentence and an optional `count`.",
+            "A header `count` names an `object` that `objects` declares, with an optional `label`.",
+            "The count shows only with an `object:<name>.list` action that has no `set`. The tools add that action.",
+            "The header `text`, the count `label` and a section `title` are not blank and hold no control character.",
             "Two nav sections do not share a title.",
-            "A rail row may have `count: true`. Its page needs a table or board view in a cell, a tab or the side.",
+            "A rail row may have `count: true`. Its page needs a table or board view in a cell, a tab, a section or the side.",
             "The whole `nav` has at most `nav_counts` rows with a count. The filter and the sort stay on the view.",
             "A rename of a page id needs a second op that fixes each nav row that named it.",
             "Use no colour and no pixel size. Use only the icon names of the list.",
@@ -1505,12 +1530,13 @@ def _describe_frame() -> dict[str, Any]:
         "steps": FRAME_STEPS,
         "icons": list(NAV_ICONS),
         "example": FRAME_EXAMPLE,
+        "sections_example": SECTIONS_EXAMPLE,
     }
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_describe(part: str = "manifest") -> dict[str, Any]:
-    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime) or the page and rail rules and caps (frame)."""
+    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime) or the page, header, section and rail rules and caps (frame)."""
     if part == "manifest":
         body: dict[str, Any] = {"schema": Manifest.model_json_schema()}
     elif part == "fields":
@@ -3417,6 +3443,8 @@ _KIND_WORDS = {
     "store_refused": "The store refused this change.",
     # C8a: the grants of an object (`access`).
     "access_refused": "The store refused the access of this table.",
+    # OPM-1a: an append-only table turned back.
+    "option_changed": "The manifest turns off append_only on a table.",
 }
 _FIX_LINES = {
     "object_removed": ("Put it back: a published object cannot go yet. Or create a new "
@@ -3429,6 +3457,7 @@ _FIX_LINES = {
     "store_refused": ("A limit stopped it. Remove an object or a field, or ask an admin to "
                       "remove a package."),
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
+    "option_changed": "Keep append_only true. An append-only table stays append-only.",
 }
 _OTHER_WORDS = "The manifest does not fit the stored tables."
 _OTHER_FIX = "Change the manifest so that it fits the stored tables."
@@ -7901,10 +7930,15 @@ def _wfa_new_retired_steps(graph: Any, stored: Any, issues: list[Any]) -> int:
 
     The editor Copilot refuses such a step (``copilot.retired_agent_issues``),
     and the chat must refuse it too, because ``PUT /workflows/{id}`` accepts
-    it. A step that *stored* holds with the same id and the same agent stays,
-    so a change of an old workflow still works. The check uses the draft that
-    the tool read, and the second read proves that the draft did not change.
-    A ``retired_agent`` issue of the helper counts too.
+    an agent of the org. A step that *stored* holds with the same id and the
+    same agent stays, so a change of a workflow with an agent of the org still
+    works. The check uses the draft that the tool read, and the second read
+    proves that the draft did not change.
+
+    A ``retired_agent`` issue of the helper counts too. That is how a STORED
+    step of a retired assistant is refused before the card (WFC-5): the
+    helper names it, and the PUT would refuse it. This package holds no list
+    of the retired names.
     """
     kept = _wfa_agent_refs(stored)
     found = {ref for ref in _wfa_agent_refs(graph)

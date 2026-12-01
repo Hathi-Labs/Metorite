@@ -883,10 +883,11 @@ async def _handle_chat_completions(request: Request) -> StreamingResponse | dict
     # ── The serving hop (CP-11 slice 3, D57) ──────────────────────────────
     #
     # ⚠️ This branch is deliberately the FIRST thing after reading the body, and
-    # in particular it is BEFORE `_ensure_keys_loaded()`. §6B.5 hazard 3: loading
-    # tenant-local provider keys for a call our own account is about to serve is
-    # the process-global credential injection (§6 (f)) doing work it does not
-    # need to do. A routed call must touch none of it.
+    # in particular it is BEFORE `_ensure_keys_loaded()`. §6B.5 hazard 3 was that
+    # the latch loaded tenant-local provider keys into the process for a call
+    # our own account serves. Task 625 removed that load, and task 4382 made the
+    # latch a no-op. The order stays: a routed call must touch no local key
+    # path, so a future load there cannot reach it.
     if _router_should_serve(body):
         # One branch, not two: `_handle_chat_completions` already sits over
         # ruff's complexity ceiling (C901, 21 > 15 with the refusal of task
@@ -906,9 +907,9 @@ async def _handle_chat_completions(request: Request) -> StreamingResponse | dict
     # H4: this route has no tenant — `_auth` is `require_llm_api_auth`, the
     # deployment-wide LITELLM_MASTER_KEY, so `current_tenant()` is None on the
     # agent-runtime path. Threading an org from `x-cc-agent` or the body would
-    # be R5 / R11's forbidden move. The latch below only seeds the store on
-    # first boot. It writes no process-global key (D58.2, task 625), and the
-    # call's own key is resolved per call below (`call_credentials`). A tenant-
+    # be R5 / R11's forbidden move. The latch below does nothing since task
+    # 4382. It writes no process-global key (D58.2, task 625), and the call's
+    # own key is resolved per call below (`call_credentials`). A tenant-
     # scoped API key for this door is owner gate (f), task 569.
     await _ensure_keys_loaded()
 

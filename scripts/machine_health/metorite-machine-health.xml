@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The machine health reporter (MCAP-1, task 4489, agent_coordination.md
+  §3.12.19). A Windows scheduled task. A time trigger starts it each minute,
+  for the user who registers it. It sends the numbers of this machine to
+  Metorite through the MCP tool report_box_health.
+
+  The script finds its own env file and reads the token from it, so this task
+  names no token, no token file and no secret. The script refuses an env file
+  whose folder ACL names more than you.
+
+  Install (MCAP-5, an owner act; MCAP-1 never runs it). Do the steps in order.
+  An XML comment cannot hold two hyphens in a row. So these steps use
+  PIP_USER=1 for the user option of pip, and -n for the dry run.
+    1. Make the folder, and give it an ACL that names only you. Do this
+       BEFORE you write the env file, in cmd.exe:
+         mkdir "%APPDATA%\Metorite"
+         icacls "%APPDATA%\Metorite" /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:(OI)(CI)F"
+    2. Write the env file in that folder, as UTF-8. Run
+       `py -3 machine_health_report.py -h` to see its name. Set MACHINE_LABEL
+       to the name of this machine on the Agents map, for example "VJ PC".
+    3. Install psutil for your user. Without it, the report holds no memory,
+       no CPU use and no sessions. In cmd.exe:
+         set PIP_USER=1
+         py -3 -m pip install psutil
+    4. Copy scripts\machine_health_report.py to
+       %LOCALAPPDATA%\Metorite\machine_health_report.py.
+    5. Check the report once, and send nothing:
+         py -3 "%LOCALAPPDATA%\Metorite\machine_health_report.py" -n
+       The output must hold mem_total_mb, cpu_pct and sessions. If one is
+       missing, psutil is not installed: do step 3 again.
+    6. Register the task in PowerShell. Register-ScheduledTask fills UserId:
+       the Replace puts in the domain and the name of the user who runs it.
+         $xml = (Get-Content -Raw metorite-machine-health.xml).Replace(
+           'METORITE_CURRENT_USER', "$env:USERDOMAIN\$env:USERNAME")
+         Register-ScheduledTask -TaskName "Metorite machine health" -Xml $xml
+  pyw.exe has no console, so the script writes its lines to the log file that
+  the Arguments name.
+-->
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Metorite machine health report each minute (MCAP-1)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>METORITE_CURRENT_USER</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT1M</ExecutionTimeLimit>
+    <Hidden>false</Hidden>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>pyw.exe</Command>
+      <Arguments>-3 "%LOCALAPPDATA%\Metorite\machine_health_report.py" --log-file "%LOCALAPPDATA%\Metorite\machine-health.log"</Arguments>
+    </Exec>
+  </Actions>
+</Task>

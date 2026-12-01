@@ -20,7 +20,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   `connections/api_org_read.py` `org_read` reads with no member, through the
   same seam. It spends at most a quarter of the daily budget. KG-20 (task
   4175) is its one caller, the nightly Books customer pass of the graph.
-- No chat tool calls a connection yet (API-4).
+- **API-4 is built dark (task 3790).** The shared chat tools
+  `api_find_operations`, `api_describe_operation` and `api_read`, the attach
+  step, the gate by identity, the brief lines and `kind=api` on `mcp.call`
+  (§2.4, §4.2). They attach only while `API_CHAT_ORGS` AND
+  `API_CONNECTIONS_ORGS` hold the org. `API_CHAT_ORGS` is empty, and its flip
+  is OWNER-GATE. No live call ran with a real credential.
 - **API-11 is built dark (task 4596).** The Salesforce template, the host
   suffix rule, the client credentials sign-in, the two routes and the console
   form (§2.13), behind `API_CONNECTIONS_ORGS`. No live sign-in to Salesforce
@@ -238,6 +243,11 @@ An answer over its cap says so, and names the page argument. The chat then
 asks for a smaller page or a narrower filter. A cut answer from the guard gets
 the same reply, because a cut body cannot be parsed or stripped safely.
 
+**A second reader of the token.** The Salesforce mirror (`crm_connectors.md`
+§4.1, MIR-1) reads the token of this connection with
+`shared_token.fresh_credential`, outside `api_egress.fetch`, because D-API-2
+allows no SOQL op in the template.
+
 **Limits.** The limiter is the one of the Studio live read (§1, row 16): 10
 calls for each member and 60 for each org, each minute. API-3 gives the API
 calls their own counters in it. The daily budget of a connection is half of
@@ -394,14 +404,72 @@ as a tool, the API ops join `find_tools` in that slice, and
 
 **The attach step runs beside `_inject_mcp_servers`, with its rules:**
 
+- **Two flags.** The attach needs `API_CONNECTIONS_ORGS` AND `API_CHAT_ORGS`
+  for the org. Production holds `API_CONNECTIONS_ORGS=*` (owner, 2026-12-01),
+  so that flag alone cannot keep the chat tools dark. `API_CHAT_ORGS` is empty
+  by default. `acb_common.api_connections_flag.api_chat_allowed` is its one
+  reader, and its flip is OWNER-GATE (`enforcement-flip`). Each tool call
+  reads both flags again.
+- **The brief flag.** The org also needs `CONNECTED_SYSTEMS_ORGS`. The
+  "Connected systems" block is the only text that names a connection to the
+  model, and `executor._connected_systems_block` shows it only for an org of
+  that flag. Without it the attach adds no tool and logs `api.no_brief_block`.
 - No attach for a run with no member, a batch run, or a run with no egress.
-- No attach when the run holds the email pack (OA-7b). A precedence change for
-  both kinds holds only if the owner says yes to D-CSY-2.
-- The tools attach only when the member's grant allows at least one
-  connection. The grant is `integrations:use:api-<name>`. The gateway checks
-  the same grant again at each call (§2.3).
-- A name that the grant refuses answers "not found". A member never learns of
-  a connection that the member cannot use (CSY rule).
+  "No member" also covers a run with no grant check, a run with no verified
+  member, and a run inside `no_person_scope`.
+- No attach when the run holds the email pack (OA-7b), or when the agent is
+  in `UNTRUSTED_INPUT_AGENTS`. A precedence change for both kinds holds only
+  if the owner says yes to D-CSY-2.
+- **The grant is `routes/api_connections.granted`**, the one grant of the
+  call routes (§2.3a, decision a). The member needs
+  `integrations:use:api-<name>`, and also `integrations:manage` while
+  `provider_meta.grant` is `admin`. Every role holds `integrations:use:*`, so
+  the use grant alone keeps no member out (§1, row 15). The check reads the
+  access that `_integration_authorizer` folded for the run, so a shared chat
+  uses the intersection of its members. The tools attach only when the grant
+  allows at least one connection. The gateway checks the same grant again at
+  each call (§2.3).
+- A name that the grant refuses answers "not found". So do an unknown name
+  and a name of another org, with the same text. A member never learns of a
+  connection that the member cannot use (CSY rule).
+- A connection that reads `operations_changed` or `needs_reconnect` gets no
+  tool. The brief gives it the fixed `reconnect` line of CSY-5.
+- A tool name that the run already holds, such as `api_read` from an MCP
+  server `api` with a tool `read`, stops the attach of all three tools. The
+  log line is `api.name_collision`. In the other order, the MCP clash check
+  leaves that server out.
+
+**The call path.** Each tool calls the route logic in process, through one
+shared function of `routes/api_connections.py` for each route. There is no
+loopback HTTP and no internal token. The org and the member come from the run
+binding (`_current_run_org`, `_verified_run_member`), never from an argument.
+The chat sends a connection name, an op name and arguments, and never a
+host, a path or a method. A refusal gives a fixed text for its code, never the
+text of the error. `api_read` sends the read to the read route only, and the
+background org read (`org_read`) stays out of the chat.
+
+**How the gate knows an API tool.** `McpPermissionGate` holds the API tools of
+the run as a list of objects, and it finds one by object identity only. It
+never trusts a name or a property for that. For `api_read` the gate uses the
+hints of the tool (`readOnlyHint` true, `destructiveHint` false), no "always
+confirm" and no read-only key. The member fact is the member of the run, and a
+run that refuses cards (WhatsApp) does not count as a member's run. The attach
+step installs the gate also when no MCP server attached, because with no gate
+`api_read` would run with no check. `attach_mcp_tools` keeps the API tools of
+an older gate when it replaces that gate. The gate puts each answer of the
+gateway in the frame of an MCP answer, and writes the `mcp.call` line with
+`kind=api`. The CSY-8 count of an API call has its own key, so an MCP server
+and an API connection of one name never share a count.
+
+**Where the tier comes from.** A `Template` has no tier field, so a tier never
+changes `connect.ops_hash`. A template is T1 when it is the same object that
+`connections/api.TEMPLATES` holds for its id (`api.is_first_party`). Every
+other template is T2 or T3. API-8 builds the T2 store, so until then only a
+test double is not T1.
+
+**The schema cost.** The three tools take the connection as an argument, so
+their schemas cost the same for one connection or for five. A test measures
+them with `_maf_mcp.schema_tokens` and pins the number.
 
 **Brief and routing (WS-CSY).** `server_brief` (CSY §3.1) takes each allowed
 connection as one more input. This spec adds no second brief. The header names
@@ -433,11 +501,9 @@ not write it. WS-17 EM-G11 owns that seam (`email_app_master_plan.md`
 §12.3.13.8). `integrations_console.md` §3.8.7 rule d records the same gap for
 MCP.
 
-**The owner decides the mark (D-API-9), because it is a security trade-off.**
-The recommendation is that rung 1 writes no mark. Then an API answer gets what
-an MCP answer gets today: an untrusted frame, and its hidden characters go.
-Rung 1 builds dark either way. The flip of `API_CONNECTIONS_ORGS` waits for
-the answer.
+**The owner decided: no mark (D-API-9, answered 2026-11-19, §8).** An API
+answer gets what an MCP answer gets today: an untrusted frame, and its hidden
+characters go. API-4 calls no `mark_untrusted_session`.
 
 **Why.**
 
@@ -919,15 +985,19 @@ Each rung ends in a demo on production (D211).
 | 4 | The chat writes through an API, on a card | API-9: writes, after D-API-4 |
 | 5 | A saved skill runs an API operation | With TOF-5a and TOF-5b |
 
-**Rung 1 slices.** Each ships dark behind `API_CONNECTIONS_ORGS`. No slice builds
-until the owner answers D-API-2, D-API-4 and D-API-9.
+**Rung 1 slices.** API-1 to API-3 and API-5 shipped dark behind
+`API_CONNECTIONS_ORGS`. Production now holds `API_CONNECTIONS_ORGS=*` (owner,
+2026-12-01), so the routes, the connect flow and the console are on there.
+API-4 ships dark behind its own flag, `API_CHAT_ORGS`, and the attach needs
+both flags. The owner answered D-API-2, D-API-4 and D-API-9 on 2026-11-19
+(§8).
 
 | Id | What | Tier | Label |
 |---|---|---|---|
 | API-1 (task 3787) | The template grammar and its validator. The split of `build_call` into a builder over one `Route`, with query shapes and encoded path values. The Zoho Books template with read operations and the total mark | STANDARD | AGENT-SAFE. Built |
 | API-2 (task 3788) | The connect flow: the Zoho client with Books scopes, the context step, the test read, the status, the admin-only default grant. §2.11 | HIGH (identity, a credential) | AGENT-SAFE to build dark. The first real consent is OWNER-GATE. Built dark |
 | API-3 (task 3789) | The four gateway routes: the org check, the grant, the class at call time, the write switch, the limits, the refresh, the guard, the total, the strips and the log line | HIGH (egress, a credential) | AGENT-SAFE to build dark, with sentinel tokens and a fake `send`. A live call with a real credential is OWNER-GATE. Built dark |
-| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21) | HIGH (permission) | AGENT-SAFE to build dark |
+| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs, behind the sub-flag `API_CHAT_ORGS`. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21). The acceptance list and the verify block are §4.2 | HIGH (permission) | AGENT-SAFE to build dark. Built dark. The flip of `API_CHAT_ORGS` is OWNER-GATE |
 | API-5 (task 3791) | The console: the connector list rows, the result card (IN-9) and the "used by" sheet (IN-10). Built, dark (§2.12) | STANDARD | AGENT-SAFE |
 | API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE |
 
@@ -938,7 +1008,11 @@ stops before these acts. The owner does them, or grants them by date in
 - A real write through an API (D-API-4 opens writes, at API-9).
 - A call or a consent with a live credential of a real org.
 - The flip of `API_CONNECTIONS_ORGS` to a value that is not empty
-  (`enforcement-flip`).
+  (`enforcement-flip`). The owner set it to `*` on production (2026-12-01).
+- The flip of `API_CHAT_ORGS` to a value that is not empty
+  (`enforcement-flip`). §4.0 puts API-10a-ui (task 4278) before the chat calls
+  a connection, so that slice lands first, or the owner waives it. The same
+  org must be in `CONNECTED_SYSTEMS_ORGS`, or no tool attaches (§2.4).
 
 **Rung 2a, Salesforce (task 4592).** API-11 (task 4596, §2.13): HIGH (egress, a
 credential). AGENT-SAFE to build dark. The first live sign-in is OWNER-GATE.
@@ -979,6 +1053,44 @@ uv run ruff check apps/services/gateway/gateway/routes/api_connections.py apps/s
 
 The R8 suite skips with no `TENANT_LADDER_DATABASE_URL`. A skip is not a pass.
 
+### 4.2 API-4: the acceptance and the verify block
+
+The audit of API-4 (2026-12-01) narrowed the slice. `api_write` and its attach
+stay with API-9 (D-API-4). No session mark (D-API-9). No SOQL and no bulk read
+of Salesforce. No change to `org_read`. The gate test of a write uses a test
+double with the write hints.
+
+| # | Done when | Fence |
+|---|---|---|
+| 1 | With either flag off, no API tool attaches and the brief has no API line. The context is byte for byte the context of before. With `CONNECTED_SYSTEMS_ORGS` off for the org, no tool attaches either, because no block names a connection | `test_api_chat_tools.py` |
+| 2 | With no member, nothing attaches: `member_present` false, no grant check, no verified member, `no_person_scope`. A grant check of None never means allow | `test_api_chat_tools.py` |
+| 3 | No attach in a batch run (`_batch_thread`) or in a run with no egress | `test_api_chat_tools.py` |
+| 4 | No attach when the run holds the email pack, or when the agent is in `UNTRUSTED_INPUT_AGENTS` | `test_api_chat_tools.py` |
+| 5 | The grant equals `api_connections.granted`: the use grant, and `integrations:manage` while `grant=admin`. A plain member sees no tool and no brief line. A shared chat uses the intersection of its members | `test_api_chat_tools.py`, `test_org_access_credentials.py` |
+| 6 | A refused name, an unknown name and a name of another org give one "not found" text, as the route does | `test_api_chat_tools.py` |
+| 7 | Find and describe carry no `_mcp_is_tool`, log no `mcp.call` line and ask no card | `test_api_chat_tools.py` |
+| 8 | `api_read` runs with no card in a verified member's run. In a marked chat it asks a card (step 3a) | `test_api_chat_tools.py` |
+| 9 | A class B or C op through `api_read` gives `operation_not_found`, as an unknown op does | `test_api_chat_tools.py` |
+| 10 | The chat side puts no frame on T1 text. It frames and escapes the text of a template that is not T1 (a test double) in find, in describe and in the brief | `test_api_chat_tools.py` |
+| 11 | The brief lists each allowed connection under a Metorite header, with no host, no `client_id` and no `api_domain`. The op names stay under the cap. MCP and API briefs show in one turn | `test_api_chat_tools.py`, `test_server_brief.py` |
+| 12 | Each `api_read` logs one `mcp.call` line with `kind=api`. An MCP call logs `kind=mcp`. The CSY-8 count keeps an MCP server and an API connection of one name apart | `test_api_chat_tools.py`, `test_mcp_call_log.py`, `test_mcp_use_counter.py` |
+| 13 | The gate refuses a function with the write hints that is an API tool, with no member and in a WhatsApp run | `test_maf_mcp_confirm.py` (extended) |
+| 14 | No `mark_untrusted_session` on the API path | `test_api_chat_tools.py` |
+| 15 | No tool answer, error text or log line holds a token, the client secret, the host or an argument value (sentinels) | `test_api_chat_tools.py` |
+| 16 | The three schemas cost a pinned number of tokens (`_maf_mcp.schema_tokens`), the same for one connection and for five | `test_api_chat_tools.py` |
+| 17 | R8, with no skip: a member of org A who names the connection of org B gets "not found" | `test_api_connections_r8.py` (extended) |
+
+**Verify API-4.** Use a private scratch slot of the database.
+
+```bash
+export METORITE_SCRATCH_SLOT=6 && bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -p no:xdist -rs -q tests/unit/test_api_chat_tools.py tests/unit/test_maf_mcp_confirm.py tests/unit/test_mcp_call_log.py tests/unit/test_mcp_use_counter.py tests/unit/test_server_brief.py tests/unit/test_connected_systems_block.py tests/unit/test_maf_mcp_injection.py tests/unit/test_mcp_result_untrusted_frame.py tests/unit/test_tool_schema_diet.py tests/unit/test_tool_search_off.py tests/unit/test_pack_choose_server_words.py tests/unit/test_studio_split_matrix.py tests/unit/test_delegated_integration_filter.py tests/unit/test_org_access_credentials.py tests/unit/test_api_call_egress.py tests/unit/test_api_call_limits.py tests/unit/test_api_no_env_credentials.py tests/unit/test_api_org_read.py tests/unit/test_flag_reload.py tests/unit/test_flag_doc_sorted.py
+uv run pytest -p no:xdist -rs tests/unit/test_api_connections_r8.py tests/unit/test_maf_mcp_org_scope_r8.py
+uv run python scripts/affected_tests.py --run
+```
+
+The R8 files must show no skip.
+
 ## 5. Fences (R7)
 
 | Rule | Fence |
@@ -1000,6 +1112,8 @@ The R8 suite skips with no `TENANT_LADDER_DATABASE_URL`. A skip is not a pass.
 | API-10b: the route and `org_read` share one egress seam. `org_read` refuses a class B or C op, a dark org, a changed template and an org that is not the session tenant. It stops at its share, and logs no credential | `tests/unit/test_api_call_egress.py`, `tests/unit/test_api_org_read.py` (new), `tests/unit/test_api_connections_r8.py` (R8) |
 | The gate refuses a write op with no member and in WhatsApp | `tests/unit/test_maf_mcp_confirm.py` (extended) |
 | Find and describe carry no MCP marker and ask no card. Their T2 and T3 text is framed | `tests/unit/test_api_chat_tools.py` (new) |
+| API-4: the attach needs both flags, a verified member, the grant of the routes and no email pack. The gate finds an API tool by identity, also with no MCP server (§4.2) | `tests/unit/test_api_chat_tools.py` |
+| API-4: a chat tool of org A never reaches a connection of org B | `tests/unit/test_api_connections_r8.py` (R8) |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 
 ## 6. Seams that other specs own

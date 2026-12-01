@@ -6,6 +6,10 @@
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
+> 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
+> 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
+> one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
+> screen reads it in this change. Fence: `tests/unit/test_auth_me_shell.py`.
 >
 > IN-3, IN-5 and IN-6 are a 📝 PLAN, verified against code and
 > production on 2026-10-11 at `origin/main` `ba6bbb7b6`. The MAF MCP client
@@ -22,6 +26,9 @@
 > **Sibling:** `crm_platform.md` (WS-53) builds the first row of the registry,
 > the Zoho connection (CRM-Z2). This file owns the registry as a whole, the
 > console, and the retirement of the old Integrations page.
+
+> **IN-13 (added 2026-12-01):** 🔨 BUILT, dark (2026-12-01, task 4698). The
+> catalog console of §3.10, behind `INTEGRATIONS_CATALOG_ORGS`. No migration.
 
 > **IN-8 (added 2026-10-12):** 📝 PLAN. MCP OAuth for an org connection, under
 > D98. The design is §3.6, and the slices are in §7.2. It ships dark behind
@@ -1450,6 +1457,183 @@ A No row follows the order of `members._explain_ruled`. When the code cannot rea
 
 ---
 
+### 3.10 The catalog console (INT-UX, task 4698)
+
+> **Status: BUILT, dark (2026-12-01).** Folds task 4670 (the Salesforce card).
+> **Flag:** `INTEGRATIONS_CATALOG_ORGS`, default empty.
+
+**The flag.** The shell read answers `integrations_catalog` (`GET
+/auth/me/shell`, lane gcp-int). A missing field reads as off. With the flag off,
+the console of §3.1 to §3.5 draws as before. The owner approves the captures
+before the flip (D145).
+
+**The ask.** The owner, 2026-12-01, asked for an MCP plugins page where an admin
+connects MCP servers. It has a menu card of the known servers, as the API keys
+view has. The owner also asked for a better UI and UX of Integrations.
+
+**What exists.** An admin adds an MCP server in the bare form of `AddMcpModal`
+and types the URL by hand. Only the API keys view has cards. No search finds a
+provider across the views.
+
+**Not in this slice.** No gateway route and no BFF route. No read of the flag
+outside the shell field. No change to a connect flow of an app. No Zoho MCP URL
+with a key in it (§3.10.3).
+
+#### 3.10.1 The views
+
+| View | Address | What it shows |
+|---|---|---|
+| Browse | `?view=browse`, home with the flag on | One search over each provider of the connector list (`rows` and `mcp_catalog`) and each installed plugin. Pills: All, Apps, MCP servers, APIs, Plugins |
+| Connected | `?view=connections` | The Connections list of today, unchanged |
+| MCP servers | `?view=mcp` | The org's MCP rows, then the catalog cards. "Custom MCP server" is last |
+| API connections | `?view=apis` | The API cards (the `api:` rows) and the path to add another API |
+| Plugins | `?view=plugins` | Unchanged |
+| Keys | `?view=keys` | The API keys view of today. Its links keep working |
+| Built-in skills, AI agents | as today | Unchanged |
+
+With the flag on, `/integrations` with no query opens Browse. An address that
+carries an ask or a connect return opens Connected. Those queries are
+`mcp_connected`, `mcp_connect_error`, `api_pick`, `api_connected`,
+`api_connect_error`, `add` and `do=add-mcp`. The GitHub return already sends
+`view=connections`. So no return from a provider lands on Browse.
+
+`viewHref` and `homeView` (`lib/views.ts`) take the flag. With the flag on,
+`viewHref("connections")` writes `?view=connections`. Else the rail entry
+Connected opens Browse. The shell job `review-integrations` changes its href to
+`/integrations?view=connections`. Inside the console, a link of a row to the
+bare `/integrations` also opens Connected.
+
+**The shell job.** Edit `app_manifests/shell/integrations.json` and run
+`uv run python scripts/gen_shell_manifests.py`, and update the two pinned rows
+of `test_shell_manifests.py`. With the flag off, that address still opens
+Connections.
+
+#### 3.10.2 One card for one provider
+
+- A card has the logo, the name, one line, a state chip and its ways.
+- A provider with an app, an API and an MCP server shows ONE card with each way.
+  Salesforce shows "Connect by MCP (the chat can use it)" and "Connect by API".
+- The search matches the name, the aliases and the one line. "sfdc" and "sales
+  force" find Salesforce.
+- A card matches an `mcp` row when the server name of the row is a server name
+  of one of its variants (§3.10.3). It matches an API row through `connector`.
+- An `oauth` or `oauth_own_app` card reads Connected only when its row has
+  `acts_as`. A `key` card reads Connected only after a Test that passed on this
+  page. A row in `needs_reconnect` reads "Needs reconnect". Any other matched
+  row reads "Added". An enabled row reads `connected` before any consent, so
+  the status alone never says Connected.
+- The logo comes from `ServiceLogo`. It moves from `ApiKeysView.tsx` to
+  `components/ServiceLogo.tsx`, and both views import it. No second logo seam
+  exists.
+
+**Who sees what.** The three new views need `feature:integrations`, as the other
+org views do. The org rows and every state chip need `admin:members:read`.
+Without it, the views show the cards only. Each connect control needs
+`integrations:manage` and a connections list that answered.
+
+#### 3.10.3 The catalog data
+
+The catalog is data in `connector_list.json`, under the key `mcp_catalog`. It is
+the curated list of §3.7 rule 3, so no second registry exists. A connection still
+lives in `integration_connections` (§3.2). `rows` keeps its meaning and its
+readers.
+
+| Field | Meaning |
+|---|---|
+| `id` | The server name that the add form fills in. It passes the MCP name rule |
+| `label`, `line` | The name, and one sentence that says what an agent can do |
+| `aliases` | Other words that the search matches |
+| `domain` | The vendor domain, for the logo |
+| `connector` | The id of the `rows` entry of the same provider, or empty |
+| `signin` | `oauth` (the server registers the client), `oauth_own_app` (your company makes an app and pastes its ID and secret) or `key` (a header key) |
+| `variants` | A list of `{id, label, url}`. The first one is the default |
+| Server name | The first variant fills in the `id`. Each other variant fills in `<id>-<variant id>`. Each name passes the MCP name rule |
+| `header` | `{name, hint}`, for `key` only |
+| `note` | One sentence on what the customer turns on first, or empty |
+| `docs_url` | The vendor page that names the URL |
+| `checked` | The date that the URL was read on that page |
+
+Each URL comes from the vendor's own current page. An entry that no vendor page
+backs does not ship. A vendor that accepts only its own listed clients does not
+ship either, because the connect would always fail. A URL that is made per
+customer does not ship in v1.
+
+**GitHub.** The GitHub MCP address is on `githubcopilot.com`. The AI vendor
+fence (D90, `test_no_direct_ai_vendor_calls_web.py`) refuses that host in a web
+file. So the catalog does not ship GitHub, and the custom server form takes it.
+An entry needs the owner's decision on the fence.
+
+**Zoho.** A generated Zoho MCP URL holds its key in the path. The registry keeps
+a URL in `provider_meta` in clear (§7.2, IN-4), so the catalog does not ship that
+URL. The fixed endpoints of Zoho Projects ship.
+
+#### 3.10.4 The connect flow of a card
+
+1. The card opens the connect panel with the name, the label and the URL filled
+   in. A provider with variants shows a choice, such as production or sandbox.
+2. The panel says the sign-in kind in plain words and links the vendor page.
+3. The admin selects "Add and connect". The console adds the server through
+   `POST /integrations/mcp`. No new route exists.
+4. For `oauth` and `oauth_own_app`, the console opens the sign-in dialog of
+   IN-8c. A provider of your own app shows the fields of IN-8e.
+5. For `key`, the panel holds the header field. The console then runs the Test
+   of task 4625.
+6. The result reads "Connected" with the tool count, or the cause and the next
+   step. The panel offers the retry.
+
+A name that the org already uses shows the replace warning of task 4624. The
+"Custom MCP server" card opens the add form of today, empty.
+
+**A way that is off.** When a way is off for the org, the card or the panel says
+that this way is not on yet. It names no flag. No part of the surface says "needs
+sign-in" for a way that is off (`personalization.md` §18.6 rule 5).
+
+**How the console knows.** It reads answers that exist today.
+
+1. Your own app: before the add, the panel reads the client form route with the
+   entry `id`. The code `not_available` means off. Any other answer means on.
+2. MCP sign-in: when `mcpOAuthOn(rows)` is true, it is on. Else the panel adds
+   the server and reads `can_connect` on the new row. False for a member who
+   holds `integrations:manage` means off, and the panel offers to remove the
+   server.
+3. API: a 404 or a 403 of the status route means off.
+
+**Built as (2026-12-01).** The MCP servers page shows only the MCP way of a
+card, and the API connections page only the API way. A server that asked for a
+sign-in and never had one reads "Added", not "Needs reconnect". "Finish
+sign-in" shows only where something says that a sign-in is needed.
+
+**The panel.** A new add or a failed Test ends an earlier pass of that name. The panel asks before it removes
+a server, and it never removes one that it replaced. Fences: `catalog.test.ts`
+and `catalogViews.test.tsx`.
+
+**One URL page.** The two `sobject-all` addresses of Salesforce are on the
+sibling page `sobject-all.html`. The `docs_url` of the entry names the
+`sobject-reads` page.
+
+#### 3.10.5 Acceptance
+
+| # | Done when | Fence |
+|---|---|---|
+| C1 | With the flag off, the page and its rail draw as before | vitest |
+| C2 | "Salesforce", "sfdc" and "sales force" each give one card with both ways. "Notion" and "Linear" find their cards | vitest |
+| C3 | Each catalog entry passes the data rules: https URL, unique `id` and server name, name rule, https `docs_url`, a date, no credential, copy style. `gen_connectors.py` writes `mcp_catalog` to the TypeScript twin, and a stale twin fails | `test_connector_list.py` |
+| C4 | A card opens a filled-in panel. The custom card opens the empty form | vitest |
+| C5 | A way that is off says so, names no flag and never says "needs sign-in" | vitest |
+| C6 | The captures in light and dark, compact, a changed accent, 1440 and a phone are on the task | visual review |
+| C7 | A new OAuth row with status `connected` and no `acts_as` does not read Connected | vitest |
+| C8 | With the flag on, the Connected rail entry and the review job open Connected | vitest, `test_shell_manifests.py` |
+
+**Verify.**
+
+```bash
+uv run pytest tests/unit/test_connector_list.py tests/unit/test_connector_chat_reach.py \
+  tests/unit/test_shell_manifests.py -q
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations src/lib/connectors.test.ts
+```
+
+---
+
 ## 4. Security and tenancy
 
 1. Every table that holds a connection has FORCE RLS. If it does not, only a
@@ -1530,6 +1714,7 @@ IN-0 comes first and alone, because it closes live holes.
 | **IN-10** (task 3173) | **Used by, and the disconnect preview** (§3.7 rule 2). The sheet lists the apps, workflows and skills that use a connection. A disconnect names them and asks once. The chat answers "what uses this connection?" The names of an app come from `package_host/resolve.connection_names` (`ai_studio.md` I1a). API-5 (task 3791) adds the used-by line and the disconnect words of an API connection, dark. Its list is empty, because no reader of an API connection exists before API-4 | 🟢 AGENT-SAFE. After `ai_studio.md` I1 | The sheet lists two apps and one workflow of a test connection. The disconnect dialog names them. A connection that nothing uses asks with no list |
 | **IN-11** (task 3174) | **The connector list** (§3.7 rule 3). One curated file of the providers that a member can connect. Studio checks each name of `connections` against it, and `ai_studio.md` I1a checks the grammar only | 🟢 AGENT-SAFE. 🔨 **BUILT (2026-11-14). Studio I8a (task 3168) is the first caller.** Fence: `tests/unit/test_connector_list.py`. Readers: §3.7 rule 3. The manifest validator still checks the grammar only | A test holds a row for each provider with a connect flow, and an owning app or the console for each row. The console, Studio and the result card read the one file |
 | **IN-12** (task 3175) | **A connection outlives its person** (§3.7 rule 4). The member removal names each org connection that acts as the leaver, with its apps | 🟢 AGENT-SAFE. HIGH tier | A removal of a member who owns one org connection lists it and its apps. After a reconnect, the row names the new person. R8: the list holds only the rows of the org |
+| **IN-13** (task 4698, folds 4670) 🔨 BUILT 2026-12-01, dark | **The catalog console** (§3.10). Browse, the MCP servers page and the card connect flow, dark behind `INTEGRATIONS_CATALOG_ORGS`. The catalog data is in the connector list. The flag reader is lane gcp-int | 🟢 AGENT-SAFE. STANDARD UI. The flip is the owner act | Rows C1 to C8 of §3.10.5 pass. **Demo** (`orchestration_playbook.md` §6d): after the flip, the owner searches "Salesforce" on production and connects one server from a card |
 
 ### 7.3 IN-4 acceptance
 

@@ -88,7 +88,7 @@ print("%d\t%d" % (len(d), work))' 2>/dev/null)
 quota=ok
 if [ -r "$KEEPER_LOG" ]; then
   last=$(tail -200 "$KEEPER_LOG" | awk '{ print $1 " " substr($2, 1, 5) }' | tail -1)
-  n=$(tail -200 "$KEEPER_LOG" | grep -F "$last" | grep -c "usage limit")
+  n=$(tail -200 "$KEEPER_LOG" | grep -F "$last" | grep -c -E "usage limit|no API credits")
   [ "${n:-0}" -gt 0 ] && quota="limited:$n"
 fi
 
