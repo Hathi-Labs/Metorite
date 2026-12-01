@@ -1900,6 +1900,7 @@ def test_a_fallback_with_no_code_tools_keeps_the_other_tools(monkeypatch) -> Non
     the name of each callable that did not load. The renamed install still
     goes by identity, and every other own tool stays."""
     _empty_registry(monkeypatch)
+    monkeypatch.setattr(ti, "_HOST_SHELL_RECORD_LOGGED", False)
     add_pkg = _renamed("add_pkg")
 
     def _boom() -> None:

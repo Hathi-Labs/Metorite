@@ -2944,7 +2944,9 @@ gave GO-NARROWED. These facts change or add to the text above:
 **Done when:**
 
 1. For an agent that `covers()` names, `run_script` runs its script through
-   `broker.exec()`, with no credential and no network.
+   `broker.exec()`, with no credential and no network. Its `code_task` takes
+   the MAF path in the broker. It never takes the Copilot path on the host
+   (task 4619).
 2. For the same agent, `install_dependency` installs into the thread's
    `.local` in the container, and the gateway's interpreter does not change.
    `_host_install_withheld` gives a covered run the broker's
