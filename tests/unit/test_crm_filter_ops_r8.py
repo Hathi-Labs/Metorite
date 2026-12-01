@@ -15,8 +15,11 @@ superuser. The deals of org A hold dirty values in each type of field.
 3. The flag off: a word is the 422 of before. ``=`` and ``.in`` give the
    rows of before, with the flag on and off.
 4. A hostile key and a hostile value stay bound.
-5. A saved view holds its words, and names a retired one in
-   ``skipped_filters``. With the flag off, it names each word.
+5. A saved view holds its words. The read leaves out and names in
+   ``skipped_filters`` each word that the list cannot apply now: a retired
+   field, a field whose type changed, or each word with the flag off. So
+   the view always opens (A7). A save refuses each such word with 422, and
+   with the flag off it refuses every word.
 6. The leads (and their board, a list for each status), the contacts and the
    organizations take a word too.
 7. ``.has`` over 30,000 deals of one org answers inside the 10 s bound.
@@ -416,15 +419,31 @@ async def _views(p: Any, org: str) -> list[dict]:
     return res.json()
 
 
+def _set_def(p: Any, org: str, key: str, sql: str) -> None:
+    """Change one deal field of *org* as a Mirror sync or an admin does."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(f"UPDATE crm_field_defs SET {sql} WHERE organization_id = "
+                       "CAST(:o AS uuid) AND entity = 'deal' AND key = :k"),
+                  {"o": org, "k": key})
+
+
+def _stored(p: Any, org: str) -> dict:
+    with p.admin_engine.connect() as c:
+        return c.execute(text("SELECT filters FROM crm_views WHERE organization_id = "
+                              "CAST(:o AS uuid)"), {"o": org}).scalar()
+
+
 async def test_a_view_round_trips_its_words(deals, app_engine, monkeypatch) -> None:
     a = deals.org_a
-    words = {"Notes.has": "needle", "Units.to": "5", "Old.has": "x"}
+    words = {"Notes.has": "needle", "Units.to": "5", "Tier.not": "Gold"}
     made = await _call(deals, _admin(a), "POST", "/crm/views", {
         "entity": "deals", "name": "Needles", "filters": {"custom_words": words}})
     assert made.status_code == 201, made.text
+    # An admin retires Tier after the save.
+    _set_def(deals, a, "Tier", "retired_at = now()")
     (view,) = await _views(deals, a)
     assert view["filters"]["custom_words"] == {"Notes.has": "needle", "Units.to": "5"}
-    assert view["skipped_filters"] == ["Old.has"]
+    assert view["skipped_filters"] == ["Tier.not"]
     # The list with the words of the view: the deals that both words hold.
     query = {f"custom.{k}": v for k, v in view["filters"]["custom_words"].items()}
     assert await _list(deals, a, query) == ["D07"]
@@ -432,12 +451,29 @@ async def test_a_view_round_trips_its_words(deals, app_engine, monkeypatch) -> N
     _flag(monkeypatch, "")
     (off,) = await _views(deals, a)
     assert off["filters"]["custom_words"] == {}
-    assert off["skipped_filters"] == ["Notes.has", "Old.has", "Units.to"]
+    assert off["skipped_filters"] == ["Notes.has", "Tier.not", "Units.to"]
     # The stored view keeps every word.
-    with deals.admin_engine.connect() as c:
-        stored = c.execute(text("SELECT filters FROM crm_views WHERE organization_id = "
-                                "CAST(:o AS uuid)"), {"o": a}).scalar()
-    assert stored["custom_words"] == words
+    assert _stored(deals, a)["custom_words"] == words
+
+
+async def test_a_view_skips_a_word_whose_field_type_changed(deals, app_engine) -> None:
+    """A7: a Mirror sync turns the number field Units into a text field. The
+    view still opens, and names the word that the type does not take now."""
+    a = deals.org_a
+    words = {"Units.from": "6", "Notes.has": "needle"}
+    made = await _call(deals, _admin(a), "POST", "/crm/views", {
+        "entity": "deals", "name": "Units", "filters": {"custom_words": words}})
+    assert made.status_code == 201, made.text
+    _set_def(deals, a, "Units", "type = 'text'")
+    (view,) = await _views(deals, a)
+    assert view["filters"]["custom_words"] == {"Notes.has": "needle"}
+    assert view["skipped_filters"] == ["Units.from"]
+    query = {f"custom.{k}": v for k, v in view["filters"]["custom_words"].items()}
+    assert await _list(deals, a, query) == ["D04", "D07", "D08"]
+    # The word that the read left out is a 422 on the list, as before.
+    res = await _get(deals, a, "/crm/deals", {"custom.Units.from": "6"})
+    assert res.status_code == 422
+    assert _stored(deals, a)["custom_words"] == words
 
 
 @pytest.mark.parametrize("filters", [
@@ -445,11 +481,56 @@ async def test_a_view_round_trips_its_words(deals, app_engine, monkeypatch) -> N
     {"custom_words": {"Notes.has": ""}},
     {"custom_words": {f"k{i}.has": "x" for i in range(21)}},
     {"custom.Notes.has": "x"},
+    # The type does not take the word, or the value does not fit the type.
+    {"custom_words": {"Units.has": "5"}},
+    {"custom_words": {"Notes.from": "5"}},
+    {"custom_words": {"Due.from": "abc"}},
+    {"custom_words": {"Units.to": "many"}},
+    {"custom_words": {"Vip.empty": "maybe"}},
+    {"custom_words": {"Notes.has": "  "}},
+    # No field, a retired field, and a key that ends in a word (a key wins).
+    {"custom_words": {"Nope.has": "x"}},
+    {"custom_words": {"Old.has": "x"}},
+    {"custom_words": {"Code.has": "x"}},
 ])
 async def test_a_view_refuses_a_bad_word(deals, app_engine, filters) -> None:
     res = await _call(deals, _admin(deals.org_a), "POST", "/crm/views", {
         "entity": "deals", "name": "Bad", "filters": filters})
     assert res.status_code == 422, res.text
+    assert _stored(deals, deals.org_a) is None
+
+
+async def test_a_view_change_refuses_a_bad_word(deals, app_engine) -> None:
+    a = deals.org_a
+    made = await _call(deals, _admin(a), "POST", "/crm/views", {
+        "entity": "deals", "name": "Fine", "filters": {"custom_words": {"Units.from": "6"}}})
+    assert made.status_code == 201, made.text
+    res = await _call(deals, _admin(a), "PATCH", f"/crm/views/{made.json()['id']}", {
+        "filters": {"custom_words": {"Units.has": "6"}}})
+    assert res.status_code == 422, res.text
+    assert _stored(deals, a)["custom_words"] == {"Units.from": "6"}
+
+
+async def test_off_a_view_refuses_a_word_and_skips_an_old_one(
+        deals, app_engine, monkeypatch) -> None:
+    """Ship dark: with the flag off, a save that holds a word is a 422, and a
+    word that a view saved before the flip is left out and named."""
+    a = deals.org_a
+    made = await _call(deals, _admin(a), "POST", "/crm/views", {
+        "entity": "deals", "name": "Old", "filters": {"custom_words": {"Notes.has": "x"}}})
+    assert made.status_code == 201, made.text
+    _flag(monkeypatch, "")
+    for method, path in (("POST", "/crm/views"),
+                         ("PATCH", f"/crm/views/{made.json()['id']}")):
+        res = await _call(deals, _admin(a), method, path, {
+            "entity": "deals", "name": "New",
+            "filters": {"custom_words": {"Units.from": "6"}}})
+        assert res.status_code == 422, (method, res.text)
+    (view,) = await _views(deals, a)
+    assert view["name"] == "Old"
+    assert view["filters"]["custom_words"] == {}
+    assert view["skipped_filters"] == ["Notes.has"]
+    assert _stored(deals, a)["custom_words"] == {"Notes.has": "x"}
 
 
 # ── 6. The other core lists ──────────────────────────────────────────────────

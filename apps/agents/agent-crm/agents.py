@@ -7080,7 +7080,9 @@ async def crm_list_views(entity: str) -> str:
         if isinstance(sort, dict) and sort.get("key"):
             line += f" · sorted by {data(sort.get('key'))} {data(sort.get('dir'))}"
         if r.get("skipped_filters"):
-            line += (" · it keeps filters on retired fields: "
+            # The read left these out: a retired field, a word that the
+            # field type does not take now, or a word with the flag off.
+            line += (" · it keeps filters that the CRM cannot apply now: "
                      + ", ".join(data(k) for k in r["skipped_filters"]))
         lines.append(line)
     return "\n".join(lines)
@@ -7276,9 +7278,9 @@ async def _view_change_plan(
         lines["field Layout"] = f"{row.get('layout') or 'list'} → {lay}"
     if search is not None or status is not None or include_converted is not None:
         if row.get("skipped_filters"):
-            return None, ("This view keeps filters on retired fields, and a change of its "
-                          "filters here would drop them. Nothing was changed. Change the "
-                          "filters in the CRM.")
+            return None, ("This view keeps filters that the CRM cannot apply now, and a "
+                          "change of its filters here would drop them. Nothing was "
+                          "changed. Change the filters in the CRM.")
         old = dict(row.get("filters") or {})
         filters, refusal = await _new_filters(scope, old, search, status, include_converted)
         if filters is None:

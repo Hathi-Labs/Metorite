@@ -146,8 +146,9 @@ gateway reads them.
   ``custom.<key>.has``, ``.starts``, ``.not``, ``.empty``, ``.from`` and
   ``.to`` (WS-53 CRM-UI-1g, task 4622, ``crm_platform.md`` §21). The grammar
   is the one of ``CRM_ORGS``. An empty list allows no organization: a word
-  is the 422 of before, every other filter builds the SQL of before, and a
-  saved view leaves out each word. :func:`core_filter_words_allowed` is the
+  is the 422 of before, every other filter builds the SQL of before, a
+  saved view leaves out each word, and a save of a word is a 422.
+  :func:`core_filter_words_allowed` is the
   one check. It is not ``CRM_MODULE_FIND_ORGS``. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``. Fences:
   ``tests/unit/test_crm_filter_words.py``,

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
@@ -58,7 +59,14 @@ from gateway.routes.crm.core import (
     require_deal_pipeline,
     router,
 )
-from gateway.routes.crm.field_sql import CORE_WORDS
+from gateway.routes.crm.field_sql import (
+    CORE_WORDS,
+    FieldScope,
+    core_scope_of,
+    core_word_clause,
+    core_word_name,
+)
+from gateway.routes.crm.fields import custom_defs
 from gateway.routes.crm.flags import core_filter_words_allowed
 from pydantic import BaseModel, field_validator
 from sqlalchemy import text
@@ -163,6 +171,8 @@ class ViewOut(BaseModel):
     #: WS-53 CRM-C4a: the custom filter keys that this read left out, because
     #: their field is retired. The stored view keeps them, and they apply
     #: again after a restore. Without this, each load of the view gives 422.
+    #: CRM-UI-1g: each word of ``custom_words`` that the list cannot apply
+    #: now goes here too (:func:`_without_retired`).
     skipped_filters: list[str] = []
     created_at: str | None = None
     updated_at: str | None = None
@@ -243,21 +253,14 @@ def _check_filters(filters: dict[str, Any]) -> None:
     _check_json("filters", filters)
 
 
-def word_of(name: str) -> tuple[str, str] | None:
-    """The key and the word of one entry of ``filters.custom_words``
-    (``<key><word>``), or None when *name* ends in no word of
-    ``field_sql.CORE_WORDS`` or has no key before it (CRM-UI-1g)."""
-    for word in CORE_WORDS:
-        if name.endswith(word) and name[: -len(word)]:
-            return name[: -len(word)], word
-    return None
-
-
 def _check_custom_words(words: Any) -> None:
-    """``filters.custom_words`` maps ``<key><word>`` to one text value
-    (CRM-UI-1g). At most :data:`MAX_CUSTOM_WORDS` entries, each word one of
-    ``field_sql.CORE_WORDS``, and each value 1 to :data:`MAX_WORD_VALUE`
-    characters. The list checks the key and the value again on each read."""
+    """The shape of ``filters.custom_words``: it maps ``<key><word>`` to one
+    text value (CRM-UI-1g). At most :data:`MAX_CUSTOM_WORDS` entries, each
+    name a word of ``field_sql.CORE_WORDS`` after a key
+    (``field_sql.core_word_name``), and each value 1 to
+    :data:`MAX_WORD_VALUE` characters. A save checks each word against the
+    fields of today too (:func:`_check_words_now`), and a read leaves out
+    each word that the list cannot apply (:func:`_without_retired`)."""
     if words is None:
         return
     if not isinstance(words, dict) or len(words) > MAX_CUSTOM_WORDS:
@@ -267,7 +270,7 @@ def _check_custom_words(words: Any) -> None:
                    "names to a text value.",
         )
     for name, value in words.items():
-        if word_of(name) is None:
+        if core_word_name(name, ()) is None:
             raise HTTPException(
                 status_code=422,
                 detail=f"'custom_words.{name}' must end in one of "
@@ -278,6 +281,75 @@ def _check_custom_words(words: Any) -> None:
                 status_code=422,
                 detail=f"'custom_words.{name}' must be text of 1 to "
                        f"{MAX_WORD_VALUE} characters.",
+            )
+
+
+@dataclass(frozen=True)
+class WordCheck:
+    """The fields that the words of one core list read now (CRM-UI-1g).
+
+    *scope* holds each live custom field, and *known* each custom key, a
+    retired one too, so a known key wins as on the list. :meth:`problem`
+    runs the parse and the check of the list itself
+    (``field_sql.core_word_name`` and ``field_sql.core_word_clause``). So a
+    word that a view serves is a word that the list applies.
+    """
+
+    scope: FieldScope
+    known: frozenset[str]
+
+    def problem(self, name: str, value: Any) -> str | None:
+        """Why the list cannot apply ``custom.<name>=<value>`` now, or None."""
+        found = core_word_name(name, self.known)
+        if found is None:
+            return f"'{name}' is no filter word of a custom field."
+        key, end = found
+        if key in self.known and key not in self.scope.fields:
+            return f"'{key}' is a retired field. Restore it to filter by it."
+        if not isinstance(value, str):
+            return f"'{name}' needs a text value."
+        try:
+            core_word_clause(self.scope, key, end, value, 0)
+        except HTTPException as exc:
+            detail = exc.detail
+            return str(detail.get("message") if isinstance(detail, dict) else detail)
+        return None
+
+
+async def word_check(db: Any, entity: str) -> WordCheck:
+    """The :class:`WordCheck` of a core *entity*, from one read of its defs."""
+    defs = await custom_defs(db, entity)
+    return WordCheck(scope=core_scope_of(entity, defs),
+                     known=frozenset(d.key for d in defs))
+
+
+def words_on(entity: str, user: Any) -> bool:
+    """True when the list of *entity* takes the filter words for the org of
+    *user*: a core entity, and an org on ``CRM_CORE_FILTER_WORDS_ORGS``.
+    The org comes from the session (R5)."""
+    return entity in CORE_ENTITIES and core_filter_words_allowed(user.organization_id)
+
+
+async def _check_words_now(db: Any, user: Any, entity: str,
+                           filters: dict[str, Any]) -> None:
+    """A save of ``filters.custom_words`` that the list cannot apply is a 422
+    (CRM-UI-1g). With the flag off, or on a module view, every word is.
+    Else each word must pass :meth:`WordCheck.problem`: the parse and the
+    check of the list, on the fields of today."""
+    words = filters.get("custom_words")
+    if not words:
+        return
+    if not words_on(entity, user):
+        raise HTTPException(
+            status_code=422,
+            detail=f"A view of {entity} holds no 'custom_words' for this organization.",
+        )
+    check = await word_check(db, entity)
+    for name, value in words.items():
+        problem = check.problem(name, value)
+        if problem is not None:
+            raise HTTPException(
+                status_code=422, detail=f"'custom_words.{name}': {problem}",
             )
 
 
@@ -339,8 +411,9 @@ async def list_views(
             {"entity": entity, "me": me},
         )).fetchall()
         retired = await _retired_keys(db, entity)
-    # CRM-UI-1g: the words of a core list, for an org on the flag only.
-    words = entity in CORE_ENTITIES and core_filter_words_allowed(user.organization_id)
+        # CRM-UI-1g: the words of a core list, for an org on the flag only.
+        # One read of the defs checks each word of each view.
+        words = await word_check(db, entity) if words_on(entity, user) else None
     # P-3f (task 3956): the admin fact, once for the whole answer. The body
     # is a JSON array that the client and the sandbox door read, so the fact
     # goes in a header, and the body keeps its shape. It is a fact for the
@@ -359,18 +432,21 @@ async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
 
 
 def _without_retired(view: ViewOut, retired: frozenset[str], *,
-                     words: bool = False) -> ViewOut:
+                     words: WordCheck | None = None) -> ViewOut:
     """*view* with each custom filter on a retired key left out, and named.
 
     The custom filter of the list refuses a retired key with 422 (§20.7 item
     11). The client sends a view's filters as they are, so the view read
     drops the key first. A list request that names a retired key is still 422.
 
-    CRM-UI-1g: each entry of ``custom_words`` on a retired key is left out
-    and named too. With *words* False (the org is off
+    CRM-UI-1g: each entry of ``custom_words`` that the list cannot apply now
+    is left out and named too. :meth:`WordCheck.problem` decides, with the
+    parse and the check of the list: a retired or gone field, a word that
+    the type does not take (after a Mirror sync changed the type), and a
+    value that does not fit. With *words* None (the org is off
     ``CRM_CORE_FILTER_WORDS_ORGS``, or the view is of a module), every entry
     is left out and named, because the list refuses a word. So a view
-    always opens.
+    always opens (A7). The stored view keeps each word.
     """
     update: dict[str, Any] = {}
     skipped: list[str] = []
@@ -383,8 +459,7 @@ def _without_retired(view: ViewOut, retired: frozenset[str], *,
     worded = view.filters.get("custom_words")
     if isinstance(worded, dict) and worded:
         def _served(name: str) -> bool:
-            found = word_of(name)
-            return words and found is not None and found[0] not in retired
+            return words is not None and words.problem(name, worded[name]) is None
 
         gone = sorted(k for k in worded if not _served(k))
         if gone:
@@ -422,6 +497,7 @@ async def create_view(
     )
     via = await _via(request)
     async with _tenant_session() as db:
+        await _check_words_now(db, user, payload.entity, payload.filters)
         if pipeline:
             # CRM-M4a repair 1: a deals view names a deal pipeline only. The
             # board of a lead pipeline answers 404, so the save refuses it.
@@ -541,6 +617,11 @@ async def patch_view_in(
         bound["name"] = _clean_name(payload.name or "")
     if "filters" in given and payload.filters is not None:
         _check_filters(payload.filters)
+        if undoes is None:
+            # CRM-UI-1g: a PATCH checks its words on the fields of today. An
+            # Undo puts back a stored state, and the read leaves out each
+            # word that the list cannot apply now.
+            await _check_words_now(db, user, row.entity, payload.filters)
         sets.append("filters = CAST(:filters AS jsonb)")
         bound["filters"] = json.dumps(payload.filters)
     pipeline = _check_shape(

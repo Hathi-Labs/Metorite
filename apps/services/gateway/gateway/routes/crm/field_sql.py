@@ -565,7 +565,13 @@ async def core_scope(db: Any, slug: str) -> FieldScope:
     out), and a retired field is left out here, as ``core.extra_filters``
     refuses it.
     """
-    defs = await custom_defs(db, slug)
+    return core_scope_of(slug, await custom_defs(db, slug))
+
+
+def core_scope_of(slug: str, defs: Sequence[Any]) -> FieldScope:
+    """:func:`core_scope` from the definitions of ``fields.custom_defs`` that
+    the caller read already. A saved view reads them once for the known keys
+    and the scope of its words (CRM-UI-1g). Pure."""
     return FieldScope(
         column=CORE_COLUMN, owner=slug,
         fields={d.key: _ref(d) for d in defs if not d.retired and not d.is_system},
@@ -2127,6 +2133,37 @@ def core_words(ref: FieldRef) -> tuple[str, ...]:
     if allowed is None:
         return CORE_TEXT_WORDS
     return tuple(w for w in allowed if w in CORE_WORDS)
+
+
+def core_word_name(name: str, known: Collection[str]) -> tuple[str, str] | None:
+    """The key and the word of a core filter name ``<key><word>``, or None
+    when *name* is no word of :data:`CORE_WORDS` (CRM-UI-1g).
+
+    THE parse of a word, for the list (``core._parse_custom``) and for a
+    saved view (``views``). *known* holds each custom key of the entity, a
+    retired one too. A known key wins over a word, so a key ``Notes.has``
+    stays a key. A word with no key before it is no word. ``.in`` is no
+    word here, so it keeps the clause of ``core.custom_value_clauses``. Pure."""
+    key, end = filter_end(name, known, words=True)
+    if end in CORE_WORDS and key:
+        return key, end
+    return None
+
+
+def core_word_clause(scope: FieldScope, key: str, end: str, value: str,
+                     index: int) -> tuple[str, dict[str, Any]]:
+    """THE check and clause of one core word ``custom.<key><end>=<value>``
+    (CRM-UI-1g). The list builds its clause with it, and a saved view checks
+    each stored word with it. A key that is not in *scope* (gone or retired)
+    is a 422. :func:`core_word_filter` refuses a word that the type does not
+    take and a value that does not fit the type. Pure."""
+    ref = scope.fields.get(key)
+    if ref is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'{key}{end}' is not a custom field of {scope.owner}.",
+        )
+    return core_word_filter(scope, ref, end, value, index)
 
 
 def core_word_zone(ref: FieldRef, end: str) -> bool:

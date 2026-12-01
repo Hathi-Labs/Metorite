@@ -1703,13 +1703,14 @@ def _parse_custom(
     """Each ``custom.<name>`` pair as ``=``, ``.in`` or a word, or a 422.
 
     The order: a known key wins, then ``<key>.in``, then a word of
-    ``field_sql.CORE_WORDS`` (``field_sql.filter_end``), only for an org on
-    ``CRM_CORE_FILTER_WORDS_ORGS``. ``.in`` never goes through the word
-    parser, so it keeps its clause of before. Returns the ``(key, is_in)``
-    groups of :func:`custom_value_clauses`, and ``(key, word, value)`` of
-    each word, in order.
+    ``field_sql.CORE_WORDS`` (``field_sql.core_word_name``, the parse that
+    a saved view reads too), only for an org on
+    ``CRM_CORE_FILTER_WORDS_ORGS``. ``.in`` is no word there, so it keeps
+    its clause of before. Returns the ``(key, is_in)`` groups of
+    :func:`custom_value_clauses`, and ``(key, word, value)`` of each word,
+    in order.
     """
-    from gateway.routes.crm.field_sql import CORE_WORDS, filter_end
+    from gateway.routes.crm.field_sql import core_word_name
     from gateway.routes.crm.flags import core_filter_words_allowed
 
     grouped: dict[tuple[str, bool], list[str]] = {}
@@ -1718,10 +1719,9 @@ def _parse_custom(
     for name, value in custom:
         base = name[:-3] if name.endswith(".in") and name not in known else name
         word: str | None = None
-        if words and name not in known and base not in known:
-            key, end = filter_end(name, known, words=True)
-            if end in CORE_WORDS:
-                base, word = key, end
+        found = core_word_name(name, known) if words else None
+        if found is not None:
+            base, word = found
         if base in retired:
             raise HTTPException(status_code=422, detail={
                 "code": "field_retired",
@@ -1745,12 +1745,14 @@ async def _word_clauses(
     db: Any, entity: Entity, worded: list[tuple[str, str, str]], *, zoned: bool,
 ) -> tuple[list[str], dict[str, Any]]:
     """The clause of each filter word (CRM-UI-1g), through
-    ``field_sql.core_word_filter`` on ``field_sql.core_scope``. A datetime
-    range binds the CRM zone, unless *zoned* says it is bound already."""
+    ``field_sql.core_word_clause`` on ``field_sql.core_scope``: the one
+    check that a saved view reads too. A key that the defs lost between the
+    two reads is the 422 of before. A datetime range binds the CRM zone,
+    unless *zoned* says it is bound already."""
     from gateway.routes.crm.field_sql import (
         ZONE_PARAM,
         core_scope,
-        core_word_filter,
+        core_word_clause,
         core_word_zone,
         crm_zone,
     )
@@ -1759,15 +1761,8 @@ async def _word_clauses(
     clauses: list[str] = []
     bound: dict[str, Any] = {}
     for index, (key, end, value) in enumerate(worded):
-        ref = scope.fields.get(key)
-        if ref is None:
-            # The defs changed between the two reads: the 422 of before.
-            raise HTTPException(
-                status_code=422,
-                detail=f"'{key}{end}' is not a custom field of {entity.slug}.",
-            )
-        clause, word_bound = core_word_filter(scope, ref, end, value, index)
-        if core_word_zone(ref, end) and not zoned and ZONE_PARAM not in bound:
+        clause, word_bound = core_word_clause(scope, key, end, value, index)
+        if core_word_zone(scope.fields[key], end) and not zoned and ZONE_PARAM not in bound:
             bound[ZONE_PARAM] = await crm_zone(db, current_tenant())
         clauses.append(clause)
         bound.update(word_bound)

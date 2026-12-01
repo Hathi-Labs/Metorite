@@ -774,12 +774,30 @@ def _view(filters):
                          shared=False, layout="list", filters=filters)
 
 
+_CORE_FIELDS = {
+    "Notes": R("Notes", "text", "Notes"),
+    "units": R("units", "number", "units"),
+    "due": R("due", "date", "due"),
+    "vip": R("vip", "boolean", "vip"),
+    "tier": R("tier", "select", "tier"),
+    "Code.has": R("Code.has", "text", "Code has"),
+}
+
+
+def _check(fields=None, retired=("old",)):
+    from gateway.routes.crm import views
+
+    fields = dict(_CORE_FIELDS if fields is None else fields)
+    scope = fs.FieldScope(column="custom", owner="deals", fields=fields)
+    return views.WordCheck(scope=scope, known=frozenset({*fields, *retired}))
+
+
 def test_a_view_leaves_out_a_word_on_a_retired_key_and_names_it() -> None:
     from gateway.routes.crm import views
 
     view = _view({"custom": {"old": ["a"], "tier": ["g"]},
                   "custom_words": {"old.has": "x", "Notes.starts": "a"}})
-    out = views._without_retired(view, frozenset({"old"}), words=True)
+    out = views._without_retired(view, frozenset({"old"}), words=_check())
     assert out.filters["custom"] == {"tier": ["g"]}
     assert out.filters["custom_words"] == {"Notes.starts": "a"}
     assert out.skipped_filters == ["old", "old.has"]
@@ -790,11 +808,68 @@ def test_off_a_view_leaves_out_every_word_and_names_it() -> None:
 
     view = _view({"custom": {"tier": ["g"]},
                   "custom_words": {"units.from": "5", "Notes.starts": "a"}})
-    out = views._without_retired(view, frozenset(), words=False)
+    out = views._without_retired(view, frozenset(), words=None)
     assert out.filters["custom"] == {"tier": ["g"]}
     assert out.filters["custom_words"] == {}
     assert out.skipped_filters == ["Notes.starts", "units.from"]
     # On, nothing goes, and a view with no word is the view of before.
-    assert views._without_retired(view, frozenset(), words=True) is view
+    assert views._without_retired(view, frozenset(), words=_check()) is view
     plain = _view({"custom": {"tier": ["g"]}})
-    assert views._without_retired(plain, frozenset(), words=False) is plain
+    assert views._without_retired(plain, frozenset(), words=None) is plain
+
+
+@pytest.mark.parametrize(("name", "value", "why"), [
+    # The field type changed: a number field is a text field now.
+    ("units.from", "5", "is a text field"),
+    ("units.has", "5", "is a number field"),
+    ("due.from", "abc", "must be an ISO date"),
+    ("units.to", "many", "must be a number"),
+    ("vip.empty", "maybe", "must be true or false"),
+    ("Notes.has", "  ", "needs some text"),
+    ("gone.has", "x", "is not a custom field of deals"),
+    ("old.has", "x", "is a retired field"),
+    # A known key wins over a word, as on the list.
+    ("Code.has", "x", "is no filter word"),
+    ("Notes.has", 5, "needs a text value"),
+])
+def test_a_view_skips_each_word_the_list_refuses(name, value, why) -> None:
+    """A7: the read runs the parse and the check of the list on each word.
+    Each word that the list gives 422 is left out and named."""
+    from gateway.routes.crm import views
+
+    fields = dict(_CORE_FIELDS)
+    if name == "units.from":
+        fields["units"] = R("units", "text", "units")
+    check = _check(fields)
+    problem = check.problem(name, value)
+    assert problem is not None and why in problem, problem
+    view = _view({"custom_words": {name: value, "Notes.starts": "a"}})
+    out = views._without_retired(view, frozenset({"old"}), words=check)
+    assert out.filters["custom_words"] == {"Notes.starts": "a"}
+    assert out.skipped_filters == [name]
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("Notes.has", "x"), ("Notes.starts", "a"), ("Notes.not", "a"),
+    ("Notes.empty", "true"), ("units.from", "5"), ("units.to", "-1.5"),
+    ("units.not", "abc"), ("due.from", "2026-01-31"), ("vip.not", "true"),
+    ("tier.empty", "false"), ("Code.has.has", "x"),
+])
+def test_a_view_serves_each_word_the_list_takes(name, value) -> None:
+    assert _check().problem(name, value) is None
+
+
+def test_the_list_and_the_view_read_one_parse() -> None:
+    """``core._parse_custom`` and ``views.WordCheck`` both parse through
+    ``field_sql.core_word_name``, and the view keeps no parser of its own."""
+    from gateway.routes.crm import core, views
+
+    assert "core_word_name(" in inspect.getsource(core._parse_custom)
+    assert "core_word_clause(" in inspect.getsource(core._word_clauses)
+    assert "core_word_name(" in inspect.getsource(views.WordCheck.problem)
+    assert "core_word_clause(" in inspect.getsource(views.WordCheck.problem)
+    assert not hasattr(views, "word_of")
+    assert fs.core_word_name("Notes.has", {"Notes.has"}) is None
+    assert fs.core_word_name("Notes.has", {"Notes"}) == ("Notes", ".has")
+    assert fs.core_word_name(".from", ()) is None
+    assert fs.core_word_name("Notes.in", ()) is None
