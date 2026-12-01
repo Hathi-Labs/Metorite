@@ -29,11 +29,11 @@ The checks here:
    fit, are refused with no card. A scope that holds the live version shows
    no card.
 
-**R7, the mutations (2026-12-01).** M1: send the hash of the model, not of
-the read: section 4 goes red. M2: drop the ``_hidden_in`` check: section 6
-goes red. M3: read the consent again after a 409: section 5 goes red (two
-GETs). M4: add a key to ``studio_consent.consent`` with no label: section 1
-goes red.
+**R7, the mutations (2026-12-01).** M1: drop the hidden check of
+``_install_card``. Four cases of section 6 go red. M2: drop ``version`` from
+the body of the POST. Three tests of sections 4 and 5 go red. A key that
+``studio_consent.consent`` gains with no label turns section 1 red, because
+the test compares the two sets.
 """
 
 from __future__ import annotations
