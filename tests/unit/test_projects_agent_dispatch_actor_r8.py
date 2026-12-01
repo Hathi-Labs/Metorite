@@ -685,6 +685,7 @@ def test_a_run_waits_for_a_correction_in_flight(
     def person() -> None:
         try:
             with wb.promoted.admin_engine.begin() as c:
+                c.execute(text("SET LOCAL lock_timeout = '5s'"))
                 c.execute(text(
                     "UPDATE pm_activities SET body = 'the person''s words', "
                     "meta = meta || CAST('{\"person_edited\": true}' AS jsonb) "
@@ -695,7 +696,7 @@ def test_a_run_waits_for_a_correction_in_flight(
             failed.append(exc)
             held.set()
 
-    writer = threading.Thread(target=person)
+    writer = threading.Thread(target=person, daemon=True)
     writer.start()
     assert held.wait(10)
     r = _call(wb, app, "PATCH", f"/projects/comments/{cid}", _as(EDITOR, AGENT),
