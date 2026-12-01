@@ -421,6 +421,16 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_copilot_instructions": ("show my copilot instructions",),
     # P-5b-5 (task 3946): the send of my own brief, on one card each time.
     "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
+    # -- notes: eight reads of one meeting and of the live state (task 4271) --
+    "notes_meeting_note": ("show my edited meeting notes of the sales sync",),
+    "notes_meeting_actions": ("list the meeting action items of the sales sync",
+                              "what action items came out of my meetings"),
+    "notes_meeting_agenda": ("show the meeting agenda of the board review",),
+    "notes_agenda_progress": ("how far through the meeting agenda are we",),
+    "notes_bot_diagnostics": ("why did the notetaker not join my call",),
+    "notes_live_session": ("is the copilot on in my live meeting",),
+    "notes_live_sessions": ("which live meetings do I have now",),
+    "notes_bot_status": ("is the notetaker set up",),
     # -- notes: four writes of the Note Taker setup (task 4117) --
     "notes_update_settings": ("change my note taker settings",
                               "turn off live transcription"),

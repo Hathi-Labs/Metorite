@@ -4,6 +4,8 @@
 > **Status:** ✅ **IN-0, IN-1, IN-2 and IN-7 are MERGED** (2026-10-11: #859,
 > #878, #880 and #891). Part (e) of IN-0 is held behind H-244.
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
+> 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
+> in the tenant session of the caller, with a per-org key (IN-D13).
 >
 > IN-3, IN-5 and IN-6 are a 📝 PLAN, verified against code and
 > production on 2026-10-11 at `origin/main` `ba6bbb7b6`. The MAF MCP client
@@ -32,6 +34,13 @@
 > `outbound_guard.request_https`. The BFF has the callback and the public
 > CIMD document. Rows O1 to O6, O9 and O11 to O13 pass, and each was red
 > first. No migration.
+
+> **IN-8e BUILT (2026-11-30, task 4595), dark.** The admin's own client for a
+> server that refuses registration, such as Salesforce (§3.6.12). It is dark
+> behind `MCP_OAUTH_OWN_CLIENT_ORGS`, and the flip waits for the owner. The
+> rules are `own_client` and `parse_client_ask` in `connections/mcp_oauth.py`.
+> The form route is `GET /integrations/mcp/{name}/oauth/client`. Rows O15 to
+> O27 pass, and each was red first. No migration.
 
 > **The Zoho CRM tile (BUILT 2026-10-14).** The APIs view showed Zoho CRM as
 > "Not set up" while the CRM held a live Zoho connection. The gateway read
@@ -251,7 +260,7 @@ Each one is real at `ba6bbb7b6`. The last column names the slice that fixes it.
 | **IN-D10** | **GitHub is one token for the deployment**, and connect-cli imports the server's own `gh` token. | `integrations.py:2327-2390` | IN-7 |
 | **IN-D11** | **A model-output token writes configure with the internal token and no tenant** (`<<<SETUP:svc:KEY=val>>>`). | `orchestrator/executor.py:5737-5755`, `src/app/api/agent/chat/route.ts:927` (the pattern) and `:937` (the POST), HANDOFF H-244 | IN-0 (e), held behind H-244 |
 | **IN-D12** | **MCP on MAF does nothing.** Injection returns early for an agent that is not Copilot, and no MAF MCP client exists. The page says "every agent can discover" the servers. | `orchestrator/_tool_injection.py:2063-2064` (at `c1850b5d9`), `integrations/page.tsx:1333,1407`, H-217 | WS-8c |
-| **IN-D13** | **Custom APIs and plugins store data that nothing reads.** `custom_api_definitions.service_id` is unique across every org. | `12_custom_api_definitions.sql:8`, `integrations.py:641,815,1467` | IN-6 |
+| **IN-D13** | **Custom APIs and plugins store data that nothing reads.** `custom_api_definitions.service_id` is unique across every org. **Correction (INT-FIX-1, task 4623):** the configure check of layer C and the status view read the table. Each statement now runs in `tenant_session()`, and migration 563 makes the key `(organization_id, service_id)`. | `12_custom_api_definitions.sql:8`, `integrations.py:732,922,1569` | IN-6 |
 | **IN-D14** | **No single registry.** Connections live in `provider_keys`, `email_accounts`, `wa_accounts`, `mcp_servers`, `.env` and a disk token cache. The page fakes WhatsApp's `configured` from a second fetch. | `integrations/page.tsx:816-831`, `zoho/client.py:17` | IN-1 |
 | **IN-D15** | **The discover call to the model is not metered** (H-287). | `integrations.py:1315` | IN-6 |
 | **IN-D16** | **Stale text.** The page says "credentials encrypted at rest" while it also writes `.env`. The `email_accounts` comment says AES-GCM, and the cipher is Fernet. `mcp_plugin_integration.md` still says injection writes `agent._mcp_servers`. | `integrations/page.tsx:866`, `17_email_accounts.sql:21`, `mcp_plugin_integration.md:12-14` | IN-2 |
@@ -279,6 +288,21 @@ the WhatsApp app. A number links to the API keys view of the console, and only i
 owner gets the link. That view disconnects the number. Another member sees the name
 of the owner and no link. The 409 of a disconnect follows the same rule. Fence:
 `tests/unit/test_integrations_connections_r8.py` and `connections.test.ts`.
+
+**The link opens the tile** (task 4575). The link is
+`/integrations?view=keys&service=whatsapp`. The API keys view opens the panel of the
+tile that `service` names, at each width. That tile is the one pick of `autoPick`
+in `lib/honest.ts`. So after the member closes it, no panel opens again. With no tile
+of that name, the view selects as before.
+The owner of a number reads "You manage this connection." Fence:
+`components/whatsappTileLink.test.ts` and `lib/honest.test.ts`.
+
+**The console hides what a member cannot do** (task 4624, 2026-11-30). A member
+without `integrations:manage` sees no add, save, test, install or remove
+control in API keys and Plugins. A member without `admin:members:read` sees no
+connected state there. The WhatsApp panel stays, because it lists the member's
+own numbers. The gateway checks stay the guard. Fence:
+`components/honestViews.test.tsx`.
 
 ### 3.2 One registry
 
@@ -359,6 +383,12 @@ integration resolvers. IN-5 removes the old writes.
 | See and revoke your own outside agents (AI agents view) | The member. WS-55 owns the routes (`external_agent_access.md` §15 EA-4b) |
 | See and revoke every agent connection of the organization | `feature:integrations` and `integrations:manage`. WS-55 owns the routes |
 
+**The Test of an MCP server** (task 4625, 2026-11-30). It is an MCP
+`initialize` and `tools/list` through the pinned client of the egress guard,
+with the stored headers. It answers the tool count, or a short code. The
+deadline is hard, and the MCP SDK logs nothing during a Test. Fence:
+`tests/unit/test_integrations_mcp_handshake.py`.
+
 ### 3.6 MCP OAuth for an org connection (IN-8)
 
 > **Decision:** D98 (`work_plan.md` §3), the owner, 2026-10-12. **Flag:**
@@ -422,8 +452,8 @@ MCP 2026-07-28 and the authorization page of MCP 2025-11-25 gave one list:
    decision on the review of #931, 2026-10-13.
 3. **DCR**, when the auth server has a `registration_endpoint`. MCP
    2026-07-28 marks DCR deprecated.
-4. Else the connect fails with `no_registration`. Metorite never asks the
-   admin for a client id.
+4. Else the connect fails with `no_registration`. Metorite asks the admin for
+   a client id only on the path of IN-8e (§3.6.12).
 
 ⚠️ **The request for this section, and `external_agent_access.md` §5.3
 (line 131), put CIMD first.** The MCP text puts pre-registration first, and
@@ -668,6 +698,7 @@ contract test pins these names, so an upgrade of `mcp` fails loud.
 | **IN-8b** | Refresh at run time, the 401, and `needs_reconnect` (§3.6.7) | 🟢 AGENT-SAFE |
 | **IN-8c** | The console Connect button, the BFF route for `POST /integrations/mcp/{name}/oauth/start`, the dialog text, the acts-as label and the card line (§3.6.9) | 🟢 AGENT-SAFE. Visual review |
 | **IN-8d** | Pre-registered providers: GitHub, Slack and HubSpot | 🔴 OWNER-GATE. The owner creates each OAuth app, and its secret goes in the operator plane (D56) |
+| **IN-8e** | The admin's own client, for a server that refuses registration, such as Salesforce (§3.6.12) | 🟢 AGENT-SAFE to build dark behind `MCP_OAUTH_OWN_CLIENT_ORGS`. The owner chose this path (task 4595, answer `fe08a4bf`). The flip waits for the owner's approval of the captures and for the consent test |
 
 **The order.** IN-4, then H-300, then IN-8a, IN-8b and IN-8c. IN-8d follows
 IN-8a, when the owner has made the apps.
@@ -705,7 +736,7 @@ Each row has a fence test that fails first. All are new, and none exists yet.
 | O13 | A contract test pins the `mcp` helpers of §3.6.8 and the signature of `header_provider`. | `test_mcp_oauth_contract.py` |
 | O14 | A 401 on connect drops the server, and the run goes on. A 401 after a refresh in the same run sets `needs_reconnect`. | `test_mcp_oauth_refresh_r8.py` |
 
-**Verify IN-8.**
+**Verify IN-8.** (IN-8e has its own list in §3.6.12.)
 
 ```bash
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
@@ -718,6 +749,145 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 ```
 
 No R8 suite may skip.
+
+#### 3.6.12 The admin's own client (IN-8e, task 4595)
+
+> **Status: BUILT, dark (2026-11-30, task 4595).** Rows O15 to O27 pass. The
+> flip of `MCP_OAUTH_OWN_CLIENT_ORGS` waits for the owner's approval of the captures.
+
+> **Asked:** the owner, 2026-11-30 (task 4592), to connect Salesforce by MCP
+> and by API. **Flag:** `MCP_OAUTH_OWN_CLIENT_ORGS`, default empty, and
+> `MCP_OAUTH_ENABLED` must also be on. On 2026-11-30 the owner chose that the
+> admin pastes the company's own app key (task 4595, answer `fe08a4bf`). The
+> answer does not flip a flag. **Rung** (`orchestration_playbook.md` §6d): the owner connects a
+> Salesforce Developer Edition org on production and reads a record in the
+> chat. Verified against the code at `origin/main` `c8ddca7f0`.
+
+**Why.** Salesforce hosted MCP servers refuse dynamic client registration.
+Salesforce says so on the `forcedotcom/mcp-hosted` wiki, page "Configuring an
+External Client App" (read 2026-11-30). An admin of each Salesforce org makes
+an **External Client App** and gives the client its consumer key. A Connected
+App does not work. The Salesforce metadata still names a
+`registration_endpoint`, so IN-8a would try DCR and fail.
+
+**The measured facts (2026-11-30, no credential).**
+
+| Fact | Value |
+|---|---|
+| MCP URL, Developer Edition and production | `https://api.salesforce.com/platform/mcp/v1/platform/sobject-all` (read, write, delete). `…/platform/sobject-reads` is read only |
+| MCP URL, sandbox | `https://api.salesforce.com/platform/mcp/v1/sandbox/platform/sobject-reads` |
+| Protected-resource metadata | Path-inserted form. The auth server is `https://login.salesforce.com`. Scopes `mcp_api refresh_token` |
+| Auth-server metadata | `/.well-known/oauth-authorization-server` answers 404. `/.well-known/openid-configuration` answers. S256. Token auth methods `client_secret_post`, `client_secret_basic`, `private_key_jwt` and `tls_client_auth`. `none` is not listed |
+| The app settings that the wiki asks for | PKCE required. JWT access tokens for named users. Every flow checkbox off. A client secret is optional |
+
+**Non-goals.** The API connection to Salesforce (`api_connections.md` §2.13).
+`private_key_jwt` and `tls_client_auth`. A Salesforce app that Metorite owns
+(IN-8d). A member connection (§1.3).
+
+**The ask.** The start route takes an optional JSON body with the keys
+`client_id`, `client_secret` and `token_host`. The handler reads the raw body
+by hand, at most 4096 bytes. The route declares no body model, so its OpenAPI
+schema does not change, and no 422 can echo a secret.
+
+| Case | Rule |
+|---|---|
+| Flag off for the org | The body is not read. A body of any shape gives the answer of IN-8a. The route of the form answers 404 |
+| A bad body | 400 `bad_client`. Not JSON, not an object, another key, a value that is not a string, or more than 4096 bytes |
+| A bad value | 400 `bad_client`. A `client_id` is 1 to 512 printable ASCII characters with no space. A `client_secret` is 0 to 512 of the same. A secret with no `client_id` is bad |
+| A body with `client_id` | The start uses the client and sends no registration request. The registration kind is `customer` |
+| `token_host` | It must equal the host of the discovered token endpoint, when the body holds a `client_id`. Else 409 `client_changed`. So the admin sees where the key goes before it goes there |
+| A secret that the start sends | Token auth is `client_secret_post` when the server lists it, else `client_secret_basic` when it lists it, else `client_secret_post` |
+| No secret | Token auth is `none`. Only a server that says it sends `iss` (RFC 9207) takes a client with no secret. Else 400 `client_secret_required`, because the shared redirect URI then has no defence against a mix-up of two auth servers. Salesforce sends no `iss` flag (measured 2026-11-30), so Salesforce needs the secret |
+| No body, and no stored `customer` client | IN-8a's order (§3.6.3) |
+
+**The secret cases.** "Stored" means a `customer` client on the row.
+
+| Client ID in the body | Secret in the body | The start uses |
+|---|---|---|
+| A new ID, or no stored client | Given | The given pair |
+| A new ID, or no stored client | Empty | A client with no secret (the `iss` rule above) |
+| The stored ID | Given | The stored ID with the new secret |
+| The stored ID, or no body | Empty | The stored client, with its secret if it has one |
+
+**The reuse rule.** Each use of a stored secret, with a body or with no body,
+needs four equal values: the issuer, the authorization endpoint, the token
+endpoint and the resource. The row stores all four. If one differs, the start
+answers `client_changed`, and the stored secret goes nowhere. So a changed row
+URL or changed metadata cannot take the secret, or a token of the real server.
+To move a row from a secret to no secret, the admin disconnects first.
+
+**A failed consent.** The pending record holds the new client. The row keeps its
+old client until the callback saves the new tokens.
+
+**The form.** `GET /integrations/mcp/{name}/oauth/client` needs
+`integrations:manage`. It runs discovery, and it answers `{redirect_uri,
+client_id, has_secret, token_host, error}`. `client_id` is the stored
+`customer` client id, else empty. `token_host` is empty and `error` holds a
+short code when discovery fails. It never answers a secret. With either flag
+off it answers 404, and the console then draws the Connect dialog as before.
+
+**The console.** The Connect dialog shows "Use your own app" with the redirect
+URI to copy, the client ID and the secret field. It names the host that gets the
+secret. When the row holds a client, the ID shows and the secret field says
+"Stored. Leave empty to keep it." A refusal `no_registration` or
+`registration_failed` says that this server needs the company's own app.
+
+**Rules.**
+
+- The secret goes only into the sealed pending record in Redis, the sealed
+  blob of the row, and the token endpoint of the discovered issuer. It never
+  reaches `provider_meta`, a log line, a response, a URL or the browser again.
+- A `customer` row keeps a revoke endpoint only on the host of its token
+  endpoint. The start drops another one, and `revoke` refuses another one for
+  a stored row. So a revoke never sends the secret or a refresh token to a
+  host that the admin did not confirm (review of #3216).
+- The client ID is public. It is in `provider_meta` and in the consent URL.
+- Each org gives its own client. Metorite shares no customer client across
+  orgs. The org comes from the session (R5).
+- Where the server sends `iss`, IN-8a still checks it.
+- A refresh and a revoke of a `customer` row use the stored client also when
+  the flag is off. The refresh does not read this flag. `MCP_OAUTH_ENABLED`
+  still applies.
+- No new Metorite secret, no environment value and no migration.
+
+**The flag.** `Settings.mcp_oauth_own_client_orgs`, default empty. Its one
+reader is `gateway.connections.mcp_oauth.own_client_allowed`. It is a `*_ORGS`
+key, so a SIGHUP reload applies it. A flip is owner-only (`work_plan.md` §6
+D4).
+
+**Acceptance.**
+
+| # | Done when | Fence |
+|---|---|---|
+| O15 | A Salesforce test double connects end to end: discovery with the 404 then OpenID form, no registration call, S256, the token answer with a JWT access token, no `expires_in`, and then a refresh with the stored client | `test_mcp_oauth_own_client.py` (new) |
+| O16 | With the flag off for the org, a body with a client is ignored, DCR runs as before, and the GET route answers 404 | The same file |
+| O17 | A reconnect with no body uses the stored client | The same file |
+| O18 | A sentinel secret shows in no log line, response, redirect URL or `provider_meta` column. A member without `integrations:manage` gets 403 on both routes. Org B cannot read or use org A's client (R8) | The same file, `test_mcp_oauth_org_scope_r8.py` (extended) |
+| O19 | The BFF relays pass only `client_id`, `client_secret` and `token_host`, only from the same origin | A vitest beside each route |
+| O20 | A changed issuer, authorization endpoint, token endpoint or resource answers `client_changed`, with and without a body. No outbound request carries the sentinel secret, and no token request goes out | `test_mcp_oauth_own_client.py` |
+| O21 | A bad body answers 400 `bad_client`. No response carries the sentinel, and no request gives 422 | The same file |
+| O22 | With the flag off, a malformed body gives today's answer, and the OpenAPI schema of the start is unchanged. A refresh of a `customer` row works with the flag off | The same file |
+| O23 | Each row of the secret cases holds | The same file |
+| O24 | A client with no secret at a server with no `iss` flag answers `client_secret_required`. A `token_host` that differs answers `client_changed` | The same file |
+| O25 | A failed or abandoned consent leaves the stored client of the row unchanged | The same file |
+| O26 | `mcp_oauth_own_client_orgs` is a reloadable flag | `test_flag_reload.py` |
+| O27 | A revoke endpoint on another host than the token endpoint gets no request on a reconnect, a delete or `server_gone`, so no secret and no refresh token go there | `test_mcp_oauth_own_client.py` |
+
+**Done when** also: `docs/salesforce_connect.md` names the owner's steps. This
+slice delivers that page.
+
+**Verify IN-8e.**
+
+```bash
+export METORITE_SCRATCH_SLOT=6 && bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run ruff check apps/services/gateway/gateway/connections/mcp_oauth.py apps/services/gateway/gateway/routes/integrations_mcp_oauth.py
+uv run pytest -rs tests/unit/test_mcp_oauth_own_client.py tests/unit/test_mcp_oauth_flow.py \
+  tests/unit/test_mcp_oauth_secrets.py tests/unit/test_mcp_oauth_org_scope_r8.py \
+  tests/unit/test_mcp_oauth_guard.py tests/unit/test_flag_reload.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations src/app/api/integrations
+```
+
+**The owner's morning steps** are in `docs/salesforce_connect.md`.
 
 ### 3.7 After a connect, and before a disconnect (D220)
 
@@ -1348,9 +1518,9 @@ IN-0 comes first and alone, because it closes live holes.
 | **IN-3** (task 3176) | **Per-run credentials for the integration resolvers.** `acb_skills` resolvers read the per-run context, filled from the per-org store, and the environment stops winning | 🔴 §6 gate (f) | A run in org A gets org A's key and a run in org B gets org B's, on one process at one time (R8) |
 | **IN-4** ✅ MERGED 2026-10-12 (#905), org scope only | **Move the org MCP servers into `integration_connections`, and repoint the WS-8c reader.** Owner direction, 2026-10-12: "get the organization-wide connectors done". **Non-goal:** a personal (member) MCP connection. That is a later ticket. **The key.** Each server is one org row: `provider = 'mcp:<name>'`, `owning_app = 'integrations'`, `scope_kind = 'org'`. The unique index `integration_connections_one_live_idx` (`245_integration_connections.sql:70`) includes the provider, so one org can hold many servers. The name rule of `POST /mcp` makes `mcp:<name>` unique, and no other provider starts with `mcp:`. **Encryption at rest.** The header map is a credential. `connections/store.py` seals it as `{"headers": {...}}` into `credentials_encrypted`, as Fernet ciphertext through `acb_llm.key_store` (`ACB_MASTER_KEY`). The url, label, description, transport and agent scope are not secret, so they go into `provider_meta`. `enabled` is the status, `connected` or `disconnected`. `env_vars` does not move, because Metorite runs no stdio server (D85). **One reader.** `connections/mcp.py` opens `tenant_session(org)` for each call. The org comes from the run binding or the caller's tenant, never from input (R5). The orchestrator and the routes read through it. A Copilot agent still gets no registry server. **Expand only (R6).** Writes go to the registry only. A read moves each old `mcp_servers` row of the org into the registry once, encrypted. A delete removes the old row too, so a removed server cannot come back. `mcp_servers` stays readable for one release. H-301 drops it. **H-300 (2026-10-12).** `provider_meta.always_confirm` holds the admin's "always confirm" switch. A new server gets `true`. A row with no key, and a moved row, read as `false` (`agent_architecture.md` §12.2 WS-8c, item 31). *Amended by MCP-NC1 (2026-11-16): a new server gets `false` (item 33).* No migration. **Paths at `713dc84ac`:** `connections/store.py` (`_seal` :232), `connections/mcp.py` (new), `_tool_injection._inject_mcp_servers` (:2139, `_MCP_ROWS_SQL` :2113), `routes/integrations.py` (:1808, :1821, :1862, :1885, :1959), `routes/integrations_connections.py` (`_registry_row` :137, `_mcp_rows` :224, the disconnect branch :496, the stored test :509-560) | 🟢 AGENT-SAFE | Rows A to H of §7.3 pass. The WS-8c fences pass against the new store |
 | **IN-5** | **Retire the old writes.** Remove the env-write code, `_persist_tokens`, the dead OAuth route, and `configure_integrations`'s copy into the environment for customer keys. Move `COPILOT_CHAT_MODEL` out of the deployment `.env` (IN-D17) | 🔴 §6 gate (f) | `os.environ[` with a customer key appears nowhere outside the operator plane (fence) |
-| **IN-6** | **Custom APIs and plugins.** Keep them with a reader and per-org keys, or retire them | 🔴 owner (Q2) | Per the answer |
+| **IN-6** | **Custom APIs and plugins.** Keep them with a reader and per-org keys, or retire them. D-API-6 answers Q2: they retire when T2 lands (`api_connections.md`). | 🔴 owner (Q2) | Per the answer |
 | **IN-7** ✅ merged 2026-10-11 (#891) | **GitHub per org.** The device flow writes a member or org connection, not the deployment token. connect-cli goes. `GET /github/account` shows the org's own connection, never the operator's account (IN-D18). **Built as (2026-10-11):** The device poll saves an org connection (`github`, `integrations`) through `connections/store.py`. The login and the scopes sit in the row. `connections/github.py` is the one reader, `token_for_org(org)`. The agent config fetch reads it, and with no connection it sends no token. `GET /github/account` and `GET /test` read the org row only and run no `gh`. `DELETE /integrations/github` deletes the blob. GitHub cannot revoke a device-flow token without the client secret, so the answer says `revoked_at_github: false`. An old `provider_keys` `github:token` row moves into the store on the next read. That fallback read stays for one release. The slice adds no migration. The operator plane keeps `GITHUB_TOKEN`: the model list, the runtime check, the self-mutation PR, the LiteLLM route, the Copilot SDK runtime and the agent-repo clone in `loader.py`. A clone of a private customer repo waits for IN-3. A token that a member saves through configure or `PUT /keys` still lands in `provider_keys`, and the reader moves it. IN-5 retires that path. Fence: `tests/unit/test_github_per_org_r8.py`. | 🟢 AGENT-SAFE | Two orgs hold two tokens. The server's own `gh` token is never imported |
-| **IN-8** 📝 PLAN 2026-10-12 (D98) | **MCP OAuth for an org connection.** An admin connects an MCP server that needs an OAuth consent. The connection acts as that admin at the provider, and the console and each card say so. Dark behind `MCP_OAUTH_ENABLED`, default off. The design, the provider table and the acceptance are in §3.6. It needs IN-4 merged. A member connection over OAuth is out of scope (§1.3) | See IN-8a to IN-8d | Rows O1 to O14 of §3.6.11 pass, each red first. No R8 suite skips |
+| **IN-8** 📝 PLAN 2026-10-12 (D98) | **MCP OAuth for an org connection.** An admin connects an MCP server that needs an OAuth consent. The connection acts as that admin at the provider, and the console and each card say so. Dark behind `MCP_OAUTH_ENABLED`, default off. The design, the provider table and the acceptance are in §3.6. It needs IN-4 merged. A member connection over OAuth is out of scope (§1.3) | See IN-8a to IN-8e | Rows O1 to O14 of §3.6.11 pass, each red first. No R8 suite skips |
 | **IN-8a** 🔨 BUILT 2026-10-13, PR #931 | Discovery, CIMD and DCR, PKCE, the signed state, the callback and the store (§3.6.3 to §3.6.6), dark | 🟢 AGENT-SAFE | O1 to O6, O9 and O11 to O13 |
 | **IN-8b** 🔨 BUILT 2026-10-14 | Refresh at run time, the 401 on connect, and `needs_reconnect` (§3.6.7), dark | 🟢 AGENT-SAFE | O7, O8 and O14 |
 | **IN-8c** 🔨 BUILT 2026-10-15 | The console Connect button, the BFF route for `POST /integrations/mcp/{name}/oauth/start`, the dialog text, the acts-as label and the card line (§3.6.9), dark | 🟢 AGENT-SAFE | O10. Visual review passes |

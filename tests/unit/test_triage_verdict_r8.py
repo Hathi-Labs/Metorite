@@ -43,6 +43,8 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   test goes red.
 * M6. ``verdict.triage_verdict``: ask the finder for ``limit`` rows for an item
   with a task. The same test goes red.
+* M7. ``verdict.triage_verdict``: drop the probe (SF-3d, task 4583). The same
+  test goes red, because the exact-key run grows the calls of the embed door.
 
 On 2026-11-30, M4 to M6 turned tests of ``test_triage_verdict.py`` red. Nobody
 had run this suite with them on a database, because no scratch set was free.
@@ -412,6 +414,8 @@ def test_r8_real_sf2_rows_reach_the_model(w: Any, monkeypatch) -> None:
                                      source_ref="<sf3-twin>"))
         assert requests == []
         assert (exact.origin, exact.task_id) == ("exact", twin)
+        # SF-3d: the probe found the key on the REAL SF-2. No embed went out.
+        assert door.calls == [[REPORT]] and embeds == [(p.org_a, A)]
     finally:
         _exec(p, "DELETE FROM pm_tasks WHERE id = ANY(CAST(:ids AS uuid[]))", ids=made)
         _exec(p, "DELETE FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))",

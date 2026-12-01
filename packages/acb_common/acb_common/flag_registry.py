@@ -93,6 +93,20 @@ class FlagRegistry(BaseSettings):
     # test_agent_policies_r8.py::test_the_claim_scope_flag_is_not_read_by_the_store.
     agent_claim_scope_modes: str = ""
 
+    # ── Agents: the dispatch record (WS-MCP SW-108b-1, agent_coordination.md
+    #    §3.12.10, task 4152) ────────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the edge does not list `dispatch_task`, and
+    # `POST /projects/agent-runs/{run_id}/dispatches` answers 404 before any
+    # read. The route also needs AGENT_MAP_ORGS. SW-108b-2 makes the claim
+    # read the record under the same flag. The one reader is
+    # `acb_auth.agent_oauth.dispatch_record_allowed`. The gateway and the edge
+    # both read it, so both units need the same value. A SIGHUP reload applies
+    # a change in the gateway. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_run_dispatch_r8.py.
+    agent_dispatch_record_orgs: str = ""
+
     # ── Guidance for agents (WS-MCP SW-31a, agent_coordination.md SW-31) ────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -127,6 +141,9 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.projects.agent_summary.agent_map_allowed`. A SIGHUP
     # reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_agent_map_r8.py.
+    # SF-10b: the flag guards `?shape=reviews` of the same route too, the
+    # review-round read (software_factory.md §5.3). Off, it answers the same
+    # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
     # ── The policy store of agent work (WS-MCP SW-94, agent_coordination.md
@@ -764,6 +781,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_catalogue.py.
     crm_catalogue_orgs: str = ""
 
+    # `crm_core_filter_words_orgs` (WS-53 CRM-UI-1g, task 4622, 2026-11-30)
+    # lists the organization ids whose core CRM lists take the filter words
+    # `custom.<key>.has`, `.starts`, `.not`, `.empty`, `.from` and `.to`
+    # (`crm_platform.md` §21). The grammar is the one of `crm_orgs`. Default
+    # empty means NO organization (fail closed): a word is the 422 of before,
+    # every other filter builds the SQL of before, and a saved view leaves
+    # out each word. The one reader is
+    # `gateway.routes.crm.flags.core_filter_words_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_filter_words.py, tests/unit/test_crm_filter_ops_r8.py.
+    crm_core_filter_words_orgs: str = ""
+
     # `crm_cutover_orgs` (WS-53 CRM-Z10b, 2026-10-28) lists the organization
     # ids that may switch from the Zoho mirror to Native mode
     # (`crm_platform.md` §3.4), in the grammar of `crm_orgs`. Default empty
@@ -1232,6 +1261,18 @@ class FlagRegistry(BaseSettings):
     # the gateway applies a change. Any non-empty value is OWNER-ONLY
     # (work_plan.md §6 D4). Fence: tests/unit/test_pack_choose_server_words.py.
     mcp_mail_precedence_orgs: str = ""
+
+    # `MCP_OAUTH_OWN_CLIENT_ORGS` (WS-54 IN-8e, task 4595,
+    # integrations_console.md §3.6.12) lists the organization ids whose admin
+    # may connect an MCP server with the org's own OAuth client, such as a
+    # Salesforce External Client App. Comma list, `*` for all, empty (default)
+    # for none. `MCP_OAUTH_ENABLED` must be on too. Off: the start ignores a
+    # body, and `GET /integrations/mcp/{name}/oauth/client` answers 404. The
+    # one reader is `gateway.connections.mcp_oauth.own_client_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-ONLY (work_plan.md §6
+    # D4), because it sends a customer's app secret to a third party. Fence:
+    # tests/unit/test_mcp_oauth_own_client.py.
+    mcp_oauth_own_client_orgs: str = ""
 
     # MM-1: MEMBER_ACTIONS_ORGS lists the org ids where the act record
     # (`member_action`) takes rows. `*` opens every org. Empty opens none, and
@@ -1745,6 +1786,18 @@ class FlagRegistry(BaseSettings):
 
     whatsapp_assistant_writes_orgs: str = ""
 
+    # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
+    #
+    # WHATSAPP_BOTS_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. Off, the webhook writes nothing for
+    # an org number of the org, logs one line and answers 200. On, it writes
+    # one `wa_event` row and the message rows of each event, in one bound
+    # transaction. A member number and the bot number never read it. The one
+    # reader is `gateway.routes.whatsapp.org_events.bots_enabled`. A SIGHUP
+    # reload applies a change (`gateway/flag_reload.py`). A flip is gate
+    # `enforcement-flip`. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+    whatsapp_bots_orgs: str = ""
+
     # STU-J1-3 (ai_studio.md section 14 J1-3): the orgs where a workflow write
     # needs `feature:studio` on top of `feature:workflows`. A write is a
     # create, a duplicate, an edit, a delete, a Copilot turn or a test run of
@@ -1803,6 +1856,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     image_analysis_orgs
     integration_access_orgs
     mcp_mail_precedence_orgs
+    mcp_oauth_own_client_orgs
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs

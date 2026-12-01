@@ -383,6 +383,9 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/outbound.py": 1,
+    # WS-WB WB-1a: the tenant-discovery read of the `wa_event` retention
+    # sweep (H2_TENANT_DISCOVERY_SITES below).
+    "apps/services/gateway/gateway/routes/whatsapp/org_events.py": 1,
 }
 
 #: The unconverted remainder OUTSIDE routes/projects at the time the Projects
@@ -772,6 +775,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "through the SECURITY DEFINER `whatsapp_member_link_for_code`, "
         "granted to `acb_app` alone, and the redemption then writes inside "
         "`tenant_session` with the org it returns",
+    ("apps/services/gateway/gateway/routes/whatsapp/org_events.py",
+     "_organization_ids"):
+        "WS-WB WB-1a: which organizations the `wa_event` retention sweep "
+        "looks at. It lists the RLS-EXEMPT `organization` table, so it does "
+        "not go blind, and it lists every org so a `*` flag value keeps no "
+        "row for ever. Each delete after it binds one organization with "
+        "`tenant_session`",
     ("apps/services/gateway/gateway/my_day_loop.py",
      "_organization_ids"):
         "WS-58 MD-5b: which organizations the `my_day` loop looks at. It "
