@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-01, a background notes dispatch only drafts (task 4728, Q-GM-12, §12.3.13.7 item 1).** Built on branch `fix-4728-notes-draft-only`, not merged. No flag and no migration, because it stops a send to a real person. The owner decided on 2026-12-01: "a background run only makes a draft, for every mailbox." A member's click still sends.
+
 > **Dated 2026-11-30, the WS-17 mail incident audit (task 2126, §12.3.13.8.2).** Built on branch `mailfence-mt-de8f397f`, not merged. Main holds most of the incident fix, in part behind switches. The new text fence passes 3 tests. Item 5 is built on branch `cardfit-mt-de8f397f`, not merged. The owner decided on 2026-11-30 that an egress card shows the whole call, or the call does not run.
 
 > **Dated 2026-11-28, a dead mailbox waits (task 4211, §5 row 2.10).** Built on branch `mail-reconnect`, not merged. No flag and no migration. A mailbox whose sign-in failed waits 1 hour, then 6 hours, then 24 hours, and a restart keeps the wait. The banner says who stopped the access and since when.
@@ -15261,6 +15263,10 @@ card as after a manual save? This PR keeps it as after a manual save.
 1. **G1, the meeting-note dispatch.** Through a Gmail mailbox, `dispatch.py` makes a draft and never
    sends (`dispatch.py:302-340`). The member sends the draft. The Outlook path does not change in this
    PR (Q-GM-12).
+   **Widened by task 4728 (2026-12-01).** A background dispatch (`auto_dispatch`) makes a draft from
+   EVERY mailbox. The rule reads no provider name. A mailbox that cannot make a draft records
+   `dispatch_error`, and the item stays a draft. Nothing is sent. Fences:
+   `tests/unit/test_notes_background_draft_only.py` and its `_r8` half.
 2. **G2, a missing settings row.** For a Gmail mailbox, a missing `email_assistant_settings` row
    means `auto_run` OFF. Outlook keeps the current read, so a live Outlook mailbox does not stop.
    Check at dispatch whether the rules step of the connect flow (EM-T6d) writes the row. If it does
@@ -17208,6 +17214,9 @@ The questions of EM-G11 (§12.3.13, 2026-10-14):
 - **Q-GM-12. Meeting-note dispatch sends mail by itself, and its default is ON.** EM-G11c2 makes
   it draft-only for Gmail. Should Outlook also go draft-only, or should the default go OFF for
   each new member?
+  ✅ **Answered by the owner, 2026-12-01 (task 4728): "Fix now: a background run only makes a
+  draft, for every mailbox."** The default of `auto_dispatch_emails` stays ON, and it now makes a
+  draft only. A member's click still sends.
 - **Q-GM-13. The cap of 100 users and the reviewer seat.** After the app is published, each
   member who connects Gmail uses one of the 100. Keep Gmail open to each member, or set a list
   until Google verifies the app? If the reviewer needs a seat past the trial, approve a comp seat.

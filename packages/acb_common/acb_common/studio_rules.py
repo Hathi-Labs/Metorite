@@ -66,7 +66,8 @@ rules. :data:`RULE_KINDS` is the closed list of kinds.
 
 **A key.** A ``unique`` field and a group field have a type of
 :data:`KEY_TYPES`. A checkbox has two states and a money value has a currency,
-so neither is a key. :func:`touched_keys` answers the keys of one written
+so neither is a key. A relation is a key (WS-OPS OPM-1): its key is the id in
+the form of ``relation_key``, the text that its hot row holds in ``v_text``. :func:`touched_keys` answers the keys of one written
 record, and the store checks each key once.
 
 **A group.** A key with no rows passes, because a group that no longer exists
@@ -190,7 +191,9 @@ FORMULA_TARGET_TYPES: Mapping[str, str] = {
 COMPUTED_FIELD = "computed_field"
 
 #: The field types of a ``unique`` field and of a group field.
-KEY_TYPES: tuple[str, ...] = ("text", "email", "select", "number", "date", "datetime")
+#: OPM-1 (``operations_apps.md`` §3.2) adds ``relation``: the hot row holds the id.
+KEY_TYPES: tuple[str, ...] = (
+    "text", "email", "select", "number", "date", "datetime", "relation")
 
 _COMMON_KEYS = frozenset({"name", "kind", "message"})
 _KIND_KEYS: Mapping[str, frozenset[str]] = {
@@ -1073,9 +1076,19 @@ def check_group_sum(rule: Rule, object_name: str, total: Decimal | None) -> None
             rule, object_name, f"the sum of `{rule.field}` for each `{group}` must stay at least {rule.min}.")
 
 
+def _key_part(value: Any) -> Any:
+    """One part of a key. A relation value (``{"id": ...}``) gives its id in the
+    form of ``relation_key``, the text of its hot row (OPM-1). So the key is
+    hashable, and an id in another case is the same key. Each other value stays."""
+    if isinstance(value, Mapping):
+        ident = value.get("id")
+        return relation_key(ident) if isinstance(ident, str) and ident.strip() else None
+    return value
+
+
 def _key_of(rule: Rule, data: Mapping[str, Any]) -> tuple[Any, ...] | None:
     """The key of the record *data*. None when a key field holds no value."""
-    values = tuple(data.get(k) for k in rule.keys)
+    values = tuple(_key_part(data.get(k)) for k in rule.keys)
     return None if any(is_blank(v) for v in values) else values
 
 
