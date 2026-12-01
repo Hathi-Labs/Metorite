@@ -1000,19 +1000,37 @@ guarantee.
 >
 > The header does not use the `X-Agent-` prefix, because branch 0 takes each
 > such header. Branch 1a reads the header only when the internal bearer
-> checks. A valid name matches `[a-z0-9][a-z0-9._-]{0,54}`, so the value
-> `dispatch:<name>` fits `ACTOR_VIA_PATTERN`. Each other branch, and each other
-> value, ignores the header.
+> checks, and only when it comes once. A valid name matches
+> `[a-z0-9][a-z0-9._-]{0,63}`, the rule of the agent registry, so a name of 64
+> characters works. `core.DISPATCH_VIA_PATTERN` holds `dispatch:<name>` for
+> that length, for this prefix only. A name outside the rule sends no header
+> and logs a WARNING. Each other branch, and each other value, ignores the
+> header.
 >
-> **Done when:** a write of a dispatched run has `created_by` set to
-> `agent:<name>`. Its `meta.via` is `dispatch:<name>`, and its
-> `meta.on_behalf_of` is the assigner. `capture_actor_via` binds that value and
-> ignores the `X-Actor-Via` header, as it does for a sandbox call. It drops an
-> `X-Actor-Via` header that starts with `dispatch:`, because that header is
-> forged. A field change of a dispatched run never folds into a prior row
-> (`record_field_change`), so it keeps the agent. A run that is not a dispatch
-> keeps the member and `chat:projects-assistant`. A forged `X-Run-Agent` with
-> no valid bearer, or on a member request, changes nothing.
+> **Done when, the write.** A write of a dispatched run has `created_by` set
+> to `agent:<name>`. Its `meta.via` is `dispatch:<name>`, and its
+> `meta.on_behalf_of` is the assigner. `capture_actor_via` binds that value
+> and ignores the `X-Actor-Via` header, as it does for a sandbox call. It
+> drops an `X-Actor-Via` header that starts with `dispatch:`, because that
+> header is forged.
+>
+> **Done when, the rest of the run.** A field change of a dispatched run never
+> folds into a prior row (`record_field_change`). A notification that the run
+> causes names `agent:<name>` as its actor. A link and a reminder of the run
+> keep the source `chat`. A child of the run (`call_agent`,
+> `call_agents_parallel`, `call_agent_background`) writes as
+> `agent:<child>`, for the same assigner.
+>
+> **Done when, the controls.** A run that is not a dispatch keeps the member
+> and `chat:projects-assistant`. A forged `X-Run-Agent` with no valid bearer,
+> or on a member request, changes nothing.
+>
+> **The comment rule.** A dispatched run may edit or delete only a comment of
+> `agent:<name>`. It never changes a person's comment, the assigner's
+> included. Its edit sets no person mark, and its delete leaves the trace of
+> a person's delete. A person may edit or delete their own comment, and a
+> comment of an agent whose `meta.on_behalf_of` is that person. No other
+> member may.
 >
 > **Fence:** `tests/unit/test_projects_agent_dispatch_actor_r8.py` (R8, the
 > real `get_current_user`). Verify with

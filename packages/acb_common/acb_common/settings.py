@@ -2216,10 +2216,14 @@ RUN_AGENT: ContextVar[str] = ContextVar("acb_run_agent", default="")
 #: internal bearer checks (``UserContext.run_agent``).
 RUN_AGENT_HEADER = "X-Run-Agent"
 
-#: A valid agent name of the signal: lower case, with no ``:`` and no space.
-#: 55 characters at most, so ``dispatch:<name>`` still fits the 64 of
-#: ``acb_auth.agent_oauth.ACTOR_VIA_PATTERN``. A name outside it is no signal.
-RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,54}")
+#: A valid agent name of the signal: lower case, with no ``:`` and no space,
+#: and 64 characters at most. That is the registry rule
+#: (``acb_skills.agent_registry_tools.AGENT_NAME_PATTERN``), so each name that
+#: the registry takes works. The dispatch sink lowers the name of each
+#: ``agent:`` assignee. ``gateway/routes/projects/core.DISPATCH_VIA_PATTERN``
+#: holds ``dispatch:<name>`` for this length. A name outside it is no signal,
+#: and :func:`run_agent_scope` logs a WARNING for it.
+RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 def run_agent_name(value: object) -> str:
@@ -2237,9 +2241,20 @@ def run_agent_name(value: object) -> str:
 def run_agent_scope(agent: str) -> Iterator[None]:
     """Bind :data:`RUN_AGENT` to *agent* for the block, then restore it.
 
-    A name that is not valid binds ``""``, so the block sends no header.
+    A name that is not valid binds ``""``, so the block sends no header. That
+    is never silent: it logs ``run_agent.name_refused`` at WARNING, because
+    the run's writes then show the member and not the agent.
     """
-    token = RUN_AGENT.set(run_agent_name(agent))
+    name = run_agent_name(agent)
+    if not name:
+        # Imported here: the package imports this module first.
+        from acb_common import get_logger
+
+        get_logger("acb_common.run_agent").warning(
+            "run_agent.name_refused", agent=str(agent)[:80],
+            rule=RUN_AGENT_PATTERN.pattern,
+        )
+    token = RUN_AGENT.set(name)
     try:
         yield
     finally:

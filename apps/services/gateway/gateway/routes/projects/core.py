@@ -92,6 +92,13 @@ ACTOR_VIA: ContextVar[str] = ContextVar("projects_actor_via", default="")
 #: ``created_by`` and the member in ``meta.on_behalf_of``.
 DISPATCH_VIA_PREFIX = "dispatch:"
 
+#: The one shape of a dispatch via: the prefix and a name of
+#: ``acb_common.settings.RUN_AGENT_PATTERN`` (64 characters at most). It is
+#: wider than :data:`ACTOR_VIA_PATTERN` for this prefix only, because a
+#: registry name of 64 characters must fit. Only :func:`capture_actor_via`
+#: binds it, from ``UserContext.run_agent``, and never from a header.
+DISPATCH_VIA_PATTERN = re.compile(r"dispatch:[a-z0-9][a-z0-9._-]{0,63}")
+
 
 async def capture_actor_via(
     x_actor_via: str | None = Header(None, alias="X-Actor-Via"),
@@ -125,7 +132,11 @@ async def capture_actor_via(
     agent = getattr(user, "run_agent", None)
     if isinstance(agent, str) and agent:
         stamp = f"{DISPATCH_VIA_PREFIX}{agent}"
-        ACTOR_VIA.set(stamp if ACTOR_VIA_PATTERN.fullmatch(stamp) else "")
+        if DISPATCH_VIA_PATTERN.fullmatch(stamp):
+            ACTOR_VIA.set(stamp)
+        else:
+            _log.warning("projects.dispatch_via_refused", agent=agent[:80])
+            ACTOR_VIA.set("")
         return
     value = x_actor_via.strip().lower() if isinstance(x_actor_via, str) else ""
     # Only ``run_agent`` binds a dispatch via. A header that says one is
@@ -1456,6 +1467,19 @@ def actor(user: Any) -> str:
     """
     email = (getattr(user, "email", None) or "").strip()
     return email or "anonymous"
+
+
+def notice_actor(user: Any) -> str:
+    """The actor of a notification that *user*'s request causes (H-444 gap 5).
+
+    ``agent:<name>`` for a call of a dispatched run (``UserContext.run_agent``,
+    set only by branch 1a after the bearer checked), else :func:`actor`. The
+    bell already labels an ``agent:`` actor by the agent's name.
+    """
+    agent = getattr(user, "run_agent", None)
+    if isinstance(agent, str) and agent:
+        return f"agent:{agent}"
+    return actor(user)
 
 
 async def reader_day_start(db: Any, email: str) -> datetime:

@@ -77,6 +77,7 @@ pytestmark = _DB_GATE
 INTERNAL = "h444-gap5-internal-token"
 DOMAIN = "dispatch.test"
 EDITOR = f"gap5-editor@{DOMAIN}"
+OTHER = f"gap5-other@{DOMAIN}"
 MY_TASKS_AGENT = "my-tasks-assistant"
 NEW_TITLE = "Write the launch notes, second draft"
 GATEWAY = "http://gateway.test"
@@ -93,41 +94,46 @@ def _one(cat: Any, org: str, sql: str, **params: Any) -> Any:
     return row[0] if row is not None else None
 
 
-@pytest.fixture(scope="module")
-def staff(promoted):  # noqa: F811
-    """The editor: an identity, an active membership, an app user and a role
-    that holds ``feature:projects`` in org B. The real resolver reads each."""
-    p, org = promoted, promoted.org_b
+def _member(p: Any, org: str, email: str, slug: str) -> None:
+    """An identity, an active membership, an app user and a role that holds
+    ``feature:projects`` in *org*. The real resolver reads each."""
     identity = _one(p, org, "INSERT INTO user_identity (email, display_name) "
-                    "VALUES (:e, :e) ON CONFLICT DO NOTHING RETURNING id", e=EDITOR)
+                    "VALUES (:e, :e) ON CONFLICT DO NOTHING RETURNING id", e=email)
     if identity is None:
-        identity = _one(p, org, "SELECT id FROM user_identity WHERE email = :e", e=EDITOR)
+        identity = _one(p, org, "SELECT id FROM user_identity WHERE email = :e", e=email)
     _one(p, org, "INSERT INTO org_membership (organization_id, user_id, status) "
          "VALUES (CAST(:o AS uuid), CAST(:u AS uuid), 'active') RETURNING user_id",
          o=org, u=str(identity))
     app_user = _one(p, org, "INSERT INTO app_user (email, display_name, "
                     "organization_id, status) VALUES (:e, :e, CAST(:o AS uuid), "
-                    "'active') RETURNING id", e=EDITOR, o=org)
+                    "'active') RETURNING id", e=email, o=org)
     role = _one(p, org, "INSERT INTO org_role (organization_id, slug, display_name) "
-                "VALUES (CAST(:o AS uuid), 'gap5-editor', 'gap5-editor') RETURNING id",
-                o=org)
+                "VALUES (CAST(:o AS uuid), :s, :s) RETURNING id", o=org, s=slug)
     _one(p, org, "INSERT INTO org_role_permission (role_id, permission) VALUES "
          "(CAST(:r AS uuid), 'feature:projects') RETURNING role_id", r=str(role))
     _one(p, org, "INSERT INTO user_role (user_id, role_id) VALUES (CAST(:u AS uuid), "
          "CAST(:r AS uuid)) RETURNING user_id", u=str(app_user), r=str(role))
+
+
+@pytest.fixture(scope="module")
+def staff(promoted):  # noqa: F811
+    """Two real members of org B: the editor, who assigns, and a colleague."""
+    _member(promoted, promoted.org_b, EDITOR, "gap5-editor")
+    _member(promoted, promoted.org_b, OTHER, "gap5-other")
     return promoted
 
 
 @pytest.fixture
 def work(board, staff):  # noqa: F811
-    """The board's task, with a grant on its project for the editor, and the
-    editor among its assignees."""
+    """The board's task, with a grant on its project for both members, and
+    the editor among its assignees."""
     wb = board
     org = wb.org
-    _one(wb.promoted, org, "INSERT INTO pm_project_grants (id, project_id, "
-         "organization_id, subject, created_by) VALUES (CAST(:g AS uuid), "
-         "CAST(:pr AS uuid), CAST(:o AS uuid), :e, :e) RETURNING id",
-         g=str(uuid.uuid4()), pr=wb.project, o=org, e=EDITOR)
+    for email in (EDITOR, OTHER):
+        _one(wb.promoted, org, "INSERT INTO pm_project_grants (id, project_id, "
+             "organization_id, subject, created_by) VALUES (CAST(:g AS uuid), "
+             "CAST(:pr AS uuid), CAST(:o AS uuid), :e, :e) RETURNING id",
+             g=str(uuid.uuid4()), pr=wb.project, o=org, e=email)
     _one(wb.promoted, org, "INSERT INTO pm_task_assignees (organization_id, "
          "task_id, assignee, assigned_by) VALUES (CAST(:o AS uuid), CAST(:t AS uuid), "
          ":e, :e) RETURNING task_id", o=org, t=wb.task, e=EDITOR)
@@ -214,21 +220,28 @@ def _dispatch(wb: Any, agent: str) -> None:
     asyncio.run(go())
 
 
-def _post(wb: Any, app: Any, headers: dict[str, str], body: str) -> httpx.Response:
-    """One comment request of the real gateway, with *headers* only."""
+def _call(wb: Any, app: Any, method: str, path: str, headers: Any,
+          body: Any = None) -> httpx.Response:
+    """One request of the real gateway, with *headers* only. *headers* may be
+    a list of pairs, to send one header twice."""
 
     async def go() -> httpx.Response:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=GATEWAY,
         ) as c:
-            return await c.post(f"/projects/tasks/{wb.task}/comments",
-                                json={"body": body}, headers=headers)
+            return await c.request(method, path, json=body, headers=headers)
 
     async def scoped() -> httpx.Response:
         async with tenant_engine_scope(wb.url):
             return await asyncio.create_task(go())
 
     return asyncio.run(scoped())
+
+
+def _post(wb: Any, app: Any, headers: Any, body: str) -> httpx.Response:
+    """One comment request of the real gateway, with *headers* only."""
+    return _call(wb, app, "POST", f"/projects/tasks/{wb.task}/comments",
+                 headers, {"body": body})
 
 
 def _comment_of(wb: Any, body: str) -> tuple[str, dict[str, Any]]:
@@ -344,7 +357,7 @@ def test_the_run_header_counts_only_with_the_bearer_and_a_valid_name(
     assert r.status_code == 201, r.text
     assert _comment_of(wb, "with a wrong bearer") == (EDITOR, {})
 
-    for n, name in enumerate(("Projects-Assistant", "agent:x", "a b", "x" * 56)):
+    for n, name in enumerate(("Projects-Assistant", "agent:x", "a b", "x" * 65)):
         body = f"with a bad name {n}"
         r = _post(wb, app, {**good, "X-Run-Agent": name}, body)
         assert r.status_code == 201, (name, r.text)
@@ -376,3 +389,203 @@ def test_a_forged_signal_on_a_member_request_is_ignored(
     assert _comment_of(wb, "with no bearer") == (EDITOR, {})
     # Nothing in this test wrote as the agent.
     assert all(who == EDITOR for who, _ in _rows(wb, "comment")), _rows(wb, "comment")
+
+
+# ── Fix round 1 (the verifier and the diff review) ─────────────────────────
+
+
+def _as(email: str, agent: str | None = None) -> dict[str, str]:
+    """The headers of the BFF (the bearer and the member), and of a
+    dispatched run when *agent* is given."""
+    out = {"Authorization": f"Bearer {INTERNAL}", "X-User-Email": email}
+    if agent is not None:
+        out["X-Run-Agent"] = agent
+    return out
+
+
+def _comment_id(wb: Any, body: str) -> str:
+    with wb.promoted.admin_engine.connect() as c:
+        return str(c.execute(text(
+            "SELECT id FROM pm_activities WHERE task_id = CAST(:t AS uuid) "
+            "AND type = 'comment' AND body = :b"), {"t": wb.task, "b": body}).scalar_one())
+
+
+def _comment_row(wb: Any, cid: str) -> Any:
+    with wb.promoted.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT created_by, body, meta, deleted_at FROM pm_activities "
+            "WHERE id = CAST(:i AS uuid)"), {"i": cid}).one()
+
+
+def test_a_dispatched_run_changes_only_its_own_comments(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """1a. A run edits its own comment, and the words stay the agent's (no
+    person mark). It can neither edit nor delete the assigner's comment."""
+    wb, app = armed.wb, armed.app
+    assert _post(wb, app, _as(EDITOR), "the editor's words").status_code == 201
+    assert _post(wb, app, _as(EDITOR, AGENT), "the agent's words").status_code == 201
+    mine, theirs = _comment_id(wb, "the agent's words"), _comment_id(wb, "the editor's words")
+
+    r = _call(wb, app, "PATCH", f"/projects/comments/{mine}", _as(EDITOR, AGENT),
+              {"body": "the agent's words, again"})
+    assert r.status_code == 200, r.text
+    row = _comment_row(wb, mine)
+    assert (row.created_by, row.body) == (f"agent:{AGENT}", "the agent's words, again")
+    assert "person_edited" not in dict(row.meta or {}), row.meta
+
+    for method, body in (("PATCH", {"body": "rewritten by the agent"}), ("DELETE", None)):
+        r = _call(wb, app, method, f"/projects/comments/{theirs}", _as(EDITOR, AGENT), body)
+        assert r.status_code == 404, (method, r.text)
+    row = _comment_row(wb, theirs)
+    assert (row.created_by, row.body, row.deleted_at) == (EDITOR, "the editor's words", None)
+
+
+def test_the_assigner_owns_the_agent_comment_written_for_them(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """1b. The assigner edits and deletes the agent's comment written on their
+    behalf. A colleague can do neither."""
+    wb, app = armed.wb, armed.app
+    assert _post(wb, app, _as(EDITOR, AGENT), "for the editor").status_code == 201
+    cid = _comment_id(wb, "for the editor")
+
+    for method, body in (("PATCH", {"body": "by the colleague"}), ("DELETE", None)):
+        r = _call(wb, app, method, f"/projects/comments/{cid}", _as(OTHER), body)
+        assert r.status_code == 404, (method, r.text)
+
+    r = _call(wb, app, "PATCH", f"/projects/comments/{cid}", _as(EDITOR),
+              {"body": "fixed by the editor"})
+    assert r.status_code == 200, r.text
+    assert _comment_row(wb, cid).body == "fixed by the editor"
+    r = _call(wb, app, "DELETE", f"/projects/comments/{cid}", _as(EDITOR))
+    assert r.status_code == 200, r.text
+    assert _comment_row(wb, cid).deleted_at is not None
+
+
+def test_a_dispatched_mention_names_the_agent_in_the_bell(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """2. The colleague's notification of a dispatched mention names the
+    agent, not the assigner."""
+    wb, app = armed.wb, armed.app
+    r = _post(wb, app, _as(EDITOR, AGENT), f"@{OTHER} please review")
+    assert r.status_code == 201, r.text
+    with wb.promoted.admin_engine.connect() as c:
+        rows = list(c.execute(text(
+            "SELECT kind, actor FROM pm_notifications WHERE task_id = CAST(:t AS uuid) "
+            "AND recipient = :r"), {"t": wb.task, "r": OTHER}))
+    assert [(x.kind, x.actor) for x in rows] == [("mention", f"agent:{AGENT}")]
+
+
+def test_a_registry_name_of_64_characters_is_attributed(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """3. A name of 64 characters, the registry's longest, is attributed. A
+    longer one sends no header, and it logs a WARNING."""
+    from acb_common.settings import internal_auth_headers, run_agent_scope
+    from structlog.testing import capture_logs
+
+    wb, app = armed.wb, armed.app
+    longest = "a" * 63 + "z"
+    r = _post(wb, app, _as(EDITOR, longest), "a long name")
+    assert r.status_code == 201, r.text
+    assert _comment_of(wb, "a long name") == _as_agent(longest)
+
+    with capture_logs() as logs, run_agent_scope(longest + "z"):
+        assert "X-Run-Agent" not in internal_auth_headers()
+    assert [e["event"] for e in logs] == ["run_agent.name_refused"], logs
+    assert logs[0]["log_level"] == "warning"
+    with run_agent_scope(longest):
+        assert internal_auth_headers()["X-Run-Agent"] == longest
+
+
+def test_a_dispatched_link_and_reminder_keep_the_chat_source(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """4. A link and a reminder of a dispatched run say ``chat``, as they did
+    before the dispatch via, and not ``ui`` or ``app``."""
+    from acb_common import get_settings
+
+    wb, app = armed.wb, armed.app
+    r = _call(wb, app, "POST", f"/projects/tasks/{wb.task}/refs", _as(EDITOR, AGENT),
+              {"url": "https://github.com/acme/widgets/pull/7"})
+    assert r.status_code in (200, 201), r.text
+    with wb.promoted.admin_engine.connect() as c:
+        vias = [x.via for x in c.execute(text(
+            "SELECT via FROM pm_task_refs WHERE task_id = CAST(:t AS uuid)"),
+            {"t": wb.task})]
+    assert vias == ["chat"], vias
+
+    monkeypatch.setattr(get_settings(), "calendar_reminders", True)
+    title = f"Call the supplier {uuid.uuid4()}"
+    r = _call(wb, app, "POST", "/projects/my/reminders", _as(EDITOR, AGENT),
+              {"title": title, "fire_at": "2031-01-06T09:00:00+00:00"})
+    assert r.status_code == 201, r.text
+    with wb.promoted.admin_engine.connect() as c:
+        sources = [x.source for x in c.execute(text(
+            "SELECT source FROM reminders WHERE title = :t"), {"t": title})]
+    assert sources == ["chat"], sources
+
+
+def test_a_dispatched_field_change_never_folds_into_the_editors_row(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """5a. The editor changes the description, then the run changes it at
+    once. Two rows, and the second is the agent's: the fold of
+    ``record_field_change`` would put the agent's edit under the editor."""
+    wb, app = armed.wb, armed.app
+    path = f"/projects/tasks/{wb.task}"
+    for headers, words in ((_as(EDITOR), "first words"), (_as(EDITOR, AGENT), "agent words")):
+        r = _call(wb, app, "PATCH", path, headers, {"description": words})
+        assert r.status_code == 200, r.text
+    rows = _rows(wb, "field_change")
+    assert [who for who, _ in rows] == [EDITOR, f"agent:{AGENT}"], rows
+    assert rows[1][1]["on_behalf_of"] == EDITOR
+
+
+def test_a_run_header_sent_twice_is_ignored(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """5b. ``X-Run-Agent`` twice, with the valid bearer: no agent."""
+    wb, app = armed.wb, armed.app
+    twice = [("Authorization", f"Bearer {INTERNAL}"), ("X-User-Email", EDITOR),
+             ("X-Run-Agent", AGENT), ("X-Run-Agent", AGENT)]
+    r = _post(wb, app, twice, "a header twice")
+    assert r.status_code == 201, r.text
+    assert _comment_of(wb, "a header twice") == (EDITOR, {})
+
+
+def test_a_child_of_a_dispatched_run_writes_as_the_child(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """6. The dispatched run calls ``call_agent`` and ``call_agent_background``.
+    Each child writes as itself, for the same assigner, and not as the
+    parent. The sink and the two tools are real. The runs are stand-ins
+    that call the real ``my_tasks_update``."""
+    from acb_skills.agent_tools import call_agent, call_agent_background
+    from acb_skills.memory_tools import _set_memory_user_id
+    from orchestrator import executor
+    from skill_my_tasks.core import my_tasks_update
+
+    wb = armed.wb
+    said: list[str] = []
+
+    async def run(agent: str, payload: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        if payload.get("source") != "projects.agent_dispatch":  # a child
+            said.append(await my_tasks_update(wb.task, title=f"Title by {agent}"))
+            return {"answer": said[-1]}
+        _set_memory_user_id(kw["session_user"])
+        said.append(await call_agent("child-now", "Rename the task."))
+        said.append(await call_agent_background("child-later", "Rename it again."))
+        return {"answer": "done"}
+
+    monkeypatch.setattr(executor, "run_agent", run)
+    _dispatch(wb, MY_TASKS_AGENT)
+    assert not [s for s in said if "failed" in s or "refused" in s], said
+    rows = {meta["changes"][0]["new"]: (who, meta.get("via"), meta.get("on_behalf_of"))
+            for who, meta in _rows(wb, "field_change")}
+    assert rows == {
+        f"Title by {child}": (f"agent:{child}", f"dispatch:{child}", EDITOR)
+        for child in ("child-now", "child-later")
+    }, rows

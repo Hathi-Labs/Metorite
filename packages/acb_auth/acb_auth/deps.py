@@ -1629,6 +1629,10 @@ def _with_run_agent(user: UserContext, values: list[str] | None) -> UserContext:
     (``test_tenant_request_binding.py``).
     """
     agent = run_agent_name(values[0]) if values and len(values) == 1 else ""
+    if values and not agent:
+        # Only the bearer holder reaches this, so a WARNING is no flood risk.
+        _log.warning("auth.run_agent_refused", count=len(values),
+                     value=str(values[0])[:80])
     return dataclasses.replace(user, run_agent=agent) if agent else user
 
 
