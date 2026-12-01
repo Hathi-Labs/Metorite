@@ -8,13 +8,17 @@ items, the notes settings (no row, so ``auto_dispatch_emails`` is the default
 True), the default mailbox and the signature, and writes ``action_item``. Only
 the mailbox and the model are fakes. No mail leaves.
 
-⚠️ **This suite connects as the catalog owner, not the app role.** The thing
-under test is the send rule and the row it writes, not tenancy. The background
-path reads through the unbound ``get_db()`` (H4 debt), and the email step of
-``_dispatch_email`` does too, on the click path as well. As the app role under
-FORCE RLS those reads see no rows, so the dispatch fails before the mailbox
-step. That is a separate finding of task 4728, and this suite does not hide it
-as a pass.
+⚠️ **The two background tests connect as the catalog owner, not the app
+role.** The thing under test is the send rule and the row it writes, not
+tenancy. The background path reads through the unbound ``get_db()`` (H4
+debt). As the app role under FORCE RLS those reads see no rows, so the
+dispatch fails before the mailbox step. Slice B2 of task 4778 owns that path,
+and this suite does not hide it as a pass.
+
+The click test connects as the app role, so FORCE RLS binds. Since task 4778
+the email step of a click opens ``_dispatch_session(bound=True)``, in the
+tenant of the request. ``tests/unit/test_notes_dispatch_email_bound_r8.py``
+holds the tenancy fences of that step.
 
 Fences (R7):
 
@@ -158,6 +162,18 @@ async def _as_tenant(p) -> AsyncIterator[None]:
         release_tenant(token)
 
 
+@asynccontextmanager
+async def _as_app_role(p) -> AsyncIterator[None]:
+    """Bind org B and point the shared engine at the app role (task 4778)."""
+    token = bind_tenant(p.org_b)
+    try:
+        url = p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url):
+            yield
+    finally:
+        release_tenant(token)
+
+
 @pytest.mark.parametrize("provider", ["gmail", "microsoft", "imap", "future-provider"])
 async def test_auto_dispatch_stores_a_draft_and_sends_nothing(
     promoted, rig, provider,  # noqa: F811
@@ -208,7 +224,7 @@ async def test_the_members_click_still_sends(
     ids = _seed(p.admin_engine, p.org_b, owner, "microsoft")
     user = UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=p.org_b)
     try:
-        async with _as_tenant(p):
+        async with _as_app_role(p):
             res = await dispatch.dispatch_action(ids["action"], user=user)
         assert res.dispatch_ref == "sent:msg-4728" and res.dispatch_error is None
         assert len(rig["box"].sent) == 1 and rig["box"].drafts == []

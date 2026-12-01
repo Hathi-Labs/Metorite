@@ -269,6 +269,7 @@ async def _default_email_account(db, owner_email: str) -> str | None:
 
 async def _dispatch_email(
     action, meeting, owner_email: str, actor: str, *, background: bool = False,
+    bound: bool = False,
 ) -> str:
     """Send (a click, recipient known) or draft the committed email.
 
@@ -285,6 +286,11 @@ async def _dispatch_email(
     routes pass ``background=False``, because the click is the member's
     choice. Fences: ``tests/unit/test_email_background_writes.py`` and
     ``tests/unit/test_notes_background_draft_only.py``.
+
+    ``bound`` is the argument of ``_dispatch`` (task 4778). A member's click
+    passes True, so the mailbox read, the signature and the rotated
+    credentials run in the tenant of the request, under RLS. Fence:
+    ``tests/unit/test_notes_dispatch_email_bound_r8.py``.
 
     ``provider_session(db, owner_email, …)`` loads the account scoped to
     ``owner_email``, so this function will happily authenticate as whoever it
@@ -303,27 +309,32 @@ async def _dispatch_email(
     if refusal:
         raise DispatchError(refusal)
 
-    from gateway.routes.email.core import _get_db as _email_db
     from gateway.routes.email.core import provider_session
     from gateway.routes.email.signature import build_signed_bodies, resolve_signature
 
-    db = await _email_db()
-    try:
+    # Task 4778: the session comes from `_dispatch_session(bound)`, never from
+    # the unbound `_get_db` of the email package. A member's click
+    # (`bound=True`) reads the mailbox in the tenant of the request, under
+    # RLS. The background path (`bound=False`) keeps its unbound session.
+    # Slice B2 of task 4778 owns that path.
+    # Two sessions, so that no transaction stays open across the model call.
+    async with _dispatch_session(bound) as db:
         account_id = await _default_email_account(db, owner_email)
         if not account_id:
             raise DispatchError("No email account connected for this user.")
-        # Task 4728: no background send from any mailbox, only a draft. The
-        # rule reads no provider name on purpose.
-        draft_only = background
-
         excerpts = await _segment_texts(db, action.segment_ids)
-        recipient = resolve_recipient(
-            _payload_dict(action).get("email_to"), _attendees_list(meeting)
-        )
-        draft = None
-        if recipient:
-            draft = await _draft_email(action, meeting, recipient, excerpts)
+    # Task 4728: no background send from any mailbox, only a draft. The
+    # rule reads no provider name on purpose.
+    draft_only = background
 
+    recipient = resolve_recipient(
+        _payload_dict(action).get("email_to"), _attendees_list(meeting)
+    )
+    draft = None
+    if recipient:
+        draft = await _draft_email(action, meeting, recipient, excerpts)
+
+    async with _dispatch_session(bound) as db:
         async with provider_session(db, owner_email, account_id=account_id) as sess:
             # WS-17 SG-2 (D-EM-66): the resolver gives the signature of new mail.
             signature = await resolve_signature(db, account_id, "new")
@@ -362,11 +373,10 @@ async def _dispatch_email(
                     body_html=body_html,
                 )
                 ref = f"draft:{draft_id}"
+        # The last statement of the block: it lands the rotated credentials
+        # of the unbound session. The tenant seam commits again on exit.
         await db.commit()
-        return ref
-    finally:
-        with contextlib.suppress(Exception):
-            await db.close()
+    return ref
 
 
 # ── Document dispatch ───────────────────────────────────────────────────────
@@ -523,8 +533,8 @@ async def _dispatch(
     becomes a draft, for every mailbox (task 4728).
 
     ``bound`` is True for the two member routes. The task write, the
-    document read and the mark then run in the tenant of the request
-    (task 3966). The email path keeps the session of the email package."""
+    document read, the email step and the mark then run in the tenant of the
+    request (task 3966, task 4778 for the email step)."""
     owner = meeting.owner_email or actor or "anonymous"
     kind = action.kind if action.kind in KINDS else "task"
     ref: str | None = None
@@ -557,7 +567,8 @@ async def _dispatch(
             ref = task_id
         elif kind == "email":
             ref = await _dispatch_email(
-                action, meeting, owner, actor, background=background)
+                action, meeting, owner, actor, background=background,
+                bound=bound)
             await _mark(str(action.id), ref=ref, task_id=None, error=None,
                         bound=bound)
         else:

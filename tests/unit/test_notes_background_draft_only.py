@@ -136,7 +136,14 @@ def _rig(monkeypatch, provider: str, box: _Mailbox | None = None) -> _Mailbox:
     async def _segments(*_a):
         return []
 
-    monkeypatch.setattr(email_core, "_get_db", _db)
+    # Task 4778: the email step opens `_dispatch_session(bound)`, the one
+    # session seam of the notes dispatch. It no longer opens the email
+    # package's `_get_db`.
+    @asynccontextmanager
+    async def _dispatch_session(_bound: bool):
+        yield await _db()
+
+    monkeypatch.setattr(dispatch, "_dispatch_session", _dispatch_session)
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "_segment_texts", _segments)
@@ -266,6 +273,8 @@ def test_only_auto_dispatch_is_background() -> None:
             assert _kw(call, "bound") is True, member_route.__name__
     [email] = _calls(dispatch._dispatch, "_dispatch_email")
     assert _kw(email, "background") == "background"
+    # Task 4778: the email step takes the `bound` of its caller.
+    assert _kw(email, "bound") == "bound"
 
 
 def test_the_rule_reads_no_provider_name() -> None:
