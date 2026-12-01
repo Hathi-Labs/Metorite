@@ -377,9 +377,6 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                    "who holds a seat in our organization?"),
     "set_seat": ("assign a seat to ravi@acme.test", "release the seat of ravi@acme.test",
                  "free a seat for kim@acme.test"),
-    # -- org-admin: the member's own access and the AI tiers (task 4662) --
-    "read_my_settings": ("what are my roles and my rights?", "which apps can I open?",
-                         "which model tiers does the chat use?", "show the llm settings"),
     # -- org-admin: the Integrations app (PAR-6a, task 3109) --
     "read_integrations": ("which integrations are connected?", "list our plugins",
                           "is github connected?"),
@@ -424,12 +421,30 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_copilot_instructions": ("show my copilot instructions",),
     # P-5b-5 (task 3946): the send of my own brief, on one card each time.
     "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
+    # -- notes: eight reads of one meeting and of the live state (task 4271) --
+    "notes_meeting_note": ("show my edited meeting notes of the sales sync",),
+    "notes_meeting_actions": ("list the meeting action items of the sales sync",
+                              "what action items came out of my meetings"),
+    "notes_meeting_agenda": ("show the meeting agenda of the board review",),
+    "notes_agenda_progress": ("how far through the meeting agenda are we",),
+    "notes_bot_diagnostics": ("why did the notetaker not join my call",),
+    "notes_live_session": ("is the copilot on in my live meeting",),
+    "notes_live_sessions": ("which live meetings do I have now",),
+    "notes_bot_status": ("is the notetaker set up",),
     # -- notes: four writes of the Note Taker setup (task 4117) --
     "notes_update_settings": ("change my note taker settings",
                               "turn off live transcription"),
     "notes_set_copilot_instructions": ("replace my copilot instructions with: be brief",),
     "notes_add_glossary_term": ("add Metorite to my notes glossary",),
     "notes_delete_glossary_term": ("remove a term from my transcript glossary",),
+    # -- notes: seven writes of one meeting of the member (task 4345) --
+    "notes_update_meeting": ("rename my meeting notes of the sales sync to Pilot review",),
+    "notes_set_meeting_note": ("replace my edited meeting notes of the sales sync",),
+    "notes_set_meeting_scratch": ("save my rough notes for the meeting transcript",),
+    "notes_set_meeting_brief": ("set the meeting brief of the board review",),
+    "notes_set_meeting_agenda": ("replace the meeting agenda of the board review",),
+    "notes_set_meeting_attendees": ("add Dev to the meeting attendees of the sales sync",),
+    "notes_name_meeting_speakers": ("name the speakers of the meeting transcript",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -505,6 +520,21 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                                            "list my calendar connections"),
     "my_tasks_suggest_title": ("improve the title of this task", "suggest a title for this task"),
     "my_tasks_enrich": ("fill in the details of this task", "enrich this task"),
+    # -- settings (PAR-5, task 3108) --
+    "settings_read": ("am I on dark mode?", "what is my time zone?",
+                      "which number system do we use?",
+                      # Task 4662: the parts access and models.
+                      "what are my roles and my rights?", "which apps can I open?",
+                      "which model tiers does the chat use?", "show the llm settings"),
+    "profile_read": ("what do you know about me?", "show my assistant profile"),
+    "settings_set_appearance": ("switch me to light mode", "make the density compact"),
+    "settings_set_time_zone": ("change my time zone to Europe/London",),
+    "settings_star_app": ("star the app CRM in my sidebar",),
+    "settings_set_number_system": ("show numbers in million and billion",
+                                   "use lakh and crore for the number system"),
+    "settings_set_org_appearance": ("set the default look of the company to light mode",),
+    "settings_set_logo_style": ("show the logo in dark mode on a plate",),
+    "settings_remove_logo": ("remove the logo of our company",),
     # P-1b (task 3922): a task from a mail, or from a reply that the member sent.
     "my_tasks_draft_from_mail": ("make a task from this email", "draft a task from my reply"),
     "my_tasks_capture_from_mail": ("turn this email into a task",

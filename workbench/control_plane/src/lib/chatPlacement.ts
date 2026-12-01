@@ -198,6 +198,8 @@ const EVIDENCE: readonly string[] = [
   "crm_list_rules",
   "crm_list_views",
   "crm_list_digests",
+  // P-3g (task 3957): the timeline of a module record.
+  "crm_module_timeline",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -440,6 +442,11 @@ const WRITE: readonly string[] = [
   "crm_delete_rule",
   "crm_edit_view",
   "crm_delete_view",
+  // P-3g (task 3957): a record delete, a module record edit, and a deal contact.
+  "crm_delete_record",
+  "crm_update_module_record",
+  "crm_add_deal_contact",
+  "crm_remove_deal_contact",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

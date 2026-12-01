@@ -137,19 +137,37 @@ def test_the_thresholds_are_named_constants() -> None:
 # ── The cost ─────────────────────────────────────────────────────────────────
 
 
-def test_ten_thousand_buckets_take_under_fifty_milliseconds() -> None:
+def test_ten_thousand_buckets_cost_linear_work(monkeypatch) -> None:
     """The route runs the check on the event loop of the gateway. The review
-    measured 3.5 s for 7,300 buckets before the fix."""
-    rows = [(f"k{i:05d}", float(i), 1 + i % 7) for i in range(10_000)]
-    rows.append(("spike", 1.0, 40_000))
-    ns.findings(rows)  # warm the imports
-    best = float("inf")
-    for _ in range(3):
-        start = time.perf_counter()
-        found = ns.findings(rows)
-        best = min(best, time.perf_counter() - start)
+    measured 3.5 s for 7,300 buckets before the fix: a median of all the
+    buckets for each bucket, which is quadratic. A spy counts the buckets
+    that each median reads, and the count grows linearly. Mutation: take the
+    median before the share and record checks → each bucket reads every
+    bucket → red."""
+    from tests.unit._linear_time import assert_linear_count
+
+    def rows_of(size: int) -> list[tuple[str, float, int]]:
+        rows = [(f"k{i:05d}", float(i), 1 + i % 7) for i in range(size)]
+        rows.append(("spike", 1.0, 40_000))
+        return rows
+
+    read: list[int] = []
+    real_median = ns._median_without
+
+    def counted(counts: list[float], one: float) -> float:
+        read.append(len(counts))
+        return real_median(counts, one)
+
+    monkeypatch.setattr(ns, "_median_without", counted)
+    found = ns.findings(rows_of(10_000))
     assert [f.key for f in found] == ["spike"]
-    assert best < 0.050, best
+
+    def work(size: int) -> int:
+        read.clear()
+        assert [f.key for f in ns.findings(rows_of(size))] == ["spike"]
+        return sum(read)
+
+    assert_linear_count(work, 10_000)
 
 
 def test_past_the_cap_the_check_reads_the_largest_buckets() -> None:

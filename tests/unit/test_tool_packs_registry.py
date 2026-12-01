@@ -106,7 +106,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "email", "email-setup", "crm-records",
         "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-waiting",
-        "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "studio",
+        "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-share", "org-admin", "people", "calendar-connections", "notes",
         "chat-threads", "chat-files", "agent-registry",
@@ -509,6 +509,7 @@ def test_build_catalog_prices_a_pack_from_its_owner_tools() -> None:
     modules = {EA: _email_module(), CRM: load_agent_module(CRM_DIR),
                PROJECTS: load_agent_module(PROJECTS_DIR),
                "studio-builder": load_agent_module("apps/agents/agent-studio-builder"),
+               "settings-keeper": load_agent_module("apps/agents/agent-settings-keeper"),
                ORG_ADMIN: load_agent_module(ORG_ADMIN_DIR)}
     owner = {tool_name(fn): fn for slug in sf.pack_slugs()
              for fn in tp.owner_tools(slug, modules[sf.SKILL_FAMILIES[slug]["owner"]])}
@@ -607,7 +608,7 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     orchestrator does not hold it. Mutation: add a tool the owner lacks, or
     drop one of the 10 -> red."""
     scope = _crm_own_tool_scope()
-    # 65: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
+    # 70: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
     # crm_create_pipeline of CRM-M3a, the two set-up writes of CRM-M2e (task
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
@@ -615,12 +616,13 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # the two deletes and the order of the set-up (task 3994), the Undo of a
     # dismissal, the clear of a pick and the change of an answer (P-3e, task
     # 3955), the eight tools of the Field studio and the lead conversion map
-    # (task 3952), and the seven tools of the business rules, the saved views
-    # and the digests (P-3f, task 3956).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 = 65. The owner chooses the pack
-    # of a tool, so those forty are in no pack yet: with the 12 shared reads, 52
-    # tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 = 52).
-    assert len(scope) == 65, "non-vacuity: the owner declares 65 tools"
+    # (task 3952), the seven tools of the business rules, the saved views and
+    # the digests (P-3f, task 3956), and the five tools of the records (P-3g,
+    # task 3957).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 = 70. The owner chooses the
+    # pack of a tool, so those forty-five are in no pack yet: with the 12 shared
+    # reads, 57 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 = 57).
+    assert len(scope) == 70, "non-vacuity: the owner declares 70 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -641,7 +643,10 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_list_rules", "crm_edit_rule", "crm_delete_rule", "crm_list_views",
         "crm_edit_view", "crm_delete_view", "crm_list_digests"}
-    assert len(scope - set(family["tools"])) == 52
+    assert scope - set(family["tools"]) >= {
+        "crm_delete_record", "crm_module_timeline", "crm_update_module_record",
+        "crm_add_deal_contact", "crm_remove_deal_contact"}
+    assert len(scope - set(family["tools"])) == 57
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -785,9 +790,12 @@ def test_the_studio_owner_is_in_no_registry_list() -> None:
     assert STUDIO not in {a["name"] for a in routes._AGENT_REGISTRY}
     assert STUDIO not in routes._KNOWN_AGENTS
     assert STUDIO not in {a["name"] for a in routes._INTERNAL_AGENTS}
-    # PAR-2a: the second owner that never runs.
-    assert [a["name"] for a in routes._PACK_OWNER_AGENTS] == [STUDIO, ORG_ADMIN]
+    # PAR-5 (task 3108): the owner of the settings pack is the second entry.
+    # PAR-2a: the third owner that never runs.
+    assert [a["name"] for a in routes._PACK_OWNER_AGENTS] == [STUDIO, "settings-keeper",
+                                                              ORG_ADMIN]
     assert routes._PACK_OWNER_AGENTS[0]["local_path"] == STUDIO_DIR
+    assert routes._PACK_OWNER_AGENTS[1]["local_path"] == "apps/agents/agent-settings-keeper"
     assert {a["name"] for a in routes._PACK_OWNER_AGENTS} == tp.PACK_ONLY_OWNERS
     # And not in the deploy registry that the gateway reads at start.
     catalog = json.loads((REPO / "agent_registry.json").read_text(encoding="utf-8"))
@@ -1534,16 +1542,14 @@ async def test_the_loader_offers_the_studio_pack_only_where_studio_orgs_holds_th
 #: The tools of the pack, in the order of the family: the four of PAR-2a, then
 #: the 13 of PAR-4a (task 3107, ``org_admin_more_tools``), then the two of
 #: PAR-4c (task 3935, the same module), then the two seat tools of PAR-4d
-#: (task 3936), then the Settings read of task 4662, then the seven
-#: Integrations tools of PAR-6a (task 3109).
+#: (task 3936), then the seven Integrations tools of PAR-6a (task 3109).
 ORG_ADMIN_TOOLS = ("list_members", "set_member_roles", "set_member_status",
                    "answer_access_request", "list_org_groups", "create_org_group",
                    "edit_org_group", "delete_org_group", "add_org_group_member",
                    "remove_org_group_member", "list_roles_and_rights", "create_org_role",
                    "delete_org_role", "read_member_access", "set_member_overrides",
                    "preview_member_removal", "rename_org", "remove_member",
-                   "purge_member", "read_seats", "set_seat", "read_my_settings",
-                   "read_integrations",
+                   "purge_member", "read_seats", "set_seat", "read_integrations",
                    "read_agent_access", "probe_integration", "discover_api_setup",
                    "revoke_agent_connection", "disconnect_integration", "set_mcp_server")
 
@@ -1556,7 +1562,7 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
     cfg = json.loads((REPO / ORG_ADMIN_DIR / "config.json").read_text(encoding="utf-8"))
     # P-5b-1 (task 3114): the same owner holds the people pack too. P-1c (task
     # 3923): and the one act of the dark calendar-connections pack. Task 3963:
-    # and the six reads of the notes pack.
+    # and the reads of the notes pack (task 4271 adds eight).
     # PAR-11 part a (task 4012): and the three tools of the dark chat-threads pack.
     # PAR-11c (task 4014): and the four tools of the chat-files pack.
     # PAR-11 part b (task 4013): and its eight tools of who is in a chat.
@@ -1635,14 +1641,21 @@ PEOPLE_SEND = "reach_send_brief"
 #: Each tool of the people pack, in the order of the family.
 PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
-#: The six reads of the notes pack (task 3963) and the four writes (task 4117),
-#: in the order of the family.
+#: The six reads of the notes pack (task 3963), the eight reads of task 4271,
+#: the four writes (task 4117) and the seven meeting writes (task 4345), in the
+#: order of the family.
 NOTES_READS = (
     "notes_meetings", "notes_meeting", "notes_settings",
-    "notes_templates", "notes_glossary", "notes_copilot_instructions")
+    "notes_templates", "notes_glossary", "notes_copilot_instructions",
+    "notes_meeting_note", "notes_meeting_actions", "notes_meeting_agenda",
+    "notes_agenda_progress", "notes_bot_diagnostics", "notes_live_session",
+    "notes_live_sessions", "notes_bot_status")
 NOTES_WRITES = (
     "notes_update_settings", "notes_set_copilot_instructions",
-    "notes_add_glossary_term", "notes_delete_glossary_term")
+    "notes_add_glossary_term", "notes_delete_glossary_term",
+    "notes_update_meeting", "notes_set_meeting_note", "notes_set_meeting_scratch",
+    "notes_set_meeting_brief", "notes_set_meeting_agenda", "notes_set_meeting_attendees",
+    "notes_name_meeting_speakers")
 NOTES_TOOLS = NOTES_READS + NOTES_WRITES
 
 #: The one read and the three writes of the chat-files pack (PAR-11c, task
@@ -1726,7 +1739,7 @@ def test_no_org_admin_tool_takes_an_organization_or_a_caller_argument() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("org-admin", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(ORG_ADMIN_TOOLS) == 29  # task 4662: read_my_settings
+    assert len(tools) == len(ORG_ADMIN_TOOLS) == 28
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))
@@ -1784,7 +1797,7 @@ def test_no_notes_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("notes", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(NOTES_TOOLS) == 10
+    assert len(tools) == len(NOTES_TOOLS) == 25
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))
