@@ -143,6 +143,94 @@ def test_a_stored_field_with_an_old_dotted_target_still_reads() -> None:
     assert sf.check_value(f, {"id": C1}) == {"id": C1}
 
 
+# ── A held target: a stored app keeps its old dotted target (finding 2) ─────
+
+_OLD = "crm.organization"
+
+
+def _old_app(*extra: dict[str, Any], to: str = _OLD) -> dict[str, Any]:
+    doc = _draft(to)
+    doc["objects"][0]["fields"] += list(extra)
+    return doc
+
+
+def test_held_targets_names_each_stored_target_outside_the_list() -> None:
+    doc = _old_app({"key": "firm", "type": "relation", "to": "crm.company"},
+                   {"key": "item", "type": "relation", "to": "crm.product"},
+                   {"key": "who", "type": "relation", "to": "task"},
+                   {"key": "odd", "type": "text"})
+    assert studio_manifest.held_targets(doc) == {("visit", "customer", _OLD)}
+    for bad in (None, [], {"objects": "x"}, {"objects": [{"name": 3, "fields": []}]}):
+        assert studio_manifest.held_targets(bad) == frozenset()
+
+
+@pytest.mark.parametrize("to", [_OLD, "projects.task", "people.person", "hr.employee"])
+def test_a_held_target_passes_at_its_own_field_only(to: str) -> None:
+    held = studio_manifest.held_targets(_old_app(to=to))
+    assert studio_manifest.validate_manifest(_old_app(to=to), catalog={}, held=held) == []
+    # The same `to` on a NEW field is refused.
+    errors = studio_manifest.validate_manifest(
+        _old_app({"key": "other", "type": "relation", "to": to}, to=to), catalog={}, held=held)
+    assert [e.path for e in errors] == ["$.objects[0].fields[2].to"]
+    # A changed `to` to another value outside the list is refused.
+    errors = studio_manifest.validate_manifest(_old_app(to="crm.widget"), catalog={}, held=held)
+    assert [e.path for e in errors] == ["$.objects[0].fields[1].to"]
+    # With no held target, A2 refuses it, as for a new app.
+    errors = studio_manifest.validate_manifest(_old_app(to=to), catalog={})
+    assert [e.path for e in errors] == ["$.objects[0].fields[1].to"]
+
+
+def test_a_held_target_is_no_bare_name_and_no_shape_that_a2_never_took() -> None:
+    for to in ("site", "CRM.org", "crm.org.x"):
+        assert not sf.off_list_target(to)
+        assert [p.path for p in sf.validate_field_spec(
+            {"key": "k", "type": "relation", "to": to}, objects={"visit"}, held=to)] == ["to"]
+    for to in (*SEVEN, "crm.account", "crm.product"):
+        assert not sf.off_list_target(to)
+
+
+def test_the_refusal_names_each_target_that_a2_takes() -> None:
+    (problem,) = sf.validate_field_spec({"key": "k", "type": "relation", "to": "crm.widget"},
+                                        objects={"visit"})
+    for target in (*SEVEN, "crm.account", "crm.product"):
+        assert target in problem.message
+
+
+def test_the_sync_takes_a_held_target_of_a_stored_field_only() -> None:
+    """``objects_store._plan_sync`` parses each field again. It takes the old
+    target at the key where the stored object holds it, and no other."""
+    stored = _obj("visit", [{"key": "title", "type": "text"}])
+    stored = dataclasses.replace(stored, fields=(
+        *stored.fields, sf.stored_field("customer", "relation", {"to": _OLD}, False)))
+    held = store._held_of(stored)
+    assert held == {"customer": _OLD}
+    raw = _old_app()["objects"][0]["fields"]
+    assert [f.to for f in store._check_fields(raw, held)][1] == _OLD
+    with pytest.raises(sf.FieldError):
+        store._check_fields(raw)  # a new object: no held target
+    with pytest.raises(sf.FieldError):
+        store._check_fields([*raw, {"key": "other", "type": "relation", "to": _OLD}], held)
+    assert store._held_of(None) == {}
+
+
+def test_the_chat_check_reads_the_stored_draft() -> None:
+    from acb_skills import studio_tools
+
+    stored = _old_app()
+    assert studio_tools._structure_problem(_old_app(), stored=stored) is None
+    assert studio_tools._structure_problem(_old_app(), {}, stored=stored) is None
+    assert studio_tools._structure_problem(_old_app()) is not None
+    grown = _old_app({"key": "other", "type": "relation", "to": _OLD})
+    assert studio_tools._structure_problem(grown, stored=stored) is not None
+
+
+def test_the_door_collects_no_id_of_a_held_target() -> None:
+    fields = [sf.stored_field("customer", "relation", {"to": _OLD}, False)]
+    records = [SimpleNamespace(data={"customer": {"id": C1}})]
+    for core in (True, False):
+        assert invoke._relation_ids(fields, records, core=core, objects={"visit"}) is None
+
+
 def _draft(to: str) -> dict[str, Any]:
     return {"studio": 1, "id": "visits", "name": "Visits", "purpose": "Visits.",
             "objects": [{"name": "visit", "fields": [
@@ -293,11 +381,57 @@ def test_a_bare_core_name_that_is_a_declared_object_keeps_its_rel_r1_read(
     got = _names(SimpleNamespace(id=PID, manifest=declared), [rec], fields=fields,
                  core=invoke._CorePending())
     assert got == {T1: "person title"} and calls == [("person", [T1])]
-    # The same field in an app with no object `person` is the core target: no entry.
+    # Flag on: the same field in an app with no object `person` is the core
+    # target of REL-R4c. It gets no entry, and no read runs.
     calls.clear()
     plain = {"actions": [{"id": "see", "uses": "object:person.get"}]}
-    assert _names(SimpleNamespace(id=PID, manifest=plain), [rec], fields=fields) is None
+    assert _names(SimpleNamespace(id=PID, manifest=plain), [rec], fields=fields,
+                  core=invoke._CorePending()) is None
     assert calls == []
+
+
+def _main_relation_ids(fields: Any, records: Any) -> list[tuple[str, str]] | None:
+    """``invoke._relation_ids`` as main held it before REL-R4a (REL-R1), copied
+    on purpose: the flag-off answer must equal it."""
+    targets = [f for f in fields if f.type == "relation" and f.lines is None
+               and isinstance(f.to, str) and "." not in f.to]
+    if not targets:
+        return None
+    found: dict[tuple[str, str], None] = {}
+    for rec in records:
+        for f in targets:
+            raw = rec.data.get(f.key)
+            for one in (raw if isinstance(raw, list) else [raw]):
+                rid = one.get("id") if isinstance(one, dict) else None
+                if isinstance(rid, str):
+                    found.setdefault((str(f.to), rid), None)
+    return list(found)
+
+
+@pytest.mark.parametrize("to", ["person", "task", "project", "visit", "team", "crm.company",
+                                "crm.account", "crm.product", "hr.employee"])
+@pytest.mark.parametrize("declared", [set(), {"person", "task", "project", "visit"}])
+def test_flag_off_the_cells_equal_main(to: str, declared: set[str]) -> None:
+    """With the flag off, each relation gives the pairs of main, also a bare
+    core name that is no declared object (main gave it a null entry)."""
+    # The store reader: a stored `hr.employee` is from before the closed list.
+    fields = [sf.stored_field("title", "text", {}, False),
+              sf.stored_field("link", "relation", {"to": to}, False),
+              sf.stored_field("many", "relation", {"to": to, "many": True}, False)]
+    records = [_rec({"link": {"id": T1}, "many": [{"id": C1}, {"id": T1}]}),
+               _rec({"link": {"id": C2}})]
+    assert invoke._relation_ids(fields, records, objects=declared) == \
+        _main_relation_ids(fields, records)
+
+
+def test_flag_off_a_bare_core_name_with_no_object_answers_null_as_main(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_store(monkeypatch)
+    fields = [{"key": "title", "type": "text"}, {"key": "owner", "type": "relation",
+                                                  "to": "person"}]
+    got = _names(SimpleNamespace(id=PID, manifest={}), [_rec({"owner": {"id": T1}})],
+                 fields=fields)
+    assert got == {T1: None} and calls == []
 
 
 def test_the_core_ids_and_the_same_app_ids_share_one_cap(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -454,6 +588,100 @@ def test_a_cancel_and_a_programming_error_are_not_swallowed(
     _stub_crm(monkeypatch, fail)
     with pytest.raises(type(failure)):
         asyncio.run(invoke._core_names(_user("feature:crm"), _out([("company", C1)])))
+
+
+# ── The chunks of the CRM read (repair round 1, finding 1) ─────────────────
+
+
+def _ids(n: int, block: int = 2) -> list[str]:
+    return [f"00000000-0000-0000-{block:04d}-{i:012d}" for i in range(n)]
+
+
+def _capped_reader(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, list[str]]]:
+    """``records.open_records`` that gives at most ``MAX_PAGE_SIZE`` rows of
+    each kind, as the real one does (one page of the list contract)."""
+    from gateway.routes.crm import core, records
+
+    ran: list[dict[str, list[str]]] = []
+
+    async def open_records(user: Any, ids: Any) -> Any:
+        ran.append({k: list(v) for k, v in ids.items()})
+        return [(kind, {"id": rid, "name": f"Firm {rid[-6:]}"})
+                for kind, mine in ids.items() for rid in mine[:core.MAX_PAGE_SIZE]]
+
+    monkeypatch.setattr(records, "open_records", open_records)
+    return ran
+
+
+def test_the_chunk_is_the_page_cap_of_the_crm() -> None:
+    from gateway.routes.crm import core
+
+    assert invoke.CORE_NAMES_CHUNK == core.MAX_PAGE_SIZE
+
+
+@pytest.mark.parametrize("count", [101, 200, 250])
+def test_each_id_of_one_kind_past_the_page_cap_gets_its_name(
+        monkeypatch: pytest.MonkeyPatch, count: int) -> None:
+    """The CRM reader gives at most 100 rows of each kind in one call. The
+    door asks in chunks, so each id gets its name. 250 is past the cap of the
+    door (200), so this calls ``_core_names`` with the cells straight."""
+    ran = _capped_reader(monkeypatch)
+    _crm_on(monkeypatch)
+    ids = _ids(count)
+    out = _out([("company", rid) for rid in ids])
+    asyncio.run(invoke._core_names(_user(*CRM_RIGHTS), out))
+    assert out.names == {rid: f"Firm {rid[-6:]}" for rid in ids}
+    assert [len(r["company"]) for r in ran] == [100] * (count // 100) + (
+        [count % 100] if count % 100 else [])
+
+
+def test_the_chunks_keep_at_most_the_cap_of_each_kind_and_mix_the_kinds() -> None:
+    firms = [f"company:{rid}" for rid in _ids(150)]
+    deals = [f"deal:{rid}" for rid in _ids(60, block=3)]
+    chunks = invoke._core_chunks([*firms, *deals])
+    assert chunks == [[*firms[:100], *deals], firms[100:]]
+    assert invoke._core_chunks([]) == []
+    assert invoke._core_chunks(deals) == [deals]
+
+
+def test_a_chunk_that_fails_gives_null_for_its_ids_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = _ids(150)
+    asked: list[int] = []
+
+    def answer(refs: list[str]) -> Any:
+        asked.append(len(refs))
+        if len(asked) == 1:
+            raise DBAPIError("SELECT", {}, Exception("connection lost"))
+        return [_hit("company", r.partition(":")[2], "Firm") for r in refs]
+
+    _stub_crm(monkeypatch, answer)
+    out = _out([("company", rid) for rid in ids])
+    asyncio.run(invoke._core_names(_user("feature:crm"), out))
+    assert asked == [100, 50]
+    assert out.names == {**dict.fromkeys(ids[:100]), **dict.fromkeys(ids[100:], "Firm")}
+
+
+def test_a_timeout_in_a_later_chunk_keeps_the_names_of_the_first(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = _ids(150)
+    asked: list[int] = []
+
+    async def answer(refs: list[str]) -> Any:
+        asked.append(len(refs))
+        if len(asked) == 2:
+            await asyncio.sleep(5)
+        return [_hit("company", r.partition(":")[2], "Firm") for r in refs]
+
+    _stub_crm(monkeypatch, answer)
+    out = _out([("company", rid) for rid in ids], left=0.5)
+    started = time.monotonic()
+    asyncio.run(invoke._core_names(_user("feature:crm"), out))
+    assert time.monotonic() - started < 3 and asked == [100, 50]
+    assert out.names == {**dict.fromkeys(ids[:100], "Firm"), **dict.fromkeys(ids[100:])}
+
+
+#: The CRM rights of a member that the access rule always lets in.
+CRM_RIGHTS = ("feature:crm", "admin:access:manage")
 
 
 # ── The real open reader of the CRM: each gate refuses before any record read ──

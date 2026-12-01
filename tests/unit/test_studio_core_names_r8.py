@@ -21,8 +21,9 @@ not a pass.
 **The world.** Org A holds a company, a contact, a lead and a deal in the CRM,
 and org B holds one company. Owen owns a Studio app in org A. Its object
 ``visit`` has a relation to each CRM kind, and one to ``crm.account``. Record
-``full`` names the four records of org A. Record ``odd`` names the company of
-org B, a missing id and an id that is no UUID.
+``full`` names the four records of org A, and its ``crm.account`` field names a
+second company of org A, so the alias shows its own name. Record ``odd`` names
+the company of org B, a missing id and an id that is no UUID.
 
 **The mutations (R7).** Each was run on 2026-12-01, and each turned a test red.
 
@@ -132,6 +133,8 @@ async def world(ns, monkeypatch):  # noqa: F811
     await _native(p, p.org_a)
     await _native(p, p.org_b)
     company = await _make(p, p.org_a, "/crm/organizations", {"name": f"Bitnib {TAG}"})
+    # The company of the `crm.account` field: its own id, so the alias shows its own name.
+    buyer = await _make(p, p.org_a, "/crm/organizations", {"name": f"Ardent {TAG}"})
     contact = await _make(p, p.org_a, "/crm/contacts", {
         "first_name": "Priya", "last_name": f"Rao {TAG}", "email": f"priya.{TAG}@bitnib.test"})
     lead = await _make(p, p.org_a, "/crm/leads", {
@@ -142,7 +145,7 @@ async def world(ns, monkeypatch):  # noqa: F811
     mid = f"core-{TAG}-{uuid.uuid4().hex[:6]}"
     missing = str(uuid.uuid4())
     w = SimpleNamespace(p=p, a=p.org_a, b=p.org_b, company=company, contact=contact, lead=lead,
-                        deal=deal, company_b=company_b, missing=missing, mid=mid)
+                        deal=deal, buyer=buyer, company_b=company_b, missing=missing, mid=mid)
     async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
         async with tenant_session(w.a) as db:
             # The save of a draft that holds crm.account (check_manifest, A2).
@@ -155,7 +158,7 @@ async def world(ns, monkeypatch):  # noqa: F811
             viewer = Viewer(OWEN)
             full = await objects_store.create_record(db, OWEN, obj.id, {
                 "title": "Full", "company": {"id": company}, "contact": {"id": contact},
-                "lead": {"id": lead}, "deal": {"id": deal}, "buyer": {"id": company}},
+                "lead": {"id": lead}, "deal": {"id": deal}, "buyer": {"id": buyer}},
                 package_id=w.pkg, viewer=viewer)
             # The writer reads no CRM, and the store asks no CRM: an id of org B
             # and a missing id save as any id does.
@@ -216,12 +219,13 @@ async def _calls(w: Any, user: UserContext) -> tuple[tuple[int, Any], tuple[int,
 
 def _titles(w: Any) -> dict[str, str]:
     return {w.company: f"Bitnib {TAG}", w.contact: f"Priya Rao {TAG}",
-            w.lead: f"Sharat Iyer {TAG}", w.deal: f"Neuropeak order {TAG}"}
+            w.lead: f"Sharat Iyer {TAG}", w.deal: f"Neuropeak order {TAG}",
+            w.buyer: f"Ardent {TAG}"}
 
 
 def _nulls(w: Any) -> dict[str, None]:
-    return dict.fromkeys([w.company, w.contact, w.lead, w.deal, w.company_b, w.missing,
-                          "not-a-uuid"])
+    return dict.fromkeys([w.company, w.contact, w.lead, w.deal, w.buyer, w.company_b,
+                          w.missing, "not-a-uuid"])
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
@@ -231,8 +235,9 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 async def test_r8_a_member_with_the_crm_gets_the_four_titles_in_a_get_and_a_list(world) -> None:
     got, listed, seen = await _calls(world, _owner(world, *CRM))
     assert got[0] == 200 and listed[0] == 200, (got, listed)
-    # The get: four kinds, and crm.account names the company again.
+    # The get: four kinds, and the crm.account field names its own company.
     assert got[1]["names"] == _titles(world)
+    assert got[1]["names"][world.buyer] == f"Ardent {TAG}"
     # The list: the same titles, and the same null for an id of org B, a
     # missing id and an id that is no UUID.
     assert listed[1]["names"] == {**_titles(world), world.company_b: None,
@@ -251,6 +256,8 @@ async def test_r8_each_refused_caller_gets_the_same_null_and_reads_no_crm_record
     if case == "no_feature":
         user = _owner(world)
     elif case == "groups":
+        # The teardown of the `ns` fixture deletes the crm_settings rows of
+        # both orgs after each test, so this rule never reaches another test.
         with world.p.admin_engine.begin() as c:
             c.execute(text("UPDATE crm_settings SET access = 'groups', "
                            "access_groups = ARRAY['group:sales'] "
@@ -364,27 +371,57 @@ async def test_r8_a_crm_read_past_the_budget_gives_null_and_the_page_answers_200
 
 
 async def test_r8_run_as_read_carries_no_names(world, monkeypatch) -> None:
-    """A run with no viewer (B6a) passes ``names=False`` to the read, so no
-    core id is collected and no CRM read runs."""
+    """A run with no viewer (B6a) runs through the real ``run_as_read``, with
+    the flag on. Its read passes ``names=False``, so no relation name is read,
+    no core id is collected and no CRM read runs. The install is a stub: the
+    install row, the may-run check and the resolve of the install. The read,
+    the session, the reader slot and the audit row are real."""
+    from gateway.package_host import store as host_store
+
     calls: list[Any] = []
+    named: list[Any] = []
 
     async def spy(self: Any, user: Any, refs: list[str]) -> Any:
         calls.append(refs)
         return []
 
+    real_names = invoke._relation_names
+
+    async def names_spy(*a: Any, **kw: Any) -> Any:
+        named.append(a)
+        return await real_names(*a, **kw)
+
+    install = str(uuid.uuid4())
+    row = host_store.RunAs(install_id=install, app_id=world.pkg, run_as=OWEN, state="active")
+
+    async def read_run_as(db: Any, *, install_id: str) -> Any:
+        return row if install_id == install else None
+
+    async def may_run_as(member: str, org: str) -> bool:
+        return member == OWEN and org == world.a
+
+    async def seen_by(db: Any, *, viewer: str, install_id: str) -> Any:
+        return SimpleNamespace(app_id=world.pkg) if install_id == install else None
+
+    def installed(rows: Any, app_id: str) -> Any:
+        return host_viewer.InstalledApp(id=app_id, version=1, manifest=_manifest(world.mid))
+
     monkeypatch.setattr(sources.Source, "open_refs", spy)
-
-    async def go() -> Any:
-        async with tenant_session(world.a) as db:
-            package = await packages_store.get_package(db, OWEN, world.pkg)
-            out = invoke._Outcome(action="find", core_names=True)
-            await invoke._run_object_list(db, package, invoke.parse_uses("object:visit.list"),
-                                          b"{}", out, Viewer(OWEN), names=False)
-            return out
-
-    out = await _scoped(world, go)
-    assert out.page is not None and out.names is None and out.core_pending is None
-    assert calls == []
+    monkeypatch.setattr(invoke, "_relation_names", names_spy)
+    monkeypatch.setattr(invoke, "package_host_allowed", lambda org: True)
+    monkeypatch.setattr(invoke, "may_run_as", may_run_as)
+    monkeypatch.setattr(invoke.host_store, "read_run_as", read_run_as)
+    monkeypatch.setattr(invoke._resolve, "install_seen_by", seen_by)
+    monkeypatch.setattr(invoke._viewer, "installed", installed)
+    got = await _scoped(world, lambda: invoke.run_as_read(
+        organization_id=world.a, install_id=install, action="find", body={}, run_id="r1"))
+    assert got["ok"] is True and got["outcome"] == "ran", got
+    assert len(got["result"]["records"]) == 2  # non-vacuity: the read ran
+    assert "names" not in got and "names" not in got["result"]
+    assert calls == [] and named == []
+    # The same stub with the door of a member names the records: the spy works.
+    got_door, _, _ = await _calls(world, _owner(world, *CRM))
+    assert set(got_door[1]["names"]) == set(_titles(world)) and named and calls
 
 
 async def test_r8_a_write_of_a_core_id_the_writer_cannot_read_is_a_write_of_a_missing_id(
@@ -407,6 +444,118 @@ async def test_r8_a_write_of_a_core_id_the_writer_cannot_read_is_a_write_of_a_mi
     assert foreign.data["company"] == {"id": world.company_b}
     assert gone.data["company"] == {"id": world.missing}
     assert set(foreign.data) == set(gone.data)
+
+
+_OLD_TO = "crm.organization"
+
+
+def _old_manifest(mid: str, *extra: dict[str, Any], to: str = "crm.company",
+                  purpose: str = "Visits of an old app.") -> dict[str, Any]:
+    fields = [{"key": "title", "type": "text"},
+              {"key": "firm", "type": "relation", "to": to}, *extra]
+    return {"studio": 1, "id": mid, "name": "Old visits", "purpose": purpose,
+            "objects": [{"name": "trip", "fields": fields}],
+            "actions": [{"id": "peek", "uses": "object:trip.get"},
+                        {"id": "find", "uses": "object:trip.list"}]}
+
+
+async def test_r8_a_stored_target_outside_the_list_saves_publishes_and_reads(world) -> None:
+    """Repair round 1, finding 2. Before REL-R4a, A2 took each dotted target.
+    An app that stored ``crm.organization`` must save, publish and read again,
+    and its target gets no CRM read and no name. The same target on a new
+    field, and a changed target, are refused. A draft can drop the field and
+    put it back, because the live version still holds it."""
+    from gateway.studio.packages_store import PackageStoreError
+
+    mid = f"old-{TAG}-{uuid.uuid4().hex[:6]}"
+    url = world.p.app_url.render_as_string(hide_password=False)
+    async with tenant_engine_scope(url):
+        async with tenant_session(world.a) as db:
+            pid = (await packages_store.create_package(db, OWEN, _old_manifest(mid))).id
+        async with tenant_session(world.a) as db:
+            assert await packages_store.publish_version(db, OWEN, pid, "v1", catalog={})
+            assert await objects_store.sync_objects(db, OWEN, package_id=pid,
+                                                    objects=_old_manifest(mid)["objects"])
+    try:
+        # The state of an app that a member stored before REL-R4a. Only the
+        # admin role can write it now, because A2 refuses the target.
+        path = "'{objects,0,fields,1,to}'"
+        with world.p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE studio_object_fields SET spec = jsonb_set(spec, '{to}', "
+                "to_jsonb(CAST(:to AS text))) WHERE key = 'firm' AND object_id IN ("
+                "SELECT id FROM studio_objects WHERE package_id = CAST(:p AS uuid))"),
+                {"to": _OLD_TO, "p": pid})
+            for table, key in (("apps", "id"), ("app_versions", "app_id")):
+                c.execute(text(
+                    f"UPDATE {table} SET manifest = jsonb_set(manifest, {path}, "
+                    f"to_jsonb(CAST(:to AS text))) WHERE {key} = CAST(:p AS uuid)"),
+                    {"to": _OLD_TO, "p": pid})
+
+        async def save(doc: dict[str, Any]) -> Any:
+            async with tenant_session(world.a) as db:
+                return await packages_store.update_manifest(db, OWEN, pid, doc)
+
+        async def go() -> Any:
+            # 1. A save of a changed draft that keeps the old target.
+            assert await save(_old_manifest(mid, to=_OLD_TO, purpose="The trips of the team."))
+            # 2. A publish, and the sync of the objects.
+            async with tenant_session(world.a) as db:
+                version = await packages_store.publish_version(db, OWEN, pid, "v2", catalog={})
+                assert version is not None and version.manifest is not None
+                assert await objects_store.sync_objects(
+                    db, OWEN, package_id=pid, objects=version.manifest["objects"])
+                obj = await objects_store.get_object_by_name(db, "trip", package_id=pid)
+                assert obj is not None and obj.fields[1].to == _OLD_TO
+                rec = await objects_store.create_record(db, OWEN, obj.id, {
+                    "title": "Old", "firm": {"id": world.company}}, package_id=pid,
+                    viewer=Viewer(OWEN))
+                assert rec is not None
+            # 3. The same target on a NEW field, and a changed target.
+            refused: list[list[str]] = []
+            for doc in (_old_manifest(mid, {"key": "other", "type": "relation", "to": _OLD_TO},
+                                      to=_OLD_TO),
+                        _old_manifest(mid, to="crm.widget")):
+                with pytest.raises(PackageStoreError) as exc:
+                    await save(doc)
+                refused.append(exc.value.paths)
+            # 4. The draft drops the field, and the next save puts it back.
+            dropped = _old_manifest(mid, to=_OLD_TO)
+            dropped["objects"][0]["fields"].pop()
+            assert await save(dropped)
+            assert await save(_old_manifest(mid, to=_OLD_TO))
+            return rec.id, refused
+
+        rid, refused = await _scoped(world, go)
+        assert refused == [["$.objects[0].fields[2].to"], ["$.objects[0].fields[1].to"]]
+        # 5. The read: the get answers 200, and the old target gets no name and
+        # no CRM read, with the flag on.
+        seen: list[str] = []
+
+        async def read() -> Any:
+            eng = get_engine().sync_engine
+
+            def _on(conn: Any, cursor: Any, statement: str, *a: Any) -> None:
+                if any(f"FROM {t}" in statement for t in _CRM_TABLES):
+                    seen.append(statement)
+
+            event.listen(eng, "before_cursor_execute", _on)
+            try:
+                return await _door(_owner(world, *CRM), pid, "peek", {"id": rid})
+            finally:
+                event.remove(eng, "before_cursor_execute", _on)
+
+        got = await _scoped(world, read)
+        assert got[0] == 200, got
+        assert got[1]["record"]["data"]["firm"] == {"id": world.company}
+        assert "names" not in got[1] and seen == []
+    finally:
+        with world.p.admin_engine.begin() as c:
+            for sql in ("DELETE FROM app_audit WHERE app_id = CAST(:i AS uuid)",
+                        "DELETE FROM studio_objects WHERE package_id = CAST(:i AS uuid)",
+                        "DELETE FROM app_versions WHERE app_id = CAST(:i AS uuid)",
+                        "DELETE FROM apps WHERE id = CAST(:i AS uuid)"):
+                c.execute(text(sql), {"i": pid})
 
 
 def test_r8_suite_is_async_safe() -> None:

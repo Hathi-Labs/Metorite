@@ -1166,19 +1166,24 @@ def _relation_ids(fields: Any, records: Any, *, core: bool = False,
     is stable: record by record, then field by field. A pair is there once.
     None when no field is one. A lines relation holds no value.
 
-    *objects* is the set of the declared objects of the app. A bare ``task``,
-    ``project`` or ``person`` that it does not hold is a core target
-    (``studio_fields.core_kind_of``), and REL-R4c names it. So it gets no pair
-    here, as each other core target and each dotted target outside the list."""
+    With *core* off (the flag is off), each bare ``to`` gets its pairs, as
+    before REL-R4a. A bare name that is no declared object gets None later,
+    because the door reads no object of that name.
+
+    With *core* on, *objects* (the declared objects of the app) decides a bare
+    name. A bare ``task``, ``project`` or ``person`` that it does not hold is
+    a core target (``studio_fields.core_kind_of``), and REL-R4c names it. So
+    it gets no pair, and its ids are no key of ``names``. A dotted target
+    outside the CRM targets gets no pair with the flag on or off."""
     targets: list[tuple[Any, str]] = []
     for f in fields:
         if f.type != "relation" or f.lines is not None or not isinstance(f.to, str):
             continue
-        kind = core_kind_of(f.to, objects)
-        if kind is None and "." not in f.to:
-            targets.append((f, str(f.to)))
-        elif core and kind in CORE_CRM_TARGETS:
+        kind = core_kind_of(f.to, objects) if core else None
+        if kind in CORE_CRM_TARGETS:
             targets.append((f, str(kind)))
+        elif kind is None and "." not in f.to:
+            targets.append((f, str(f.to)))
     if not targets:
         return None
     found: dict[tuple[str, str], None] = {}
@@ -1293,7 +1298,7 @@ async def _core_names(user: UserContext, out: _Outcome) -> None:
     of a get or a list left in ``out.core_pending``.
 
     The door calls it after its session closes, so the door never holds two
-    pool connections. It asks the open reader of the CRM once
+    pool connections. It asks the open reader of the CRM
     (``retrieval.sources.REGISTRY["crm"].open_refs``), as *user*: the caller, a
     viewer of an install too, and never the author of the app. That reader
     checks ``feature:crm``, the kill switch, the access rule and the scope of
@@ -1301,9 +1306,17 @@ async def _core_names(user: UserContext, out: _Outcome) -> None:
     open. So each such id keeps None, the same None as a missing id, an id of
     another org and an id that is no UUID. A sandbox caller runs no read.
 
-    The read shares the budget of the page (``RELATION_NAMES_BUDGET_S``). A
-    timeout, an ``HTTPException`` and a database error keep None, and the page
-    still answers. A cancel and a ``ProgrammingError`` are not swallowed."""
+    **The chunks.** The CRM reader gives at most :data:`CORE_NAMES_CHUNK` rows
+    of each kind in one call (``records.open_records`` reads one page of each
+    kind). So the door asks in chunks, each with at most that many refs of
+    each kind, one call after the other. Each call opens and closes its own
+    session, so the door holds at most one pool connection at a time.
+
+    The calls share the budget of the page (``RELATION_NAMES_BUDGET_S``). A
+    timeout stops the calls that are left, and their ids keep None. An
+    ``HTTPException`` and a database error keep None for the ids of that one
+    chunk, and the next chunk still runs. The page still answers. A cancel
+    and a ``ProgrammingError`` are not swallowed."""
     pending, names = out.core_pending, out.names
     out.core_pending = None
     if pending is None or names is None or not pending.cells or user.sandbox is not None:
@@ -1315,24 +1328,47 @@ async def _core_names(user: UserContext, out: _Outcome) -> None:
         except (ValueError, TypeError, AttributeError):
             continue  # no UUID: None, and no statement
         asked.setdefault(ref, []).append(rid)
-    left = pending.deadline - time.monotonic()
-    if not asked or left <= 0:
-        return
     from gateway.retrieval.sources import REGISTRY
 
-    try:
-        hits = await asyncio.wait_for(REGISTRY["crm"].open_refs(user, list(asked)), timeout=left)
-    except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
-        _stop_if_cancelled(exc)
-        if isinstance(exc, ProgrammingError):
-            raise  # a fault of the statement itself, never a reason for None
-        _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
-                     timeout=isinstance(exc, TimeoutError))
-        return
-    for hit in hits:
-        for rid in asked.get(f"{hit.kind}:{hit.id}", ()):
-            if names.get(rid) is None:
-                names[rid] = hit.title
+    for chunk in _core_chunks(list(asked)):
+        left = pending.deadline - time.monotonic()
+        if left <= 0:
+            return
+        try:
+            hits = await asyncio.wait_for(REGISTRY["crm"].open_refs(user, chunk), timeout=left)
+        except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
+            _stop_if_cancelled(exc)
+            if isinstance(exc, ProgrammingError):
+                raise  # a fault of the statement itself, never a reason for None
+            _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
+                         timeout=isinstance(exc, TimeoutError), refs=len(chunk))
+            if isinstance(exc, TimeoutError):
+                return  # the budget is spent
+            continue
+        for hit in hits:
+            for rid in asked.get(f"{hit.kind}:{hit.id}", ()):
+                if names.get(rid) is None:
+                    names[rid] = hit.title
+
+
+#: REL-R4a. The most refs of one CRM kind in one call of the CRM reader. It is
+#: the page cap of the CRM lists (``routes/crm/core.MAX_PAGE_SIZE``), because
+#: ``records.open_records`` reads one page of each kind.
+#: ``test_studio_core_names.py`` holds the two equal.
+CORE_NAMES_CHUNK = 100
+
+
+def _core_chunks(refs: list[str]) -> list[list[str]]:
+    """REL-R4a. *refs* (``<kind>:<id>``) in chunks with at most
+    :data:`CORE_NAMES_CHUNK` refs of each kind. The order of the refs of one
+    kind stays. A page with fewer refs of each kind gives one chunk."""
+    by_kind: dict[str, list[str]] = {}
+    for ref in refs:
+        by_kind.setdefault(ref.partition(":")[0], []).append(ref)
+    rounds = max((len(v) for v in by_kind.values()), default=0)
+    return [[r for v in by_kind.values()
+             for r in v[i * CORE_NAMES_CHUNK:(i + 1) * CORE_NAMES_CHUNK]]
+            for i in range((rounds + CORE_NAMES_CHUNK - 1) // CORE_NAMES_CHUNK)]
 
 
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,

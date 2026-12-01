@@ -121,6 +121,7 @@ from acb_common.studio_manifest import (
     STUDIO_VERSION,
     Manifest,
     ManifestError,
+    held_targets,
     manifest_hash,
     parse_uses,
     runtime_kind,
@@ -3772,12 +3773,16 @@ def _encodes(text: str) -> bool:
 
 
 def _structure_problem(manifest: dict[str, Any],
-                       catalog: dict[str, str] | None = None) -> dict[str, Any] | None:
+                       catalog: dict[str, str] | None = None, *,
+                       stored: Any = None) -> dict[str, Any] | None:
     """The 422 of an A5 route for the checks of A2, or None. The routes run
     ``validate_manifest`` with no catalog on a save, and with the catalog of
-    ``catalog_rows`` on a publish."""
-    errors = validate_manifest(manifest, catalog=catalog) if catalog is not None else (
-        validate_manifest(manifest))
+    ``catalog_rows`` on a publish. *stored* is the stored draft: A2 takes
+    each held target that it holds at the same field (REL-R4a). The store
+    also reads the live version at a save, so the store stays the gate."""
+    held = held_targets(stored)
+    errors = validate_manifest(manifest, catalog=catalog, held=held) if catalog is not None else (
+        validate_manifest(manifest, held=held))
     return _route_422(_errors(errors)) if errors else None
 
 
@@ -3981,7 +3986,7 @@ async def _save_draft(pid: str, doc: dict[str, Any], based_on: str) -> dict[str,
     if based_on != digest:
         return _refusal(_PKG_STALE, package_id=pid)
     if await _must_ask():
-        problem = _structure_problem(doc)
+        problem = _structure_problem(doc, stored=stored)
         if problem:
             return problem
         rows = _package_rows(doc, manifest_hash(doc), [("package", f"Package: {pid}")])
@@ -4201,7 +4206,7 @@ async def _held_publish(
     if problem:
         return problem
     classes = _skill_classes(await _read_catalog())  # ``catalog_rows``: no package row
-    problem = _structure_problem(stored, classes)
+    problem = _structure_problem(stored, classes, stored=stored)
     if problem:
         return problem
     live = _package_of(current).get("live_version")

@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -56,6 +56,7 @@ from acb_common.studio_fields import (
     FieldError,
     FieldSpec,
     lines_problem,
+    off_list_target,
     parse_field_spec,
     validate_field_spec,
 )
@@ -1198,9 +1199,11 @@ def _check_nav(m: Manifest, out: list[ManifestError]) -> None:
         out.append(_err("$.nav", f"A rail shows at most {MAX_NAV_COUNTS} counts."))
 
 
-def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[ManifestError]) -> None:
+def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[ManifestError],
+                   held: Collection[tuple[str, str, str]] = ()) -> None:
     """The field rules are `studio_fields.validate_field_spec`, the one check
-    that the object store runs too. This adds the JSON path and the caps."""
+    that the object store runs too. This adds the JSON path and the caps.
+    *held* is as for :func:`validate_manifest` (REL-R4a)."""
     if len(m.objects) > MAX_OBJECTS_PER_PACKAGE:
         out.append(_err("$.objects", f"A package holds at most {MAX_OBJECTS_PER_PACKAGE} objects."))
     # An org holds this many hot fields in all, so a package with more installs nowhere.
@@ -1215,7 +1218,8 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
         if sum(f.hot for f in o.fields) > MAX_HOT_PER_OBJECT:
             out.append(_err(base, f"An object holds at most {MAX_HOT_PER_OBJECT} hot fields."))
         for fi, f in enumerate(o.fields):
-            for problem in validate_field_spec(f.model_dump(), objects=objects):
+            kept = f.to if (o.name, f.key, f.to) in held else None
+            for problem in validate_field_spec(f.model_dump(), objects=objects, held=kept):
                 tail = "" if problem.got is None else _got(problem.got)
                 out.append(_err(f"{base}[{fi}].{problem.path}", problem.message + tail))
             if is_secret_field_key(f.key):
@@ -1575,7 +1579,8 @@ def _check_connections(m: Manifest, out: list[ManifestError]) -> None:
     _dupes(names, "$.connections", "connection", out)
 
 
-def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[ManifestError]:
+def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
+                     held: Collection[tuple[str, str, str]] = ()) -> list[ManifestError]:
     out: list[ManifestError] = []
     objects = {o.name: {f.key for f in o.fields} for o in m.objects}
     action_ids = {a.id for a in m.actions}
@@ -1585,7 +1590,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[Man
     _dupes([a.id for a in m.actions], "$.actions", "action id", out)
     _dupes([v.id for v in m.views], "$.views", "view id", out)
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
-    _check_objects(m, objects, out)
+    _check_objects(m, objects, out, held)
     _check_writers(m, out)
     for ai, a in enumerate(m.actions):
         bad = _check_uses(a, f"$.actions[{ai}].uses", objects, catalog)
@@ -1609,12 +1614,19 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[Man
     return out
 
 
-def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None) -> list[ManifestError]:
+def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None,
+                      held: Collection[tuple[str, str, str]] = ()) -> list[ManifestError]:
     """Return every refusal for ``doc``. An empty list means the manifest is valid.
 
     ``catalog`` maps an action id to its class letter. With ``None``, the
     unknown-action and class X checks do not run. An ``object:`` action is
     checked against the manifest's own objects and is never looked up.
+
+    ``held`` (REL-R4a) holds the ``(object, field key, to)`` triples of the
+    stored app whose ``to`` is outside the closed list of targets
+    (:func:`held_targets`). A field with the same triple passes the target
+    check. A new field or a changed ``to`` gets the refusal. With no
+    ``held``, each such target is refused. The caller reads the stored app.
     """
     if not isinstance(doc, dict):
         return [_err("$", "A manifest is a JSON object.")]
@@ -1629,7 +1641,7 @@ def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None) -> 
     except ValidationError as exc:
         errors = scanned + _structure_errors(exc, skip)
     else:
-        errors = scanned + _semantic_errors(model, catalog)
+        errors = scanned + _semantic_errors(model, catalog, held)
     seen: set[tuple[str, str]] = set()
     unique: list[ManifestError] = []
     for e in errors:
@@ -1637,6 +1649,27 @@ def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None) -> 
             seen.add((e.path, e.message))
             unique.append(e)
     return sorted(unique, key=lambda e: e.path)
+
+
+def held_targets(doc: Any) -> frozenset[tuple[str, str, str]]:
+    """REL-R4a. The ``(object, field key, to)`` triples of the relation fields
+    of *doc* whose ``to`` is outside the closed list of targets
+    (``studio_fields.off_list_target``). A2 took such a target before REL-R4a.
+    The store and the chat tools give the triples of the STORED app to
+    :func:`validate_manifest` as ``held``. Pure, and it never raises: a part
+    of *doc* with the wrong shape gives no triple."""
+    found: set[tuple[str, str, str]] = set()
+    objects = doc.get("objects") if isinstance(doc, Mapping) else None
+    for o in objects if isinstance(objects, list) else ():
+        name = o.get("name") if isinstance(o, Mapping) else None
+        fields = o.get("fields") if isinstance(o, Mapping) else None
+        if not isinstance(name, str) or not isinstance(fields, list):
+            continue
+        for f in fields:
+            if (isinstance(f, Mapping) and f.get("type") == "relation"
+                    and isinstance(f.get("key"), str) and off_list_target(f.get("to"))):
+                found.add((name, f["key"], f["to"]))
+    return frozenset(found)
 
 
 def _canonical(value: Any) -> Any:

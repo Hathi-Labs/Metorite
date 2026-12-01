@@ -91,8 +91,9 @@ HOT_TYPES: tuple[str, ...] = (
 
 #: A field key and an object name: lower-case, a letter first, at most 48.
 NAME_PATTERN = r"[a-z][a-z0-9_]{0,47}"
-#: A relation to an object of another app: ``<app>.<object>``. Since REL-R4a only
-#: a target of :data:`CORE_RELATION_TARGETS` (or an alias) of this shape passes.
+#: A relation to an object of another app: ``<app>.<object>``. Since REL-R4a a
+#: target of this shape passes A2 only when it is a core target, an alias, an
+#: object of a system package, or a held target (see :func:`off_list_target`).
 RELATION_TO_PATTERN = rf"{APP_ID_PATTERN}\.{NAME_PATTERN}"
 
 #: REL-R4a (``ai_studio.md`` §3.1, owner answer of 2026-11-15 on task 3385). The
@@ -408,7 +409,7 @@ def _check_options(kind: str, options: Any, out: list[SpecProblem]) -> None:
 
 
 def _check_to(kind: str, to: Any, objects: Collection[str] | None,
-              out: list[SpecProblem]) -> None:
+              out: list[SpecProblem], held: str | None = None) -> None:
     if kind != "relation":
         if to is not None:
             out.append(SpecProblem("to", "Only a relation field takes `to`."))
@@ -422,10 +423,29 @@ def _check_to(kind: str, to: Any, objects: Collection[str] | None,
     bare = _NAME_RE.fullmatch(to) is not None and (objects is None or to in objects)
     if bare or core_kind_of(to) is not None or to in SYSTEM_OBJECT_TARGETS:
         return
+    if held is not None and to == held and off_list_target(to):
+        return  # REL-R4a: the stored field holds this target from before the closed list
     # REL-R4a: the list of core targets is closed. Each other dotted target is
     # refused, but an object of a system package (OPM-1) passes.
-    out.append(SpecProblem(
-        "to", f"Not a declared object or a core target ({', '.join(CORE_RELATION_TARGETS)}).", to))
+    out.append(SpecProblem("to", TARGET_REFUSED, to))
+
+
+#: The A2 refusal of a relation target (REL-R4a). It names each target that A2 takes.
+TARGET_REFUSED = (
+    "Not a declared object or a core target ("
+    + ", ".join((*CORE_RELATION_TARGETS, *CORE_TARGET_ALIASES, *SYSTEM_OBJECT_TARGETS))
+    + ").")
+
+
+def off_list_target(to: Any) -> bool:
+    """REL-R4a. True when *to* has the ``<app>.<object>`` shape and A2 takes it
+    for no other reason: no core target, no alias and no object of a system
+    package. Before REL-R4a, A2 took each such target. A stored app can still
+    hold one, so A2 takes it again at the same field when the caller says that
+    the stored app holds it (the *held* argument of :func:`validate_field_spec`).
+    Pure: it reads no store."""
+    return (isinstance(to, str) and _RELATION_TO_RE.fullmatch(to) is not None
+            and core_kind_of(to) is None and to not in SYSTEM_OBJECT_TARGETS)
 
 
 def core_kind_of(to: Any, objects: Collection[str] | None = None) -> str | None:
@@ -692,13 +712,20 @@ def check_can_be_hot(field: FieldSpec) -> None:
 
 
 def validate_field_spec(spec: Mapping[str, Any], *,
-                        objects: Collection[str] | None = None) -> list[SpecProblem]:
+                        objects: Collection[str] | None = None,
+                        held: str | None = None) -> list[SpecProblem]:
     """Every problem of one field spec. An empty list means the spec is valid.
 
     *objects* is the set of object names that a bare ``to`` may name. With
     None, a bare name passes on its shape alone. A core target of
-    :data:`CORE_RELATION_TARGETS` and an alias of :data:`CORE_TARGET_ALIASES`
-    always pass, and each other dotted ``to`` is refused (REL-R4a).
+    :data:`CORE_RELATION_TARGETS`, an alias of :data:`CORE_TARGET_ALIASES` and
+    an object of :data:`SYSTEM_OBJECT_TARGETS` always pass. Each other dotted
+    ``to`` is refused (REL-R4a).
+
+    *held* is the ``to`` that the stored app holds at the same field, or None.
+    A ``to`` equal to it passes when :func:`off_list_target` holds for it. So
+    an app that was stored before the closed list can be saved and published
+    again, and a new field or a changed ``to`` still gets the refusal.
     """
     out: list[SpecProblem] = []
     if not isinstance(spec, Mapping):
@@ -718,7 +745,7 @@ def validate_field_spec(spec: Mapping[str, Any], *,
                               or not storable_text(label)):
         out.append(SpecProblem("label", f"A label is text of at most {MAX_LABEL_CHARS} characters."))
     _check_options(kind, spec.get("options"), out)
-    _check_to(kind, spec.get("to"), objects, out)
+    _check_to(kind, spec.get("to"), objects, out, held)
     _check_extras(kind, spec, out)
     _check_flags(kind, spec, out)
     _check_lines(kind, spec, out)
@@ -731,10 +758,11 @@ def _safe_key(key: Any) -> str:
 
 
 def parse_field_spec(spec: Mapping[str, Any], *,
-                     objects: Collection[str] | None = None) -> FieldSpec:
+                     objects: Collection[str] | None = None,
+                     held: str | None = None) -> FieldSpec:
     """One field spec as a :class:`FieldSpec`. Raises :class:`FieldError` on the
-    first problem of :func:`validate_field_spec`."""
-    problems = validate_field_spec(spec, objects=objects)
+    first problem of :func:`validate_field_spec`. *held* is as there."""
+    problems = validate_field_spec(spec, objects=objects, held=held)
     if problems:
         key = _safe_key(spec.get("key") if isinstance(spec, Mapping) else None)
         p = problems[0]
