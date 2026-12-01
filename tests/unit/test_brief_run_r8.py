@@ -623,8 +623,8 @@ def test_r8_a_card_with_an_unknown_prefix_is_skipped(world) -> None:
     assert ana.state == "ready"
     got = _claims(world, str(ana.id))
     assert "nobody" not in {c.source_app for c in got} and len(got) == 2
-    # The lead counts every item of the feed, and the skip hides none.
-    assert ana.lead.endswith("3 things need you.")
+    # BR-4f: the lead counts the line claims, so the skipped card is not in it.
+    assert ana.lead.endswith("2 things need you.")
 
 
 @pytest.mark.parametrize("ledger", ["off", "on"])

@@ -459,7 +459,8 @@ def test_the_debt_of_notes_matches_the_ceiling() -> None:
     notes = [k for k in cp.DEBT if "/api/notes" in k]
     # Task 4271 paid eight reads (to 33), and task 4345 paid seven meeting writes (to 26).
     # Task 4645 paid the create, the delete, the approve and the reject (to 22).
-    assert len(notes) == cp.DEBT_CEILING["notes"] == 22
+    # Task 4727 paid the question about one meeting (to 21).
+    assert len(notes) == cp.DEBT_CEILING["notes"] == 21
     assert sum(k.startswith("GET ") for k in notes) == 5
 
 
