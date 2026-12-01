@@ -61,10 +61,10 @@ const DISPATCH_TOGGLES: {
   },
   {
     key: "auto_dispatch_emails",
-    label: "Send committed emails automatically",
+    label: "Draft committed emails automatically",
     help:
-      "Only when the recipient is clearly one of the attendees — otherwise a " +
-      "draft is left in your mailbox instead. Nothing is ever guessed.",
+      "A draft is left in your mailbox for you to check and send. Nothing is " +
+      "sent automatically.",
   },
   {
     key: "auto_dispatch_docs",

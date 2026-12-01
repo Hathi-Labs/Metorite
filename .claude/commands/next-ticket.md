@@ -359,7 +359,7 @@ PREVIEW:  APPROVED | AWAITING-OWNER | skipped (nothing to see) — <the URL>
 VERIFY:   PASS | FAIL — <the decisive evidence>
 TIER:     HIGH | STANDARD | LOW — <one line why>
 REVIEW:   APPROVE | n findings | skipped (LOW)
-GATE:     pr-check PASS + premerge PASS | bot DONE at <sha> (handed over) | local-staging PASS (migration or build path) | FAIL at <step>
+GATE:     pr-check PASS + premerge PASS | bot DONE at <sha> (handed over) | local-staging PASS (migration or build path, from LD-9) | FAIL at <step>
 PR:       <url, or why none>
 BOARD:    <the task's status and run state (finished | awaiting | released), and the WS row>
 OWNER NEEDS TO: <gated actions, or "nothing">

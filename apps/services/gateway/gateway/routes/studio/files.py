@@ -35,6 +35,15 @@ It runs no SQL. ``studio/files_store.read_file`` reads the bytes.
    they fail here.
 8. ``files_store.read_file``, bound to the package, the object, the record,
    the field and the file.
+9. D13c round 2 (P0). A viewer reads a file only when the installed version
+   is the live version of the package (``resolve.live_version``), and only a
+   file made at or after the publish of that version. A render (D13c) builds
+   its PDF from the live version with each key that some reader may not see
+   left out. A later publish can add a hide or a field, so an older file can
+   hold a value that the access of now hides. The owner reads each file. The
+   render is the one writer of a file today. An upload (FO-10, FO-67) must
+   decide again whether this rule binds its files. Fence:
+   ``test_studio_document_render_r8.py``.
 
 **EVERY other failure is 404, with one body.** Another org, no row access, an
 uninstalled or paused install, a deleted record, a hidden key and a bad id
@@ -63,6 +72,7 @@ from acb_common.studio_manifest import parse_uses
 from fastapi import Depends, HTTPException
 from fastapi.responses import Response
 from gateway.db import tenant_session as _tenant_session
+from gateway.package_host import resolve as _resolve
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import (
@@ -185,6 +195,12 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
     obj = await objects_store.get_object_by_name(db, object_name, package_id=pid)
     if obj is None:
         return None
+    live = None
+    if is_viewer:
+        # D13c round 2 (P0): a viewer reads a file only at the live version.
+        live = await _resolve.live_version(db, app_id=pid)
+        if live is None or live.version != package.version:
+            return None
     try:
         rec = await objects_store.get_record(db, obj.id, rid, package_id=pid,
                                              viewer=Viewer(user.email))
@@ -204,9 +220,14 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
     for key, kind in types.items():
         if kind == "file" and key in rec.data and _holds_file(rec.data[key], fid):
             try:
-                return await files_store.read_file(
+                found = await files_store.read_file(
                     db, package_id=pid, object_id=obj.id, record_id=rid,
                     field_key=key, file_id=fid)
             except files_store.FileStoreError:
                 return None
+            # D13c round 2 (P0): a file made before the live publish may hold a
+            # value that the access of now hides, so a viewer gets none.
+            if found is not None and live is not None and found.created_at < live.published_at:
+                return None
+            return found
     return None

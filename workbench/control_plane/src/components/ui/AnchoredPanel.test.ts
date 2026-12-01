@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { panelBox, panelStyle } from "./AnchoredPanel";
+import { panelBox, panelFit, panelStyle } from "./AnchoredPanel";
 
 const rect = { left: 100, right: 180, top: 40, bottom: 70, width: 80 };
 const viewport = { width: 1440, height: 900 };
@@ -110,6 +110,65 @@ describe("panelBox / panelStyle", () => {
       expect(src).toMatch(/hasAttribute\("data-phone-nav"\)/);
       expect(src).toMatch(/querySelector\("\[data-phone-nav-bar\]"\)/);
       expect(src).toMatch(/floor: phoneBarTop\(\) \?\? undefined/);
+    });
+  });
+
+  // Task 4735 (SF-7a repair 1). At 390 px the repository picker ran off the
+  // screen: a long name was cut at the window edge, and the hint of each row
+  // was past it. The panel set a min width and no max width.
+  describe("inside the window, left and right (task 4735)", () => {
+    const phone = 390;
+
+    it("leaves a panel that fits alone, so a short dropdown does not change", () => {
+      expect(panelFit({ left: 30, right: 200, width: 170 }, phone)).toBeNull();
+      // A panel that touches an edge is still inside the window.
+      expect(panelFit({ left: 0, right: 390, width: 390 }, phone)).toBeNull();
+      const box = panelBox(rect, viewport, 256);
+      expect(panelStyle(box, "start", 256, null)).toEqual(panelStyle(box, "start", 256));
+      expect(panelStyle(box, "start", 256)).not.toHaveProperty("maxWidth");
+    });
+
+    it("pins a panel that runs off the right edge to that edge, 8px clear", () => {
+      const fit = panelFit({ left: 30, right: 620, width: 590 }, phone);
+      expect(fit).toEqual({ pin: "right", maxWidth: 390 - 16 });
+      const anchor = { left: 30, right: 360, top: 40, bottom: 70, width: 330 };
+      const style = panelStyle(panelBox(anchor, { width: phone, height: 844 }, 256), "start", 256, fit);
+      expect(style.right).toBe(8);
+      expect(style).not.toHaveProperty("left");
+      expect(style.maxWidth).toBe(374);
+      expect(style.minWidth).toBe(330);
+    });
+
+    it("pins a panel that runs off the left edge to that edge", () => {
+      const fit = panelFit({ left: -120, right: 200, width: 320 }, phone);
+      expect(fit).toEqual({ pin: "left", maxWidth: 320 });
+      const style = panelStyle(panelBox(rect, { width: phone, height: 844 }, 256), "end", 256, fit);
+      expect(style.left).toBe(8);
+      expect(style).not.toHaveProperty("right");
+    });
+
+    it("keeps a narrow panel's own width, so a caller's max width still holds", () => {
+      // A 288px menu near the right edge moves left, and it does not grow.
+      expect(panelFit({ left: 200, right: 488, width: 288 }, phone)).toEqual({
+        pin: "right",
+        maxWidth: 288,
+      });
+    });
+
+    it("never lets the trigger's width push the panel past the window", () => {
+      // A trigger wider than the window's room: the min width gives way.
+      const wide = { left: 20, right: 520, top: 40, bottom: 70, width: 500 };
+      const box = panelBox(wide, { width: phone, height: 844 }, 256);
+      const fit = panelFit({ left: 20, right: 520, width: 500 }, phone);
+      const style = panelStyle(box, "start", 256, fit);
+      expect(style.minWidth).toBe(374);
+      expect(style.maxWidth).toBe(374);
+    });
+
+    it("the component measures the panel before paint, and re-checks a stale fit", () => {
+      const src = readFileSync(resolve(__dirname, "AnchoredPanel.tsx"), "utf-8");
+      expect(src).toMatch(/useLayoutEffect\(\(\) => \{\s*\/\/ Task 4735/);
+      expect(src).toMatch(/panelFit\(node\.getBoundingClientRect\(\), window\.innerWidth\)/);
     });
   });
 
