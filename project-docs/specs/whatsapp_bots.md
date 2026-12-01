@@ -1,6 +1,12 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with four slices built dark behind `WHATSAPP_BOTS_ORGS` and no other slice built. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 574) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3).** Verified against code on 2026-12-01 at `origin/main` `9493ed4fb`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). Three slices are on `main`, dark behind `WHATSAPP_BOTS_ORGS`.**
+
+**On `main`.** WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number.
+
+**Not on `main`.** WB-5a (task 2656, migration 574) is built on PR 3330, not merged. It adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp`. Part 1 of WB-5b (task 2656, migration 576), the consumer, is built dark on its branch, not merged. The acts of part 2 are not built (§14.3).
+
+**The verify stamp.** The verifier checked WB-1a to WB-1c against code on 2026-12-01 at `origin/main` `9493ed4fb`. Nobody checked WB-5a and WB-5b part 1 on `main` yet, only on their branches.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -212,7 +218,7 @@ New nullable columns on `wa_chats` for an org account:
 | `conversation_state` | `NULL` (the bot answers), `pending` (waits for a person), `open` (a person holds it), `resolved` | WB-5 |
 | `handover_task_id` | The task of the hand-over (§9.2) | WB-5 |
 | `state_version` | A counter for two staff who act at once (§7.4 E5) | WB-5 |
-| `conversation_state_at` | The time of the last change of the state. A hand-over writes the Meta time of its message. Take, hand back and resolve write `now()`. A message at or before this time on a `resolved` or `NULL` thread is late (§9.2) | WB-5 |
+| `conversation_state_at` | The time of the last change of the state. A hand-over writes the Meta time of its message. Take, hand back and resolve write `now()`. A message before the whole second of this time, on a `resolved` or `NULL` thread, is late (§14.3 WB-5b, the late rule) | WB-5 |
 | `staff_echo_at` | The time of the last staff reply from the phone app. The thread draws its marker line from it | FO-37 |
 | `paused_reason` | For example `staff_echo`, `stop`, `emergency`, `outsider` | FO-37 |
 | `owning_purpose` | The one purpose that owns the thread now | FO-72 |
@@ -380,7 +386,7 @@ Meta -> POST /whatsapp/webhook -> HMAC -> split by number
 3. A member of the purpose team takes the task. The thread is `open`.
 4. Staff reply from the console, inside the window, or with a template.
 5. "Hand back" sets the thread to bot, and the bot resumes. At Rung 2 no bot exists, so hand back sets the state `NULL`. "Resolve" sets `resolved`.
-6. A new message after `resolved` or a hand back goes through the router again. At Rung 2 no router exists, so a newer message opens a new hand-over with a new task and one new reply. A late message (§6.3 `conversation_state_at`) opens nothing.
+6. A new message after `resolved` or a hand back goes through the router again. At Rung 2 no router exists. So a newer message opens a new hand-over, with a new task and one new reply. A late message (§6.3 `conversation_state_at`) opens nothing. When the old task still loads, the late message adds one comment to it (§14.3 WB-5b).
 
 ### 9.3 A scheduled meeting
 
@@ -562,8 +568,8 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-1b | 2 | ✅ Built dark. Account events: the resolver by account id, the verified org connect under a global advisory lock, the state order by event time, `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` | WB-1a | AGENT-SAFE. OWNER-GATE: the test number connect | 4634 |
 | WB-1c | 2 | ✅ Built dark. The send function: the closed window, the dead number, the template state, the early status and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
 | WB-1d | 2 | Media: the fetch inside 5 minutes, the Files seam, the plan cap and the voice transcript | WB-1a | AGENT-SAFE | 4636 |
-| WB-5a | 2 | The hand-over setting: the migration, `GET` and `PUT /whatsapp/org/handover`, and `whatsapp` in `SERVER_INTAKE_SOURCES` | WB-1a | AGENT-SAFE | 2656 |
-| WB-5b | 2 | The hand-over: the consumer sweep, one task in a named project, the fixed reply, the caps, and take, hand back and resolve through dark routes | WB-5a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
+| WB-5a | 2 | Built dark on PR 3330, not merged. The hand-over setting: the migration, `GET` and `PUT /whatsapp/org/handover`, and `whatsapp` in `SERVER_INTAKE_SOURCES` | WB-1a | AGENT-SAFE | 2656 |
+| WB-5b | 2 | Part 1 (the consumer, migration 576) built dark on its branch, not merged. Part 2 (the acts) not built. The hand-over: the consumer sweep, one task in a named project, the fixed reply, the caps, and take, hand back and resolve through dark routes | WB-5a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
 | O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
 | WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
@@ -802,7 +808,15 @@ Fences (R7):
 
 - `tests/unit/test_wa_handover_setting_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the two routes, each refusal, the audit event, the 422 of the source `whatsapp`, and org B that cannot read or write the setting of org A. It also holds the columns, the CHECK, the same-org guard of the task key and the cascade of a task delete, and org B that cannot read or move a thread of org A.
 
-**WB-5b. The consumer, the fixed reply and the acts.** Files: `routes/whatsapp/org_handover.py` (the consumer and the acts), `org_events.py` (the ledger writes), `main.py` (the sweep start and stop), and the caller list of `tests/unit/test_wa_send_function.py`. WB-5b adds `routes/projects/intake.py` to this list only if it changes that file.
+**WB-5b. The consumer, the fixed reply and the acts.** These files change:
+
+- `routes/whatsapp/org_handover.py` gets the consumer and the acts. `org_events.py` gets the ledger writes.
+- `main.py` gets the sweep start and stop. A migration (expand) adds the partial index of `pm_intake` below.
+- The caller list of `tests/unit/test_wa_send_function.py` gets the consumer. WB-5b adds `routes/projects/intake.py` to this list only if it changes that file.
+
+**Two pull requests.** Part 1 builds the consumer: the sweep, the rules, the claim, the send, the caps, the poison row and the migration. Part 1 is built dark (task 2656, migration 576).
+
+Part 2 builds the three acts (take, hand back and resolve) and their routes. Until part 2 merges, no code changes the state of a thread after a hand-over.
 
 **The one ledger writer.** `org_events.py` stays the one writer of `wa_event`. It holds each function that changes a ledger row: the claim, the end of a row, and the end of a stale row. `org_handover.py` calls those functions and holds no SQL on `wa_event`. So the rule in `apps/services/gateway/AGENTS.md`, the header of migration 562 and the docstring of `org_events.py` stay true. WB-5b updates that docstring to name the consumer as a caller.
 
@@ -816,15 +830,21 @@ Fences (R7):
 - It holds no transaction across the send. It completes on a pool of one connection.
 - The setting comes from the bound async session of the consumer. The consumer never calls `acb_common.org_settings.load_org_setting`, because that opens a sync connection and hides a fault.
 
+**The poison row.** A row whose transaction raises stays `received`, and each pass reads the 20 oldest rows. So 20 such rows would block each newer message of the org.
+
+- On an exception, the consumer adds 1 to `wa_event.tries` of the row, in a new short transaction. The UPDATE matches only a row in `received`.
+- On the third try, the same UPDATE ends the row `failed` with `error_code` `consumer_error`. Nothing is sent for it.
+- `org_events.py` holds that function. The pass goes on with the next row, and an exception of one org does not stop the other orgs.
+
 **The order of the checks.** For each row, in one short transaction, the consumer takes the chat row `FOR UPDATE`. So twenty messages on one thread wait in turn. Then it applies the first rule that matches:
 
 | # | The fact | The end of the ledger row | Task, comment, reply |
 |---|---|---|---|
 | 1 | `received_at` is older than 24 hours, for example after a flag comes back on | `ignored`, `too_old` | none |
-| 2 | `wa_chats.kind` is `group` | `ignored`, `group` | none, and no hand-over |
-| 3 | The state is `pending` or `open`, and the task has fewer than 50 WhatsApp comments | `done` | one comment, no reply |
-| 4 | The state is `pending` or `open`, and the task holds 50 WhatsApp comments | `ignored`, `comment_cap` | none |
-| 5 | The message is late (the late rule below) | `ignored`, `late` | none |
+| 2 | `wa_chats.kind` is not `dm` | `ignored`, `not_dm` | none, and no hand-over |
+| 3 | The state is `pending` or `open`, the task is live, and it has fewer than 50 WhatsApp comments | `done` | one comment, no reply |
+| 4 | The state is `pending` or `open`, the task is live, and it holds 50 WhatsApp comments | `ignored`, `comment_cap` | none |
+| 5 | The message is late (the late rule below) | `done`, `late` with a comment when the task loads and has fewer than 50 WhatsApp comments. Else `ignored`, `comment_cap` or `late` | at most one comment, no reply |
 | 6 | No setting, or no project id in it | `ignored`, `no_setting` | none |
 | 7 | `github_issues.intake_refusal` gives a word for the project now | `ignored`, `project_<word>`, such as `project_archived` | none |
 | 8 | The number made 200 captures in 24 hours (the daily cap) | `ignored`, `daily_cap` | none |
@@ -833,19 +853,43 @@ Fences (R7):
 
 Rule 7 checks the project again at capture time, because the PUT checked it in the past. Rules 3 and 4 apply to a message of any Meta time.
 
-**A lost hand-over task.** A task delete clears `handover_task_id` through `ON DELETE SET NULL`, and the state stays `pending` or `open`. The single delete (`routes/projects/tasks.py`), the bulk delete (`bulk.py`) and the import discard all do this. Without a rule, the thread is stuck.
+**Rules 3 and 4 under a race.** Two sweeps can read one ledger row. In the transaction of rules 3 and 4, the conditional UPDATE of the ledger row from `received` is the first write. The comment follows only when that UPDATE matched a row. Else the transaction writes nothing and ends. The same holds for the late comment of rule 5.
 
-- The consumer reads a thread in `pending` or `open` with a NULL `handover_task_id` as a thread with the state NULL. Rules 3 and 4 do not match it.
+**The comment.** The one writer is `record_activity` of `routes/projects/core.py`, with the type `comment`, `created_by` `system:whatsapp` and `automation=True`.
+
+- Never `add_comment` of `routes/projects/activities.py`. It reads each `@mention` and notifies the members. So an outside contact could ping any member.
+- The count of rule 4 reads the `pm_activities` rows of the task with the type `comment` and `created_by` `system:whatsapp`.
+- The description and the comment hold no `sender.name`. The contact writes that name. A later slice that shows it puts it inside the fenced block.
+- `record_activity` and `capture_task_in` notify nobody. They parse no mention and no `#N` or link from the text. Only the routes call `text_links.link_from_text` and the mention pass, and the consumer calls no route.
+
+**The event.** At Rung 2 the consumer emits NOTHING on the bus, also no `pm.intake.captured`. An outside contact must not start an org workflow. A test proves it.
+
+FO-72 or WB-46 may change this rule, for example to an event that holds ids only.
+
+**A task that is live, and a task that loads.** The consumer follows `merged_into_task_id` one hop first (the merged task, below).
+
+- A task **loads** when its row exists after the hop, and its project is neither archived nor sealed. `github_issues` writes nothing into such a project either (D63).
+- A task is **live** when it loads, `archived_at` is NULL, and the category of its status is not `done` or `cancelled` (`core.CLOSING_CATEGORIES`). The columns are `pm_tasks.archived_at` and `pm_task_statuses.category`.
+
+**A lost hand-over task.** A thread in `pending` or `open` whose task is not live is lost. These make a lost task:
+
+- A task delete clears `handover_task_id` through `ON DELETE SET NULL`, and the state stays `pending` or `open`. The single delete (`routes/projects/tasks.py`), the bulk delete (`bulk.py`) and the import discard all do this.
+- An archive of the task, or a move to a status of the category `done` or `cancelled`.
+- A merged stub whose target a delete removed. Then `merged_into_task_id` of the stub is NULL, and the stub is archived.
+
+Without a rule, the thread is stuck. So:
+
+- The consumer reads a lost thread as a thread with the state NULL. Rules 3 and 4 do not match it.
 - So the next message opens a new hand-over, with a new task and one new reply. The daily cap counts it.
-- `conversation_state_at` keeps the late rule. A message at or before it is late and ends `ignored`.
+- `conversation_state_at` keeps the late rule. A late message gets the comment of rule 5 when the old task loads, and else it ends `ignored` with `late`.
 - The claim writes `pending`, the new `handover_task_id`, `conversation_state_at` and `state_version` plus 1, as for a NULL state.
 
 **A merged hand-over task.** `merge.py` keeps the source task as an archived stub with `merged_into_task_id`. `_MOVE` does not move `wa_chats`, so `handover_task_id` stays on the stub.
 
-- The consumer follows `merged_into_task_id` one hop. Merge never makes a chain, so one hop reaches the live task.
-- In the transaction of rules 3 and 4, the consumer writes the target id into `handover_task_id`. It does not change the state or `state_version`. The comment and the count of rule 4 use the target.
+- The consumer follows `merged_into_task_id` one hop. Merge never makes a chain, so one hop reaches the live task. A target that is itself a stub reads as a lost task.
+- In the transaction of a comment, the consumer writes the target id into `handover_task_id`. It does not change the state or `state_version`. The comment and the count of rule 4 use the target.
 - Each act also follows the one hop before `load_visible_task`.
-- When a delete removes the target of a stub, `merged_into_task_id` of the stub becomes NULL. The consumer then reads it as an archived task, and rule 3 comments on it. [GAP] No rule reopens that thread.
+- When a delete removes the target of a stub, the thread is lost (above), and the next message opens a new hand-over.
 
 **The claim (rules 9 and 10).** One transaction holds all of these steps, and it commits before the send:
 
@@ -867,17 +911,25 @@ When the claim UPDATE matches no row, another sweep took it, and the transaction
 - 15 minutes is far more than one send. The driver timeout is 30 seconds for each of four phases, the write waits 30 seconds for its lock, and the shutdown drain waits 10 seconds. That sum is 160 seconds.
 - No stale `running` row without `reply_due` can exist. The one UPDATE that writes `running` also writes `reply_due`, and each other rule ends its row in one step.
 
-**The late rule.** A message is late when `conversation_state_at` is set, the state is `resolved` or NULL, and the Meta time of the message is at or before `conversation_state_at`.
+**The late rule.** A message is late when three facts hold. `conversation_state_at` is set. The state is `resolved` or NULL, or the thread is lost. The Meta time of the message is strictly before `date_trunc('second', conversation_state_at)`.
 
 - The Meta time is `wa_messages.sent_at`. A message with no `sent_at` uses `received_at` of its ledger row.
+- Meta times are whole seconds, and an act writes `now()` with microseconds. So the compare cuts the stored time to its whole second. A message in the same second as the act is NOT late, and it opens a new hand-over. That fails toward a person: a message never drops in silence. A test holds the same-second case.
 - "Late" applies after a hand back too. The state is then NULL with a `conversation_state_at`.
 - A thread with the state NULL and no `conversation_state_at` never had a hand-over. Its first message is not late.
-- Resolve writes `now()`. So a message that the contact sent before the resolve, and that the sweep reads after it, cannot open a new hand-over.
+- Resolve writes `now()`. The contact can send a message in an earlier second than the resolve, and the sweep can read it after the resolve. That message cannot open a new hand-over.
+
+**Hand back and resolve keep the task.** Hand back and resolve keep `handover_task_id`. After a hand back, the state is NULL and the task id stays. Migration 574 allows that row: the CHECK reads only the state, and the guard reads only the task.
+
+- So a late message whose task still loads gets one comment there (rule 5, cap 50) and no reply.
+- A newer message opens a new hand-over. Its claim writes the new task id over the old one.
+- The lost-task rule reads only a thread in `pending` or `open`. A NULL or `resolved` thread with a task id is not lost. It is a thread that a person closed.
 
 **The task.** It comes from `capture_task_in` of `routes/projects/intake.py`, with the intake source `whatsapp` and the actor `system:whatsapp`.
 
 - `source_ref` is the `wa_chats.id` of the thread, never a phone number and never `wa_chat_id`.
 - `capture_task_in` also queues the align, embed and triage jobs, in the same transaction. Each job obeys its own flag. The daily cap bounds them.
+- No job sends the text of the contact to a model at Rung 2. The triage job needs a payer, and `system:whatsapp` holds no `@`, so it ends `no_payer` (`align/triage.py`). The align check is a stub (`align/check.py`). The embed job embeds only a Bug or Ticket task, and the consumer sets no type.
 - A message of each kind counts, media too. The non-goal "media" below means the media FETCH. A media message still opens a hand-over.
 
 **The untrusted text.** The text of the contact is data, never an instruction.
@@ -901,7 +953,11 @@ SELECT count(*) FROM pm_intake i
 
 `pm_intake` has no index for this count. Its only indexes are on `organization_id`, on `(status, snoozed_until)` and on `duplicate_of_task_id`. Each capture runs the count while it holds the chat row, and `pm_intake` keeps each row. So WB-5b adds, in its own expand migration, the partial index `(organization_id, source_ref, created_at) WHERE source = 'whatsapp'`. WB-5a did not add it.
 
-**The no-phone rule.** A chat has no phone when its `wa_chat_id` is not 1 to 15 digits. Such a chat keys on a business-scoped user id (WB-1a decision 3). The consumer still makes the task, and the ledger row ends `done` with `no_phone`. It sends nothing. §17 marks the send to such an id [GAP].
+**The no-phone rule.** A chat has a phone only when its `wa_chat_id` is 1 to 15 ASCII digits AND it equals `wa_messages.sender->>'wa_id'` of the message. Each other chat has no phone. The consumer still makes the task, and the ledger row ends `done` with `no_phone`. It sends nothing. §17 marks the send to such an id [GAP].
+
+- A chat with no phone keys on a business-scoped user id (WB-1a decision 3, `org_events._with_sender_key`). The parser writes `sender.wa_id` from Meta's `from` only. A message with no `from` stores an empty `wa_id`.
+- So a numeric user id cannot pass both tests: its chat key is digits, and its `sender.wa_id` is empty.
+- A `from` that holds a sign or a space gives a chat key of its digits. That key does not equal `sender.wa_id`, so the chat reads as no phone. It fails closed.
 
 **The fixed reply.** The platform holds one default in English. It says that the reply is automatic and that a person will answer (O18 rule 1). The org setting may replace it with `reply_text` (Q-WB-6).
 
@@ -915,8 +971,8 @@ SELECT count(*) FROM pm_intake i
 | Act | From | To |
 |---|---|---|
 | Take | `pending` | `open` |
-| Hand back | `open` | NULL. At Rung 2 no bot exists. A newer message then opens a new task and one new reply |
-| Resolve | `pending` or `open` | `resolved` |
+| Hand back | `open` | NULL, and `handover_task_id` stays. At Rung 2 no bot exists. A newer message then opens a new task and one new reply |
+| Resolve | `pending` or `open` | `resolved`, and `handover_task_id` stays |
 
 - `WHATSAPP_BOTS_ORGS` does not hold the org: 404.
 - No chat under RLS, no `handover_task_id`, or a 404 from `load_visible_task`: 404. A thread that lost its task to a delete gives this 404, and the next message repairs it (a lost hand-over task, above).
@@ -936,7 +992,9 @@ SELECT count(*) FROM pm_intake i
 Fences (R7):
 
 - `tests/unit/test_wa_handover_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds each rule of the order of the checks, the claim, the stale rule and the daily cap. It holds the late rule after a resolve and after a hand back. It also holds each act with its codes, twenty messages at once, a replay, and the two orgs. It holds a deleted hand-over task, from a `pending` and from an `open` thread. Each act then gives 404, and the next message opens a new task and one new reply. It holds a merged hand-over task. The next message comments on the target and moves `handover_task_id` to it, and each act reads the target.
-- `tests/unit/test_wa_handover.py` (planned): the fence escape with ```` ``` ```` in the text, the text cap, the no-phone predicate, and a log line with no text.
+  Part 1 holds the consumer cases of this list. Part 2 adds the cases of the acts.
+- `tests/unit/test_wa_handover.py` holds the pure cases. These are the fence escape with three backticks in the text, the text cap, the no-phone predicate, and a log line with no text.
+- The AST check of `test_wa_send_function.py` holds the shutdown order. `main.py` awaits the stop of the consumer before `drain_pending_writes`. The stop has a bound (`org_handover.CONSUMER_STOP_S`), and `test_gateway_drain.py` adds it to the restart gap.
 - `tests/unit/test_wa_send_function.py`: the AST fence refuses a call of `send_from_org_number` that sits lexically inside a session block (§14.3 WB-1c). It also refuses a caller function with a parameter named `db`, `session`, `conn`, `connection` or `tx`.
 
 **O6. The claim.** Owner row: `ai_studio.md` O6. Files: a migration, `package_host/store.py`, `package_host/resolve.py`, `studio_manifest.py`.
@@ -1096,7 +1154,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - A live number of an org, and the first live send of each adapter.
 - An Official Business Account for groups, and the trial SIM (D241.15).
 - Each flag flip on production, and the reading of the terms.
-- Before the flip of `WHATSAPP_BOTS_ORGS` after WB-5b, the owner must know two facts. Stop words are not built (O9, O16), so a first message "STOP" gets one fixed reply. Each hand back or resolve allows one more automatic reply on that thread.
+- Before the flip of `WHATSAPP_BOTS_ORGS` after WB-5b, the owner must know three facts. Stop words are not built (O9, O16), so a first message "STOP" gets one fixed reply. Each hand back or resolve allows one more automatic reply on that thread. A member can archive or delete a hand-over task, or move it to a done or cancelled status. Then the task is lost. The next message of the contact opens a new hand-over, with a new task and one more automatic reply (§14.3 WB-5b).
 
 ---
 
@@ -1153,3 +1211,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-12-01: before WB-5, the send function gives `read_failed` for a database fault, drains its writes at shutdown and waits 30 seconds for the lock. §14.3 WB-1c names the new fences.
 - 2026-12-01: the owner accepted the three recommended answers on task 2656. So §16 marks Q-WB-4, Q-WB-5 and Q-WB-6 DECIDED.
 - 2026-12-01: the fix round of the verifier (task 2656). The shutdown drain has a bound on each cancel too (1.5 + 0.5 seconds), and the restart gap counts it. The caller scan sees a reach by an attribute. §14.3 names the gaps of the session scan as advisory. WB-5 sends one reply at a time, or under the background cap.
+- 2026-12-01: the audit of WB-5b returned GO-NARROWED after six doc edits, and WB-5b splits into two pull requests. §14.3 now holds the poison row, the order of the writes under a race and the one comment writer. It also holds no event at Rung 2, the lost task and the kept task id. The late rule reads the whole second, and the no-phone rule reads the sender too. The index gets its own migration.
