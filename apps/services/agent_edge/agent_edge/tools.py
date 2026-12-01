@@ -13384,8 +13384,9 @@ DISPATCH_TASK = Tool(
     title="Record a dispatch",
     description=(
         "Record that you give a task out to a lane, from your own open run."
-        " Call it before each hand-off. The record lets a later release link"
-        " the lane to your run when the lane does not send dispatched_by. Send"
+        " Call it before each hand-off. The claim of the lane takes the"
+        " link to your run from the record when the label of the lane matches,"
+        " or when the record has no label and the lane sends no dispatched_by. Send"
         " the session name of the lane as agent_label when you know it. The run must be your own open run of this session, and"
         " you must see the task. A record is display data: it holds no task,"
         " no claim and no access. It works only where dispatch records and the"
