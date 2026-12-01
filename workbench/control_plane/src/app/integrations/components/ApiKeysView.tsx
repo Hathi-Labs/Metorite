@@ -23,7 +23,7 @@ import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
 import ServiceLogo from "./ServiceLogo";
 import Modal from "@/components/ui/Modal";
-import { ONLY_A_MANAGER, autoPick, keysGate, writeFailureText, type KeysGate } from "../lib/honest";
+import { ONLY_A_MANAGER, autoPick, keyRowState, keysGate, needsNoKey, writeFailureText, type KeysGate } from "../lib/honest";
 
 /**
  * API-5: the cache key of the Zoho Books status. It sits under `integrations:`,
@@ -115,7 +115,8 @@ function CategoryLogo({
   );
 }
 
-function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
+export function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
+  const state = keyRowState(api);
   return (
     <button onClick={onClick}
       className={`text-left w-full p-4 rounded-xl border transition-all ${
@@ -125,13 +126,13 @@ function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; select
       }`}>
       <div className="flex items-start justify-between mb-3">
         <CategoryLogo service={api.service} label={api.label} domain={api.domain} category={api.category} />
-        {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${api.configured ? "bg-success" : "bg-muted"}`} /> : null}
+        {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${state.connected ? "bg-success" : "bg-muted"}`} /> : null}
       </div>
       <div className="font-medium text-sm text-foreground leading-tight break-words">{api.label}</div>
       <div className="text-[10px] text-muted-foreground mt-0.5 capitalize">{api.category}</div>
       {showStatus ? (
-        <div className={`mt-2 text-[10px] font-medium ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-          {api.configured ? "● Connected" : "○ Not set up"}
+        <div className={`mt-2 text-[10px] font-medium ${state.connected ? "text-success" : "text-muted-foreground"}`}>
+          {state.connected ? "●" : "○"} {state.tile}
         </div>
       ) : null}
     </button>
@@ -362,9 +363,9 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
             <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
               {gate.showStatus ? (
                 <>
-                  <span className={`w-1.5 h-1.5 rounded-full ${api.configured ? "bg-success" : "bg-muted"}`} />
-                  <span className={`text-xs ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-                    {api.configured ? "Connected" : "Not configured"}
+                  <span className={`w-1.5 h-1.5 rounded-full ${keyRowState(api).connected ? "bg-success" : "bg-muted"}`} />
+                  <span className={`text-xs ${keyRowState(api).connected ? "text-success" : "text-muted-foreground"}`}>
+                    {keyRowState(api).panel}
                   </span>
                 </>
               ) : null}
@@ -812,7 +813,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
           const rows = rowsForTile(orgRows, unavailable, a.service);
           return {
             ...base,
-            configured: orgKeyConfigured(rows, a.service, a.configured),
+            configured: needsNoKey(a) ? a.configured : orgKeyConfigured(rows, a.service, a.configured),
             appConnection: appConnection(rows, a.service),
           };
         }).filter((a) => tileDrawn(a.service, a.configured)),
@@ -849,7 +850,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   });
 
   const selectedApi = selected ? (apis.find((a) => a.service === selected) ?? null) : null;
-  const connectedCount = apis.filter((a) => a.configured).length;
+  const connectedCount = apis.filter((a) => keyRowState(a).connected).length;
   const catCounts: Record<string, number> = { all: apis.length };
   for (const a of apis) catCounts[a.category] = (catCounts[a.category] ?? 0) + 1;
 
