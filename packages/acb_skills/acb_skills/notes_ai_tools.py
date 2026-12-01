@@ -22,7 +22,7 @@ and the tool sends exactly the question of the card to the meeting of the
 card. A decline, a timeout, a steer and a chat with no card send nothing.
 
 **No person, no card, no spend.** Before any request, the tool refuses a run
-that no person watches (``no_person_present``), a batch run, a delegated run
+that no person watches (``ask_tools.cards_refused``), a batch run, a delegated run
 (``org_admin_more_tools._delegated``), a covered run, a ``no_egress`` run
 outside a pack call and a run with no card channel (:func:`_no_person_here`).
 ``notes_write_tools._headers`` refuses a run with no member and a shared
@@ -148,8 +148,6 @@ def _no_person_here() -> bool:
     the member of that chat still sees the card. A run is ``no_egress`` only
     when it is delegated or covered, so the delegation test and
     ``egress.covered_chain`` refuse such a run inside a pack call too."""
-    from acb_common.no_person import no_person_present
-
     from acb_skills import ask_tools
     from acb_skills.egress import NO_EGRESS_KEY, PACK_CALL_KEY, covered_chain
     from acb_skills.org_admin_more_tools import _delegated
@@ -160,7 +158,7 @@ def _no_person_here() -> bool:
         return True
     if ctx.get(NO_EGRESS_KEY, True) is not False and ctx.get(PACK_CALL_KEY) is not True:
         return True
-    return (no_person_present() or covered_chain() or _delegated()
+    return (ask_tools.cards_refused() or covered_chain() or _delegated()
             or not ask_tools.confirmation_channel_open())
 
 
