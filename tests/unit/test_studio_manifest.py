@@ -927,19 +927,22 @@ def test_the_object_caps_of_c1_hold():
 
 
 def test_a_package_with_more_hot_fields_than_an_org_holds_is_refused():
-    """C1 fix round 1: an org holds 24 hot fields in all, so a package with 28
-    installs on no org. Each object holds 7, below the cap of an object."""
+    """C1 fix round 1: a package with more hot fields than the budget of an
+    org installs on no org. Each object holds one below the cap of an object.
+    C10c raised the caps to 16 and 96, so 7 objects of 15 make 105 hot fields."""
     from acb_common import studio_fields
 
+    each = studio_fields.MAX_HOT_PER_OBJECT - 1
+    count = studio_fields.MAX_HOT_PER_ORG // each + 1
     d = copy.deepcopy(EXAMPLE)
     d.update(actions=[], views=[], workflows=[], skill=None, shell=None)
     d["objects"] = [
         {"name": f"o{i}", "fields": [{"key": f"n{j}", "type": "number", "hot": True}
-                                     for j in range(7)]}
-        for i in range(4)
+                                     for j in range(each)]}
+        for i in range(count)
     ]
     one(d, "$.objects", contains=f"at most {studio_fields.MAX_HOT_PER_ORG} hot fields")
-    d["objects"] = d["objects"][:3]  # 21 hot fields
+    d["objects"] = d["objects"][:-1]  # 90 hot fields, inside the budget
     assert validate_manifest(d) == []
 
 
