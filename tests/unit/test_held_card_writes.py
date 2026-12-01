@@ -79,6 +79,8 @@ KEPT_PROJECTS = frozenset({
     "reopen_reminder", "report_save", "reschedule_reminder", "resolve_reminder",
     "save_view", "set_epic_contract", "set_my_overlay", "set_recurrence", "set_reminder",
     "triage_intake",
+    # WS-SF SF-7a: the repository of a project, class B, one card.
+    "set_project_github_repo",
     "unarchive_task", "unlink_tasks", "update_field", "update_project",
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
