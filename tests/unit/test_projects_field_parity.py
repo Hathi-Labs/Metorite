@@ -390,11 +390,15 @@ _BASE: dict[str, dict[str, Any]] = {
     # WS-39 TPL-1a: the fake org holds one template, `UUID`.
     "save_as_template": {"project_id": UUID, "name": "Office move"},
     "create_project_from_template": {"template_id": UUID, "parent_id": UUID},
+    # SF-7a: the fake project `UUID` has no repository, so the tool links.
+    "set_project_github_repo": {"project_id": UUID},
     # SW-43c: the fake run of `UUID` holds the member's live answer. A witness
     # names the argument that picks the route: `withdraw`, `option` or `answer`.
     "change_agent_answer": {"task_id": UUID},
 }
 _SAMPLE: dict[str, Any] = {
+    # SF-7a: a repository of the installation, as owner/name.
+    "repository": "acme/widgets",
     # WS-SF SF-2: the text of a report, for `find_similar_tasks`.
     "text": "Pump leaks at plant 7",
     # WS-55 EA-18d: the arguments of `agent_questions`.

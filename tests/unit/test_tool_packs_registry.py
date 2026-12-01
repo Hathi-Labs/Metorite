@@ -1556,7 +1556,9 @@ ORG_ADMIN_TOOLS = ("list_members", "set_member_roles", "set_member_status",
                    "preview_member_removal", "rename_org", "remove_member",
                    "purge_member", "read_seats", "set_seat", "read_integrations",
                    "read_agent_access", "probe_integration", "discover_api_setup",
-                   "revoke_agent_connection", "disconnect_integration", "set_mcp_server")
+                   "revoke_agent_connection", "disconnect_integration", "set_mcp_server",
+                   # SF-7a (task 4380): the issues of a GitHub repository.
+                   "set_github_repo_issues")
 
 
 def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
@@ -1744,7 +1746,7 @@ def test_no_org_admin_tool_takes_an_organization_or_a_caller_argument() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("org-admin", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(ORG_ADMIN_TOOLS) == 28
+    assert len(tools) == len(ORG_ADMIN_TOOLS) == 29
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

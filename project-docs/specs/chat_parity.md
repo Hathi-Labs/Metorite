@@ -468,6 +468,10 @@ service or an MCP server, and `discover_api_setup` proposes the setup of an
 API. The writes are `revoke_agent_connection`, `disconnect_integration` and
 `set_mcp_server`.
 
+SF-7a (task 4380) adds `set_github_repo_issues`, a write with one card. It
+turns the issues of one GitHub repository on or off. `read_integrations` kind
+`github_repos` lists the repositories. See `software_factory.md` §4.2.1.
+
 Each tool calls the Integrations routes as the member. Each write of the org
 reads `GET /auth/me` first, so a member without `integrations:manage` gets
 plain words and no card. Each write then shows one card. A member connection
@@ -1209,6 +1213,10 @@ waits on the PAR-6b decision (task 3932). Task 3990 pays the two rows.
 
 AP-2a raised shell from 7 to 9, and SBX-1b raised studio from 3 to 4. PAR-11c
 (task 4014) took chat from 11 to 3.
+
+J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent screen is a
+click of the member, and no kind of exemption fits it. The consent read is a `stream`
+exemption. Task 3115 pays the install row with a chat card that shows the same terms.
 
 ### 6.3 Rungs 0 to 3, slice by slice
 
