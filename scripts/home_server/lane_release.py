@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+"""LANE-LIFE-2 (task 4630): give back the resources of ONE lane.
+
+Spec: ``docs/home_box.md`` §3.11.4. Run it through ``lane_release.sh``::
+
+    bash scripts/home_server/lane_release.sh <lane> [--dry-run]
+
+It joins seams that exist, and adds no parallel system (§3.11.1):
+
+- ``idle_work.Finder``: the worktree list, the facts of a worktree, the age of
+  a transcript and the names of ``idle-keep.txt``. ``idle_work.trees_of_runs``
+  maps an open run to its worktrees. ``idle_work.metorite_open_runs`` and
+  ``idle_work.metorite_release`` read and release the runs (the one MCP client
+  of the box).
+- ``reaper.plan``: the merged test of a worktree. ``reaper.recheck_lane_process``
+  and ``reaper.stop_process``: the stop of a left process, by pid and start time.
+- ``landing_sweeper.Sweeper.held_by_merger``: a hand-over with no result line.
+- ``scripts/dev_up.sh --down``, ``scripts/dev_db.sh --down`` and
+  ``scripts/worktree.sh remove`` (never ``--force``) do each removal.
+
+**The mode.** ``KEEPER_LIFE_MODE`` is ``on`` (it acts), ``dry`` (it prints each
+act that it would do, and writes no file) or ``off`` (it refuses with exit 2).
+§3.11.4 does not say what a run by hand reads with no mode, so an unset mode is
+``dry``. Any other value is ``off``. ``--dry-run`` runs dry in each mode.
+
+**The exit codes** (§3.11.4). 0: it freed all items. 1: some items stay, and
+the log names each one with its reason. 2: a usage error, or the mode is
+``off``. 3: it cannot read ``state.tsv``, ``claude agents``, ``/proc`` or the
+worktree list, and it changed nothing. 4: the lane is ``working``, a session of
+the lane is ``busy``, ``premerge.sh`` runs in a worktree of the lane, or another
+release of the lane holds the lock. It changed nothing.
+
+Fence: ``tests/unit/test_lane_release.py``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import json
+import os
+import re
+import socket
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for _p in (str(HERE), str(HERE.parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import idle_work  # noqa: E402 - the path above first
+import landing_sweeper  # noqa: E402
+import reaper  # noqa: E402
+from lane_keeper import read_states  # noqa: E402
+
+EXIT_FREED, EXIT_SOME_STAY, EXIT_USAGE, EXIT_UNREAD, EXIT_WORKING = 0, 1, 2, 3, 4
+LANE_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+SET_RE = re.compile(r"^metorite-scratch-(console|tenant)-s([1-9]|1[0-9])$")
+DEFAULT_SET_RE = re.compile(r"^metorite-scratch-(console|tenant)$")
+#: The database of each scratch container: (user, database), as dev_db.sh starts them.
+SET_DB = {"console": ("cc", "cc_platform"), "tenant": ("acb", "acb_tenant")}
+CLIENTS_SQL = ("SELECT count(*) FROM pg_stat_activity "
+               "WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")
+LOCK_WAIT_S = 60.0
+RUN_STATUSES = ("in_progress", "awaiting", "created")
+HANDOFF_LEFT = "The work of this run may not be finished. Its branch and its task comments hold what was done."
+HANDOFF_NEXT = "Claim the task again, read its comments and its branch, and go on from there."
+
+
+def mode_of(env: dict[str, str]) -> str:
+    """``on``, ``dry`` or ``off``. Unset is ``dry``. Any other value is ``off``."""
+    v = env.get("KEEPER_LIFE_MODE")
+    if v is None or not v.strip():
+        return "dry"
+    v = v.strip().lower()
+    return v if v in ("on", "dry") else "off"
+
+
+def wt_root(env: dict[str, str], home: Path) -> str:
+    """The worktree root of ``worktree.sh``: METORITE_WT_ROOT, else ~/wt (on Linux)."""
+    return (env.get("METORITE_WT_ROOT") or str(home / "wt")).rstrip("/")
+
+
+def _iso(t: float) -> str:
+    return dt.datetime.fromtimestamp(t, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _plain(v: object) -> str:
+    return str(v.get("untrusted_text") if isinstance(v, dict) else v or "")
+
+
+def _inside(outer: str, inner: str) -> bool:
+    outer = outer.rstrip("/")
+    return inner == outer or inner.startswith(outer + "/")
+
+
+def _clean(s: str) -> str:
+    return re.sub(r"[\t\r\n]+", " ", s).strip()
+
+
+@dataclass
+class Release:
+    """One release of one lane. Every outside call goes through a field, so a
+    test swaps each one for a fake and no test touches the real machine."""
+
+    lane: str
+    repo: Path
+    lanes_dir: Path
+    projects: Path
+    keep_file: Path
+    wt_root: str
+    mode: str  # "on" or "dry"
+    machine: str = field(default_factory=socket.gethostname)
+    now: float = field(default_factory=time.time)
+    runner: Callable[..., tuple[int, str]] = idle_work.run
+    agents: Callable[[], list[dict] | None] = lambda: None
+    open_runs: Callable[[], list[dict] | None] = idle_work.metorite_open_runs
+    releaser: Callable[[str, dict], bool] = idle_work.metorite_release
+    #: Every row of ps, or None when the machine has no /proc.
+    procs: Callable[[], list[reaper.Proc] | None] = lambda: None
+    uid: int | None = None
+    self_pid: int = field(default_factory=os.getpid)
+    start_of: Callable[[int], int | None] = reaper.proc_start
+    cwd_of: Callable[[int], str | None] = reaper.read_cwd
+    environ_of: Callable[[int], dict[str, str] | None] = reaper.read_environ
+    stop: Callable[..., str] = reaper.stop_process
+    busy_paths: Callable[[], set[str]] = lambda: set()
+    merged_heads: Callable[[str], set[str]] | None = None
+    out: Callable[[str], None] = print
+
+    freed: dict[str, list[str]] = field(default_factory=lambda: {
+        "worktrees": [], "stacks": [], "sets": [], "pids": [], "runs": []})
+    refused: list[str] = field(default_factory=list)
+
+    # -- small helpers -----------------------------------------------------
+
+    def say(self, text: str) -> None:
+        self.out(f"lane_release {self.lane}: {text}")
+
+    def refuse(self, item: str, why: str) -> None:
+        self.refused.append(f"{item}: {why}")
+        self.say(f"keep {item} ({why})")
+
+    def act(self, what: str) -> bool:
+        """True when the mode lets the act run. Dry prints it and returns False."""
+        if self.mode != "on":
+            self.say(f"would {what}")
+            return False
+        self.say(what)
+        return True
+
+    def git(self, *args: str, cwd: Path) -> tuple[int, str]:
+        return self.runner([*idle_work.GIT, *args], cwd, timeout=60)
+
+    def lane_file(self, path: str) -> str:
+        """The lane that ``worktree.sh new`` wrote for this worktree, or ""."""
+        rc, out = self.git("rev-parse", "--git-path", "metorite-lane", cwd=Path(path))
+        if rc != 0 or not out.strip():
+            return ""
+        f = Path(out.strip())
+        f = f if f.is_absolute() else Path(path) / f
+        try:
+            return f.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    # -- the run -----------------------------------------------------------
+
+    def run(self) -> int:
+        try:
+            text = (self.lanes_dir / "state.tsv").read_text(encoding="utf-8")
+        except OSError:
+            self.say("cannot read state.tsv: nothing changed")
+            return EXIT_UNREAD
+        row = read_states(text).get(self.lane)
+        if row is None:
+            self.say("state.tsv has no row for this lane: nothing changed")
+            return EXIT_UNREAD
+        agents = self.agents()
+        if agents is None:
+            self.say("cannot read claude agents: nothing changed")
+            return EXIT_UNREAD
+        procs = self.procs()
+        if procs is None or self.uid is None:
+            self.say("cannot read /proc: nothing changed")
+            return EXIT_UNREAD
+
+        # Step 1. Never during a turn of the lane.
+        sessions = [a for a in agents if isinstance(a, dict) and str(a.get("name") or "") == self.lane]
+        if row[0] == "working":
+            self.say("state.tsv says working: nothing changed")
+            return EXIT_WORKING
+        for a in sessions:
+            if a.get("status") == "busy" or a.get("state") == "working":
+                self.say(f"session {a.get('id') or a.get('sessionId')} is busy: nothing changed")
+                return EXIT_WORKING
+        live: set[int] = set()
+        for a in sessions:
+            pid = a.get("pid")
+            if isinstance(pid, int) and self.start_of(pid) is not None:
+                live.add(pid)
+
+        finder = idle_work.Finder(now=self.now, machine=self.machine, person=False, repo=self.repo,
+                                  runner=self.runner, projects=self.projects, keep_file=self.keep_file,
+                                  lanes_dir=self.lanes_dir, proc=True)
+        # IDLE-0 rule 7: no act for a session in idle-keep.txt.
+        keep = finder.names(self.keep_file)
+        ids = {self.lane} | {str(a.get(k) or "") for a in sessions for k in ("sessionId", "id")}
+        if keep & (ids - {""}):
+            self.refuse("lane", "a session of the lane is in idle-keep.txt (IDLE-0 rule 7)")
+            return self.finish()
+        # IDLE-0 rule 2: no act on a session with a transcript record in the last hour.
+        ages = [finder.transcript_age(str(a.get("sessionId") or "")) for a in sessions if a.get("sessionId")]
+        recent = any(age is not None and age < idle_work.RECENT_S for age in ages)
+
+        trees = finder.worktrees()
+        if not finder.trees_ok:
+            self.say("cannot read git worktree list: nothing changed")
+            return EXIT_UNREAD
+        runs = self.open_runs()
+        mine = None if runs is None else [
+            r for r in runs
+            if _plain(r.get("agent_host")) == self.machine and _plain(r.get("agent_label")) == self.lane
+            and r.get("status") in RUN_STATUSES]
+        by_run = {t["path"] for t in idle_work.trees_of_runs(trees, mine or [])}
+        ours: list[dict] = []
+        for t in trees:
+            if t.get("primary"):
+                continue
+            owner = self.lane_file(t["path"])
+            if owner and owner != self.lane:
+                if t["path"] in by_run:
+                    self.refuse(t["path"], f"its metorite-lane file names {owner}")
+                continue
+            if owner or t["path"] in by_run:
+                ours.append(t)
+
+        protect = self.protected(procs)
+        if self.premerge_runs(procs, [t["path"] for t in ours], live, protect):
+            self.say("premerge.sh runs in a worktree of the lane: nothing changed")
+            return EXIT_WORKING
+
+        # Step 2. The refusals of each worktree.
+        sweeper = landing_sweeper.Sweeper({"LANDING_SWEEPER_LANES": str(self.lanes_dir),
+                                           "LANDING_SWEEPER_MCP_DISABLE": "1"})
+        free: list[dict] = []
+        for t in ours:
+            why = self.tree_refusal(finder, sweeper, t)
+            if why:
+                self.refuse(t["path"], why)
+            else:
+                free.append(t)
+        paths = [t["path"] for t in free]
+
+        self.stop_stacks(paths)  # step 3
+        self.remove_sets(paths, procs, protect)  # step 4
+        self.stop_processes(paths, live, protect, recent)  # step 5
+        self.remove_trees(free)  # step 6
+        self.release_runs(mine, live, recent)  # step 7
+        return self.finish()  # step 8
+
+    def protected(self, procs: list[reaper.Proc]) -> set[int]:
+        """The release itself and each of its ancestors."""
+        by_pid = {p.pid: p for p in procs}
+        out = {self.self_pid}
+        cur = by_pid.get(self.self_pid)
+        while cur is not None and cur.ppid > 1 and cur.ppid not in out:
+            out.add(cur.ppid)
+            cur = by_pid.get(cur.ppid)
+        if cur is not None:
+            out.add(cur.ppid)
+        return out
+
+    def premerge_runs(self, procs: list[reaper.Proc], paths: list[str], live: set[int],
+                      protect: set[int]) -> bool:
+        """True when a premerge.sh of this user runs in a worktree of the lane (§3.5)."""
+        for p in procs:
+            if p.uid != self.uid or p.pid in protect or "premerge.sh" not in p.cmd:
+                continue
+            cwd = self.cwd_of(p.pid) or ""
+            if any(_inside(path, cwd) for path in paths):
+                return True
+        return False
+
+    def tree_refusal(self, finder: idle_work.Finder, sweeper: landing_sweeper.Sweeper, t: dict) -> str:
+        """Why this worktree of the lane stays with all its resources, or ""."""
+        facts = finder.tree_facts(t)
+        if facts is None:
+            return "it cannot be read"
+        if "error" in facts:
+            return facts["error"]
+        if facts["dirty"]:
+            return f"{facts['dirty']} uncommitted or untracked file(s)"
+        if facts["unpushed"]:
+            return f"{facts['unpushed']} commit(s) that no remote holds"
+        branch = t.get("branch") or ""
+        if idle_work.PERSON_HEAD_RE.match(branch):
+            return "the branch of a person"
+        if facts["idle"] < idle_work.RECENT_S:
+            return "a file change in the last hour (IDLE-0 rule 2)"
+        for pr in self.handover_prs(t["path"]):
+            held = sweeper.held_by_merger(pr)
+            if held:
+                return f"PR {pr} is {held}"
+        if branch:
+            prs = self.prs_of(branch)
+            if prs is None:
+                return "gh cannot read its PRs"
+            for pr in prs:
+                author = pr.get("author") or {}
+                login = str(author.get("login") or "") if isinstance(author, dict) else ""
+                if login and idle_work.PERSON_AUTHOR_RE.search(login):
+                    return f"PR {pr.get('number')} is by a person ({login})"
+            t["open_prs"] = [p.get("number") for p in prs if p.get("state") == "OPEN"]
+        return ""
+
+    def handover_prs(self, path: str) -> list[int]:
+        try:
+            lines = (self.lanes_dir / "merge-bot-queue.tsv").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        out = []
+        for ln in lines:
+            f = ln.rstrip("\r").split("\t")
+            if len(f) == 7 and f[2] == path and f[0].isdigit():
+                out.append(int(f[0]))
+        return sorted(set(out))
+
+    def prs_of(self, branch: str) -> list[dict] | None:
+        rc, out = self.runner(["gh", "pr", "list", "--head", branch, "--state", "all",
+                               "--json", "number,state,author", "--limit", "20"], self.repo, timeout=60)
+        if rc != 0:
+            return None
+        try:
+            data = json.loads(out or "[]")
+        except ValueError:
+            return None
+        return [p for p in data if isinstance(p, dict)] if isinstance(data, list) else None
+
+    # -- step 3: dev stacks --------------------------------------------------
+
+    def stop_stacks(self, paths: list[str]) -> None:
+        for path in paths:
+            rc, out = self.runner(["docker", "ps", "-a", "--filter", f"label=metorite.dev_up={path}",
+                                   "--format", "{{.Names}}"], None, timeout=60)
+            if rc != 0:
+                self.refuse(f"stack of {path}", "docker ps failed")
+                continue
+            names = [n for n in out.split() if n.startswith(reaper.STACK_PREFIX)]
+            if not names:
+                continue
+            script = Path(path) / "scripts" / "dev_up.sh"
+            if not script.is_file():
+                self.refuse(f"stack of {path}", "the worktree has no scripts/dev_up.sh")
+                continue
+            if not self.act(f"stop the dev stack of {path}: {' '.join(names)}"):
+                continue
+            rc, _ = self.runner(["bash", str(script), "--down"], Path(path), timeout=300)
+            if rc == 0:
+                self.freed["stacks"].append(path)
+            else:
+                self.refuse(f"stack of {path}", "dev_up.sh --down failed")
+
+    # -- step 4: scratch sets ------------------------------------------------
+
+    def remove_sets(self, paths: list[str], procs: list[reaper.Proc], protect: set[int]) -> None:
+        rc, out = self.runner(["docker", "ps", "-a", "--format",
+                               '{{.Names}}\t{{.Label "metorite.scratch_starter"}}\t{{.State}}'],
+                              None, timeout=60)
+        if rc != 0:
+            self.refuse("scratch sets", "docker ps failed")
+            return
+        sets: dict[int, list[tuple[str, str, str, bool]]] = {}
+        for ln in out.splitlines():
+            name, _, rest = ln.partition("\t")
+            starter, _, state = rest.partition("\t")
+            starter = starter.strip()
+            if DEFAULT_SET_RE.match(name):
+                if starter and any(_inside(p, starter) for p in paths):
+                    self.refuse(name, "the default set never goes")
+                continue
+            m = SET_RE.match(name)
+            if m:
+                sets.setdefault(int(m.group(2)), []).append(
+                    (name, m.group(1), starter, state.strip() == "running"))
+        for slot, members in sorted(sets.items()):
+            starters = {s for _, _, s, _ in members if s}
+            if not starters or not any(any(_inside(p, s) for p in paths) for s in starters):
+                continue  # a set of another lane, or one that no label names
+            if not all(any(_inside(p, s) for p in paths) for s in starters):
+                self.refuse(f"set s{slot}", "another worktree started a part of it")
+                continue
+            users = self.set_users(slot, members, procs, protect)
+            if users:
+                self.refuse(f"set s{slot}", f"it has a user: {users}")
+                continue
+            if not self.act(f"remove scratch set s{slot}"):
+                continue
+            rc, _ = self.runner(["bash", str(self.repo / "scripts" / "dev_db.sh"), "--down"], self.repo,
+                                timeout=120, env={"METORITE_SCRATCH_SLOT": str(slot)})
+            if rc == 0:
+                self.freed["sets"].append(f"s{slot}")
+            else:
+                self.refuse(f"set s{slot}", "dev_db.sh --down failed")
+
+    def set_users(self, slot: int, members: list[tuple[str, str, str, bool]],
+                  procs: list[reaper.Proc], protect: set[int]) -> str:
+        """The first user of a slot set, or "". Any doubt is a user."""
+        ports = (str(5433 + 10 * slot), str(5434 + 10 * slot))
+        port_re = re.compile(rf"(?:^|[:@=])(?:{ports[0]}|{ports[1]})(?:$|\D)")
+        for p in procs:
+            if p.uid != self.uid or p.pid in protect or p.pid <= 1:
+                continue
+            env = self.environ_of(p.pid)
+            if env is None:
+                if self.start_of(p.pid) is None:
+                    continue  # it ended
+                return f"pid {p.pid}, whose env cannot be read"
+            if env.get("METORITE_SCRATCH_SLOT") == str(slot):
+                return f"pid {p.pid} has METORITE_SCRATCH_SLOT={slot}"
+            if any(port_re.search(v) for v in env.values()):
+                return f"pid {p.pid} names a port of the set"
+        for name, kind, _, running in members:
+            if not running:
+                continue
+            user, db = SET_DB[kind]
+            rc, out = self.runner(["docker", "exec", name, "psql", "-U", user, "-d", db, "-tAc", CLIENTS_SQL],
+                                  None, timeout=60)
+            n = out.strip()
+            if rc != 0 or not n.isdigit():
+                return f"pg_stat_activity of {name} cannot be read"
+            if int(n) > 0:
+                return f"{n} client(s) in pg_stat_activity of {name}"
+        return ""
+
+    # -- step 5: left processes ----------------------------------------------
+
+    def stop_processes(self, paths: list[str], live: set[int], protect: set[int], recent: bool) -> None:
+        if not paths:
+            return
+        procs = self.procs() or []
+        plan = []
+        for p in procs:
+            if p.uid != self.uid or p.pid in protect:
+                continue
+            cwd = self.cwd_of(p.pid) or ""
+            if not any(_inside(path, cwd) for path in paths):
+                continue
+            start = self.start_of(p.pid)
+            if start is None:
+                continue
+            ok, why = self.recheck(p.pid, start, live, paths, protect, procs)
+            if ok and recent and why.startswith("under session"):
+                ok, why = False, "its session wrote in the last hour (IDLE-0 rule 2)"
+            if ok:
+                plan.append((p.pid, start, reaper.command_label(p.cmd)))
+            else:
+                self.refuse(f"pid {p.pid}", why)
+        for pid, start, label in plan:
+            ok, why = self.recheck(pid, start, live, paths, protect, None)
+            if not ok:
+                self.refuse(f"pid {pid}", f"changed before the signal: {why}")
+                continue
+            if not self.act(f"stop pid {pid} ({why}): {label}"):
+                continue
+            self.stop(pid, start, log=self.say)
+            self.freed["pids"].append(str(pid))
+
+    def recheck(self, pid: int, start: int, live: set[int], paths: list[str], protect: set[int],
+                procs: list[reaper.Proc] | None) -> tuple[bool, str]:
+        rows = procs if procs is not None else (self.procs() or [])
+        return reaper.recheck_lane_process(pid, start, live, paths, procs=rows, protect=protect, uid=self.uid,
+                                           start_of=self.start_of, cwd_of=self.cwd_of,
+                                           environ_of=self.environ_of)
+
+    # -- step 6: merged worktrees --------------------------------------------
+
+    def remove_trees(self, free: list[dict]) -> None:
+        if not free:
+            return
+        busy = self.busy_paths()
+        for t in free:
+            path, branch = t["path"], t.get("branch") or ""
+            if t.get("open_prs"):
+                self.refuse(path, f"open PR {t['open_prs'][0]}: CI or a review still needs it")
+                continue
+            rc, head = self.git("rev-parse", "HEAD", cwd=Path(path))
+            heads = (self.merged_heads or (lambda b: reaper.merged_heads_of(b, self.repo)))(branch) if branch else set()
+            env = reaper.Env(now=self.now, busy_paths=busy, merged_heads={branch: heads},
+                             worktrees=[reaper.Worktree(Path(path), branch, head.strip() if rc == 0 else "",
+                                                        False, None, 0.0)])
+            if not [a for a in reaper.plan(env) if a["act"] == "remove-worktree"]:
+                busy_here = any(_inside(path, b) for b in busy)
+                self.refuse(path, "a process works in it" if busy_here else "its PR is not merged at its HEAD")
+                continue
+            if not path.startswith(self.wt_root + "-"):
+                self.refuse(path, f"it is not under the worktree root {self.wt_root}")
+                continue
+            slug = path[len(self.wt_root) + 1:]
+            if not self.act(f"remove the merged worktree {path}"):
+                continue
+            rc, out = self.runner(["bash", str(self.repo / "scripts" / "worktree.sh"), "remove", slug], self.repo,
+                                  timeout=300, env={"METORITE_WT_ROOT": self.wt_root})
+            if rc == 0:
+                self.freed["worktrees"].append(path)
+            else:
+                self.refuse(path, f"worktree.sh refused: {_clean(out)[-160:]}")
+
+    # -- step 7: runs --------------------------------------------------------
+
+    def release_runs(self, mine: list[dict] | None, live: set[int], recent: bool) -> None:
+        if mine is None:
+            self.refuse("runs", "the runs cannot be read (no Metorite token)")
+            return
+        if not mine:
+            return
+        if live:
+            self.say("a live session releases its own runs (lane rule 12)")
+            return
+        if recent:
+            self.refuse("runs", "the session wrote in the last hour (IDLE-0 rule 2)")
+            return
+        done = (f"lane_release.sh gave back the resources of {self.lane} on {self.machine}. "
+                f"The session of the lane has no process.")
+        for r in mine:
+            rid = str(r.get("id") or "")
+            if not rid or not self.act(f"release run {rid}"):
+                continue
+            handoff = {"done": done, "left": HANDOFF_LEFT, "next": HANDOFF_NEXT, "to": {"lane": self.lane}}
+            try:
+                ok = bool(self.releaser(rid, handoff))
+            except Exception:  # a failed release is reported, never raised
+                ok = False
+            if ok:
+                self.freed["runs"].append(rid)
+            else:
+                self.refuse(f"run {rid}", "the release failed")
+
+    # -- step 8: the log -----------------------------------------------------
+
+    def finish(self) -> int:
+        cols = [",".join(self.freed[k]) or "-" for k in ("worktrees", "stacks", "sets", "pids", "runs")]
+        refused = "; ".join(_clean(r) for r in self.refused) or "-"
+        line = "\t".join([_iso(self.now), self.lane, "FREED", *cols, refused])
+        if self.mode == "on":
+            self.lanes_dir.mkdir(parents=True, exist_ok=True)
+            with (self.lanes_dir / "release.log").open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        else:
+            self.say(f"dry run, no file written. The log line would be: {line}")
+        return EXIT_SOME_STAY if self.refused else EXIT_FREED
+
+
+@contextlib.contextmanager
+def lane_lock(lanes_dir: Path, lane: str, wait_s: float = LOCK_WAIT_S):
+    """Hold ``~/lanes/release-<lane>.lock``. Yields False when another release holds it."""
+    import fcntl  # Linux only, as the release is
+
+    lanes_dir.mkdir(parents=True, exist_ok=True)
+    with (lanes_dir / f"release-{lane}.lock").open("a", encoding="utf-8") as fh:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(1)
+        try:
+            yield True
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def read_agents(claude: str = "claude") -> list[dict] | None:
+    rc, out = idle_work.run([claude, "agents", "--json"], None, timeout=60)
+    try:
+        data = json.loads(out) if rc == 0 else None
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        data = data.get("agents")
+    return data if isinstance(data, list) else None
+
+
+def read_procs() -> list[reaper.Proc] | None:
+    if not idle_work.has_proc() or not hasattr(os, "getuid"):
+        return None
+    rows = reaper._ps()
+    return rows or None
+
+
+def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, **fakes) -> int:
+    env = dict(os.environ) if env is None else env
+    ap = argparse.ArgumentParser(prog="lane_release.sh", description=__doc__.splitlines()[0])
+    ap.add_argument("lane")
+    ap.add_argument("--dry-run", action="store_true", help="print each act, do none")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit:
+        return EXIT_USAGE
+    if not LANE_RE.match(args.lane):
+        print(f"lane_release: not a lane name: {args.lane!r}")
+        return EXIT_USAGE
+    mode = mode_of(env)
+    if mode == "off":
+        print("lane_release: KEEPER_LIFE_MODE is off, so it does nothing (home_box.md §3.11.9)")
+        return EXIT_USAGE
+    if args.dry_run:
+        mode = "dry"
+    home = Path(env.get("HOME") or Path.home())
+    kw: dict = {
+        "lane": args.lane, "repo": idle_work.REPO, "lanes_dir": idle_work.LANES_DIR,
+        "projects": idle_work.PROJECTS, "keep_file": idle_work.KEEP_FILE,
+        "wt_root": wt_root(env, home), "mode": mode, "agents": read_agents, "procs": read_procs,
+        "uid": os.getuid() if hasattr(os, "getuid") else None, "busy_paths": reaper._busy_paths,
+    }
+    kw.update(fakes)
+    rel = Release(**kw)
+    with lane_lock(rel.lanes_dir, rel.lane) as got:
+        if not got:
+            rel.say("another release of this lane holds the lock: nothing changed")
+            return EXIT_WORKING
+        return rel.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
