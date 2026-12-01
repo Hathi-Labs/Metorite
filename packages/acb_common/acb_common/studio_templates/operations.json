@@ -337,7 +337,8 @@
         {
           "key": "posting_id",
           "type": "text",
-          "label": "Posting id"
+          "label": "Posting id",
+          "hot": true
         },
         {
           "key": "source",
