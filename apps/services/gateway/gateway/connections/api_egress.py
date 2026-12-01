@@ -21,6 +21,14 @@ The steps, in the order of §2.3:
    error text.
 
 :func:`spend_day` is the one counter of the daily budget (§2.3a, decision c).
+
+**Client credentials (API-11, §2.13).** :func:`client_token` asks the
+customer's host for a token, and :func:`revoke_client_token` revokes one.
+Both take the host from a sealed credential or from the connect step, and
+check it by ``template.suffix_host`` BEFORE the secret or the token goes.
+:func:`refresher` uses :func:`client_token` for this sign-in, with the host
+of the sealed blob only. :func:`ready` reads the sealed host too, and refuses
+a row whose plain column names another host.
 The route passes its own Redis client and clock, so its test seams stay.
 
 A refusal raises :class:`Refused`, with an HTTP status, a code and the extra
@@ -36,10 +44,11 @@ reads no environment and imports no ``acb_skills.integrations``
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from acb_common import get_logger, tenant_redis
@@ -49,7 +58,7 @@ from acb_skills.hidden_text import strip_hidden
 from gateway import outbound_guard
 from gateway.connections import api as api_templates
 from gateway.connections import shared_token, store
-from gateway.connections.api import call, connect
+from gateway.connections.api import call, connect, salesforce
 from gateway.connections.api.template import Operation, Template, build
 from gateway.crm_sources.base import (
     NeedsReconnect,
@@ -130,6 +139,16 @@ async def _https(method: str, url: str, headers: dict[str, str]) -> outbound_gua
     return await outbound_guard.request_https(method, url, headers=headers)
 
 
+async def _post_form(url: str, body: bytes) -> outbound_guard.Answer:
+    """One form POST to a checked customer host (API-11): https on 443 only,
+    through the guard. The body can hold the client secret, so no caller logs
+    it."""
+    return await outbound_guard.request_https(
+        "POST", url, content=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded",
+                 "Accept": "application/json", "Accept-Encoding": "identity"})
+
+
 # ── Step 4: the daily budget ────────────────────────────────────────────────
 
 
@@ -179,8 +198,92 @@ def check_args(template: Template, op: Operation, args: dict[str, Any]) -> None:
 # ── Steps 6 and 7: the credential and the host ──────────────────────────────
 
 
+# ── Client credentials (API-11, §2.13) ──────────────────────────────────────
+
+
+async def client_token(template: Template, origin: str, client_id: str, client_secret: str,
+                       provider_meta: Mapping[str, str], *,
+                       spare: frozenset[str] = frozenset()) -> SourceCredential:
+    """A new token of the client credentials flow at *origin*.
+
+    *origin* passes the one rule of the host BEFORE the secret goes
+    (``connect.token_url`` raises :class:`UntrustedHost`). An answer whose
+    ``instance_url`` names another host raises :class:`UntrustedHost`, and the
+    new token is revoked at *origin* first, unless it is in *spare*: the live
+    token of the stored row, which Salesforce can give again. ``invalid_client_id``,
+    ``invalid_client`` and ``invalid_grant`` raise :class:`NeedsReconnect`.
+    No error holds the secret or a token.
+    """
+    url = connect.token_url(template, origin)
+    if not connect.client_text_ok(client_id) or not connect.client_text_ok(client_secret):
+        failed = NeedsReconnect("The client id or the secret has the wrong shape")
+        failed.code = "invalid_client"
+        raise failed
+    try:
+        answer = await _post_form(url, connect.token_body(client_id, client_secret))
+    except outbound_guard.OutboundRefused as exc:
+        raise SourceError(f"The token request was refused ({type(exc).__name__})") from None
+    except httpx.HTTPError as exc:
+        raise SourceError(f"The token request failed ({type(exc).__name__})") from None
+    if answer.cut:
+        raise SourceError("The token answer is too large")
+    try:
+        return connect.client_token(origin, answer.status_code, answer.body, now=auth.utcnow(),
+                                    provider_meta=provider_meta, client_secret=client_secret)
+    except UntrustedHost:
+        try:
+            data = call.parse(answer.body)
+        except call.AnswerRefused:
+            data = None
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if isinstance(token, str) and call.token_is_plain(token) and token not in spare:
+            await _revoke_at(template, origin, token)
+        raise
+
+
+async def _revoke_at(template: Template, origin: str, token: str) -> str:
+    """Revoke *token* at *origin*, best effort. ``confirmed`` or ``failed``."""
+    try:
+        url = f"{connect.template_host(template, origin)}{salesforce.REVOKE_PATH}"
+        answer = await _post_form(url, urlencode({"token": token}).encode("ascii"))
+    except Exception as exc:  # the class only: a text can hold the token
+        _log.warning("api.revoke_failed", error=type(exc).__name__)
+        return "failed"
+    return "confirmed" if answer.is_success else "failed"
+
+
+async def revoke_client_token(template: Template, credential: SourceCredential | None) -> str | None:
+    """Revoke the access token of *credential* at its SEALED host (§2.13).
+
+    The host comes from the sealed ``provider_meta`` only, and passes the rule
+    before the token goes. ``None`` when there is nothing to revoke, else
+    ``confirmed`` or ``failed``. It never raises.
+    """
+    if credential is None or not credential.access_token:
+        return None
+    origin = credential.provider_meta.get(auth.META_API_DOMAIN)
+    try:
+        connect.template_host(template, origin or "")
+    except UntrustedHost:
+        _log.warning("api.revoke_untrusted_host")
+        return "failed"
+    return await _revoke_at(template, str(origin), credential.access_token)
+
+
 def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[SourceCredential]]:
-    """The refresh of the template's client (§2.3a, decision i)."""
+    """The refresh of the template's client (§2.3a, decision i).
+
+    API-11: for ``client_credentials``, a new token with the sealed client id
+    and secret, at the sealed host. A plain column never names that host.
+    """
+    if template.sign_in.kind == "client_credentials":
+        async def _client(credential: SourceCredential) -> SourceCredential:
+            meta = credential.provider_meta
+            return await client_token(
+                template, meta.get(auth.META_API_DOMAIN) or "",
+                meta.get(connect.META_CLIENT_ID) or "", credential.client_secret, meta,
+                spare=frozenset({credential.access_token}))
+        return _client
     if template.sign_in.client == "zoho":
         async def _zoho(credential: SourceCredential) -> SourceCredential:
             # The one reader of the CRM's Zoho client (API-2). A lazy import,
@@ -217,8 +320,15 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
             not value or call.token_is_plain(value)
             for value in (credential.refresh_token, credential.client_secret)):
         raise Refused(503, "credential_unusable")
-    domain = (credential.provider_meta.get(auth.META_API_DOMAIN)
-              or row.provider_meta.get(auth.META_API_DOMAIN))
+    if template.sign_in.kind == "client_credentials":
+        # API-11: the host of the sealed blob only. A plain column that names
+        # another host is refused, and no request goes.
+        domain = credential.provider_meta.get(auth.META_API_DOMAIN)
+        if row.provider_meta.get(auth.META_API_DOMAIN) != domain:
+            raise Refused(502, "untrusted_host")
+    else:
+        domain = (credential.provider_meta.get(auth.META_API_DOMAIN)
+                  or row.provider_meta.get(auth.META_API_DOMAIN))
     try:
         host = call.check_host(template, domain, api_templates.CLIENT_HOSTS)
         context = call.context_values(template, row.provider_meta)
@@ -283,9 +393,11 @@ __all__ = [
     "Record",
     "Refused",
     "check_args",
+    "client_token",
     "fetch",
     "ready",
     "refresher",
+    "revoke_client_token",
     "spend_day",
     "too_large",
 ]

@@ -301,7 +301,7 @@ def test_provider_meta_keeps_the_public_facts_only() -> None:
         "accounts_server": "https://accounts.zoho.in",
         "access_token": S_ACCESS, "account_id": "x",
     }, organization_id="60001")
-    assert set(meta) == set(connect.PUBLIC_META_KEYS)
+    assert set(meta) == set(connect.PUBLIC_META_KEYS) - {connect.META_CLIENT_ID}  # API-11
     assert meta["grant"] == "admin" and meta["organization_id"] == "60001"
     assert meta["template_version"] == str(ZOHO_BOOKS.version)
     assert meta["ops_hash"] == connect.ops_hash(ZOHO_BOOKS)
@@ -499,7 +499,7 @@ async def test_ac5_one_organization_saves_a_connected_admin_row(world: World) ->
     assert saved["connected_by"] == ADMIN
     assert tuple(saved["scopes"]) == connect.ZOHO_BOOKS_SCOPES
     meta = dict(saved["credential"].provider_meta)
-    assert set(meta) == set(connect.PUBLIC_META_KEYS)
+    assert set(meta) == set(connect.PUBLIC_META_KEYS) - {connect.META_CLIENT_ID}  # API-11
     assert meta["grant"] == "admin" and meta["organization_id"] == "60001"
     assert meta["location"] == "in" and meta["api_domain"] == "https://www.zohoapis.in"
     # The context read, then the test read, each with the Zoho header.
