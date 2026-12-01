@@ -8377,8 +8377,9 @@ async def crm_set_module_sync(module: str, sync: bool) -> str:
 # from a record or a mail. A held chat drops the rename, because no owner
 # decision keeps it. A Mirror run keeps it (``MIRROR_RECORD_WRITES`` holds
 # record writes only), and the tool refuses before the card there. The
-# start, the switch, the reset and the settings PATCH wait for the owner
-# (question 61a5bd20 on task 3959), so this agent has none of them.
+# start, the switch, the reset and the settings PATCH are class X in the
+# manifest (task 3959), so this agent has none of them. An admin does them
+# in CRM settings.
 
 #: The answer to a member who is no CRM admin (a 403 of an admin route).
 _CRM_ADMIN_ONLY = (
@@ -8929,7 +8930,7 @@ _TOOLS = [
     # P-3i (task 3959): the cutover, the settings and the record names. Four
     # reads, and one write on one card. A held chat drops the rename, and its
     # PUT is on `_LISTED_WRITES`. The start, the switch, the reset and the
-    # settings PATCH wait for the owner (question 61a5bd20 on task 3959).
+    # settings PATCH are class X: an admin does them in CRM settings.
     crm_cutover_preview,
     crm_cutover_status,
     crm_settings,

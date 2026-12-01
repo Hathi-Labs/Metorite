@@ -214,11 +214,15 @@ Mirror run keeps it, because `MIRROR_RECORD_WRITES` holds record writes only.
 The tool refuses Mirror mode before its card. An R8 test proves that the names
 on the card are the names that the route writes, in org A only.
 
-Four rows wait for the owner's answer on task 3959 (question 61a5bd20).
-They are `POST /crm/cutover/start`, `POST /crm/cutover`, `POST /crm/reset` and
-`PATCH /crm/settings`, and they stay debt. So the slice pays five CRM UI
-actions, and the CRM ceiling goes from 9 to 4. Fences:
-`tests/unit/test_crm_setup_admin_tools.py` and
+Four rows are class X, by the recommended option of question 61a5bd20 on task
+3959. They are `POST /crm/cutover/start`, `POST /crm/cutover`,
+`POST /crm/reset` and `PATCH /crm/settings`. Each is destructive or an access
+write, and an admin does it in CRM settings. No tool and no door reaches them.
+The agent instructions give the link to the Setup and sync section or to the
+Access section.
+
+So the slice pays nine CRM UI actions, and the CRM ceiling goes from 9 to 0.
+Fences: `tests/unit/test_crm_setup_admin_tools.py` and
 `tests/unit/test_crm_setup_admin_tools_r8.py`.
 
 **PAR-11c (task 4014, rung 8) is BUILT, 2026-11-27, and it ships dark.** The
@@ -910,7 +914,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
 | email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
-| crm | 74 | 4 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 5) |
+| crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
 | people | 19 | 19 | P-5 | 3114 |
@@ -1221,7 +1225,7 @@ PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
 took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
-to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3958 took it from 16 to 9, and task 3959 took it from 9 to 4. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
+to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3958 took it from 16 to 9, and task 3959 took it from 9 to 0. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
 3963 took notes to 45, task 4117 took it to 41, task 4271 took it to 33, and task 4345 took it to 26. P-5b-5 took people to 5.
@@ -1230,12 +1234,12 @@ took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 116, the sum of its
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 107, the sum of its
 rows on 2026-12-01. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
-The rows of the table add up to 412 in the P-0 column and to 319 in the
+The rows of the table add up to 412 in the P-0 column and to 315 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
 they do not change.
 

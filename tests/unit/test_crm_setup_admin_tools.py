@@ -26,7 +26,9 @@ Mutations this file catches (R7):
 * a name that the member did not say ->
   ``test_a_name_that_the_member_did_not_say_gets_no_card``;
 * a write after the names moved ->
-  ``test_a_rename_whose_names_moved_after_the_card_writes_nothing``.
+  ``test_a_rename_whose_names_moved_after_the_card_writes_nothing``;
+* a tool or a door on one of the four admin acts ->
+  ``test_the_four_admin_acts_are_class_x_and_closed``.
 
 Hermetic: no gateway, no database, no network, no Zoho.
 """
@@ -36,9 +38,11 @@ from __future__ import annotations
 import copy
 import itertools
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
+from acb_skills import chat_parity as cp
 
 from tests.unit import _crm_setup_admin_fakes as fx
 from tests.unit._crm_agent_fakes import (
@@ -527,9 +531,8 @@ def test_the_rename_is_not_kept_in_a_held_chat() -> None:
     assert "crm_rename_records" not in egress.HELD_CARD_WRITE_TOOLS
 
 
-def test_the_manifest_rows_name_the_five_tools_and_leave_four_rows() -> None:
-    """The four rows that wait for the owner (question 61a5bd20 on task 3959)
-    stay debt. Mutation: a tool on one of them -> red."""
+def test_the_manifest_rows_name_the_five_tools() -> None:
+    """Mutation: drop a tool from one of the five rows -> red."""
     from acb_common.app_manifests.crm import CRM
 
     rows = {(r.method, r.path): r for r in CRM.routes}
@@ -544,6 +547,35 @@ def test_the_manifest_rows_name_the_five_tools_and_leave_four_rows() -> None:
         ("GET", "/crm/settings/counts"): "crm_record_counts",
         ("PUT", "/crm/settings/labels"): "crm_rename_records",
     }
-    for pair in [("POST", "/crm/cutover/start"), ("POST", "/crm/cutover"),
-                 ("POST", "/crm/reset"), ("PATCH", "/crm/settings")]:
-        assert not rows[pair].tool and rows[pair].planned, pair
+
+
+#: The four admin acts of task 3959 (question 61a5bd20).
+_ADMIN_ACTS = (("POST", "/crm/cutover/start"), ("POST", "/crm/cutover"),
+               ("POST", "/crm/reset"), ("PATCH", "/crm/settings"))
+
+
+def test_the_four_admin_acts_are_class_x_and_closed() -> None:
+    """No chat tool, no planned slice and no door reaches them. Mutation: give
+    one a tool, a planned slice, a door op or a sandbox flag -> red."""
+    from acb_common.app_manifests.crm import CRM
+
+    rows = {(r.method, r.path): r for r in CRM.routes}
+    for pair in _ADMIN_ACTS:
+        row = rows[pair]
+        assert row.cls == "X", pair
+        assert not (row.tool or row.also or row.planned or row.op), pair
+        assert not (row.sandbox or row.sandbox_write), pair
+        assert "an admin does it in CRM settings" in row.reason, pair
+    assert cp.DEBT_CEILING["crm"] == 0
+
+
+def test_the_instructions_give_the_way_to_crm_settings() -> None:
+    """Each link names a section of ``settingsSections.ts``. Mutation: drop a
+    link from the instructions, or rename a section -> red."""
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "apps/agents/agent-crm/instructions.md").read_text(encoding="utf-8")
+    sections = (root / "workbench/control_plane/src/app/crm/lib/settingsSections.ts"
+                ).read_text(encoding="utf-8")
+    for section in ("setup", "access"):
+        assert f"(/crm?tab=settings&section={section})" in text, section
+        assert f'{{ id: "{section}",' in sections, section

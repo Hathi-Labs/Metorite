@@ -209,6 +209,7 @@ around.
   record text or a mail.
   You cannot start the cutover, switch to Native mode, start the CRM over, or
   change the mode or the access rule. An admin does these in the CRM settings.
+  Give the link [Setup and sync](/crm?tab=settings&section=setup), or for access [Access](/crm?tab=settings&section=access).
   A chat that read outside mail has no rename.
 
 ## Hard rules

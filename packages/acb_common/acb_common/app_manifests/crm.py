@@ -12,9 +12,10 @@ not build this table again.
 **What a row says.** Each row of class A, B or C names the chat tool that
 does it, or the slice of the CRM-M2 table that plans one (``planned``). A
 row of class X carries the reason why no door reaches it. Class X is for a
-route that no chat tool should ever send: a provider sign-in and a download.
-Each setup write is class B or C, because the owner rule of chat parity
-(2026-11-01) gives the chat a tool for it.
+route that no chat tool should ever send: a provider sign-in, a download, and
+the four admin acts of task 3959 (``_ADMIN_ACT``). Each other setup write is
+class B or C, because the owner rule of chat parity (2026-11-01) gives the
+chat a tool for it.
 
 **The fence.** ``tests/unit/test_crm_ui_actions.py`` walks the real CRM
 router and fails on a route with no row, on a row with no route, on a client
@@ -100,6 +101,16 @@ _SPREADSHEET = (
 _EXCEL = (
     "The Excel file of a list is a download of the app's Export menu. The chat "
     "makes Excel with make_document (format spreadsheet, chat_parity.md DOC-6)."
+)
+
+#: P-3i (task 3959, the recommended option of question 61a5bd20): the cutover
+#: start spends Zoho API credits on a full final run. The switch to Native has
+#: no way back and revokes the Zoho token. The reset deletes every CRM record
+#: and disconnects Zoho. The settings PATCH writes the access rule, and its
+#: mode reset deletes setup data.
+_ADMIN_ACT = (
+    "Destructive or an access write: an admin does it in CRM settings. The chat "
+    "has no tool for it, and no door reaches it."
 )
 
 #: The exempt kind ``download`` of the chat parity table.
@@ -328,11 +339,11 @@ CRM = App(
               off_door=_CONNECTION),
         # ── cutover ──
         # P-3i (task 3959): the chat reads the preview and the status. The start
-        # and the switch wait for the owner (question 61a5bd20 on task 3959).
+        # and the switch are class X: an admin does them in CRM settings.
         Route("GET", "/crm/cutover/preview", "crm_cutover_preview", "A", off_door=_DOOR_READ),
-        Route("POST", "/crm/cutover/start", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
+        Route("POST", "/crm/cutover/start", "", "X", reason=_ADMIN_ACT),
         Route("GET", "/crm/cutover/status", "crm_cutover_status", "A", off_door=_DOOR_READ),
-        Route("POST", "/crm/cutover", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
+        Route("POST", "/crm/cutover", "", "X", reason=_ADMIN_ACT),
         # ── deals ──
         Route("GET", "/crm/deals/{deal_id}/contacts", "crm_deal_contacts", "A",
               off_door=_DOOR_READ, sandbox=True),
@@ -414,16 +425,16 @@ CRM = App(
         # ── settings ──
         # P-3i (task 3959): the chat reads the settings and the counts, and
         # renames the record types on one card. The PUT is on `_LISTED_WRITES`.
-        # The PATCH and the reset wait for the owner (question 61a5bd20).
+        # The PATCH and the reset are class X: an admin does them in CRM settings.
         Route("GET", "/crm/settings", "crm_settings", "A", off_door=_DOOR_READ),
         # ── mode ──
         Route("GET", "/crm/mode", "crm_list_records", "A", off_door=_DOOR_READ, sandbox=True),
         # ── settings ──
         Route("PUT", "/crm/settings/labels", "crm_rename_records", "B", off_door=_SETUP),
-        Route("PATCH", "/crm/settings", "", "B", planned="CRM-M2g", off_door=_SETUP),
+        Route("PATCH", "/crm/settings", "", "X", reason=_ADMIN_ACT),
         Route("GET", "/crm/settings/counts", "crm_record_counts", "A", off_door=_DOOR_READ),
         # ── reset ──
-        Route("POST", "/crm/reset", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
+        Route("POST", "/crm/reset", "", "X", reason=_ADMIN_ACT),
         # ── import ──
         Route("POST", "/crm/import/zoho/stages", "", "X", reason=_STAGE_IMPORT),
         # ── mapping ──
