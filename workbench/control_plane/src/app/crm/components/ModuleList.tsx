@@ -134,6 +134,7 @@ export default function ModuleList({
   isAdmin,
   me = null,
   onColumnsPicked,
+  counts,
 }: {
   /** The module's API name (`Products`). */
   module: string;
@@ -156,6 +157,8 @@ export default function ModuleList({
   me?: string | null;
   /** The member picked columns. The page tells the view bar. */
   onColumnsPicked: (keys: string[]) => void;
+  /** The count of each view chip (CRM-UI-3). The page reads them. */
+  counts?: ReadonlyMap<string | null, number>;
 }) {
   const list = useModuleList(module, view, reloadToken);
   const owners = useOwners(true);
@@ -171,6 +174,7 @@ export default function ModuleList({
         actions={actions}
         isAdmin={isAdmin}
         me={me}
+        counts={counts}
         onColumns={canChoose ? () => setChoosing(true) : null}
       />
       <FilterBar

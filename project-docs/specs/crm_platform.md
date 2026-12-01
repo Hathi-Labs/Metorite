@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number (§21.3). Frontend only.
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
@@ -13194,6 +13195,33 @@ review. A fence file below is new unless the row says so.
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
+
+**CRM-UI-3, as built (2026-12-01, task 3707, branch `crm-ui3-mt-314fabcd`).**
+🔨 BUILT, not merged. Frontend only, with no flag.
+
+- **The chips.** The default chip and each saved view of a core list or a module
+  list show the `total` of their records. A member who opens a chip sees that
+  total.
+- **The request cost.** One `GET` with `page_size=1` for each counted chip. A
+  list counts the default chip and 12 saved views at most. Two requests run at
+  once. Chips with equal filters share one request.
+- **Read again.** A count stays fresh for 30 seconds. A CRM write, a Refresh, an
+  assistant write and a return to the tab read the counts again. A write of a
+  saved view does not.
+- **No number.** A pending or failed count shows none. A view shows none when the
+  request cannot send each filter that it stores (`lib/viewCounts.ts`):
+  - the gateway left a filter out of the read (`skipped_filters`)
+  - the view stores `custom_words`, or a filter that the screen drops
+  - a value holds a comma or an outer space
+  - a stage on a board, on Contacts or on Companies
+  - Converted outside Leads, or a Closing range outside Deals
+  - a Created range in Mirror mode, a custom field that is gone, or a pipeline
+    that is gone
+  - a module view that stores more than a search
+  - a module search that answers near spellings only
+- **Found, not fixed.** `applyView` drops the owner, Updated and custom filters
+  of a module view. The comment there is older than CRM-U9.
+- Fence: `app/crm/components/crmUI3.test.ts`.
 
 **The gateway limit of step 2.** A core list takes only equals, "one of" and the
 date ranges today. Each other operator needs gateway work. Build UI-1g (task

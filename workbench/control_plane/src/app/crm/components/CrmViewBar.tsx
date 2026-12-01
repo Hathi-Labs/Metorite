@@ -41,6 +41,8 @@ export type CrmViewBarProps = {
   actions: ViewActions;
   isAdmin: boolean;
   me?: string | null;
+  /** The count of each view chip (CRM-UI-3). */
+  counts?: ReadonlyMap<string | null, number>;
   /** The pipeline picker, when the org has two or more pipelines. */
   picker?: ReactNode;
   /** The List and Board switch, for a list that has a board. */
@@ -59,6 +61,7 @@ export default function CrmViewBar({
   actions,
   isAdmin,
   me = null,
+  counts,
   picker = null,
   layout = null,
   board = null,
@@ -198,6 +201,7 @@ export default function CrmViewBar({
       onDelete={actions.remove}
       deleteCopy={actions.deleteCopy}
       trailing={trailing}
+      counts={counts}
     />
   );
 }

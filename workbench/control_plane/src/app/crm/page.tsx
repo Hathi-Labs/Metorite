@@ -115,6 +115,7 @@ import {
 } from "./lib/savedViews";
 import { useAllSavedViews } from "./lib/useSavedViews";
 import { useViewActions } from "./lib/useViewActions";
+import { useCrmViewCounts } from "./lib/useCrmViewCounts";
 import {
   orderedPipelines,
   placesOf,
@@ -476,6 +477,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
+    invalidate(api.VIEW_COUNT_PREFIX);
+    setCountReload((n) => n + 1);
     if (boardOn) {
       if (view.tab === "leads") void store.loadLeadBoard(loadView);
       else void store.loadBoard(loadView);
@@ -530,6 +533,26 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     else setColumnsTick((n) => n + 1);
   };
   const [choosingColumns, setChoosingColumns] = useState(false);
+  /** A Refresh counts it up, and each failed view count is asked again. */
+  const [countReload, setCountReload] = useState(0);
+  // CRM-UI-3: the count of each view chip of the list on screen.
+  const viewCounts = useCrmViewCounts({
+    scope: landingPending ? null : viewScope,
+    memberScope,
+    views: viewActions.views,
+    activeId: activeSaved?.id ?? null,
+    view,
+    me: access.email,
+    ctx: {
+      mirror: ctx.mode === "mirror",
+      defs: filterDefs,
+      defsLoading,
+      pipelines,
+      pipelinesLoading,
+      remembered,
+    },
+    reloadToken: countReload,
+  });
 
   /** The rail rows of the generic modules (CRM-Q6b), and where a lookup opens. */
   const railModules = {
@@ -962,6 +985,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 actions={viewActions}
                 isAdmin={ctx.isAdmin}
                 me={access.email}
+                counts={viewCounts}
                 picker={picker}
                 layout={
                   hasBoard(view.tab)
@@ -1126,6 +1150,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               isAdmin={ctx.isAdmin}
               me={access.email}
               onColumnsPicked={onColumnsPicked}
+              counts={viewCounts}
             />
           ) : view.tab === "reports" ? (
             <Reports reports={store.reports} loading={store.loading} />

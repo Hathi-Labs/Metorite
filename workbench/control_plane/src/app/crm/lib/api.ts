@@ -114,16 +114,32 @@ export class CrmError extends Error {
 }
 
 /**
+ * The cache prefix of the saved-view counts (CRM-UI-3). `call` drops them
+ * after each write, because a write can change how many records a view lists.
+ * A write of a saved view changes no record, so it drops none: a changed view
+ * has a new key.
+ */
+export const VIEW_COUNT_PREFIX = "crm:count:";
+
+/**
  * The one way to call the gateway (CRM-C4p item 5). Each CRM route goes
  * through it, so a refusal keeps its status, its code and its field. A second
  * `fetch` path to `/api/crm` is a defect. The CSV and ZIP downloads below
  * are the exceptions, because their bodies are not JSON.
  */
 export async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/crm${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api/crm${path}`, {
+      ...init,
+      headers: { "Content-Type": "application/json", ...init?.headers },
+    });
+  } finally {
+    // Also on a refusal or a lost answer: the write can have landed.
+    if ((init?.method ?? "GET") !== "GET" && !path.startsWith("/views")) {
+      invalidate(VIEW_COUNT_PREFIX);
+    }
+  }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       detail?: unknown;

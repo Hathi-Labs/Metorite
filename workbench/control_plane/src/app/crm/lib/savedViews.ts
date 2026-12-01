@@ -64,6 +64,11 @@ export type SavedView = BaseView & {
   sort: SavedSort | null;
   columns: string[] | null;
   pipeline_id: string | null;
+  /**
+   * The filter keys that this read left out, because the list cannot apply
+   * them now (CRM-C4a, CRM-UI-1g). Such a view shows no count (CRM-UI-3).
+   */
+  skipped_filters?: string[];
 };
 
 /** The body of a create. A patch sends a part of it. */

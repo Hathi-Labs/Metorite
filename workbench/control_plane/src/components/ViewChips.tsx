@@ -14,6 +14,9 @@
  * Share or Make private (admin), and Delete. Delete asks first. Rename and
  * Save open a small dialog, so a click away cannot lose a name.
  *
+ * `counts` puts a number after a chip: the records that its view lists
+ * (CRM-UI-3). A chip that the map does not hold shows no number.
+ *
  * It is generic on purpose. An app passes its default label, its views, and
  * the callbacks. It owns no fetch and no table. The CRM is the first user.
  * Projects (`pm_views`) is the next one: it passes the same props and adds no
@@ -64,6 +67,8 @@ export type ViewChipsProps<V extends SavedView> = {
   trailing?: ReactNode;
   /** Names the strip for a screen reader. */
   stripLabel?: string;
+  /** The count of each chip, by view id (null: the default view). */
+  counts?: ReadonlyMap<string | null, number>;
 };
 
 type Menu = { id: string; x: number; y: number; keyboard: boolean };
@@ -86,6 +91,7 @@ export default function ViewChips<V extends SavedView>({
   deleteCopy,
   trailing,
   stripLabel = "Views",
+  counts,
 }: ViewChipsProps<V>) {
   const chips = chipList(allLabel, views, activeId, me);
   const active = viewById(views, activeId);
@@ -164,6 +170,14 @@ export default function ViewChips<V extends SavedView>({
               }}
             >
               {chip.label}
+              {counts?.has(chip.id) ? (
+                <span
+                  className="text-[11px] tabular-nums text-muted-foreground"
+                  data-testid="view-count"
+                >
+                  {counts.get(chip.id)!.toLocaleString("en-US")}
+                </span>
+              ) : null}
             </Button>
           ))}
           {active && canEditView(active, isAdmin) ? (
