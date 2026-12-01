@@ -336,3 +336,26 @@ def test_a_re_anchor_names_the_median_ratio(tmp_path, monkeypatch) -> None:
     assert "120 files" in body and "runs 1 and 2 (PR 3241)" in body
     assert "against the old anchor: 2.000 over 120 files" in body
     assert "against the new anchor: 1.000 over 120 files" in body
+
+
+def test_the_body_says_re_anchor_due_when_the_anchor_is_old() -> None:
+    # CIV-4e-1c (ADVISORY rule). The basis follows the growth of the suite as
+    # well as the run speed. On 2026-12-01 the runs outside the anchor went
+    # from 0.78 to 1.0 in two weeks.
+    sb = mod.scanner_budget
+    anchor = {f"tests/unit/p{i}.py": 10.0 for i in range(250)}
+    probes = {f"{f}::t": c for f, c in anchor.items()}
+
+    def block(run: dict[str, float]) -> str:
+        return mod.update_budget_list(_BUDGET_TEXT, run, run, set(), "2026-12-02", anchor)[1]
+
+    assert "RE-ANCHOR DUE" not in block(probes)
+    assert "250 of them ran" in block(probes)
+    # xdist after PR 3176: about 1.35. The line names the raw basis and the count.
+    slow = block({k: 1.35 * v for k, v in probes.items()})
+    assert "RE-ANCHOR DUE: the raw basis is 1.350" in slow and "250 anchor files ran" in slow
+    assert "RE-ANCHOR DUE: the raw basis is 0.850" in block({k: 0.85 * v for k, v in probes.items()})
+    # Fewer than 200 anchor files ran, at a good speed.
+    few = dict(list(probes.items())[:150])
+    assert "RE-ANCHOR DUE: the raw basis is 1.000" in block(few) and "150 anchor files ran" in block(few)
+    assert sb.REANCHOR_BAND == (0.9, 1.1) and sb.REANCHOR_MIN_FILES == 200

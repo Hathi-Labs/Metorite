@@ -71,6 +71,13 @@ PROBE_MIN_FILES = 100
 #: broken hand edit or an old anchor. On 2026-12-01 the serial runs gave 0.97 to
 #: 1.12, the xdist run 1.35, and the old .test_durations 0.78.
 BASIS_BAND = (0.6, 3.0)
+#: ADVISORY (R7: the refresh prints a line, and nothing fails). The basis
+#: follows the growth of the suite as well as the run speed. So the refresh PR
+#: body says ``RE-ANCHOR DUE`` when the raw basis leaves this band, or when
+#: fewer than ``REANCHOR_MIN_FILES`` anchor files ran. Fence of the line:
+#: tests/unit/test_refresh_test_durations.py.
+REANCHOR_BAND = (0.9, 1.1)
+REANCHOR_MIN_FILES = 200
 
 
 class BasisError(ValueError):
@@ -222,11 +229,24 @@ def refresh_list(
     return out, added, dropped, new_basis
 
 
+def reanchor_due(raw: float, ran: int) -> str | None:
+    """The ``RE-ANCHOR DUE`` line of the refresh PR body, or None."""
+    lo, hi = REANCHOR_BAND
+    if lo <= raw <= hi and ran >= REANCHOR_MIN_FILES:
+        return None
+    return (
+        f"RE-ANCHOR DUE: the raw basis is {raw:.3f} (want {lo} to {hi}), and {ran} anchor files "
+        f"ran (want {REANCHOR_MIN_FILES} or more). Re-anchor {ANCHOR_FILE} in a PR of its own: "
+        "python scripts/scanner_budget.py --anchor (ci_velocity.md, CIV-4e-1c)."
+    )
+
+
 def body_block(
     added: dict[str, float],
     dropped: set[str],
     new_basis: float = 1.0,
     raw: float = 1.0,
+    ran: int = REANCHOR_MIN_FILES,
 ) -> str:
     """The lines of the refresh PR body that name the changes to ``OVER_BUDGET``."""
     limit, leave = BUDGET_S * new_basis, LEAVE_BELOW_S * new_basis
@@ -240,8 +260,12 @@ def body_block(
         out += [f"- {f}" for f in sorted(dropped)]
     out.append(
         f"Slowdown against {ANCHOR_FILE}: {raw:.3f} (median over its files of "
-        f"{PROBE_MIN_S:.0f} s or more). The basis is {new_basis} (never under 1.0)."
+        f"{PROBE_MIN_S:.0f} s or more, {ran} of them ran). The basis is {new_basis} "
+        "(never under 1.0)."
     )
+    due = reanchor_due(raw, ran)
+    if due:
+        out.append(due)
     return "\n".join(out)
 
 

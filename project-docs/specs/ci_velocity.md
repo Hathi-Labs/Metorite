@@ -658,9 +658,10 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 the slowdown of each run against the file before it. It picked the probe files
 by their old cost, so noisy files pulled the ratio low. The verifier measured
 a product of 0.934 to 0.991 for each pair of real runs. A chain of 16
-refreshes ended at 0.749. A hand edit of `.test_durations` also moved that
-basis for good. The anchored basis reads no earlier basis, so the noise and a
-hand edit cannot add up.
+refreshes ended at 0.749.
+
+A hand edit of `.test_durations` also moved that basis for good. The anchored
+basis reads no earlier basis, so the noise and a hand edit cannot add up.
 
 *The data.* The audit read 19 serial FULL runs and the one xdist run, from
 2026-11-30 to 2026-12-01.
@@ -675,10 +676,24 @@ hand edit cannot add up.
 - `test_aroh_sql_test_script.py` (42 s to 65 s serial) crosses in every run.
   So does `test_no_direct_ai_vendor_calls_web.py` (42 s to 91 s serial).
 
-*Re-anchor.* Re-anchor when the runner class changes, or when the serial runs
-leave 0.9 to 1.1. Also re-anchor when fewer than 200 anchor files still run.
+*Re-anchor (ADVISORY).* No test fails when the anchor gets old. The refresh
+only prints a line. The basis follows the growth of the suite and the
+run speed. The verifier saw the runs outside the anchor go from 0.78 to 1.0 in
+two weeks.
 
-1. Download the `test_durations.json` of at least 3 serial FULL runs of merged PRs.
+- The refresh PR body says `RE-ANCHOR DUE` when the raw basis leaves 0.9 to
+  1.1, or when fewer than 200 anchor files ran. The line gives the raw basis
+  and the count. `scanner_budget.reanchor_due` writes it.
+- Fence of the line:
+  `test_refresh_test_durations.py::test_the_body_says_re_anchor_due_when_the_anchor_is_old`.
+- Re-anchor from xdist runs of merged PRs once CIV-4e-2 (PR 3176) lands. Its
+  xdist runs read about 1.35 against this serial anchor. So after it lands,
+  the refresh body says `RE-ANCHOR DUE` every day until someone re-anchors.
+- Do not lower the top of `BASIS_BAND` to 1.5 for this. The xdist runs would
+  then come too near the band.
+
+1. Download the `test_durations.json` of at least 3 FULL runs of merged PRs.
+   Take the runs of the shard setup that pr-check uses now.
 2. Run `python scripts/scanner_budget.py --anchor <files> --source "<runs and PRs>"`.
 3. Open a PR of its own. Put the printed lines in its body. They give the median
    ratio of `.test_durations` against the old and the new anchor.

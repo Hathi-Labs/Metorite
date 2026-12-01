@@ -109,8 +109,8 @@ def update_budget_list(
     out, added, dropped, new_basis = scanner_budget.refresh_list(
         text, old, new, scanners, stamp, anchor
     )
-    raw, _n = scanner_budget.raw_basis(new, anchor)
-    return out, scanner_budget.body_block(added, dropped, new_basis, raw)
+    raw, ran = scanner_budget.raw_basis(new, anchor)
+    return out, scanner_budget.body_block(added, dropped, new_basis, raw, ran)
 
 
 def merged_pr(pulls: list[dict], head_sha: str) -> int | None:
