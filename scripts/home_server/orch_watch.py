@@ -71,7 +71,15 @@ from pathlib import Path
 # Reuse the pure readers of the lane keeper. The timer runs an installed copy,
 # and orch_watch.sh installs lane_keeper.py beside this file.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lane_keeper import has_shell_child, idle_state, last_kind, newest_per_lane, read_tail
+from lane_keeper import (
+    has_shell_child,
+    idle_state,
+    last_kind,
+    newest_per_lane,
+    read_tail,
+    resting_names,
+    rests,
+)
 
 HOME = Path(os.environ.get("HOME", "~")).expanduser()
 LANES_DIR = Path(os.environ.get("KEEPER_LANES_DIR", HOME / "lanes"))
@@ -175,21 +183,9 @@ def listed_lanes() -> set[str]:
 
 
 def resting() -> set[str]:
-    """The first word of each line of orch_resting.txt: a lane name or a session id start."""
-    try:
-        text = (LANES_DIR / "orch_resting.txt").read_text(encoding="utf-8")
-    except OSError:
-        return set()
-    out = set()
-    for ln in text.splitlines():
-        words = ln.split()
-        if words and not words[0].startswith("#"):
-            out.add(words[0])
-    return out
-
-
-def rests(name: str, sid: str, rest: set[str]) -> bool:
-    return name in rest or any(len(r) >= 8 and sid.startswith(r) for r in rest)
+    """The first word of each line of orch_resting.txt. The keeper's take reads
+    the same file, through the same function (LANE-LIFE-3)."""
+    return resting_names(LANES_DIR / "orch_resting.txt")
 
 
 def transcript(sid: str) -> Path | None:
