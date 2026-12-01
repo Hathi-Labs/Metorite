@@ -485,9 +485,9 @@ export function TriageRail({
                         }
                         className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-foreground hover:bg-muted"
                       >
-                        <span className="truncate">{hit.title}</span>
+                        <span className="min-w-0 truncate">{hit.title}</span>
                         {hit.project_name ? (
-                          <span className="ml-auto shrink-0 text-muted-foreground">
+                          <span className="ml-auto max-w-1/2 shrink-0 truncate text-muted-foreground">
                             {displayRowProject(hit)}
                           </span>
                         ) : null}

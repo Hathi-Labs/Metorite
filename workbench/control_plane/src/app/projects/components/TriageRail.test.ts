@@ -231,6 +231,11 @@ describe("the item row on a phone (TRG-1)", () => {
     expect(title).not.toContain("flex-1"); // flex-1 sets a basis of zero
   });
 
+  it("never lets the project name of a duplicate hit take the hit title", () => {
+    expect(src).toContain('<span className="min-w-0 truncate">{hit.title}</span>');
+    expect(src).toContain("ml-auto max-w-1/2 shrink-0 truncate");
+  });
+
   it("lets the four acts wrap inside the row", () => {
     const group = classes[classes.length - 1];
     expect(group).toEqual(expect.arrayContaining(["flex-wrap", "max-w-full"]));
