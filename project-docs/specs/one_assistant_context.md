@@ -3691,6 +3691,10 @@ The owner was right that most parts exist. The gaps are in how the parts meet.
 
 The budget counts the schemas and the rules blocks of the packs and the found tools of a request. It does not count the base or the MCP tools, which keep their own limits.
 
+**32,000 beside the guard of 128 (STL-2 audit).** The four largest packs cost 29,568 tokens and 107 tools, and with the base they pass 128 tools. So the count guard binds first for the big packs.
+
+The token budget binds first when packs cost many tokens for each tool (`calendar-day`: 20 tools and 1,332 rules tokens), and with found tools. 32,000 for 128 tools is 250 tokens for each tool, above the mean of 216. So neither guard is dead. A change waits for the live arm (STL-8L).
+
 **Why 32,000, and one number for each tier.** The failing turn needed 16,087. The budget holds `email`, `projects`, `calendar-day` and `projects-plan` at once (29,568). At the full budget, the prompt stays near 74,000 tokens, with about 26,000 tokens of room for more history under the price step of Haiku 5.5. The tier is not known when `choose` runs. The executor applies the packs (`executor.py:8376`) before the turn-kind request settles the tier, and that request carries the pack offer (`:12151-12154`). Each chain can also fail over to a DeepSeek step. A higher budget for `tier-powerful` waits for a later slice, after CS-2 is live and the eval holds.
 
 **The count guard.** `MAX_PACKS` stops binding. `MAX_REQUEST_TOOLS` becomes 128 under the flag, as a guard of accuracy and not of cost.
@@ -3732,7 +3736,12 @@ The budget counts the schemas and the rules blocks of the packs and the found to
 #### 11.5.2 Load by budget, not by count
 
 - **The table.** `PACK_TOKENS` in `tool_packs.py` holds the schema and rules tokens of each pack, by the measure of `schema_tokens`. A script makes it. A golden test fails when the tools or the rules of a pack change and the table does not.
-- **The rule.** With the flag on, one function decides room: the sum of `PACK_TOKENS` of the held packs, plus the found tools, against the budget. `choose`, `plan_loader`, `_room_for`, `_admit_pack`, `_skills_of`, the step-aside and `_COMPUTE_ROOM` (`_tool_injection.py:5301`) call it. The count guard of 160 stays.
+- **The rule.** With the flag on, one function decides room: `room_ok(slugs, found_tokens=0, adding=0, *, seamless)`. It holds when two tests pass. The sum of `PACK_TOKENS` of the held packs, the found tools and the tokens to add is at most `PACK_TOKEN_BUDGET` (32,000). The whole request holds at most 128 tools (`SEAMLESS_REQUEST_TOOLS`).
+  - The budget counts the held packs (schema and rules), and the found tools with their rules. It does not count the base tools or the MCP tools.
+  - The count guard of 128 counts each tool of the request, because the vendor limit does.
+  - `choose` (`_over`), `_step_aside`, `_skills_of`, `plan_loader` (`_fits`), `_room_for` and `FindTools._fit` call it. `_admit_pack` and `_load_set` reach it through `_room_for`.
+  - `_COMPUTE_ROOM` (`_tool_injection.py:5165`, `:5320`) and the readers of `pack_cap` stay count only. The compute tool adds one schema, and the guard of 128 binds it.
+  - With the flag on, `FindTools._fit` drops its base term and its own budget `FIND_SCHEMA_TOKENS`, so found tools and packs share one budget. With the flag off, `FIND_SCHEMA_TOKENS` (30,000, base counted) stays.
 - **The offer.** With the flag on, each pack turn holds `load_skill_tools`, and the offer holds each allowed pack, also one that does not fit now. A load that does not fit makes room (§11.5.4).
 - **Off.** With the flag off, each path counts as today, so each pin of 3 and 110 stays green.
 - **The pins of today.** `test_exact_tool_count.py:348-425`, `test_find_tools_maf_loop.py:271`, `test_one_assistant_measure_search.py:1392` (`MAX_PACKS == 3`) and `test_pack_room.py:387`. Also `test_tool_packs_choice.py`, `test_load_skill_tools.py`, `test_loader_replaces_handoff.py`, `test_projects_packs.py`, `test_studio_split_matrix.py` and `test_skill_packs.py`. Also `test_pack_turn_keeps_used_packs.py`, `test_spawn_subagents.py` and `test_user_tool_injection.py`. Also `evals/one_assistant_measure` and `evals/trajectories/test_pack_turn_trajectory.py`. On RSA-2, `golden/specialists_retired_off.json` holds each tool list.
@@ -3889,7 +3898,13 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 
 A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-4 and STL-6 each take their tag out, and then the list is empty.
 
-**STL-2.** Files: `tool_packs.py`, `_tool_injection.py`, `scripts/pack_tokens.py` (new) and `tests/unit/golden/pack_tokens.json` (new). Done when: no room site reads a count under the flag. Fences: `test_pack_tokens.py::test_table_matches_the_registry` and `::test_budget_binds_each_room_site`.
+**STL-2 (task 4682).** STD, shared seam, Opus builder. It stacks on STL-5 (PR 3304). The stack order is STL-1, STL-3, STL-5, STL-2.
+- **The table.** `PACK_TOKENS` holds, for each pack, the schema tokens of its built tools plus the tokens of its static rules block. `scripts/pack_tokens.py` makes it. It resolves each tool function through the owner module and prices it with `_maf_mcp.schema_tokens`. It never prices a tool name, because `SKILL_FAMILIES[slug]["tools"]` holds names only. It writes `tests/unit/golden/pack_tokens.json`.
+- **Files.** `packages/acb_skills/acb_skills/tool_packs.py`: `PACK_TOKENS`, `PACK_TOKEN_BUDGET`, `room_ok` (new), and the sites `choose` (`_over`), `_step_aside`, `_skills_of`, `plan_loader` (`_fits`), `_room_for` and `FindTools._fit`. `scripts/pack_tokens.py` (new). `tests/unit/golden/pack_tokens.json` (new). `tests/unit/test_pack_tokens.py` (new) and `tests/unit/test_seamless_tools.py`. No change to `_tool_injection.py` is expected. A PR that needs one says why.
+- **Not in STL-2.** No load of a set (STL-5). No leave orders 4 and 5 (STL-4). No unknown-name path (STL-6). No change to `_COMPUTE_ROOM`. No eval file: the token bound of `budget_kept` goes into STL-8 after it merges.
+- **Done when.** With the flag on, no request holds more than 32,000 tokens of packs and found tools, or more than 128 tools. With the flag off, no site changes.
+- **Fences.** `test_pack_tokens.py::test_table_matches_the_registry`, `::test_every_pack_has_a_row`, `::test_budget_binds_each_room_site`, `::test_count_guard_128_still_binds`, `::test_base_and_mcp_not_counted`, `::test_found_tools_share_the_budget` and `::test_flag_off_uses_the_old_counts_and_find_budget`. The registry test names `uv run python scripts/pack_tokens.py --write` when it fails. The room-site test has one case for each of the six sites, at 128 tools or fewer and over 32,000 tokens. The pins of today in §11.5.2 stay green.
+- **Verify.** `timeout 900 uv run pytest tests/unit/test_pack_tokens.py tests/unit/test_seamless_tools.py tests/unit/test_tool_packs_choice.py tests/unit/test_pack_room.py tests/unit/test_load_skill_tools.py tests/unit/test_exact_tool_count.py tests/unit/test_find_tools_maf_loop.py -q`, then `uv run python scripts/pack_tokens.py --check` and `uv run python scripts/affected_tests.py --run`.
 
 **STL-3 (task 4683).** STD. It stacks on STL-1 (PR 3285).
 - **The gap in the code.** `load_tool(offered)` writes the description from `plan.offered`, and `plan_loader` leaves each held pack out of `offered`. So the description changes with the held set, and the cache misses. `LoadSkillTools.offered` also gates admission, so the index cannot replace it.
