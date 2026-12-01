@@ -708,6 +708,8 @@ async def studio_draft(brief: str) -> dict[str, Any]:
         return _result(False, _sentence("Give a short brief of the app."), [])
     mid = _free_id(_slug(brief), await _taken_ids())
     manifest, _added = with_record_actions(_skeleton(brief, mid))
+    # REL-R4a: no held targets. The skeleton holds no object, so it holds no
+    # relation field, and the target check has nothing to take as held.
     errors = validate_manifest(manifest)
     if errors:
         return _result(False, _errors(errors), [])
@@ -725,14 +727,16 @@ async def _checked(manifest: Any, diff: list[str]) -> dict[str, Any]:
     manifest, added, skipped = complete_record_actions(manifest)
     extra = _record_extra(added, skipped)
     diff = [*_record_diff(added, skipped), *diff]
+    # REL-R4a: the held targets come from the stored app, never from *manifest*.
+    held = await _stored_held(manifest)
     try:
         catalog = _class_map(await _read_catalog())
     except _Refused as exc:
         # The catalog checks could not run, so the manifest is not called valid.
-        structural = _errors(validate_manifest(manifest))
+        structural = _errors(validate_manifest(manifest, held=held))
         notice = _sentence(f"{exc} The action checks did not run.")
         return _result(False, [*notice, *structural], diff, catalog_checked=False, **extra)
-    errors = validate_manifest(manifest, catalog=catalog)
+    errors = validate_manifest(manifest, catalog=catalog, held=held)
     return _result(not errors, _errors(errors), diff, manifest, **extra)
 
 
@@ -797,7 +801,7 @@ async def studio_outline(manifest: dict[str, Any]) -> dict[str, Any]:
     big = _too_big(doc)  # the outline and the size, and no manifest
     if big is not None:
         return big
-    errors = validate_manifest(doc)
+    errors = validate_manifest(doc, held=await _stored_held(doc))  # REL-R4a
     return _result(not errors, _errors(errors), [], doc, outline=outline_text(doc),
                    size=_size(doc))
 
@@ -3774,16 +3778,83 @@ def _encodes(text: str) -> bool:
 
 def _structure_problem(manifest: dict[str, Any],
                        catalog: dict[str, str] | None = None, *,
-                       stored: Any = None) -> dict[str, Any] | None:
+                       stored: Any = None,
+                       held: frozenset[tuple[str, str, str]] | None = None,
+                       ) -> dict[str, Any] | None:
     """The 422 of an A5 route for the checks of A2, or None. The routes run
     ``validate_manifest`` with no catalog on a save, and with the catalog of
-    ``catalog_rows`` on a publish. *stored* is the stored draft: A2 takes
-    each held target that it holds at the same field (REL-R4a). The store
-    also reads the live version at a save, so the store stays the gate."""
-    held = held_targets(stored)
+    ``catalog_rows`` on a publish. *stored* is a stored manifest: A2 takes
+    each held target that it holds at the same field (REL-R4a). *held*, when
+    given, is the held targets of the stored app already read
+    (:func:`_package_held`), and *stored* is not read. The store stays the
+    gate."""
+    if held is None:
+        held = held_targets(stored)
     errors = validate_manifest(manifest, catalog=catalog, held=held) if catalog is not None else (
         validate_manifest(manifest, held=held))
     return _route_422(_errors(errors)) if errors else None
+
+
+async def _stored_held(doc: Any) -> frozenset[tuple[str, str, str]]:
+    """REL-R4a repair round 2. The held targets of the stored app of *doc*, for
+    A2 in a chat tool (``_checked`` and ``studio_outline``). So the chat calls
+    an app valid, plans it and publishes it when the app keeps a target that
+    it held before the closed list. Else the chat could never plan it, and it
+    could not repair it either: the store refuses a changed ``to``, and the
+    sync refuses a dropped field.
+
+    The stored app is the package of the member with the manifest id of *doc*:
+    its stored draft, and its live version when the draft alone does not hold
+    each target. Each triple comes from a server read as the member
+    (``held_targets`` of the stored manifest). It never comes from the model
+    or from *doc*. *doc* only names the package and the targets to look for.
+
+    With no target outside the closed list in *doc*, no read runs. A read that
+    fails, or a shape that the tool cannot read, gives no triple, so A2
+    refuses (fail closed). The store runs the same rule at the save and at the
+    publish, so the store stays the final gate. The plan record keys on the
+    hash of the manifest, as before."""
+    asked = held_targets(doc)
+    mid = doc.get("id") if isinstance(doc, dict) else None
+    if not asked or not isinstance(mid, str) or not mid:
+        return frozenset()
+    try:
+        listed = await _pkg_get(PACKAGES_PATH)
+        rows = listed.data.get("packages") if listed.ok and isinstance(listed.data, dict) else None
+        pid = next((_skill_path(p.get("id")) for p in (rows if isinstance(rows, list) else [])
+                    if isinstance(p, dict) and p.get("manifest_id") == mid), None)
+        if pid is None:
+            return frozenset()
+        current = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    except Exception as exc:
+        _log_fault("studio.held.read_failed", exc)
+        return frozenset()
+    if not current.ok:
+        return frozenset()
+    return await _package_held(pid, _package_of(current), asked)
+
+
+async def _package_held(pid: str, package: dict[str, Any],
+                        asked: frozenset[tuple[str, str, str]]) -> frozenset[tuple[str, str, str]]:
+    """REL-R4a. The held targets of the package *package* (a server read of
+    ``GET /studio/packages/{id}``): those of its stored draft, and those of
+    its live version when the draft alone does not hold each target of
+    *asked*. The store reads the same two at a save
+    (``packages_store._check_held``). A read of the version that fails gives
+    the draft alone (fail closed)."""
+    found = held_targets(package.get("manifest"))
+    live = package.get("live_version")
+    if not asked or asked <= found or type(live) is not int or live < 1:
+        return found
+    try:
+        # The path starts with a literal, so the chat-parity reader reads the route.
+        reply = await _pkg_get(f"/studio/packages/{pid}/versions/{live}")
+    except Exception as exc:
+        _log_fault("studio.held.read_failed", exc)
+        return found
+    data = reply.data if reply.ok and isinstance(reply.data, dict) else {}
+    version = data.get("version")
+    return found | held_targets(version.get("manifest") if isinstance(version, dict) else None)
 
 
 def _hash_line(digest: str) -> str:
@@ -3916,7 +3987,9 @@ async def _create(doc: dict[str, Any]) -> dict[str, Any]:
 async def _held_create(doc: dict[str, Any]) -> dict[str, Any] | None:
     """The card of a create in a chat that read outside mail. Return None to
     go on and write, or the answer. The checks of the route come first, so no
-    card shows for a create that the route refuses."""
+    card shows for a create that the route refuses. A create makes a new
+    package, which holds no field yet, so no held target applies (REL-R4a).
+    The create route reads none either."""
     problem = _structure_problem(doc)
     if problem:
         return problem
@@ -3986,7 +4059,8 @@ async def _save_draft(pid: str, doc: dict[str, Any], based_on: str) -> dict[str,
     if based_on != digest:
         return _refusal(_PKG_STALE, package_id=pid)
     if await _must_ask():
-        problem = _structure_problem(doc, stored=stored)
+        held = await _package_held(pid, _package_of(current), held_targets(doc))
+        problem = _structure_problem(doc, held=held)
         if problem:
             return problem
         rows = _package_rows(doc, manifest_hash(doc), [("package", f"Package: {pid}")])

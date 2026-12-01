@@ -302,6 +302,326 @@ def test_an_old_draft_that_holds_crm_account_saves_and_publishes() -> None:
             packages_store.check_manifest(_draft(bad))
 
 
+# ── Repair round 2: every check of A2 and every chat check reads the held targets ──
+#
+# A held object is an object with a field that holds a target outside the
+# closed list, kept from the stored app. Each check of A2 runs on it as on any
+# other object. The ledger: `account` sums its `entry` records, and `entry`
+# holds `org -> crm.organization` from before REL-R4a.
+
+_ROLL = {"name": "how_many", "kind": "rollup", "target": "entries", "source": "entry",
+         "via": "account", "agg": "count"}
+
+
+def _ledger(to: str = _OLD) -> dict[str, Any]:
+    return {"studio": 1, "id": "ledger", "name": "Ledger", "purpose": "Ledger.",
+            "roles": ["clerk"],
+            "objects": [
+                {"name": "account", "fields": [{"key": "entries", "type": "number"}],
+                 "rules": [dict(_ROLL)]},
+                {"name": "entry", "fields": [
+                    {"key": "account", "type": "relation", "to": "account", "hot": True},
+                    {"key": "org", "type": "relation", "to": to}]},
+                {"name": "stop", "fields": [{"key": "title", "type": "text"}]}],
+            "actions": [{"id": "find", "uses": "object:account.list"}]}
+
+
+def _held_check(doc: dict[str, Any]) -> list[tuple[str, str]]:
+    held = studio_manifest.held_targets(_ledger())
+    return [(e.path, e.message) for e in studio_manifest.validate_manifest(doc, held=held)]
+
+
+def _plain_check(doc: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(e.path, e.message) for e in studio_manifest.validate_manifest(doc)]
+
+
+def test_a_rollup_over_a_held_object_is_valid() -> None:
+    """F1. Main took this shape, and the rollup reads `entry` as its source."""
+    assert _held_check(_ledger()) == []
+    assert _held_check(_ledger("crm.widget")) != []  # a changed `to` is refused
+
+
+def _broken(to: str, how: str) -> dict[str, Any]:
+    doc = _ledger(to)
+    account, entry = doc["objects"][0], doc["objects"][1]
+    if how == "rollup_target":
+        account["rules"][0]["target"] = "nosuch"
+    elif how == "rule_on_held":
+        entry["rules"] = [{**_ROLL, "name": "back", "target": "nosuch", "source": "account"}]
+    elif how == "hide":
+        entry["access"] = [{"role": "clerk", "read": "all", "hide": ["nosuch"]}]
+    elif how == "lines_of_held":
+        entry["fields"].append({"key": "stops", "type": "relation", "to": "stop", "lines": "trip"})
+    elif how == "lines_to_held":
+        account["fields"].append({"key": "items", "type": "relation", "to": "entry",
+                                  "lines": "org"})
+    return doc
+
+
+_HOW = ["rollup_target", "rule_on_held", "hide", "lines_of_held", "lines_to_held"]
+
+
+@pytest.mark.parametrize("how", _HOW)
+def test_each_check_runs_on_a_held_object_as_on_any_object(how: str) -> None:
+    """F2. The lines check, the access fit, the rules fit and the rollup source
+    run on a held object. Each gives the refusal that it gives when the field
+    holds a target of the list (`crm.company`), and only that refusal."""
+    got = _held_check(_broken(_OLD, how))
+    want = _plain_check(_broken("crm.company", how))
+    assert want != [], how  # non-vacuity: the shape is broken
+    assert got == want, how
+
+
+def test_the_one_parse_skips_an_object_only_with_its_refusal_in_the_list() -> None:
+    """F2. A later check skips an object only when a field of it has a refusal
+    in the list. With no held target, `entry` gets the target refusal, and the
+    rollup of `account` cannot read it."""
+    paths = [p for p, _ in _plain_check(_ledger())]
+    assert "$.objects[1].fields[1].to" in paths
+    src = inspect.getsource(studio_manifest)
+    # Each A2 parse of an object field is in `_object_fields`, the one place.
+    assert src.count("parse_field_spec(") == 2
+    body = inspect.getsource(studio_manifest._object_fields)
+    assert body.count("parse_field_spec(") == 2 and "held=kept" in body
+
+
+# The chat tools: the held targets of the stored app, from server reads only.
+
+_PKG = "00000000-0000-0000-0000-0000000000e1"
+
+
+def _chat_world(monkeypatch: pytest.MonkeyPatch, draft: Any, live: Any = None,
+                listed: bool = True, fail: bool = False) -> list[str]:
+    from acb_skills import studio_tools as st
+
+    reads: list[str] = []
+
+    async def pkg_get(path: str) -> Any:
+        reads.append(path)
+        if fail:
+            raise st._Refused("down")
+        if path == st.PACKAGES_PATH:
+            rows = [{"id": _PKG, "manifest_id": "visits"}] if listed else []
+            return st._Reply(200, {"packages": rows})
+        if path == f"{st.PACKAGES_PATH}/{_PKG}":
+            return st._Reply(200, {"package": {"id": _PKG, "manifest": draft,
+                                               "live_version": 1 if live else None}})
+        if path == f"/studio/packages/{_PKG}/versions/1":
+            return st._Reply(200, {"version": {"version": 1, "manifest": live}})
+        return st._Reply(404, {})
+
+    async def catalog(**_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(st, "_pkg_get", pkg_get)
+    monkeypatch.setattr(st, "_read_catalog", catalog)
+    return reads
+
+
+def _chat(tool: str, *args: Any) -> dict[str, Any]:
+    from acb_skills import studio_tools as st
+
+    return asyncio.run(getattr(st, tool)(*args))
+
+
+@pytest.mark.parametrize("tool", ["studio_validate", "studio_patch", "studio_outline"])
+def test_the_chat_calls_an_app_with_a_stored_target_valid(
+        monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    """F3. Mira reads the stored app, so she calls it valid and does not loop."""
+    reads = _chat_world(monkeypatch, _old_app())
+    out = _chat(tool, _old_app())
+    assert out["ok"] is True, out["errors"]
+    assert reads == ["/studio/packages", f"/studio/packages/{_PKG}"]  # the draft holds it
+
+
+@pytest.mark.parametrize("tool", ["studio_validate", "studio_outline"])
+def test_the_chat_takes_no_held_target_from_the_manifest(
+        monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    """F3. The manifest under check names the targets to look for, and never
+    decides that one is held. A new field, a changed `to`, no stored package
+    and a failed read each give the refusal."""
+    grown = _old_app({"key": "other", "type": "relation", "to": _OLD})
+    for draft, doc, kw in (
+            (_old_app(), grown, {}),
+            (_old_app(), _old_app(to="crm.widget"), {}),
+            (_draft("crm.company"), _old_app(), {}),
+            (_old_app(), _old_app(), {"listed": False}),
+            (_old_app(), _old_app(), {"fail": True})):
+        _chat_world(monkeypatch, draft, **kw)
+        out = _chat(tool, doc)
+        assert out["ok"] is False and any(e["path"].endswith(".to") for e in out["errors"]), kw
+
+
+def test_the_chat_reads_no_package_for_a_manifest_with_no_old_target(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = _chat_world(monkeypatch, _old_app())
+    assert _chat("studio_validate", _draft("crm.company"))["ok"] is True
+    assert reads == []
+
+
+def test_the_chat_reads_the_live_version_when_the_draft_dropped_the_field(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """F3. As the store at a save: a draft can drop the field, and the live
+    version still holds it, so the chat takes it back."""
+    dropped = _draft("crm.company")
+    dropped["objects"][0]["fields"].pop()
+    reads = _chat_world(monkeypatch, dropped, live=_old_app())
+    assert _chat("studio_validate", _old_app())["ok"] is True
+    assert reads[-1] == f"/studio/packages/{_PKG}/versions/1"
+    _chat_world(monkeypatch, dropped, live=_draft("crm.company"))
+    assert _chat("studio_validate", _old_app())["ok"] is False
+
+
+def test_the_chat_plans_an_app_with_a_stored_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F3. The plan card shows, and an approval writes the plan record that
+    ``studio_publish`` reads. The record keys on the hash of the manifest."""
+    from acb_skills import ask_tools
+    from acb_skills import studio_tools as st
+
+    _chat_world(monkeypatch, _old_app())
+    kept: list[Any] = []
+
+    async def confirm(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def record(doc: Any) -> bool:
+        kept.append(doc)
+        return True
+
+    async def clear() -> bool:
+        return False
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", confirm)
+    monkeypatch.setattr(st, "_record_plan", record)
+    monkeypatch.setattr(st, "_must_ask", clear)
+    out = _chat("studio_plan", _old_app())
+    assert out["ok"] is True and out["decision"] == "approved", out
+    assert len(kept) == 1 and studio_manifest.held_targets(kept[0]) == {
+        ("visit", "customer", _OLD)}
+    _chat_world(monkeypatch, _draft("crm.company"))
+    assert _chat("studio_plan", _old_app())["ok"] is False and len(kept) == 1
+
+
+def test_the_held_save_preflight_reads_the_live_version_too(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from acb_skills import studio_tools as st
+
+    dropped = _draft("crm.company")
+    dropped["objects"][0]["fields"].pop()
+    _chat_world(monkeypatch, dropped, live=_old_app())
+    package = {"id": _PKG, "manifest": dropped, "live_version": 1}
+    asked = studio_manifest.held_targets(_old_app())
+    held = asyncio.run(st._package_held(_PKG, package, asked))
+    assert held == asked
+    assert st._structure_problem(_old_app(), held=held) is None
+    assert st._structure_problem(_old_app(), held=frozenset()) is not None
+
+
+# The store: the held rule of a save and of the sync, with fakes (F4).
+
+
+class _SaveDb:
+    """Answers the UPDATE of ``update_manifest`` with the row that it wrote."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
+        self.calls.append(str(stmt).split()[0])
+        p = dict(params or {})
+        row = (p.get("id", PID), "visits-00000000", p.get("name", "x"), p.get("desc", ""),
+               "ana@x.test", "private", "draft", p.get("manifest", "{}"), None, None, None,
+               None, None)
+        return SimpleNamespace(first=lambda: row)
+
+
+def _stored(monkeypatch: pytest.MonkeyPatch, draft: dict[str, Any],
+            live: dict[str, Any] | None = None) -> list[int]:
+    from datetime import UTC, datetime
+
+    from gateway.studio import packages_store
+
+    versions: list[int] = []
+    now = datetime.now(UTC)
+
+    async def get_package(db: Any, m: str, pid: str, *, for_update: bool = False) -> Any:
+        return packages_store.Package(
+            id=pid, slug="visits-00000000", name="Visits", description="", owner_email=m,
+            visibility="private", status="draft", manifest=draft,
+            live_version=1 if live is not None else None, created_at=now, updated_at=now)
+
+    async def get_version(db: Any, m: str, pid: str, version: int) -> Any:
+        versions.append(version)
+        return packages_store.PackageVersion(
+            package_id=pid, version=version, manifest=live, bundle_sha256="", release_notes="",
+            published_by=m, published_at=now, review_status="none")
+
+    monkeypatch.setattr(packages_store, "get_package", get_package)
+    monkeypatch.setattr(packages_store, "get_version", get_version)
+    return versions
+
+
+def _save(doc: dict[str, Any]) -> Any:
+    from gateway.studio import packages_store
+
+    db = _SaveDb()
+    got = asyncio.run(packages_store.update_manifest(db, "ana@x.test", PID, doc))
+    return got, db.calls
+
+
+def test_a_save_keeps_a_target_that_the_stored_draft_holds(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    versions = _stored(monkeypatch, _old_app(), live=_old_app())
+    got, calls = _save(_old_app())
+    assert got is not None and calls == ["UPDATE"]
+    assert versions == []  # the draft holds each target, so no version read
+
+
+def test_a_save_refuses_a_new_or_changed_old_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F4. The held side comes from the stored rows only. The manifest under
+    save never decides that a target is held."""
+    from gateway.studio import packages_store
+
+    for stored, doc, path in (
+            (_old_app(), _old_app({"key": "other", "type": "relation", "to": _OLD}),
+             "$.objects[0].fields[2].to"),
+            (_old_app(), _old_app(to="crm.widget"), "$.objects[0].fields[1].to"),
+            (_draft("crm.company"), _old_app(), "$.objects[0].fields[1].to")):
+        _stored(monkeypatch, stored, live=_draft("crm.company"))
+        with pytest.raises(packages_store.PackageStoreError) as exc:
+            _save(doc)
+        assert exc.value.paths == [path]
+
+
+def test_a_save_takes_a_target_that_only_the_live_version_holds(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """F4. The draft dropped the field, and the live version still holds it."""
+    dropped = _draft("crm.company")
+    dropped["objects"][0]["fields"].pop()
+    versions = _stored(monkeypatch, dropped, live=_old_app())
+    got, _calls = _save(_old_app())
+    assert got is not None and versions == [1]
+
+
+def test_the_sync_reads_the_held_target_of_the_stored_object() -> None:
+    """F4. ``_plan_sync`` gives the stored `to` of each field to the parse of
+    the entry. A field that keeps it plans no problem. A new field with the
+    same `to` and a changed `to` are refused."""
+    stored = dataclasses.replace(_obj("visit", [{"key": "title", "type": "text"}]), fields=(
+        sf.stored_field("title", "text", {}, False),
+        sf.stored_field("customer", "relation", {"to": _OLD}, False)))
+    entry = _old_app()["objects"][0]
+    _items, problems = asyncio.run(store._plan_sync(None, [stored], [entry]))
+    assert problems == []
+    for bad in (_old_app({"key": "other", "type": "relation", "to": _OLD}),
+                _old_app(to="crm.widget")):
+        _items, problems = asyncio.run(store._plan_sync(None, [stored], [bad["objects"][0]]))
+        assert [p.kind for p in problems] == [store.FIELD_REFUSED]
+    # A new object holds no held target.
+    _items, problems = asyncio.run(store._plan_sync(None, [], [entry]))
+    assert [p.kind for p in problems] == [store.FIELD_REFUSED]
+
+
 def test_the_field_visits_template_names_a_company() -> None:
     from acb_common import studio_templates
 
