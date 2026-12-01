@@ -1610,7 +1610,7 @@ def test_life_mode_dry_writes_state_tsv_and_logs_each_change_with_no_act(keeper,
     log1 = _log(home)
     assert log1.count(" life ") == 3 and "life lane-a - -> working/-" in log1
     # The same states later: the since stays, and no new log line.
-    monkeypatch.setenv("KEEPER_LIFE_MODE", "on")  # "on" runs as dry in this slice
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "DRY")  # the value is read with no case
     mod.run_pass(agents, now=NOW + 600)
     again = (home / "lanes" / "state.tsv").read_text(encoding="utf-8").splitlines()
     assert again[0].endswith(mod._iso(NOW + 600)) and again[1].split("\t")[4] == mod._iso(NOW)
@@ -1652,3 +1652,242 @@ def test_limit_1a_the_classifier_reads_a_credits_stop_as_a_usage_wait(keeper):
     st = lk.classify(_facts(lk, _tail(_prompt(), CREDITS, *BOOKKEEPING), alive=False), NOW)
     assert (st.state, st.on, st.until) == ("waiting", "usage", NOW - 300 + 3600)
     assert st.evidence == "stop_cause credits"
+
+
+# --- LANE-LIFE-3 (task 4631): the queue, the take and the gated stop -----------
+
+ROW_A = "q20261201120000-aaaaaa"
+ROW_B = "q20261201120100-bbbbbb"
+
+
+def _row(home, row_id, lane="*", model="opus", task="4631", tier="HIGH", by="run-1", brief="Build the slice."):
+    line = "\t".join((row_id, task, tier, model, lane, by, "2026-12-01T12:00:00Z", brief))
+    with (home / "lanes" / "queue.tsv").open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+
+
+def _life3(keeper, monkeypatch, mode="on", mem=8000, release_rc=0, fresh=None):
+    """Mode ``mode``, a fake lane_release.sh, and a fake subprocess.run that
+    answers ``claude agents --json`` with ``fresh``. Returns the list of calls."""
+    mod, home = keeper
+    monkeypatch.setenv("KEEPER_LIFE_MODE", mode)
+    monkeypatch.delenv("KEEPER_LANE_CAP", raising=False)
+    monkeypatch.setenv("IDLE_WORK_KEEP", str(home / ".claude" / "idle-keep.txt"))
+    monkeypatch.setattr(mod, "has_shell_child", lambda pid: False)
+    monkeypatch.setattr(mod, "mem_available_mb", lambda: mem)
+    script = home / "Metorite" / "scripts" / "home_server" / "lane_release.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("exit 0\n", encoding="utf-8")
+    calls: list = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        if argv[:3] == ["claude", "agents", "--json"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(fresh or []), stderr="")
+        if argv[:1] == ["git"]:
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no repo")
+        rc = release_rc if argv[:1] == ["bash"] else 0
+        return subprocess.CompletedProcess(argv, rc, stdout="", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    return calls
+
+
+def _starts(calls):
+    return [c for c in calls if c[:2] == ["claude", "--bg"] and "--resume" not in c]
+
+
+def _releases(calls):
+    return [c for c in calls if c[:1] == ["bash"] and c[1].endswith("lane_release.sh")]
+
+
+def _stops_of(calls):
+    return [c for c in calls if c[:2] == ["claude", "stop"]]
+
+
+def test_life3_a_row_starts_one_session_with_the_model_of_the_row(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    (home / "lanes" / "start").mkdir()
+    (home / "lanes" / "start" / "lane-a.txt").write_text("FRESH NOTE\n", encoding="utf-8")
+    _row(home, ROW_A, model="opus", by="run-77")
+    calls = _life3(keeper, monkeypatch)
+    wakes = mod.run_pass("[]", now=NOW)
+    starts = _starts(calls)
+    assert len(starts) == 1 and "fresh start" not in [w[2] for w in wakes]
+    argv = starts[0]
+    assert argv[:9] == ["claude", "--bg", "-n", "lane-a", "--remote-control=lane-a",
+                        "--model", "opus", "--permission-mode", "auto"]
+    assert argv[9:12] == NO_WORKTREE  # `--` comes just before the note
+    note = argv[12]
+    assert note.splitlines()[0] == "Dispatched by run run-77"
+    assert "Task 4631. Tier HIGH. Model opus." in note and "Brief: Build the slice." in note
+    assert "FRESH NOTE" not in note
+    taken = (home / "lanes" / "queue-taken.tsv").read_text(encoding="utf-8").split("\t")
+    assert taken[:3] == [ROW_A, "lane-a", "-"]
+    assert f"reason=queue row {ROW_A}" in _log(home)
+
+
+def test_life3_two_passes_start_one_session_for_a_row(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _row(home, ROW_A)
+    _row(home, ROW_B)
+    calls = _life3(keeper, monkeypatch)
+    mod.run_pass("[]", now=NOW)
+    # The list of sessions does not show the new session yet: still one start.
+    mod.run_pass("[]", now=NOW + 60)
+    assert len(_starts(calls)) == 1
+    taken = (home / "lanes" / "queue-taken.tsv").read_text(encoding="utf-8").splitlines()
+    assert [ln.split("\t")[0] for ln in taken] == [ROW_A]
+
+
+def test_life3_a_star_row_never_starts_lane_orch_or_a_merge_lane(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-orch", "lane-merge", "lane-merge-2")
+    _row(home, ROW_A, lane="*")
+    calls = _life3(keeper, monkeypatch)
+    mod.run_pass("[]", now=NOW)
+    mod.run_pass("[]", now=NOW + 3600)
+    assert _starts(calls) == [] and _releases(calls) == []
+    assert not (home / "lanes" / "queue-taken.tsv").exists()
+    # A row that names lane-orch is not a valid row, so the take never reads it.
+    assert mod.parse_row("\t".join((ROW_B, "1", "LOW", "sonnet", "lane-orch", "-",
+                                    "2026-12-01T12:00:00Z", "x"))) is None
+    assert not mod.life_lane("lane-orch") and not mod.life_lane("lane-merge-x")
+
+
+def test_life3_the_take_honours_the_memory_floor_and_the_lane_cap(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    _row(home, ROW_A)
+    calls = _life3(keeper, monkeypatch, mem=4999)
+    mod.run_pass("[]", now=NOW)
+    assert _starts(calls) == [] and "under 5000 MB" in _log(home)
+    calls = _life3(keeper, monkeypatch, mem=8000)
+    monkeypatch.setenv("KEEPER_LANE_CAP", "1")
+    _write(home, "s-b", [_prompt(), _tool_use("Bash")], 60)
+    busy_b = json.dumps([_agent("lane-b", "s-b", "working", status="busy", pid=os.getpid())])
+    mod.run_pass(busy_b, now=NOW + 60)
+    assert _starts(calls) == [] and "1 live lanes, the cap is 1" in _log(home)
+    monkeypatch.setenv("KEEPER_LANE_CAP", "2")
+    mod.run_pass(busy_b, now=NOW + 120)
+    assert [c[3] for c in _starts(calls)] == ["lane-a"]
+
+
+def test_life3_an_empty_queue_gives_one_release_and_one_stop_after_the_hour(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _write(home, "s-a", [_prompt(), _said(), *END], 1200)
+    a = _agent("lane-a", "s-a", "done", short="sa1", pid=os.getpid())
+    agents = json.dumps([a])
+    calls = _life3(keeper, monkeypatch, fresh=[a])
+    mod.run_pass(agents, now=NOW)  # 20 min: the release runs, rule 2 refuses the stop
+    assert len(_releases(calls)) == 1 and _releases(calls)[0][2] == "lane-a"
+    assert _stops_of(calls) == []
+    mod.run_pass(agents, now=NOW + 600)  # 30 min: rule 2 only, so it asks again
+    assert _log(home).count("life-act stop lane-a session=s-a: rule2") == 2
+    mod.run_pass(agents, now=NOW + 3000)  # 70 min: the gate passes
+    mod.run_pass(agents, now=NOW + 3600)
+    assert len(_releases(calls)) == 1
+    assert _stops_of(calls) == [["claude", "stop", "sa1"]]
+    # A free lane gets no plain wake, and no start from its note.
+    assert [c for c in calls if "--resume" in c] == [] and _starts(calls) == []
+
+
+def test_life3_no_stop_after_a_release_that_kept_items(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _write(home, "s-a", [_prompt(), _said(), *END], 7200)
+    a = _agent("lane-a", "s-a", "done", short="sa1", pid=os.getpid())
+    calls = _life3(keeper, monkeypatch, release_rc=1, fresh=[a])
+    mod.run_pass(json.dumps([a]), now=NOW)
+    mod.run_pass(json.dumps([a]), now=NOW + 600)
+    assert len(_releases(calls)) == 1 and _stops_of(calls) == []
+
+
+def test_life3_the_gate_refuses_keep_busy_duplicate_orch_and_merge(keeper, monkeypatch):
+    mod, home = keeper
+    _write(home, "s-a", [_prompt(), _said(), *END], 7200)
+    projects = home / ".claude" / "projects"
+    pid = os.getpid()
+    a = _agent("lane-a", "s-a", "done", short="sa1", pid=pid)
+
+    def gate(lane="lane-a", fresh=None, busy=(), keep=()):
+        return mod.gate_stop(lane, "s-a", [a] if fresh is None else fresh, NOW, projects,
+                             busy=set(busy), keep=set(keep))
+
+    assert gate() == ("ok", "sa1")
+    for k in ("lane-a", "s-a", "sa1"):
+        assert gate(keep=[k])[0] == "refused"  # IDLE-0 rule 7
+    assert gate(fresh=[{**a, "status": "busy"}])[0] == "refused"
+    assert gate(fresh=[{**a, "state": "working"}])[0] == "refused"
+    assert gate(busy=["lane-a"])[0] == "refused"
+    twin = _agent("lane-a", "s-twin", "done", short="tw1", pid=pid)
+    assert gate(fresh=[a, twin]) == ("refused", "another session here has the same name")
+    assert gate(lane="lane-orch")[0] == "refused" and gate(lane="lane-merge-2")[0] == "refused"
+    assert gate(fresh=[{**a, "pid": None}])[0] == "gone"
+    assert gate(fresh=[])[0] == "gone"
+    assert mod.gate_stop("lane-a", "s-a", None, NOW, projects, busy=set(), keep=set())[0] == "retry"
+    _write(home, "s-a", [_prompt(), _said(), *END], 1200)
+    assert gate()[0] == "rule2"  # IDLE-0 rule 2
+
+
+def test_life3_idle_keep_refuses_the_stop_in_a_pass(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _write(home, "s-a", [_prompt(), _said(), *END], 7200)
+    a = _agent("lane-a", "s-a", "done", short="sa1", pid=os.getpid())
+    calls = _life3(keeper, monkeypatch, fresh=[a])
+    (home / ".claude" / "idle-keep.txt").write_text("lane-a  # the owner keeps it\n", encoding="utf-8")
+    mod.run_pass(json.dumps([a]), now=NOW)
+    mod.run_pass(json.dumps([a]), now=NOW + 600)
+    assert _stops_of(calls) == []
+    # A refusal that is not rule 2 waits for a person: it is asked once.
+    assert _log(home).count("refused (the session is in idle-keep.txt") == 1
+
+
+def test_life3_mode_off_does_nothing_new(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    _write(home, "s-a", [_prompt(), _said(), *END], 7200)
+    a = _agent("lane-a", "s-a", "done", short="sa1", pid=os.getpid())
+    _row(home, ROW_A)
+    calls = _life3(keeper, monkeypatch, mode="off", fresh=[a])
+    wakes = mod.run_pass(json.dumps([a]), now=NOW)
+    # As before LANE-LIFE: the plain wake of a done lane, and nothing else.
+    assert [w[0] for w in wakes] == ["lane-a"]
+    assert calls == [["claude", "stop", "sa1"],
+                     ["claude", "--bg", "--resume", "s-a", "-n", "lane-a",
+                      "--remote-control=lane-a", *NO_WORKTREE, mod.NOTE]]
+    assert not (home / "lanes" / "queue-taken.tsv").exists()
+    assert not (home / "lanes" / "state.tsv").exists() and "life" not in _log(home)
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    assert "_life_on" not in state and "_life_dry" not in state
+
+
+def test_life3_mode_dry_logs_each_act_and_runs_none(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    _write(home, "s-a", [_prompt(), _said(), *END], 7200)
+    a = _agent("lane-a", "s-a", "done", short="sa1", pid=os.getpid())
+    _row(home, ROW_A, lane="lane-b")
+    off = _life3(keeper, monkeypatch, mode="off", fresh=[a])
+    mod.run_pass(json.dumps([a]), now=NOW)
+    (home / "lanes" / "keeper-state.json").unlink()
+    dry = _life3(keeper, monkeypatch, mode="dry", fresh=[a])
+    mod.run_pass(json.dumps([a]), now=NOW)
+    assert dry == off  # dry runs no release, no stop and no start
+    text = _log(home)
+    assert "life-act dry: would run lane_release.sh lane-a" in text
+    assert f"life-act dry: would take row {ROW_A} task 4631 for lane-b model opus" in text
+    assert "would-stop (dry: would run claude stop sa1)" in text
+    assert not (home / "lanes" / "queue-taken.tsv").exists()
+
+
+def test_life3_start_argv_keeps_the_dash_dash_just_before_the_note():
+    lk = _load()
+    assert lk.start_argv("lane-a", "N") == ["claude", "--bg", "-n", "lane-a",
+                                            "--remote-control=lane-a", *NO_WORKTREE, "N"]
+    argv = lk.start_argv("lane-a", "N", model="sonnet", permission_mode="auto")
+    assert argv[-2:] == ["--", "N"] and argv[5:9] == ["--model", "sonnet", "--permission-mode", "auto"]

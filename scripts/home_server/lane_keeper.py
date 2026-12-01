@@ -935,15 +935,36 @@ def in_lane_slice(argv: list[str]) -> list[str]:
     ]
 
 
-def _start(name: str, note: str) -> tuple[int, str]:
-    """Start a lane fresh. Never raises."""
+def start_argv(
+    name: str, note: str, *, model: str | None = None, permission_mode: str | None = None
+) -> list[str]:
+    """The argv of a fresh start. Pure.
+
+    LANE-LIFE-3 (task 4631, gap 7): a start from a queue row passes ``--model``
+    and ``--permission-mode``. A start with neither keeps the argv of task 4578.
+    ``LANE_ARGS`` stays last, so ``--`` comes just before the note."""
+    argv = ["claude", "--bg", "-n", name, f"--remote-control={name}"]
+    if model:
+        argv += ["--model", model]
+    if permission_mode:
+        argv += ["--permission-mode", permission_mode]
+    return [*argv, *LANE_ARGS, note]
+
+
+def _start(
+    name: str,
+    note: str,
+    *,
+    model: str | None = None,
+    permission_mode: str | None = None,
+    stdout: list[str] | None = None,
+) -> tuple[int, str]:
+    """Start a lane fresh. Never raises. ``stdout`` collects the output of claude."""
     cwd = str(HOME / "Metorite")
     where = cwd if Path(cwd).is_dir() else None
     try:
         r = subprocess.run(
-            in_lane_slice(
-                ["claude", "--bg", "-n", name, f"--remote-control={name}", *LANE_ARGS, note]
-            ),
+            in_lane_slice(start_argv(name, note, model=model, permission_mode=permission_mode)),
             capture_output=True,
             text=True,
             timeout=120,
@@ -951,6 +972,8 @@ def _start(name: str, note: str) -> tuple[int, str]:
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return 1, f" {type(exc).__name__}"
+    if stdout is not None:
+        stdout.append(r.stdout or "")
     return r.returncode, (f" {r.stderr.strip()[:120]!r}" if r.returncode and r.stderr else "")
 
 
@@ -1442,14 +1465,12 @@ def classify(f: LaneFacts, now: float) -> LaneState:
 
 
 def life_mode() -> str:
-    """``KEEPER_LIFE_MODE``: ``off`` (the default) or ``dry``.
+    """``KEEPER_LIFE_MODE``: ``off`` (the default), ``dry`` or ``on``.
 
-    This slice has no act, so ``on`` runs as ``dry``. LANE-LIFE-2 and later
-    slices add the acts of ``on``. Any other value is ``off``."""
+    ``dry`` writes ``state.tsv`` and logs each act that it would do. ``on``
+    acts too (LANE-LIFE-3). Any other value is ``off``."""
     v = os.environ.get("KEEPER_LIFE_MODE", "off").strip().lower()
-    if v in ("dry", "on"):
-        return "dry"
-    return "off"
+    return v if v in ("dry", "on") else "off"
 
 
 def _field(s: str) -> str:
@@ -1564,6 +1585,470 @@ def life_pass(
     return states
 
 
+# --- LANE-LIFE-3 (task 4631): the queue, the take and the gated stop -----------
+# docs/home_box.md §3.11.5 and §3.11.6. The queue columns, in order:
+# <row id> <task> <tier> <model> <lane or *> <dispatched_by run id or -> <added ISO> <brief>
+
+QUEUE_FIELDS = ("row_id", "task", "tier", "model", "lane", "dispatched_by", "added", "brief")
+ROW_ID_RE = re.compile(r"^q\d{14}-[0-9a-f]{6}$")
+TASK_RE = re.compile(r"^[1-9]\d{0,8}$")
+TIERS = ("LOW", "STANDARD", "HIGH")
+# A model name never starts with "-", so it can never read as an option of claude.
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}$")
+QUEUE_LANE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
+ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+BRIEF_MAX = 300
+MERGE_PREFIX = "lane-merge"
+# Lane rule 11 and decision 5 of §3.11.10 (owner, 2026-12-01).
+MEM_FLOOR_MB = 5000
+DEFAULT_LANE_CAP = 6
+QUEUE_LOCK_WAIT_S = 30.0
+PERMISSION_MODE = "auto"
+# The ``claude stop`` gate: IDLE-0 rule 2, no act within one hour of a record.
+RULE2_S = 3600
+SESSION_ID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+# lane_release.sh exits 3 and 4 change nothing, so the next pass tries again.
+RELEASE_RETRY = (3, 4)
+
+
+class QueueRow(NamedTuple):
+    row_id: str
+    task: str
+    tier: str
+    model: str
+    lane: str
+    dispatched_by: str
+    added: str
+    brief: str
+
+
+def life_lane(lane: str) -> bool:
+    """False for ``lane-orch`` and each ``lane-merge*`` lane. No row fits them,
+    and no release or stop of LANE-LIFE acts on them (§3.11.5, §3.11.6)."""
+    return lane != ORCH_LANE and not lane.startswith(MERGE_PREFIX)
+
+
+def row_problem(row: QueueRow) -> str:
+    """Why a queue row is not valid, or "". The ONE check, for ``queue.sh add``
+    and for the take."""
+    checks = (
+        (ROW_ID_RE.match(row.row_id), "the row id"),
+        (TASK_RE.match(row.task), "the task (a task number)"),
+        (row.tier in TIERS, f"the tier ({', '.join(TIERS)})"),
+        (MODEL_RE.match(row.model), "the model"),
+        (row.lane == "*" or QUEUE_LANE_RE.match(row.lane), "the lane (a lane name or *)"),
+        (row.dispatched_by == "-" or RUN_ID_RE.match(row.dispatched_by), "the dispatched_by run id"),
+        (ISO_RE.match(row.added), "the added time"),
+        (row.brief and not re.search(r"[\x00-\x1f\x7f]", row.brief), "the brief (one line)"),
+    )
+    for ok, what in checks:
+        if not ok:
+            return f"bad {what}"
+    if row.lane != "*" and not life_lane(row.lane):
+        return f"no row fits {row.lane} (§3.11.5)"
+    return ""
+
+
+def parse_row(line: str) -> QueueRow | None:
+    """A valid row of ``queue.tsv``, or None. Pure."""
+    f = line.rstrip("\r\n").split("\t")
+    if len(f) != len(QUEUE_FIELDS):
+        return None
+    row = QueueRow(*f)
+    return None if row_problem(row) else row
+
+
+def row_line(row: QueueRow) -> str:
+    return "\t".join(row) + "\n"
+
+
+def read_queue(path: Path) -> list[QueueRow]:
+    """The valid rows of ``queue.tsv``, oldest first. A bad line is left out."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    rows = (parse_row(ln) for ln in text.splitlines() if ln.strip() and not ln.startswith("#"))
+    return [r for r in rows if r is not None]
+
+
+def taken_ids(path: Path) -> set[str]:
+    """The row ids that ``queue-taken.tsv`` names. A row is open while no line names it."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {ln.split("\t", 1)[0].strip() for ln in text.splitlines()} - {""}
+
+
+@contextlib.contextmanager
+def queue_lock(lanes_dir: Path, wait_s: float = QUEUE_LOCK_WAIT_S):
+    """Hold ``flock ~/lanes/queue.lock``. Yields False when the wait ends first.
+    ``queue.sh add`` and the take both hold it, so no row is half written."""
+    import fcntl  # Linux only, as the keeper is
+
+    lanes_dir.mkdir(parents=True, exist_ok=True)
+    with (lanes_dir / "queue.lock").open("a", encoding="utf-8") as fh:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.2)
+        try:
+            yield True
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def resting_names(path: Path) -> set[str]:
+    """The first word of each line of ``orch_resting.txt``: a lane name or a session id start."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    out = set()
+    for ln in text.splitlines():
+        words = ln.split()
+        if words and not words[0].startswith("#"):
+            out.add(words[0])
+    return out
+
+
+def rests(name: str, sid: str, rest: set[str]) -> bool:
+    return name in rest or any(len(r) >= 8 and sid.startswith(r) for r in rest)
+
+
+def mem_available_mb(path: Path = Path("/proc/meminfo")) -> int:
+    """``MemAvailable`` in MB. 0 when it cannot be read, so no row is taken."""
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
+def lane_cap() -> int:
+    """``KEEPER_LANE_CAP``: the most live lanes on this machine for a take (decision 5)."""
+    try:
+        return max(0, int(os.environ.get("KEEPER_LANE_CAP", str(DEFAULT_LANE_CAP))))
+    except ValueError:
+        return DEFAULT_LANE_CAP
+
+
+def live_lanes(agents: list[dict]) -> int:
+    """The lanes with a live process: the newest session of each name counts once."""
+    return sum(1 for a in newest_per_lane(agents).values() if pid_alive(a.get("pid")))
+
+
+def keep_names() -> set[str]:
+    """The names and ids in ``~/.claude/idle-keep.txt`` (IDLE-0 rule 7), as idle_work reads it."""
+    path = Path(os.environ.get("IDLE_WORK_KEEP", str(HOME / ".claude" / "idle-keep.txt")))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {ln.split("#", 1)[0].strip() for ln in text.splitlines()} - {""}
+
+
+def gate_stop(
+    lane: str,
+    sid: str,
+    fresh: list[dict] | None,
+    now: float,
+    projects: Path,
+    *,
+    busy: set[str],
+    keep: set[str],
+) -> tuple[str, str]:
+    """The checks of the ONE gated stop (§3.11.4). Pure but for the transcript age.
+
+    Returns (verdict, why). ``ok``: each check passed, so ``short id`` in ``why``
+    may stop. ``rule2``: only IDLE-0 rule 2 refuses, so the next pass asks
+    again. ``retry``: the sessions cannot be read again. ``gone``: the session
+    has no process, so nothing stops. ``refused``: another check refuses, and
+    only a person or a new state clears it."""
+    if not life_lane(lane):
+        return "refused", f"{lane} is lane-orch or a lane-merge lane"
+    if fresh is None:
+        return "retry", "the sessions cannot be read again"
+    a = next((x for x in fresh if str(x.get("sessionId") or "") == sid), None)
+    if a is None or not pid_alive(a.get("pid")):
+        return "gone", "the session has no process"
+    short = str(a.get("id") or "")
+    if keep & ({lane, sid, short} - {""}):
+        return "refused", "the session is in idle-keep.txt (IDLE-0 rule 7)"
+    if sum(1 for x in fresh if str(x.get("name") or "") == lane) > 1:
+        return "refused", "another session here has the same name"
+    if lane in busy or a.get("status") == "busy" or a.get("state") == "working":
+        return "refused", "the session is busy or working"
+    if not short:
+        return "refused", "the session has no short id to stop"
+    age = transcript_age(sid, now, projects)
+    if age is None:
+        return "refused", "no transcript, so IDLE-0 rule 2 cannot be checked"
+    if age < RULE2_S:
+        return "rule2", f"a transcript record {_min(age)} min old (IDLE-0 rule 2)"
+    return "ok", short
+
+
+def read_agents() -> list[dict] | None:
+    """A fresh read of ``claude agents --json``, or None."""
+    try:
+        r = subprocess.run(
+            ["claude", "agents", "--json"], capture_output=True, text=True, timeout=60
+        )
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    if isinstance(data, dict):
+        data = data.get("agents")
+    return [a for a in data if isinstance(a, dict)] if isinstance(data, list) else None
+
+
+def stop_session(
+    lane: str,
+    sid: str,
+    agents: list[dict],
+    now: float,
+    projects: Path,
+    *,
+    busy: set[str],
+    mode: str,
+) -> tuple[str, str]:
+    """The ONE gated stop of LANE-LIFE. Every ``claude stop`` of a free lane goes
+    through it. Returns (outcome, why): ``stopped``, ``would-stop`` (dry), or a
+    verdict of :func:`gate_stop` that refused. Mode ``on`` reads the sessions
+    again. Dry checks the list of the pass and runs nothing."""
+    fresh = read_agents() if mode == "on" else agents
+    verdict, why = gate_stop(lane, sid, fresh, now, projects, busy=busy, keep=keep_names())
+    if verdict != "ok":
+        return verdict, why
+    if mode != "on":
+        return "would-stop", f"dry: would run claude stop {why}"
+    try:
+        r = subprocess.run(["claude", "stop", why], capture_output=True, text=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return "retry", f"claude stop failed ({type(exc).__name__})"
+    if r.returncode:
+        return "retry", f"claude stop exit {r.returncode}"
+    return "stopped", f"claude stop {why}"
+
+
+def release_script() -> Path:
+    return HOME / "Metorite" / "scripts" / "home_server" / "lane_release.sh"
+
+
+def run_release(lane: str, mode: str) -> int | None:
+    """Run ``lane_release.sh <lane>`` (LANE-LIFE-2). Dry only logs. None: it did not run."""
+    if mode != "on":
+        log(f"life-act dry: would run lane_release.sh {lane}")
+        return 0
+    script = release_script()
+    if not script.is_file():
+        log(f"life-act release {lane}: no {script}, so no release")
+        return None
+    try:
+        r = subprocess.run(
+            ["bash", str(script), lane],
+            capture_output=True,
+            text=True,
+            timeout=900,
+            env={**os.environ, "KEEPER_LIFE_MODE": "on"},
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log(f"life-act release {lane}: {type(exc).__name__}")
+        return None
+    tail = _field((r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else "")
+    log(f"life-act release {lane} exit={r.returncode} ({tail[:160]})")
+    return r.returncode
+
+
+def lane_rules() -> str:
+    """``lane-rules.md`` from ``origin/main`` (§3.11.6). Else the checkout copy."""
+    repo = HOME / "Metorite"
+    rel = "scripts/home_server/lanes/lane-rules.md"
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(repo), "show", f"origin/main:{rel}"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    try:
+        return (repo / rel).read_text(encoding="utf-8").strip()
+    except OSError:
+        return f"Read {rel} on origin/main and follow it."
+
+
+def row_brief(row: QueueRow) -> str:
+    """The brief of a row. A long brief is a file in ``~/lanes/briefs``."""
+    path = LANES_DIR / "briefs" / f"{row.row_id}.txt"
+    if row.brief == str(path):
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return f"(the brief file {path} cannot be read)"
+    return row.brief
+
+
+def row_note(row: QueueRow, lane: str) -> str:
+    """The start note of a row (§3.11.6). A note with no orchestrator carries no
+    ``Dispatched by run`` line (§3.2)."""
+    head = [f"Dispatched by run {row.dispatched_by}"] if row.dispatched_by != "-" else []
+    return "\n".join(
+        [
+            *head,
+            f"You are {lane} on {socket.gethostname()}. Send agent_label {lane} with each claim.",
+            f"Task {row.task}. Tier {row.tier}. Model {row.model}. Queue row {row.row_id}.",
+            f"Brief: {row_brief(row)}",
+            "",
+            lane_rules(),
+        ]
+    )
+
+
+def _take(
+    cands: list[str],
+    agents: list[dict],
+    state: dict,
+    book: dict,
+    now: float,
+    mode: str,
+) -> str | None:
+    """Take the oldest open row that fits a free lane, and start the lane. At most
+    one row in a pass. The lock holds through the start, so two passes start one
+    session for a row. Returns the lane that started, or None."""
+    with queue_lock(LANES_DIR) as got:
+        if not got:
+            log("life-act take: queue.lock is held, so no take in this pass")
+            return None
+        taken = taken_ids(LANES_DIR / "queue-taken.tsv")
+        for row in read_queue(LANES_DIR / "queue.tsv"):
+            if row.row_id in taken:
+                continue
+            lane = next((x for x in cands if row.lane in (x, "*")), None)
+            if lane is None:
+                continue
+            mem = mem_available_mb()
+            if mem < MEM_FLOOR_MB:
+                log(f"life-act take: MemAvailable {mem} MB is under {MEM_FLOOR_MB} MB, row {row.row_id} waits")
+                return None
+            live, cap = live_lanes(agents), lane_cap()
+            if live >= cap:
+                log(f"life-act take: {live} live lanes, the cap is {cap}, row {row.row_id} waits")
+                return None
+            if mode != "on":
+                seen = book.setdefault("rows", [])
+                if row.row_id not in seen:
+                    seen.append(row.row_id)
+                    log(f"life-act dry: would take row {row.row_id} task {row.task} for {lane} model {row.model}")
+                return None
+            out: list[str] = []
+            rc, why = _start(
+                lane, row_note(row, lane), model=row.model, permission_mode=PERMISSION_MODE, stdout=out
+            )
+            log(f"start {lane} reason=queue row {row.row_id} task {row.task} model {row.model} exit={rc}{why}")
+            if rc != 0:
+                return None
+            m = SESSION_ID_RE.search(out[0] if out else "")
+            line = f"{row.row_id}\t{lane}\t{m.group(0) if m else '-'}\t{_iso(now)}\n"
+            with (LANES_DIR / "queue-taken.tsv").open("a", encoding="utf-8") as fh:
+                fh.write(line)
+            state[lane] = now
+            return lane
+    return None
+
+
+def life_acts(
+    states: list[LaneState],
+    agents: list[dict],
+    busy: set[str],
+    projects: Path,
+    state: dict,
+    now: float,
+    mode: str,
+) -> set[str]:
+    """The acts of LANE-LIFE-3 for each ``free`` lane (§3.11.6). Mode ``dry``
+    logs each act and changes nothing. Returns the lanes that the plain wake
+    and the start note leave alone in this pass (mode ``on`` only).
+
+    - A free lane with no live session takes the oldest open row that fits it,
+      under the memory floor and the cap of live lanes.
+    - A free lane with a session gets ONE ``lane_release.sh`` while it stays free.
+    - After a release with exit 0, or when a row waits for the lane, the lane
+      asks for the gated stop. While only rule 2 refuses, it asks at each pass."""
+    key = "_life_on" if mode == "on" else "_life_dry"
+    book = state.get(key) if isinstance(state.get(key), dict) else {}
+    state[key] = book
+    recs = book.get("lanes") if isinstance(book.get("lanes"), dict) else {}
+    try:
+        sinces = read_states((LANES_DIR / "state.tsv").read_text(encoding="utf-8"))
+    except OSError:
+        sinces = {}
+    newest = newest_per_lane(agents)
+    skip = _csv("KEEPER_SKIP_LANES", DEFAULT_SKIP_LANES)
+    rest = resting_names(LANES_DIR / "orch_resting.txt")
+    free: list[tuple[str, dict | None, bool, dict]] = []
+    for st in states:
+        lane = st.lane
+        if st.state != "free" or not life_lane(lane) or lane in skip or lane in busy:
+            continue
+        since = sinces.get(lane, ("", "", ""))[2]
+        rec = recs.get(lane)
+        if not isinstance(rec, dict) or rec.get("since") != since:
+            rec = {"since": since}
+        a = newest.get(lane)
+        free.append((lane, a, bool(a) and pid_alive(a.get("pid")), rec))
+    book["lanes"] = recs = {lane: rec for lane, _, _, rec in free}
+    if isinstance(book.get("rows"), list):
+        book["rows"] = book["rows"][-200:]
+
+    fresh = [x for x in free if now - state.get(x[0], 0) >= CAP_S]
+    cands = [
+        lane for lane, a, live, _ in fresh
+        if not live and not rests(lane, str((a or {}).get("sessionId") or ""), rest)
+    ]
+    started = _take(cands, agents, state, book, now, mode) if cands else None
+    open_rows = [r for r in read_queue(LANES_DIR / "queue.tsv")
+                 if r.row_id not in taken_ids(LANES_DIR / "queue-taken.tsv")]
+    for lane, a, live, rec in fresh:
+        if lane == started or a is None:
+            continue  # no session: a row or the start note starts it
+        if "release" not in rec:
+            rc = run_release(lane, mode)
+            if rc is not None and rc not in RELEASE_RETRY:
+                rec["release"] = rc
+        stop = str(rec.get("stop") or "")
+        if not live or stop.startswith(("stopped", "refused", "gone", "would-stop")):
+            continue
+        waits = any(r.lane in (lane, "*") for r in open_rows)
+        if rec.get("release") != 0 and not waits:
+            continue
+        outcome, why = stop_session(
+            lane, str(a.get("sessionId") or ""), agents, now, projects, busy=busy, mode=mode
+        )
+        log(f"life-act stop {lane} session={str(a.get('sessionId') or '')[:8]}: {outcome} ({why})")
+        if outcome not in ("rule2", "retry"):
+            rec["stop"] = f"{outcome}: {why}"
+    if mode != "on":
+        return set()
+    out = {lane for lane, a, _, _ in free if a is not None}
+    out |= {lane for lane, rec in recs.items() if str(rec.get("stop") or "").startswith("stopped")}
+    return out | ({started} if started else set())
+
+
 def _life(
     agents: list[dict],
     lanes: set[str],
@@ -1572,15 +2057,24 @@ def _life(
     projects: Path,
     net: dict,
     now: float,
-) -> None:
-    """LANE-LIFE-1: mode off (the default) does nothing here. The classifier
-    reads the list of sessions of the start of the pass."""
-    if life_mode() == "off":
-        return
+    state: dict | None = None,
+) -> set[str]:
+    """LANE-LIFE: mode off (the default) does nothing here and returns an empty
+    set. The classifier reads the list of sessions of the start of the pass.
+    Mode ``dry`` and ``on`` then run :func:`life_acts`."""
+    mode = life_mode()
+    if mode == "off":
+        return set()
     try:
-        life_pass(agents, lanes, busy, ages, projects, net, now)
+        states = life_pass(agents, lanes, busy, ages, projects, net, now)
     except Exception as exc:  # the state file must never stop the keeper
         log(f"life error: {exc!r}")
+        return set()
+    try:
+        return life_acts(states, agents, busy, projects, {} if state is None else state, now, mode)
+    except Exception as exc:  # an act must never stop the keeper
+        log(f"life-act error: {exc!r}")
+        return set()
 
 
 def run_pass(
@@ -1636,13 +2130,17 @@ def run_pass(
         if not running and cause != "network":
             net.pop(name, None)  # a turn that ended for another cause resets the backoff
     state["_net"] = net
+    # LANE-LIFE (§3.11): mode off returns an empty set and does nothing. In mode
+    # on, a free lane gets no plain wake, and a lane that it stopped or started
+    # from a row gets no start from its note.
+    life_skip = _life(agents, lanes, busy, ages, projects, net, now, state)
     skips: list[tuple[str, str]] = []
     wakes = plan(
         agents,
         state,
         now,
         ages=ages,
-        skip_lanes=_csv("KEEPER_SKIP_LANES", DEFAULT_SKIP_LANES),
+        skip_lanes=_csv("KEEPER_SKIP_LANES", DEFAULT_SKIP_LANES) | life_skip,
         only_lanes=lanes,
         force_all=force_all,
         busy=busy,
@@ -1655,11 +2153,12 @@ def run_pass(
     _stop_log(state, seen, now, causes)
     skip_lanes = _csv("KEEPER_SKIP_LANES", DEFAULT_SKIP_LANES)
     notes = start_notes(lanes)
-    for name in sorted(lanes - set(newest_per_lane(agents)) - skip_lanes - busy):
+    fresh_skip = skip_lanes | life_skip
+    for name in sorted(lanes - set(newest_per_lane(agents)) - fresh_skip - busy):
         if name not in notes:
             log(f"no session of {name} and no start note in lanes/start, so no start")
     for name, note in plan_fresh(
-        agents, state, now, skip_lanes=skip_lanes, only_lanes=lanes, busy=busy, notes=notes
+        agents, state, now, skip_lanes=fresh_skip, only_lanes=lanes, busy=busy, notes=notes
     ):
         rc, why = _start(name, note)
         log(f"start {name} reason=fresh start exit={rc}{why}")
@@ -1681,7 +2180,6 @@ def run_pass(
         state["_account"] = email
     LANES_DIR.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state), encoding="utf-8")
-    _life(agents, lanes, busy, ages, projects, net, now)
     return wakes
 
 

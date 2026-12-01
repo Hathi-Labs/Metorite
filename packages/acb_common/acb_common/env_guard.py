@@ -561,6 +561,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LANE-LIFE-1 (task 4629): the lane keeper's life mode (off, dry or on).
     # It moves only by an enforcement-flip. A tenant must never save it.
     "KEEPER_LIFE_MODE",
+    # LANE-LIFE-3 (task 4631): the most live lanes on one machine for the take
+    # of a queue row (decision 5). A tenant must never save it.
+    "KEEPER_LANE_CAP",
     # LANE-LIFE-2 (task 4630): the worktree root of scripts/worktree.sh, which
     # lane_release.py reads to find the slug of a worktree. A tenant must
     # never save it.
