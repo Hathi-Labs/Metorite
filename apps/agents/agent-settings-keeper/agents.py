@@ -6,7 +6,8 @@ This agent is **not a second assistant** (D99, D125). The member talks to
 Mira only. The pack machinery (``acb_skills.tool_packs.owner_tools``) reads
 :func:`_agent_tools` from this module, and the main assistant holds those
 tools when the member asks about a setting. The tools are in
-``acb_skills.settings_tools`` and ``acb_skills.profile_tools``, and this
+``acb_skills.settings_tools``, ``acb_skills.profile_tools`` and
+``acb_skills.guidance_tools``, and this
 module keeps no copy. They call the gateway routes over HTTP as the member,
 and take no org and no member argument.
 
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_skills.guidance_tools import GUIDANCE_TOOLS
 from acb_skills.profile_tools import READ_TOOLS as PROFILE_READ_TOOLS
 from acb_skills.settings_tools import SETTINGS_TOOLS
 
@@ -35,7 +37,8 @@ INSTRUCTIONS = (
     else "You hold the settings tools. You are not a second assistant."
 )
 
-_TOOLS = [*SETTINGS_TOOLS, *PROFILE_READ_TOOLS]
+#: SW-31c (task 1531): the read and the save of the agent guidance join the pack.
+_TOOLS = [*SETTINGS_TOOLS, *PROFILE_READ_TOOLS, *GUIDANCE_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

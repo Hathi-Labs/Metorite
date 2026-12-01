@@ -31,10 +31,16 @@ The rules:
 * **Each status gives one sentence.** A 403 gives the reason of the route, a
   404 says that the guidance is off or the project is not visible. The tools
   never raise.
-* **A held chat drops the write.** The tools are in the pack ``projects-bulk``
-  (owner ``projects-assistant``, a ``HELD_WRITE_OWNERS`` owner). So
-  ``egress.is_held_off_write`` drops :func:`set_agent_guidance` from a held
-  build, and the tool refuses again when ``egress.chat_is_held`` is True.
+* **The pack.** The tools are in the pack ``settings`` (PAR-5, owner
+  ``settings-keeper``), the pack of Settings, where the screen of SW-31b is.
+  The brief named ``projects-bulk``. Two more tools there break the cap of
+  a measured turn: the base of 56, the email pack (31) and projects-bulk
+  (24) make 111, above ``tool_packs.MAX_REQUEST_TOOLS`` (110). The pack is
+  dark until the pack list of the box names it.
+* **A held chat drops the write.** ``egress.HELD_OFF_PACK_WRITES`` names
+  :func:`set_agent_guidance` for the pack ``settings``, so a held build
+  drops it. The tool also refuses when ``egress.chat_is_held`` is True. The
+  read stays.
 * **Guidance is data.** Each line of a body starts with ``"> "``, as the chat
   block of MEM-11 shows it (``orchestrator.chat_guidance``).
 

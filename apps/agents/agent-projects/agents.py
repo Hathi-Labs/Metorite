@@ -254,30 +254,14 @@ except ImportError:
     pass
 
 
-# SW-31c (task 1531): the read and the save of the agent guidance, for the
-# ``projects-bulk`` pack. They send the ``/agent-guidance`` routes, which are not
-# Projects routes, so they live in ``acb_skills.guidance_tools`` and not in
-# ``skill_projects``. They are built the same way as the day planner tools above,
-# and ``skill_projects.__all__`` stays as it was. Fence:
-# ``tests/unit/test_guidance_chat_tools.py``.
-_GUIDANCE_TOOLS: list[Any] = []
-try:
-    from acb_skills.guidance_tools import GUIDANCE_TOOLS
-
-    _GUIDANCE_TOOLS = list(GUIDANCE_TOOLS)
-except ImportError:
-    pass
-
-
 def _own_tools() -> list[Any]:
     """The tools of the specialist itself: ``skill_projects.__all__``, strict."""
     return [_agent_tool(fn) for fn in _TOOLS]
 
 
 def _agent_tools() -> list[Any]:
-    """The own tools, the day planner tools of the ``calendar-day`` pack, then
-    the two guidance tools of the ``projects-bulk`` pack."""
-    return [*_own_tools(), *(_agent_tool(fn) for fn in (*_CALENDAR_DAY_TOOLS, *_GUIDANCE_TOOLS))]
+    """The own tools, then the day planner tools of the ``calendar-day`` pack."""
+    return [*_own_tools(), *(_agent_tool(fn) for fn in _CALENDAR_DAY_TOOLS)]
 
 
 def _llm_provider() -> dict[str, Any]:

@@ -635,7 +635,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "Many tasks at once, and the acts that are hard to undo: "
             "create, file, merge or bulk-edit tasks, archive, restore, "
             "move or delete a task or a project, comments and attachments, "
-            "a nudge, a revert, watch, the edit forms, and the agent guidance."
+            "a nudge, a revert, watch, and the edit forms."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for bulk work "
@@ -643,14 +643,11 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "turn needs them. It holds the tools to create, file, merge and "
             "bulk-edit tasks, to archive, restore, move and delete a task "
             "or a project, to edit or delete a comment or an attachment, "
-            "a nudge, a revert, a watch, and the edit forms. It also holds "
-            "the read and the save of the agent guidance of the organization, "
-            "a space or a project. "
+            "a nudge, a revert, a watch, and the edit forms. "
             "Each act asks the member first. A run loads a pack only where "
             "tool packs are on, so until then this switch has no effect."
         ),
         "tools": (
-            "agent_guidance",
             "archive_project",
             "archive_task",
             "attach_to_task",
@@ -669,7 +666,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_led_projects",
             "nudge_task",
             "revert_activity",
-            "set_agent_guidance",
             "unarchive_project",
             "unarchive_task",
             "update_tasks",
@@ -968,14 +964,17 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Settings",
         "summary": (
             "Read and change your look, time zone, starred apps and number system, "
-            "read your assistant profile, and change the default look and the logo."
+            "read your assistant profile, and change the default look and the logo. "
+            "Read and change the agent guidance."
         ),
         "description": (
             "A tool pack: the tools that read the member's settings and assistant "
             "profile, for the main assistant to load when a turn asks about a "
             "setting. A change to the member's own setting acts at once and says "
             "how to undo it. A change to an organization default or to the logo "
-            "shows one card first, and only an admin can make it. A run loads a "
+            "shows one card first, and only an admin can make it. The pack also "
+            "reads the agent guidance nearest first, and saves a new version of one "
+            "scope after one card. A run loads a "
             "pack only where tool packs are on, so until then this switch has no "
             "effect."
         ),
@@ -989,6 +988,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "settings_set_org_appearance",
             "settings_set_logo_style",
             "settings_remove_logo",
+            # SW-31c (task 1531): the agent guidance of Settings, Agents.
+            "agent_guidance",
+            "set_agent_guidance",
         ),
         "owner": "settings-keeper",
         "core": False,

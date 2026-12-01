@@ -276,7 +276,7 @@ TOOL_SOURCES: tuple[str, ...] = (
     "packages/acb_skills/acb_skills/profile_tools.py",
     # PAR-5 (task 3108): the tools of the settings pack.
     "packages/acb_skills/acb_skills/settings_tools.py",
-    # SW-31c (task 1531): the read and the save of the agent guidance, in projects-bulk.
+    # SW-31c (task 1531): the read and the save of the agent guidance, in the settings pack.
     "packages/acb_skills/acb_skills/guidance_tools.py",
     "packages/acb_skills/acb_skills/studio_tools.py",
 )
@@ -625,7 +625,7 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "PUT /api/settings/number-system/me": (
         "settings_set_number_system", "PUT /settings/number-system/me"),
     # SW-31c (task 1531): Settings, Agents, Guidance, from the chat. The two
-    # tools are in the pack projects-bulk, and each sends the route as the
+    # tools are in the settings pack, and each sends the route as the
     # member. The read gives the versions of one scope, and the save shows one
     # card that names the scope and the whole new text.
     # Fence: tests/unit/test_guidance_chat_tools.py.

@@ -3,7 +3,9 @@
 Spec: ``project-docs/specs/agent_coordination.md`` SW-31 (D140.6) and
 ``project-docs/specs/chat_parity.md``. The module is
 ``packages/acb_skills/acb_skills/guidance_tools.py``. The two tools are in the
-pack ``projects-bulk`` (owner ``projects-assistant``).
+dark pack ``settings`` (owner ``settings-keeper``, PAR-5). The brief named
+``projects-bulk``, and two more tools there break the cap of a measured turn
+(``test_projects_packs.py``, 56 + 31 + 24 = 111 > 110).
 
 The fence holds:
 
@@ -412,41 +414,71 @@ async def test_the_tool_refuses_in_a_held_chat(gw, cards, monkeypatch) -> None:
     assert gate.calls == [] and cards == []
 
 
-def test_the_pack_drops_the_save_and_keeps_the_read_in_a_held_chat(monkeypatch) -> None:
-    """The save is a write of a ``projects-assistant`` pack that is not on the
-    kept list, so a held chat holds it off. The read stays. Mutation: put the
-    save on ``HELD_CARD_WRITE_TOOLS``, or take it out of the pack -> red."""
+def test_a_held_chat_holds_the_save_off_and_keeps_the_read(monkeypatch) -> None:
+    """The save is named for the ``settings`` pack in ``HELD_OFF_PACK_WRITES``,
+    so a held build drops it. The read stays. Mutation: take the entry out of
+    the table, or put the save on ``HELD_CARD_WRITE_TOOLS`` -> red."""
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "*")
-    tools = SKILL_FAMILIES["projects-bulk"]["tools"]
+    tools = SKILL_FAMILIES["settings"]["tools"]
     assert "set_agent_guidance" in tools and "agent_guidance" in tools
     assert "set_agent_guidance" not in eg.HELD_CARD_WRITE_TOOLS
-    assert eg.is_held_off_write(gt.set_agent_guidance) is True
-    assert eg.is_held_chat_off(gt.set_agent_guidance) is True
-    assert eg.is_held_off_write(gt.agent_guidance) is False
+    assert eg.is_held_off_pack_write(gt.set_agent_guidance, "settings") is True
+    assert eg.is_held_off_pack_write(gt.agent_guidance, "settings") is False
     assert eg.is_held_chat_off(gt.agent_guidance) is False
 
 
-def test_the_tools_are_not_in_the_reminders_pack() -> None:
-    """The brief keeps them out of projects-reminders, so "remind me" fits."""
-    tools = set(SKILL_FAMILIES["projects-reminders"]["tools"])
-    assert not tools & {"agent_guidance", "set_agent_guidance"}
+async def test_a_held_build_of_the_settings_pack_drops_the_save(monkeypatch) -> None:
+    """THE seam: the pack builder in a held chat. Mutation: skip
+    ``is_held_off_pack_write`` in ``_pack_tools`` -> the save stays -> red."""
+    from acb_common import get_settings
+    from acb_skills import tool_packs as tp
+    from acb_skills.tool_guard import tool_name
+    from orchestrator import _tool_injection as ti
+
+    from tests.unit._egress_mark_store import install_memory_mark_store
+    from tests.unit.test_tool_packs_choice import _bound, _run_ctx, _tenant
+
+    monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "*")
+    install_memory_mark_store(monkeypatch)
+    with _tenant(), _bound(**_run_ctx()):
+        assert await eg.mark_untrusted_answer()
+    ctx = {**_run_ctx(), tp.PACK_RUN_KEY: "rk-sw31c"}
+    with _tenant():
+        build = await ti._pack_tools("settings", ctx, holds=())
+    names = {tool_name(t) for t in build.tools}
+    assert build.held is True
+    assert "agent_guidance" in names
+    assert "set_agent_guidance" not in names
+    assert "set_agent_guidance" in build.dropped
 
 
-def test_the_projects_owner_builds_both_tools_for_the_pack() -> None:
+def test_the_tools_are_in_no_projects_pack() -> None:
+    """The cap of a measured turn keeps them out of the Projects packs. The
+    brief keeps them out of projects-reminders too, so "remind me" fits."""
+    for slug, family in SKILL_FAMILIES.items():
+        if slug.startswith("projects"):
+            assert not set(family["tools"]) & {"agent_guidance", "set_agent_guidance"}, slug
+
+
+def test_the_settings_owner_builds_both_tools_for_the_pack() -> None:
     """The pack builder takes the tools from ``_agent_tools()``. Mutation: drop
     them from the owner -> the pack has no guidance tool -> red."""
+    import importlib.util
+    from pathlib import Path
+
     from acb_skills import tool_packs as tp
     from acb_skills.tool_guard import tool_name
 
-    from tests.unit._projects_agent_fakes import load_agent_module
-
-    module = load_agent_module("sw31c_projects")
-    names = {tool_name(t) for t in tp.owner_tools("projects-bulk", module)}
-    assert {"agent_guidance", "set_agent_guidance"} <= names
-    own = {tool_name(t) for t in module._own_tools()}
-    assert not own & {"agent_guidance", "set_agent_guidance"}
+    path = (Path(__file__).resolve().parents[2] / "apps" / "agents"
+            / "agent-settings-keeper" / "agents.py")
+    spec = importlib.util.spec_from_file_location("sw31c_settings_keeper", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    names = [tool_name(t) for t in tp.owner_tools("settings", module)]
+    assert names[-2:] == ["agent_guidance", "set_agent_guidance"]
 
 
 # ── The parity rows and the ceiling ─────────────────────────────────────────
