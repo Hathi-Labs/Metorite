@@ -963,7 +963,12 @@ The R8 files must show no skip.
 > **Asked:** the owner, on task 3766 (answered 2026-12-01 13:06 UTC, "Yes,
 > keep and build it"). AI Discovery of "Add API" stays the way to connect a
 > new API. §8 records the amendment of D-API-6 and D-API-1. Verified against
-> the code at `origin/main` `9493ed4fb`.
+> the code of the API-4 branch (PR 3284, head `4c03c1fb2`).
+
+> **Open points for the S3 audit.** Name who sets the call limits of an org
+> template, because `validate` requires `limits.per_minute`. Check the usage row
+> of the discovery model call before IN-D15 closes. Update the closed sign-in
+> list and the tier table of §2.1.
 
 **The interaction.** An admin types the name of an API in "Connect an API".
 Discovery shows a draft: the bare host, the sign-in and a list of read
