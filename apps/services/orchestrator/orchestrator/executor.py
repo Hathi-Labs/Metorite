@@ -2582,7 +2582,10 @@ def _log_pack_request_tools(agents: list[Any]) -> None:
     count = len(_agent_tool_names(agents[0])) if agents else 0
     # OA-8f: the load tool rides in a context provider, so no pool holds it.
     # The estimate counts it (``_apply_tool_packs``), so the true count does too.
-    if agents and _pack_loader_offer(agents[0]):
+    # STL-3: count it when it is on the run, also with an empty offer (seamless
+    # tools on, each allowed pack held). With seamless off, the loader is on
+    # the run only with an offer, so the count does not change.
+    if agents and _pack_loader(agents[0]) is not None:
         count += 1
     # WS-67 TS-2a: ``find_tools`` rides in a context provider too, and the
     # estimate counts it when the search is on (D222 decision 13).
