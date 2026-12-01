@@ -123,6 +123,33 @@ CARD_CONTEXT_LIMIT = CARD_CLIP
 _TRUNCATED = CUT_MARK
 #: The fixed first line of every card body. The member signs as themselves.
 CARD_NOTE = "This change is recorded as yours, made through the Projects assistant."
+#: STL-7 (``one_assistant_context.md`` §11.5.5): the first line for an org on
+#: ``SEAMLESS_TOOLS_ORGS``. It names no assistant.
+CARD_NOTE_PLAIN = "This change is recorded as yours."
+
+
+def card_note() -> str:
+    """The fixed first line of the card: :data:`CARD_NOTE_PLAIN` when
+    ``SEAMLESS_TOOLS_ORGS`` names the bound tenant, else :data:`CARD_NOTE`
+    with its bytes of today (STL-7).
+
+    It reads the flag through ``acb_common``, the package below this skill,
+    and not through ``acb_skills``. The read matches
+    ``acb_skills.tool_packs.seamless_on``: a comma list of org ids or ``*``,
+    read on each call, so a SIGHUP reload applies. The tenant is
+    ``current_tenant()``, never request input (R5). No tenant, an org that
+    the list does not name, and a fault each give :data:`CARD_NOTE`. Fence:
+    ``tests/unit/test_projects_agent_writes.py``."""
+    try:
+        from acb_common import get_settings
+        from acb_common.db import current_tenant
+
+        org = str(current_tenant() or "").strip().lower()
+        raw = str(getattr(get_settings(), "seamless_tools_orgs", "") or "")
+    except Exception:  # the card of today after a fault
+        return CARD_NOTE
+    orgs = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return CARD_NOTE_PLAIN if org and ("*" in orgs or org in orgs) else CARD_NOTE
 
 #: How many rows one batch card may list before it refuses. A card nobody
 #: reads is not consent.
@@ -145,7 +172,8 @@ def _fields_block(
     long text may be cut (``acb_common.card_body``). A body whose short fields do
     not fit raises the refusal, in every chat.
     """
-    note = f"{CARD_NOTE}\n{lead}" if lead else CARD_NOTE
+    first = card_note()
+    note = f"{first}\n{lead}" if lead else first
     return card_body(note, _card_rows(payload, before=before))
 
 
@@ -155,7 +183,7 @@ def _fits_on_card(payload: dict[str, Any]) -> bool:
     A tool whose card IS the list of what it creates refuses instead of
     cutting it (WS-27bm S7d, §13.6 rule 8). A cut card is not consent.
     """
-    return len(_card_lines(payload)) <= CARD_CONTEXT_LIMIT - len(CARD_NOTE) - 1
+    return len(_card_lines(payload)) <= CARD_CONTEXT_LIMIT - len(card_note()) - 1
 
 
 def _card_lines(payload: dict[str, Any], *, before: dict[str, Any] | None = None) -> str:
