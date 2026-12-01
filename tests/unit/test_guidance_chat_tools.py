@@ -223,7 +223,7 @@ async def test_the_history_read_gives_one_scope_newest_first(gw) -> None:
 
 async def test_a_long_history_shows_whole_versions_and_the_next_offset(gw) -> None:
     """Mutation: cut the text at READ_MAX, or drop the offset line -> red."""
-    big = gt.READ_MAX // 2 - 10
+    big = gt.READ_MAX // 2 - 200
     rows = [_row(f"o{v}", v, f"v{v} " + "x" * big, None) for v in (4, 3, 2, 1)]
     gw({("GET", "/agent-guidance/history", None): (200, {"rows": rows})})
     first = await gt.agent_guidance(versions=4)
@@ -233,6 +233,36 @@ async def test_a_long_history_shows_whole_versions_and_the_next_offset(gw) -> No
     last = await gt.agent_guidance(versions=4, offset=2)
     assert "Version 2" in last and "Version 1" in last and "Version 3" not in last
     assert "offset=" not in last
+
+
+async def test_the_history_stops_at_the_limit_of_the_route(gw) -> None:
+    """Mutation: lower a given offset, or offer an offset at the limit -> red."""
+    top = gt.HISTORY_MAX + 50
+    rows = [_row(f"o{v}", v, f"Rule {v}.", None) for v in range(top, 50, -1)]
+    gate = gw({("GET", "/agent-guidance/history", None): (200, {"rows": rows})})
+    near = await gt.agent_guidance(versions=3, offset=gt.HISTORY_MAX - 2)
+    assert "Version 52" in near and "Version 51" in near and "Version 53 " not in near
+    assert "50 older version(s) are not shown. " + gt.TOO_OLD in near
+    assert "offset=" not in near
+    past = await gt.agent_guidance(versions=3, offset=gt.HISTORY_MAX)
+    assert gt.TOO_OLD in past and "Version " not in past.split(gt.TOO_OLD)[0].split("Scope:")[1]
+    assert len(gate.calls) == 2
+
+
+@pytest.mark.parametrize("offset", [-3, "abc", None, float("inf"), float("nan")])
+async def test_a_bad_offset_reads_as_zero(gw, offset) -> None:
+    """Mutation: drop one exception of the number parse -> red."""
+    gw({("GET", "/agent-guidance/history", None): (200, {"rows": [
+        _row("o1", 1, "Org rule.", None)]})})
+    assert "Version 1" in await gt.agent_guidance(versions=1, offset=offset)
+
+
+async def test_an_offset_past_the_end_says_so(gw) -> None:
+    """Mutation: offer a next offset past the end -> red."""
+    gw({("GET", "/agent-guidance/history", None): (200, {"rows": [
+        _row("o1", 1, "Org rule.", None)]})})
+    out = await gt.agent_guidance(versions=1, offset=4)
+    assert "There is no version after offset 4." in out and "offset=" not in out
 
 
 async def test_the_org_history_sends_no_project(gw) -> None:

@@ -69,7 +69,8 @@ DETAIL_CAP = 300
 #: The longest block, as the route takes it (``agent_guidance.BLOCK_MAX``).
 BLOCK_MAX = 8000
 #: The most characters of body in one read. The farthest blocks drop first,
-#: as the route does (``agent_guidance.ANSWER_MAX``).
+#: as the route does (``agent_guidance.ANSWER_MAX``). A history read counts the
+#: quoted lines of each version, and it always shows one version.
 READ_MAX = 20000
 #: The most scopes that a project read walks up, the project first.
 WALK_MAX = 10
@@ -77,6 +78,7 @@ WALK_MAX = 10
 VERSIONS_MAX = 20
 #: The most versions that the history route returns (``agent_guidance.HISTORY_MAX``).
 HISTORY_MAX = 200
+TOO_OLD = f"This read reaches the newest {HISTORY_MAX} versions of a scope only."
 #: The longest name of a scope on a card or in a read.
 NAME_MAX = 120
 
@@ -446,6 +448,14 @@ async def _project_read(pid: str, member: str) -> str:
     return _blocks_text(READ_HEADER, blocks, notes)
 
 
+def _whole(value: Any) -> int:
+    """*value* as a whole number of 0 or more. A value that is no number is 0."""
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 async def _history_read(pid: str | None, versions: int, skip: int, member: str) -> str:
     """The versions of ONE scope, newest first, after the *skip* newest ones.
     Only whole versions show. The last line gives the ``offset`` of the next."""
@@ -455,21 +465,25 @@ async def _history_read(pid: str | None, versions: int, skip: int, member: str) 
         if node is None:
             return _read_failed(status, node, not_found="You cannot see that project, or it does not exist.")
         node = await _with_parent(node, member)
-    status, rows = await _newest(pid, member, limit=skip + versions)
+    status, rows = await _newest(pid, member, limit=min(skip + versions, HISTORY_MAX))
     if status != 200:
         return _read_failed(status, None, not_found=OFF if pid is None else OFF_OR_HIDDEN)
     scope = _scope_name(node)
     lines = [HISTORY_HEADER, f"Scope: {scope}.", *_read_rules()]
     if not rows:
         lines.append(f"No guidance was ever saved for {scope}.")
+    elif skip >= HISTORY_MAX:
+        lines.append(TOO_OLD)
+        return "\n".join(lines)
     elif not rows[skip:]:
         lines.append(f"There is no version after offset {skip}.")
+        return "\n".join(lines)
     size = shown = 0
     for row in rows[skip:]:
         body = str(row.get("body") or "")
         block = ["", f"Version {row.get('version')} ({_when(row)}):"]
         block.extend(_quoted(body) if body.strip() else ["(empty: this version cleared it)"])
-        size += len(body)
+        size += len("\n".join(block))
         if shown and size > READ_MAX:
             break
         lines.extend(block)
@@ -477,9 +491,10 @@ async def _history_read(pid: str | None, versions: int, skip: int, member: str) 
     # A full answer of the route, or a version that did not fit, means more.
     older = rows[skip + shown - 1].get("version") if shown else 1
     if isinstance(older, int) and older > 1:
+        reach = skip + shown
         lines.append("")
         lines.append(f"{older - 1} older version(s) are not shown. "
-                     f"Call again with offset={skip + shown}.")
+                     + (f"Call again with offset={reach}." if reach < HISTORY_MAX else TOO_OLD))
     return "\n".join(lines)
 
 
@@ -509,16 +524,8 @@ async def agent_guidance(
         return NO_MEMBER.replace("Nothing changed. ", "")
     if project_id and task_id:
         return READ_ONE
-    try:
-        count = int(versions or 0)
-    except (TypeError, ValueError):
-        count = 0
-    count = max(0, min(count, VERSIONS_MAX))
-    try:
-        skip = int(offset or 0)
-    except (TypeError, ValueError):
-        skip = 0
-    skip = max(0, min(skip, HISTORY_MAX - count))
+    count = min(_whole(versions), VERSIONS_MAX)
+    skip = _whole(offset)
     if task_id:
         tid = _uuid(task_id)
         if tid is None:
