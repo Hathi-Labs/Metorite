@@ -194,13 +194,17 @@ def _assert_non_priv(app_eng) -> None:
 # ── The calls, as the app role ──────────────────────────────────────────────
 
 async def _send_bound(org: str, chat: str, **kwargs):
-    """The REAL function on a session bound to *org*. The caller holds the
-    engine scope."""
-    from gateway.db import tenant_session
+    """The REAL function, as server code calls it: the tenant bound from the
+    caller's own record, and no open transaction. The caller holds the engine
+    scope."""
+    from gateway.db import bind_tenant, release_tenant
     from gateway.routes.whatsapp.org_send import send_from_org_number
 
-    async with tenant_session(org) as db:
-        return await send_from_org_number(db, chat_id=chat, **kwargs)
+    token = bind_tenant(org)
+    try:
+        return await send_from_org_number(chat_id=chat, **kwargs)
+    finally:
+        release_tenant(token)
 
 
 async def _send(app_url, org: str, chat: str, **kwargs):
@@ -500,7 +504,7 @@ async def test_without_the_lock_a_second_status_is_lost(granted, meta, monkeypat
     commit of the send, and the send read the ledger before the webhook."""
     from gateway.routes.whatsapp import org_events
 
-    monkeypatch.setattr(org_events, "_LOCK_SQL", "SELECT CAST(:h AS bigint)")
+    monkeypatch.setattr(org_events, "_LOCK_SQL", "SELECT CAST(:key AS text)")
     acct, event_id, hooks = await _race(granted, meta, monkeypatch, order="second")
 
     assert not hooks.get("waited")
@@ -532,36 +536,35 @@ async def test_a_status_of_a_recorded_message_applies_at_once(granted, meta, mon
             ("done", None)]
 
 
-# ── wa-send-caller-lock: the write runs on its own connection ───────────────
 
-async def test_a_caller_that_updated_the_chat_still_records(granted, meta, monkeypatch):
-    """A plain UPDATE of the chat by the caller (WB-5 moves its state) holds
-    no lock that the write needs. The touch of the chat skips it."""
-    from gateway.db import tenant_session
-    from gateway.routes.whatsapp.org_send import send_from_org_number
 
+# ── wa-send-other-transaction: the write and another holder of the chat ────
+
+async def test_another_transaction_that_updated_the_chat_does_not_stop_the_record(
+    granted, meta, monkeypatch,
+):
+    """A plain UPDATE of the chat in another open transaction holds no lock
+    that the INSERT needs, and the touch of the chat skips it."""
     p = granted
     _flag(monkeypatch, p.org_a)
     acct, _ = _seed_number(p.admin_engine, org=p.org_a)
     chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
-    url = p.app_url.render_as_string(hide_password=False)
-    async with tenant_engine_scope(url), tenant_session(p.org_a) as db:
-        await db.execute(text("UPDATE wa_chats SET name = 'held' "
-                              "WHERE id = CAST(:c AS uuid)"), {"c": chat})
-        result = await asyncio.wait_for(
-            send_from_org_number(db, chat_id=chat, text=_TEXT), timeout=20)
+    with p.admin_engine.connect() as other, other.begin():
+        other.execute(text("UPDATE wa_chats SET name = 'held' "
+                           "WHERE id = CAST(:c AS uuid)"), {"c": chat})
+        result = await asyncio.wait_for(_send(p.app_url, p.org_a, chat, text=_TEXT),
+                                        timeout=20)
 
     assert result.sent and result.recorded, result
     assert len(_out_rows(p.admin_engine, acct)) == 1
 
 
-async def test_a_caller_that_locks_the_chat_gets_record_failed_and_no_hang(
+async def test_a_for_update_lock_of_another_transaction_gives_record_failed_not_a_hang(
     granted, meta, monkeypatch,
 ):
-    """A FOR UPDATE lock of the caller blocks the foreign key check of the
-    write. The lock timeout ends the wait: Meta has the message, no row
-    records it, and nothing sends again."""
-    from gateway.db import tenant_session
+    """FOR UPDATE on the chat blocks the foreign key check of the INSERT. The
+    lock timeout ends the wait: Meta has the message, no row records it, and
+    nothing sends again."""
     from gateway.routes.whatsapp import org_send
 
     p = granted
@@ -569,13 +572,157 @@ async def test_a_caller_that_locks_the_chat_gets_record_failed_and_no_hang(
     monkeypatch.setattr(org_send, "WRITE_LOCK_TIMEOUT", "300ms")
     acct, _ = _seed_number(p.admin_engine, org=p.org_a)
     chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
-    url = p.app_url.render_as_string(hide_password=False)
-    async with tenant_engine_scope(url), tenant_session(p.org_a) as db:
-        await db.execute(text("SELECT id FROM wa_chats WHERE id = CAST(:c AS uuid) "
-                              "FOR UPDATE"), {"c": chat})
-        result = await asyncio.wait_for(
-            org_send.send_from_org_number(db, chat_id=chat, text=_TEXT), timeout=20)
+    with p.admin_engine.connect() as other, other.begin():
+        other.execute(text("SELECT id FROM wa_chats WHERE id = CAST(:c AS uuid) "
+                           "FOR UPDATE"), {"c": chat})
+        result = await asyncio.wait_for(_send(p.app_url, p.org_a, chat, text=_TEXT),
+                                        timeout=20)
 
     assert (result.sent, result.recorded, result.reason) == (True, False, "record_failed")
     assert len(meta["payloads"]) == 1
     assert _out_rows(p.admin_engine, acct) == []
+
+
+# ── wa-send-pool (F2): no connection is held while Meta answers ─────────────
+
+async def test_more_sends_at_once_than_the_pool_all_record(granted, meta, monkeypatch):
+    """Eight sends at once on a pool of two connections. Meta takes 0.3
+    seconds for each. A send that held a connection across the call, or
+    needed a second one while it held the first, would exhaust the pool."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    s = get_settings()
+    monkeypatch.setattr(s, "db_pool_size", 2, raising=False)
+    monkeypatch.setattr(s, "db_max_overflow", 0, raising=False)
+    monkeypatch.setattr(s, "db_pool_timeout", 10, raising=False)
+
+    async def _slow_meta(_pnid: str, _wamid: str) -> None:
+        await asyncio.sleep(0.3)
+
+    meta["before"] = _slow_meta
+    acct, _ = _seed_number(p.admin_engine, org=p.org_a)
+    chats = [_seed_chat(p.admin_engine, org=p.org_a, account=acct)[0] for _ in range(8)]
+
+    async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+        from acb_common.db import get_engine
+
+        assert get_engine().pool.size() == 2
+        results = await asyncio.wait_for(asyncio.gather(
+            *(_send_bound(p.org_a, c, text=_TEXT) for c in chats)), timeout=60)
+
+    assert [(r.sent, r.recorded, r.reason) for r in results] == [(True, True, None)] * 8
+    assert len(_out_rows(p.admin_engine, acct)) == 8
+
+
+# ── wa-send-cancel (F4) ─────────────────────────────────────────────────────
+
+async def test_a_cancel_during_the_write_still_records(granted, meta, monkeypatch):
+    from gateway.routes.whatsapp import org_events, org_send
+
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    acct, _ = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+    real = org_events.apply_early_statuses
+    started = asyncio.Event()
+
+    async def _slow(db, **kwargs):
+        started.set()
+        await asyncio.sleep(0.5)
+        return await real(db, **kwargs)
+
+    monkeypatch.setattr(org_events, "apply_early_statuses", _slow)
+    with structlog.testing.capture_logs() as events:
+        async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+            call = asyncio.ensure_future(_send_bound(p.org_a, chat, text=_TEXT))
+            await asyncio.wait_for(started.wait(), timeout=20)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+            await asyncio.wait_for(
+                asyncio.gather(*list(org_send._PENDING_WRITES)), timeout=20)
+
+    names = [e.get("event") for e in events]
+    assert "whatsapp.org_send.cancelled_after_send" in names
+    assert "whatsapp.org_send.sent" in names
+    [row] = _out_rows(p.admin_engine, acct)
+    assert row.wa_message_id == meta["wamids"][0]
+    assert len(meta["payloads"]) == 1
+
+
+# ── wa-out-one-lock (F7): a very large batch ────────────────────────────────
+
+async def test_a_very_large_status_batch_takes_one_lock(granted, monkeypatch):
+    """15000 statuses in one batch. One lock for each status would pass the
+    shared lock table of the cluster (64 for each connection by default), and
+    the batch would fail on each resend. One lock for each account holds."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    acct, pnid = _seed_number(p.admin_engine, org=p.org_a)
+    statuses = [{"id": f"wamid.big{i}", "status": "unknown_word",
+                 "timestamp": "1790000100", "recipient_id": "919990000001"}
+                for i in range(15000)]
+    raw = json.dumps({"object": "whatsapp_business_account", "entry": [{
+        "id": "1", "changes": [{"field": "messages", "value": {
+            "metadata": {"display_phone_number": "919876543210",
+                         "phone_number_id": pnid},
+            "statuses": statuses}}]}]}).encode("utf-8")
+
+    async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+        resp = await _post_bound(raw)
+
+    assert resp.status_code == 200, resp.text[:200]
+    n = _all(p.admin_engine, "SELECT count(*) AS n FROM wa_event "
+             "WHERE account_id = CAST(:a AS uuid)", a=acct)[0].n
+    assert n == 15000
+
+
+# ── wa-out-early-order (F8): the order of one batch ─────────────────────────
+
+def _two_status_body(pnid: str, wamid: str, words: tuple[str, str]) -> bytes:
+    return json.dumps({"object": "whatsapp_business_account", "entry": [{
+        "id": "1", "changes": [{"field": "messages", "value": {
+            "metadata": {"display_phone_number": "919876543210",
+                         "phone_number_id": pnid},
+            "statuses": [{"id": wamid, "status": w, "timestamp": "1790000100",
+                          "recipient_id": "919990000001"} for w in words]}}]}]}
+                      ).encode("utf-8")
+
+
+def _fold(words: tuple[str, ...]) -> str | None:
+    from whatsapp_ingestion.persist import status_moves_forward
+
+    current = None
+    for w in words:
+        if status_moves_forward(current, w):
+            current = w
+    return current
+
+
+@pytest.mark.parametrize("words", [("delivered", "failed"), ("failed", "delivered"),
+                                   ("read", "sent"), ("sent", "read")])
+async def test_an_early_batch_ends_as_the_live_path_ends(granted, meta, monkeypatch, words):
+    """The same batch, before the row (early) and after it (live), ends in
+    the same status: the fold of ``status_moves_forward`` in payload order."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    ends = []
+    for early in (True, False):
+        acct, _pnid = _seed_number(p.admin_engine, org=p.org_a)
+        chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+
+        async def _before(phone_number_id: str, wamid: str, _early: bool = early) -> None:
+            if _early:
+                resp = await _post_bound(_two_status_body(phone_number_id, wamid, words))
+                assert resp.status_code == 200
+
+        meta["before"] = _before
+        async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+            result = await _send_bound(p.org_a, chat, text=_TEXT)
+            if not early:
+                resp = await _post_bound(_two_status_body(
+                    _pnid, result.wa_message_id, words))
+                assert resp.status_code == 200
+        [row] = _out_rows(p.admin_engine, acct)
+        ends.append(row.delivery_status)
+    assert ends == [_fold(words)] * 2, ends

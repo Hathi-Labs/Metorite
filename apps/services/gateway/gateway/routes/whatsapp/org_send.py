@@ -10,23 +10,25 @@ WB-5 (the fixed reply) and O9 (sends to outside people) add theirs.
 
 The rules here:
 
-* **The org comes from the row.** The chat and its account are read on the
-  caller's org-bound session, under RLS. No parameter names an org.
-* **Refuse before the driver.** The dead rule, the group rule, the window and
-  the template state run first. Each refusal builds no driver, calls no
-  driver and writes no row.
-* **No lock across the Meta call.** The function takes no row lock and no
-  advisory lock before the call. The write runs in a new short transaction
-  of the same org after Meta answers. So a slow answer holds no lock that
-  the webhook needs, and a rollback of the caller keeps the record of a
-  message that Meta has.
-* **The early status.** The write takes the outbound lock of its ``wamid``
+* **The org comes from the bound tenant and the row.** The caller is server
+  code with a tenant bound from its authenticated session or its job record
+  (``bind_tenant``), never from request input. The function reads the chat
+  and its account in its OWN short ``tenant_session()``, under RLS.
+* **No connection across the Meta call.** The read session closes before the
+  call, and the write opens a new one after it. So the function never holds
+  a connection while it waits on Meta, and it never needs a second one while
+  it holds one. The caller calls it with NO open transaction of its own.
+* **Refuse before the driver.** The input checks, the dead rule, the group
+  rule, the window and the template state run first. Each refusal calls no
+  driver and writes no row. A bad input reads nothing.
+* **The early status.** The write takes the outbound lock of its account
   (``org_events.lock_outbound``), writes the row and applies each status
   that came first (``org_events.apply_early_statuses``).
-* **Never send twice.** A failure of the driver gives a reason code from
-  ``reach/whatsapp.send_failure``, and nothing tries again here. When Meta
-  accepted and the write failed, the result says ``sent`` with ``recorded``
-  False. A second send would reach the person twice.
+* **Never send twice.** A failure of the driver gives a code from the one
+  classification (``whatsapp_ingestion.providers.failure``), and nothing
+  tries again. When Meta accepted and the write failed, the result says
+  ``sent`` with ``recorded`` False. A cancel during the write does not stop
+  the write (``asyncio.shield``), and a line logs it.
 * **No link card.** A bot text goes with ``preview_url`` False (§14.3).
 * **What a log line holds.** The account id, the chat id, a reason code and
   an error class. Never the text, a phone number, a ``wamid`` or a token.
@@ -36,13 +38,15 @@ The rules here:
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger
-from gateway.db import tenant_session
+from gateway.db import current_tenant, tenant_session
 from gateway.routes.whatsapp import org_events
 from sqlalchemy import text
 
@@ -51,6 +55,7 @@ _log = get_logger("gateway.whatsapp.org_send")
 # ── The reason codes ────────────────────────────────────────────────────────
 
 NOT_FOUND = "not_found"
+NO_TENANT = "no_tenant"
 NOT_ORG_NUMBER = "not_org_number"
 DARK = "dark"
 NUMBER_DEAD = "number_dead"
@@ -63,7 +68,7 @@ BAD_REQUEST = "bad_request"
 DRIVER_UNSUPPORTED = "driver_unsupported"
 DRIVER_UNAVAILABLE = "driver_unavailable"
 RECORD_FAILED = "record_failed"
-# The driver failures come from `reach/whatsapp.send_failure`:
+# The driver failures come from `whatsapp_ingestion.providers.failure`:
 # `send_retry`, `send_refused` and `send_unsure`.
 
 #: The states of a dead number (§14.3). Not `LAPSE_STATES`: a lapse is the
@@ -76,8 +81,21 @@ RESTRICTED_STATE = "restricted"
 
 #: The longest text of one Cloud API text message.
 MAX_TEXT = 4096
+_MAX_ID = 512
 _MAX_TEMPLATE_NAME = 512
 _MAX_LANGUAGE = 32
+#: A chat id in its one canonical form. `uuid.UUID` also takes `urn:uuid:`,
+#: braces and no dashes, and Postgres refuses some of those forms.
+_CANONICAL_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+#: The longest wait of the write on a lock. After it the write fails, and
+#: the result says `record_failed`. It never hangs.
+WRITE_LOCK_TIMEOUT = "10s"
+_LOCK_TIMEOUT_SQL = "SELECT set_config('lock_timeout', :t, true)"
+
+#: The writes that go on after a cancel of their caller. A test awaits them.
+_PENDING_WRITES: set[asyncio.Task[Any]] = set()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -128,36 +146,50 @@ def number_refusal(row: Any) -> str | None:
     return None
 
 
-def request_refusal(text_body: str | None, template: OrgTemplate | None) -> str | None:
-    """Why the request itself is wrong, or None. Pure. One of a text or a
-    template, never both and never neither."""
-    if (text_body is None) == (template is None):
-        return BAD_REQUEST
-    if text_body is not None:
-        if not isinstance(text_body, str) or not text_body.strip() \
-                or len(text_body) > MAX_TEXT:
-            return BAD_REQUEST
-        return None
-    if not isinstance(template, OrgTemplate):
-        return BAD_REQUEST
-    if not isinstance(template.name, str) or not template.name.strip() \
-            or len(template.name) > _MAX_TEMPLATE_NAME:
-        return BAD_REQUEST
-    if not isinstance(template.language, str) or not template.language.strip() \
-            or len(template.language) > _MAX_LANGUAGE:
-        return BAD_REQUEST
-    return None
-
-
-def _is_uuid(value: Any) -> bool:
+def _clean(value: Any, limit: int, *, controls: bool) -> bool:
+    """True for a str that Postgres and Meta take: not blank, not longer than
+    *limit*, no NUL, no lone surrogate. *controls* False also refuses every
+    other control character. Pure."""
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        return False
+    if "\x00" in value:
+        return False
+    if not controls and any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return False
     try:
-        uuid.UUID(str(value))
-    except (TypeError, ValueError, AttributeError):
+        value.encode("utf-8")
+    except UnicodeEncodeError:
         return False
     return True
 
 
-# ── The reads (the caller's session) ────────────────────────────────────────
+def request_refusal(
+    text_body: Any, template: Any, reply_to: Any = None,
+) -> str | None:
+    """Why the request itself is wrong, or None. Pure. One of a text or a
+    template, never both and never neither. Each value is one that Postgres
+    and Meta take (F5)."""
+    if (text_body is None) == (template is None):
+        return BAD_REQUEST
+    if reply_to is not None and not _clean(reply_to, _MAX_ID, controls=False):
+        return BAD_REQUEST
+    if text_body is not None:
+        return None if _clean(text_body, MAX_TEXT, controls=True) else BAD_REQUEST
+    if not isinstance(template, OrgTemplate):
+        return BAD_REQUEST
+    if not _clean(template.name, _MAX_TEMPLATE_NAME, controls=False):
+        return BAD_REQUEST
+    if not _clean(template.language, _MAX_LANGUAGE, controls=False):
+        return BAD_REQUEST
+    return None
+
+
+def is_chat_id(value: Any) -> bool:
+    """True only for a UUID in its canonical 36-character form. Pure."""
+    return isinstance(value, str) and bool(_CANONICAL_UUID.fullmatch(value))
+
+
+# ── The read (its own short session) ────────────────────────────────────────
 
 _CHAT_SQL = """SELECT c.id, c.account_id, c.wa_chat_id, c.kind AS chat_kind,
        c.service_window_expires_at,
@@ -174,56 +206,13 @@ _TEMPLATE_SQL = """SELECT t.language FROM wa_templates t
  ORDER BY t.language
  LIMIT 1"""
 
-# ── The write (a new short transaction of the same org) ─────────────────────
 
-_INSERT_SQL = """INSERT INTO wa_messages
-    (id, account_id, chat_id, wa_message_id, direction, sender, kind,
-     body_text, quoted_wa_message_id, send_regime, template_name, sent_at)
-  VALUES
-    (:id, :account_id, :chat_id, :wamid, 'out', '{}'::jsonb, 'text',
-     :body, :reply_to, :regime, :template, :sent_at)
-  ON CONFLICT (account_id, wa_message_id) DO NOTHING"""
-
-# SKIP LOCKED: a caller that holds the chat row (WB-5 moves its state) never
-# makes the write wait on it. The caller then keeps the chat row up to date.
-_CHAT_TOUCH_SQL = """UPDATE wa_chats SET last_message_at = :now, updated_at = now()
- WHERE id = (SELECT id FROM wa_chats WHERE id = :chat_id
-             FOR NO KEY UPDATE SKIP LOCKED)"""
-
-#: The longest wait of the write on a lock. The write runs on its own
-#: connection, so a lock of the caller's open transaction could make it wait
-#: for ever. After this time it fails, and the result says `record_failed`.
-WRITE_LOCK_TIMEOUT = "10s"
-_LOCK_TIMEOUT_SQL = "SELECT set_config('lock_timeout', :t, true)"
-
-
-async def _record(
-    *, organization_id: str, account_id: str, chat_id: str,
-    phone_number_id: str, wamid: str, body: str, reply_to: str | None,
-    regime: str, template_name: str | None,
-) -> int:
-    """Write the outbound row and apply the early statuses, in ONE new
-    transaction of the org of the row. Returns the count of early statuses.
-
-    The order inside it is the order of §14.3: the lock, the row, the early
-    statuses, then the chat. The lock ends with the commit, so a status
-    that waits on it sees the committed row.
-    """
-    now = datetime.now(UTC)
-    async with tenant_session(organization_id) as db:
-        await db.execute(text(_LOCK_TIMEOUT_SQL), {"t": WRITE_LOCK_TIMEOUT})
-        await org_events.lock_outbound(db, account_id, [wamid])
-        await db.execute(text(_INSERT_SQL), {
-            "id": str(uuid.uuid4()), "account_id": account_id,
-            "chat_id": chat_id, "wamid": wamid, "body": body,
-            "reply_to": reply_to, "regime": regime,
-            "template": template_name, "sent_at": now,
-        })
-        early = await org_events.apply_early_statuses(
-            db, account_id=account_id, phone_number_id=phone_number_id,
-            wamid=wamid)
-        await db.execute(text(_CHAT_TOUCH_SQL), {"now": now, "chat_id": chat_id})
-    return early
+@dataclasses.dataclass
+class _Plan:
+    row: Any = None
+    refusal: str | None = None
+    language: str | None = None
+    provider: Any = None
 
 
 async def _check(
@@ -250,7 +239,7 @@ async def _check(
         return None, None
     if "templates" not in capabilities:
         return DRIVER_UNSUPPORTED, None
-    hit = (await db.execute(_sql(_TEMPLATE_SQL), {
+    hit = (await db.execute(text(_TEMPLATE_SQL), {
         "account_id": str(row.account_id), "name": template.name,
         "language": org_events.language_key(template.language),
     })).fetchone()
@@ -259,101 +248,175 @@ async def _check(
     return None, str(hit.language)
 
 
+async def _read(chat_id: str, template: OrgTemplate | None) -> _Plan:
+    """Read, check and build the driver in ONE short session of the bound
+    tenant. The session closes before the caller reaches Meta."""
+    from gateway.routes.whatsapp import core
+
+    async with tenant_session() as db:
+        row = (await db.execute(text(_CHAT_SQL), {"chat_id": chat_id})).fetchone()
+        if row is None:
+            return _Plan(refusal=NOT_FOUND)
+        refusal, language = await _check(db, row, template)
+        if refusal is not None:
+            return _Plan(row=row, refusal=refusal)
+        try:
+            provider, _store, _acc = await core._provider_for_account(
+                db, str(row.account_id))
+        except Exception as exc:  # the 404 of core, a decrypt or a credential error
+            _log.warning("whatsapp.org_send.driver_unavailable",
+                         account_id=str(row.account_id), chat_id=str(row.id),
+                         error_class=type(exc).__name__)
+            return _Plan(row=row, refusal=DRIVER_UNAVAILABLE)
+        return _Plan(row=row, language=language, provider=provider)
+
+
+# ── The write (a new short session of the same org) ─────────────────────────
+
+_INSERT_SQL = """INSERT INTO wa_messages
+    (id, account_id, chat_id, wa_message_id, direction, sender, kind,
+     body_text, quoted_wa_message_id, send_regime, template_name, sent_at)
+  VALUES
+    (:id, :account_id, :chat_id, :wamid, 'out', '{}'::jsonb, 'text',
+     :body, :reply_to, :regime, :template, :sent_at)
+  ON CONFLICT (account_id, wa_message_id) DO NOTHING"""
+
+# SKIP LOCKED: another transaction that holds the chat row never makes the
+# write wait on it.
+_CHAT_TOUCH_SQL = """UPDATE wa_chats SET last_message_at = :now, updated_at = now()
+ WHERE id = (SELECT id FROM wa_chats WHERE id = :chat_id
+             FOR NO KEY UPDATE SKIP LOCKED)"""
+
+
+async def _record(
+    *, organization_id: str, account_id: str, chat_id: str,
+    phone_number_id: str, wamid: str, body: str, reply_to: str | None,
+    regime: str, template_name: str | None,
+) -> int:
+    """Write the outbound row and apply the early statuses, in ONE new
+    transaction of the org of the row. Returns the count of early statuses.
+
+    The order inside it is the order of §14.3: the lock, the row, the early
+    statuses, then the chat. The lock ends with the commit, so a status
+    that waits on it sees the committed row.
+    """
+    now = datetime.now(UTC)
+    async with tenant_session(organization_id) as db:
+        await db.execute(text(_LOCK_TIMEOUT_SQL), {"t": WRITE_LOCK_TIMEOUT})
+        await org_events.lock_outbound(db, account_id)
+        await db.execute(text(_INSERT_SQL), {
+            "id": str(uuid.uuid4()), "account_id": account_id,
+            "chat_id": chat_id, "wamid": wamid, "body": body,
+            "reply_to": reply_to, "regime": regime,
+            "template": template_name, "sent_at": now,
+        })
+        early = await org_events.apply_early_statuses(
+            db, account_id=account_id, phone_number_id=phone_number_id,
+            wamid=wamid)
+        await db.execute(text(_CHAT_TOUCH_SQL), {"now": now, "chat_id": chat_id})
+    return early
+
+
+async def _record_logged(**kwargs: Any) -> int | None:
+    """:func:`_record`, with its own log line. None when it failed. It logs
+    by itself, so a write that outlives a cancelled caller still leaves a
+    line (F4)."""
+    ids = {"account_id": kwargs["account_id"], "chat_id": kwargs["chat_id"]}
+    try:
+        early = await _record(**kwargs)
+    except Exception as exc:
+        # Meta has the message, and no row records it. Never send again.
+        _log.error("whatsapp.org_send.record_failed", regime=kwargs["regime"],
+                   error_class=type(exc).__name__, **ids)
+        return None
+    _log.info("whatsapp.org_send.sent", regime=kwargs["regime"],
+              early_statuses=early, **ids)
+    return early
+
+
 # ── The one function ────────────────────────────────────────────────────────
 
 
 async def send_from_org_number(
-    db: Any, *, chat_id: str, text: str | None = None,
+    *, chat_id: str, text: str | None = None,
     template: OrgTemplate | None = None, reply_to: str | None = None,
 ) -> OrgSendResult:
     """Send one message on an org number, or refuse with a reason code.
 
-    *db* is the caller's session, bound to its org. The function reads the
-    chat and its account there, under RLS, so a chat of another org reads as
-    ``not_found``. It never raises ``HTTPException``. §14.3 WB-1c lists the
-    steps and the codes.
-
-    ⚠️ The write runs on another connection. Call this with no ``FOR UPDATE``
-    or ``FOR SHARE`` lock held on the chat or its account: the foreign key
-    check of the INSERT waits on such a lock, and after
-    :data:`WRITE_LOCK_TIMEOUT` the result says ``record_failed``. A plain
-    UPDATE of the chat by the caller is safe.
+    The caller is server code. It binds its tenant from its own session or
+    job record (``bind_tenant``), and it calls this with no open transaction
+    of its own. The function opens one short session to read and one to
+    write, and it holds none while Meta answers. A chat of another org reads
+    as ``not_found``. It never raises, except ``CancelledError``. §14.3
+    WB-1c lists the steps and the codes.
     """
-    from gateway.reach.whatsapp import send_failure
-    from gateway.routes.whatsapp import core
+    from whatsapp_ingestion.providers.failure import SEND_UNSURE, send_failure
 
     text_body = text
-    bad = request_refusal(text_body, template)
-    if bad is None and reply_to is not None and (
-            not isinstance(reply_to, str) or not reply_to.strip()
-            or len(reply_to) > _MAX_TEMPLATE_NAME):
-        bad = BAD_REQUEST
+    bad = request_refusal(text_body, template, reply_to)
     if bad is not None:
         return _refused(bad)
-    if not _is_uuid(chat_id):
-        # A cast error would abort the caller's transaction.
+    if not is_chat_id(chat_id):
+        # Another form would read nothing, or fail the cast in Postgres.
         return _refused(NOT_FOUND)
+    if not current_tenant():
+        return _refused(NO_TENANT)
 
-    row = (await db.execute(_sql(_CHAT_SQL), {"chat_id": str(chat_id)})).fetchone()
-    if row is None:
-        return _refused(NOT_FOUND)
-    account_id, chat = str(row.account_id), str(row.id)
+    plan = await _read(chat_id, template)
+    if plan.refusal is not None:
+        if plan.row is not None:
+            _log.info("whatsapp.org_send.refused", account_id=str(plan.row.account_id),
+                      chat_id=str(plan.row.id), reason=plan.refusal)
+        return _refused(plan.refusal)
+    row = plan.row
+    ids = {"account_id": str(row.account_id), "chat_id": str(row.id)}
     regime = "template" if template is not None else "session"
-    refusal, language = await _check(db, row, template)
-    if refusal is not None:
-        _log.info("whatsapp.org_send.refused", account_id=account_id,
-                  chat_id=chat, reason=refusal)
-        return _refused(refusal)
-
-    try:
-        provider, _store, _acc = await core._provider_for_account(db, account_id)
-    except Exception as exc:  # the 404 of core, a decrypt or a credential error
-        _log.warning("whatsapp.org_send.driver_unavailable", account_id=account_id,
-                     chat_id=chat, error_class=type(exc).__name__)
-        return _refused(DRIVER_UNAVAILABLE)
 
     try:
         if regime == "template":
-            wamid = await provider.send_template(
-                row.wa_chat_id, template.name, language or template.language,
+            wamid = await plan.provider.send_template(
+                row.wa_chat_id, template.name, plan.language or template.language,
                 components=template.components)
         else:
-            wamid = await provider.send_text(
+            wamid = await plan.provider.send_text(
                 row.wa_chat_id, text_body, reply_to_wa_message_id=reply_to,
                 preview_url=False)
+    except asyncio.CancelledError:
+        # Meta may have the message, and no id came back to record it.
+        _log.warning("whatsapp.org_send.cancelled", reason=SEND_UNSURE, **ids)
+        raise
     except Exception as exc:
         reason = send_failure(exc)
         # The class only. The error of the driver can hold Meta's answer,
         # and that answer can name the person.
-        _log.warning("whatsapp.org_send.failed", account_id=account_id,
-                     chat_id=chat, reason=reason, error_class=type(exc).__name__)
+        _log.warning("whatsapp.org_send.failed", reason=reason,
+                     error_class=type(exc).__name__, **ids)
         return _refused(reason)
     if not isinstance(wamid, str) or not wamid.strip():
         # Meta answered, and the answer had no id. It may have the message.
-        _log.warning("whatsapp.org_send.failed", account_id=account_id,
-                     chat_id=chat, reason="send_unsure", error_class="no_wamid")
-        return _refused("send_unsure")
+        _log.warning("whatsapp.org_send.failed", reason=SEND_UNSURE,
+                     error_class="no_wamid", **ids)
+        return _refused(SEND_UNSURE)
 
-    body = text_body if regime == "session" else f"[template: {template.name}]"
+    write = asyncio.ensure_future(_record_logged(
+        organization_id=str(row.organization_id), account_id=ids["account_id"],
+        chat_id=ids["chat_id"], phone_number_id=str(row.phone_number_id),
+        wamid=wamid,
+        body=text_body if regime == "session" else f"[template: {template.name}]",
+        reply_to=reply_to if regime == "session" else None, regime=regime,
+        template_name=template.name if regime == "template" else None))
+    _PENDING_WRITES.add(write)
+    write.add_done_callback(_PENDING_WRITES.discard)
     try:
-        early = await _record(
-            organization_id=str(row.organization_id), account_id=account_id,
-            chat_id=chat, phone_number_id=str(row.phone_number_id), wamid=wamid,
-            body=body, reply_to=reply_to if regime == "session" else None,
-            regime=regime,
-            template_name=template.name if regime == "template" else None)
-    except Exception as exc:
-        # Meta has the message, and no row records it. Never send again.
-        _log.error("whatsapp.org_send.record_failed", account_id=account_id,
-                   chat_id=chat, regime=regime, error_class=type(exc).__name__)
+        early = await asyncio.shield(write)
+    except asyncio.CancelledError:
+        # The write goes on, and it logs its own end. The caller must not
+        # send again: Meta has the message.
+        _log.warning("whatsapp.org_send.cancelled_after_send",
+                     reason="record_continues", **ids)
+        raise
+    if early is None:
         return OrgSendResult(sent=True, reason=RECORD_FAILED, wa_message_id=wamid,
                              send_regime=regime, recorded=False)
-    _log.info("whatsapp.org_send.sent", account_id=account_id, chat_id=chat,
-              regime=regime, early_statuses=early)
     return OrgSendResult(sent=True, wa_message_id=wamid, send_regime=regime,
                          recorded=True)
-
-
-def _sql(statement: str) -> Any:
-    """``sqlalchemy.text``, named apart from the *text* parameter."""
-    return text(statement)

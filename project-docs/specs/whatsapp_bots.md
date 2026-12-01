@@ -674,16 +674,31 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 
 **The Meta field names.** The builder reads each name of §9.7 in Meta's webhook reference, and marks it [V] in §17 with its source. A name that Meta's pages do not confirm stays [GAP]. The parser reads such a name defensively and writes no state from an unknown shape.
 
-**WB-1c. The send function.** ✅ Built dark, task 4635. Tier HIGH, because it sends to outside people. Files: `routes/whatsapp/org_send.py` (new), `org_events.py`, `providers/base.py`, `providers/cloud_api.py`, `providers/bridge.py` and `providers/factory.py`. No migration, no route, no agent tool and no new flag.
+**WB-1c. The send function.** ✅ Built dark, task 4635. Tier HIGH, because it sends to outside people. Files: `routes/whatsapp/org_send.py` (new), `org_events.py`, `reach/whatsapp.py`, and `providers/base.py`, `cloud_api.py`, `bridge.py`, `factory.py` and `failure.py` (new). No migration, no route, no agent tool and no new flag.
 
-**The one function.** `send_from_org_number(db, *, chat_id, text=None, template=None, reply_to=None)` runs on the org-bound session of the caller. It never raises `HTTPException`. It returns a result with a reason code, and it runs these steps in order:
+**The one function.** `send_from_org_number(*, chat_id, text=None, template=None, reply_to=None)`. It takes no session. It returns a result with a reason code, and it raises nothing but a cancel. It runs these steps in order:
 
-1. Read the chat and its account under RLS. The org comes from the row, never from a parameter. No row gives `not_found`.
-2. Check the number (the dead rule below). Then refuse a `wa_chats.kind` `group` chat with `no_groups_capability`.
-3. Choose the regime. A text needs an open window (`window_is_open` of `transport/send.py`). A template needs an approved row (the template rule below).
-4. Build the driver through `core._provider_for_account`. Its 404 and each other error give `driver_unavailable`. A driver that is not the Cloud API driver gives `driver_unsupported`.
-5. Call the driver. A failure gives the code of `reach/whatsapp.send_failure`: `send_retry`, `send_refused` or `send_unsure`. The function never sends again by itself.
-6. Open a new short transaction of the same org. Take the outbound lock, write the outbound `wa_messages` row, apply the early statuses, and commit.
+1. Check the input. It reads nothing for a bad input (the input rule below).
+2. In its own short `tenant_session()` of the bound tenant, read the chat and its account under RLS. No row gives `not_found`. Check the number (the dead rule below), then refuse a `wa_chats.kind` `group` chat with `no_groups_capability`.
+3. In the same session, choose the regime. A text needs an open window (`window_is_open` of `transport/send.py`). A template needs an approved row (the template rule below).
+4. In the same session, build the driver through `core._provider_for_account`. Its 404 and each other error give `driver_unavailable`. A driver that is not the Cloud API driver gives `driver_unsupported`. Then the session closes.
+5. Call the driver, with no session open. A failure gives the code of `whatsapp_ingestion.providers.failure.send_failure`: `send_retry`, `send_refused` or `send_unsure`. Reach uses the same one function. The function never sends again by itself.
+6. Open a new short session of the org of the row. Take the outbound lock of the account, write the outbound `wa_messages` row, apply the early statuses, and commit.
+
+**The contract of a caller.** The caller is server code, such as WB-5 or the O9 adapter.
+
+- Bind the tenant from your own authenticated session or job record (`bind_tenant`). Never take it from request input. With no bound tenant, the result is `no_tenant`.
+- Call the function with no open transaction of your own. The function needs one connection at a time, and it holds none while Meta answers. A caller that holds a connection across the call can exhaust the pool with its own sends.
+- Do not hold a `FOR UPDATE` lock on the chat or its account in another open transaction. The foreign key check of the write waits on it. A `FOR SHARE` lock or a plain UPDATE does not stop the write.
+- The write waits 10 seconds at most for a lock. Then the result says `record_failed`, and nothing hangs. The write changes `last_message_at` only when no other transaction holds the chat row (`SKIP LOCKED`).
+
+**The input rule.** Each refusal here gives `bad_request` and reads nothing:
+
+- No text and no template, or both.
+- A text that is blank, longer than 4096 characters, or that holds a NUL or a lone surrogate. A text may hold a new line.
+- A `reply_to`, a template name or a language that is blank or too long. Also one that holds a NUL, a lone surrogate or another control character.
+
+A chat id that is not a UUID in its one 36-character form gives `not_found`, and the function reads nothing. So a `urn:uuid:` form, braces, no dashes, a space or a NUL never reaches Postgres.
 
 **The dead rule.** The function refuses, and it calls no driver, when:
 
@@ -695,7 +710,7 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 | `account_state` is `restricted` | `number_restricted` |
 | `waba_verified_at` is NULL | `number_unclaimed` |
 
-- NULL, `active` and `scheduled_for_disable` send.
+- NULL, `active` and `scheduled_for_disable` send. A state word that the function does not know gives `number_dead`.
 - The `number_unclaimed` check must stay. A lapse clears the claim by its own order. So a number with no claim can show the state NULL, `active` or `restricted`.
 - A reconnect keeps a ban (WB-1b), so `disabled` stays dead after a reconnect.
 - The rule does not reuse `LAPSE_STATES`. A lapse is a loss of the claim, and a dead number is a wider set.
@@ -703,25 +718,19 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 
 **The template rule.** A template sends only when a `wa_templates` row of that account has the name, the language in the form of `org_events.language_key`, and `meta_status` `approved`. So `en-US` matches `en_US`. No row, or another state, gives `template_not_approved`. The column defaults to `pending`, so a new row never sends.
 
-**The other codes.** No text and no template, or both, give `bad_request`.
+**The early status (the race).** Meta can send a status webhook before the send commits its row. `persist.apply_status` then changes nothing, and it says nothing. So both paths take ONE lock for each account, `pg_advisory_xact_lock(hashtextextended('wa_out:' || account_id, 0))`:
 
-**The early status (the race).** Meta can send a status webhook before the send commits its row. `persist.apply_status` then changes nothing, and it says nothing. So both paths take one lock, `pg_advisory_xact_lock(hashtextextended('wa_out:' || account_id || ':' || wamid, 0))`:
-
-- **The webhook.** `org_events.ingest` takes the lock of each status of the batch, before its first write. It takes them in the order of the lock number, so two batches cannot wait on each other. Under the lock it checks that a `wa_messages` row exists. With a row, the ledger row ends `done`, and the status applies. With no row, the ledger row stays `received` with `error_code` `no_message`, and nothing applies.
-- **The send.** After Meta answers, the send opens its own transaction, takes the one lock of its `wamid`, and writes the row. Then it reads each `received` ledger row with `no_message` whose `event_id` equals `status_event_id(phone_number_id, wamid, word)`, for each known word. The ids are exact, with no `LIKE`. It applies each status, and it marks the row `done`.
+- **The webhook.** `org_events.ingest` takes the lock before its first write, when the batch holds a status. Under the lock it checks that a `wa_messages` row exists. With a row, the ledger row ends `done`, and the status applies. With no row, the ledger row stays `received` with `error_code` `no_message`, and nothing applies.
+- **The send.** After Meta answers, the send opens its own transaction, takes the lock, and writes the row. Then it reads each `received` ledger row with `no_message` whose `event_id` equals `status_event_id(phone_number_id, wamid, word)`, for each known word. The ids are exact, with no `LIKE`. It applies each status, and it marks the row `done`.
 - **Why it holds.** A status that comes first waits for no lock, and the send then finds its ledger row. A status that comes second waits for the commit of the send, and then sees the row. So each order applies the status once. The 14-day prune deletes a `no_message` row that never matches.
-- **No deadlock.** The send holds one lock and no other lock of the webhook. The webhook takes its locks before it writes a chat or a message. So the send never waits on a row that a waiting webhook holds.
+- **One lock for each account.** A batch of any size takes one slot of the lock table of the cluster. One lock for each status would fail a batch of 15000 statuses on each resend. One lock also has no lock order.
+- **No deadlock.** The send holds one lock and no other lock of the webhook. The webhook takes its lock before it writes a chat or a message. So the send never waits on a row that a waiting webhook holds.
+- **The order.** An early ledger row takes `clock_timestamp()`, so the statuses of one batch keep the order of the payload. The send applies them in that order, and each one moves forward only. So a batch ends in the same status as on the live path. A tie goes by the rank of `persist.status_moves_forward`.
 - A row count is not the test of "a row exists". `_STATUS_UPDATE` also matches no row for a status that moves back.
 
-**No transaction across the Meta call.** The function takes no row lock and no advisory lock before the call. The write runs in a new short transaction after the call. So a slow Meta answer holds no lock that the webhook needs. A rollback of the caller also keeps the record of a message that Meta has.
-
-**The rule for a caller.** The write runs on another connection than the caller's.
-
-- Do not hold a `FOR UPDATE` or `FOR SHARE` lock on the chat or its account when you call the function. The foreign key check of the write waits on such a lock.
-- The write waits 10 seconds at most for a lock. Then the result says `record_failed`, and nothing hangs.
-- A plain UPDATE of the chat by the caller is safe. The write changes `last_message_at` only when no other transaction holds the chat row (`SKIP LOCKED`).
-
 **Meta accepted, and the write failed.** The message is out, and no row records it. The function returns `sent` with `recorded` false and the reason `record_failed`. It never sends again by itself, because a second send reaches the person twice. The statuses of that message stay `no_message` rows until the prune.
+
+**A cancel.** A cancel during the Meta call logs `send_unsure`, because Meta may have the message. A cancel during the write does not stop the write (`asyncio.shield`). The write logs its own end, and the caller gets the cancel. The caller must not send again.
 
 **The link preview.** A bot text goes with `preview_url` false. A preview makes the app of the outside person open the page and show a card. The bot did not choose that page, and the text can carry a link from the conversation. A member send keeps the default of `true`.
 
@@ -735,16 +744,19 @@ Done when:
 - An org off the flag refuses `dark`. A member number refuses `not_org_number`.
 - A template that is not approved, or that has no row, refuses `template_not_approved`. `en-US` matches `en_US`.
 - `restricted` refuses `number_restricted`. A group chat refuses `no_groups_capability`.
-- Each refusal calls no driver and writes no row. A pass writes one outbound row.
-- A status that comes before the commit applies exactly once, in both orders.
+- Each refusal calls no driver and writes no row. A bad input and a chat id in another form read nothing. A pass writes one outbound row.
+- A status that comes before the commit applies exactly once, in both orders. A batch ends in the same status as on the live path, in each payload order.
+- More sends at once than the pool holds all record. A batch of 15000 statuses takes one lock.
+- A cancel during the write still records.
 - Org B cannot send on a chat of org A.
 - No log line holds a message text, a phone number or a token.
-- Only the modules of the caller allow list import `org_send`.
+- Only the modules of the caller allow list import `org_send`, in each form of import.
 
 Fences (R7):
 
-- `tests/unit/test_wa_send_function_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the refusals, the pass, the tenant test and the race in both orders, on two real connections.
-- `tests/unit/test_wa_send_function.py`: the unit cases, the capability set of each driver, the log check and the caller allow list. The allow list holds only test files now. WB-5 and O9 add their modules.
+- `tests/unit/test_wa_send_function_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the refusals, the pass, the tenant test and the race in both orders on two real connections. It also holds the payload order, the pool, the cancel and the large batch.
+- `tests/unit/test_wa_send_function.py`: the unit cases, the input rule, the capability set of each driver, the log check, the one classification and the caller allow list. The scan sees an absolute import, a relative import and an import by a string. The allow list holds only test files now. WB-5 and O9 add their modules.
+- `tests/unit/test_reach_requests.py` still holds: no module outside `reach/` imports `gateway.reach.whatsapp`.
 
 **WB-1d. Media.** Task 4636.
 
@@ -959,5 +971,6 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-12-01: the review of WB-1b asked for a claim that lapses, a token-free paging link and a deterministic race test. §14.3 says what holds.
 - 2026-12-01: the verify of WB-1b found that a partner event names its account in `waba_info`. §9.7 and §17 now say which id each shape uses. §14.3 adds the fail-closed check, the paging, the one form of a language and the release gap.
 - 2026-12-01: the audit of WB-1c (task 4635). §5, §9.6, §10.3 and §14.3 give the send function, the dead rule, the template rule, the early status and the capabilities. §16 adds Q-WB-3, and §17 marks `ACCOUNT_RESTRICTION` [GAP]. §14.3 names the exception of a connect in the same second as a lapse.
+- 2026-12-01: the verify of WB-1c returned FAIL. The function now opens its own sessions and holds none across the Meta call. It takes one lock for each account, keeps the payload order, survives a cancel and checks each input. Reach and WB-1c share one retry classification.
 - 2026-11-30: WB-1b is built dark (task 4634, migration 564). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].
 - 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).
