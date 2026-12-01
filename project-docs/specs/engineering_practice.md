@@ -774,7 +774,7 @@ LBB-2, the claim gate, dark (task 4041, both flags empty, no flip); LBB-4
 (task 4042); LBB-3a (task 4043); LBB-1a (task 4044); LBB-6a (task 4045). LBB-2b (task 4056)
 merged as 021ea5cd55, live at the next release. LBB-5a (task 4046)
 merged as 07960d5b5d, and the premerge default is unchanged. LBB-2c (task 4064) is built
-(§7b.10). IDLE-0 (task 4204, §7b.11) is a proposed spec. Not built: LBB-1b, LBB-3b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
+(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. Not built: LBB-1b, LBB-3b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
 Spec task: 4040 (LBB-0). Part A, the backlog itself, is task 4019 (lane-land)
 and task 4039 (pc-land-core). `ci_velocity.md` points here.
 
@@ -2098,7 +2098,10 @@ independent verifier, an Opus diff-review and R8 tests on a real database.
 
 ### 7b.11 IDLE-0: one loop for idle work on every machine (task 4204)
 
-**Status: PROPOSED spec (IDLE-0). Nothing is built.** Each slice below ships
+**Status: ACTIVE (metorite-78 approved IDLE-0 on 2026-11-28). IDLE-1 to IDLE-5
+are built and dark (PRs 2975, 2999, 2981, 3014, 3018, 3030), with
+`IDLE_WORK_MODE=off`. IDLE-6 is open: its spec is §3.12.21 of
+`agent_coordination.md`.** Each slice below ships
 dark, and its actions start in dry mode. Tier HIGH: the loop can stop sessions
 and write branches. Each slice gets an Opus builder, an independent verifier
 and an Opus diff-review.
@@ -2254,7 +2257,7 @@ S4 limit on a person's machine and the retention rule. Each rule has a fence (R7
 | IDLE-3 (task 4218) | S3: the draft PR | HIGH | A draft PR with `Task:` and `Rescue: no review` lines. Rule 3 of 7b.11.4 skips a person's branch |
 | IDLE-4 (task 4219) | S4 and S5: stop a session, release its runs | HIGH | Rules 2, 4 and 7 of 7b.11.4 each have a test. A test holds a keep-listed session and a PC host, and nothing stops. A run is released only with a handoff |
 | IDLE-5 (task 4220) | S6 and S7: a question to the person, or a NOTE to the landing lane | STANDARD | One question per task, never a second while one is open |
-| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner, and the pill "Idle work (M)" beside "Ended (N)" on the Agents map | STANDARD, UI | It reads the idle counts from the machine record of SW-77 (task 1923), the one channel for box health, and adds no second store. The report on the box keeps the item detail |
+| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner, and the pill "Idle work (M)" beside "Ended (N)" on the Agents map. The spec, the decisions and the split into IDLE-6a to IDLE-6d are §3.12.21 of `agent_coordination.md` | STANDARD, UI (IDLE-6b is HIGH) | It reads the idle counts from the machine record of SW-77 (task 1923), the one channel for box health, and adds no second store. The report on the box keeps the item detail |
 
 **First real inputs.** The 8 rescue refs of the laptop (the comment on task
 4204) and the 12 box rescue refs of 2026-11-28. IDLE-1 reports them as S6 or
