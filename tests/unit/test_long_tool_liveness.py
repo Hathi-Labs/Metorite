@@ -309,3 +309,31 @@ async def test_the_shim_does_not_cut_a_user_tool_call(monkeypatch: pytest.Monkey
     waits = [c for c in ast.walk(shim) if isinstance(c, ast.Call)
              and getattr(c.func, "attr", None) == "wait_for"]
     assert len(waits) == 1, "the shim bounds the first call outside _shim_call"
+
+
+async def test_the_beat_stops_at_its_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review P2 of SBX-20a. A beat that never stops would hide a stuck await
+    that no step deadline covers. With a ceiling, the beats stop and the idle
+    watchdog works again.
+
+    Mutation: drop the ceiling check in ``hold_alive`` -> red."""
+    from acb_skills import progress_notice
+
+    with _run_queue(monkeypatch) as queue:
+        monkeypatch.setattr(progress_notice, "BEAT_EVERY_S", 0.02)
+        async with progress_notice.hold_alive(0.1):
+            await asyncio.sleep(0.5)
+            seen = queue.beats
+        assert 1 <= seen <= 6, seen
+        await asyncio.sleep(0.2)
+        assert queue.beats == seen
+
+
+def test_the_ceiling_covers_the_budgets() -> None:
+    """The ceiling of a build is more than the build, the first run and the
+    watcher together. A run has more than its own 900 s."""
+    from acb_skills import sandbox_held, user_tool_build as ub
+
+    assert ub._beat_ceiling(build=False) > ub.RUN_BUDGET_S
+    assert ub._beat_ceiling(build=True) > (
+        600 + ub.RUN_BUDGET_S + sandbox_held.RESULTS_GRACE_S)

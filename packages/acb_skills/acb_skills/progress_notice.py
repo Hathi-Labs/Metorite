@@ -202,13 +202,18 @@ def _put_beat(queue: Any) -> None:
 
 
 @contextlib.asynccontextmanager
-async def hold_alive() -> AsyncIterator[None]:
+async def hold_alive(max_s: float | None = None) -> AsyncIterator[None]:
     """Put one beat on the run's own queue each :data:`BEAT_EVERY_S` (rule 7).
 
     ``build_tool`` and ``run_tool`` wrap their long part in it. The beats
     stop when the block ends: a result, a fault or a cancel. With no run
-    queue (a batch run, a test) it does nothing. The tool's own deadline
-    bounds the call, never this helper.
+    queue (a batch run, a test) it does nothing.
+
+    The step deadlines of the tool do not cover every await in the block (a
+    row lock in the persist step, for example). So *max_s* is a ceiling: the
+    beats stop after it, and the idle watchdog of the run works again. A
+    caller passes the sum of its own budgets plus a margin. ``None`` means no
+    ceiling, and a caller whose block has no hard deadline must not use it.
     """
     queue = _run_queue()
     if queue is None:
@@ -216,8 +221,10 @@ async def hold_alive() -> AsyncIterator[None]:
         return
 
     async def beat() -> None:
-        while True:
+        waited = 0.0
+        while max_s is None or waited + BEAT_EVERY_S <= max_s:
             await asyncio.sleep(BEAT_EVERY_S)
+            waited += BEAT_EVERY_S
             _put_beat(queue)
 
     task = asyncio.get_running_loop().create_task(beat())

@@ -225,6 +225,22 @@ ROUNDS_EXHAUSTED = "build_rounds_exhausted"
 
 #: The budget of the first run, counted from its start (decision 2).
 RUN_BUDGET_S = 900
+
+#: Extra seconds on top of the step budgets before the beat of a long call
+#: stops (SBX-20a). The persist step and the engine cleanup have no deadline
+#: of their own, so the beat must not outlive the budgets for ever.
+BEAT_MARGIN_S = 120.0
+
+
+def _beat_ceiling(*, build: bool) -> float:
+    """The most seconds a ``build_tool`` or ``run_tool`` call sends beats."""
+    from acb_skills import sandbox_held
+
+    ceiling = RUN_BUDGET_S + BEAT_MARGIN_S
+    if build:
+        step = float(getattr(get_settings(), "user_tool_step_seconds_build", 600))
+        ceiling += step + sandbox_held.RESULTS_GRACE_S + RUN_BUDGET_S
+    return ceiling
 #: The life of the run capability (decision 2, ``MAX_TTL_S``).
 RUN_TTL_S = 900
 #: The one run command. ``broker.exec`` clamps it to the shared clamp of 300
@@ -1828,7 +1844,7 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         # SBX-20a: the build, the smoke test and the first run can run quiet
         # for many minutes. One beat each minute keeps the idle watchdog of
         # the native run open. The block stops it on each exit path.
-        async with progress_notice.hold_alive():
+        async with progress_notice.hold_alive(_beat_ceiling(build=True)):
             # Only the entry of the engine can refuse with "not started". A fault
             # after the entry ends as build_failed, because the engine wrote its
             # build row (fix round P3-1).
@@ -2051,7 +2067,7 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     try:
         # SBX-20a: a run step can run quiet for 900 s. One beat each minute
         # keeps the idle watchdog of the native run open, until the block ends.
-        async with (progress_notice.hold_alive(),
+        async with (progress_notice.hold_alive(_beat_ceiling(build=False)),
                     start_run(app_id=pid, version=int(version or 0)) as tool_run):
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
