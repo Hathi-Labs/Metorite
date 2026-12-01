@@ -27,8 +27,32 @@ edit_env() {
 }
 
 # The value of KEY in .env, or empty. No match is not an error.
+# H-450: a dotenv reader takes the LAST line of a key, so this does too. It
+# strips a CR (a CRLF file) and one pair of surrounding quotes, so a quoted
+# or CRLF copy of the LLM key still counts as the LLM key below.
+# Fence: tests/unit/test_setup_secrets.py.
+strip_value() {
+  local v="${1%$'\r'}"
+  case "$v" in
+    \"*\") v="${v#\"}"; v="${v%\"}" ;;
+    \'*\') v="${v#\'}"; v="${v%\'}" ;;
+  esac
+  printf '%s' "$v"
+}
 env_value() {
-  { grep -E "^$1=" .env || true; } | head -1 | cut -d= -f2-
+  strip_value "$({ grep -E "^$1=" .env || true; } | tail -n 1 | cut -d= -f2-)"
+}
+
+# 1 when two lines of KEY hold different values, after the same strip, else 0.
+# A reader that takes the first line (vps_apply.sh copies the token with
+# head -1) would then see another value than the gateway sees.
+env_lines_differ() {
+  local line last
+  last="$(env_value "$1")"
+  while IFS= read -r line; do
+    [ "$(strip_value "${line#*=}")" = "$last" ] || { echo 1; return; }
+  done < <(grep -E "^$1=" .env || true)
+  echo 0
 }
 
 OLD_LLM_KEY="$(env_value LITELLM_MASTER_KEY)"
@@ -52,9 +76,11 @@ if ! grep -q "^GATEWAY_INTERNAL_TOKEN=" .env; then
   echo "GATEWAY_INTERNAL_TOKEN=$(openssl rand -hex 32)" >> .env
   echo "GATEWAY_INTERNAL_TOKEN was absent: wrote a new random token"
 elif [ -z "$CURRENT_TOKEN" ] || [ "$CURRENT_TOKEN" = "$OLD_LLM_KEY" ] \
-    || [ "$CURRENT_TOKEN" = "$NEW_LLM_KEY" ] || [ "$CURRENT_TOKEN" = "$LITELLM_KEY" ]; then
+    || [ "$CURRENT_TOKEN" = "$NEW_LLM_KEY" ] || [ "$CURRENT_TOKEN" = "$LITELLM_KEY" ] \
+    || [ "$(env_lines_differ GATEWAY_INTERNAL_TOKEN)" = 1 ]; then
+  # The sed writes ONE new value on every token line, so the lines agree again.
   edit_env "s/^GATEWAY_INTERNAL_TOKEN=.*/GATEWAY_INTERNAL_TOKEN=$(openssl rand -hex 32)/"
-  echo "GATEWAY_INTERNAL_TOKEN was empty or equal to the LLM key: wrote a new random token"
+  echo "GATEWAY_INTERNAL_TOKEN was empty, equal to the LLM key, or on lines that disagree: wrote a new random token"
   echo "  The workbench .env.local must hold the same value. vps_apply.sh copies it."
 else
   echo "GATEWAY_INTERNAL_TOKEN is set and distinct: kept it"
@@ -62,7 +88,8 @@ fi
 
 # Add missing vars
 grep -q "^GATEWAY_BASE_URL=" .env || echo "GATEWAY_BASE_URL=http://127.0.0.1:8000" >> .env
-grep -q "^EXECUTIVE_EMAILS=" .env || echo "# EXECUTIVE_EMAILS=ceo@fracktal.in,cto@fracktal.in" >> .env
+# H-450: the guard matches the commented hint too, so a second run adds no copy.
+grep -qE "^(# )?EXECUTIVE_EMAILS=" .env || echo "# EXECUTIVE_EMAILS=ceo@fracktal.in,cto@fracktal.in" >> .env
 
 echo ""
 echo "Secrets configured:"
