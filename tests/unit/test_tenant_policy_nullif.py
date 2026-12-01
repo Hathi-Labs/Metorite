@@ -1,0 +1,221 @@
+"""AROH-1e (task 4420): every NEW tenant policy reads an empty setting as no tenant.
+
+The live policies read ``app.tenant_id`` as
+``NULLIF(current_setting('app.tenant_id', true), '')::uuid``. Migration 576
+moved the old ones. These fences keep a new one from bringing the old form
+back:
+
+* A connection that bound a tenant once reads ``''`` after the commit, never
+  NULL. ``''::uuid`` raises 22P02, so an old-form policy breaks an unbound read
+  on a reused connection, and the whole R8 template build on Cloud SQL, where
+  FORCE RLS binds the owner.
+* A file with a LOWER number than 576 that merges after it still runs after
+  576 on production (the runner's ledger applies each new file once). So the
+  fence is not "files above 576". It is "every file that is not on the frozen
+  list below".
+
+Hermetic: it reads files only. The R8 half is
+``test_tenant_policy_empty_setting_r8.py``.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+_LADDER = _ROOT / "infra" / "postgres"
+_GENERATED = _LADDER / "generated"
+_MIGRATION_576 = _LADDER / "576_tenant_policy_nullif.sql"
+
+_COMMENT = re.compile(r"--[^\n]*")
+#: One policy statement: from CREATE/ALTER POLICY to the next semicolon. Inside
+#: ``EXECUTE format('CREATE POLICY ...', ...)`` that span still holds the
+#: predicate, with its quotes doubled (``241_crm_tenancy.sql``).
+_POLICY = re.compile(r"\b(?:CREATE|ALTER)\s+POLICY\b[^;]*;", re.I | re.S)
+_SETTING = r"current_setting\(\s*'+app\.tenant_id'+\s*,\s*true\s*\)"
+_NULLIF = re.compile(r"NULLIF\(\s*" + _SETTING + r"\s*,\s*'+\s*\)", re.I)
+_ANY_READ = re.compile(r"current_setting\(\s*'+app\.tenant_id", re.I)
+_NAME = re.compile(
+    r"\bCREATE\s+POLICY\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?(\w+)\"?\s+ON\s+"
+    r"(?:public\.)?\"?(\w+)", re.I)
+_LISTED = re.compile(r"acb_576_policy_nullif\('(\w+)', '(\w+)'\)")
+
+#: The files that held an old-form policy when 576 merged (2026-12-01). They
+#: are history: the runner never runs them again on a database that has them,
+#: and 576 moves what they made. Many tests pin their text, so they stay as
+#: they are. NEVER add a file here: write the new policy in the NULLIF form.
+_FROZEN_OLD_FORM = frozenset({
+    "203_projects_project_watchers.sql", "204_projects_reports.sql",
+    "205_projects_report_recipients.sql", "219_pm_import_runs.sql",
+    "228_maf_agent_session.sql", "231_email_insights.sql",
+    "235_whatsapp_member_links.sql", "237_chat_pending_ask.sql",
+    "238_whatsapp_bot_messages.sql", "241_crm_tenancy.sql",
+    "242_whatsapp_pending_acts.sql", "243_crm_settings.sql",
+    "244_crm_mirror_columns.sql", "245_integration_connections.sql",
+    "246_crm_sync_runs.sql", "247_crm_source_profiles_pipelines.sql",
+    "248_agent_access_tokens.sql", "250_crm_views.sql",
+    "251_crm_module_records.sql", "253_crm_field_rules.sql",
+    "255_pm_task_refs.sql", "258_my_day_card_state.sql",
+    "260_crm_field_studio.sql", "261_crm_convert_mapping.sql",
+    "262_my_day_judgments.sql", "264_email_mailbox_purges.sql",
+    "266_reach_outbox.sql", "267_pm_agent_runs.sql", "268_artifacts.sql",
+    "271_reach_requests.sql", "272_knowledge_pages.sql", "273_kb_chunks.sql",
+    "274_crm_field_fill.sql", "277_crm_mapping_plans.sql",
+    "278_crm_note_labels.sql", "279_crm_note_vectors.sql",
+    "281_crm_digests.sql", "283_crm_business_rules.sql",
+    "290_email_scheduled_sends.sql", "291_kb_page_icon_favorites.sql",
+    "292_kb_page_proposals.sql", "293_kb_gaps.sql",
+    "296_email_shared_mailbox.sql", "300_kb_sources.sql",
+    "301_kb_entities.sql", "305_pm_agent_run_strands.sql",
+    "306_push_subscriptions.sql", "307_reminders.sql", "308_kb_sync.sql",
+    "309_kb_node_access.sql", "312_jobs.sql", "313_unattended_ledger.sql",
+    "315_brief_runs.sql", "320_studio_skills.sql", "323_studio_objects.sql",
+    "324_package_registry.sql", "325_goal_records.sql",
+    "331_calendar_entries.sql", "332_pm_decisions.sql",
+    "339_pm_project_authorities.sql", "340_pm_agent_guidance.sql",
+    "341_crm_change_log.sql", "366_package_field_value.sql",
+    "372_pm_cycles.sql", "378_email_signature_images.sql",
+    "383_pm_project_updates.sql", "384_pm_templates.sql",
+    "386_crm_lead_pipelines.sql", "393_email_signature_settings.sql",
+    "402_pm_epic_contracts.sql", "404_pm_agent_policies.sql",
+    "426_calendar_task_links.sql", "431_studio_record_changes.sql",
+    "435_studio_org_usage.sql", "438_studio_batches.sql",
+    "441_studio_saved_views.sql", "444_studio_autonumber.sql",
+    "449_integration_attention.sql", "450_chat_session_member.sql",
+    "451_chat_topic.sql", "455_studio_mcp_tool_approvals.sql",
+    "459_chat_card_record.sql", "461_chat_join_log.sql",
+    "464_connection_semantic_models.sql", "466_failure_store.sql",
+    "468_studio_skill_runs.sql", "477_pm_project_sequences.sql",
+    "504_tool_gaps.sql", "506_user_tool_runs.sql", "509_focus_sessions.sql",
+    "510_member_action.sql", "511_kb_documents.sql",
+    "523_studio_record_files.sql", "538_pm_release_events.sql",
+    "539_agent_box_health.sql", "541_pm_task_vectors.sql",
+    "557_pm_github_writeback.sql", "558_pm_alignment_findings.sql",
+    "559_pm_agent_dispatches.sql", "560_pm_github_issues.sql",
+    "562_wa_org_numbers_event_ledger.sql", "575_pm_agent_dispatch_runs.sql",
+})
+
+
+def _old_form_statements(sql: str) -> list[str]:
+    """Each policy statement that reads app.tenant_id without NULLIF."""
+    sql = _COMMENT.sub("", sql)
+    return [m.group(0) for m in _POLICY.finditer(sql)
+            if _ANY_READ.search(_NULLIF.sub("", m.group(0)))]
+
+
+def _numbered() -> list[Path]:
+    return sorted(_LADDER.glob("[0-9]*_*.sql"), key=lambda p: int(p.name.split("_")[0]))
+
+
+# ── The scanner itself ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("sql", [
+    "CREATE POLICY p ON t USING (organization_id = "
+    "current_setting('app.tenant_id', true)::uuid);",
+    "ALTER POLICY p ON t WITH CHECK (organization_id = "
+    "CAST(current_setting('app.tenant_id', true) AS uuid));",
+    # the format() form of 241, with doubled quotes
+    "EXECUTE format('CREATE POLICY %I ON %I USING (organization_id = '\n"
+    "    '  current_setting(''app.tenant_id'', true)::uuid)', policy, t);",
+])
+def test_the_scanner_sees_the_old_form(sql: str) -> None:
+    assert _old_form_statements(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "CREATE POLICY p ON t USING (organization_id = "
+    "NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK "
+    "(organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);",
+    "EXECUTE format('CREATE POLICY %I ON %I USING (organization_id = '\n"
+    "    'NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid)', p, t);",
+    "CREATE POLICY d ON t FOR SELECT TO acb_definer USING (true);",
+    # a column DEFAULT is not a policy
+    "ALTER TABLE t ADD COLUMN organization_id uuid "
+    "DEFAULT current_setting('app.tenant_id', true)::uuid;",
+    # a comment is not a policy
+    "-- CREATE POLICY p ON t USING (current_setting('app.tenant_id', true)::uuid);",
+])
+def test_the_scanner_passes_the_new_form(sql: str) -> None:
+    assert not _old_form_statements(sql)
+
+
+# ── The fences ──────────────────────────────────────────────────────────────
+
+
+def test_no_new_numbered_file_writes_the_old_form() -> None:
+    offenders = {
+        p.name: stmts[0][:160]
+        for p in _numbered()
+        if p.name not in _FROZEN_OLD_FORM
+        and (stmts := _old_form_statements(p.read_text(encoding="utf-8")))
+    }
+    assert not offenders, (
+        "A tenant policy must read the setting as "
+        "NULLIF(current_setting('app.tenant_id', true), '')::uuid, because a "
+        "reused connection reads '' and ''::uuid raises (task 4420). Fix: "
+        f"{offenders}")
+
+
+def test_the_frozen_list_names_only_files_that_exist_and_need_it() -> None:
+    names = {p.name for p in _numbered()}
+    assert _FROZEN_OLD_FORM <= names, sorted(_FROZEN_OLD_FORM - names)
+    stale = sorted(n for n in _FROZEN_OLD_FORM
+                   if not _old_form_statements((_LADDER / n).read_text(encoding="utf-8")))
+    assert not stale, f"these files no longer hold the old form; drop them: {stale}"
+
+
+def test_every_generated_file_uses_the_nullif_form() -> None:
+    for path in sorted(_GENERATED.glob("*.sql")):
+        assert not _old_form_statements(path.read_text(encoding="utf-8")), path.name
+
+
+def test_the_generator_writes_the_nullif_form() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gen_tenant_migration", _ROOT / "scripts" / "gen_tenant_migration.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    assert gen.TENANT_PREDICATE_RHS == (
+        "NULLIF(current_setting('app.tenant_id', true), '')::uuid")
+    out = gen.gen_policies(["some_table"])
+    assert out.count(gen.TENANT_PREDICATE_RHS) == 2
+    assert not _old_form_statements(out)
+
+
+def test_576_lists_every_literal_old_form_policy() -> None:
+    """A policy that 576 does not name keeps the old form on production.
+
+    The policies that ``EXECUTE format(...)`` makes have no literal name. The
+    list of 576 came from a full build, so it holds them, and its last block
+    WARNs about any that it missed.
+    """
+    listed = {(t, p) for t, p in _LISTED.findall(_MIGRATION_576.read_text(encoding="utf-8"))}
+    missing = set()
+    for name in sorted(_FROZEN_OLD_FORM):
+        for stmt in _old_form_statements((_LADDER / name).read_text(encoding="utf-8")):
+            m = _NAME.search(stmt)
+            if m and (m.group(2), m.group(1)) not in listed:
+                missing.add((name, m.group(2), m.group(1)))
+    assert not missing, sorted(missing)
+
+
+def test_576_lists_every_generated_policy() -> None:
+    sql = (_GENERATED / "04_policies.sql").read_text(encoding="utf-8")
+    made = {(t, p) for p, t in _NAME.findall(sql)}
+    listed = set(_LISTED.findall(_MIGRATION_576.read_text(encoding="utf-8")))
+    assert made and made <= listed, sorted(made - listed)
+
+
+def test_576_takes_one_table_lock_at_a_time() -> None:
+    """Each policy is one top-level SELECT, so psql commits each alone (491)."""
+    sql = _MIGRATION_576.read_text(encoding="utf-8")
+    body = _COMMENT.sub("", sql)
+    assert not re.search(r"^\s*BEGIN\s*;", body, re.M | re.I)
+    assert "pg_temp.acb_576_policy_nullif" in body
+    assert len(_LISTED.findall(body)) == len(set(_LISTED.findall(body))) == 271
+    assert "CREATE OR REPLACE FUNCTION pg_temp." in body
+    assert "public.acb_576" not in body
