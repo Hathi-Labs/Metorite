@@ -1058,7 +1058,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       ]
                 }
                 unchecked={unchecked}
-                count={boardOn || store.loading ? null : store.total}
+                viewNote={viewActions.updateBlocked}
+                // An unchecked list was not read, so it shows no count.
+                count={boardOn || store.loading || unchecked ? null : store.total}
               />
             </>
           )}

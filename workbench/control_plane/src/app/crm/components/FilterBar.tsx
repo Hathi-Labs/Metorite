@@ -140,6 +140,11 @@ export type FilterBarProps = {
   removed?: string[];
   /** The custom filters could not be checked, so the list was not read. */
   unchecked?: boolean;
+  /**
+   * Why "Update view" is off for the saved view in effect, or null
+   * (CRM-UI-1, verify round 1 P2-2). It shows beside the other notes.
+   */
+  viewNote?: string | null;
   /** The records the list holds under the filters. Omit it on a board. */
   count?: number | null;
 };
@@ -158,6 +163,7 @@ export default function FilterBar({
   mirror = false,
   removed = [],
   unchecked = false,
+  viewNote = null,
   count = null,
 }: FilterBarProps) {
   const { isMobile } = useViewMode();
@@ -235,6 +241,11 @@ export default function FilterBar({
       {removed.length > 0 ? (
         <p role="status" className="mt-1 text-[11px] text-muted-foreground">
           {removedNote(removed)}
+        </p>
+      ) : null}
+      {viewNote ? (
+        <p role="status" className="mt-1 text-[11px] text-muted-foreground">
+          {viewNote}
         </p>
       ) : null}
       {unchecked ? (

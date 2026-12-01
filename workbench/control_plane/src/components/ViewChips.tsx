@@ -56,9 +56,10 @@ export type ViewChipsProps<V extends SavedView> = {
   onSave: (name: string, shared: boolean) => Promise<void>;
   onUpdate: () => Promise<void>;
   /**
-   * Why "Update view" is off, or null. The strip then draws the button off,
-   * says why, and offers "Save view" to keep the screen as a new view. The
-   * CRM sets it when an update would delete a stored filter (CRM-UI-1).
+   * Why "Update view" is off, or null. The strip then draws the button off
+   * with the reason as its title and its description, and offers "Save view"
+   * to keep the screen as a new view. The app shows the reason on screen too.
+   * The CRM sets it when an update would delete a stored filter (CRM-UI-1).
    */
   updateBlocked?: string | null;
   onReset: () => void;
@@ -198,6 +199,10 @@ export default function ViewChips<V extends SavedView>({
           ) : null}
           {dirty === "changed" && active ? (
             <>
+              {updateBlocked ? (
+                // "Save view" comes first, so the way out shows in a narrow strip.
+                <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} />
+              ) : null}
               {canEditView(active, isAdmin) ? (
                 <Button
                   size="sm"
@@ -213,15 +218,11 @@ export default function ViewChips<V extends SavedView>({
                 </Button>
               ) : null}
               {updateBlocked ? (
-                <>
-                  <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} />
-                  <span
-                    id="view-update-blocked"
-                    className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
-                  >
-                    {updateBlocked}
-                  </span>
-                </>
+                // The app shows the reason where the filters are. This copy
+                // is for a screen reader, beside the button that it explains.
+                <span id="view-update-blocked" className="sr-only">
+                  {updateBlocked}
+                </span>
               ) : null}
               <Button
                 variant="ghost"

@@ -635,7 +635,14 @@ describe("repair P2-2: Update view never deletes a stored word", () => {
     );
     expect(html).toMatch(/<button[^>]*disabled[^>]*>[\s\S]*?Update view/);
     expect(html).toContain("Update view would delete a filter.");
-    expect(html).toContain("Save view");
+    // "Save view" comes before the button that is off, so a narrow strip shows it.
+    expect(html.indexOf("Save view")).toBeLessThan(html.indexOf("Update view"));
+  });
+
+  it("the filter row shows the reason on screen", () => {
+    const here = fileURLToPath(new URL(".", import.meta.url));
+    const page = readFileSync(`${here}../page.tsx`, "utf8");
+    expect(page).toContain("viewNote={viewActions.updateBlocked}");
   });
 
   it("the controller refuses the PATCH of a blocked view, and rename and share send no filter", () => {
