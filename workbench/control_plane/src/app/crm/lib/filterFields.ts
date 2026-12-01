@@ -237,9 +237,11 @@ function wordValueText(
 /**
  * The note of the filters that the page dropped before the request. One
  * sentence names them, and a second says why, so a word name such as
- * "Paid (is not)" reads well (verify round 1, P3).
+ * "Paid (is not)" reads well (verify round 1, P3). With `words_on` absent,
+ * the note is the note of main, to the letter (verify round 2, F4).
  */
-export function removedNote(names: readonly string[]): string {
+export function removedNote(names: readonly string[], wordsOn: boolean): string {
+  if (!wordsOn) return `A filter was removed: ${names.join(", ")} is not available here.`;
   return names.length === 1
     ? `A filter was removed: ${names[0]}. This list cannot apply it.`
     : `Filters were removed: ${names.join(", ")}. This list cannot apply them.`;

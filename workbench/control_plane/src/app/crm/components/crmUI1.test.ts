@@ -18,6 +18,8 @@ import type { FieldDef } from "../lib/fields";
 import {
   activeCount,
   customFilters,
+  keepDropped,
+  listCount,
   listGate,
   numberFilterValue,
   pruneFilters,
@@ -438,7 +440,8 @@ describe("acceptance 8: the layout loading or failed", () => {
   it("the page waits for the layout and reads nothing while it is unchecked", () => {
     const here = fileURLToPath(new URL(".", import.meta.url));
     const page = readFileSync(`${here}../page.tsx`, "utf8");
-    expect(page).toContain("if (waitingForDefs || waitingForLayout || unchecked) return;");
+    expect(page).toContain("const listHeld = waitingForDefs || waitingForLayout || unchecked;");
+    expect(page).toContain("if (listHeld) return;");
     expect(page).toContain("const wordLayout = fieldLayout.loading ? null : fieldLayout.layout;");
     expect(page).toContain("skippedWordNames(viewActions.active?.skipped_filters, filterDefs)");
   });
@@ -642,7 +645,7 @@ describe("repair P2-2: Update view never deletes a stored word", () => {
   it("the filter row shows the reason on screen", () => {
     const here = fileURLToPath(new URL(".", import.meta.url));
     const page = readFileSync(`${here}../page.tsx`, "utf8");
-    expect(page).toContain("viewNote={viewActions.updateBlocked}");
+    expect(page).toContain("viewNote={updateNote}");
   });
 
   it("the controller refuses the PATCH of a blocked view, and rename and share send no filter", () => {
@@ -693,11 +696,168 @@ describe("repair P3: the values, the limit and the notes", () => {
   });
 
   it("the note reads as one sentence", () => {
-    expect(removedNote(["Paid (is not)"])).toBe(
+    expect(removedNote(["Paid (is not)"], true)).toBe(
       "A filter was removed: Paid (is not). This list cannot apply it.",
     );
-    expect(removedNote(["Gone", "Created"])).toBe(
+    expect(removedNote(["Gone", "Created"], true)).toBe(
       "Filters were removed: Gone, Created. This list cannot apply them.",
+    );
+  });
+});
+
+describe("verify round 2: a filter change keeps what it did not touch", () => {
+  const here = fileURLToPath(new URL(".", import.meta.url));
+  const page = readFileSync(`${here}../page.tsx`, "utf8");
+  const words = layout(true);
+
+  /** The URL that a change of the bar writes, as the page writes it. */
+  function change(view: CrmView, edit: (sent: CrmView) => CrmView, mirror = false): CrmView {
+    const sent = pruneFilters(view, DEFS, mirror, words).view;
+    return keepDropped(view, sent, edit(sent));
+  }
+  /** The block after the change, a reload and Back: each reads the URL again. */
+  function blockAfter(stored: SavedView, url: CrmView): string | null {
+    const again = parseView(serializeView(url));
+    return viewUpdateBlock(stored, again, pruneFilters(again, DEFS, false, words).view, DEFS);
+  }
+
+  it("F1 input 1: a search keeps a dropped word, and Update view stays blocked", () => {
+    const stored = saved("leads", { custom_words: { "score.not": "10", "region.has": "nor" } });
+    const opened = applyView(stored);
+    expect(blockAfter(stored, opened)).toContain("Score (is not)");
+    const typed = change(opened, (sent) => ({ ...sent, q: "acme" }));
+    expect(typed.q).toBe("acme");
+    expect(typed.words).toEqual({ "score.not": "10", "region.has": "nor" });
+    expect(blockAfter(stored, typed)).toContain("Score (is not)");
+    // The list still sends only the word that it applies.
+    expect(pruneFilters(typed, DEFS, false, words).view.words).toEqual({ "region.has": "nor" });
+  });
+
+  it("F1 input 2: a removed Region chip keeps the dropped Seen word", () => {
+    const stored = saved("leads", { custom_words: { "seen.not": "2026-12-01", "region.has": "nor" } });
+    const opened = applyView(stored);
+    const less = change(opened, (sent) => removeFilter(sent, "word:region.has"));
+    expect(less.words).toEqual({ "seen.not": "2026-12-01" });
+    expect(blockAfter(stored, less)).toContain("Seen (is not)");
+  });
+
+  it("flag off, Mirror: a change keeps a dropped Created date, so the PATCH keeps it", () => {
+    const stored = saved("leads", { created_from: "2026-10-01", owner: "me" });
+    const opened = applyView(stored);
+    expect(pruneFilters(opened, DEFS, true, null).view.ranges).toEqual({});
+    const sent = pruneFilters(opened, DEFS, true, null).view;
+    const typed = keepDropped(opened, sent, { ...sent, owner: null });
+    expect(typed.ranges).toEqual({ created_from: "2026-10-01" });
+    expect(captureView(typed, null, null).filters).toEqual({ created_from: "2026-10-01" });
+  });
+
+  it("a pick of a gone field stays, and a pick that the member sets is the member's", () => {
+    const view: CrmView = { ...LEADS, custom: { gone: ["x"], region: ["North"] } };
+    const kept = change(view, (sent) => setCustom(sent, "region", ""));
+    expect(kept.custom).toEqual({ gone: ["x"] });
+  });
+
+  it("Clear removes each filter that the list applies, and keeps the dropped ones", () => {
+    const stored = saved("leads", { custom_words: { "score.not": "10", "region.has": "nor" }, q: "acme" });
+    const cleared = change(applyView(stored), (sent) => clearFilters(sent));
+    expect(cleared.q).toBe("");
+    expect(cleared.words).toEqual({ "score.not": "10" });
+    expect(blockAfter(stored, cleared)).toContain("Score (is not)");
+    expect(pruneFilters(cleared, DEFS, false, words).removed).toEqual(["Score (is not)"]);
+  });
+
+  it("a view with nothing dropped writes the change as it is", () => {
+    const next = { ...LEADS, q: "a" };
+    expect(keepDropped(LEADS, LEADS, next)).toBe(next);
+  });
+
+  it("a retired pick that the read left out blocks Update view", () => {
+    const stored = saved("leads", { owner: "me" }, { skipped_filters: ["old"] });
+    const opened = applyView(stored);
+    expect(viewUpdateBlock(stored, opened, opened, DEFS)).toContain("Update view would delete Old,");
+  });
+
+  it("the page writes each change through keepDropped", () => {
+    expect(page).toContain("onChange={(next) => go(keepDropped(view, pruned.view, next))}");
+  });
+});
+
+describe("verify round 2: the fences of F2 to F5", () => {
+  const here = fileURLToPath(new URL(".", import.meta.url));
+  const page = readFileSync(`${here}../page.tsx`, "utf8");
+
+  it("F2: the page gives the controller the block", () => {
+    const call = page.slice(page.indexOf("useViewActions({"), page.indexOf("const activeSaved"));
+    expect(call).toContain("blockUpdate: (active) => viewUpdateBlock(active, view, pruned.view, filterDefs),");
+  });
+
+  it("F2: the Update view button is off only while it is blocked", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const ViewChips = (await import("@/components/ViewChips")).default;
+    const stored = saved("leads", {}, { name: "North" });
+    const updateTag = (updateBlocked: string | null) => {
+      const html = renderToStaticMarkup(
+        createElement(ViewChips as never, {
+          allLabel: "All leads",
+          views: [stored],
+          activeId: "v1",
+          dirty: "changed",
+          isAdmin: false,
+          onSelect: () => undefined,
+          onSave: async () => undefined,
+          onUpdate: async () => undefined,
+          onReset: () => undefined,
+          onRename: async () => undefined,
+          onShare: async () => undefined,
+          onDelete: async () => undefined,
+          deleteCopy: () => ({ title: "t", body: "b" }),
+          updateBlocked,
+        }),
+      );
+      const end = html.indexOf("Update view</button>");
+      return html.slice(html.lastIndexOf("<button", end), html.indexOf(">", html.lastIndexOf("<button", end)) + 1);
+    };
+    expect(updateTag("Update view would delete Old.")).toMatch(/\sdisabled=""/);
+    expect(updateTag(null)).not.toMatch(/\sdisabled=""/);
+  });
+
+  it("F2: an unchecked list shows no count", () => {
+    expect(listCount({ board: false, loading: false, unchecked: true, total: 7 })).toBeNull();
+    expect(listCount({ board: false, loading: false, unchecked: false, total: 7 })).toBe(7);
+    expect(listCount({ board: true, loading: false, unchecked: false, total: 7 })).toBeNull();
+    expect(page).toContain("count={listCount({");
+  });
+
+  it("F3: Refresh and export send nothing while the list is held", () => {
+    const reload = page.slice(page.indexOf("function reload(): void {"), page.indexOf("useLiveRefresh("));
+    expect(reload).toContain('if (listHeld && (boardOn || view.tab === "reports" || listEntity)) return;');
+    expect(reload.indexOf("if (listHeld")).toBeLessThan(reload.indexOf("store.load"));
+    expect(page).toContain("filterEntity && !listHeld");
+  });
+
+  it("F4: with words_on absent, the note is the note of main", async () => {
+    expect(removedNote(["Created"], false)).toBe("A filter was removed: Created is not available here.");
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const FilterBar = (await import("./FilterBar")).default;
+    const html = renderToStaticMarkup(
+      createElement(FilterBar, {
+        entity: "leads",
+        view: LEADS,
+        onChange: () => undefined,
+        owners: [],
+        fieldDefs: DEFS,
+        removed: ["Created"],
+      }),
+    );
+    expect(html).toContain("A filter was removed: Created is not available here.");
+  });
+
+  it("F5: the reason shows only where the strip draws Update view", () => {
+    expect(page).toContain("viewNote={updateNote}");
+    expect(page).toContain(
+      'activeSaved && viewActions.dirty === "changed" && canEditView(activeSaved, ctx.isAdmin)',
     );
   });
 });

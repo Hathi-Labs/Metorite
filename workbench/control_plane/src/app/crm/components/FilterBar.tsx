@@ -240,7 +240,7 @@ export default function FilterBar({
     <>
       {removed.length > 0 ? (
         <p role="status" className="mt-1 text-[11px] text-muted-foreground">
-          {removedNote(removed)}
+          {removedNote(removed, words)}
         </p>
       ) : null}
       {viewNote ? (

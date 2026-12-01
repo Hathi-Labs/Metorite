@@ -103,9 +103,10 @@ import {
 import { readShowEmpty, showEmptyStages, visibleLanes, writeShowEmpty } from "./lib/emptyStages";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
+import { canEditView } from "@/lib/savedViews";
 import { chipsFor } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
-import { listGate, pruneFilters } from "./lib/filterBar";
+import { keepDropped, listCount, listGate, pruneFilters } from "./lib/filterBar";
 import { skippedWordNames, viewUpdateBlock } from "./lib/filterWords";
 import {
   clearFilters,
@@ -287,6 +288,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     layout: wordLayout,
     pruned,
   });
+  /** The page reads nothing now: a load, a Refresh and an export wait (F3). */
+  const listHeld = waitingForDefs || waitingForLayout || unchecked;
   const boardOn = isBoardView(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
@@ -408,7 +411,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (landingPending) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
-    if (waitingForDefs || waitingForLayout || unchecked) return;
+    if (listHeld) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
       else store.loadBoard(loadView);
@@ -493,6 +496,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
+    // A held list sends no filter: the load effect waits for the same gate.
+    if (listHeld && (boardOn || view.tab === "reports" || listEntity)) return;
     if (boardOn) {
       if (view.tab === "leads") void store.loadLeadBoard(loadView);
       else void store.loadBoard(loadView);
@@ -550,6 +555,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       toast.show({ key: "crm-view", variant: "success", title: `Saved ${made.name}` }),
   });
   const activeSaved = viewActions.active;
+  /** The reason of a blocked Update view, where the strip draws that button. */
+  const updateNote =
+    activeSaved && viewActions.dirty === "changed" && canEditView(activeSaved, ctx.isAdmin)
+      ? (viewActions.updateBlocked ?? null)
+      : null;
   /** The member picked columns: a saved view keeps them, the default view keeps them here. */
   const onColumnsPicked = (keys: string[]) => {
     if (activeSaved) viewActions.setColumns(keys);
@@ -1021,7 +1031,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 onExport={
                   // Task 4139: the board exports too. The file holds every record
                   // of the filter (the server reads them all), never a lane's page.
-                  filterEntity
+                  // A held list exports nothing, so no word goes out unchecked.
+                  filterEntity && !listHeld
                     ? async (format) => {
                         // Fetched rather than navigated to (see lib/api.exportRecords).
                         // The endpoint REFUSES a filter wider than its row cap, naming
@@ -1042,7 +1053,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 // sends. A dropped word or pick makes no chip, no control and
                 // no count, and the note names it.
                 view={pruned.view}
-                onChange={go}
+                // Verify round 2, F1: a change keeps each dropped filter in
+                // the URL, so the stored view and the block keep it.
+                onChange={(next) => go(keepDropped(view, pruned.view, next))}
                 owners={owners}
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}
                 stages={boardOn ? [] : chips}
@@ -1058,9 +1071,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       ]
                 }
                 unchecked={unchecked}
-                viewNote={viewActions.updateBlocked}
+                // The reason shows only beside an Update view button (F5).
+                viewNote={updateNote}
                 // An unchecked list was not read, so it shows no count.
-                count={boardOn || store.loading || unchecked ? null : store.total}
+                count={listCount({
+                  board: boardOn,
+                  loading: store.loading,
+                  unchecked,
+                  total: store.total,
+                })}
               />
             </>
           )}

@@ -378,6 +378,60 @@ export function pruneFilters(
   return { view: { ...next, custom, ranges }, removed, unchecked };
 }
 
+/**
+ * The view that a change of the bar writes to the URL (CRM-UI-1, verify
+ * round 2, F1). The bar shows `sent`, the view that the list sends, and
+ * gives `next`. Each filter of `view` that `pruneFilters` dropped, and that
+ * `next` does not set again, comes back. So a dropped word, pick or date
+ * stays in the URL and in the stored view. The member cannot see a dropped
+ * filter, so no change touches it. Clear also keeps it, and the note goes
+ * on to name it.
+ */
+export function keepDropped(view: CrmView, sent: CrmView, next: CrmView): CrmView {
+  if (sent === view) return next;
+  const words = { ...(next.words ?? {}) };
+  const custom = { ...next.custom };
+  const ranges = { ...next.ranges };
+  let kept = false;
+  for (const [name, value] of Object.entries(view.words ?? {})) {
+    if (Object.hasOwn(sent.words ?? {}, name) || Object.hasOwn(words, name)) continue;
+    words[name] = value;
+    kept = true;
+  }
+  for (const [key, items] of Object.entries(view.custom)) {
+    if (Object.hasOwn(sent.custom, key) || Object.hasOwn(custom, key)) continue;
+    custom[key] = items;
+    kept = true;
+  }
+  for (const key of RANGE_KEYS) {
+    const value = view.ranges[key];
+    if (!value || sent.ranges[key] || ranges[key]) continue;
+    ranges[key] = value;
+    kept = true;
+  }
+  if (!kept) return next;
+  return { ...next, words, custom, ranges };
+}
+
+/**
+ * The count of the bar, or null for none (CRM-Q8, CRM-UI-1). A board, a
+ * list that loads and a list that the page did not read (`unchecked`) show
+ * no count.
+ */
+export function listCount({
+  board,
+  loading,
+  unchecked,
+  total,
+}: {
+  board: boolean;
+  loading: boolean;
+  unchecked: boolean;
+  total: number;
+}): number | null {
+  return board || loading || unchecked ? null : total;
+}
+
 /** What the member types into a word editor (CRM-UI-1). */
 export type WordInputKind = "text" | "number" | "date";
 

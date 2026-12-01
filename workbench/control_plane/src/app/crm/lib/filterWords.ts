@@ -398,12 +398,32 @@ export function pruneWords(
 }
 
 /**
+ * The names of every filter that a saved view read left out: a word, and a
+ * retired key of a pick (`skipped_filters`). The view on screen never holds
+ * one, so an update would delete each of them.
+ */
+export function skippedFilterNames(
+  skipped: readonly string[] | null | undefined,
+  defs: readonly FieldDef[] | null | undefined,
+): string[] {
+  const known = new Set((defs ?? []).map((d) => d.key));
+  return (skipped ?? []).map((name) =>
+    parseWordName(name, known) !== null
+      ? wordName(name, defs)
+      : ((defs ?? []).find((d) => d.key === name)?.label ?? name),
+  );
+}
+
+/**
  * Why "Update view" must not write the screen over `active`, or null when
  * it may (verify round 1, P2-2). The PATCH replaces `filters`. So a stored
- * word that the screen does not hold would be deleted: a word of
+ * filter that the screen does not hold would be deleted: an entry of
  * `skipped_filters`, or a word that the page dropped before the fetch
  * (`pruneFilters`). A word that the member removed on purpose is no reason.
  * `view` is the view of the URL, and `sent` the view that the list sends.
+ * A change of the bar keeps each dropped filter in the URL (`keepDropped`),
+ * so the reason stays after a change, a reload and Back. A dropped pick or
+ * date stays in the URL, so the PATCH keeps it and it is no reason.
  */
 export function viewUpdateBlock(
   active: SavedView | null,
@@ -416,7 +436,10 @@ export function viewUpdateBlock(
   const dropped = Object.keys(view.words ?? {}).filter(
     (name) => Object.hasOwn(stored, name) && !Object.hasOwn(sent.words ?? {}, name),
   );
-  const names = [...skippedWordNames(active.skipped_filters, defs), ...dropped.map((n) => wordName(n, defs))];
+  const names = [
+    ...skippedFilterNames(active.skipped_filters, defs),
+    ...dropped.map((n) => wordName(n, defs)),
+  ];
   if (names.length === 0) return null;
   return (
     `Update view would delete ${names.join(", ")}, because this list cannot apply ` +
