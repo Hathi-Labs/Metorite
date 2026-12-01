@@ -2482,9 +2482,7 @@ try:
         # dispatcher rather than a call inside `PUT /tasks/{id}/assignees` —
         # a slow or broken agent must not be able to fail the act of assigning
         # somebody a task.
-        # H-444 gap 4: `on_assigned` checks `agents:run:<name>` first, then
-        # calls `on_event`. A refused run writes no "started" row.
-        from gateway.routes.projects.agent_dispatch import on_assigned as _pm_agent_dispatch
+        from gateway.routes.projects.agent_dispatch import on_event as _pm_agent_dispatch
 
         register_event_sink(_pm_agent_dispatch)
     except Exception:  # pragma: no cover - ingestion optional in some deploys

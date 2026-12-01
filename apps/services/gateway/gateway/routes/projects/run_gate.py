@@ -37,7 +37,6 @@ RUN_ALLOWED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/projects/my/inbox"): "test_the_my_tasks_lens_of_a_run_is_narrowed_the_same_way",
     ("GET", "/projects/my/tasks/{task_id}"): "test_the_my_tasks_lens_of_a_run_is_narrowed_the_same_way",
     ("GET", "/projects/my/tasks/{task_id}/lanes"): "test_the_my_tasks_lens_of_a_run_is_narrowed_the_same_way",
-    ("GET", "/projects/my/project"): "test_the_my_tasks_lens_of_a_run_is_narrowed_the_same_way",
     ("GET", "/projects/my/areas"): "test_the_my_tasks_lens_of_a_run_is_narrowed_the_same_way",
     ("GET", "/projects/assigned-to-me"): "test_assigned_to_me_of_a_run_holds_only_its_reach",
     ("GET", "/projects/my/led"): "test_my_led_of_a_run_holds_only_its_reach",

@@ -217,6 +217,31 @@ def model(monkeypatch, short_tmp, no_org_display_name) -> _Model:  # noqa: F811
 # ── The board: one task in an ordinary organization ─────────────────────────
 
 
+def _may_run(c: Any, org: str, emails: tuple[str, ...]) -> None:
+    """H-444 gap 4: a role with ``agents:run:*`` for each of *emails*, which
+    must have an ``app_user`` row. The sink checks it before a run starts,
+    as chat does."""
+    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+    role = c.execute(text(
+        "INSERT INTO org_role (organization_id, slug, display_name) "
+        "VALUES (CAST(:o AS uuid), :s, :s) "
+        "ON CONFLICT DO NOTHING RETURNING id"),
+        {"o": org, "s": "dispatch-runner"}).scalar()
+    if role is None:
+        role = c.execute(text(
+            "SELECT id FROM org_role WHERE organization_id = CAST(:o AS uuid) "
+            "AND slug = :s"), {"o": org, "s": "dispatch-runner"}).scalar_one()
+    c.execute(text(
+        "INSERT INTO org_role_permission (role_id, permission) VALUES "
+        "(CAST(:r AS uuid), 'agents:run:*') ON CONFLICT DO NOTHING"),
+        {"r": str(role)})
+    c.execute(text(
+        "INSERT INTO user_role (user_id, role_id) SELECT u.id, CAST(:r AS uuid) "
+        "FROM app_user u WHERE lower(u.email) = ANY(:emails) "
+        "ON CONFLICT DO NOTHING"),
+        {"r": str(role), "emails": list(emails)})
+
+
 @pytest.fixture
 def board(promoted):  # noqa: F811
     """One project, one lane and one task in org B. Seeded as the superuser,
@@ -241,6 +266,14 @@ def board(promoted):  # noqa: F811
             "CAST(:p AS uuid), CAST(:p AS uuid), CAST(:s AS uuid), :ti, "
             "'manual', :me, 7)"),
             {"t": task, "o": org, "p": project, "s": status, "ti": TITLE, "me": MEMBER})
+        # H-444 gap 4: the default assigner is a member who may run the agent.
+        c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, "
+            "organization_id) SELECT :e, :e, 'employee', 'active', "
+            "CAST(:o AS uuid) WHERE NOT EXISTS "
+            "(SELECT 1 FROM app_user WHERE lower(email) = :e)"),
+            {"e": MEMBER, "o": org})
+        _may_run(c, org, (MEMBER,))
     return SimpleNamespace(
         promoted=promoted, org=org, task=task, project=project,
         url=promoted.app_url.render_as_string(hide_password=False),
@@ -394,25 +427,7 @@ def people(board):
         # H-444 gap 4: the sink checks `agents:run:<name>` before a run
         # starts, as chat does. Both members may run the agent, so each test
         # here still reaches the run.
-        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": board.org})
-        role = c.execute(text(
-            "INSERT INTO org_role (organization_id, slug, display_name) "
-            "VALUES (CAST(:o AS uuid), :s, :s) "
-            "ON CONFLICT DO NOTHING RETURNING id"),
-            {"o": board.org, "s": "dispatch-runner"}).scalar()
-        if role is None:
-            role = c.execute(text(
-                "SELECT id FROM org_role WHERE organization_id = CAST(:o AS uuid) "
-                "AND slug = :s"), {"o": board.org, "s": "dispatch-runner"}).scalar_one()
-        c.execute(text(
-            "INSERT INTO org_role_permission (role_id, permission) VALUES "
-            "(CAST(:r AS uuid), 'agents:run:*') ON CONFLICT DO NOTHING"),
-            {"r": str(role)})
-        c.execute(text(
-            "INSERT INTO user_role (user_id, role_id) SELECT u.id, CAST(:r AS uuid) "
-            "FROM app_user u WHERE lower(u.email) IN (:a, :b) "
-            "ON CONFLICT DO NOTHING"),
-            {"r": str(role), "a": EDITOR, "b": OUTSIDER})
+        _may_run(c, board.org, (EDITOR, OUTSIDER))
     return board
 
 

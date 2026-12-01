@@ -307,7 +307,7 @@ async def mint(*, org: str, member: str, run_id: str, thread_id: str,
     ``expires_at`` in the INSERT, so the CHECK of migration 503 holds when the
     two clocks differ.
     """
-    from acb_common.settings import RUN_AGENT
+    from acb_common.settings import RUN_AGENT  # type: ignore[import-untyped]
     from sqlalchemy import text
 
     # H-444 gap 4: a sandbox calls the gateway with its capability (branch 00),

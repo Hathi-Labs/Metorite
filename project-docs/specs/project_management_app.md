@@ -1151,22 +1151,28 @@ guarantee.
 > - the reads of the run's task and its tree: `/projects/tasks`,
 >   `/projects/tasks/{task_id}`, its timeline, and `/projects/nodes`.
 > - the personal lens: `/my/inbox`, `/my/tasks/{task_id}` and its lanes,
->   `/my/project`, `/my/areas`, `/my/led`, `/my/contexts`, `/my/calendar`,
->   `/my/calendar/estimate-stats` and `/assigned-to-me`.
+>   `/my/areas`, `/my/led`, `/my/contexts`, `/my/calendar`,
+>   `/my/calendar/estimate-stats` and `/assigned-to-me`. `/my/project` is
+>   off the list, because it has nothing to give a run.
 > - the writes of gap 5: a comment, its edit and its delete, a task edit,
 >   and a link. Each reads its task through the seam first.
 >
 > **The run permission.** Before gap 4 the path of an assignment never
 > checked `agents:run:<name>`. So a member denied an agent could run it, if
-> they assigned a task to it. The registered sink is now
-> `agent_dispatch.on_assigned`. It checks the member with
-> `assert_can_run_agent`, the check of chat (`member_may_run`). The access is
-> the member's access in the organization of the event. The check comes
-> before the "started" row and before the cap of gap 1. A refused agent
-> gets one `agent_run` row with `state='refused'`, and the sink logs
-> `projects.agent_dispatch_not_permitted` at WARNING.
-> `_run_and_record` checks again. An event with no member is the case of
-> gap 1.
+> they assigned a task to it. Now `agent_dispatch.on_event` checks the
+> member with `assert_can_run_agent`, the check of chat (`run_check`). The
+> access is the member's access in the organization of the event. The check
+> comes after the skips of the sink (a paused project, a run that is live)
+> and before the cap of gap 1 (`_admit`). So an event that the sink skips writes nothing
+> more, and a refused agent takes no slot. A refused agent gets one
+> `agent_run` row with `state='refused'`, and the sink logs
+> `projects.agent_dispatch_not_permitted` at WARNING. A read that fails
+> writes `state='not_started'` with the reason `check_failed`.
+>
+> `_run_and_record` checks again when the run starts. A refusal there
+> closes the "started" row and the ledger row of gap 1 through
+> `_record_outcome`, so the slot of the cap is free at once. An event with
+> no member is the case of gap 1.
 >
 > **A child of a run.** A child whose name fails `RUN_AGENT_PATTERN` does
 > not start (`agent_tools._delegation_refusal`). Its calls would otherwise
@@ -1193,10 +1199,6 @@ guarantee.
 > - `write_artifact` registers a workspace with a bearer that it builds
 >   itself, with no run signal. It reaches only the fixed routes under
 >   `/agent/workspace/{session}` as the service principal.
-> - The single read `GET /projects/tasks/{task_id}` of a task in reach still
->   shows the id of a parent out of reach in `parent_task_id`. The file
->   `routes/projects/tasks.py` is in an open pull request. Each list and the
->   personal lens drop that id for a run (`filters.attach_parent_context`).
 > - A run that makes a schedule, a workflow or a later job starts work that
 >   is not a dispatched run. That work reads as the member.
 >
@@ -1217,8 +1219,13 @@ guarantee.
 > title out of reach. A key with no probe fails.
 > `tests/unit/test_run_gate_covers_every_route.py` sends a run to every
 > other route of the real app. `tests/unit/test_run_signal_paths.py` holds
-> the signal paths. Run the four R8 suites of gap 5 and gap 4 with 0
-> skipped.
+> the signal paths. Run the four R8 suites with 0 skipped:
+> `test_projects_agent_dispatch_reach_r8.py`,
+> `test_projects_agent_dispatch_actor_r8.py`,
+> `test_projects_agent_dispatch_run.py` and `test_projects_actor_via.py`.
+> A dispatched run of a task in reach shows no id of a parent out of reach,
+> in any list, in the single read, or in the answer of a PATCH
+> (`filters.attach_parent_context` and `hide_run_parents`).
 
 ### 6.5 Email / WhatsApp / Notes
 Bind at the activity spine: email-to-task capture (`capture_email.py`) gains a `pm_tasks`

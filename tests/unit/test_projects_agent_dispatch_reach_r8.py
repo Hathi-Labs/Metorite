@@ -37,7 +37,7 @@ Mutations this suite catches (R7):
 * ``run_scope`` pins no tree: (c) and (d);
 * ``run_scope`` returns no scope when the task is missing: (e);
 * the personal lens does not AND ``run_reach``: (f);
-* the sink does not call ``member_may_run``: (g);
+* the sink does not call ``run_check``: (g);
 * the sink binds no task: the second half of (g);
 * the narrowing applies to a call with no ``run_agent``: (h);
 * branch 2 reads ``X-Run-Agent`` and ``X-Run-Task``: (i).
@@ -451,8 +451,8 @@ def _dispatch(armed: Any, task: str, member: str) -> None:
 
     async def go() -> None:
         async with tenant_engine_scope(armed.w.url):
-            # The sink that `main.py` registers (H-444 gap 4).
-            await agent_dispatch.on_assigned("projects", "pm.task.assigned", event)
+            # The sink that `main.py` registers.
+            await agent_dispatch.on_event("projects", "pm.task.assigned", event)
             await _settle()
 
     asyncio.run(go())
@@ -787,7 +787,8 @@ def _comment_by_run(armed: Any, app: Any, body: str) -> str:
 #: ``(METHOD, template) -> probe(armed, app) -> (path, query, json body)``.
 PROBES: dict[tuple[str, str], Any] = {
     ("GET", "/projects/tasks"): lambda a, app: ("/projects/tasks", {"page_size": 100}, None),
-    ("GET", "/projects/tasks/{task_id}"): lambda a, app: (f"/projects/tasks/{a.w.x}", None, None),
+    # C is in reach, and its parent V is not: the answer must not hold V's id.
+    ("GET", "/projects/tasks/{task_id}"): lambda a, app: (f"/projects/tasks/{a.w.c}", None, None),
     ("GET", "/projects/tasks/{task_id}/timeline"):
         lambda a, app: (f"/projects/tasks/{a.w.x}/timeline", None, None),
     ("GET", "/projects/nodes"): lambda a, app: ("/projects/nodes", None, None),
@@ -797,7 +798,6 @@ PROBES: dict[tuple[str, str], Any] = {
     ("GET", "/projects/my/tasks/{task_id}"): lambda a, app: (f"/projects/my/tasks/{a.w.c}", None, None),
     ("GET", "/projects/my/tasks/{task_id}/lanes"):
         lambda a, app: (f"/projects/my/tasks/{a.w.x}/lanes", None, None),
-    ("GET", "/projects/my/project"): lambda a, app: ("/projects/my/project", None, None),
     ("GET", "/projects/my/areas"): lambda a, app: ("/projects/my/areas", None, None),
     ("GET", "/projects/assigned-to-me"):
         lambda a, app: ("/projects/assigned-to-me", {"page_size": 100}, None),
@@ -816,7 +816,7 @@ PROBES: dict[tuple[str, str], Any] = {
     ("DELETE", "/projects/comments/{activity_id}"): lambda a, app: (
         f"/projects/comments/{_comment_by_run(a, app, 'probe to delete')}", None, None),
     ("PATCH", "/projects/tasks/{task_id}"):
-        lambda a, app: (f"/projects/tasks/{a.w.x}", None, {"description": "probe"}),
+        lambda a, app: (f"/projects/tasks/{a.w.c}", None, {"description": "probe"}),
     ("POST", "/projects/tasks/{task_id}/refs"):
         lambda a, app: (f"/projects/tasks/{a.w.x}/refs", None,
                         {"url": "https://github.com/acme/widgets/pull/9"}),
@@ -860,14 +860,13 @@ def test_every_allowed_route_leaks_nothing_out_of_reach(
     # leaks when allowed shows it here (the R7 of this test).
     settings = get_settings()
     for name in ("calendar_events", "waiting_orgs", "decisions_orgs"):
-        if hasattr(settings, name):
-            monkeypatch.setattr(settings, name,
-                                True if name == "calendar_events" else "*")
+        assert hasattr(settings, name), name
+        monkeypatch.setattr(settings, name, True if name == "calendar_events" else "*")
     w = armed.w
     path, params, body = probe(armed, app)
     r = _call_app(armed, app, key[0], path, _run(w.x), body, params)
-    assert r.status_code < 500, (key, r.status_code, r.text)
-    assert r.status_code != 404 or key[1].endswith("/my/project"), (key, r.text)
+    # Each allowed route serves the run: 2xx, and nothing out of reach.
+    assert 200 <= r.status_code < 300, (key, r.status_code, r.text)
     answer = r.text
     for secret in (w.w, w.q, w.v, w.x2, *_OUT_OF_REACH_TITLES):
         assert secret not in answer, (key, secret, answer[:400])
@@ -885,4 +884,72 @@ def test_a_run_call_with_no_member_is_refused(armed, app_engine) -> None:  # noq
     ):
         r = _get(armed, f"/projects/tasks/{w.w}", headers)
         assert r.status_code == 401, (headers, r.text)
+
+
+# ── Final round: the run check against gap 1's ledger ───────────────────────
+
+
+def _ledger(w: Any, task: str) -> list[tuple[Any, Any]]:
+    with w.promoted.admin_engine.connect() as c:
+        return [(r.closed_at, r.close_state) for r in c.execute(text(
+            "SELECT closed_at, close_state FROM pm_agent_dispatch_runs "
+            "WHERE task_id = CAST(:t AS uuid)"), {"t": task})]
+
+
+def test_a_second_check_that_fails_frees_the_ledger_slot(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """P2 (a). The check in ``on_event`` passes, and the second check, when
+    the run starts, fails on a read error. No run starts. The started row and
+    gap 1's ledger row close at once, and the row does not say that the
+    member may not run the agent."""
+    from gateway.routes.projects import agent_dispatch
+    from orchestrator import executor
+
+    w = armed.w
+    verdicts = [agent_dispatch.RUN_CHECK_OK, agent_dispatch.RUN_CHECK_FAILED]
+
+    async def flaky(member: str, agent: str, org: str) -> str:
+        return verdicts.pop(0)
+
+    runs: list[str] = []
+
+    async def run(agent: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+        runs.append(agent)
+        return {"answer": "done"}
+
+    monkeypatch.setattr(agent_dispatch, "run_check", flaky)
+    monkeypatch.setattr(executor, "run_agent", run)
+    _dispatch(armed, w.y, ASSIGNER)
+    assert runs == [] and verdicts == []
+    rows = [(dict(r.meta).get("state"), dict(r.meta).get("reason"), r.body)
+            for r in _timeline(w, w.y)]
+    assert [(s, why) for s, why, _ in rows] == [
+        ("started", None), ("not_started", agent_dispatch.RUN_CHECK_FAILED)], rows
+    assert "may not run" not in rows[-1][2] and "check of the permission" in rows[-1][2]
+    ledger = _ledger(w, w.y)
+    assert len(ledger) == 1 and ledger[0][0] is not None and ledger[0][1] == "failed", ledger
+
+
+def test_a_skipped_event_writes_no_refused_row(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """P2 (b). A member denied the agent assigns a task in a paused project,
+    and a task whose run of the agent is live. ``on_event`` skips both, so
+    neither event writes a row: the run check comes after the skips."""
+    from gateway.routes.projects import agent_dispatch
+
+    w = armed.w
+    p, org = w.promoted, w.org
+    paused = _project(p, org, "Paused tree")
+    status = _status(p, org, paused)
+    _one(p, org, "UPDATE pm_projects SET status = 'on_hold' WHERE id = CAST(:p AS uuid) "
+         "RETURNING id", p=paused)
+    task = _task(p, org, paused, paused, status, "Paused work")
+    _dispatch(armed, task, DENIED)
+    assert _timeline(w, task) == []
+
+    monkeypatch.setattr(agent_dispatch, "_LIVE", {(w.v, AGENT)})
+    _dispatch(armed, w.v, DENIED)
+    assert _timeline(w, w.v) == []
 
