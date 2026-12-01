@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import { Switch } from "@/components/ui/Switch";
 import { useToast } from "@/components/ui/Toast";
+import { brand } from "@/lib/brand";
 import { statusAccent } from "@/lib/statusAccent";
 
 import {
@@ -316,7 +317,7 @@ export function ConnectForm({
         <Input
           value={form.name}
           maxLength={BOX_NAME_MAX}
-          placeholder="metorite-home"
+          placeholder={`${brand().key}-home`}
           aria-invalid={nameError ? true : undefined}
           onChange={(e) => setForm({ ...form, name: e.target.value })}
           onBlur={() => setTouched(true)}
