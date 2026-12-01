@@ -739,8 +739,29 @@ serial FULL run 46448390047, and of the xdist run 46475024647 (head
 - The three race tests of that class now take a new key for each call
   (`_race_key`). The cause of the first failed try is not known. A rerun
   hides its message, and 40 runs of each race on a loaded box passed.
-- Other R8 files hold a fixed idempotency key: 16 files, about 70 keys. A fixed
-  key is safe on the first try. Only a rerun after a failure can meet it again.
+- ADVISORY (R7), not fenced: a fixed idempotency key in an R8 test. A fixed
+  key is safe on the first try. A rerun after a failure can meet it again,
+  and then it fails with a 409 that hides the first failure. No fence: a key
+  that a test replays on purpose looks the same as a key that it reuses by
+  chance. The 16 files with a fixed key on 2026-12-01, with the count:
+  `test_agent_claim_scope_r8.py` 1, `test_agent_client_stamp.py` 6,
+  `test_agent_label_fence.py` 9, `test_agent_run_wait_ref_r8.py` 2,
+  `test_app_requests_r8.py` 2, `test_mcp_edge_agent_runs.py` 15,
+  `test_mcp_edge_archive.py` 1, `test_mcp_edge_assignees.py` 1,
+  `test_mcp_edge_claim.py` 4, `test_mcp_edge_comment_edit_r8.py` 7,
+  `test_mcp_edge_comments.py` 16, `test_mcp_edge_outside_decision.py` 1,
+  `test_mcp_edge_task_writes.py` 4, `test_mcp_edge_write_clarity.py` 1,
+  `test_pm_project_updates_r8.py` 4 and `test_pm_templates_r8.py` 1.
+- `test_lock_probes_name_their_database.py` refuses a probe of `pg_locks` or
+  `pg_stat_activity` that names no database and no pid. `pid <>
+  pg_backend_pid()` is not a filter. `test_mcp_registry_r8.py` now names its
+  database. The allowlist holds `test_reach_push.py::_foreign_waiters`: it
+  counts waiters that it made itself, on keys of a fresh organization.
+- ADVISORY (R7), not fenced: a test helper must not build a new FastAPI app for
+  each request in a loop. Each app builds the route contexts of its routers
+  again, and one worker grew by 0.8 GB a minute. No fence: an app for each test
+  is fine and common, and a scan cannot tell a call per test from a call per
+  request. The `top` field of `SHARD-MONITOR` shows the next one.
 
 **The measurement of run 46541257528 (head `b681e8294e`).**
 
@@ -762,14 +783,16 @@ target of about 3x is not met.
 **Fences.** `tests/unit/test_xdist_worker_databases.py` (R8, in the `must_run`
 list), `tests/unit/test_collection_ids_are_stable.py`,
 `tests/unit/test_r8_files_build_their_schema.py`,
+`tests/unit/test_lock_probes_name_their_database.py`,
 `tests/unit/test_structlog_cache_off.py`,
 `tests/unit/test_pytest_only_selected.py`,
 `tests/unit/test_ci_unit_guard.py`, `tests/unit/test_ci_pc.py` and
 `tests/unit/test_deploy_pipeline.py`.
-**Verify:** run each of the eight files with `uv run pytest <file> -q`, with
+**Verify:** run each of the nine files with `uv run pytest <file> -q`, with
 both R8 variables set. The live test is one FULL pr-check run of the pull
-request. Its shards must be green, and the test step of each shard must take
-about one third of its time before the change.
+request. Its shards must be green. The test steps of the eight shards must take
+about half of their serial sum or less, and the slowest shard must gain 1.6x or
+more. The target of about 3x stays a target. This slice does not meet it.
 
 **CIV-4e-5 as built.**
 
