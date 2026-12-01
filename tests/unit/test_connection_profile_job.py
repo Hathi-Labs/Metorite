@@ -590,6 +590,28 @@ def test_the_trigger_imports_when_profile_job_cannot(broken_import) -> None:
     assert probe.CONNECT == profile_job.CONNECT
 
 
+def test_the_trigger_imports_nothing_that_can_fail_with_the_job() -> None:
+    """The one fence of the import rule of the guard module. At its top
+    level, ``profile_trigger.py`` imports four modules only. A gateway
+    import there could fail with ``profile_job``, and then each route that
+    imports the trigger fails too.
+
+    Mutation: import ``gateway.connections.profiler`` at the top of
+    ``profile_trigger.py``, and this fails."""
+    path = _ROOT / "apps/services/gateway/gateway/connections/profile_trigger.py"
+    names: set[str] = set()
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.add(node.module or ".")
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # An import in an ``if`` or a ``try`` runs at import too.
+            hidden = [n for n in ast.walk(node) if isinstance(n, (ast.Import, ast.ImportFrom))]
+            assert not hidden, ast.dump(node)[:80]
+    assert names == {"__future__", "importlib", "typing", "acb_common"}
+
+
 async def test_the_trigger_logs_the_class_of_a_failed_import_only(broken_import,
                                                                   monkeypatch) -> None:
     from gateway.connections import profile_trigger

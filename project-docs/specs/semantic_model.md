@@ -2195,7 +2195,7 @@ shape that has a saved row.
 | Approve a tool | `routes/studio/actions.py:446-506`, into `connections/mcp_tools.py:797-844` (`approve_tool`) | After the audit at `498-500`, queues `approve`, due 90 s later. For a new server, this start profiles |
 | A changed tool list | No handler. Each MCP client lives for one call (`connections/mcp_tools.py:397-432`, `_pinned`). `apps/services/orchestrator/orchestrator/_maf_mcp.py:691` (`_record_tool_list`) reads a later list inside one chat run only | A changed text gets no call until an admin approves it again (B1b-3), and that approval starts a job. A new or removed tool waits for the week |
 | Weekly | The form copied is `kb_entities/graph_connections.py:364-382` (`seed`) and `385-391` (`register_jobs`) | `profile_job.seed_week`, a hook of `worker.seed_hooks` (`jobs/worker.py:457`), queues one job for each connected `mcp:` row (`connections/store.py:1000`, `list_by_prefix`) |
-| "Read it again" | No route (SEM-16) | `profile_job.request(org, connection_id, reason="admin")` queues a job now. SEM-16 owns the route and the button |
+| "Read it again" | No route (SEM-16) | `profile_job.request(org, connection_id, reason="admin")` queues a job now. SEM-16 owns the route and the button. Its route calls a new door of `profile_trigger`, which keeps the errors of `request` |
 
 - **The producers.** Each route calls `profile_trigger.queue_profile`, the
   guard of decision 9. Then `profile_job.after_save` finds the row with
