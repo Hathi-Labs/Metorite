@@ -381,3 +381,44 @@ async def test_r8_a_rate_or_unit_off_the_list_is_422(ns, app_engine) -> None:  #
         assert r.status_code == 422, (bad, r.text)
         assert r.json()["detail"]["code"] == "field_invalid"
     assert _products_with_sku(ns, ns.org_a, PRINTER["sku"]) == 0
+
+
+# ── 8. Fix round: Mirror mode and a full budget ─────────────────────────────
+
+
+def _set_mode(p: Any, org: str, mode: str) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_settings SET mode = :m WHERE organization_id = CAST(:o AS uuid)"),
+                  {"m": mode, "o": org})
+
+
+async def test_r8_a_mirror_org_gets_409_and_no_row_and_a_native_org_saves(
+        ns, app_engine) -> None:  # noqa: F811
+    _drop_anchor(ns, ns.org_a)
+    _set_mode(ns, ns.org_a, "mirror")
+    admin = _admin(ns.org_a)
+    r = await _call(ns, admin, "POST", "/crm/products", PRINTER)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "mirror_mode_create"
+    assert _anchor_rows(ns, ns.org_a) == 0
+    # The read still works in Mirror mode.
+    assert (await _call(ns, admin, "GET", "/crm/products")).status_code == 200
+    assert _products_with_sku(ns, ns.org_a, PRINTER["sku"]) == 0
+    _set_mode(ns, ns.org_a, "native")
+    saved = await _call(ns, admin, "POST", "/crm/products", PRINTER)
+    assert saved.status_code == 201, saved.text
+    assert _products_with_sku(ns, ns.org_a, PRINTER["sku"]) == 1
+
+
+async def test_r8_a_full_hot_budget_is_409_with_the_cap_and_no_row(
+        ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    from gateway.studio import objects_store
+
+    _drop_anchor(ns, ns.org_b)
+    monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", 0)
+    r = await _call(ns, _admin(ns.org_b), "POST", "/crm/products", PRINTER)
+    assert r.status_code == 409, r.text
+    body = r.json()["detail"]
+    assert body["code"] == "catalog_no_room"
+    assert "at most 0 hot fields" in body["message"]
+    assert _anchor_rows(ns, ns.org_b) == 0, "the refused sync rolls the anchor row back"

@@ -588,6 +588,19 @@ async def require_crm_pipelines(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_crm_products(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the catalog product (OPM-1b).
+
+    It is a dependency of each route, so it runs before FastAPI checks a
+    query value. A dark org gets 404 for any request, also a bad one. It
+    reads ``user.organization_id`` and nothing else from the request.
+    """
+    if not products_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_mirror(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:

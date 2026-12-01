@@ -1710,11 +1710,12 @@ RESUME_OP = "package.resume"
 #: The package row of a pause or a resume, ``FOR UPDATE``. ⚠️ It names the
 #: bound org and the format, and NOT ``owner_email``: an admin stops a
 #: package of another member (``ai_studio.md`` §9 item 7). The caller decides
-#: who may call.
+#: who may call. The anchor row of a system package (OPM-1b) answers no row,
+#: so no pause route can stop the crm package (``SYSTEM_OWNER_FILTER``).
 _STOP_ROW_SQL = (
     "SELECT paused_at, live_version FROM apps "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
-    "AND id = CAST(:id AS uuid) FOR UPDATE"
+    f"AND {SYSTEM_OWNER_FILTER} AND id = CAST(:id AS uuid) FOR UPDATE"
 )
 
 #: A pause stamps the time and the actor once. A publish and a rollback name
@@ -1722,13 +1723,13 @@ _STOP_ROW_SQL = (
 _PAUSE_SQL = (
     "UPDATE apps SET paused_at = now(), paused_by = :by "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
-    "AND id = CAST(:id AS uuid) AND paused_at IS NULL"
+    f"AND {SYSTEM_OWNER_FILTER} AND id = CAST(:id AS uuid) AND paused_at IS NULL"
 )
 
 _RESUME_SQL = (
     "UPDATE apps SET paused_at = NULL, paused_by = NULL "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
-    "AND id = CAST(:id AS uuid) AND paused_at IS NOT NULL"
+    f"AND {SYSTEM_OWNER_FILTER} AND id = CAST(:id AS uuid) AND paused_at IS NOT NULL"
 )
 
 #: The installs of one package in one state, in id order. A read only: the

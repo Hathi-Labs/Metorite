@@ -211,3 +211,170 @@ def test_a_code_of_4_6_or_8_digits_passes(code: str) -> None:
                                   " 8471", "8471\n", "\uff18\uff14\uff17\uff11", 8471, None])
 def test_each_other_value_is_refused(code: Any) -> None:
     assert not crm_objects.hsn_sac_ok(code)
+
+
+# ── 6. Fix round: the system manifests, the pins, the kill switch ──────────
+
+
+def system_manifest_declarers(manifests: Any) -> list[str]:
+    """Each entry of *manifests* (``SYSTEM_MANIFESTS``) other than ``crm``
+    that declares an object named ``product``."""
+    return sorted(str(k) for k, doc in manifests.items()
+                  if k != crm_objects.PACKAGE and crm_objects.PRODUCT in _object_names(doc))
+
+
+def test_no_other_system_manifest_declares_product() -> None:
+    assert crm_objects.PRODUCT in _object_names(store.SYSTEM_MANIFESTS["crm"])
+    assert system_manifest_declarers(store.SYSTEM_MANIFESTS) == []
+
+
+def test_a_second_system_manifest_with_product_fails_the_fence() -> None:
+    shop = {"studio": 1, "kind": "system", "id": "shop",
+            "objects": [{"name": "product", "fields": [{"key": "sku", "type": "text"}]}]}
+    assert system_manifest_declarers({**store.SYSTEM_MANIFESTS, "shop": shop}) == ["shop"]
+
+
+#: The pinned lists. ⚠️ A change of either list changes the options of a stored
+#: field. ``sync_objects`` refuses a changed option list (``field_changed``), so
+#: after a deploy every listed org fails its sync, and each product route
+#: answers 503. Write the migration plan of the stored objects first. Then
+#: change the list, this copy and the plan in one change.
+PINNED_GST_RATES = ("0", "0.1", "0.25", "1.5", "3", "5", "12", "18", "28", "40")
+PINNED_UQC_CODES = (
+    "BAG", "BAL", "BDL", "BKL", "BOU", "BOX", "BTL", "BUN", "CAN", "CBM",
+    "CCM", "CMS", "CTN", "DOZ", "DRM", "GGK", "GMS", "GRS", "GYD", "KGS",
+    "KLR", "KME", "LTR", "MLT", "MTR", "MTS", "NOS", "OTH", "PAC", "PCS",
+    "PRS", "QTL", "ROL", "SET", "SQF", "SQM", "SQY", "TBS", "TGM", "THD",
+    "TON", "TUB", "UGS", "UNT", "YDS",
+)
+
+
+def test_the_gst_rates_and_the_uqc_codes_are_pinned() -> None:
+    reason = ("A change of this list fails the sync of every listed org after a deploy. "
+              "Write a migration plan for the stored objects first.")
+    assert crm_objects.GST_RATES == PINNED_GST_RATES, reason
+    assert crm_objects.UQC_CODES == PINNED_UQC_CODES, reason
+
+
+def test_no_kill_switch_statement_reaches_a_system_package() -> None:
+    for name in ("_ADMIN_GET_SQL", "_STOP_ROW_SQL", "_PAUSE_SQL", "_RESUME_SQL"):
+        assert store.SYSTEM_OWNER_FILTER in getattr(store, name), name
+
+
+# ── 7. Fix round: dark before any check, Mirror mode, a full budget ────────
+
+
+def _client(monkeypatch: pytest.MonkeyPatch, orgs: str) -> Any:
+    from acb_auth import UserContext, UserRole, build_access, get_current_user
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes import crm as crm_package
+
+    from tests.unit._crm_fakes import crm_switch_on
+
+    crm_switch_on(monkeypatch, "*")
+    monkeypatch.setattr(get_settings(), "crm_products_orgs", orgs, raising=False)
+    user = UserContext(email="admin@opm1b.test", role=UserRole.EMPLOYEE,
+                       access=build_access(["feature:crm", "admin:access:manage"]),
+                       organization_id=str(uuid.uuid4()))
+
+    async def _caller() -> Any:
+        return user
+
+    app = FastAPI()
+    app.include_router(crm_package.router)
+    app.dependency_overrides[get_current_user] = _caller
+    return TestClient(app)
+
+
+def test_with_the_flag_off_a_bad_request_still_answers_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "")
+    assert client.get("/crm/products?limit=0").status_code == 404
+    assert client.get("/crm/products?offset=-1").status_code == 404
+    assert client.post("/crm/products", json={"bogus": 1}).status_code == 404
+    assert client.post("/crm/products", content=b"{not json",
+                       headers={"content-type": "application/json"}).status_code == 404
+
+
+def test_with_the_flag_on_a_bad_body_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, "*")
+    assert client.post("/crm/products", json={"bogus": 1}).status_code == 422
+    assert client.post("/crm/products", content=b"{not json",
+                       headers={"content-type": "application/json"}).status_code == 422
+    assert client.get("/crm/products?limit=0").status_code == 422
+
+
+class _Session:
+    async def execute(self, *_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no statement in this test")
+
+
+def _fake_store(monkeypatch: pytest.MonkeyPatch, *, mirror: bool) -> list[str]:
+    from contextlib import asynccontextmanager
+    from datetime import UTC, datetime
+
+    from gateway.routes.crm import core
+    from gateway.routes.crm import products as routes
+    from gateway.studio import objects_store
+
+    calls: list[str] = []
+
+    @asynccontextmanager
+    async def session() -> Any:
+        yield _Session()
+
+    async def is_mirror(_db: Any, _org: Any, *, lock: bool = False) -> bool:
+        calls.append(f"mode(lock={lock})")
+        return mirror
+
+    async def ensure(_db: Any, package: str) -> Any:
+        calls.append("ensure")
+        return store.SystemPackage(id=str(uuid.uuid4()), owner="system:crm")
+
+    async def by_name(_db: Any, name: str, *, package_id: str) -> Any:
+        return type("O", (), {"id": str(uuid.uuid4())})()
+
+    async def create(_db: Any, actor: str, oid: str, data: Any, **_k: Any) -> Any:
+        calls.append("create")
+        now = datetime(2026, 12, 1, tzinfo=UTC)
+        return objects_store.Record(id=str(uuid.uuid4()), object_id=oid, data=dict(data),
+                                    created_by=actor, updated_by=actor, created_at=now,
+                                    updated_at=now)
+
+    monkeypatch.setattr(routes, "_tenant_session", session)
+    monkeypatch.setattr(core, "is_mirror_mode", is_mirror)
+    monkeypatch.setattr(store, "ensure_system_package", ensure)
+    monkeypatch.setattr(objects_store, "get_object_by_name", by_name)
+    monkeypatch.setattr(objects_store, "create_record", create)
+    return calls
+
+
+def test_a_mirror_org_gets_409_and_makes_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_store(monkeypatch, mirror=True)
+    r = _client(monkeypatch, "*").post("/crm/products", json={"sku": "A1", "name": "A"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "mirror_mode_create"
+    assert calls == ["mode(lock=True)"], "the refusal comes before the anchor row"
+
+
+def test_a_native_org_still_saves(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_store(monkeypatch, mirror=False)
+    r = _client(monkeypatch, "*").post("/crm/products", json={"sku": "A1", "name": "A"})
+    assert r.status_code == 201, r.text
+    assert calls == ["mode(lock=True)", "ensure", "create"]
+
+
+def test_a_full_budget_is_409_with_the_cap_and_never_a_retry() -> None:
+    from gateway.routes.crm import products as routes
+    from gateway.studio import objects_store
+
+    cap = "An organization holds at most 24 hot fields, so turn a hot field cold first."
+    full = objects_store.ObjectsOutOfSync([objects_store.SyncProblem(
+        objects_store.STORE_REFUSED, "product", message=cap, budget=True)])
+    answer = routes._store_error(full)
+    assert answer.status_code == 409
+    assert answer.detail["code"] == "catalog_no_room"
+    assert "at most 24 hot fields" in answer.detail["message"]
+    other = objects_store.ObjectsOutOfSync([objects_store.SyncProblem(
+        objects_store.FIELD_CHANGED, "product", field="unit", message="changed")])
+    assert routes._store_error(other).status_code == 503

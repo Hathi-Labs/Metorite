@@ -15,9 +15,16 @@ CRM member with no Studio feature reads and adds products.
 
 **The gates.** The routes are on the CRM router, so its three dependencies
 run first: the kill switch (404), ``feature:crm`` (403) and the access rule
-of ``access.py`` (403). Then the first line of each handler reads
-``flags.products_allowed``, and an org outside ``CRM_PRODUCTS_ORGS`` gets 404.
-No UI calls the routes yet.
+of ``access.py`` (403). Then the route dependency ``flags.require_crm_products``
+runs, and an org outside ``CRM_PRODUCTS_ORGS`` gets 404. It runs before
+FastAPI checks a query value, and the POST reads its body only in the handler,
+so a dark org gets 404 also for a bad request. No UI calls the routes yet.
+
+**Mirror mode.** Zoho owns the products of a Mirror org: the sync mirrors its
+``Products`` module. So the POST calls ``core.assert_writable`` with
+``core.CATALOG_PRODUCT`` and ``creating=True``, and a Mirror org gets 409
+``mirror_mode_create`` with no row. The GET works in each mode. No route edits
+or deletes a product in v1.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
@@ -25,6 +32,8 @@ statement runs in the one ``tenant_session``, so RLS binds it.
 
 **The checks.** The body takes the five keys of the object and no other.
 An HSN or SAC code that is not 4, 6 or 8 digits is 422 before any session.
+An org at a cap of the Studio store (the hot fields, the objects) gets 409
+``catalog_no_room`` with the cap, because a retry cannot help.
 The store checks each value (``studio_fields``) and the rule ``one_sku``: a
 second product with the same SKU is 409 ``sku_taken``. The visibility is
 the CRM rule: each member who passes the gates reads each product
@@ -36,6 +45,7 @@ Fences: ``tests/unit/test_crm_product_owner.py`` and
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -44,11 +54,18 @@ from acb_common.app_manifests import crm_objects
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError, RecordError
 from acb_common.studio_rules import ConstraintViolation, RuleViolation
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from gateway.routes.crm import flags
-from gateway.routes.crm.core import _tenant_session, router
+from gateway.routes.crm.core import (
+    CATALOG_PRODUCT,
+    _tenant_session,
+    assert_writable,
+    current_tenant,
+    router,
+)
 from gateway.studio import objects_store, packages_store
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 _log = get_logger("gateway.crm.products")
 
@@ -62,6 +79,9 @@ HSN_SAC_TEXT = "An HSN or SAC code is 4, 6 or 8 digits."
 SKU_TAKEN_TEXT = "Another product of your organization has this SKU."
 BUSY_TEXT = "The catalog is busy. Try again in a moment."
 NOT_READY_TEXT = "The catalog is not ready. Try again in a moment."
+NO_ROOM_TEXT = "The catalog has no room in your organization. {cap}"
+#: The largest body of a new product, in bytes.
+MAX_BODY_BYTES = 16 * 1024
 
 
 class ProductIn(BaseModel):
@@ -75,11 +95,6 @@ class ProductIn(BaseModel):
     hsn_sac: str | None = None
     gst_rate: str | None = None
     unit: str | None = None
-
-
-def _switch(user: UserContext) -> None:
-    if not flags.products_allowed(user.organization_id):
-        raise HTTPException(status_code=404, detail="Not Found")
 
 
 def _viewer(user: UserContext) -> Viewer:
@@ -103,8 +118,18 @@ def _store_error(exc: Exception) -> HTTPException:
     if isinstance(exc, objects_store.StoreBusy):
         return HTTPException(status_code=503, detail={"code": "store_busy", "message": BUSY_TEXT},
                              headers={"Retry-After": "2"})
-    if isinstance(exc, objects_store.ObjectsOutOfSync | packages_store.PackageStoreError):
-        _log.warning("crm.products.not_ready", kind=type(exc).__name__)
+    if isinstance(exc, objects_store.ObjectsOutOfSync):
+        full = next((p for p in exc.problems if p.budget), None)
+        if full is not None:
+            # A cap of the store. A retry cannot pass it, so the answer is 409.
+            _log.warning("crm.products.no_room", problem=full.kind, object=full.object)
+            return _refused(409, "catalog_no_room", NO_ROOM_TEXT.format(cap=full.message))
+        _log.warning("crm.products.not_ready",
+                     problems=[p.kind for p in exc.problems][:10])
+        return HTTPException(status_code=503, detail={
+            "code": "catalog_not_ready", "message": NOT_READY_TEXT})
+    if isinstance(exc, packages_store.PackageStoreError):
+        _log.warning("crm.products.not_ready", problems=["package_store"])
         return HTTPException(status_code=503, detail={
             "code": "catalog_not_ready", "message": NOT_READY_TEXT})
     if isinstance(exc, FieldError):
@@ -175,14 +200,29 @@ def product_data(body: ProductIn) -> dict[str, Any]:
     return data
 
 
-@router.get("/products")
+async def _read_body(request: Request) -> ProductIn:
+    """The body of a new product, read after the gates. A body past
+    :data:`MAX_BODY_BYTES` is 413. A body that is not JSON, or not the shape
+    of :class:`ProductIn`, is 422 in the shape of FastAPI, with no input."""
+    raw = await request.body()
+    if len(raw) > MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="The body is too large.")
+    try:
+        return ProductIn.model_validate(json.loads(raw or b"null"))
+    except json.JSONDecodeError:
+        raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
+                                       "msg": "The body is not JSON."}]) from None
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors(include_input=False, include_url=False)) from None
+
+
+@router.get("/products", dependencies=[Depends(flags.require_crm_products)])
 async def list_products(
     limit: int | None = Query(default=None, ge=1),
     offset: int | None = Query(default=None, ge=0),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the products of the caller's org, by SKU."""
-    _switch(user)
     viewer = _viewer(user)
     try:
         async with _tenant_session() as db:
@@ -199,17 +239,20 @@ async def list_products(
             "total_at_least": page.total_at_least, "offset": page.offset, "limit": page.limit}
 
 
-@router.post("/products", status_code=201)
+@router.post("/products", status_code=201,
+             dependencies=[Depends(flags.require_crm_products)])
 async def create_product(
-    body: ProductIn,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Add one product to the catalog of the caller's org."""
-    _switch(user)
+    """Add one product to the catalog of the caller's org. A Mirror org gets
+    409 ``mirror_mode_create``: Zoho owns its products."""
     viewer = _viewer(user)
-    data = product_data(body)
+    data = product_data(await _read_body(request))
     try:
         async with _tenant_session() as db:
+            # The mode first, FOR SHARE, so a switch to Native waits for this write.
+            await assert_writable(db, current_tenant(), CATALOG_PRODUCT, data, creating=True)
             pid, obj = await _product_object(db)
             record = await objects_store.create_record(
                 db, viewer.email, obj.id, data, package_id=pid, viewer=viewer)
