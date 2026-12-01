@@ -993,3 +993,17 @@ def test_the_reaper_interval_has_a_floor_of_one_second(
     """A setting of 0 must not make the reaper spin (review round 2)."""
     monkeypatch.setattr(env["settings"], "sandbox_reaper_interval_seconds", setting)
     assert sb.SandboxBroker()._reaper_interval() == expected
+
+
+@pytest.mark.asyncio
+async def test_the_fake_docker_answers_a_healthy_probe(broker: sb.SandboxBroker) -> None:
+    """A second probe in a long test must not turn ``covers()`` false (task 4640)."""
+    assert await broker.probe_docker() is True
+
+
+@pytest.mark.asyncio
+async def test_an_empty_version_answer_reads_as_unhealthy(
+    broker: sb.SandboxBroker, docker: FakeDocker,
+) -> None:
+    docker.version_answer = ""
+    assert await broker.probe_docker() is False

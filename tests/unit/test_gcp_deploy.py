@@ -626,3 +626,56 @@ def test_the_deny_rule_closes_every_other_aroh_range():
     assert sum(n.num_addresses for n in deny) + own.num_addresses == aroh.num_addresses
     text = _read(GCP / "infra.sh")
     assert '--action=DENY --priority=900' in text and '--rules=all --source-ranges="$AROH_INTERNAL_DENY_RANGES"' in text
+
+
+# ── AROH-2c (task 4424): the brand of the Aroh stack ─────────────────────────
+
+
+def test_the_brand_is_one_setting_in_gcp_conf():
+    env = _gcp_env()
+    assert env["AROH_BRAND"] == "aroh"
+    # One setting: no template or script writes the value itself.
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file() and p.name != "gcp.conf" and p.suffix != ".md":
+            assert not re.search(r"BRAND=['\"]?aroh\b", _read(p)), p.name
+
+
+@pytest.mark.parametrize("template", TEMPLATES, ids=lambda p: p.name)
+def test_every_service_env_sets_the_brand(template: Path):
+    names = _names(_read(template), commented=False)
+    assert names.get("BRAND") == "{{var:BRAND}}", template.name
+
+
+def test_the_render_and_the_builds_carry_the_brand():
+    render = _read(GCP / "render_env.sh")
+    assert '[BRAND]="$AROH_BRAND"' in render
+    assert "BRAND=%s" in render, "stack.conf carries the brand to deploy.sh"
+    deploy = _read(GCP / "deploy.sh")
+    assert "export_names \"$AROH_ETC/stack.conf\"" in deploy and " BRAND\n" in deploy
+    builds = [ln for ln in deploy.splitlines() if "npm run build" in ln]
+    assert builds and all("BRAND='$BRAND'" in ln for ln in builds)
+    # A change of brand builds again.
+    assert '= "$sha $BRAND" ]' in deploy
+    for app in ("workbench/control_plane", "workbench/operator_console"):
+        assert f'build_next "$APP/{app}"' in deploy
+        cfg = next((ROOT / app).glob("next.config.*"))
+        assert "NEXT_PUBLIC_BRAND: process.env.BRAND" in _read(cfg), cfg
+
+
+def test_metorite_deploy_sets_no_brand():
+    for p in sorted(HOSTINGER.rglob("*")):
+        if p.is_file():
+            assert not re.search(r"^\s*(export\s+)?BRAND=", _read(p), flags=re.M), p
+    assert not re.search(r"\bBRAND=", _read(ROOT / "scripts" / "vps_apply.sh"))
+
+
+def test_the_app_env_sets_the_tenancy_switches_of_production():
+    """EXTERNAL_POSTGRES.md §3.1: both before the RLS policies. Production
+    sets both in scripts/dev_up/prod_flags.env, and the Aroh stack must too."""
+    prod = _names(_read(ROOT / "scripts" / "dev_up" / "prod_flags.env").replace("root:", ""), commented=False)
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    for name in ("IDENTITY_CUTOVER", "ACB_GRAPH_TENANT_BIND"):
+        assert prod.get(name) == "true", name
+        assert app.get(name) == "true", name
+    # The same section of the doc keeps these two off.
+    assert app["EMAIL_SYNC_ENABLED"] == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
