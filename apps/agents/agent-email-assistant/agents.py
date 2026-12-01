@@ -2199,13 +2199,40 @@ def _page_start(offset: Any, size: int) -> tuple[int, int]:
     return start // size * size, size
 
 
+#: EMR-1 (task 4678): the words of the stored Reply Zero status of a thread.
+#: The chat reads them on each mail line, so it never calls a mail open that
+#: the member already answered.
+_REPLY_STATE_WORDS = {
+    "NEEDS_REPLY": "needs reply",
+    "AWAITING": "awaiting their reply",
+    "DONE": "done",
+    "FYI": "FYI, no reply needed",
+}
+
+
+def _reply_state(e: dict[str, Any]) -> str:
+    """The thread state of one mail row, as words, or "". A later message of
+    the member in the thread is a fact, and it wins over the stored status."""
+    if e.get("answered_later"):
+        return "you replied after this"
+    status = str(e.get("reply_status") or "")
+    if status == "AWAITING" and str(e.get("folder") or "").lower() != "sent":
+        # An inbound mail with no later reply of the member is not awaiting
+        # them, whatever the stored status says (task 4678, side note).
+        return ""
+    return _REPLY_STATE_WORDS.get(status, "")
+
+
 @_annotate_risk(open_world=False)
 async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
-    """Find emails that look urgent / need attention soon."""
+    """Find emails that look urgent / need attention soon. A mail that the
+    member answered later in its thread is left out."""
     start, size = _page_start(offset, _URGENT_PAGE)
     params: dict[str, Any] = {
         "query": "urgent OR deadline OR ASAP OR action required OR by EOD",
         "page_size": str(size), "page": str(start // size + 1),
+        # EMR-1: the list holds open mail only.
+        "unanswered": "true",
     }
     if account_id:
         params["account_id"] = account_id
@@ -2222,9 +2249,11 @@ async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
     for e in emails:
         frm = e.get("from_address", {}) or {}
         acct = f" [{labels.get(str(e.get('account_id')), '?')}]" if multi else ""
+        state = _reply_state(e)
         lines.append(
             f"• id={e.get('id')}{acct}{_link_field(e.get('id'), e.get('subject'))} | "
             f"{frm.get('name') or frm.get('email')}: {e.get('subject', '(no subject)')}"
+            + (f" ({state})" if state else "")
         )
     if line := page_line(total, start, len(emails)):
         lines.append(line)
@@ -2665,6 +2694,8 @@ async def query_inbox(
             flags.append("star")
         if e.get("has_attachments"):
             flags.append("attachment")
+        if state := _reply_state(e):
+            flags.append(state)
         flag = f" [{', '.join(flags)}]" if flags else ""
         lines.append(
             f"• id={e.get('id')}{acct}{_link_field(e.get('id'), e.get('subject'))} | "
@@ -2879,6 +2910,17 @@ async def get_important_emails(account_id: str | None = None, days: int = 30,
         account_id, lambda aid: _important_one(aid, days, offset))
 
 
+def _important_reason(e: dict[str, Any]) -> str:
+    """The reason of one ``/email/priority`` row, with the thread state
+    (EMR-1, F2). The route already says "needs reply", so only the other
+    states are added."""
+    reason = str(e.get("reason") or "recent")
+    status = str(e.get("reply_status") or "")
+    if status and status != "NEEDS_REPLY" and status in _REPLY_STATE_WORDS:
+        return f"{reason}; {_REPLY_STATE_WORDS[status]}"
+    return reason
+
+
 async def _important_one(account_id: str, days: int = 30, offset: int = 0) -> str:
     # `/email/priority` ranks with a LIMIT (at most 100) and no OFFSET.
     start, size, ask = prefix_limit(offset, 20, default=20, cap=100)
@@ -2895,7 +2937,7 @@ async def _important_one(account_id: str, days: int = 30, offset: int = 0) -> st
         lines.append(
             f"• id={e.get('message_id')}{_link_field(e.get('message_id'), e.get('subject'))} | "
             f"{e.get('from')}: "
-            f"{e.get('subject')} — ({e.get('reason')})"
+            f"{e.get('subject')} — ({_important_reason(e)})"
         )
     if page.line:
         lines.append(page.line)
