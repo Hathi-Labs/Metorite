@@ -38,6 +38,9 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_a_stale_hash_and_a_ruled_item_are_absent`` goes red.
 * M5. ``intake.list_intake_verdicts``: ignore the ``task_id`` filter (SF-5b,
   task 4385). ``test_r8_the_task_id_filter_narrows_to_one_item`` goes red.
+* M6. ``intake.list_intake_verdicts``: answer ``waiting`` true without the
+  queue read. ``test_r8_waiting_is_true_only_for_a_pending_item_the_member_sees``
+  goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -320,5 +323,45 @@ def test_r8_the_task_id_filter_keeps_the_flag_first(w: Any, monkeypatch: Any) ->
     monkeypatch.setattr(intake, "_tenant_session", spy)
     monkeypatch.setattr(get_settings(), "triage_verdict_orgs", "", raising=False)
     got = _verdicts(w, w.a, None, f"task_id={item}")
-    assert got.status_code == 200 and got.json() == {"rows": []}
+    assert got.status_code == 200 and got.json() == {"rows": [], "waiting": False}
     assert opened == []
+    # The list read keeps its shape, for the Triage rail.
+    assert _verdicts(w, w.a, None).json() == {"rows": []}
+
+
+def _one(w: Any, user: Any, item: str, proj: dict | None = None) -> dict:
+    got = _verdicts(w, user, proj, f"task_id={item}")
+    assert got.status_code == 200, got.text
+    return got.json()
+
+
+def test_r8_waiting_is_true_only_for_a_pending_item_the_member_sees(w: Any) -> None:
+    """``waiting``: True only for an item in the member's pending queue that
+    has no verdict yet. Each other cause reads exactly alike: False."""
+    p = w.p
+    w.script.pick = "new"
+    pending = _capture(w, w.a, w.team_a, "A report the job has not read")
+    private_item = _capture(w, w.a, w.own, "A private report with no verdict")
+    ruled = _capture(w, w.a, w.team_a, "A report that a member declines")
+    snoozed = _capture(w, w.a, w.team_a, "A report that a member snoozes")
+    # No drain yet: no item has a verdict.
+    assert _one(w, w.a, pending) == {"rows": [], "waiting": True}
+    assert _one(w, w.a, private_item) == {"rows": [], "waiting": True}
+    assert _one(w, w.a, pending, w.team_a)["waiting"] is True
+    # The project scope holds: the item is outside the project.
+    assert _one(w, w.a, private_item, w.team_a) == {"rows": [], "waiting": False}
+    # A hidden item, a foreign org, an absent id and a bad id read alike.
+    closed = {"rows": [], "waiting": False}
+    assert _one(w, w.c, private_item) == closed
+    assert _one(w, w.b, pending) == closed
+    assert _one(w, w.a, "00000000-0000-0000-0000-000000000000") == closed
+    assert _one(w, w.a, "not-a-uuid") == closed
+    # A ruled item and a snoozed item that is not due read alike.
+    assert _call(p, w.a, "POST", f"/projects/intake/{ruled}/decline", {}).status_code == 200
+    assert _call(p, w.a, "POST", f"/projects/intake/{snoozed}/snooze",
+                 {"until": "2999-01-01T00:00:00Z"}).status_code == 200
+    assert _one(w, w.a, ruled) == closed and _one(w, w.a, snoozed) == closed
+    # With a verdict, the row comes back and the wait is over.
+    _drain(p, p.org_a)
+    got = _one(w, w.a, pending)
+    assert [r["task_id"] for r in got["rows"]] == [pending] and got["waiting"] is False

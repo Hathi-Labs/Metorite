@@ -2834,7 +2834,8 @@ async def test_check_known_bug_reject_writes_nothing(monkeypatch) -> None:
 
 
 async def test_check_known_bug_with_no_verdict_shows_no_card(monkeypatch, no_pause) -> None:
-    """The wait is bounded, it pauses between reads, and it names no cause."""
+    """The wait is bounded, it pauses between reads, and it names no cause.
+    The answer has no ``waiting`` key (an old gateway), so the tool polls."""
     from skill_projects import inbox
 
     asked = approve(monkeypatch)
@@ -2891,6 +2892,74 @@ async def test_check_known_bug_shows_no_card_for_a_related_task(monkeypatch) -> 
     out = await skill_projects.check_known_bug(UUID)
     assert asked == [] and writes(calls) == []
     assert "related to #8" in out and "triage_intake" in out
+    # The related path reads the target only, never the item itself.
+    assert not [c for c in calls if c["path"] == f"/projects/tasks/{UUID}"]
+
+
+async def test_check_known_bug_stops_at_once_when_no_verdict_can_come(
+    monkeypatch, no_pause,
+) -> None:
+    """``waiting`` false (the flag off, or the item not in the queue): one
+    read, no pause, no card, and the same text that names no cause."""
+    asked = approve(monkeypatch)
+
+    def closed(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            return {"rows": [], "waiting": False}
+        return responder(call)
+
+    calls = fake_gateway(monkeypatch, closed)
+    out = await skill_projects.check_known_bug(UUID)
+    assert out == "No verdict is available yet."
+    assert asked == [] and writes(calls) == [] and no_pause == []
+    assert len([c for c in calls if c["path"] == "/projects/intake/verdicts"]) == 1
+
+
+async def test_check_known_bug_stops_when_waiting_turns_false(monkeypatch, no_pause) -> None:
+    """The item leaves the queue during the wait: the next read stops it."""
+    asked = approve(monkeypatch)
+    seen: list[int] = []
+
+    def ruled(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            seen.append(1)
+            return {"rows": [], "waiting": len(seen) < 2}
+        return responder(call)
+
+    fake_gateway(monkeypatch, ruled)
+    assert await skill_projects.check_known_bug(UUID) == "No verdict is available yet."
+    assert len(seen) == 2 and len(no_pause) == 1 and asked == []
+
+
+async def test_check_known_bug_waits_while_waiting_is_true(monkeypatch, no_pause) -> None:
+    """``waiting`` true, then a row: the tool shows the card."""
+    asked = approve(monkeypatch)
+    seen: list[int] = []
+
+    def later(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            seen.append(1)
+            if len(seen) < 3:
+                return {"rows": [], "waiting": True}
+            return {"rows": [VERDICT_ROW], "waiting": False}
+        return responder(call)
+
+    calls = fake_gateway(monkeypatch, later)
+    await skill_projects.check_known_bug(UUID)
+    assert len(seen) == 3 and len(no_pause) == 2
+    assert len(asked) == 1 and len(writes(calls)) == 1
+
+
+async def test_check_known_bug_binds_the_known_bug_to_the_card(monkeypatch) -> None:
+    """WAC-4: the duplicate card binds the id of the known bug."""
+    from skill_projects import inbox
+
+    bound: list[dict] = []
+    monkeypatch.setattr(inbox, "_bind_card_facts", lambda **f: bound.append(f))
+    approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.check_known_bug(UUID)
+    assert bound == [{"target": OTHER}]
 
 
 @pytest.mark.parametrize("verdict", ["duplicate_of", "related_to"])

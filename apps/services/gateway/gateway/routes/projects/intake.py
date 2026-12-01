@@ -611,12 +611,19 @@ async def list_intake_verdicts(
     chat tool ``check_known_bug``. The flag, the guard and the read rules do
     not change. An id that is not a UUID, is not in the queue or is hidden
     gives ``{"rows": []}``, the same answer as no verdict.
+
+    With ``task_id``, the answer also carries ``waiting``: True only when no
+    row came back and the item is in the pending queue that this read sees.
+    The flag, a bad id, a hidden, absent, ruled or foreign item all give
+    False, so the chat tool stops its wait at once. ``waiting`` comes from the
+    same queue SQL, so it adds no second visibility rule.
     """
     from gateway.align.triage import read_triage_findings
     from gateway.routes.projects.flags import triage_verdict_allowed
 
+    one_item = task_id is not None
     if not triage_verdict_allowed(current_tenant()):
-        return {"rows": []}
+        return {"rows": [], "waiting": False} if one_item else {"rows": []}
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         params: dict[str, Any] = dict(vis.params)
@@ -628,7 +635,7 @@ async def list_intake_verdicts(
         if task_id is not None:
             one = _uuid_text(task_id)
             if one is None:
-                return {"rows": []}
+                return {"rows": [], "waiting": False}
             scope = f"{scope} {_ONE_ITEM_SCOPE}".strip()
             params["one_tid"] = one
         queue_sql = _QUEUE_SQL.format(visible=task_visibility_clause(vis),
@@ -638,7 +645,12 @@ async def list_intake_verdicts(
             {**params, "limit": page.limit, "offset": page.offset},
         )).fetchall()]
         found = await read_triage_findings(db, vis, ids)
-    return {"rows": [_verdict_wire(f) for f in found]}
+    rows = [_verdict_wire(f) for f in found]
+    if not one_item:
+        return {"rows": rows}
+    # The queue read was narrowed to the one item, so ``ids`` is that item
+    # when it is pending and visible, and empty for every other cause.
+    return {"rows": rows, "waiting": not rows and bool(ids)}
 
 
 # ── The four rulings ────────────────────────────────────────────────────────

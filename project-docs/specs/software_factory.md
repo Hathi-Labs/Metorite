@@ -756,20 +756,6 @@ of them.
 SF-4d are on main, so it can start. The spec audit of 2026-12-01 replaced the
 first text of this slice, because that text could not be built.
 
-**Status: BUILT (2026-12-01). It waits for the owner preview before the
-merge.** The route reads the flag first, so with `TRIAGE_VERDICT_ORGS` off
-the tool says "No verdict is available yet." The build made three choices
-that this text did not record:
-
-- The wait reads the verdict each 3 seconds, and `asyncio.wait_for` stops it
-  at 45 seconds. A test replaces the pause (`inbox._sleep`).
-- A target that the member cannot open hides the verdict, as on the rail. The
-  tool then says "No verdict is available yet."
-- `projects-authority` holds 12 tools now, and that is more than
-  `tool_packs.REACH_MIN_TOOLS`. So `REACH_NOT_WORK` names it, and the reach
-  test of the loader acts as it did before. `check_known_bug` joins the
-  `task.update` write kind, beside `triage_intake`.
-
 - **Two steps and two cards.** A write tool shows exactly one card, and only
   reads come before it (`tests/unit/test_projects_agent_writes.py`). So
   `capture_intake` captures the text with its own card. Then
@@ -779,6 +765,7 @@ that this text did not record:
 - **The wait (PROPOSED).** A job computes the verdict after the capture. So the
   route gets one optional `task_id` filter, with the same read rules and no
   second route. The tool reads it again and again, for at most 45 seconds.
+  A `task_id` read also gives `waiting`, and the tool stops when it is false.
 - **No verdict.** The tool shows no card. It says "No verdict is available
   yet." It names no cause, because the route answers the same empty list for
   each cause.
@@ -800,6 +787,20 @@ that this text did not record:
   before it merges. The captures show the duplicate verdict and the new
   verdict. Each is in `/chat` and in the Projects rail chat, in dark and light,
   at 1440 and 390 px.
+
+**Status: BUILT (2026-12-01). It waits for the owner preview before the
+merge.** The route reads the flag first, so with `TRIAGE_VERDICT_ORGS` off
+the tool says "No verdict is available yet." The build made three choices
+that this text did not record:
+
+- The wait reads the verdict each 3 seconds, and `asyncio.wait_for` stops it
+  at 45 seconds. A test replaces the pause (`inbox._sleep`).
+- A target that the member cannot open hides the verdict, as on the rail. The
+  tool then says "No verdict is available yet."
+- `projects-authority` holds 12 tools now, and that is more than
+  `tool_packs.REACH_MIN_TOOLS`. So `REACH_NOT_WORK` names it, and the reach
+  test of the loader acts as it did before. `check_known_bug` joins the
+  `task.update` write kind, beside `triage_intake`.
 
 **Files.** `apps/skills/skill-projects/skill_projects/` (`inbox.py`,
 `manifest.py`, `__init__.py`), `routes/projects/intake.py` (the filter),

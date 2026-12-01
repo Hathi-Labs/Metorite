@@ -32,6 +32,7 @@ from skill_projects.reads import _day, _task_line, legend
 from skill_projects.writes import (
     MAX_BATCH,
     _access_lines,
+    _bind_card_facts,
     _confirm,
     _fields_block,
     _held_chat,
@@ -930,28 +931,33 @@ async def triage_verdict(project_id: str = "", task_id: str = "", offset: int = 
     return "\n".join(out)
 
 
-async def _verdict_of(tid: str) -> dict[str, Any] | None:
-    """The verdict of the item *tid*, or None. The last row of the item wins,
-    as on the Triage rail."""
-    payload = await get("/projects/intake/verdicts", {"task_id": tid})
+async def _verdict_of(tid: str) -> tuple[dict[str, Any] | None, bool]:
+    """``(verdict, waiting)`` of the item *tid*. The last row of the item
+    wins, as on the Triage rail. ``waiting`` is False when the route says no
+    verdict can still come. A missing key counts as True, for an old gateway
+    during a deploy."""
+    payload = (await get("/projects/intake/verdicts", {"task_id": tid})) or {}
     found = None
-    for row in (payload or {}).get("rows") or []:
+    for row in payload.get("rows") or []:
         if str(row.get("task_id") or "").lower() == tid.lower():
             found = row
-    return found
+    return found, payload.get("waiting", True) is not False
 
 
 async def _await_verdict(tid: str) -> dict[str, Any] | None:
     """The verdict of *tid*, read again and again for at most
-    :data:`VERDICT_WAIT_SECONDS`. None when no verdict comes in that time.
-    A refusal of the gateway is not caught, so it reaches the member."""
+    :data:`VERDICT_WAIT_SECONDS`. None when no verdict comes in that time, or
+    at once when the route says that no verdict can come. A refusal of the
+    gateway is not caught, so it reaches the member."""
 
     async def poll() -> dict[str, Any] | None:
         tries = max(1, int(VERDICT_WAIT_SECONDS // max(VERDICT_POLL_SECONDS, 0.001)))
         for n in range(tries + 1):
-            found = await _verdict_of(tid)
+            found, waiting = await _verdict_of(tid)
             if found is not None:
                 return found
+            if not waiting:
+                return None
             if n < tries:
                 await _sleep(VERDICT_POLL_SECONDS)
         return None
@@ -993,8 +999,6 @@ async def check_known_bug(task_id: str) -> str:
         if target is None:
             return NO_VERDICT
         oid, other = target
-    _, item = await _task(tid)
-    named = f"#{item.get('task_number')} {data(item.get('title'))}"
     if word == "related_to":
         # §3.4 rule 21: a related task is a suggestion, with no Accept and no card.
         return "\n".join([
@@ -1003,6 +1007,8 @@ async def check_known_bug(task_id: str) -> str:
             "A related task is a suggestion. Open it, then rule on this item with "
             "triage_intake.",
         ])
+    _, item = await _task(tid)
+    named = f"#{item.get('task_number')} {data(item.get('title'))}"
     card: dict[str, Any] = {"task": named, "verdict": VERDICT_WORDS[word]}
     if verdict.get("reason"):
         card["reason"] = data(verdict.get("reason"))
@@ -1026,6 +1032,10 @@ async def check_known_bug(task_id: str) -> str:
         card["mailbox"] = mailbox_line(data(node.get("name")))
         card.update(await _access_lines(pid))
     card["if you reject"] = "nothing is written. The item stays in the queue"
+    if word == "duplicate_of":
+        # WS-47 WAC-4: the card names the known bug by number and title. It
+        # binds its id, so a Confirm never attaches to another task.
+        _bind_card_facts(target=oid)
     if not await _confirm(title=title, detail=named, context=_fields_block(card)):
         return _not_confirmed()
     row = (await post(path, body)) or {}
