@@ -1484,8 +1484,19 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``1a76e7d4…5d5aedd3`` and 3.13 ``84bfb6d7…a0573b967``. CPython 3.12.16
     # and 3.13.18 gave the new pins with this test's own function. This pin
     # needs the diff-reviewer review and the independent verification.
-    (3, 12): "5b5a44dc08b9a2a918d190481a51ea8e1537a008212d47e87d41d690faad8307",
-    (3, 13): "a5a2d7f4a7ae99a361c13e0a0fc1e6fb10a7bc4d7eba2b76bbfcf9800a0cf493",
+    # Task 4842, fix round 1 (2026-12-01): the tripwire fails closed. A run
+    # header passes only through `getlist`, and only while `_RUN_WINDOW` is
+    # open. Its default is shut. Only the agent trigger opens it, when it
+    # answers "not branch 0" inside `current_user_override`, and the override
+    # shuts it again. So an executor thread, branch 0, the triggers and the
+    # sandbox sibling all trip. The window holds `x-run-task` too, for
+    # branches 1a and 1b of gap 4. `get_current_user` does not change in its
+    # AST. The pins before it were 3.12 ``5b5a44dc…faad8307`` and 3.13
+    # ``a5a2d7f4…a0cf493``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # with this test's own function. This pin needs the diff-reviewer review
+    # and the independent verification.
+    (3, 12): "82d896f96f09f2ea81bd91a440a378662415b58d183cf1062a2b635b3efcb295",
+    (3, 13): "20751d13ec1658257f59e243eda429327eb608f6df8b8a452e7f5d70bfb5e368",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
@@ -1985,6 +1996,152 @@ def test_a_swallowed_violation_still_fails_the_teardown(monkeypatch):
     assert answer.status_code == 200, "the mutant swallowed the error"
     with pytest.raises(AssertionError, match=r"request.url"):
         tripwire.assert_clean()
+
+
+# ── task 4842: the run window of the tripwire fails closed ──────────────────
+
+_RUN_CALL = {"Authorization": "Bearer tok", "X-User-Email": "priya@fracktal.in",
+             "X-Run-Agent": "planner"}
+_EXECUTOR_READ = [
+    "import asyncio",
+    "_h = await asyncio.get_running_loop().run_in_executor(",
+    "    None, request.headers.getlist, RUN_AGENT_HEADER)",
+]
+
+
+def _run_app(monkeypatch):
+    """A one-route app that answers the run agent of its caller. The bearer
+    is ``tok``, and identity and access resolve with no database."""
+    from acb_auth.permissions import build_access
+    from fastapi import Depends, FastAPI
+
+    async def access(email, legacy_role=None, record_request=False):
+        return build_access([], [], is_active=True)
+
+    async def identity(email):
+        return ("22222222-2222-2222-2222-222222222222", ORG)
+
+    monkeypatch.setattr(deps, "resolve_access", access)
+    monkeypatch.setattr(deps, "resolve_identity", identity)
+    monkeypatch.setattr(deps, "_get_internal_token", lambda: "tok")
+    app = FastAPI()
+
+    @app.get("/whoami")
+    async def whoami(user=Depends(deps.get_current_user)):
+        return {"email": user.email, "run_agent": user.run_agent}
+
+    return app
+
+
+def test_the_run_window_lets_branch_1a_read_the_run_header(monkeypatch, tripwire_armed):
+    """The real branch 1a reads ``X-Run-Agent`` under the tripwire, with no
+    violation. The window is shut again after the call."""
+    from fastapi.testclient import TestClient
+
+    app = _run_app(monkeypatch)
+    armed = tripwire_armed.arm(monkeypatch, deps)
+    app.dependency_overrides[deps.get_current_user] = (
+        tripwire_armed.current_user_override(armed))
+    with TestClient(app) as client:
+        answer = client.get("/whoami", headers=_RUN_CALL)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["run_agent"] == "planner"
+    assert "x-run-agent" in armed.header_reads
+    assert tripwire_armed._RUN_WINDOW.get() is False
+
+
+def test_an_executor_thread_never_inherits_the_run_window():
+    """The window fails closed. With the window open here, an executor
+    thread, which does not copy the context, still trips on the read."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from starlette.requests import Request
+
+    from tests.unit import _branch_zero_tripwire as tripwire
+
+    real = Request({"type": "http", "method": "GET", "path": "/x", "query_string": b"",
+                    "headers": [(b"x-run-agent", b"planner")]})
+    wrapped = tripwire.wrap(real)
+    assert tripwire._RUN_WINDOW.get() is False
+    token = tripwire._RUN_WINDOW.set(True)
+    try:
+        assert wrapped.headers.getlist("X-Run-Agent") == ["planner"]
+        with ThreadPoolExecutor(1) as pool, pytest.raises(tripwire.TripwireError):
+            pool.submit(wrapped.headers.getlist, "X-Run-Agent").result()
+        with pytest.raises(tripwire.TripwireError):
+            wrapped.headers.get("X-Run-Agent")
+    finally:
+        tripwire._RUN_WINDOW.reset(token)
+        tripwire.VIOLATIONS.clear()
+
+
+#: Each case: the function it goes into, the anchor, the inserted lines, and
+#: the headers of the call. Each must trip. Each one kills a tripwire mutant:
+#: (a) ``get`` takes the run headers, (b) the sandbox sibling or its trigger
+#: may read them, (c) the agent trigger opens the window before it answers,
+#: (d) the window is open by default, so an executor thread can read them.
+_RUN_WINDOW_MUTANTS: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
+    "(a) branch 1a reads the run header with get": (
+        "get_current_user", _A_1A, ["_h = request.headers.get(RUN_AGENT_HEADER)"], _RUN_CALL),
+    "(b) the sandbox sibling reads the run header": (
+        "_sandbox_user", "    method = request.method.upper()\n", [_RUN_READ],
+        {"X-Sandbox-Capability": "cap", "X-Run-Agent": "planner"}),
+    "(b) the sandbox trigger reads the run header": (
+        "_is_sandbox_request",
+        "    for name in request.headers:  # noqa: SIM110 - the scan reads this loop shape\n",
+        [_RUN_READ], _RUN_CALL),
+    "(c) the agent trigger reads the run header": (
+        "_is_agent_request", _A_TRIGGER, [_RUN_READ], _RUN_CALL),
+    "(d) branch 0 reads the run header in an executor thread": (
+        "_agent_user", _A_AGENT, _EXECUTOR_READ, {"signed": "yes"}),
+    "(d) branch 1a reads the run header in an executor thread": (
+        "get_current_user", _A_1A, _EXECUTOR_READ, _RUN_CALL),
+    # Gap 4: the task header of the run, by the same window.
+    "(a) branch 1a reads X-Run-Task with get": (
+        "get_current_user", _A_1A, ["_h = request.headers.get(RUN_TASK_HEADER)"],
+        {**_RUN_CALL, "X-Run-Task": "55555555-5555-5555-5555-555555555555"}),
+    "(d) branch 1b reads X-Run-Task in an executor thread": (
+        "get_current_user", _A_1B,
+        ["import asyncio",
+         "_h = await asyncio.get_running_loop().run_in_executor(",
+         "    None, request.headers.getlist, RUN_TASK_HEADER)"],
+        {"Authorization": "Bearer tok", "X-Run-Task": "55555555-5555-5555-5555-555555555555"}),
+}
+
+
+@pytest.mark.parametrize("label", sorted(_RUN_WINDOW_MUTANTS))
+def test_the_run_window_catches_each_read_outside_it(monkeypatch, label):
+    """Task 4842, R7 for the tripwire itself. Each read of a run header
+    outside the open window, or by a method other than ``getlist``, trips."""
+    from fastapi.testclient import TestClient
+
+    from tests.unit import _branch_zero_tripwire as tripwire
+
+    target, anchor, lines, headers = _RUN_WINDOW_MUTANTS[label]
+    path = "/whoami"
+    if "signed" in headers:  # a real branch-0 call, with the run header too
+        app, _ = _signed_app(monkeypatch, row_org=ORG, member_org=ORG)
+        path, headers = _TASK, {**_signed_headers(ORG), "X-Run-Agent": "planner"}
+    else:
+        app = _run_app(monkeypatch)
+    route_dependency = deps.get_current_user  # the key the route holds
+    mutant = _mutant(target, anchor, lines)
+    if target == "_agent_user":
+        armed = tripwire.arm(monkeypatch, deps, agent_user=mutant)
+    else:
+        monkeypatch.setattr(deps, target, mutant)
+        armed = tripwire.arm(monkeypatch, deps)
+    app.dependency_overrides[route_dependency] = tripwire.current_user_override(armed)
+    raised: BaseException | None = None
+    try:
+        with TestClient(app) as client:
+            client.get(path, headers=headers)
+    except BaseException as exc:  # the point: nothing swallows it
+        raised = exc
+    found = list(tripwire.VIOLATIONS)
+    tripwire.VIOLATIONS.clear()
+    assert any("x-run-agent" in f.lower() or "x-run-task" in f.lower() for f in found), (
+        label, found, raised)
 
 
 def test_the_tripwire_error_is_not_an_exception():
