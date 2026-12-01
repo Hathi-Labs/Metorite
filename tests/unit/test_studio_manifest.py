@@ -434,6 +434,41 @@ def test_data_subtree_may_hold_a_reserved_word():
     assert validate_manifest(d) == []
 
 
+# --- STU-F10b-2a: a set binds a create or an update only (decision 4) ---------
+
+
+@pytest.mark.parametrize("verb", ["delete", "get", "list", "aggregate"])
+def test_a_set_on_a_verb_that_is_no_create_or_update_is_an_error(verb):
+    d = copy.deepcopy(EXAMPLE)
+    d["actions"][0]["uses"] = f"object:visit.{verb}"
+    err = one(d, "$.actions[0].set", contains=f"`{verb}`")
+    assert "create or an update" in err.message
+    # The error adds no field, so the TypeScript twin stays equal.
+    assert set(ManifestError.model_fields) == {"path", "message"}
+
+
+def test_an_empty_set_on_a_delete_sets_nothing_and_passes():
+    d = copy.deepcopy(EXAMPLE)
+    d["actions"].append({"id": "remove", "uses": "object:visit.delete", "set": {}})
+    assert validate_manifest(d) == []
+
+
+def test_a_set_on_an_update_still_passes():
+    assert EXAMPLE["actions"][0]["uses"] == "object:visit.update"
+    assert validate_manifest(EXAMPLE) == []
+
+
+def test_each_shipped_set_action_is_a_create_or_an_update():
+    root = Path(__file__).resolve().parents[2] / "packages/acb_common/acb_common/studio_templates"
+    found = {}
+    for f in sorted(root.glob("*.json")):
+        for a in json.loads(f.read_text(encoding="utf-8")).get("actions", []):
+            if a.get("set"):
+                found[a["id"]] = a["uses"].rsplit(".", 1)[-1]
+    assert {"close_visit", "mark_delivered", "finish_survey"} <= set(found)
+    assert set(found.values()) <= {"create", "update"}, found
+
+
 def test_every_error_is_short():
     d = copy.deepcopy(EXAMPLE)
     d["views"][0]["block"] = "carousel"

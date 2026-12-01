@@ -702,11 +702,24 @@ def connection_text(reason: str | None, provider: str | None = None,
     return CONNECTION_TEXT
 
 
-#: The two refusals that are not a 403 (J3a and I1a): the status and the one
-#: sentence of each code. Neither code is in :data:`REFUSALS`.
+#: F10b-2a (decision 4). A declared action with a ``set`` on a verb that is
+#: not a create or an update. The validator refuses that manifest now, and the
+#: door refuses a stored package that an older validator passed. The refusal
+#: names no ``uses`` reference, so no later step reads a class for it.
+BAD_SET = "bad_set"
+BAD_SET_STATUS = 422
+BAD_SET_TEXT = (
+    "This action sets fields, but only a create or an update can do that, so change "
+    "the action in the manifest.")
+#: F10b-2a. The verbs whose declared ``set`` the door merges into the data.
+SET_VERBS = frozenset({"create", "update"})
+
+#: The refusals that are not a 403 (J3a, I1a and F10b-2a): the status and the
+#: one sentence of each code. No code here is in :data:`REFUSALS`.
 _NOT_A_403: dict[str, tuple[int, str]] = {
     PACKAGE_PAUSED: (PAUSED_STATUS, PAUSED_TEXT),
     NEEDS_CONNECTION: (CONNECTION_STATUS, CONNECTION_TEXT),
+    BAD_SET: (BAD_SET_STATUS, BAD_SET_TEXT),
 }
 
 #: The text of ``approval_required`` for a write of an object while
@@ -795,6 +808,9 @@ BAD_WRITE_INPUT = (
     "Send a JSON object with only data for a create, id and data for an update, "
     "and id for a delete.")
 STORE_REFUSED = "The store refuses this write, so check the id and the data."
+#: F10b-2a (decision 2). A body that sends a key that the action sets itself.
+SET_CONFLICT = "set_conflict"
+SET_CONFLICT_TEXT = "This action sets these fields itself, so remove them from the data: {keys}."
 
 #: D13c. The codes and the sentences of a render.
 RECORD_CHANGED = objects_store.RecordChanged.code
@@ -925,6 +941,9 @@ class _Outcome:
     file_size: int | None = None
     #: D13c. The answer of a render that wrote: ``{file, record}``.
     rendered: dict[str, Any] | None = None
+    #: F10b-2a. The ``set`` of the declared action, from the manifest of the
+    #: last run of :func:`_check`. None when the action sets nothing.
+    set_values: dict[str, Any] | None = None
 
 
 #: What the door reads an action of: the package of its owner, or the
@@ -954,6 +973,60 @@ def _declared(manifest: dict[str, Any], action: str) -> dict[str, Any] | None:
         if isinstance(entry, dict) and entry.get("id") == action:
             return entry
     return None
+
+
+def _bad_set(ref: UsesRef, value: Any) -> bool:
+    """True when the declared ``set`` *value* of an object action of *ref*
+    cannot run (F10b-2a, decision 4): a ``set`` that is not an object, or a
+    ``set`` with a key on a verb outside :data:`SET_VERBS`. An empty ``set``
+    sets nothing, so it passes on each verb."""
+    if value is None or value == {}:
+        return False
+    return not isinstance(value, dict) or str(ref.op) not in SET_VERBS
+
+
+def _merge_set(data: Any, values: dict[str, Any] | None) -> tuple[Any, list[str]]:
+    """*data* with the declared *values* merged in, and the keys that both
+    hold (F10b-2a). A conflict gives the keys and *data* as it was. No
+    *data* means the *values* alone. A *data* that is not an object stays as
+    it was, so the check of the body refuses it."""
+    if not values:
+        return data, []
+    if data is None:
+        return dict(values), []
+    if not isinstance(data, dict):
+        return data, []
+    clash = sorted(set(data) & set(values))
+    if clash:
+        return data, clash
+    return {**data, **values}, []
+
+
+def _set_conflict(keys: list[str]) -> _Fail:
+    """The 422 ``set_conflict`` of a body that sends *keys*, which the action
+    sets itself (decision 2). It names each key, and it echoes no value."""
+    names = ", ".join(f"`{k}`" for k in keys)
+    message = SET_CONFLICT_TEXT.format(keys=names)
+    return _Fail("refused", SET_CONFLICT, HTTPException(status_code=422, detail={
+        "code": SET_CONFLICT, "message": message, "rule": None,
+        "fieldErrors": [{"field": k, "message": message} for k in keys]}))
+
+
+def _with_set(op: str, raw: bytes, out: _Outcome) -> bytes | None:
+    """The body *raw* with the declared ``set`` of *out* merged into its
+    ``data`` (F10b-2a, decision 3), or None after it set the refusal of a key
+    conflict on *out*. A body of the wrong keys stays as it was, so the write
+    path refuses it with ``bad_input``. With no ``set``, *raw* is the answer."""
+    if not out.set_values:
+        return raw
+    body = _write_input(op, raw)
+    if body is None or "data" not in body:
+        return raw
+    data, clash = _merge_set(body["data"], out.set_values)
+    if clash:
+        out.fail = _set_conflict(clash)
+        return None
+    return json.dumps({**body, "data": data}).encode("utf-8")
 
 
 def _key(ref: UsesRef) -> tuple[str, str | None]:
@@ -1595,9 +1668,13 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     the installed version for a viewer. A *preview* of an object action stays
     open. The org of the gate is *org*, or the bound tenant for a workflow
     write, which passes no *org* and binds its run's org.
+
+    F10b-2a: the ``set`` of an object action goes to ``out.set_values``, from
+    the manifest of THIS run. A ``set`` on a verb that is not a create or an
+    update refuses with :data:`BAD_SET`, and the answer names no reference.
     """
     out.uses, out.cls, out.refusal, out.unmet = None, None, None, None
-    out.viewer, out.version = False, None
+    out.viewer, out.version, out.set_values = False, None, None
     owned = await packages_store.get_package(db, member, pid)
     if owned is not None and owned.paused_at is not None:
         out.refusal = PACKAGE_PAUSED
@@ -1626,6 +1703,12 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         return package, ref
     out.uses = str(entry["uses"])
     if ref.source == "object":
+        # F10b-2a: the set of THIS manifest, read at each run of the check.
+        declared_set = entry.get("set")
+        if _bad_set(ref, declared_set):
+            out.refusal = BAD_SET
+            return package, None
+        out.set_values = dict(declared_set) if declared_set else None
         out.cls = OBJECT_OP_CLASSES.get(str(ref.op))
         # D13c: the render reads its switch here, at each run of the check.
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
@@ -2087,8 +2170,13 @@ async def _run_object_write(db: Any, member: str, package: packages_store.Packag
                             ref: UsesRef, raw: bytes, out: _Outcome) -> None:
     """The write and its audit row, in the ONE session *db*. The audit row is
     written for each outcome that leaves the session usable. A failed audit
-    raises, so ``tenant_session`` rolls the write back (B2c-1)."""
-    await _do_object_write(db, member, package, ref, raw, out)
+    raises, so ``tenant_session`` rolls the write back (B2c-1).
+
+    F10b-2a: the declared ``set`` joins the data first. A key conflict writes
+    nothing, and the audit row names ``set_conflict``."""
+    merged = _with_set(str(ref.op), raw, out)
+    if merged is not None:
+        await _do_object_write(db, member, package, ref, merged, out)
     await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
                               detail=_audit_detail(out))
     out.audited = True
@@ -2110,10 +2198,15 @@ async def _run_preview_write(db: Any, member: str, package: packages_store.Packa
     answer shows what the write would give, and no row of the object store
     changes. The audit row comes after the rollback, with the outcome
     ``simulated``. A raw fault rolls the SAVEPOINT back as it leaves, and
-    ``tenant_session`` rolls back the rest."""
+    ``tenant_session`` rolls back the rest.
+
+    F10b-2a: the declared ``set`` joins the data first, as for a direct
+    write. A key conflict runs no write."""
+    merged = _with_set(str(ref.op), raw, out)
     try:
         async with db.begin_nested():
-            await _do_object_write(db, member, package, ref, raw, out)
+            if merged is not None:
+                await _do_object_write(db, member, package, ref, merged, out)
             raise _Undo
     except _Undo:
         pass
@@ -2202,8 +2295,12 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
                    ref: UsesRef, raw: bytes, out: _Outcome) -> None:
     """Open the card of a delegated write, in the session of the second check,
     and run nothing. A body of the wrong keys, or an object that the package
-    does not hold, opens no card. The audit row commits with the request."""
-    body = _write_input(str(ref.op), raw)
+    does not hold, opens no card. The audit row commits with the request.
+    F10b-2a: the declared ``set`` joins the data first, so the lines check,
+    the stored call and its digest all see the ``set`` values. A key conflict
+    opens no card."""
+    merged = _with_set(str(ref.op), raw, out)
+    body = None if merged is None else _write_input(str(ref.op), merged)
     obj = None
     if body is not None:
         try:
@@ -2212,7 +2309,9 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
         except objects_store.ObjectStoreError:
             obj = None
     split = None if body is None or obj is None else _split_lines(str(ref.op), obj, body)
-    if body is None:
+    if merged is None:
+        pass  # _with_set set the refusal of the key conflict.
+    elif body is None:
         out.fail = _refused(BAD_INPUT, BAD_WRITE_INPUT)
     elif obj is None:
         out.object_missing = True
@@ -2243,7 +2342,11 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
     write, then write the audit row. The spend and the write sit in one
     SAVEPOINT. A write that does not run (a refusal, a missing record, a busy
     store) rolls the spend back, so the request stays approved. A failed audit
-    raises, so ``tenant_session`` rolls back the spend and the write."""
+    raises, so ``tenant_session`` rolls back the spend and the write.
+
+    F10b-2a: the stored body holds the declared ``set`` from the ask, so the
+    spend merges nothing again. A later change of the manifest ``set`` does
+    not change the stored call."""
     out.request_id = _uuid_or_none(request_id)
     binding = store.studio_binding(member, REQUEST_APP, package.id)
     stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
@@ -2335,6 +2438,11 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         return None
     if out.refusal is not None or ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS:
         return None
+    # F10b-2a: the park merges the declared set as the write merges it, so the
+    # two digests agree. A key in both refuses the park.
+    data, clash = _merge_set(data, out.set_values)
+    if clash:
+        return None
     uses = str(out.uses)
     return WorkflowWritePlan(
         package_name=str(package.name), object=str(ref.object), op=str(ref.op), uses=uses,
@@ -2419,11 +2527,17 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                 if out.refusal is None and (
                         ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS):
                     out.refusal = SOURCE_NOT_OPEN
-                if out.refusal is None and workflow_write_digest(
+                # F10b-2a: merge the declared set of THIS manifest, as the park
+                # merged it, before the digest and the write.
+                if out.refusal is None:
+                    data, clash = _merge_set(data, out.set_values)
+                    if clash:
+                        out.fail = _set_conflict(clash)
+                if out.refusal is None and out.fail is None and workflow_write_digest(
                         package_id=pid, action=action, uses=str(out.uses),
                         record_id=record_id, data=data) != str(expected_digest or ""):
                     out.refusal = WORKFLOW_MISMATCH
-                if out.refusal is None and ref is not None:
+                if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
                                            via=(WORKFLOW_RUN_VIA, str(run_id)))
