@@ -97,6 +97,9 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_change_setup_answer",
   // P-3f (task 3956): a business rule, and a saved view of a list.
   "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+  // P-3g (task 3957): a record delete, a module record edit, and a deal contact.
+  "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+  "crm_remove_deal_contact",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */

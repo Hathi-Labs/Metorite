@@ -1309,13 +1309,15 @@ def test_the_cut_moves_back_to_the_last_point_that_fits() -> None:
 
 
 @pytest.mark.parametrize("shape", ["opens", "lt-opens", "open-end", "nested", "split-heads"])
-def test_a_hostile_100_kb_head_takes_bounded_time(shape: str) -> None:
-    """A 100 KB head of hostile markers. One scan serves the walk, so the
-    cut takes milliseconds, never a scan for each marker. The bound of one
-    second holds on a slow runner too."""
-    import time
-
+def test_a_hostile_100_kb_head_takes_bounded_time(shape: str, monkeypatch) -> None:
+    """A 100 KB head of hostile markers. One scan serves the walk, never a
+    scan for each marker. A spy counts the characters that the marker scan
+    reads, and the count grows linearly. Mutation: scan the stack of
+    ``part`` again on each step back → the count grows with the square → red."""
+    from acb_skills import untrusted
     from acb_skills.untrusted import close_cut_blocks, open_blocks
+
+    from tests.unit._linear_time import assert_linear_count
 
     tok = "0123456789abcdef"
     units = {
@@ -1328,9 +1330,22 @@ def test_a_hostile_100_kb_head_takes_bounded_time(shape: str) -> None:
     head = "".join(units[shape](i) for i in range(6_000))[:100_000]
     assert len(head) == 100_000
     for limit in (ALLOWED, 50_000, 100_000):
-        start = time.perf_counter()
         out = close_cut_blocks(head, limit)
-        took = time.perf_counter() - start
-        assert took < 1.0, (shape, limit, took)
         assert len(out) <= limit and not open_blocks(out)
         assert len(out) > limit // 2, "the cut lost the text"
+
+    scanned: list[int] = []
+    real_steps = untrusted._frame_steps
+
+    def counted(text: str) -> Any:
+        scanned.append(len(text))
+        return real_steps(text)
+
+    monkeypatch.setattr(untrusted, "_frame_steps", counted)
+
+    def work(size: int) -> int:
+        scanned.clear()
+        close_cut_blocks(head[:size], size // 2)
+        return sum(scanned)
+
+    assert_linear_count(work, len(head))

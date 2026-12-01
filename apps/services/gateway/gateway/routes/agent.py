@@ -894,7 +894,7 @@ _AGENT_REGISTRY: list[dict] = [
             "create a lead, move a deal to another stage, log a note, call, "
             "meeting or task, and convert a lead into a deal — each write asks "
             "the acting user to approve it first and does nothing if nobody is "
-            "there to ask. It cannot delete a CRM record."
+            "there to ask."
         ),
         "tags": ["crm", "sales", "pipeline", "leads", "deals", "apps"],
         "status": "live",
@@ -1012,6 +1012,15 @@ _PACK_OWNER_AGENTS: list[dict] = [
         "description": "Owns the studio tool pack. It never runs as an agent.",
         "agent_runtime": "maf",
         "local_path": "apps/agents/agent-studio-builder",
+        "integrations": [],
+        "optional_integrations": [],
+    },
+    # PAR-5 (task 3108): the owner of the `settings` pack, as studio-builder is.
+    {
+        "name": "settings-keeper",
+        "description": "Owns the settings tool pack. It never runs as an agent.",
+        "agent_runtime": "maf",
+        "local_path": "apps/agents/agent-settings-keeper",
         "integrations": [],
         "optional_integrations": [],
     },

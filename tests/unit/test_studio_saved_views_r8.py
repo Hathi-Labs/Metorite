@@ -71,6 +71,7 @@ from gateway.routes.studio import packages, views
 from gateway.studio import views_store
 from sqlalchemy import text
 
+from tests.unit._install_consent import with_consent
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -146,6 +147,9 @@ async def _pkg(route: str, org: str, email: str, pid: str | None = None,
                payload: Any = None, grants: tuple[str, ...] = STUDIO) -> tuple[int, Any]:
     """Call the real package handler *route* with *org* bound."""
     handler = getattr(packages, route)
+    if route == "install_package":
+        # J6b-1: the hash of the live consent, as a client that read it sends.
+        payload = await with_consent(org, email, pid, payload)
     kwargs: dict[str, Any] = {"user": _user(org, email, grants)}
     if pid is not None:
         kwargs["package_id"] = pid

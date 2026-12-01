@@ -810,6 +810,7 @@ async def save_no_secret(
     provider_meta: dict[str, Any],
     connected_by: str,
     scopes: Sequence[str] = (),
+    clear_asks: bool = True,
 ) -> Connection:
     """Insert or update an org connection that holds no secret (WS-54 GH-3).
 
@@ -817,6 +818,10 @@ async def save_no_secret(
     *provider_meta* goes to a PLAIN column, so it must hold public facts only.
     A unique index of the provider (the GitHub installation, migration 282)
     can refuse the write with an ``IntegrityError``. The caller maps it.
+
+    *clear_asks* False keeps the asks of members (LNK-1a). A caller that sets
+    another status in the same transaction passes it, because the row is not
+    connected when the transaction ends.
     """
     params = _key(org, provider, owning_app, SCOPE_ORG, None)
     params["member_email"] = params.pop("member") or None
@@ -827,7 +832,8 @@ async def save_no_secret(
     )
     row = (await db.execute(text(_UPSERT_NO_SECRET_SQL), params)).first()
     conn = _connection(row)
-    await _clear_asks(db, conn)
+    if clear_asks:
+        await _clear_asks(db, conn)
     return conn
 
 
