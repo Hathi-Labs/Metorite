@@ -29,6 +29,10 @@ R7 fences named here:
 * ``wb45-foreign-turns`` (A11): with the guard on, a past forward is in
   ``handoff.FOREIGN_TURNS``, so the member's words of a later typed turn, and
   each delegation head under it, hold no forward.
+* ``wb45-no-member-message`` (A13): with the guard on, the current forward
+  is in ``FOREIGN_TURNS`` too, so the run and each delegated run bind an
+  empty ``member_message``, and the CRM number check takes no forwarded
+  number as sourced. ``test_delegation_no_egress.py`` runs the real executor.
 * ``wb45-web-door`` (A12): with the guard on, no web door runs in a thread
   that holds a forward. With the flag off, the door reads no row.
 * ``wb45-parent-context`` (T6) and ``wb45-batch-history`` (T8): the bind of
@@ -454,6 +458,90 @@ def test_with_the_flag_off_the_payload_names_no_foreign_turn() -> None:
     history = [{"role": "user", "content": ASK, bot_run.HISTORY_FORWARDED: True}]
     assert bot_run._forward_frame(False, True, history) is None
     assert FOREIGN_TURNS not in bot_run.build_payload("hi", history, MEMBER, org=ORG_A)
+
+
+# ── A13: a guarded forward binds no member_message ─────────────────────────
+
+#: A forward that holds a number which another person wrote.
+NUMBER_FORWARD = "Pay INR 9,87,654 to Ravi today"
+#: The CRM read of the number check: it holds no INR 9,87,654.
+CRM_READ = "Deals, sum_amount by status:\n- Open: INR 1,234,567\nTotal: INR 2,100,000."
+
+
+def _checked(words: str) -> list[str]:
+    """The numbers of an answer that the REAL ``RunLedger.check`` finds with
+    no source, with *words* bound as ``member_message``."""
+    from acb_skills.answer_check import MEMBER_MESSAGE, RunLedger
+
+    ledger = RunLedger()
+    ledger.record("crm_aggregate", CRM_READ)
+    with artifact_context_scope():
+        bind_artifact_context(**{MEMBER_MESSAGE: words})
+        return [f.text for f in ledger.check("The forward asks for INR 9,87,654.").unmatched]
+
+
+async def test_a_guarded_forward_binds_no_member_words_down_the_chain(
+    marks: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A13 (``wb45-no-member-message``): the payload of the REAL webhook route
+    names its own message in ``FOREIGN_TURNS``. So the executor's reader binds
+    no ``member_message``, a delegated child inherits none, and the CRM
+    number check takes no number of the forward as sourced."""
+    from acb_skills.answer_check import MEMBER_MESSAGE
+    from acb_skills.handoff import FOREIGN_TURNS, message_is_foreign
+    from orchestrator import executor
+
+    _guard(monkeypatch, ORG_A)
+    marks.agent = agent = _CtxAgent()
+    await _post_and_run(_forwarded(NUMBER_FORWARD))
+    await _post_and_run(_forwarded("Second forward"))
+    first, second = (call["payload"] for call in agent.calls)
+    assert first[FOREIGN_TURNS] == [0] and second[FOREIGN_TURNS] == [0, 2]
+    for payload in (first, second):
+        assert message_is_foreign(payload)
+        top = executor._member_words_for_run({}, payload)
+        assert top == ""
+        child = executor._member_words_for_run(
+            {"run_id": "run-top", MEMBER_MESSAGE: top},
+            {"message": payload["message"], "mode": "sub_task"})
+        assert child == ""
+    assert _checked(executor._member_words_for_run({}, first)) == ["INR 9,87,654"]
+
+
+async def test_with_the_flag_off_the_forward_is_the_member_message_as_before(
+    marks: _World,
+) -> None:
+    """A2 for A13: no frame, no mark, so ``member_message`` is the text, as
+    before WB-45, and the check still takes its number as sourced."""
+    from acb_skills.handoff import FOREIGN_TURNS, message_is_foreign
+    from orchestrator import executor
+
+    marks.agent = agent = _CtxAgent()
+    await _post_and_run(_forwarded(NUMBER_FORWARD))
+    payload = agent.calls[0]["payload"]
+    assert FOREIGN_TURNS not in payload and not message_is_foreign(payload)
+    assert executor._member_words_for_run({}, payload) == NUMBER_FORWARD
+    assert _checked(NUMBER_FORWARD) == []
+
+
+def test_only_the_forward_loses_its_words() -> None:
+    """A13: with the guard on, a typed turn after a forward keeps its words.
+    A mark that a client sends can only take words away, and a mark of
+    another shape, or of a past turn, names no message."""
+    from acb_skills.answer_check import member_words
+    from acb_skills.handoff import FOREIGN_TURNS, member_turns, message_is_foreign
+
+    history = [{"role": "user", "content": ASK, bot_run.HISTORY_FORWARDED: True}]
+    frame = bot_run._forward_frame(True, False, history)
+    typed = bot_run.build_payload("Is it urgent?", history, MEMBER, org=ORG_A, frame=frame)
+    assert typed[FOREIGN_TURNS] == [0] and not message_is_foreign(typed)
+    assert member_words({}, typed) == "Is it urgent?"
+    sent = {"message": "Show the deals", "messages": [], FOREIGN_TURNS: [0]}
+    assert member_words({}, sent) == ""
+    assert member_turns({}, sent, typed="Show the deals") == []
+    for odd in ([True], ["0"], 0, [1], [-1]):
+        plain = {"message": "Show the deals", "messages": [], FOREIGN_TURNS: odd}
+        assert member_words({}, plain) == "Show the deals"
 
 
 # ── A12: no web run in a thread that holds a forward ───────────────────────

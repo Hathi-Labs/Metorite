@@ -1643,7 +1643,8 @@ def build_payload(message: str, history: list[dict[str, str]],
     :data:`FORWARD_LABEL`, and so is *message* when *forwarded*. The frame's
     note goes last in ``system_context``. ``handoff.FOREIGN_TURNS`` names
     the index of each such past turn, so no delegation head reads it as the
-    member's words. With None, the payload is the same as before WB-45. The
+    member's words. A *forwarded* message adds the index ``len(history)``, so
+    the run binds no ``member_message`` either. With None, the payload is the same as before WB-45. The
     mark :data:`HISTORY_FORWARDED` never reaches it.
     """
     prior = [model_turn(_framed_turn(m, frame)) for m in history]
@@ -1680,6 +1681,10 @@ def build_payload(message: str, history: list[dict[str, str]],
         # WB-45: the forwards of ``messages`` are another person's words, so
         # no delegation head takes them as the member's (``handoff``).
         foreign = [i for i, m in enumerate(history) if _is_forward(m)]
+        if forwarded:
+            # The index after the history names *message* itself, so nothing
+            # of this run is the member's words (``handoff.message_is_foreign``).
+            foreign.append(len(history))
         if foreign:
             from acb_skills.handoff import FOREIGN_TURNS
 
