@@ -34,6 +34,11 @@ EXPECTED_FILES = {
     "zoho/__init__.py",
     "zoho/auth.py",
     "zoho/client.py",
+    # MIR-1a: the Salesforce adapter. It sends no POST (SA8).
+    "salesforce/__init__.py",
+    "salesforce/client.py",
+    "salesforce/objects.py",
+    "salesforce/soql.py",
 }
 
 #: The one file that may call ``.post(``, and the path it must post to.
@@ -258,6 +263,10 @@ PLANTS = [
     ("zoho/client.py", "m = __import__('os')\n", "__import__"),
     ("zoho/client.py", "import importlib\nm = importlib.import_module('os')\n", "importlib"),
     ("zoho/client.py", "from importlib import import_module\n", "importlib"),
+    # MIR-1a: the Salesforce adapter takes the same rules.
+    ("salesforce/client.py", "def f(h):\n    return h.post('https://a/x')\n", ".post("),
+    ("salesforce/client.py", "from acb_common import get_settings\n", "get_settings"),
+    ("salesforce/soql.py", "def f(h):\n    return h.send('GET')\n", ".send("),
 ]
 
 
