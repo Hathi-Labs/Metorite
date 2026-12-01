@@ -1953,8 +1953,9 @@ async def _model_answer(req: RunRequest, message: str,
         # a profile write labels `whatsapp`, and with the org's writes off
         # the run holds no profile write tool (SCOPE_RULE says the same).
         typed = "" if approved is not None or forwarded else message
-        with (_no_egress(req.member_email) if guarded else contextlib.nullcontext()), \
-                refuse_cards(), profile_channel("whatsapp", writes=writes), \
+        with refuse_cards(), (_no_egress(req.member_email) if guarded
+                              else contextlib.nullcontext()), \
+                profile_channel("whatsapp", writes=writes), \
                 member_typed(typed), _approval(req, approved) as yes, (whatsapp_run(
                 AGENT, org=req.organization_id,
                 views=views.runner(req.member_email, req.organization_id),
