@@ -31,6 +31,9 @@ from acb_common import get_logger
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from sqlalchemy import text
 
+# The one retry classification lives in the provider package (WS-WB WB-1c).
+from whatsapp_ingestion.providers.failure import send_failure
+
 from gateway.reach import flags
 
 _log = get_logger("reach.whatsapp")
@@ -103,27 +106,6 @@ async def display_name(org: str, member: str) -> str | None:
         _log.warning("reach.whatsapp.name_failed", error_class=type(exc).__name__)
         return None
     return str(value) if value else None
-
-
-def send_failure(exc: BaseException) -> str:
-    """Why a send failed, for the retry rule (review of RE-5 fix round 1, P2).
-
-    ``send_retry``: the request surely did not reach Meta, or Meta asked us
-    to slow down (429). A later pass may try again. ``send_refused``: Meta
-    refused it (another 4xx), and a retry would fail the same way.
-    ``send_unsure``: a timeout or a 5xx, after which Meta may have the
-    message. A retry could send it twice, so none is made."""
-    import httpx
-
-    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-        return "send_retry"
-    if isinstance(exc, httpx.HTTPStatusError):
-        status = getattr(exc.response, "status_code", None)
-        if status == 429:
-            return "send_retry"
-        if isinstance(status, int) and 400 <= status < 500:
-            return "send_refused"
-    return "send_unsure"
 
 
 def body_components(params: list[str] | None) -> list[dict[str, Any]] | None:

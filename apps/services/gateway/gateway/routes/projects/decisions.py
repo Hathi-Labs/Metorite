@@ -460,6 +460,72 @@ def waiting_on_flag(user: UserContext) -> bool:
     return waiting_allowed(getattr(user, "organization_id", None))
 
 
+#: The source filters of :func:`open_decisions`. Each one is a fixed SQL
+#: text, so no request input reaches the statement.
+_SOURCE_FILTERS = {
+    None: "",
+    "person": " AND d.source = 'person'",
+    "not_person": " AND d.source <> 'person'",
+}
+
+
+async def _open_for_decider(
+    db: Any, user: UserContext, *, source: str | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """The caller's open decisions as their decider, newest first, on a task
+    that the caller can open (§7.2). ``source`` is a key of
+    ``_SOURCE_FILTERS``. Returns the rows and ``more``: True when the read
+    stopped at ``LIST_LIMIT``, so rows may be cut. The read takes one row
+    more than the limit, so ``more`` says that a row was left out. It reads
+    the rows BEFORE the drop of a task the caller cannot open, so a drop
+    never hides a cut."""
+    me = actor(user).strip().lower()
+    read = (await db.execute(
+        text(
+            "SELECT d.*, (d.expires_at <= now()) AS is_expired,"
+            " (SELECT t.title FROM pm_tasks t WHERE t.id = d.subject_id) AS task_title"
+            " FROM pm_decisions d"
+            " WHERE lower(d.decider) = :me AND d.answered_at IS NULL"
+            " AND d.closed_at IS NULL"
+            " AND d.expires_at > now() AND d.subject_kind = 'task'"
+            f"{_SOURCE_FILTERS[source]}"
+            " ORDER BY d.created_at DESC LIMIT :lim"
+        ),
+        {"me": me, "lim": LIST_LIMIT + 1},
+    )).fetchall()
+    rows = read[:LIST_LIMIT]
+    wire = [_wire(r) for r in rows]
+    # The asker by the directory name that the panel shows, from the one
+    # resolver (``people.core.names_of``). A system actor has none.
+    from gateway.routes.people.core import names_of
+
+    names = await names_of(db, [i["asked_by"] for i in wire if "@" in i["asked_by"]])
+    for item in wire:
+        item["asked_by_name"] = names.get(item["asked_by"].strip().lower())
+    # §7.2: of the tasks listed for the decider, drop one they cannot open.
+    keep: list[dict[str, Any]] = []
+    for item in wire:
+        if await deliverable(db, [me], item["subject_id"]):
+            keep.append(item)
+    return keep, len(read) > LIST_LIMIT
+
+
+async def open_decisions(user: UserContext, *, source: str | None = None) -> dict[str, Any]:
+    """The read of "Waiting" (WS-AP AP-1c, ``waiting_on_me.md`` §7.3): the
+    caller's open decisions as their decider, on a task the caller can open.
+
+    ``source="person"`` keeps the person asks only (kind ``person_ask``).
+    ``source="not_person"`` leaves them out (kind ``decision``). The caller
+    is the session (R5). The answer is ``{"decisions": [...], "more": bool}``.
+    ``more`` is True when the read stopped at ``LIST_LIMIT``.
+    """
+    if source not in _SOURCE_FILTERS:
+        raise ValueError(f"unknown source filter: {source!r}")
+    async with _tenant_session() as db:
+        wire, more = await _open_for_decider(db, user, source=source)
+    return {"decisions": wire, "more": more}
+
+
 @router.get("/decisions", dependencies=_ENABLED)
 async def list_decisions(
     task_id: str | None = Query(default=None),
@@ -515,34 +581,9 @@ async def list_decisions(
                     ),
                     {"tid": tid, "me": actor(user).strip().lower(), "lim": LIST_LIMIT},
                 )).fetchall()
+            wire = [_wire(r) for r in rows]
         else:
-            rows = (await db.execute(
-                text(
-                    "SELECT d.*, (d.expires_at <= now()) AS is_expired,"
-                    " (SELECT t.title FROM pm_tasks t WHERE t.id = d.subject_id) AS task_title"
-                    " FROM pm_decisions d"
-                    " WHERE lower(d.decider) = :me AND d.answered_at IS NULL"
-                    " AND d.closed_at IS NULL"
-                    " AND d.expires_at > now() AND d.subject_kind = 'task'"
-                    " ORDER BY d.created_at DESC LIMIT :lim"
-                ),
-                {"me": actor(user).strip().lower(), "lim": LIST_LIMIT},
-            )).fetchall()
-        # §7.2: of the tasks listed for the decider, drop one they cannot open.
-        wire = [_wire(r) for r in rows]
-        if task_id is None:
-            # The asker by the directory name that the panel shows, from the
-            # one resolver (``people.core.names_of``). A system actor has none.
-            from gateway.routes.people.core import names_of
-
-            names = await names_of(db, [i["asked_by"] for i in wire if "@" in i["asked_by"]])
-            for item in wire:
-                item["asked_by_name"] = names.get(item["asked_by"].strip().lower())
-            keep: list[dict[str, Any]] = []
-            for item in wire:
-                if await deliverable(db, [actor(user).strip().lower()], item["subject_id"]):
-                    keep.append(item)
-            wire = keep
+            wire, _more = await _open_for_decider(db, user, source=None)
     out: dict[str, Any] = {"decisions": wire}
     if task_id is not None:
         flag = waiting_on_flag(user)
