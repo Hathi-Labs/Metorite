@@ -34,6 +34,20 @@ ALLOW = frozenset(tp.loadable(EVERY))
 #: Six packs of owners that the step-aside does not touch: 29,736 tokens and
 #: 101 tools on the table of 2026-12-01. No pack of the Projects owner with
 #: 11 tools or more fits beside them.
+#: Rule 2 of ``scripts/affected_tests.py``: the files that the table reads,
+#: by path, so a change to an owner module selects this test.
+#: ``test_table_sources_name_each_owner_module`` keeps the list whole.
+TABLE_SOURCES = (
+    "scripts/pack_tokens.py",
+    "apps/services/orchestrator/orchestrator/_maf_mcp.py",
+    "apps/services/orchestrator/orchestrator/_tool_injection.py",
+    "apps/agents/agent-crm/agents.py",
+    "apps/agents/agent-email-assistant/agents.py",
+    "apps/agents/agent-org-admin/agents.py",
+    "apps/agents/agent-projects/agents.py",
+    "apps/agents/agent-settings-keeper/agents.py",
+    "apps/agents/agent-studio-builder/agents.py",
+)
 HELD = ("email", "email-setup", "studio-more", "crm-records", "studio", "studio-apps")
 #: The pack that takes :data:`HELD` past the budget, with 9 tools only.
 OVER = "studio-workflows"
@@ -134,6 +148,22 @@ def test_table_matches_the_registry() -> None:
     assert table == tp.PACK_TOKENS, hint
     assert script.stale(table) == [], hint
     assert set(table) == {s for s in tp.PACKS if tp.is_pack(s)}, hint
+
+
+def test_table_sources_name_each_owner_module() -> None:
+    """:data:`TABLE_SOURCES` names the module of each pack owner, as the one
+    loader finds it. So the gate selects this test when an owner changes.
+    Mutation: delete one owner path from the list -> red."""
+    from gateway.routes.agent import _AGENT_REGISTRY, _PACK_OWNER_AGENTS
+
+    owners = {str(sf.SKILL_FAMILIES[s]["owner"]) for s in tp.PACKS if tp.is_pack(s)}
+    paths = set()
+    for owner in owners:
+        entry = next(a for a in (*_PACK_OWNER_AGENTS, *_AGENT_REGISTRY) if a.get("name") == owner)
+        path = (Path(entry["local_path"]) / "agents.py").resolve()
+        paths.add(path.relative_to(REPO).as_posix())
+    assert paths <= set(TABLE_SOURCES), paths - set(TABLE_SOURCES)
+    assert all((REPO / rel).is_file() for rel in TABLE_SOURCES)
 
 
 def test_every_pack_has_a_row(monkeypatch) -> None:
@@ -271,7 +301,7 @@ def test_found_tools_share_the_budget(seamless) -> None:
     live = [_Item(f"t{i}") for i in range(40)]
     run = _run(("email",))
     assert tp._room_for(run, live, _size("projects"), (), slug="projects") == ()
-    run.found_cost.append(tp.PACK_TOKEN_BUDGET - tp.PACK_TOKENS["email"] - 100)
+    run.found_cost["settings"] = tp.PACK_TOKEN_BUDGET - tp.PACK_TOKENS["email"] - 100
     assert tp._room_for(run, live, _size("projects"), (), slug="projects") is None
     assert _finder(run)._fit(["probe"], _gathered(50), live)[0] == ["probe"]
     assert _finder(run)._fit(["probe"], _gathered(150), live)[0] == []
@@ -319,12 +349,111 @@ def test_flag_off_uses_the_old_counts_and_find_budget(seamless) -> None:
     assert not tp.room_ok(("a", "b", "c", "d"), seamless=False, tools=1)
     held = HELD[:3]
     live = [_Item(f"t{i}") for i in range(_sizes(held))]
-    run = _run(held, found_cost=[10**6])
+    run = _run(held, found_cost={"settings": 10**6})
     assert tp._room_for(run, live, 0, ()) is None  # three packs: the cap of today
-    two = _run(held[:2], found_cost=[10**6])
+    two = _run(held[:2], found_cost={"settings": 10**6})
     assert tp._room_for(two, live, _size(OVER), (), slug=OVER) == ()
     base = [_Item(f"b{i}", 1_000) for i in range(28)]
     picked, why = _finder(_run())._fit(["probe"], _gathered(3_000), base)
     assert picked == [] and str(tp.FIND_SCHEMA_TOKENS) in why, why
     picked, why = _finder(_run(HELD))._fit(["probe"], _gathered(3_000), base[:2])
     assert picked == ["probe"] and why == "", why
+
+
+def test_found_tokens_drop_when_their_pack_loads(seamless) -> None:
+    """A found tool of pack P counts once: in the found tokens while P is not
+    held, and in ``PACK_TOKENS[P]`` once P is held or loads. Mutation: count
+    each entry of ``found_cost`` in ``found_beside`` -> red."""
+    seamless(True)
+    run = _run(("email",))
+    run.found_cost["projects"] = 20_000
+    assert run.found_tokens == 20_000
+    live = [_Item(f"t{i}") for i in range(40)]
+    # 8,497 + 20,000 + 7,793 is over the budget. With projects counted once, it fits.
+    assert tp._room_for(run, live, _size("projects"), (), slug="projects") == ()
+    held = _run(("email", "projects"), found_cost={"projects": 20_000})
+    assert held.found_tokens == 0
+    held.leaves("projects")
+    assert held.found_cost == {}
+
+
+# ── 3. The load path ────────────────────────────────────────────────────────
+
+
+def _lst() -> Any:
+    from tests.unit import test_load_skill_tools as lst
+
+    return lst
+
+
+def _lst_on(monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "held_card_writes_orgs", "", raising=False)
+    monkeypatch.setattr(settings, "seamless_tools_orgs", _lst().ORG, raising=False)
+
+
+async def test_budget_binds_on_the_load_path(monkeypatch) -> None:
+    """Flag on, near 32,000 tokens and far under 128 tools. A load of one pack
+    (``_load``) is refused on the budget. In a set (``_load_set``), ``pc``
+    moves the spare pack ``pa`` out, and ``pd`` then fits, because the budget
+    no longer counts ``pa``. Mutation: drop ``slug=slug`` from the calls of
+    ``_room_for`` in ``_admit_pack`` -> the one-pack load loads -> red.
+    Mutation: drop ``left=gone`` -> ``pd`` is refused -> red."""
+    lst = _lst()
+    lst.install_memory_mark_store(monkeypatch)
+    _lst_on(monkeypatch)
+    lst._x_packs(monkeypatch, {"pa": 2, "pb": 2, "pc": 2, "pd": 2, "pz": 2})
+    for slug, tokens in {"pa": 20_000, "pb": 31_000, "pc": 15_000, "pd": 10_000,
+                         "pz": 5_000}.items():
+        monkeypatch.setitem(tp.PACK_TOKENS, slug, tokens)
+
+    one = lst._loader(lst._record(("pz",)), offered=("pb",))
+    live = lst._dummies(20)
+    with lst._in_run(one):
+        answer, _passed = await lst._call(one, "pb", live)
+    assert one.record.holds() == ("pz",) and len(live) == 20, answer
+    assert answer == tp.LOAD_PAST_BUDGET.format(
+        label="PB", budget=tp.PACK_TOKEN_BUDGET, slug="pb", owner=lst.X_OWNER), answer
+
+    run = lst._sticky_run(("pa",))
+    assert run.spare() == ("pa",), "non-vacuity: pa may leave"
+    live = await lst._pack_live(("pa",), 20)
+    many = lst._set_loader(run, ("pc", "pd"))
+    with lst._in_run(many):
+        answer = await lst._call_with(many, {"packs": ["pc", "pd"]}, live)
+    assert run.left == {"pa"}, (run.left, answer)
+    assert set(run.holds()) == {"pc", "pd"}, answer
+    assert len(live) < tp.SEAMLESS_REQUEST_TOOLS
+
+
+async def test_budget_refusal_names_the_budget(monkeypatch) -> None:
+    """A load refused on the budget answers ``LOAD_PAST_BUDGET`` and logs
+    ``reason=budget`` with the token fields. A load refused on the count of
+    tools keeps the text of 128 tools. Mutation: answer ``_past_cap`` in
+    ``_cap_refused`` -> red. Mutation: classify by the budget alone -> the
+    count case goes red."""
+    from structlog.testing import capture_logs
+
+    lst = _lst()
+    lst.install_memory_mark_store(monkeypatch)
+    _lst_on(monkeypatch)
+    lst._x_packs(monkeypatch, {"pb": 2, "pz": 2})
+    monkeypatch.setitem(tp.PACK_TOKENS, "pz", 5_000)
+    monkeypatch.setitem(tp.PACK_TOKENS, "pb", 31_000)
+    loader = lst._loader(lst._record(("pz",)), offered=("pb",))
+    with lst._in_run(loader), capture_logs() as logs:
+        answer, _ = await lst._call(loader, "pb", lst._dummies(20))
+    assert "32000 tokens" in answer and "128" not in answer, answer
+    detail = [e for e in logs if e.get("event") == "tool_packs.load_refused_detail"]
+    assert detail and detail[-1]["reason"] == "budget", logs
+    assert detail[-1]["pack_tokens"] == 36_000 and detail[-1]["budget"] == tp.PACK_TOKEN_BUDGET
+    assert detail[-1]["found_tokens"] == 0
+
+    # Past 128 tools, the count text stays: under the budget, and over it too.
+    for tokens in (100, 31_000):
+        monkeypatch.setitem(tp.PACK_TOKENS, "pb", tokens)
+        count = lst._loader(lst._record(("pz",)), offered=("pb",))
+        with lst._in_run(count):
+            answer, _ = await lst._call(count, "pb", lst._dummies(tp.SEAMLESS_REQUEST_TOOLS - 1))
+        assert answer == tp.LOAD_PAST_CAP_SEAMLESS.format(
+            label="PB", tools=tp.SEAMLESS_REQUEST_TOOLS, slug="pb", owner=lst.X_OWNER), answer

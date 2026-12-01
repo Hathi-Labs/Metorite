@@ -3132,11 +3132,11 @@ class PackRun:
     #: hand-off is refused. ``_tool_injection._pack_call`` refuses any call of
     #: a tool that is not read-only (:func:`batch_write_refusal`).
     read_only: bool = False
-    #: STL-2 (§11.5.2). The tokens of each batch that ``find_tools`` added to
-    #: this run, with the rules blocks of its answer. Only
-    #: :meth:`FindTools._find` adds to it, and only with :func:`seamless_on`.
-    #: :attr:`found_tokens` gives the sum.
-    found_cost: list[int] = field(default_factory=list, compare=False, repr=False)
+    #: STL-2 (§11.5.2). For each pack, the tokens of the tools that
+    #: ``find_tools`` added to this run from it, with the rules block of the
+    #: answer. Only :meth:`FindTools._find` adds to it, and only with
+    #: :func:`seamless_on`. :meth:`found_beside` gives the sum.
+    found_cost: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
     def of(
@@ -3184,9 +3184,16 @@ class PackRun:
 
     @property
     def found_tokens(self) -> int:
-        """STL-2: the tokens of the found tools of this run, with their rules.
-        :func:`room_ok` counts them in :data:`PACK_TOKEN_BUDGET`."""
-        return sum(self.found_cost)
+        """STL-2: the tokens of the found tools of this run, with their rules,
+        less those of a pack that the run holds (:meth:`found_beside`)."""
+        return self.found_beside(self.holds())
+
+    def found_beside(self, packs: Iterable[str]) -> int:
+        """STL-2: the tokens of the found tools of each pack not in *packs*.
+        :data:`PACK_TOKENS` of a held pack already counts its found tools, so
+        they never count twice. :func:`room_ok` counts the rest."""
+        out = frozenset(packs)
+        return sum(n for slug, n in self.found_cost.items() if slug not in out)
 
     def holds(self) -> tuple[str, ...]:
         """Each pack that the run holds now: the packs of layer (a), then the
@@ -3230,6 +3237,8 @@ class PackRun:
         to its owner opens if the loader was the only path, because no load of
         that pack is on offer again in this turn."""
         self.left.add(slug)
+        # STL-2: the found tools of the pack leave with it (``_make_room``).
+        self.found_cost.pop(slug, None)
         found = pack(slug)
         if found is not None and found.owner in self.via_loader:
             self.via_failed.add(found.owner)
@@ -4825,6 +4834,16 @@ LOAD_PAST_CAP_SEAMLESS = (
     "spawn_subagents with a job that names the pack \"{slug}\". If "
     "spawn_subagents is not in your tools, hand the task to {owner}."
 )
+#: STL-2 (§11.5.2). The refusal of a load past :data:`PACK_TOKEN_BUDGET` with
+#: seamless tools on, under the guard of tools. A note to the model only: it
+#: gives the next act and never names a later message.
+LOAD_PAST_BUDGET = (
+    "Not loaded. The {label} tools do not fit in this request: the packs and "
+    "found tools of a request take at most {budget} tokens. Give that work to "
+    "a sub-agent: call spawn_subagents with a job that names the pack "
+    "\"{slug}\". If spawn_subagents is not in your tools, hand the task to "
+    "{owner}."
+)
 #: A pack of an owner that reads stranger text never joins a run that holds
 #: a tool of a registry MCP server (``_inject_mcp_servers``, OA-7b).
 LOAD_BESIDE_MCP = (
@@ -5378,6 +5397,42 @@ def _past_cap(found: Pack, run: PackRun | None = None) -> str:
     )
 
 
+def _past_budget(found: Pack, run: PackRun) -> str:
+    """:data:`LOAD_PAST_BUDGET` for *found*, or :func:`_no_path` for a pack of
+    a ``via_loader`` owner, as :func:`_past_cap` gives (STL-2)."""
+    if found.owner in run.via_loader:
+        return _no_path(found, run)
+    return LOAD_PAST_BUDGET.format(
+        label=_label(found.slug), budget=PACK_TOKEN_BUDGET, slug=found.slug,
+        owner=found.owner)
+
+
+def _cap_refused(
+    found: Pack, reason: str, run: PackRun, live: Sequence[Any], adding: int,
+    spare: Sequence[str], layer: str, left: Iterable[str] = (),
+) -> str:
+    """The refusal of a load that did not find room. STL-2: with seamless
+    tools on, a load that fits the guard of tools once each spare pack leaves,
+    and not the budget, is refused for the budget (``reason=budget``). Else
+    :func:`_refused_detail` and :func:`_past_cap`, as before."""
+    slug = found.slug
+    if seamless_on(run.org) and _tool_count(slug) <= MAX_PACK_TOOLS:
+        out = frozenset(left) | frozenset(s for s in spare if s not in run.ran)
+        held = [s for s in run.holds() if s not in out]
+        tools = len(live) + adding - sum(1 for item in live if _pack_of(item) in out)
+        found_tokens = run.found_beside([*held, slug])
+        packs = pack_tokens([*held, slug])
+        if tools <= tool_cap(True) and packs + found_tokens > PACK_TOKEN_BUDGET:
+            _log.info(
+                "tool_packs.load_refused_detail", pack=slug[:40], reason="budget",
+                pack_tokens=packs, found_tokens=found_tokens, budget=PACK_TOKEN_BUDGET,
+                live_tools=len(live), adding=adding, packs=list(run.holds()),
+                spare=list(spare), layer=layer)
+            return _refused(slug, "budget", _past_budget(found, run))
+    _refused_detail(slug, reason, run, live, adding, spare, layer)
+    return _refused(slug, reason, _past_cap(found, run))
+
+
 def _completed_lines(found: Pack, before: Iterable[str]) -> list[str]:
     """The lines that close the hand-off, when this load of *found* completes
     the packs of its owner.
@@ -5492,7 +5547,8 @@ def _token_room(
     tools = len(live)
     gone: list[str] = []
     rest = list(spare)
-    while not room_ok(held, run.found_tokens, cost, seamless=True, tools=tools + adding):
+    while not room_ok(held, run.found_beside([*held, slug]), cost, seamless=True,
+                      tools=tools + adding):
         if not rest:
             return None
         leaving = rest.pop(0)
@@ -5630,8 +5686,8 @@ class LoadSkillTools(FunctionMiddleware):
         slug = found.slug
         if (_tool_count(slug) > MAX_PACK_TOOLS
                 or _room_for(run, live, 0, spare, slug=slug, left=gone) is None):
-            _refused_detail(slug, "cap_packs", run, live, _tool_count(slug), spare, layer)
-            return _refused(slug, "cap_packs", _past_cap(found, run))
+            return _cap_refused(found, "cap_packs", run, live, _tool_count(slug), spare, layer,
+                                gone)
         if _beside_mcp(found.owner, [*live, *extra_live]):
             return _refused(slug, "beside_mcp", LOAD_BESIDE_MCP.format(
                 label=_label(slug), owner=found.owner))
@@ -5652,8 +5708,7 @@ class LoadSkillTools(FunctionMiddleware):
         leaving = _room_for(run, live, len(tools), [s for s in spare if s not in run.ran],
                             slug=slug, left=gone)
         if leaving is None:
-            _refused_detail(slug, "cap_tools", run, live, len(tools), spare, layer)
-            return _refused(slug, "cap_tools", _past_cap(found, run))
+            return _cap_refused(found, "cap_tools", run, live, len(tools), spare, layer, gone)
         held = getattr(build, "held", True) is not False
         out = {*leaving, *gone}
         before = tuple(s for s in run.holds() if s not in out)
@@ -6472,9 +6527,10 @@ class FindTools(FunctionMiddleware):
         if seamless_on(run.org):
             # STL-2: the found tools and their first rules share the budget of
             # the packs (:func:`room_ok`) for each later load and search.
-            ruled = {self.candidates.tools[name] for name in picked}
-            run.found_cost.append(self._measure([got.made[name] for name in picked])
-                                  + sum(_text_tokens(got.texts[slug]) for slug in ruled))
+            for slug in {self.candidates.tools[name] for name in picked}:
+                mine = [got.made[name] for name in picked if self.candidates.tools[name] == slug]
+                run.found_cost[slug] = (run.found_cost.get(slug, 0) + self._measure(mine)
+                                        + _text_tokens(got.texts[slug]))
         return self._answer(picked, got, why, len(live))
 
     async def _no_match(self, query: str, live: Sequence[Any]) -> str:
