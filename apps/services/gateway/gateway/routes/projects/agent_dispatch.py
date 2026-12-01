@@ -66,22 +66,22 @@ The emitter puts the signed-in assigner on the event under
 only the session's own claim. The executor then binds the member VERIFIED,
 and a `skill-projects` call reaches the gateway as that member, so the
 server limits each write to what the member may do. An event with no member
-(a signed outside agent, a service caller, an inactive member) runs as
-before, with no acting user, and its gateway calls refuse. Fences:
+(a signed outside agent, a service caller, an inactive member) starts no
+run: the cap of H-444 gap 1 refuses it with one ``capped`` row. Fences:
 `tests/unit/test_projects_agent_dispatch_run.py` (R8) and
 `tests/unit/test_projects_automation.py`.
 
 **A cap on live runs that holds across workers (H-444 gap 1, task 4693).**
 `_RUNS` and `_LIVE` live in one process, so they cannot cap a gateway with
-two workers. The cap reads `pm_activities`, which every worker shares. Each
-run writes a "started" row with a new ``meta.run_id`` and its member in
-``meta.assigned_by``, and its closing row carries the same two keys. In the
-transaction that writes the "started" row, :func:`_admit` takes an advisory
-lock on the org and the member, then counts that member's open runs. A run
-is open when its "started" row has no closing row with the same run id and
-is younger than :data:`CAP_WINDOW_SECONDS`. A refused agent gets one
-``capped`` row and no run. A database error in the cap starts no run. The
-three defaults are in :func:`dispatch_cap`. Fence:
+two workers. The cap reads the ledger `pm_agent_dispatch_runs` (migration
+569), which every worker shares. Its ``task_id`` has no foreign key, so a
+task delete keeps the row of a live run. In the transaction that writes the
+"started" row, :func:`_admit` takes an advisory lock on the org and the
+member, counts that member's open runs, and inserts one ledger row for each
+run it admits. A run is open until its close sets ``closed_at`` by
+``run_id``, or until :data:`CAP_WINDOW_SECONDS` ends. A refused agent gets
+one ``capped`` row and no run. A database error in the cap starts no run.
+The three defaults are in :func:`dispatch_cap`. Fence:
 `tests/unit/test_projects_agent_dispatch_cap_r8.py` (R8).
 """
 
@@ -192,23 +192,31 @@ NO_MEMBER_BODY = (
     "task, and this assignment named nobody."
 )
 
-#: The open "started" rows of one member in one org (H-444 gap 1). A row is
-#: open when no closing row carries its run id. The alias is the fingerprint
-#: that `tests/unit/_projects_fakes.py` answers.
+#: The open runs of one member in one org (H-444 gap 1). The partial index
+#: `pm_agent_dispatch_runs_open_idx` of migration 569 serves it. The alias is
+#: the fingerprint that `tests/unit/_projects_fakes.py` answers.
 _OPEN_RUNS_SQL = """
     SELECT count(*) AS open_dispatch_runs
-      FROM pm_activities s
-     WHERE s.organization_id = CAST(:org AS uuid)
-       AND s.type = 'agent_run'
-       AND s.meta->>'state' = 'started'
-       AND lower(coalesce(s.meta->>'assigned_by', '')) = :member
-       AND s.created_at > now() - make_interval(secs => :window)
-       AND NOT EXISTS (
-           SELECT 1 FROM pm_activities c
-            WHERE c.organization_id = s.organization_id
-              AND c.type = 'agent_run'
-              AND c.meta->>'state' IN ('finished', 'failed')
-              AND c.meta->>'run_id' = s.meta->>'run_id')
+      FROM pm_agent_dispatch_runs
+     WHERE organization_id = CAST(:org AS uuid)
+       AND member = :member
+       AND closed_at IS NULL
+       AND started_at > now() - make_interval(secs => :window)
+"""
+
+#: One ledger row for each run that the cap admits.
+_INSERT_RUN_SQL = """
+    INSERT INTO pm_agent_dispatch_runs
+        (run_id, organization_id, member, agent, task_id)
+    VALUES (CAST(:run_id AS uuid), CAST(:org AS uuid), :member, :agent,
+            CAST(:task_id AS uuid))
+"""
+
+#: The close of one run, by its id. Each close path of a run writes it.
+_CLOSE_RUN_SQL = """
+    UPDATE pm_agent_dispatch_runs
+       SET closed_at = now(), close_state = :state
+     WHERE run_id = CAST(:run_id AS uuid) AND closed_at IS NULL
 """
 
 
@@ -324,7 +332,8 @@ def assigning_member(user: Any) -> str:
     * a member whose access is not active. A run must not act for a person
       the organization has suspended.
 
-    ``""`` keeps the run as it was before H-240: no acting user.
+    ``""`` names nobody. The cap of H-444 gap 1 then refuses the run
+    (:func:`dispatch_cap`).
     """
     if getattr(user, "agent", None) is not None:
         return ""
@@ -460,7 +469,7 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
         )
         return
 
-    # H-240: the member the gateway's emitter wrote, or "" (no acting user).
+    # H-240: the member the gateway's emitter wrote, or "" (the cap refuses it).
     member = event_member(payload)
     # H-240: the pairs this event holds in `_LIVE`. A failure before the
     # runs start, the commit included, gives them back.
@@ -534,17 +543,15 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
             # H-444 gap 1: the cap that holds across workers. Same
             # transaction as the "started" rows, so the lock holds until
             # they commit. A refused agent gives its pair back.
-            admitted = await _admit(db, organization_id, task_id, agents, member)
+            run_ids = await _admit(db, organization_id, task_id, agents, member)
             _LIVE.difference_update(
-                (task_id, name) for name in agents if name not in admitted
+                (task_id, name) for name in agents if name not in run_ids
             )
-            held = [(task_id, name) for name in admitted]
-            agents = admitted
+            held = [(task_id, name) for name in run_ids]
+            agents = list(run_ids)
 
             message = build_message(task)
-            run_ids: dict[str, str] = {}
             for name in agents:
-                run_ids[name] = str(uuid.uuid4())
                 # The timeline entry is written and COMMITTED before the run
                 # starts — the `_tenant_session` block commits on exit, which is
                 # BEFORE the dispatch loop below — so the handoff is visible
@@ -573,23 +580,22 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
 
 async def _admit(
     db: Any, organization_id: str, task_id: str, agents: list[str], member: str,
-) -> list[str]:
-    """The agents of one event that may start a run, in order (H-444 gap 1).
+) -> dict[str, str]:
+    """The agents of one event that may start a run, with a new run id each.
 
-    Each other agent gets one ``capped`` row, and a WARNING names them. The
-    lock is ``pg_advisory_xact_lock`` on the org and the member, so a second
-    worker waits here until this transaction commits its "started" rows.
-    Then its count sees them. A database error raises, and no run starts.
+    H-444 gap 1. The lock is ``pg_advisory_xact_lock`` on the org and the
+    member, so a second worker waits here until this transaction commits.
+    Then its count sees the ledger rows that this one inserts. Each other
+    agent gets one ``capped`` row, and a WARNING names them. A database
+    error raises, so no ledger row, no "started" row and no run stays.
     """
     cap = dispatch_cap()
+    who = member.lower()
     live = 0
-    if cap.refuse_no_member and not member:
-        admitted: list[str] = []
+    admitted: dict[str, str] = {}
+    if cap.refuse_no_member and not who:
         reason, body = "no_member", NO_MEMBER_BODY
-    elif cap.limit <= 0 and not cap.zero_dispatches_none:
-        return list(agents)
     else:
-        who = member.lower()
         try:
             await db.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
@@ -599,13 +605,21 @@ async def _admit(
                 "org": organization_id, "member": who,
                 "window": CAP_WINDOW_SECONDS,
             })).scalar() or 0)
+            free = len(agents)
+            if cap.limit > 0 or cap.zero_dispatches_none:
+                free = max(0, cap.limit - live)
+            for name in agents[:free]:
+                admitted[name] = str(uuid.uuid4())
+                await db.execute(text(_INSERT_RUN_SQL), {
+                    "run_id": admitted[name], "org": organization_id,
+                    "member": who, "agent": name, "task_id": task_id,
+                })
         except Exception as exc:
             _log.warning(
                 "projects.agent_dispatch_cap_failed", task_id=task_id,
                 agents=agents, error=(str(exc) or type(exc).__name__)[:300],
             )
             raise
-        admitted = list(agents[:max(0, cap.limit - live)])
         reason, body = "limit", CAPPED_BODY.format(live=live, limit=cap.limit)
     refused = [name for name in agents if name not in admitted]
     for name in refused:
@@ -731,14 +745,24 @@ async def _record_outcome(
 ) -> None:
     """Write the closing row. ``body`` replaces the text built from ``detail``.
 
-    ``run_id`` and ``member`` (H-444 gap 1) match the "started" row, so the
-    cap counts the run as ended.
+    ``run_id`` and ``member`` (H-444 gap 1) match the "started" row. The
+    ledger row of the run closes first, in its own transaction. So a task
+    that a member deleted, which refuses the timeline row, still frees the
+    slot of the cap.
     """
     if body is None:
         body = detail if ok else f"Agent run failed: {detail}"
-    meta: dict[str, Any] = {"agent": agent, "state": "finished" if ok else "failed"}
+    state = "finished" if ok else "failed"
+    meta: dict[str, Any] = {"agent": agent, "state": state}
     if run_id:
         meta.update({"run_id": run_id, MEMBER_KEY: member})
+        try:
+            async with _tenant_session(organization_id) as db:
+                await db.execute(
+                    text(_CLOSE_RUN_SQL), {"run_id": run_id, "state": state},
+                )
+        except Exception as exc:  # the window of the cap frees the slot
+            _log.warning("projects.agent_dispatch_close_failed", error=str(exc))
     try:
         async with _tenant_session(organization_id) as db:
             await record_activity(

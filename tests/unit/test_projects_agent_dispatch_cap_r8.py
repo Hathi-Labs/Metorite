@@ -4,10 +4,12 @@ Spec: ``project_management_app.md`` §6.4, task 4693.
 
 ``agent_dispatch.on_event`` starts an agent run when a member assigns a task
 to ``agent:<name>``. ``_RUNS`` and ``_LIVE`` live in one process, so they
-cannot cap a gateway with two workers. The cap reads ``pm_activities``, which
-each worker shares. It takes an advisory lock on the org and the member, then
-counts that member's open "started" rows, in the transaction that writes the
-next "started" row.
+cannot cap a gateway with two workers. The cap reads the ledger
+``pm_agent_dispatch_runs`` (migration 569), which each worker shares. It
+takes an advisory lock on the org and the member, counts that member's open
+runs, and inserts the ledger row of each run it admits, in the transaction
+that writes the "started" row. Its ``task_id`` has no foreign key, so a task
+delete does not free a slot.
 
 The sink, the session seam and the SQL are real. They run on the H3
 rehearsal's phase-4 catalog as its NOSUPERUSER NOBYPASSRLS role (R8). Only
@@ -22,10 +24,14 @@ Mutations this suite catches (R7):
   test 2 starts a run;
 * the advisory lock removed: both racers in test 3 count 0, and two start;
 * the time window removed: the old row in test 4 holds the slot;
-* the ``NOT EXISTS`` on the closing row removed: the closed run in test 4
-  holds the slot;
+* the ``closed_at IS NULL`` test removed: the closed run in test 4 holds
+  the slot;
 * the cap moved before the flag check: test 6 sees a ``capped`` row and not
-  the ``disabled`` row.
+  the ``disabled`` row;
+* the cap counts ``pm_activities`` again: the task delete of test 7 frees
+  the slot;
+* a close path that drops the run id: test 8 keeps the slot held;
+* the cap admits on a database error: test 9 starts a run.
 
 Run::
 
@@ -35,7 +41,6 @@ Run::
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 import uuid
 from types import SimpleNamespace
@@ -187,17 +192,24 @@ def _states(board: SimpleNamespace, task: str) -> list[str]:
 
 
 def _seed_started(board: SimpleNamespace, task: str, *, age_s: float) -> None:
-    """A "started" row of the member that nothing closed, *age_s* old."""
-    meta = {"agent": AGENT, "state": "started", "run_id": str(uuid.uuid4()),
-            "assigned_by": board.member}
+    """A ledger row of the member that nothing closed, *age_s* old."""
     with board.promoted.admin_engine.begin() as c:
         c.execute(text(
-            "INSERT INTO pm_activities (task_id, organization_id, type, body, "
-            "meta, created_by, created_at) VALUES (CAST(:t AS uuid), "
-            "CAST(:o AS uuid), 'agent_run', 'seeded', CAST(:m AS jsonb), "
-            ":by, now() - make_interval(secs => :age))"),
-            {"t": task, "o": board.org, "m": json.dumps(meta),
-             "by": f"agent:{AGENT}", "age": age_s})
+            "INSERT INTO pm_agent_dispatch_runs (run_id, organization_id, "
+            "member, agent, task_id, started_at) VALUES (CAST(:r AS uuid), "
+            "CAST(:o AS uuid), :m, :a, CAST(:t AS uuid), "
+            "now() - make_interval(secs => :age))"),
+            {"r": str(uuid.uuid4()), "o": board.org, "m": board.member,
+             "a": AGENT, "t": task, "age": age_s})
+
+
+def _ledger(board: SimpleNamespace, task: str) -> list[Any]:
+    """The ledger rows of the task, read as the superuser."""
+    with board.promoted.admin_engine.connect() as c:
+        return list(c.execute(text(
+            "SELECT run_id, member, agent, closed_at, close_state "
+            "FROM pm_agent_dispatch_runs WHERE task_id = CAST(:t AS uuid) "
+            "ORDER BY started_at"), {"t": task}))
 
 
 async def _assign(
@@ -262,6 +274,12 @@ def test_the_assignment_past_the_limit_starts_no_run_and_says_why(
     started, finished = _rows(board, board.tasks[0])
     assert started.meta["run_id"] and started.meta["run_id"] == finished.meta["run_id"]
     assert started.meta["assigned_by"] == finished.meta["assigned_by"] == board.member
+    # The ledger row has the same run id, and the close set its state.
+    [ledger] = _ledger(board, board.tasks[0])
+    assert str(ledger.run_id) == started.meta["run_id"]
+    assert (ledger.member, ledger.agent, ledger.close_state) == (
+        board.member, AGENT, "finished")
+    assert _ledger(board, board.tasks[2]) == []
 
 
 # ── 2. Two workers ──────────────────────────────────────────────────────────
@@ -438,3 +456,166 @@ def test_with_the_flag_off_the_disabled_row_is_unchanged(
     assert row.meta == {"agent": AGENT, "agents": [AGENT], "state": "disabled"}
     assert log.warnings == []
     assert [e for e, _ in log.infos] == ["projects.agent_dispatch_disabled"]
+
+
+# ── 7. A task delete ────────────────────────────────────────────────────────
+
+
+def test_a_task_delete_does_not_free_the_slot_of_a_live_run(
+    board, runs, log, limit, app_engine,  # noqa: F811
+) -> None:
+    """Limit 1. A run is live on task 0, and a member deletes task 0. The
+    delete removes the timeline rows (``pm_activities`` cascades), and the
+    ledger row stays. So the next assignment is still refused. When the
+    run ends, its close frees the slot, though the task is gone."""
+    from gateway.routes.projects import agent_dispatch
+
+    limit(1)
+
+    async def go() -> None:
+        async with tenant_engine_scope(board.url):
+            runs.hold()
+            await _assign(board, board.tasks[0])
+            with board.promoted.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+                          {"t": board.tasks[0]})
+            await _assign(board, board.tasks[1])
+            await _end(runs)
+            await _assign(board, board.tasks[2])
+            await agent_dispatch.wait_for_runs()
+
+    asyncio.run(go())
+    assert _states(board, board.tasks[1]) == ["capped"]
+    [ledger] = _ledger(board, board.tasks[0])
+    assert ledger.close_state == "finished"
+    assert _states(board, board.tasks[2]) == ["started", "finished"]
+    assert len(runs.calls) == 2, runs.calls
+
+
+# ── 8. Each close path frees the slot by its run id ─────────────────────────
+
+
+@pytest.mark.parametrize("ending", ["error", "timeout", "cancel"])
+def test_a_run_that_fails_frees_its_slot(
+    board, runs, log, limit, monkeypatch, ending, app_engine,  # noqa: F811
+) -> None:
+    """Limit 1. The run raises, times out, or a restart cancels it. Its
+    close sets ``closed_at`` by run id, so the next assignment starts."""
+    from gateway.routes.projects import agent_dispatch
+
+    limit(1)
+    real = runs.run_agent
+
+    async def failing(agent: str, payload: dict[str, Any], **kw: Any) -> Any:
+        if len(runs.calls) == 0:
+            runs.calls.append((agent, payload, kw))
+            if ending == "error":
+                raise RuntimeError("the model is down")
+            await asyncio.Event().wait()  # a run that never ends by itself
+        return await real(agent, payload, **kw)
+
+    monkeypatch.setitem(
+        sys.modules, "orchestrator.executor", SimpleNamespace(run_agent=failing),
+    )
+    if ending == "timeout":
+        monkeypatch.setattr(agent_dispatch, "AGENT_RUN_TIMEOUT_SECONDS", 0.2)
+
+    async def go() -> None:
+        async with tenant_engine_scope(board.url):
+            await _assign(board, board.tasks[0])
+            if ending == "cancel":
+                await asyncio.sleep(0.1)
+                await agent_dispatch.stop_runs()
+            await agent_dispatch.wait_for_runs()
+            await _assign(board, board.tasks[1])
+            await agent_dispatch.wait_for_runs()
+
+    asyncio.run(go())
+    [ledger] = _ledger(board, board.tasks[0])
+    assert ledger.close_state == "failed" and ledger.closed_at is not None
+    assert _states(board, board.tasks[0]) == ["started", "failed"]
+    assert _states(board, board.tasks[1]) == ["started", "finished"]
+
+
+# ── 9. A database error in the cap ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("where", ["count", "insert"])
+def test_a_database_error_in_the_cap_starts_no_run(
+    board, runs, log, limit, monkeypatch, where, app_engine,  # noqa: F811
+) -> None:
+    """The count fails before it reaches Postgres, or Postgres refuses the
+    insert. The sink raises, writes no row and starts no run, and the
+    pair leaves ``_LIVE``."""
+    from gateway.routes.projects import agent_dispatch
+    from sqlalchemy.exc import DBAPIError
+
+    limit(5)
+    if where == "count":
+        real_text = agent_dispatch.text
+
+        def broken(sql: str) -> Any:
+            if sql == agent_dispatch._OPEN_RUNS_SQL:
+                raise RuntimeError("the count failed")
+            return real_text(sql)
+
+        monkeypatch.setattr(agent_dispatch, "text", broken)
+    else:
+        monkeypatch.setattr(
+            agent_dispatch, "_INSERT_RUN_SQL",
+            agent_dispatch._INSERT_RUN_SQL.replace("task_id)", "no_such_column)", 1),
+        )
+
+    async def go() -> None:
+        async with tenant_engine_scope(board.url):
+            with pytest.raises((RuntimeError, DBAPIError)):
+                await _assign(board, board.tasks[0])
+            await agent_dispatch.wait_for_runs()
+
+    asyncio.run(go())
+    assert runs.calls == []
+    assert _rows(board, board.tasks[0]) == []
+    assert _ledger(board, board.tasks[0]) == []
+    assert not agent_dispatch._LIVE
+    assert [e for e, _ in log.warnings] == ["projects.agent_dispatch_cap_failed"]
+
+
+# ── 10. The ledger and its migration ────────────────────────────────────────
+
+
+def test_the_ledger_refuses_a_task_of_another_org(
+    board, app_engine,  # noqa: F811
+) -> None:
+    """Bound to org A, a ledger row that names a task of org B is refused
+    (the same-org guard of migration 569)."""
+    from sqlalchemy.exc import DBAPIError
+
+    other = board.promoted.org_a
+    assert other != board.org
+    with app_engine.connect() as c, pytest.raises(DBAPIError) as err, c.begin():
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                  {"o": other})
+        c.execute(text(
+            "INSERT INTO pm_agent_dispatch_runs (run_id, member, agent, "
+            "task_id) VALUES (CAST(:r AS uuid), :m, :a, CAST(:t AS uuid))"),
+            {"r": str(uuid.uuid4()), "m": board.member, "a": AGENT,
+             "t": board.tasks[0]})
+    assert "not a task of this organization" in str(err.value)
+
+
+def test_the_migration_is_expand_only_and_forces_rls() -> None:
+    """Found by content, never by number (R1)."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "infra" / "postgres"
+    [path] = [p for p in root.glob("*.sql")
+              if "CREATE TABLE IF NOT EXISTS pm_agent_dispatch_runs"
+              in p.read_text(encoding="utf-8")]
+    sql = path.read_text(encoding="utf-8")
+    flat = " ".join(sql.split())
+    assert "ALTER TABLE pm_agent_dispatch_runs FORCE ROW LEVEL SECURITY" in flat
+    assert "task_id UUID NOT NULL," in flat, "task_id must carry no key"
+    assert "WHERE closed_at IS NULL" in flat
+    code = "\n".join(line.split("--")[0] for line in sql.splitlines()).upper()
+    for word in ("DROP TABLE", "DROP COLUMN", "RENAME", "ALTER COLUMN"):
+        assert word not in code, word

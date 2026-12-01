@@ -927,6 +927,11 @@ def test_the_sink_returns_while_the_run_is_still_running(monkeypatch, db, projec
         "started", "finished",
     ]
     assert not agent_dispatch._RUNS, "a finished run stayed in the set"
+    # H-444 gap 1: the ledger row of the run closes by its run id.
+    [ledger] = db.rows("pm_agent_dispatch_runs")
+    started = db.activities("agent_run")[0]["meta"]
+    assert ledger["run_id"] == started["run_id"]
+    assert (ledger["member"], ledger["close_state"]) == (ASSIGNER, "finished")
 
 
 # ── Dark by default: `PROJECTS_AGENT_DISPATCH` ──────────────────────────────

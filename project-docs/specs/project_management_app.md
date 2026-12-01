@@ -14,7 +14,7 @@
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
 > module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
-> It holds across gateway workers, because it counts rows in `pm_activities`. No table, no migration and no flag.
+> It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 569). No flag.
 > `PROJECTS_AGENT_DISPATCH` stays OFF. The owner confirms the three defaults (task 4693). Gaps 2 to 5 stay open.
 > 🟢 **WS-39 WM-5 BUILT 2026-11-11, not merged** (§13.6a, migration 516, task 984). The Goal type
 > (`pm_task_types.is_goal`) and the Goal of an epic (`pm_tasks.goal_task_id`). `GET /projects/tasks/{id}` rolls a Goal
@@ -967,7 +967,8 @@ guarantee.
 > a run with no chat cannot pass it (gap 3 below).
 >
 > The event names nobody when the assigner is a signed outside agent, a
-> service caller or a suspended member. That run has no acting user, as before. A second run of one
+> service caller or a suspended member. Since H-444 gap 1, the cap refuses that
+> event, and no run starts. A second run of one
 > agent on one task does not start while the first run is live.
 >
 > The flag stays OFF. H-444 holds five gaps for the flip:
@@ -987,14 +988,21 @@ guarantee.
 >
 > **Status, 2026-12-01 (H-444 gap 1, task 4693): a cap on live runs.**
 > `_RUNS` and `_LIVE` live in one process, so they cannot cap two workers.
+> The cap reads the ledger table `pm_agent_dispatch_runs`, which migration 569
+> adds. The ledger keeps one row for each run, with FORCE RLS on the org.
+> Its `task_id` has no foreign key, so a task delete does not free a slot.
+> The cap does not read `pm_activities`, so that table needs no new index.
+>
 > `agent_dispatch._admit` runs in the transaction that writes the "started" row.
 > It takes `pg_advisory_xact_lock` on the org and the member. Then it counts the
-> open "started" rows of that member in `pm_activities`. A row is open when no
-> closing row has the same `meta.run_id`, and it is younger than 660 seconds.
-> That is the run timeout plus 60 seconds. The start row and the close row carry `run_id` and
-> `assigned_by`. A refused agent gets one `capped` row that tells the member to
-> assign the task again later. The sink logs `projects.agent_dispatch_capped`
-> and starts no run. A database error in the cap starts no run.
+> open ledger rows of that member and inserts a row for each run it admits.
+> A row is open until the close of its run sets `closed_at` by `run_id`.
+> A row older than 660 seconds does not count. That is the run timeout plus 60 seconds.
+>
+> A refused agent gets one `capped` row that tells the member to assign the
+> task again later. The sink logs `projects.agent_dispatch_capped` and starts
+> no run. A database error in the cap starts no run. The timeline keeps the
+> "started" and closing rows, and both carry `run_id` and `assigned_by`.
 >
 > The three defaults are in `agent_dispatch.dispatch_cap`. **Owner confirms (task 4693):**
 >
@@ -1013,6 +1021,10 @@ guarantee.
 >    holds no slot.
 > 5. An event with no member starts no run. A limit of 0 starts no run.
 > 6. With the flag OFF, the `disabled` row does not change.
+> 7. A task delete during a live run does not free its slot.
+> 8. A run frees its slot by its run id when it fails, times out or stops on a restart.
+> 9. A database error in the count or the insert starts no run.
+> 10. The ledger refuses a task of another org.
 >
 > Verify:
 > `uv run pytest tests/unit/test_projects_agent_dispatch_cap_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_automation.py -q -rs`
