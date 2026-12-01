@@ -24,6 +24,16 @@ export const GITHUB_REPO_LABEL = "GitHub repository";
 /** The one label of the filter, and its tip. */
 export const ISSUES_FILTER_LABEL = "Issues";
 export const ISSUES_FILTER_TITLE = "Tasks that came from the linked GitHub repository";
+/**
+ * What the Export menu says while the Issues filter is on (SF-7a repair 1).
+ * The export does not take the filter in this slice (§4.2.1).
+ */
+export const ISSUES_EXPORT_NOTE = "The file does not apply the Issues filter.";
+
+/** The note of the Export menu: the words above while the filter is on. */
+export function exportNote(fromIssues: boolean): string | undefined {
+  return fromIssues ? ISSUES_EXPORT_NOTE : undefined;
+}
 /** The empty list under the filter. */
 export const ISSUES_EMPTY = "No tasks from the linked repository.";
 export const ISSUES_EMPTY_HINT = "Turn off Issues to see each task here again.";

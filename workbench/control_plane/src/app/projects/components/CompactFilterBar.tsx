@@ -183,6 +183,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
           onUpdateView={props.onUpdateView}
           canSave={props.canSave}
           onExport={props.onExport}
+          fromIssues={Boolean(onFromIssues) && fromIssues}
           lenses={props.sheetLenses}
           savedViews={props.savedViews}
           phone={phone}

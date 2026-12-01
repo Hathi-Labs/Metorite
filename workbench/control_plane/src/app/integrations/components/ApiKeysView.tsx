@@ -10,6 +10,8 @@ import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import type { AgentEntry } from "@/app/api/agent/list/route";
 import GitHubAccountBadge from "@/components/GitHubAccountBadge";
 import GitHubRepoList from "@/components/GitHubRepoList";
+import type { GitHubAccount } from "@/lib/githubConnect";
+import { repoListReads } from "@/lib/githubRepos";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
 import { appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "../lib/connections";
@@ -387,6 +389,9 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
   // SF-7a: a change of the GitHub connection reads the repositories again.
   const [repoRead, setRepoRead] = useState(0);
+  // SF-7a repair 1: the card's account read. The repo list reads only when it
+  // says that the App is there, so a dark org sends no list read.
+  const [githubAccount, setGithubAccount] = useState<GitHubAccount | null>(null);
 
   useEffect(() => { setMode(api.configured ? "info" : "edit"); setTestResult(null); }, [api.service, api.configured]);
 
@@ -479,13 +484,14 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
           <>
             <GitHubAccountBadge
               integration={api}
+              onAccount={setGithubAccount}
               onRefresh={() => {
                 // A disconnect changes the repositories, so they read again.
                 setRepoRead((n) => n + 1);
                 onRefresh();
               }}
             />
-            <GitHubRepoList key={repoRead} />
+            {repoListReads(githubAccount) ? <GitHubRepoList key={repoRead} /> : null}
           </>
         ) : api.service === ZOHO_SERVICE ? (
           // Zoho connects inside the CRM app (D96). No customer OAuth app.

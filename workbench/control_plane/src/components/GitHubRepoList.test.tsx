@@ -7,7 +7,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { type GitHubRepoRow, INTAKE_PRIVACY, projectNames, type RepoListRead } from "@/lib/githubRepos";
+import {
+  type GitHubRepoRow,
+  INTAKE_PRIVACY,
+  projectNames,
+  type RepoListRead,
+  repoListReads,
+} from "@/lib/githubRepos";
 import { RepoSection, type RepoSectionProps } from "./GitHubRepoList";
 
 const repo = (over: Partial<GitHubRepoRow> = {}): GitHubRepoRow => ({
@@ -99,5 +105,21 @@ describe("the repository section", () => {
     const src = (file: string) => readFileSync(join(__dirname, file), "utf-8");
     expect(src("../app/integrations/components/ApiKeysView.tsx")).toContain("<GitHubRepoList");
     expect(src("GitHubAppConnect.tsx")).not.toContain("GitHubRepoList");
+  });
+
+  // SF-7a repair 1 (F2). With the flag off, each open of the GitHub tile sent
+  // a repo read that answered 404. The account read already says whether the
+  // App is there, so the list reads only when it is.
+  it("reads the repositories only when the account read says the App is there", () => {
+    expect(repoListReads(null)).toBe(false);
+    expect(repoListReads({ app_available: false })).toBe(false);
+    expect(repoListReads({})).toBe(false);
+    expect(repoListReads({ app_available: true })).toBe(true);
+    const src = (file: string) => readFileSync(join(__dirname, file), "utf-8");
+    expect(src("../app/integrations/components/ApiKeysView.tsx")).toContain(
+      "{repoListReads(githubAccount) ? <GitHubRepoList key={repoRead} /> : null}",
+    );
+    expect(src("GitHubAccountBadge.tsx")).toContain("<GitHubAppConnect onChange={onRefresh} onAccount={onAccount} />");
+    expect(src("GitHubAppConnect.tsx")).toMatch(/const next = await readAccount\(\);\s*setInfo\(next\);\s*onAccount\?\.\(next\);/);
   });
 });

@@ -85,6 +85,9 @@ export interface GitHubAppConnectProps {
   /** Draw the connection and the Connect button alone: no token fold and no
    *  Disconnect (the project repository dialog, SF-7a). */
   connectOnly?: boolean;
+  /** Each account read, as it lands (SF-7a: the repo list reads only when
+   *  the App is there). Pass a stable function, such as a state setter. */
+  onAccount?: (info: GitHubAccount | null) => void;
 }
 
 export default function GitHubAppConnect({
@@ -92,6 +95,7 @@ export default function GitHubAppConnect({
   onConfigured,
   advancedOpen,
   connectOnly = false,
+  onAccount,
 }: GitHubAppConnectProps) {
   const { access } = useAccess();
   const canManage = consoleAccess(access).canManage;
@@ -110,9 +114,11 @@ export default function GitHubAppConnect({
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    setInfo(await readAccount());
+    const next = await readAccount();
+    setInfo(next);
+    onAccount?.(next);
     setLoading(false);
-  }, []);
+  }, [onAccount]);
 
   useEffect(() => {
     void refresh();

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { exportTitle } from "@/components/ExportMenu";
 import type { RepoListRead } from "@/lib/githubRepos";
 
 import type { ProjectRow } from "./api";
@@ -13,6 +14,8 @@ import {
   firstRepoNode,
   GITHUB_REPO_LABEL,
   hasRepoLink,
+  exportNote,
+  ISSUES_EXPORT_NOTE,
   ISSUES_FILTER_LABEL,
   type ProjectRepoRead,
   repoDialogView,
@@ -220,6 +223,30 @@ describe("the Issues filter", () => {
       ...({ fromIssues: true } as object),
     } as Parameters<typeof exportPath>[0]);
     expect(path).not.toContain("from_issues");
+  });
+
+  // SF-7a repair 1 (F3). The export does not take the filter (§4.2.1), so
+  // the Export menu says so while the filter is on.
+  it("the export says that it does not apply the filter, while the filter is on", () => {
+    expect(ISSUES_EXPORT_NOTE).toBe("The file does not apply the Issues filter.");
+    expect(exportNote(true)).toBe(ISSUES_EXPORT_NOTE);
+    expect(exportNote(false)).toBeUndefined();
+    expect(exportTitle("these filters and columns", exportNote(true))).toBe(
+      "Export these filters and columns as Excel or CSV. The file does not apply the Issues filter.",
+    );
+    // With the filter off, the words stay as they were.
+    expect(exportTitle("these filters and columns", exportNote(false))).toBe(
+      "Export these filters and columns as Excel or CSV",
+    );
+  });
+
+  it("both export doors of the page pass the note", () => {
+    const read = (file: string) => readFileSync(join(__dirname, file), "utf-8");
+    expect(read("../components/FilterBar.tsx")).toContain("note={exportNote(Boolean(onFromIssues) && fromIssues)}");
+    expect(read("../components/ViewSheet.tsx")).toContain("note={exportNote(fromIssues)}");
+    expect(read("../components/CompactFilterBar.tsx")).toContain("fromIssues={Boolean(onFromIssues) && fromIssues}");
+    const menu = readFileSync(join(__dirname, "../../../components/ExportMenu.tsx"), "utf-8");
+    expect(menu).toContain('"aria-describedby": note ? noteId : undefined');
   });
 
   it("draws one chip that clears itself", () => {

@@ -1439,16 +1439,27 @@ place. The project gets an Issues filter.
 
 **The rules that pull request 2 added:**
 1. The page reads the link of the selected project. A 404 draws no menu item,
-   no command and no filter.
+   no command and no filter. A known cost: a dark org sends this read once
+   for each mount of the page. The first 404 stops it. The sprints and the
+   agent map probe the same way.
 2. The Issues filter is page state. It is on for one project, and another
    selection clears it. The list and the board take it. The table, the
    calendar, the timeline and the export do not. The lane counts come from
    the same list read, so they agree with the filter. `GET
    /projects/tasks/stats` takes no Issues filter, and no screen reads it.
+   While the filter is on, the Export menu says "The file does not apply the
+   Issues filter." (`ExportMenu` prop `note`).
 3. The picker of the repo list never chooses a project for the admin. It starts
    with the stored intake project, or the linked one.
 4. With no installation, the dialog draws the GitHub card with no token field
    and no Disconnect. Only a member with `integrations:manage` sees that card.
+5. The connection page reads the repo list only when the account read gives
+   `app_available`. So with the flag off, an open of the GitHub tile sends no
+   list read (`repoListReads`).
+6. A dropdown that runs off the window hangs from that window edge, 8px clear
+   (`AnchoredPanel`, task 4735). It is no wider than the window less 16px. So
+   at 390 px a long repository name gets cut, and the "Linked to a project"
+   hint stays on screen.
 
 ### 4.3 Write-back (SF-8, task 4315)
 

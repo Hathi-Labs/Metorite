@@ -12,6 +12,16 @@
  * here ever says that a sign-in is needed.
  */
 
+/**
+ * Does the connection page read the repositories? Only when the account read
+ * says that the App is there (SF-7a repair 1). `app_available` is false while
+ * `GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` is off, and the list route then
+ * answers 404. So a dark org sends no list read when it opens the tile.
+ */
+export function repoListReads(account: { app_available?: boolean } | null): boolean {
+  return account?.app_available === true;
+}
+
 /** One repository of the installation (`RepoOut`, `routes/github/connect.py`). */
 export interface GitHubRepoRow {
   repo_id: number;

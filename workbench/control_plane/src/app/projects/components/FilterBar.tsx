@@ -58,7 +58,7 @@ import {
   viewDivergence,
 } from "../lib/grouping";
 import { type ViewMode, honoursGroupBy, honoursLanes } from "../lib/commands";
-import { ISSUES_FILTER_LABEL, ISSUES_FILTER_TITLE } from "../lib/githubRepo";
+import { exportNote, ISSUES_FILTER_LABEL, ISSUES_FILTER_TITLE } from "../lib/githubRepo";
 import {
   DEFAULT_SHOWN,
   FIELD_KEYS,
@@ -777,6 +777,7 @@ export function FilterBar({
           size="sm"
           onExport={onExport}
           what="these filters and columns"
+          note={exportNote(Boolean(onFromIssues) && fromIssues)}
         />
 
         {isFiltered(filters) ? (
