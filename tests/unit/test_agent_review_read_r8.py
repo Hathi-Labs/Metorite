@@ -91,7 +91,10 @@ MAP = PATH + "?shape=map&show_quiet=true"
 NOT_FOUND = {"detail": "Not Found"}
 
 #: One clock for a whole run of this file, so two records can share a time.
-NOW = datetime.now(UTC).replace(microsecond=0)
+#: The module fixture ``world`` pins it when it seeds, never at import: CI
+#: runs a file up to 30 minutes after import (the clock-flake fence, #951). The code under test reads SQL now() and has no _now() seam, so a
+#: fixed instant cannot work. A pin at run time keeps the import gap out.
+NOW: datetime
 
 
 def _pr(number: int) -> str:
@@ -180,6 +183,8 @@ def test_the_review_query_parse(values, want) -> None:
 
 @pytest.fixture(scope="module")
 def world(promoted):  # noqa: F811 — a fixture
+    global NOW
+    NOW = datetime.now(UTC).replace(microsecond=0)
     p = promoted
     ns = SimpleNamespace(p=p)
     ns.admin_a = b._principal(ADMIN_A, p.org_a)
