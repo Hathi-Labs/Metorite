@@ -19,6 +19,8 @@ non-privileged ``acb_app_h3rls`` role:
 * A delete by org B of org A's id leaves org A's row.
 * A delete removes the sealed keys of that API, in the caller's org only
   (bug 3766, S1d).
+* A second API of one org cannot declare the key of the first (bug 3766, S1e).
+  Another org can declare it.
 * A database fault reaches the browser as one fixed message, never the text.
 
 Run::
@@ -238,6 +240,25 @@ async def test_a_delete_with_no_tenant_removes_no_key(custom_on_promoted) -> Non
     assert caught.value.detail == integrations.CUSTOM_API_STORE_ERROR
     assert _key_rows(p.admin_engine) == before
     assert (p.org_a, f"custom:{sid}:intfix_keep_token") in before
+
+
+async def test_a_second_api_cannot_declare_the_key_of_the_first(custom_on_promoted) -> None:
+    p = custom_on_promoted
+    first, second = _sid(), _sid()
+    await _as(p.org_a, lambda: integrations.create_custom_api(
+        _defn(first, "One", key="INTFIX_TEAM_TOKEN"), user=USER))
+    with pytest.raises(HTTPException) as caught:
+        await _as(p.org_a, lambda: integrations.create_custom_api(
+            _defn(second, "Two", key="INTFIX_TEAM_TOKEN"), user=USER))
+    assert caught.value.status_code == 409
+    assert _rows(p.admin_engine, second) == {}
+    # The same definition saves again, and org B does not see org A's key.
+    await _as(p.org_a, lambda: integrations.create_custom_api(
+        _defn(first, "One again", key="INTFIX_TEAM_TOKEN"), user=USER))
+    await _as(p.org_b, lambda: integrations.create_custom_api(
+        _defn(second, "B two", key="INTFIX_TEAM_TOKEN"), user=USER))
+    assert _rows(p.admin_engine, first) == {p.org_a: "One again"}
+    assert _rows(p.admin_engine, second) == {p.org_b: "B two"}
 
 
 async def test_a_database_fault_never_reaches_the_browser(

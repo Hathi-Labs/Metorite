@@ -1629,6 +1629,35 @@ class CustomApiDef(BaseModel):
     env_vars: list[dict[str, Any]] = []
 
 
+async def _key_of_another_custom_api(req: CustomApiDef) -> tuple[str, str] | None:
+    """``(key, service_id)`` when another custom definition of the bound org
+    declares a key of *req*, or None.
+
+    Bug 3766 (S1e). One key name has one owner, the oldest definition
+    (``_custom_key_services``). So the key of a second API went into the slot
+    of the first one. A failed read answers the fixed store message, and
+    nothing is saved.
+    """
+    keys = {str(v["key"]) for v in req.env_vars if v.get("key") is not None}
+    if not keys:
+        return None
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id, env_vars FROM custom_api_definitions ORDER BY created_at"
+        )
+    except Exception as exc:
+        raise _custom_api_failed("create", exc) from None
+    for row in rows:
+        other = str(row.get("service_id", ""))
+        # A row with a built-in id owns no key (`_custom_key_services`).
+        if other == req.service_id or other in RESERVED_SERVICE_IDS:
+            continue
+        for var in row.get("env_vars") or []:
+            if isinstance(var, dict) and var.get("key") in keys:
+                return str(var["key"]), other
+    return None
+
+
 @router.get("/custom")
 async def list_custom_apis(
     user: UserContext = Depends(get_current_user),
@@ -1676,6 +1705,9 @@ async def create_custom_api(
 
     🔒 ``setup_url`` and ``docs_url`` are empty or ``https://``, and ``domain``
     is empty or a bare host. Each other value is 400 (bug 3766).
+
+    🔒 A key that another custom definition of the org declares is 409 (bug
+    3766). A save of the same ``service_id`` again is legal.
     """
     import json as _json  # noqa: PLC0415
 
@@ -1701,6 +1733,14 @@ async def create_custom_api(
         ((str(v["key"]), "") for v in req.env_vars if v.get("key") is not None),
         actor=user.email,
     )
+    clash = await _key_of_another_custom_api(req)
+    if clash:
+        key, other = clash
+        raise HTTPException(
+            409,
+            f"The custom API '{other}' already declares the key {key}. Use "
+            f"another key name for this API, or delete '{other}' first.",
+        )
     org = current_tenant()
     try:
         # The org comes from the session (R5), never from the request. With no
