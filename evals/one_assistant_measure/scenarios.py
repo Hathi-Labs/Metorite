@@ -426,11 +426,12 @@ def all_scenarios() -> tuple[Scenario, ...]:
     them."""
     from evals.one_assistant_measure.scenarios_2874 import SCENARIOS_2874
     from evals.one_assistant_measure.scenarios_mcp import MCP_SCENARIOS
+    from evals.one_assistant_measure.scenarios_stl import SCENARIOS_STL
     from evals.one_assistant_measure.scenarios_studio import STUDIO_SCENARIOS
     from evals.one_assistant_measure.scenarios_work import WORK_SCENARIOS
 
     return (*SCENARIOS, *WORK_SCENARIOS, *STUDIO_SCENARIOS, *SCENARIOS_2874, *MCP_SCENARIOS,
-            *_held_out())
+            *SCENARIOS_STL, *_held_out())
 
 
 def _held_out() -> tuple[Scenario, ...]:
