@@ -323,8 +323,12 @@ class Client:
         schema = next(t["outputSchema"] for t in self.listed_tools if t["name"] == name)
         jsonschema.validate(structured, schema)
         self.tool_calls.append(name)
-        self.events.append({"t": self._now(), "kind": "tool", "name": name,
-                            "args": arguments, "actor": "coordinator"})
+        event = {"t": self._now(), "kind": "tool", "name": name,
+                 "args": arguments, "actor": "coordinator"}
+        if name == "set_task_status" and isinstance(structured.get("status"), dict):
+            # As the adapter does: the status only, so the scorer can read the lane name.
+            event["result"] = {"status": {k: structured["status"].get(k) for k in ("id", "name")}}
+        self.events.append(event)
         return structured
 
 
