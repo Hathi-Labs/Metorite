@@ -331,6 +331,7 @@ calls this path yet: E3 is the first caller. Fences:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import hashlib
@@ -354,7 +355,13 @@ from acb_common.connector_list import connector
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
 from acb_common.studio_access import Viewer
-from acb_common.studio_fields import FieldError, FieldSpec, RecordError
+from acb_common.studio_fields import (
+    CORE_CRM_TARGETS,
+    FieldError,
+    FieldSpec,
+    RecordError,
+    core_kind_of,
+)
 from acb_common.studio_flags import connection_gate_on, live_preview_on
 from acb_common.studio_manifest import OBJECT_OP_CLASSES, UsesRef, parse_uses
 from acb_common.studio_rules import (
@@ -382,7 +389,7 @@ from gateway.studio import objects_store, packages_store
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_record_event, preview_scope
 from gateway.studio.search import _reads_declared, _stop_if_cancelled
-from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
 __all__ = [
     "AGGREGATE_INPUT_KEYS",
@@ -777,8 +784,15 @@ class _Outcome:
     page: objects_store.RecordPage | None = None
     #: REL-R1. The titles of the records that the relation cells of a get or a list
     #: name: ``{id: title or None}``. None when the object has no relation to an
-    #: object of its own app.
+    #: object of its own app. REL-R4a: with ``STUDIO_CORE_NAMES_ORGS`` on, the ids
+    #: of a relation to a CRM record are keys too.
     names: dict[str, str | None] | None = None
+    #: REL-R4a. True when the door collects the CRM ids of a get or a list: the
+    #: flag holds the org. :func:`_run_executor` sets it before the read.
+    core_names: bool = False
+    #: REL-R4a. The CRM ids of the page whose names wait until the door session
+    #: closes, and the deadline of the names budget.
+    core_pending: _CorePending | None = None
     #: The result of an aggregate (D4b).
     aggregate: objects_store.AggregateResult | None = None
     #: One page of the history of a record (C4a-2).
@@ -1037,29 +1051,64 @@ def _installed_object(package: _App, name: str) -> bool:
 RELATION_NAMES_BUDGET_S = studio_query.TIMEOUT_MS / 1000
 
 
-def _relation_ids(fields: Any, records: Any) -> list[tuple[str, str]] | None:
-    """REL-R1. The cells of *records* that name a record, as ``(target object
-    name, id)`` pairs, for each relation field of *fields* whose ``to`` is a
-    bare name. The order is stable: record by record, then field by field. A
-    pair is there once. None when no field is one. A lines relation holds no
-    value, and a core target (``<app>.<object>``) is not in this slice."""
-    targets = [f for f in fields if f.type == "relation" and f.lines is None
-               and isinstance(f.to, str) and "." not in f.to]
+@dataclasses.dataclass
+class _CorePending:
+    """REL-R4a. The CRM cells of one page, as ``(CRM kind, id)`` pairs in the
+    order of the page, and the deadline of the names budget of the page."""
+
+    cells: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+    deadline: float = 0.0
+
+
+def _relation_ids(fields: Any, records: Any, *, core: bool = False,
+                  objects: Any = ()) -> list[tuple[str, str]] | None:
+    """REL-R1. The cells of *records* that name a record, as ``(target, id)``
+    pairs. The target is the object name of a relation field whose ``to`` is a
+    bare name of the same app. REL-R4a: with *core*, it is also the CRM target
+    (``crm.<kind>``, an alias resolved) of a relation to a CRM record. The order
+    is stable: record by record, then field by field. A pair is there once.
+    None when no field is one. A lines relation holds no value.
+
+    *objects* is the set of the declared objects of the app. A bare ``task``,
+    ``project`` or ``person`` that it does not hold is a core target
+    (``studio_fields.core_kind_of``), and REL-R4c names it. So it gets no pair
+    here, as each other core target and each dotted target outside the list."""
+    targets: list[tuple[Any, str]] = []
+    for f in fields:
+        if f.type != "relation" or f.lines is not None or not isinstance(f.to, str):
+            continue
+        kind = core_kind_of(f.to, objects)
+        if kind is None and "." not in f.to:
+            targets.append((f, str(f.to)))
+        elif core and kind in CORE_CRM_TARGETS:
+            targets.append((f, str(kind)))
     if not targets:
         return None
     found: dict[tuple[str, str], None] = {}
     for rec in records:
-        for f in targets:
+        for f, target in targets:
             raw = rec.data.get(f.key)
             for one in (raw if isinstance(raw, list) else [raw]):
                 rid = one.get("id") if isinstance(one, dict) else None
                 if isinstance(rid, str):
-                    found.setdefault((str(f.to), rid), None)
+                    found.setdefault((target, rid), None)
     return list(found)
 
 
+def _declared_objects(package: _App) -> frozenset[str]:
+    """REL-R4a. The object names that the manifest in effect declares: the
+    installed version for a viewer (J2a), and the package manifest for the
+    owner. The spelling rule of a bare core name reads it."""
+    if isinstance(package, _viewer.InstalledApp):
+        return package.object_names
+    objects = package.manifest.get("objects") if isinstance(package.manifest, dict) else None
+    return frozenset(o["name"] for o in objects or ()
+                     if isinstance(o, dict) and isinstance(o.get("name"), str))
+
+
 async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
-                          viewer: Viewer) -> dict[str, str | None] | None:
+                          viewer: Viewer, *,
+                          core: _CorePending | None = None) -> dict[str, str | None] | None:
     """REL-R1. The titles of the records that the relation cells of *records*
     (of *obj*) name, as *viewer* may read them. Each id answers None when the
     viewer may not read the record, when it is not there, or when it is no
@@ -1071,10 +1120,17 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     the package manifest for the owner. A target that it does not read runs no
     statement. The first :data:`~objects_store.RELATION_NAMES_CAP` distinct
     ids of the page, in the order of :func:`_relation_ids`, get a read. The
-    rest answer None."""
+    rest answer None.
+
+    REL-R4a: with *core* (the flag holds the org), the ids of a relation to a
+    CRM record count under the same cap, and each answers None here. The kept
+    ones go into *core* with the deadline of the page. The door reads their
+    names after its session closes (:func:`_core_names`), so this function
+    runs no CRM read. For a viewer, ``to`` comes from the installed fields."""
     installed = isinstance(package, _viewer.InstalledApp)
     fields = package.project(obj).fields if installed else obj.fields
-    cells = _relation_ids(fields, records)
+    cells = _relation_ids(fields, records, core=core is not None,
+                          objects=_declared_objects(package))
     if cells is None:
         return None
     names: dict[str, str | None] = dict.fromkeys(rid for _, rid in cells)
@@ -1085,7 +1141,14 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
             wanted.setdefault(target_name, []).append(rid)
     deadline = time.monotonic() + RELATION_NAMES_BUDGET_S
     manifest = package.manifest  # the manifest in effect, read by ``_check`` too
+    if core is not None:
+        core.deadline = deadline
     for target_name, ids in wanted.items():
+        if target_name in CORE_CRM_TARGETS:
+            if core is not None:  # REL-R4a: read after the door session closes
+                kind = target_name.partition(".")[2]
+                core.cells.extend((kind, rid) for rid in ids)
+            continue
         if not (_installed_object(package, target_name)
                 and _reads_declared(manifest, target_name)):
             continue  # the door refuses a read of the target, so no name either
@@ -1128,6 +1191,53 @@ async def _target_titles(db: Any, package: _App, target_name: str, ids: list[str
         return dict.fromkeys(ids)
 
 
+async def _core_names(user: UserContext, out: _Outcome) -> None:
+    """REL-R4a. Fill ``out.names`` with the CRM titles of the cells that the read
+    of a get or a list left in ``out.core_pending``.
+
+    The door calls it after its session closes, so the door never holds two
+    pool connections. It asks the open reader of the CRM once
+    (``retrieval.sources.REGISTRY["crm"].open_refs``), as *user*: the caller, a
+    viewer of an install too, and never the author of the app. That reader
+    checks ``feature:crm``, the kill switch, the access rule and the scope of
+    an outside agent, and it gives no hit for a record that *user* may not
+    open. So each such id keeps None, the same None as a missing id, an id of
+    another org and an id that is no UUID. A sandbox caller runs no read.
+
+    The read shares the budget of the page (``RELATION_NAMES_BUDGET_S``). A
+    timeout, an ``HTTPException`` and a database error keep None, and the page
+    still answers. A cancel and a ``ProgrammingError`` are not swallowed."""
+    pending, names = out.core_pending, out.names
+    out.core_pending = None
+    if pending is None or names is None or not pending.cells or user.sandbox is not None:
+        return
+    asked: dict[str, list[str]] = {}
+    for kind, rid in pending.cells:
+        try:
+            ref = f"{kind}:{uuid.UUID(rid)}"
+        except (ValueError, TypeError, AttributeError):
+            continue  # no UUID: None, and no statement
+        asked.setdefault(ref, []).append(rid)
+    left = pending.deadline - time.monotonic()
+    if not asked or left <= 0:
+        return
+    from gateway.retrieval.sources import REGISTRY
+
+    try:
+        hits = await asyncio.wait_for(REGISTRY["crm"].open_refs(user, list(asked)), timeout=left)
+    except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself, never a reason for None
+        _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
+                     timeout=isinstance(exc, TimeoutError))
+        return
+    for hit in hits:
+        for rid in asked.get(f"{hit.kind}:{hit.id}", ()):
+            if names.get(rid) is None:
+                names[rid] = hit.title
+
+
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,
                           raw: bytes, out: _Outcome, viewer: Viewer, *,
                           names: bool = True) -> None:
@@ -1159,7 +1269,9 @@ async def _run_object_get(db: Any, package: _App, ref: UsesRef,
     else:
         out.record = rec
     if out.record is not None and names:
-        out.names = await _relation_names(db, package, obj, [out.record], viewer)
+        core = _CorePending() if out.core_names else None
+        out.names = await _relation_names(db, package, obj, [out.record], viewer, core=core)
+        out.core_pending = core
 
 
 async def _run_object_list(db: Any, package: _App, ref: UsesRef,
@@ -1204,7 +1316,9 @@ async def _run_object_list(db: Any, package: _App, ref: UsesRef,
     else:
         out.page = page
         if names:
-            out.names = await _relation_names(db, package, obj, page.records, viewer)
+            core = _CorePending() if out.core_names else None
+            out.names = await _relation_names(db, package, obj, page.records, viewer, core=core)
+            out.core_pending = core
 
 
 def _aggregate_input(raw: bytes) -> dict[str, Any]:
@@ -2768,6 +2882,9 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         out.too_large = True
         return
     wants = mode in ("direct", "spend", "preview")
+    # REL-R4a: the read of a get or a list collects the CRM ids while the flag
+    # holds the org. Their names are read after the session below closes.
+    out.core_names = _collects_core_names(mode, org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
     reads = mode in ("read", DOOR_OP_MODE) and out.viewer
@@ -2814,11 +2931,27 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 return
             else:
                 await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member))
-                return
-        # B2b-2b: only a door op comes here. The session of the second check
-        # is closed, so the door holds no connection while the app runs.
-        if door is not None:
-            await _run_door_op(request, door, raw, out)
+        # B2b-2b: a door op comes here. REL-R4a: a get or a list comes here
+        # too. The session of the second check is closed, so the door holds no
+        # connection while the app runs or while the CRM reads the names.
+        await _after_session(request, user, door, raw, out)
+
+
+def _collects_core_names(mode: str, org: str) -> bool:
+    """REL-R4a. True when a call of *mode* collects the CRM ids of its page:
+    a read, while ``STUDIO_CORE_NAMES_ORGS`` holds the org."""
+    return mode == "read" and flags.core_names_allowed(org)
+
+
+async def _after_session(request: Request, user: UserContext, door: DoorOp | None,
+                         raw: bytes, out: _Outcome) -> None:
+    """What the door runs after the session of the second check closes, so it
+    holds no pool connection meanwhile: the door op of B2b-2b, or the CRM names
+    of a get or a list (REL-R4a, :func:`_core_names`)."""
+    if door is not None:
+        await _run_door_op(request, door, raw, out)
+    elif out.core_pending is not None:
+        await _core_names(user, out)
 
 
 def _is_direct(request: Request, user: UserContext) -> bool:

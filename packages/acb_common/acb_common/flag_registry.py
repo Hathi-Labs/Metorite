@@ -1634,6 +1634,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
 
+    # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
+    # the Studio action door names a relation to a CRM record (`crm.lead`,
+    # `crm.contact`, `crm.company`, `crm.deal`, and the alias `crm.account`).
+    # The door reads the title through the open reader of the CRM, as the
+    # caller, after its own session closes. `*` opens every org. Empty opens
+    # none, and the answer of the door is the same as before REL-R4a. Reader:
+    # `gateway.routes.studio.flags.core_names_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/REL-R4a.md.
+    studio_core_names_orgs: str = ""
+
     # STU-B2b-2b: STUDIO_DOOR_OPS_ORGS lists the org ids where the Studio
     # action door runs a class A door op (`<app>.<op>`) of another app, as the
     # caller. `*` opens every org. Empty opens none. Reader:

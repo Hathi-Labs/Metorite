@@ -49,6 +49,13 @@ the history read, the repair route and the approve route, and the two chat
 tools of the pack ``studio-repair``. With it empty, each route answers 404.
 The flag alone does not offer the tools: the owner pack list must name the pack too.
 
+``STUDIO_CORE_NAMES_ORGS`` (REL-R4a) has the same grammar and the same
+default. It opens the CRM names of a relation in the action door: a relation
+to ``crm.lead``, ``crm.contact``, ``crm.company`` or ``crm.deal`` gets the
+title that the open reader of the CRM gives the caller.
+:func:`core_names_allowed` is its one reader, and it also needs
+``STUDIO_ORGS``.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -178,6 +185,18 @@ def skill_tests_cap() -> Decimal | None:
     if not value.is_finite() or value <= 0 or value > MAX_SKILL_TESTS_CAP:
         return None
     return value
+
+
+def core_names_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CORE_NAMES_ORGS`` holds the org, or holds ``*``, and
+    :func:`studio_allowed` holds it too (REL-R4a). Default OFF. The one reader
+    of the setting. With it on, the action door names a relation to a CRM
+    record through the open reader of the CRM. The org comes from the session,
+    never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_core_names_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
 
 
 def search_allowed(organization_id: str | None) -> bool:

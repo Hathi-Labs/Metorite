@@ -44,6 +44,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -88,8 +89,26 @@ HOT_TYPES: tuple[str, ...] = (
 
 #: A field key and an object name: lower-case, a letter first, at most 48.
 NAME_PATTERN = r"[a-z][a-z0-9_]{0,47}"
-#: A relation to an object of another app: ``<app>.<object>``.
+#: A relation to an object of another app: ``<app>.<object>``. Since REL-R4a only
+#: a target of :data:`CORE_RELATION_TARGETS` (or an alias) of this shape passes.
 RELATION_TO_PATTERN = rf"{APP_ID_PATTERN}\.{NAME_PATTERN}"
+
+#: REL-R4a (``ai_studio.md`` §3.1, owner answer of 2026-11-15 on task 3385). The
+#: four CRM core targets. They equal the CRM kinds of
+#: ``studio_manifest.HOST_RECORD_KINDS``. That module imports this one, so the
+#: list cannot be built from it here, and
+#: ``test_studio_core_names.py::test_the_crm_targets_equal_the_crm_host_kinds`` holds the
+#: two equal.
+CORE_CRM_TARGETS: tuple[str, ...] = ("crm.lead", "crm.contact", "crm.company", "crm.deal")
+#: The bare core names. They keep the spelling of the owner. A bare name that
+#: matches a declared object of the same app means that object (see :func:`core_kind_of`).
+CORE_BARE_TARGETS: tuple[str, ...] = ("task", "project", "person")
+#: The closed list of the core targets of a relation. A2 refuses every other
+#: dotted target.
+CORE_RELATION_TARGETS: tuple[str, ...] = (*CORE_CRM_TARGETS, *CORE_BARE_TARGETS)
+#: A read-time alias of a core target. No migration changes a stored ``to`` (R6),
+#: so an old draft that holds ``crm.account`` saves, publishes and reads as a company.
+CORE_TARGET_ALIASES: Mapping[str, str] = MappingProxyType({"crm.account": "crm.company"})
 
 # --- the caps ---------------------------------------------------------------
 
@@ -391,8 +410,28 @@ def _check_to(kind: str, to: Any, objects: Collection[str] | None,
         out.append(SpecProblem("to", "A relation target is text."))
         return
     bare = _NAME_RE.fullmatch(to) is not None and (objects is None or to in objects)
-    if not bare and not _RELATION_TO_RE.fullmatch(to):
-        out.append(SpecProblem("to", "Not a declared object or an <app>.<object> target.", to))
+    if bare or core_kind_of(to) is not None:
+        return
+    # REL-R4a: the list of core targets is closed. Each other dotted target is refused.
+    out.append(SpecProblem(
+        "to", f"Not a declared object or a core target ({', '.join(CORE_RELATION_TARGETS)}).", to))
+
+
+def core_kind_of(to: Any, objects: Collection[str] | None = None) -> str | None:
+    """REL-R4a. The core target that the relation target *to* names, or None.
+
+    An alias gives its target, so ``crm.account`` gives ``crm.company``. A bare
+    name of :data:`CORE_BARE_TARGETS` that is in *objects* (the declared objects of
+    the same app) means that object, so it gives None. Else it is the core target.
+    Each other value gives None. Pure: it reads no store."""
+    if not isinstance(to, str):
+        return None
+    target = CORE_TARGET_ALIASES.get(to, to)
+    if target not in CORE_RELATION_TARGETS:
+        return None
+    if target in CORE_BARE_TARGETS and objects is not None and target in objects:
+        return None
+    return target
 
 
 def _int(v: Any) -> bool:
@@ -646,7 +685,9 @@ def validate_field_spec(spec: Mapping[str, Any], *,
     """Every problem of one field spec. An empty list means the spec is valid.
 
     *objects* is the set of object names that a bare ``to`` may name. With
-    None, a bare name passes on its shape alone.
+    None, a bare name passes on its shape alone. A core target of
+    :data:`CORE_RELATION_TARGETS` and an alias of :data:`CORE_TARGET_ALIASES`
+    always pass, and each other dotted ``to`` is refused (REL-R4a).
     """
     out: list[SpecProblem] = []
     if not isinstance(spec, Mapping):

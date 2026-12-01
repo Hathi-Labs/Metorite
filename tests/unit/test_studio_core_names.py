@@ -1,0 +1,526 @@
+"""WS-STU REL-R4a: the closed list of core targets, and the CRM names of the door, with no database.
+
+Spec: ``project-docs/specs/ai_studio_rows/REL-R4a.md`` and ``ai_studio.md`` §3.1.
+Code: ``studio_fields.CORE_RELATION_TARGETS``, ``CORE_TARGET_ALIASES`` and
+``core_kind_of`` (the rule and A2), ``routes/studio/flags.core_names_allowed``
+(the flag), and ``invoke._relation_names`` and ``invoke._core_names`` (the door).
+The real database half is ``test_studio_core_names_r8.py``.
+
+**The mutations (R7).** Each was run on 2026-12-01, and each turned a test red.
+
+* M1. ``_check_to``: take each ``<app>.<object>`` again. ``test_a2_refuses_a_dotted_target_outside_the_list`` goes red.
+* M2. ``core_kind_of``: drop the alias. ``test_crm_account_reads_as_a_company`` and the alias case of the A2 test go red.
+* M3. ``core_kind_of``: drop the check of a declared object. ``test_a_bare_core_name_that_is_a_declared_object_means_that_object`` goes red.
+* M4. ``_relation_names``: count the CRM ids outside the cap. ``test_the_core_ids_and_the_same_app_ids_share_one_cap`` goes red.
+* M5. ``_core_names``: skip the check of ``user.sandbox``. ``test_a_sandbox_caller_runs_no_read`` goes red.
+* M6. ``_core_names``: catch ``Exception``. ``test_a_cancel_and_a_programming_error_are_not_swallowed`` goes red.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import inspect
+import json
+import time
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from acb_auth import UserContext, UserRole, build_access
+from acb_auth.roles import AgentScope, SandboxScope
+from acb_common import get_settings, studio_manifest
+from acb_common import studio_fields as sf
+from acb_common.studio_access import Viewer
+from fastapi import HTTPException
+from gateway.package_host import field_values as fv
+from gateway.package_host import viewer as package_viewer
+from gateway.retrieval import sources
+from gateway.routes.studio import flags, invoke
+from gateway.studio import objects_store as store
+from sqlalchemy.exc import DBAPIError, ProgrammingError
+
+OID = "00000000-0000-0000-0000-00000000000a"
+PID = "00000000-0000-0000-0000-00000000000b"
+ORG = "00000000-0000-0000-0000-0000000000f1"
+C1 = "00000000-0000-0000-0000-0000000000c1"
+C2 = "00000000-0000-0000-0000-0000000000c2"
+T1 = "00000000-0000-0000-0000-0000000000d1"
+SEVEN = ("crm.lead", "crm.contact", "crm.company", "crm.deal", "task", "project", "person")
+
+
+def _fields(raw: list[dict[str, Any]]) -> list[sf.FieldSpec]:
+    return [sf.parse_field_spec(f) for f in raw]
+
+
+# ── The closed list and the spelling rule (ai_studio.md §3.1) ───────────────
+
+
+def test_the_list_holds_exactly_the_seven_targets_and_one_alias() -> None:
+    assert sf.CORE_RELATION_TARGETS == SEVEN
+    assert dict(sf.CORE_TARGET_ALIASES) == {"crm.account": "crm.company"}
+
+
+def test_the_crm_targets_equal_the_crm_host_kinds() -> None:
+    """The four CRM entries are not a second free-standing list: they equal
+    the CRM kinds of the host record kinds, in both copies."""
+    for kinds in (studio_manifest.HOST_RECORD_KINDS, fv.HOST_RECORD_KINDS):
+        assert set(sf.CORE_CRM_TARGETS) == {k for k in kinds if k.startswith("crm.")}
+
+
+def test_each_crm_target_is_a_ref_kind_of_the_crm_source() -> None:
+    assert {t.partition(".")[2] for t in sf.CORE_CRM_TARGETS} == set(sources.CRM_REF_KINDS)
+
+
+def test_crm_account_reads_as_a_company() -> None:
+    assert sf.core_kind_of("crm.account") == "crm.company"
+    assert sf.core_kind_of("crm.company") == "crm.company"
+
+
+@pytest.mark.parametrize("to", ["crm.widget", "projects.foo", "crm.accounts", "Task", "x.order",
+                                "crm.account\n", "", None, 3, ["task"]])
+def test_core_kind_of_gives_none_outside_the_list(to: Any) -> None:
+    assert sf.core_kind_of(to) is None
+
+
+def test_a_bare_core_name_that_is_a_declared_object_means_that_object() -> None:
+    for name in ("task", "project", "person"):
+        assert sf.core_kind_of(name) == name
+        assert sf.core_kind_of(name, {"visit"}) == name
+        assert sf.core_kind_of(name, {name, "visit"}) is None
+
+
+@pytest.mark.parametrize("to", ["crm.widget", "projects.foo", "hr.employee", "crm.accounts"])
+def test_a2_refuses_a_dotted_target_outside_the_list(to: str) -> None:
+    problems = sf.validate_field_spec({"key": "link", "type": "relation", "to": to},
+                                      objects={"visit"})
+    assert [p.path for p in problems] == ["to"]
+    assert "core target" in problems[0].message and problems[0].got == to
+    with pytest.raises(sf.FieldError):
+        sf.parse_field_spec({"key": "link", "type": "relation", "to": to})
+
+
+@pytest.mark.parametrize("to", [*SEVEN, "crm.account"])
+def test_a2_takes_the_seven_targets_and_the_alias(to: str) -> None:
+    assert sf.validate_field_spec({"key": "link", "type": "relation", "to": to},
+                                  objects={"visit"}) == []
+
+
+def test_a_bare_name_that_is_no_core_name_still_needs_a_declared_object() -> None:
+    assert sf.validate_field_spec({"key": "link", "type": "relation", "to": "visit"},
+                                  objects={"visit"}) == []
+    problems = sf.validate_field_spec({"key": "link", "type": "relation", "to": "site"},
+                                      objects={"visit"})
+    assert [p.path for p in problems] == ["to"]
+
+
+def test_a_stored_field_with_an_old_dotted_target_still_reads() -> None:
+    """``stored_field`` runs no authoring check, so an object stored before
+    REL-R4a reads and writes as before."""
+    f = sf.stored_field("link", "relation", {"to": "hr.employee"}, False)
+    assert f.to == "hr.employee"
+    assert sf.check_value(f, {"id": C1}) == {"id": C1}
+
+
+def _draft(to: str) -> dict[str, Any]:
+    return {"studio": 1, "id": "visits", "name": "Visits", "purpose": "Visits.",
+            "objects": [{"name": "visit", "fields": [
+                {"key": "title", "type": "text"},
+                {"key": "customer", "type": "relation", "to": to}]}],
+            "actions": [{"id": "find", "uses": "object:visit.list"}]}
+
+
+def test_an_old_draft_that_holds_crm_account_saves_and_publishes() -> None:
+    """A save runs ``packages_store.check_manifest``, and a publish runs it and
+    ``validate_manifest`` with a catalog (A4). Both take the alias, and both
+    refuse a target outside the list. ``test_studio_core_names_r8.py`` saves and
+    publishes such a draft on a real database."""
+    from gateway.studio import packages_store
+
+    assert json.loads(packages_store.check_manifest(_draft("crm.account")))["id"] == "visits"
+    assert studio_manifest.validate_manifest(_draft("crm.account"), catalog={}) == []
+    for bad in ("crm.widget", "projects.foo"):
+        errors = studio_manifest.validate_manifest(_draft(bad), catalog={})
+        assert [e.path for e in errors] == ["$.objects[0].fields[1].to"], bad
+        with pytest.raises(packages_store.PackageStoreError):
+            packages_store.check_manifest(_draft(bad))
+
+
+def test_the_field_visits_template_names_a_company() -> None:
+    from acb_common import studio_templates
+
+    doc = studio_templates.get_template("field-visits")
+    assert doc is not None
+    (customer,) = [f for f in doc["objects"][0]["fields"] if f["key"] == "customer"]
+    assert customer["to"] == "crm.company"
+
+
+# ── The flag ────────────────────────────────────────────────────────────────
+
+
+def test_the_flag_needs_studio_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "studio_orgs", "", raising=False)
+    monkeypatch.setattr(settings, "studio_core_names_orgs", "*", raising=False)
+    assert not flags.core_names_allowed(ORG)
+    monkeypatch.setattr(settings, "studio_orgs", ORG, raising=False)
+    assert flags.core_names_allowed(ORG)
+    assert not flags.core_names_allowed(None)
+    monkeypatch.setattr(settings, "studio_core_names_orgs", "", raising=False)
+    assert not flags.core_names_allowed(ORG)
+
+
+def test_the_flag_is_empty_by_default() -> None:
+    from acb_common.flag_registry import FlagRegistry
+
+    assert FlagRegistry.model_fields["studio_core_names_orgs"].default == ""
+
+
+# ── The door helper ``invoke._relation_names``, with the store stubbed ──────
+
+_TASK_FIELDS = [{"key": "title", "type": "text"},
+                {"key": "team", "type": "relation", "to": "team"},
+                {"key": "company", "type": "relation", "to": "crm.company"},
+                {"key": "buyer", "type": "relation", "to": "crm.account"},
+                {"key": "deal", "type": "relation", "to": "crm.deal"},
+                {"key": "owner", "type": "relation", "to": "person"}]
+_READS_TEAM = {"actions": [{"id": "see", "uses": "object:team.get"}]}
+
+
+class _Db:
+    @contextlib.asynccontextmanager
+    async def begin_nested(self) -> Any:
+        yield self
+
+
+def _obj(name: str, raw: list[dict[str, Any]]) -> Any:
+    return store.StudioObject(id=OID, package_id=PID, name=name, label=None, created_by="",
+                              created_at=None, updated_at=None,  # type: ignore[arg-type]
+                              fields=tuple(_fields(raw)))
+
+
+def _rec(data: dict[str, Any]) -> Any:
+    return store.Record(id=OID, object_id=OID, data=data, created_by="", updated_by="",
+                        created_at=None, updated_at=None)  # type: ignore[arg-type]
+
+
+def _stub_store(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str]]]:
+    calls: list[tuple[str, list[str]]] = []
+
+    async def by_name(db: Any, name: str, *, package_id: str) -> Any:
+        return dataclasses.replace(_obj(name, [{"key": "name", "type": "text"}]), id=name)
+
+    async def read(db: Any, object_id: str, ids: Any, **kw: Any) -> dict[str, str | None]:
+        calls.append((object_id, list(ids)))
+        return dict.fromkeys(ids, f"{object_id} title")
+
+    monkeypatch.setattr(store, "get_object_by_name", by_name)
+    monkeypatch.setattr(store, "record_titles", read)
+    return calls
+
+
+def _names(package: Any, records: list[Any], core: Any = None,
+           fields: list[dict[str, Any]] | None = None) -> Any:
+    return asyncio.run(invoke._relation_names(_Db(), package, _obj("task", fields or _TASK_FIELDS),
+                                              records, Viewer("a@x.test"), core=core))
+
+
+def test_flag_off_the_names_are_the_names_of_rel_r1(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_store(monkeypatch)
+    rec = _rec({"team": {"id": T1}, "company": {"id": C1}, "deal": {"id": C2}})
+    got = _names(SimpleNamespace(id=PID, manifest=_READS_TEAM), [rec])
+    assert got == {T1: "team title"}
+    assert calls == [("team", [T1])]
+
+
+def test_flag_on_the_crm_ids_wait_with_none_and_run_no_read_here(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_store(monkeypatch)
+    core = invoke._CorePending()
+    rec = _rec({"team": {"id": T1}, "company": {"id": C1}, "buyer": {"id": C2},
+                "deal": {"id": "not-a-uuid"}, "owner": {"id": "someone"}})
+    before = time.monotonic()
+    got = _names(SimpleNamespace(id=PID, manifest=_READS_TEAM), [rec], core=core)
+    assert got == {T1: "team title", C1: None, C2: None, "not-a-uuid": None}
+    # crm.account reads as a company. A person target gets no entry in this slice.
+    assert core.cells == [("company", C1), ("company", C2), ("deal", "not-a-uuid")]
+    assert calls == [("team", [T1])]
+    assert before + invoke.RELATION_NAMES_BUDGET_S - 1 < core.deadline
+
+
+def test_flag_on_with_only_core_fields_names_is_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_store(monkeypatch)
+    fields = [{"key": "title", "type": "text"}, {"key": "company", "type": "relation",
+                                                  "to": "crm.company"}]
+    core = invoke._CorePending()
+    got = _names(SimpleNamespace(id=PID, manifest={}), [_rec({"company": {"id": C1}})],
+                 core=core, fields=fields)
+    assert got == {C1: None} and core.cells == [("company", C1)]
+    # Flag off: no relation of the same app, so no names key at all, as before.
+    assert _names(SimpleNamespace(id=PID, manifest={}), [_rec({"company": {"id": C1}})],
+                  fields=fields) is None
+
+
+def test_a_bare_core_name_that_is_a_declared_object_keeps_its_rel_r1_read(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_store(monkeypatch)
+    fields = [{"key": "title", "type": "text"}, {"key": "owner", "type": "relation",
+                                                  "to": "person"}]
+    rec = _rec({"owner": {"id": T1}})
+    declared = {"objects": [{"name": "person", "fields": []}],
+                "actions": [{"id": "see", "uses": "object:person.get"}]}
+    got = _names(SimpleNamespace(id=PID, manifest=declared), [rec], fields=fields,
+                 core=invoke._CorePending())
+    assert got == {T1: "person title"} and calls == [("person", [T1])]
+    # The same field in an app with no object `person` is the core target: no entry.
+    calls.clear()
+    plain = {"actions": [{"id": "see", "uses": "object:person.get"}]}
+    assert _names(SimpleNamespace(id=PID, manifest=plain), [rec], fields=fields) is None
+    assert calls == []
+
+
+def test_the_core_ids_and_the_same_app_ids_share_one_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_store(monkeypatch)
+    teams = [f"00000000-0000-0000-0000-{i:012d}" for i in range(150)]
+    firms = [f"00000000-0000-0000-0001-{i:012d}" for i in range(150)]
+    records = [_rec({"team": {"id": t}, "company": {"id": c}})
+               for t, c in zip(teams, firms, strict=True)]
+    core = invoke._CorePending()
+    got = _names(SimpleNamespace(id=PID, manifest=_READS_TEAM), records, core=core)
+    assert len(got) == 300
+    assert calls == [("team", teams[:100])]
+    assert core.cells == [("company", c) for c in firms[:100]]
+    assert all(got[i] is None for i in [*teams[100:], *firms])
+
+
+def test_a_viewer_reads_to_from_the_installed_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_store(monkeypatch)
+    task = {"name": "task", "fields": [f for f in _TASK_FIELDS if f["key"] != "deal"]}
+    app = package_viewer.InstalledApp(id=PID, version=1, manifest={"objects": [task]})
+    core = invoke._CorePending()
+    rec = app.project_record("task", _rec({"company": {"id": C1}, "deal": {"id": C2}}))
+    got = _names(app, [rec], core=core)
+    # The installed version declares no `deal`, so its id is neither read nor named.
+    assert got == {C1: None} and core.cells == [("company", C1)]
+
+
+def test_a_run_with_no_viewer_collects_no_core_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def by_name(db: Any, name: str, *, package_id: str) -> Any:
+        return _obj(name, _TASK_FIELDS)
+
+    async def get_record(db: Any, oid: str, rid: str, **kw: Any) -> Any:
+        return _rec({"company": {"id": C1}})
+
+    monkeypatch.setattr(store, "get_object_by_name", by_name)
+    monkeypatch.setattr(store, "get_record", get_record)
+    out = invoke._Outcome(action="peek", core_names=True)
+    ref = invoke.parse_uses("object:task.get")
+    raw = json.dumps({"id": C1}).encode("utf-8")
+    asyncio.run(invoke._run_object_get(_Db(), SimpleNamespace(id=PID, manifest={}), ref, raw, out,
+                                       Viewer("a@x.test"), names=False))
+    assert out.names is None and out.core_pending is None
+
+
+# ── The core read ``invoke._core_names``, with the CRM reader stubbed ───────
+
+
+def _user(*perms: str, **kw: Any) -> UserContext:
+    return UserContext(email="m@x.test", role=UserRole.EMPLOYEE, organization_id=ORG,
+                       access=build_access(list(perms)), **kw)
+
+
+def _out(cells: list[tuple[str, str]], left: float = 5.0) -> Any:
+    names = dict.fromkeys(rid for _, rid in cells)
+    return invoke._Outcome(action="find", names=names, core_pending=invoke._CorePending(
+        cells=list(cells), deadline=time.monotonic() + left))
+
+
+def _hit(kind: str, rid: str, title: str) -> Any:
+    return sources.Hit(app="crm", kind=kind, id=rid, title=title, hint="", href="")
+
+
+def _stub_crm(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[Any, list[str]]]:
+    calls: list[tuple[Any, list[str]]] = []
+
+    async def open_refs(self: Any, user: Any, refs: list[str]) -> Any:
+        calls.append((user, list(refs)))
+        return await answer(refs) if inspect.iscoroutinefunction(answer) else answer(refs)
+
+    monkeypatch.setattr(sources.Source, "open_refs", open_refs)
+    return calls
+
+
+def test_the_crm_titles_fill_names_in_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    upper, bare = C1.upper(), C2.replace("-", "")
+    calls = _stub_crm(monkeypatch, lambda refs: [_hit("company", C1, "Bitnib"),
+                                                 _hit("deal", C2, "Neuropeak order")])
+    out = _out([("company", upper), ("deal", bare), ("lead", "no-uuid"), ("company", C1)])
+    user = _user("feature:crm")
+    asyncio.run(invoke._core_names(user, out))
+    assert out.names == {upper: "Bitnib", bare: "Neuropeak order", "no-uuid": None,
+                         C1: "Bitnib"}
+    # One call, as the caller, with the canonical refs and no id that is no UUID.
+    assert calls == [(user, [f"company:{C1}", f"deal:{C2}"])]
+    assert out.core_pending is None
+
+
+def test_an_id_with_no_hit_keeps_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_crm(monkeypatch, lambda refs: [])
+    out = _out([("company", C1)])
+    asyncio.run(invoke._core_names(_user("feature:crm"), out))
+    assert out.names == {C1: None}
+
+
+def test_only_ids_that_are_no_uuid_run_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_crm(monkeypatch, lambda refs: [])
+    out = _out([("company", "x"), ("deal", "")])
+    asyncio.run(invoke._core_names(_user("feature:crm"), out))
+    assert out.names == {"x": None, "": None} and calls == []
+
+
+def test_a_sandbox_caller_runs_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_crm(monkeypatch, lambda refs: [_hit("company", C1, "Bitnib")])
+    sandbox = SandboxScope(run_id="r", thread_id="t", phase="run")
+    out = _out([("company", C1)])
+    asyncio.run(invoke._core_names(_user("feature:crm", sandbox=sandbox), out))
+    assert out.names == {C1: None} and calls == []
+
+
+def test_a_spent_budget_runs_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_crm(monkeypatch, lambda refs: [_hit("company", C1, "Bitnib")])
+    out = _out([("company", C1)], left=-1.0)
+    asyncio.run(invoke._core_names(_user("feature:crm"), out))
+    assert out.names == {C1: None} and calls == []
+
+
+def test_a_slow_crm_read_stops_at_the_budget_and_gives_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow(refs: list[str]) -> Any:
+        await asyncio.sleep(5)
+        return [_hit("company", C1, "late")]
+
+    _stub_crm(monkeypatch, slow)
+    out = _out([("company", C1)], left=0.05)
+    started = time.monotonic()
+    asyncio.run(invoke._core_names(_user("feature:crm"), out))
+    assert out.names == {C1: None} and time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("failure", [
+    HTTPException(status_code=403, detail="no"),
+    DBAPIError("SELECT", {}, Exception("connection lost")),
+    TimeoutError(),
+], ids=["http", "dbapi", "timeout"])
+def test_a_failed_crm_read_gives_none(monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
+    def fail(refs: list[str]) -> Any:
+        raise failure
+
+    _stub_crm(monkeypatch, fail)
+    out = _out([("company", C1)])
+    asyncio.run(invoke._core_names(_user("feature:crm"), out))
+    assert out.names == {C1: None}
+
+
+@pytest.mark.parametrize("failure", [
+    ProgrammingError("SELECT", {}, Exception("syntax error")),
+    TypeError("a fault of the code"),
+    asyncio.CancelledError(),
+], ids=["programming", "type", "cancel"])
+def test_a_cancel_and_a_programming_error_are_not_swallowed(
+        monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> None:
+    def fail(refs: list[str]) -> Any:
+        raise failure
+
+    _stub_crm(monkeypatch, fail)
+    with pytest.raises(type(failure)):
+        asyncio.run(invoke._core_names(_user("feature:crm"), _out([("company", C1)])))
+
+
+# ── The real open reader of the CRM: each gate refuses before any record read ──
+
+
+def _no_record_read(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The CRM reads that ran. Each gate below must stop before them."""
+    from gateway.routes.crm import records
+
+    ran: list[Any] = []
+
+    async def open_records(user: Any, ids: Any) -> Any:
+        ran.append(ids)
+        return [("company", {"id": C1, "name": "Bitnib"})]
+
+    monkeypatch.setattr(records, "open_records", open_records)
+    return ran
+
+
+def _crm_on(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
+    from gateway.routes.crm import flags as crm_flags
+
+    monkeypatch.setattr(crm_flags, "crm_org_allowed", lambda org: on)
+
+
+def test_the_real_reader_names_a_record_for_a_member_with_the_crm(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    ran = _no_record_read(monkeypatch)
+    _crm_on(monkeypatch)
+    out = _out([("company", C1)])
+    asyncio.run(invoke._core_names(_user("feature:crm", "admin:access:manage"), out))
+    assert out.names == {C1: "Bitnib"} and len(ran) == 1
+
+
+@pytest.mark.parametrize("case", ["no_feature", "kill_switch", "groups", "agent"])
+def test_each_crm_gate_gives_none_and_runs_no_record_read(
+        monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from gateway.routes.crm import access
+
+    ran = _no_record_read(monkeypatch)
+    _crm_on(monkeypatch, on=case != "kill_switch")
+    user = _user("feature:crm", "admin:access:manage")
+    if case == "no_feature":
+        user = _user("feature:studio")
+    elif case == "groups":
+        user = _user("feature:crm")
+
+        async def refuse(u: Any) -> None:
+            raise HTTPException(status_code=403, detail="Forbidden")
+
+        monkeypatch.setattr(access, "require_crm_access", refuse)
+    elif case == "agent":
+        # An outside MCP agent whose scopes do not open the CRM.
+        user = dataclasses.replace(user, agent=AgentScope(connection_id="c1",
+                                                          scopes=("projects:read",)))
+    out = _out([("company", C1)])
+    asyncio.run(invoke._core_names(user, out))
+    assert out.names == {C1: None} and ran == []
+
+
+# ── The place of the read in the door (source fences) ───────────────────────
+
+
+def test_the_door_reads_the_core_names_after_its_session_closes() -> None:
+    """``_core_names`` has one call, in ``_after_session``, and
+    ``_run_executor`` calls that after the block of the session. So the door
+    never holds two pool connections."""
+    src = inspect.getsource(invoke)
+    assert src.count("await _core_names(") == 1
+    assert "await _core_names(user, out)" in inspect.getsource(invoke._after_session)
+    lines = inspect.getsource(invoke._run_executor).splitlines()
+    (session,) = [i for i, ln in enumerate(lines) if "async with _tenant_session() as db:" in ln]
+    (after,) = [i for i, ln in enumerate(lines) if "await _after_session(" in ln]
+
+    def indent(i: int) -> int:
+        return len(lines[i]) - len(lines[i].lstrip())
+
+    # The call sits at the indent of the `async with`, after it: outside its block.
+    assert session < after and indent(after) == indent(session)
+    assert "_collects_core_names(mode, org)" in "\n".join(lines)
+    assert "core_names_allowed(org)" in inspect.getsource(invoke._collects_core_names)
+
+
+def test_no_write_path_reads_the_crm() -> None:
+    """A write of a core id that the writer cannot read behaves as a write of
+    a missing id: no write path asks the CRM whether the id exists."""
+    for fn in (invoke._run_object_write, invoke._do_object_write, invoke._run_spend,
+               invoke._run_ask, invoke._run_preview_write):
+        assert "open_refs" not in inspect.getsource(fn) and "_core_names" not in inspect.getsource(fn)
+    assert "retrieval" not in inspect.getsource(store)
