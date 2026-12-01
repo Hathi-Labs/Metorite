@@ -28,8 +28,20 @@ Fences (R7):
 * ``notes-dispatch-once-tabs`` (C1): two concurrent clicks send once.
 * ``notes-dispatch-once-approve-all`` (C2): approve-all that races a row
   click sends once.
-* ``notes-dispatch-retry-after-failed-send`` (C3): a send that raised
-  releases the claim, and the next click sends once.
+* ``notes-dispatch-send-raise-is-unsure`` (C3, review round 1): a send
+  call that raised (``ProviderDidNotAnswer``, a timeout, an unknown error)
+  can have sent, as HRD-20 says. The row keeps the claim and says
+  ``UNSURE_EMAIL``, and no click sends again. RED on afc813713, which
+  released the claim and sent again.
+* ``notes-dispatch-retry-before-provider`` (C3b): a failure before the
+  provider call (no mailbox) releases the claim, and the next click sends.
+* ``notes-reject-live-claim`` (J1-J4, review round 1): reject on a live
+  claim answers 409 and the item ends ``created``. Reject closes an UNSURE
+  claim, and no click sends after it. Reject on a sent email answers 409. A
+  late result write never puts ``created`` over the member's reject.
+* ``notes-dispatch-look-alike`` (L1-L3, review round 1): ``straße`` and the
+  Kelvin sign do not match a stored ASCII address, so the click drafts. An
+  ASCII case change matches, and the send goes to the STORED address.
 * ``notes-dispatch-no-resend-after-failed-mark`` (C4): the result write
   fails after a send. The row keeps the claim and says ``UNSURE_EMAIL``. No
   click, approve-all or auto_dispatch sends again.
@@ -92,12 +104,15 @@ class _Mailbox:
         self.sent: list[dict[str, Any]] = []
         self.drafts: list[dict[str, Any]] = []
         self.fail_sends = 0
+        self.fail_with: Exception = RuntimeError("provider refused the send")
+        self.calls = 0
 
     async def send_message(self, **kw: Any) -> str:
+        self.calls += 1
         await asyncio.sleep(0.05)
         if self.fail_sends:
             self.fail_sends -= 1
-            raise RuntimeError("provider refused the send")
+            raise self.fail_with
         self.sent.append(kw)
         return f"msg-{len(self.sent)}"
 
@@ -107,7 +122,8 @@ class _Mailbox:
 
 
 def _seed(admin, org: str, owner: str, *, email_to: str = "Dev",
-          items: int = 1) -> dict[str, Any]:
+          items: int = 1, attendees: list | None = None,
+          mailbox: bool = True) -> dict[str, Any]:
     mid = str(uuid.uuid4())
     aids = [str(uuid.uuid4()) for _ in range(items)]
     with admin.begin() as c:
@@ -117,7 +133,8 @@ def _seed(admin, org: str, owner: str, *, email_to: str = "Dev",
             "CAST(:o AS uuid), 'meet', now(), 'Pricing', 'ready', :own, "
             "CAST(:att AS jsonb))"),
             {"m": mid, "o": org, "own": owner,
-             "att": json.dumps([{"name": "Dev", "email": ATTENDEE}])})
+             "att": json.dumps(attendees if attendees is not None
+                               else [{"name": "Dev", "email": ATTENDEE}])})
         for n, aid in enumerate(aids):
             c.execute(text(
                 "INSERT INTO action_item (id, meeting_id, organization_id, "
@@ -126,15 +143,20 @@ def _seed(admin, org: str, owner: str, *, email_to: str = "Dev",
                 "'draft', 'email', CAST(:p AS jsonb))"),
                 {"a": aid, "m": mid, "o": org, "d": f"Send Dev the list {n}",
                  "p": json.dumps({"email_to": email_to})})
-        account = str(c.execute(text(
+    account = _seed_mailbox(admin, org, owner) if mailbox else None
+    return {"meeting": mid, "action": aids[0], "actions": aids,
+            "account": account}
+
+
+def _seed_mailbox(admin, org: str, owner: str) -> str:
+    with admin.begin() as c:
+        return str(c.execute(text(
             "INSERT INTO email_accounts (user_id, provider, email_address, "
             "credentials_encrypted, is_default, organization_id) VALUES "
             "(:u, 'microsoft', :e, 'blob-r8', true, CAST(:o AS uuid)) "
             "RETURNING id"),
             {"u": owner, "e": f"box-{uuid.uuid4().hex[:8]}@t4778o.test",
              "o": org}).scalar_one())
-    return {"meeting": mid, "action": aids[0], "actions": aids,
-            "account": account}
 
 
 def _row(admin, aid: str) -> Any:
@@ -282,28 +304,154 @@ async def test_c2_approve_all_racing_a_click_sends_once(promoted, rig):  # noqa:
         _drop(p.admin_engine, owner, ids["meeting"])
 
 
-# ── C3: a failed send can be retried ─────────────────────────────────────────
+# ── C3: a raise of the send call is UNSURE ───────────────────────────────────
 
 
-async def test_c3_a_failed_send_releases_the_claim(promoted, rig):  # noqa: F811
+def _did_not_answer() -> Exception:
+    from email_ingestion.providers.base import ProviderDidNotAnswer
+
+    return ProviderDidNotAnswer("microsoft", "send")
+
+
+@pytest.mark.parametrize("fail", [
+    _did_not_answer, lambda: TimeoutError("read timed out"),
+    lambda: RuntimeError("provider refused the send"),
+], ids=["did-not-answer", "timeout", "unknown"])
+async def test_c3_a_raise_of_the_send_call_never_sends_again(
+    promoted, rig, fail,  # noqa: F811
+):
+    p, owner = promoted, _owner()
+    ids = _seed(p.admin_engine, p.org_b, owner)
+    user = _user(owner, p.org_b)
+    rig["box"].fail_sends = 1
+    rig["box"].fail_with = fail()
+    try:
+        async with _as_app_role(p, p.org_b):
+            first = await dispatch.dispatch_action(ids["action"], user=user)
+            assert first.dispatch_ref is None
+            assert first.dispatch_error == dispatch.UNSURE_EMAIL
+            row = _row(p.admin_engine, ids["action"])
+            assert row.status == "draft" and actions.is_claim(row.dispatch_ref)
+            assert row.dispatch_error == dispatch.UNSURE_EMAIL
+            again = await dispatch.dispatch_action(ids["action"], user=user)
+            bulk = await actions.approve_all(
+                ids["meeting"], actions.BulkApproveRequest(min_confidence=0.0),
+                user=user)
+        assert again.dispatch_error == dispatch.UNSURE_EMAIL
+        assert bulk.created == []
+        assert rig["box"].calls == 1, "a send that raised was tried again"
+    finally:
+        _drop(p.admin_engine, owner, ids["meeting"])
+
+
+async def test_c3b_a_failure_before_the_provider_releases_the_claim(
+    promoted, rig,  # noqa: F811
+):
+    p, owner = promoted, _owner()
+    ids = _seed(p.admin_engine, p.org_b, owner, mailbox=False)
+    user = _user(owner, p.org_b)
+    try:
+        async with _as_app_role(p, p.org_b):
+            first = await dispatch.dispatch_action(ids["action"], user=user)
+        assert first.dispatch_error == "No email account connected for this user."
+        row = _row(p.admin_engine, ids["action"])
+        assert (row.status, row.dispatch_ref) == ("draft", None)
+        _seed_mailbox(p.admin_engine, p.org_b, owner)
+        async with _as_app_role(p, p.org_b):
+            again = await dispatch.dispatch_action(ids["action"], user=user)
+        assert again.dispatch_ref == "sent:msg-1" and again.dispatch_error is None
+        assert len(rig["box"].sent) == 1
+    finally:
+        _drop(p.admin_engine, owner, ids["meeting"])
+
+
+# ── J1-J4: reject and a claim ────────────────────────────────────────────────
+
+
+async def test_j1_reject_during_a_send_answers_409(promoted, rig):  # noqa: F811
+    from fastapi import HTTPException
+
+    p, owner = promoted, _owner()
+    ids = _seed(p.admin_engine, p.org_b, owner)
+    user = _user(owner, p.org_b)
+
+    async def _reject_soon():
+        await asyncio.sleep(0.1)  # the click holds its claim now
+        try:
+            await actions.reject_action(ids["action"], user=user)
+        except HTTPException as exc:
+            return exc.status_code
+        return 200
+
+    try:
+        async with _as_app_role(p, p.org_b):
+            res, code = await asyncio.gather(
+                dispatch.dispatch_action(ids["action"], user=user), _reject_soon())
+        assert code == 409, "reject took a row while its mail was sending"
+        assert res.dispatch_ref == "sent:msg-1"
+        row = _row(p.admin_engine, ids["action"])
+        assert (row.status, row.dispatch_ref) == ("created", "sent:msg-1")
+    finally:
+        _drop(p.admin_engine, owner, ids["meeting"])
+
+
+async def test_j2_reject_closes_an_unsure_claim(promoted, rig):  # noqa: F811
     p, owner = promoted, _owner()
     ids = _seed(p.admin_engine, p.org_b, owner)
     user = _user(owner, p.org_b)
     rig["box"].fail_sends = 1
     try:
         async with _as_app_role(p, p.org_b):
-            first = await dispatch.dispatch_action(ids["action"], user=user)
-            assert first.dispatch_ref is None
-            assert "provider refused the send" in (first.dispatch_error or "")
-            row = _row(p.admin_engine, ids["action"])
-            assert (row.status, row.dispatch_ref) == ("draft", None)
-            assert "provider refused the send" in row.dispatch_error
+            await dispatch.dispatch_action(ids["action"], user=user)
+            out = await actions.reject_action(ids["action"], user=user)
             again = await dispatch.dispatch_action(ids["action"], user=user)
-        assert again.dispatch_ref == "sent:msg-1" and again.dispatch_error is None
-        assert len(rig["box"].sent) == 1
+        assert out.status == "rejected"
+        assert again.dispatch_ref is None
+        assert _row(p.admin_engine, ids["action"]).status == "rejected"
+        assert rig["box"].calls == 1
+    finally:
+        _drop(p.admin_engine, owner, ids["meeting"])
+
+
+async def test_j3_reject_refuses_a_sent_email(promoted, rig):  # noqa: F811
+    from fastapi import HTTPException
+
+    p, owner = promoted, _owner()
+    ids = _seed(p.admin_engine, p.org_b, owner)
+    user = _user(owner, p.org_b)
+    try:
+        async with _as_app_role(p, p.org_b):
+            await dispatch.dispatch_action(ids["action"], user=user)
+            with pytest.raises(HTTPException) as exc:
+                await actions.reject_action(ids["action"], user=user)
+        assert exc.value.status_code == 409
+        assert exc.value.detail == actions.REJECT_SENT
+        assert _row(p.admin_engine, ids["action"]).status == "created"
+    finally:
+        _drop(p.admin_engine, owner, ids["meeting"])
+
+
+async def test_j4_a_late_result_write_keeps_the_members_reject(
+    promoted, rig,  # noqa: F811
+):
+    """A dead claim, closed by reject. The old dispatch then wakes up and
+    writes its result. The reject stays."""
+    p, owner = promoted, _owner()
+    ids = _seed(p.admin_engine, p.org_b, owner)
+    user = _user(owner, p.org_b)
+    claim = f"{actions.CLAIM_PREFIX}{uuid.uuid4()}"
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE action_item SET dispatch_ref = :c, "
+            "dispatched_at = now() - interval '1 hour' WHERE id = CAST(:a AS uuid)"),
+            {"c": claim, "a": ids["action"]})
+    try:
+        async with _as_app_role(p, p.org_b):
+            await actions.reject_action(ids["action"], user=user)
+            await dispatch._mark(ids["action"], ref="sent:late", task_id=None,
+                                 error=None, bound=True, claim=claim)
         row = _row(p.admin_engine, ids["action"])
-        assert (row.status, row.dispatch_ref, row.dispatch_error) == (
-            "created", "sent:msg-1", None)
+        assert row.status == "rejected", "the late write put created over a reject"
     finally:
         _drop(p.admin_engine, owner, ids["meeting"])
 
@@ -433,10 +581,50 @@ async def test_r3_the_owners_own_address_and_a_literal_attendee_send(
             b = await dispatch.dispatch_action(
                 theirs["action"], user=_user(f"x{owner}", p.org_b))
         assert a.dispatch_ref == "sent:msg-1" and b.dispatch_ref == "sent:msg-2"
-        assert [s["to"] for s in rig["box"].sent] == [[owner.upper()], [ATTENDEE]]
+        # Review round 1: the send goes to the STORED address, not the text.
+        assert [s["to"] for s in rig["box"].sent] == [[owner], [ATTENDEE]]
     finally:
         _drop(p.admin_engine, owner, mine["meeting"])
         _drop(p.admin_engine, f"x{owner}", theirs["meeting"])
+
+
+# ── L1-L3: a look-alike address ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("stored", "written"), [
+    ("bob@strasse.test", "bob@straße.test"),
+    ("kim@acme.test", "\u212aim@acme.test"),
+], ids=["sharp-s", "kelvin-sign"])
+async def test_l1_a_look_alike_address_only_drafts(
+    promoted, rig, stored, written,  # noqa: F811
+):
+    p, owner = promoted, _owner()
+    ids = _seed(p.admin_engine, p.org_b, owner, email_to=written,
+                attendees=[{"name": "Bob", "email": stored}])
+    try:
+        async with _as_app_role(p, p.org_b):
+            res = await dispatch.dispatch_action(
+                ids["action"], user=_user(owner, p.org_b))
+        assert rig["box"].sent == [], f"a click SENT to the look-alike {written!r}"
+        assert res.dispatch_ref == "draft:draft-1"
+        assert [d["to"] for d in rig["box"].drafts] == [[written]]
+    finally:
+        _drop(p.admin_engine, owner, ids["meeting"])
+
+
+async def test_l2_an_ascii_case_change_sends_to_the_stored_address(
+    promoted, rig,  # noqa: F811
+):
+    p, owner = promoted, _owner()
+    ids = _seed(p.admin_engine, p.org_b, owner, email_to=ATTENDEE.upper())
+    try:
+        async with _as_app_role(p, p.org_b):
+            res = await dispatch.dispatch_action(
+                ids["action"], user=_user(owner, p.org_b))
+        assert res.dispatch_ref == "sent:msg-1"
+        assert [s["to"] for s in rig["box"].sent] == [[ATTENDEE]]
+    finally:
+        _drop(p.admin_engine, owner, ids["meeting"])
 
 
 # ── A1: approve-all ──────────────────────────────────────────────────────────

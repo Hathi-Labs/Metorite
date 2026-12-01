@@ -15272,11 +15272,14 @@ card as after a manual save? This PR keeps it as after a manual save.
    **Narrowed by task 4778 (2026-12-01, owner answer 2e1a8c31).** A member's click sends only
    when the recipient is an attendee of the meeting or the owner's own address. The model writes
    `email_to` from the transcript, so any other literal address gets a mailbox draft, and the
-   member sends it. Each dispatch claims its item in the database before the send, so two tabs, a
-   retry or approve-all send one mail. A send that fails releases the claim, and a retry works.
-   When the send happened and the result write failed, the item keeps its claim and tells the
-   member to check the mailbox. Metorite never sends that item again. Fence:
-   `tests/unit/test_notes_dispatch_once_r8.py`.
+   member sends it. The send goes to the stored address that matched, and the match folds ASCII
+   case only. Each dispatch claims its item in the database before the send, so two tabs, a
+   retry or approve-all send one mail. A failure before the provider call, or a failed draft
+   call, releases the claim, and a retry works. When the send call raises, the mail can have
+   gone (HRD-20). So the item keeps its claim and tells the member to check the mailbox. The
+   same applies when the send happened and the result write failed. Metorite never sends that
+   item again. Reject closes such an item. Reject answers 409 while a send is in progress, and
+   it never closes a sent email. Fence: `tests/unit/test_notes_dispatch_once_r8.py`.
 2. **G2, a missing settings row.** For a Gmail mailbox, a missing `email_assistant_settings` row
    means `auto_run` OFF. Outlook keeps the current read, so a live Outlook mailbox does not stop.
    Check at dispatch whether the rules step of the connect flow (EM-T6d) writes the row. If it does

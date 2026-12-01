@@ -34,11 +34,13 @@ dispatch with no bound tenant (with ``ACB_GRAPH_TENANT_BIND`` on) logs
 outside act: ``_claim`` writes ``claim:<uuid>`` into ``dispatch_ref`` with a
 conditional UPDATE, in a session of its own that commits before the send. A
 second tab, a retry or a racing approve-all finds the claim and acts on
-nothing. A failure before the outside act releases the claim, so a retry
-works. After the outside act, the item never acts again. When the result
-write fails after an email act, the claim stays and ``dispatch_error`` holds
-``UNSURE_EMAIL``: the member checks the mailbox and closes the item with the
-reject button. ``_claim_refusal`` says which case a refused claim is in.
+nothing. A failure before the provider call, or a failed DRAFT call,
+releases the claim, so a retry works. Once the send call starts, the item
+never sends again: a raise of the send call, or a failed result write after
+an email act, keeps the claim, and ``dispatch_error`` holds ``UNSURE_EMAIL``.
+The member checks the mailbox and closes the item with the reject button.
+Reject answers 409 on a live claim. ``_claim_refusal`` says which case a
+refused claim is in.
 
 ``triggered_by`` is not decoration. ``auto_dispatch`` is reached from notes
 generation, notes generation is reached from ``POST /meetings/{id}/summarize``
@@ -73,6 +75,9 @@ from gateway.routes.notes.actions import (
     _load_action,
     is_claim,
 )
+from gateway.routes.notes.actions import (
+    CLAIM_STALE_SECONDS as _CLAIM_STALE_SECONDS,
+)
 from gateway.routes.notes.core import _get_db, _log, _tenant_session, router
 from sqlalchemy import text
 
@@ -90,7 +95,7 @@ KINDS = ("task", "email", "document")
 #: found by its origin and a second document is only a draft. A stale claim
 #: of an email item never acts again: it becomes ``UNSURE_EMAIL``. A dispatch
 #: takes one model call and one provider call, far less than this.
-CLAIM_STALE_SECONDS = 600
+CLAIM_STALE_SECONDS = _CLAIM_STALE_SECONDS
 
 #: The text of an email item whose outside act can have happened, with no
 #: recorded result (task 4778). The member resolves it: the text says how.
@@ -219,15 +224,29 @@ def check_recipient(
     address = resolve_recipient(email_to, attendees)
     if address is None:
         return RecipientCheck(None, False)
-    known = {(owner_email or "").strip().casefold()}
+    # Review round 1 (task 4778): the send goes to the STORED address that
+    # matched, never to the model's text. The match folds ASCII case only.
+    # ``casefold`` merged distinct addresses: ``straße`` became ``strasse``,
+    # and the Kelvin sign U+212A became ``k``.
+    stored = [str(owner_email or "").strip()]
     for a in attendees or []:
-        if not isinstance(a, dict):
-            continue
-        email = str(a.get("email") or "").strip()
-        if email and _EMAIL_RX.match(email):
-            known.add(email.casefold())
-    known.discard("")
-    return RecipientCheck(address, address.strip().casefold() in known)
+        if isinstance(a, dict):
+            email = str(a.get("email") or "").strip()
+            if email and _EMAIL_RX.match(email):
+                stored.append(email)
+    want = _address_key(address)
+    for known in stored:
+        if known and _address_key(known) == want:
+            return RecipientCheck(known, True)
+    return RecipientCheck(address, False)
+
+
+def _address_key(address: str) -> str:
+    """The compare key of an address: ASCII lower case for an ASCII address,
+    else the exact text. No Unicode folding, because it merges addresses
+    that a mail server keeps apart."""
+    a = address.strip()
+    return a.lower() if a.isascii() else a
 
 
 def slugify(title: str, max_len: int = 60) -> str:
@@ -425,6 +444,11 @@ async def _dispatch_email(
                 body_text, body_html = build_signed_bodies(
                     signature, draft["body"], None
                 )
+                # Review round 1 (task 4778, HRD-20): from here on, any
+                # raise can follow a send that landed. `_settle` then keeps
+                # the claim and never releases it.
+                if done is not None:
+                    done["sending"] = True
                 msg_id = await sess.provider.send_message(
                     to=[recipient],
                     subject=draft["subject"],
@@ -624,7 +648,7 @@ async def _claim_refusal(action_id: str, *, bound: bool = False) -> str:
         ).fetchone()
         if row is None:
             msg = "This item is gone. Refresh the page."
-        elif not is_claim(row.dispatch_ref):
+        elif row.status != "draft" or not is_claim(row.dispatch_ref):
             msg = CLAIM_DONE
         elif row.kind == "email" and (row.dispatch_error or row.stale):
             msg = UNSURE_EMAIL
@@ -660,7 +684,8 @@ async def _mark(action_id: str, *, ref: str | None, task_id: str | None,
                 text(
                     "UPDATE action_item SET dispatch_error = :e, "
                     "dispatch_ref = NULL, dispatched_at = NULL "
-                    "WHERE id = :id AND dispatch_ref = :claim"
+                    "WHERE id = :id AND dispatch_ref = :claim "
+                    "AND status = 'draft'"
                 ),
                 {"e": error[:800], "id": action_id, "claim": claim},
             )
@@ -680,7 +705,11 @@ async def _mark(action_id: str, *, ref: str | None, task_id: str | None,
                         "dispatch_error=NULL, "
                         "resulting_task_id=COALESCE(CAST(:tid AS uuid), "
                         "resulting_task_id) WHERE id=:id"
-                        + (" AND dispatch_ref = :claim" if claim else "")
+                        # Review round 1: a claimed write needs the row to
+                        # be a draft still, so it never writes over the
+                        # member's reject.
+                        + (" AND dispatch_ref = :claim AND status = 'draft'"
+                           if claim else "")
                         + " RETURNING id"
                     ),
                     {"r": ref, "tid": task_id, "id": action_id,
@@ -688,8 +717,9 @@ async def _mark(action_id: str, *, ref: str | None, task_id: str | None,
                 )
             ).fetchone()
             if row is None:
-                # A regenerate deleted the row, or a writer took it. The act
-                # happened, so the log keeps the ref.
+                # A regenerate deleted the row, a writer took it, or the
+                # member rejected it. The act happened, so the log and the
+                # audit row keep the ref.
                 _log.warning(
                     "notes.dispatch_claim_lost", action_id=action_id,
                     ref=(ref or "")[:80],
@@ -708,7 +738,7 @@ async def _mark_unsure(action_id: str, claim: str, *, bound: bool) -> None:
         await db.execute(
             text(
                 "UPDATE action_item SET dispatch_error = :e "
-                "WHERE id = :id AND dispatch_ref = :claim"
+                "WHERE id = :id AND dispatch_ref = :claim AND status = 'draft'"
             ),
             {"e": UNSURE_EMAIL, "id": action_id, "claim": claim},
         )
@@ -822,29 +852,43 @@ async def _dispatch(
         error = f"{type(exc).__name__}: {str(exc)[:300]}"
     if error is not None:
         ref, error = await _settle(
-            action_id, kind, claim, done.get("ref"), error, bound=bound)
+            action_id, kind, claim, done, error, bound=bound)
     await _audit(actor, action_id, str(action.meeting_id), kind, ref, error)
     return ref, error
 
 
 async def _settle(
-    action_id: str, kind: str, claim: str, acted: str | None, error: str, *,
+    action_id: str, kind: str, claim: str, done: dict, error: str, *,
     bound: bool,
 ) -> tuple[str | None, str | None]:
     """Finish a dispatch that raised (task 4778). Returns (ref, error).
 
-    1. No outside act completed (``acted`` is None), for example the send
-       raised: release the claim with the error. A retry works.
-    2. The act completed and a later step failed (the credential persist,
+    1. The send call started (``done["sending"]``) and gave no ref. Each
+       raise of ``send_message`` is UNSURE: ``ProviderDidNotAnswer``, a
+       timeout, a 5xx, an unknown error. The mail can have gone, as HRD-20
+       says (``providers/base.py``). So the claim stays, the row gets
+       ``UNSURE_EMAIL``, and no path sends again. No provider answer counts
+       as proof that nothing was sent.
+    2. No outside act started: the failure came before the provider call
+       (no mailbox, the sign-in, the signature), or a DRAFT call raised.
+       Release the claim with the error. A retry works.
+    3. The act completed and a later step failed (the credential persist,
        the commit, the mark): record the ref once more. When that works, the
        item is done.
-    3. That record fails too. A task or a document releases the claim,
+    4. That record fails too. A task or a document releases the claim,
        because a retry is safe: the task is found by its origin, and a second
        document is only a draft. An email keeps its claim and gets
        ``UNSURE_EMAIL``, because a retry could send twice. When even that
        write fails, the claim stays with no text. ``_claim_refusal`` then
        gives ``UNSURE_EMAIL`` after ``CLAIM_STALE_SECONDS``.
     """
+    acted = done.get("ref")
+    if acted is None and done.get("sending"):
+        with contextlib.suppress(Exception):
+            await _mark_unsure(action_id, claim, bound=bound)
+        _log.warning("notes.dispatch_send_unsure", action_id=action_id,
+                     error=error[:200])
+        return None, UNSURE_EMAIL
     if acted is not None:
         _log.warning("notes.dispatch_after_act_failed", action_id=action_id,
                      kind=kind, ref=acted[:80], error=error[:200])

@@ -50,6 +50,15 @@ class ApproveResponse(BaseModel):
 CLAIM_PREFIX = "claim:"
 
 
+#: A claim older than this is stale (task 4778). ``dispatch`` re-exports it.
+#: A stale claim of a task or a document is taken again on a click. A stale
+#: email claim never acts again, and reject may close it.
+CLAIM_STALE_SECONDS = 600
+
+#: The answer of reject on an email that was sent (task 4778 review round 1).
+REJECT_SENT = "This email was sent already, so it cannot be rejected."
+
+
 def is_claim(ref: str | None) -> bool:
     """True when ``ref`` is a dispatch claim, not the ref of a result."""
     return bool(ref) and str(ref).startswith(CLAIM_PREFIX)
@@ -207,10 +216,31 @@ async def reject_action(
             raise HTTPException(
                 status_code=409, detail="already created as a task; cannot reject"
             )
-        await db.execute(
-            text("UPDATE action_item SET status='rejected' WHERE id=:id"),
-            {"id": action_id},
-        )
+        if str(action.dispatch_ref or "").startswith("sent:"):
+            raise HTTPException(status_code=409, detail=REJECT_SENT)
+        # Task 4778 review round 1: one conditional write. A LIVE claim (a
+        # dispatch in flight) refuses with 409, as approve does. An UNSURE
+        # claim (`dispatch_error` set) or a dead one (older than
+        # CLAIM_STALE_SECONDS) may close: UNSURE_EMAIL tells the member to.
+        # A sent email never turns rejected.
+        done = (
+            await db.execute(
+                text(
+                    "UPDATE action_item SET status='rejected' WHERE id=:id "
+                    "AND (dispatch_ref IS NULL "
+                    "OR (dispatch_ref NOT LIKE :claim_like "
+                    "AND dispatch_ref NOT LIKE 'sent:%') "
+                    "OR (dispatch_ref LIKE :claim_like "
+                    "AND (dispatch_error IS NOT NULL OR dispatched_at < now() "
+                    "- CAST(:stale AS integer) * interval '1 second'))) "
+                    "RETURNING dispatch_ref"
+                ),
+                {"id": action_id, "claim_like": f"{CLAIM_PREFIX}%",
+                 "stale": CLAIM_STALE_SECONDS},
+            )
+        ).fetchone()
+        if done is None:
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
     return ApproveResponse(action_id=action_id, status="rejected")
 
 

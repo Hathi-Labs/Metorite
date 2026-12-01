@@ -66,6 +66,24 @@ def test_an_attendee_address_or_name_is_sendable() -> None:
     assert got == dispatch.RecipientCheck("rahul@fracktal.in", True)
 
 
+def test_a_match_sends_to_the_stored_address() -> None:
+    """Review round 1: the send goes to the stored text, not the model's."""
+    got = dispatch.check_recipient("SARAH@ACME.COM", _ATTENDEES, OWNER)
+    assert got == dispatch.RecipientCheck("sarah@acme.com", True)
+
+
+def test_a_unicode_look_alike_is_not_sendable() -> None:
+    """``casefold`` made ``straße`` equal ``strasse`` and U+212A equal ``k``."""
+    people = [{"name": "Bob", "email": "bob@strasse.test"},
+              {"name": "Kim", "email": "kim@acme.test"}]
+    for written in ("bob@straße.test", "\u212aim@acme.test", "BOB@STRAẞE.TEST"):
+        got = dispatch.check_recipient(written, people, OWNER)
+        assert got == dispatch.RecipientCheck(written, False), written
+    exact = [{"name": "Jo", "email": "jö@acme.test"}]
+    assert dispatch.check_recipient("jö@acme.test", exact, OWNER).sendable
+    assert not dispatch.check_recipient("JÖ@acme.test", exact, OWNER).sendable
+
+
 def test_the_owners_own_address_is_sendable() -> None:
     assert dispatch.check_recipient(" Me@Fracktal.in ", [], OWNER).sendable
 
