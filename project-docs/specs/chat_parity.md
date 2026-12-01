@@ -21,6 +21,10 @@ flag and no migration.** Eight read tools of the dark pack `notes` pay eight
 Notes GET rows (41 to 33). Five GET rows stay for their side effects. §6.2
 names them.
 
+**Task 4345 (P-4e-2, the meeting writes of Notes) is BUILT, 2026-11-29, with
+no flag and no migration.** Seven card tools of the dark pack `notes` pay the
+`PATCH` and the six `PUT` rows of one meeting (33 to 26). §6.2 names them.
+
 **PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no
 flag and no migration.** Three tools that exist pay the four AI Studio rows, so the
 AI Studio ceiling goes from 4 to 0. `studio_delete_package` with `act` `keep`
@@ -1093,6 +1097,66 @@ Five GET rows stay debt, each for its side effect on current `main`:
 Fences: `tests/unit/test_notes_read_tools.py` and
 `tests/unit/test_notes_meeting_read_tools_r8.py`.
 
+**Task 4345 (P-4e-2) is BUILT, 2026-11-29, with no flag, in the dark pack
+`notes`.** Seven card tools pay the seven write rows of one meeting (33 to 26).
+The module is `acb_skills/notes_meeting_write_tools.py`.
+
+| Tool | Gateway route |
+|---|---|
+| `notes_update_meeting` | `PATCH /notes/meetings/{}` |
+| `notes_set_meeting_note` | `PUT /notes/meetings/{}/note` |
+| `notes_set_meeting_scratch` | `PUT /notes/meetings/{}/scratch` |
+| `notes_set_meeting_brief` | `PUT /notes/meetings/{}/brief` |
+| `notes_set_meeting_agenda` | `PUT /notes/meetings/{}/agenda` |
+| `notes_set_meeting_attendees` | `PUT /notes/meetings/{}/attendees` |
+| `notes_name_meeting_speakers` | `PUT /notes/meetings/{}/speakers` |
+
+Each route checks the owner with `core.load_owned_meeting`, or with
+`OWNED_MEETING_PREDICATE` inside its `UPDATE`. Each route opens its session
+with `tenant_session`, which binds the tenant. A meeting of another member
+answers 404, and the tool then shows no card.
+
+Each tool reads the stored row first and shows ONE card with the old value and
+the new value. A whole-list `PUT` shows each row now, each row after, and the
+rows that the save removes. A new text shows whole, or the tool shows no card.
+An old text that is too long shows its first part, and the card says how many
+characters it does not show. The tool reads again after the approve, and it
+writes nothing when the row moved.
+
+The tool refuses each value that the route would cut or drop. Examples are a
+brief over 1200 characters, an agenda over 12 items and an attendee row with no
+name and no address. The route strips one bullet from the start of an agenda
+title. The tool strips each such bullet itself, so the card shows the title
+that the route stores.
+
+The tool refuses two speaker labels that differ only by spaces. The speaker route
+replaces the whole map. So the tool sends each name that the member did not
+name as it read it.
+
+No route reaches a person, spends money, writes memory or acts with a bot. The
+agenda and the brief routes drop the copilot cache of the meeting. Each card
+names an effect that comes later. The copilot of a live meeting costs money.
+An action email goes to an attendee address. The notes use the speaker names.
+
+The brief had no read without a side effect. So the meeting detail
+(`GET /notes/meetings/{}`) now also returns `copilot_brief`, the column that
+`PUT /brief` writes. The route already read the column, and it is the owner's own text.
+
+A meeting with no owner (a row from before migration 95) is open to each
+member with the feature. That is the rule of `OWNED_MEETING_PREDICATE`, and
+these tools do not change it. The card of such a meeting says that the save
+changes it for each member of the organization.
+
+`notes_meeting` now shows the brief, and the detail now computes `has_brief`.
+It shows the first 20 attendees, and it says so when the list holds more. The
+attendee write refuses a save that removes an attendee after the first 20. A
+card that does not fit asks for a shorter text or list, because a whole replace
+cannot change less at a time. The old text gets the room that the new text
+leaves.
+
+Fences: `tests/unit/test_notes_meeting_write_tools.py` and
+`tests/unit/test_notes_meeting_write_tools_r8.py`.
+
 **PAR-10 part a (task 3970) is BUILT, 2026-11-26, dark.** The new pack
 `agent-registry` holds seven tools. They pay 9 reads of the Agent Registry
 and its office view, and the avatar write (20 to 10). The pack is owned by `org-admin`, as the
@@ -1160,13 +1224,13 @@ took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and t
 to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3958 took it from 16 to 9, and task 3959 took it from 9 to 4. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
-3963 took notes to 45, task 4117 took it to 41, and task 4271 took it to 33. P-5b-5 took people to 5.
+3963 took notes to 45, task 4117 took it to 41, task 4271 took it to 33, and task 4345 took it to 26. P-5b-5 took people to 5.
 PAR-11 part a took chat to 19, PAR-11 part b took it to 11, and PAR-11c
 took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 118, the sum of its
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 116, the sum of its
 rows on 2026-12-01. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.

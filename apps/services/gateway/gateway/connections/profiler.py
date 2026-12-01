@@ -1,8 +1,8 @@
 """The profiler of a connection (WS-SEM SEM-13a, task 3835, and SEM-13b,
 task 3836).
 
-Spec: ``project-docs/specs/semantic_model.md`` §4.2, §10.5 and §10.7. Dark
-behind ``CONNECTION_MODEL_ORGS``. No caller exists yet.
+Spec: ``project-docs/specs/semantic_model.md`` §4.2, §10.5, §10.7 and
+§10.10. Dark behind ``CONNECTION_MODEL_ORGS``. No caller exists yet.
 
 :func:`profile` does steps 1 to 4 of §4.2 for ONE MCP connection of an org.
 Step 3, the decide step, lives in ``connections/profiler_decide.py``. It is
@@ -23,11 +23,17 @@ then the ``ai`` section of the draft is empty.
    a cache that cannot count, a full org window and a call that raises a
    change of the server stop the run, and then the run writes nothing. The
    server identity is checked once, at the list read.
-3. **Decide (SEM-13b).** Only when the shape differs from the approved
-   version and the code body passes the local checks (``shape_only`` and the
-   size cap): one request for each entity, with closed lists only, paid by
-   the ``connected_by`` member (``profiler_decide.decide``). It runs with no
-   session open.
+3. **Decide (SEM-13b).** Only when no saved row has the shape
+   (``semantic_model.read_shape``, SEM-13e-1) and the code body passes the
+   local checks (``shape_only`` and the size cap): one request for each
+   entity, with closed lists only, paid by the ``connected_by`` member
+   (``profiler_decide.decide``). It runs with no session open.
+
+   **The compare (SEM-13e-1, §10.10).** A saved row of the hash, in any
+   state, ends the run :data:`SAME` with no decide call and no row. The run
+   asks again only when ``again`` is true (the admin's "Read it again"),
+   the mode is ``on`` and the base row has ``made_by`` ``code``. An ask
+   that gets no ``ai`` item writes no row and ends :data:`SAME`.
 4. **Write the draft.** The body keeps keys, types, counts and the first and
    last date only, never a value. Each key and type is normalised to the
    grammar of §10.4 (:func:`normalise_key`, :func:`normalise_type`).
@@ -141,7 +147,10 @@ class Profile:
 
     SEM-13b: ``questions`` and ``requests`` count what the decide step asked
     and sent. ``decide`` is the reason that the step ended
-    (``profiler_decide.Decided``), or None when the step did not run."""
+    (``profiler_decide.Decided``), or None when the step did not run.
+
+    SEM-13e-1: ``base`` is the state of the base row, the saved row of the
+    same hash (``semantic_model.read_shape``), or None when no row has it."""
 
     outcome: str
     calls: int = 0
@@ -151,6 +160,7 @@ class Profile:
     questions: int = 0
     requests: int = 0
     decide: str | None = None
+    base: str | None = None
 
 
 # ── The pure parts ──────────────────────────────────────────────────────────
@@ -582,6 +592,10 @@ async def _run(run: mcp_tools.OrgReadRun) -> Profile | tuple[dict[str, Any], str
     return body, digest, reads
 
 
+#: The ``made_by`` of a base row that an admin's "Read it again" may ask
+#: again (SEM-13e-1). A row with an ``ai`` or ``admin`` item asks nothing.
+_CODE = "code"
+
 #: The reason of the decide step when its ai items would make the body
 #: fail ``shape_only`` or the size cap: the run saves the code draft.
 AI_DROPPED = "ai_dropped"
@@ -595,26 +609,33 @@ def _fits(body: Mapping[str, Any]) -> bool:
 
 
 async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str,
-                 reads: _Reads, connected_by: Any = None) -> Profile:
-    """Steps 3 and 4: no draft when the approved version has the same hash.
-    Else the decide step, then one draft through
+                 reads: _Reads, connected_by: Any = None, *, again: bool = False) -> Profile:
+    """Steps 3 and 4: no draft when a saved row has the same hash, except
+    under the rule of *again*. Else the decide step, then one draft through
     ``semantic_model.save_draft``.
 
     Two short sessions, and the decide step between them with no session
-    open (R5, §10.7 decision 9): the first reads ``read_approved``, the
-    second saves the draft. The decide step runs only when the shape differs
-    from the approved version and the code body passes the local checks
-    (``shape_only`` and the size cap). When its ai items would make the body
-    fail, the run saves the code draft with an empty ``ai`` section."""
+    open (R5, §10.7 decision 9): the first reads ``read_shape``, the second
+    saves the draft. The decide step runs only when no saved row has the
+    shape, or under the rule of *again* (§10.10), and the code body passes
+    the local checks (``shape_only`` and the size cap). When its ai items
+    would make the body fail, the run saves the code draft with an empty
+    ``ai`` section."""
     from gateway.db import tenant_session
 
     done: dict[str, Any] = {"calls": reads.calls, "left_out": reads.left_out,
                             "shape_hash": digest}
     async with tenant_session(org) as db:
-        approved = await semantic_model.read_approved(db, connection_id)
-    if approved is not None and approved.shape_hash == digest:
-        # An unchanged shape asks nothing and spends nothing.
-        return Profile(SAME, **done)
+        base = await semantic_model.read_shape(db, connection_id, digest)
+    if base is not None:
+        done["base"] = base.state
+        # A saved row of the shape asks nothing and spends nothing. Only an
+        # admin's press, in the mode ``on``, asks again about a row of code
+        # only (§10.10 "The compare"). The mode read binds the tenant and
+        # opens no session.
+        if not (again and base.made_by == _CODE
+                and profiler_decide.mode_of(org) == "on"):
+            return Profile(SAME, **done)
     if _fits(body):
         # The decide spends credits, so it runs only for a code body that
         # the writer can save (§10.7 decision 9). A code body that fails a
@@ -629,6 +650,9 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
             full, reason = {**body, "ai": {}}, AI_DROPPED
         body = full
         done.update(questions=decided.questions, requests=decided.requests, decide=reason)
+    if base is not None and not body.get("ai"):
+        # An ask again that got no ai item writes no row (§10.10).
+        return Profile(SAME, **done)
     try:
         async with tenant_session(org) as db:
             version = await semantic_model.save_draft(db, connection_id, body, digest,
@@ -639,7 +663,7 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
 
 
 async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | None = None,
-                  caller: mcp_tools.Caller | None = None) -> Profile:
+                  caller: mcp_tools.Caller | None = None, again: bool = False) -> Profile:
     """Profile the MCP connection *connection_id* of *org*, and write a draft
     of its model (§4.2 steps 1, 2 and 4, §10.5).
 
@@ -655,9 +679,13 @@ async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | No
        approvals that did not fail. A server with ``always_confirm``, or
        with no approved tool, gets no profile.
     4. One live list, then the shape reads under the caps.
-    5. With the slot free, the draft, unless the approved version has the
-       same ``shape_hash``. Before the draft, the decide step of SEM-13b
-       (``profiler_decide.decide``), with no session open."""
+    5. With the slot free, the draft, unless a saved row has the same
+       ``shape_hash`` (SEM-13e-1). Before the draft, the decide step of
+       SEM-13b (``profiler_decide.decide``), with no session open.
+
+    *again* is true only for the admin's "Read it again" (§10.10). It asks
+    again about a shape with a saved row only in the mode ``on``, and only
+    when that row has ``made_by`` ``code``."""
     if not semantic_model.connection_model_allowed(org):
         return Profile(OFF)
     found = await _server_of(org, connection_id)
@@ -676,4 +704,4 @@ async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | No
     if isinstance(done, Profile):
         return done
     # The block above freed the slot of the run, so the write holds none.
-    return await _write(org, connection_id, *done, connected_by)
+    return await _write(org, connection_id, *done, connected_by, again=again)

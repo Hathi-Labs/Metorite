@@ -639,12 +639,22 @@ def _scratch() -> set[str]:
 
 
 def test_a_failed_xlsx_export_leaves_no_spool_and_the_next_verb_works(
-    dirs: Any, invoices: str
+    dirs: Any, invoices: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Round 2, P1-1: openpyxl's spool sits in the child's own dir, and it goes.
 
     The room guard counts each XML escape, so ``&`` costs five bytes.
+
+    The test runs on a private temp dir. The parent finds the child's dir with
+    ``tempfile.gettempdir()``, and the child with ``TMPDIR``, so both point
+    there. On the shared system temp dir, another run's ``data-engine-<rid>``
+    dir made this test fail with no fault of the engine (task 4697).
     """
+    private = tmp_path / "systmp"
+    private.mkdir()
+    monkeypatch.setenv("TMPDIR", str(private))
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
+    assert Path(tempfile.gettempdir()) == private
     before = _scratch()
     amp = "SELECT repeat('&', 2000) AS s FROM range(20000)"
     full = _call(dirs, "export", dataset_id=invoices, sql=amp, format="xlsx", workspace_quota_mb=4)
