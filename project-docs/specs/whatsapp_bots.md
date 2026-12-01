@@ -435,7 +435,7 @@ WB-1 reads the field names at build time. The Meta pages give them, and §17 mar
 - The webhook applies the values before the 200, in the transaction of its `wa_event` row. It sets the columns on each org number or template of that account.
 - An event that names one display number changes only the row with that number, as Meta verified it, inside the resolved account.
 
-**Order.** Meta does not keep the order of its webhooks. So each state keeps the time of its event, and only a newer event changes it. A staff echo that is older than the last "Hand back" does not pause the bot.
+**Order.** Meta does not keep the order of its webhooks. So each state keeps the time of its event, and only a newer event changes it. A connect resets a state of none or of a lapse at its own time, and keeps every other state. A lapse clears the claim by the claim time alone (§14.3). A staff echo that is older than the last "Hand back" does not pause the bot.
 
 ---
 
@@ -641,13 +641,17 @@ The connect never starts the history sync of a coexistence number, and it never 
 
 Step 3 reads each page of Meta's list, up to 10 pages. It follows a `paging.next` link only on `https://graph.facebook.com`, so the token never goes to another host.
 
-**A claim lapses.** The states `disconnected` (`PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`) and `deleted` (`ACCOUNT_DELETED`) mean that the org lost the account. The same UPDATE that sets such a state clears `waba_verified_at`. These rules hold:
+**A claim lapses.** The states `disconnected` (`PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`) and `deleted` (`ACCOUNT_DELETED`) mean that the org lost the account. Such an event clears `waba_verified_at` in the transaction of its state. These rules hold:
 
-- The UPDATE runs only when the event is newer than the stored state. It clears the claim only when the event is newer than `waba_verified_at` too. So a late event never undoes a newer connect.
-- No event sets `waba_verified_at`, so a replay of an old event revives nothing.
+- The state keeps its own order: it changes only when the event is newer than the stored state time.
+- The claim has its own order. A lapse clears it when the lapse time is not older than `waba_verified_at`, cut to the whole second. A newer event of another kind, or an event with the same time, does not stop it.
+- Meta's times are whole seconds. So a loss in the same second as the connect clears the claim. Clearing only narrows access, so it fails closed.
+- No event sets `waba_verified_at`. A connect after a lapse sets a newer claim, so a replay of the old lapse clears nothing.
 - After a lapse, the resolver no longer returns the row. The org gets no more account events of that account, and another org may verify the account with another number.
+- A lapse applies also when the org is off `WHATSAPP_BOTS_ORGS`, and also when no org is on it. It clears the claim and sets the state, and it writes no `wa_event` row, so the ledger of a dark org stays empty. A repeat of the lapse changes nothing more. Every other account event of a dark org writes nothing, and with no org on the flag the webhook reads no database for it.
 - `offboarded`, `disabled`, `scheduled_for_disable` and `restricted` do not lapse. Meta acts on the account, and the org still holds it. `ACCOUNT_RECONNECTED` follows an offboard.
-- A connect of the same org verifies its own org row of that number again, in place. It sets `waba_verified_at`, and it sets `account_state` to `active` at the time of the connect.
+- A connect of the same org verifies its own org row of that number again, in place, and sets `waba_verified_at`. When `account_state` is NULL or a lapse state, the connect sets it to NULL at the time of the connect. Any other state, such as a ban, keeps its value and its time.
+- A first connect writes `account_state` NULL, because no event came, and `account_state_at` at the time of the connect. So an event older than the connect changes no state.
 - Another org cannot take the same phone number id. The index of migration 230 refuses it with 409 until WB-3 releases the row.
 
 **No release yet.** An org row keeps `sync_status` `importing`, because the connect does not subscribe the app. No route releases an org number: the member delete filters on `user_id`, and the console answers 409 `org_number`. WB-3 adds the release and the subscribe step.
@@ -660,8 +664,8 @@ Step 3 reads each page of Meta's list, up to 10 pages. It follows a `paging.next
 
 | Column | Meaning |
 |---|---|
-| `wa_accounts.account_state` | `active`, `restricted`, `scheduled_for_disable`, `disabled`, `deleted`, `offboarded` or `disconnected`, from `account_update`. NULL means that no event came |
-| `wa_accounts.account_state_at` | The time of the event that set `account_state` |
+| `wa_accounts.account_state` | `active`, `restricted`, `scheduled_for_disable`, `disabled`, `deleted`, `offboarded` or `disconnected`, from `account_update`. NULL means that no event came since the connect |
+| `wa_accounts.account_state_at` | The time of the event that set `account_state`, or of the connect that set it to NULL |
 | `wa_accounts.quality_event` | The last `event` of `phone_number_quality_update`, as Meta wrote it, such as `THROUGHPUT_UPGRADE` |
 | `wa_accounts.quality_event_at` | The time of the event that set `quality_event` |
 | `wa_templates.meta_status_at` | The time of the event that last set `meta_status` |
@@ -881,6 +885,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
 - 2026-11-30: the verifier returned FAIL with 18 findings, and a second pass left two slips. This text repairs them.
 - 2026-11-30: the second spec audit returned NO-GO with two must-fix items on WB-45 and the account id. This text repairs them.
+- 2026-12-01: after the delta review of WB-1b, a lapse applies for a dark org too. A connect keeps a ban, and the claim has its own order. §9.7 and §14.3 say what holds.
 - 2026-12-01: the review of WB-1b asked for a claim that lapses, a token-free paging link and a deterministic race test. §14.3 says what holds.
 - 2026-12-01: the verify of WB-1b found that a partner event names its account in `waba_info`. §9.7 and §17 now say which id each shape uses. §14.3 adds the fail-closed check, the paging, the one form of a language and the release gap.
 - 2026-11-30: WB-1b is built dark (task 4634, migration 564). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].

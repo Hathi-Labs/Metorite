@@ -910,7 +910,7 @@ async def test_a_lapse_ends_the_claim_and_another_org_may_verify(
     waba, pa, pb = _digits(), _digits(), _digits()
     meta["numbers"][waba] = [pa, pb]
     first = await _connect(p.app_url, p.org_a, waba, pa)
-    assert _claim(p.admin_engine, first.account_id).account_state == "active"
+    assert _claim(p.admin_engine, first.account_id).account_state is None
 
     raw = _body(_partner("2949482758682047", waba, _now() + 100, "PARTNER_REMOVED"))
     assert (await _post(p.app_url, raw)).status_code == 200
@@ -948,7 +948,7 @@ async def test_the_lapsed_org_verifies_its_own_number_again_and_no_other_org_tak
     again = await _connect(p.app_url, p.org_a, waba, pa)
     assert again.account_id == first.account_id
     row = _claim(p.admin_engine, first.account_id)
-    assert (row.waba_verified_at is not None, row.account_state) == (True, "active")
+    assert (row.waba_verified_at is not None, row.account_state) == (True, None)
 
 
 async def test_a_late_lapse_never_undoes_a_newer_connect(granted, meta, monkeypatch):
@@ -962,7 +962,7 @@ async def test_a_late_lapse_never_undoes_a_newer_connect(granted, meta, monkeypa
     assert (await _post(p.app_url, raw)).status_code == 200
 
     row = _claim(p.admin_engine, out.account_id)
-    assert (row.waba_verified_at is not None, row.account_state) == (True, "active")
+    assert (row.waba_verified_at is not None, row.account_state) == (True, None)
     last = _ledger(p.admin_engine, p.org_a, "account")[-1]
     assert last.error_code == "stale_or_no_row"
 
@@ -1072,3 +1072,148 @@ async def test_the_check_after_the_save_refuses_a_second_org_that_appears(
     assert err.value.status_code == 503
     assert _all(p.admin_engine, "SELECT id FROM wa_accounts WHERE phone_number_id = :p",
                 p=pa) == []
+
+
+# ── Delta review round (A, B, C, D) ─────────────────────────────────────────
+
+def _events_of(admin_engine, org: str) -> int:
+    return len(_ledger(admin_engine, org))
+
+
+async def test_a_lapse_of_an_org_off_the_flag_still_clears_the_claim(
+    granted, monkeypatch,
+):
+    """A: clearing only narrows access, and a dropped lapse is lost for good.
+    The lapse writes no ledger row, and a non-lapse event writes nothing."""
+    p = granted
+    _flag(monkeypatch, p.org_b)            # org A is off the flag
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    before = _events_of(p.admin_engine, p.org_a)
+
+    raw = _body(_account_update(waba, _now() + 100, ban="DISABLE"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    row = _claim(p.admin_engine, acct)
+    assert (row.waba_verified_at is not None, row.account_state) == (True, None)
+
+    raw = _body(_partner("2949482758682047", waba, _now() + 200, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    row = _claim(p.admin_engine, acct)
+    assert (row.waba_verified_at, row.account_state) == (None, "disconnected")
+    assert _events_of(p.admin_engine, p.org_a) == before
+
+
+async def test_with_no_org_on_the_flag_a_lapse_still_clears_the_claim(granted):
+    """A: the dark drop keeps a lapse change and drops the rest."""
+    p = granted                            # the flag is empty
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+
+    raw = _body(_account_update(waba, _now() + 100, ban="DISABLE"),
+                _account_update(waba, _now() + 200, event="ACCOUNT_DELETED", ban=None))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    row = _claim(p.admin_engine, acct)
+    assert (row.waba_verified_at, row.account_state) == (None, "deleted")
+
+
+async def test_a_reconnect_keeps_a_ban_and_its_time(granted, meta, monkeypatch):
+    """B and D: a connect resets only a state of none or of a lapse."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba, pa = _digits(), _digits()
+    meta["numbers"][waba] = [pa]
+    out = await _connect(p.app_url, p.org_a, waba, pa)
+    first = _one(p.admin_engine, "SELECT account_state, account_state_at FROM wa_accounts "
+                 "WHERE id = CAST(:a AS uuid)", a=out.account_id)
+    assert first.account_state is None and first.account_state_at is not None
+
+    raw = _body(_account_update(waba, _now() + 100, ban="DISABLE"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    banned = _one(p.admin_engine, "SELECT account_state, account_state_at FROM wa_accounts "
+                  "WHERE id = CAST(:a AS uuid)", a=out.account_id)
+    assert banned.account_state == "disabled"
+
+    again = await _connect(p.app_url, p.org_a, waba, pa)
+    assert again.account_id == out.account_id
+    after = _one(p.admin_engine, "SELECT account_state, account_state_at FROM wa_accounts "
+                 "WHERE id = CAST(:a AS uuid)", a=out.account_id)
+    assert (after.account_state, after.account_state_at) == (
+        "disabled", banned.account_state_at)
+
+
+async def test_a_lapse_clears_the_claim_after_a_newer_event_of_another_kind(
+    granted, monkeypatch,
+):
+    """C: the claim has its own order. A newer ban came first, and an event
+    with the same time came first: the lapse still clears the claim."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    for first_at, lapse_at in ((200, 100), (100, 100)):
+        waba = _digits()
+        acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+        now = _now()
+        raw = _body(_account_update(waba, now + first_at, event="ACCOUNT_RESTRICTION",
+                                    ban=None),
+                    _partner("2949482758682047", waba, now + lapse_at, "PARTNER_REMOVED"))
+        assert (await _post(p.app_url, raw)).status_code == 200
+        row = _claim(p.admin_engine, acct)
+        assert (row.waba_verified_at, row.account_state) == (None, "restricted"), first_at
+
+
+async def test_a_loss_in_the_second_of_the_connect_lapses(granted, monkeypatch):
+    """C: Meta's time is whole seconds, and the claim has microseconds."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_accounts SET waba_verified_at = "
+                       "date_trunc('second', now()) + interval '0.75 second' "
+                       "WHERE id = CAST(:a AS uuid)"), {"a": acct})
+    second = int(_claim(p.admin_engine, acct).waba_verified_at.timestamp())
+
+    raw = _body(_partner("2949482758682047", waba, second, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    assert _claim(p.admin_engine, acct).waba_verified_at is None
+
+
+async def test_an_old_lapse_after_a_reverify_clears_nothing(granted, meta, monkeypatch):
+    """C: a lapse older than the new claim, also one with another body."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba, pa = _digits(), _digits()
+    meta["numbers"][waba] = [pa]
+    out = await _connect(p.app_url, p.org_a, waba, pa)
+    old = _now() - 50
+    raw = _body(_partner("2949482758682047", waba, old, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    assert _claim(p.admin_engine, out.account_id).waba_verified_at is not None
+
+    raw = _body(_partner("2949482758682047", waba, old, "PARTNER_APP_UNINSTALLED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    assert _claim(p.admin_engine, out.account_id).waba_verified_at is not None
+
+
+async def test_a_member_row_of_the_same_org_is_never_verified_again(
+    granted, meta, monkeypatch,
+):
+    """D: the in-place re-verify reads only an org row (owner_kind='org')."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba, pa = _digits(), _digits()
+    meta["numbers"][waba] = [pa]
+    member = _seed(p.admin_engine, org=p.org_a, waba=waba, kind="member",
+                   user="own@wb1b-a.test", verified=False)
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_accounts SET phone_number_id = :p "
+                       "WHERE id = CAST(:a AS uuid)"), {"p": pa, "a": member})
+
+    with pytest.raises(HTTPException) as err:
+        await _connect(p.app_url, p.org_a, waba, pa)
+
+    assert err.value.status_code == 409
+    row = _one(p.admin_engine, "SELECT owner_kind, waba_verified_at FROM wa_accounts "
+               "WHERE id = CAST(:a AS uuid)", a=member)
+    assert (row.owner_kind, row.waba_verified_at) == ("member", None)

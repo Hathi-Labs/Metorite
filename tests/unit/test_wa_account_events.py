@@ -567,8 +567,9 @@ def test_only_a_lost_account_lapses_the_claim(event, ban, lapse) -> None:
     if ban:
         value["ban_info"] = {"waba_ban_state": ban}
     plan = plan_account_change(_WABA, _change("account_update", value))
-    assert plan.params["lapse"] is lapse
-    assert "a.waba_verified_at < :at" in plan.sql
+    assert plan.lapse is lapse
+    assert "waba_verified_at = NULL" not in plan.sql
+    assert "date_trunc('second', a.waba_verified_at) <= :at" in org_events._LAPSE_SQL
 
 
 @pytest.mark.parametrize("bad", ["a\ud800b", "\udfff"])
@@ -603,3 +604,30 @@ def test_a_dark_server_reads_the_flag_once_for_any_org(monkeypatch) -> None:
     for raw, want in (("", False), (" , ", False), ("*", True), ("x", True)):
         monkeypatch.setattr(get_settings(), "whatsapp_bots_orgs", raw, raising=False)
         assert org_events.bots_on_for_any_org() is want
+
+
+# ── Delta review round D ────────────────────────────────────────────────────
+
+def test_without_secret_query_drops_the_fragment() -> None:
+    from gateway.routes.whatsapp.transport.connect import without_secret_query
+
+    assert without_secret_query(
+        "https://graph.facebook.com/v21.0/77/phone_numbers?after=C1#access_token=x"
+    ) == "https://graph.facebook.com/v21.0/77/phone_numbers?after=C1"
+
+
+async def test_a_next_link_off_the_graph_host_marks_the_list_truncated(monkeypatch) -> None:
+    from gateway.routes.whatsapp.transport import connect
+
+    _graph(monkeypatch, {"/v21.0/77/phone_numbers?fields=id": {
+        "data": [{"id": "1"}], "paging": {"next": "https://evil.example/x?after=C1"}}})
+    rows = await connect._read_phone_numbers("77", "tok", "v21.0", "id")
+    assert rows.truncated is True and [r["id"] for r in rows] == ["1"]
+
+
+@pytest.mark.parametrize(("event", "lapse"), [
+    ("PARTNER_REMOVED", True), ("ACCOUNT_DELETED", True),
+    ("ACCOUNT_RESTRICTION", False), ("ACCOUNT_OFFBOARDED", False)])
+def test_is_lapse_change(event: str, lapse: bool) -> None:
+    assert org_events.is_lapse_change(_WABA, _change("account_update",
+                                                     {"event": event})) is lapse

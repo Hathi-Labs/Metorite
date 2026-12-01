@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import org_events as _org_events
 from gateway.routes.whatsapp.core import (
     WhatsAppAccountModel,
     _instantiate_provider,
@@ -211,12 +212,20 @@ _OWN_ORG_ROW_SQL = """SELECT id FROM wa_accounts
     WHERE phone_number_id = :pnid AND provider = 'cloud_api'
       AND owner_kind = 'org'"""
 
-#: Verify the row again. The state starts again at `active`, at this time,
-#: so only an event that is newer than the connect changes it.
+#: The states that a connect resets: none, or a lapse of org_events.
+_RESETS = ("(account_state IS NULL OR account_state IN ("
+           + ", ".join(f"'{w}'" for w in sorted(_org_events.LAPSE_STATES)) + "))")
+
+#: Verify the row again. A state of a lapse (or none) starts again: NULL,
+#: because no event came since, at the time of this connect, so an event
+#: older than the connect changes nothing. Any other state, such as a ban,
+#: keeps its value and its time (delta review B).
 _REVERIFY_SQL = f"""UPDATE wa_accounts
     SET waba_id = :waba, credentials_encrypted = :creds,
-        waba_verified_at = now(), account_state = 'active',
-        account_state_at = now(), updated_at = now()
+        waba_verified_at = now(),
+        account_state = CASE WHEN {_RESETS} THEN NULL ELSE account_state END,
+        account_state_at = CASE WHEN {_RESETS} THEN now() ELSE account_state_at END,
+        updated_at = now()
   WHERE id = :id
   RETURNING {_ACCOUNT_COLUMNS}"""
 
@@ -328,12 +337,12 @@ async def persist_account(
 
     # The member INSERT is the one of WS-20, column for column. The org
     # INSERT adds `owner_kind` and `waba_verified_at` (WB-1b).
-    # An org row starts `active` at the time of the connect, so an account
-    # event older than the connect changes no state of it (WB-1b).
-    org_columns = (", owner_kind, waba_verified_at, account_state, account_state_at"
-                   if org_row else "")
+    # An org row starts with no state (no event came), at the time of the
+    # connect, so an account event older than the connect changes no state
+    # of it (WB-1b, delta review B).
+    org_columns = ", owner_kind, waba_verified_at, account_state_at" if org_row else ""
     org_values = (", 'org', CASE WHEN CAST(:verified AS boolean) THEN now() END,"
-                  " 'active', now()" if org_row else "")
+                  " now()" if org_row else "")
     params = {"id": str(uuid4()), "uid": user_id,
               "phone": phone_number, "pnid": phone_number_id,
               "waba": waba_id, "name": display_name, "creds": encrypted,

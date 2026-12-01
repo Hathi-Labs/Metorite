@@ -141,10 +141,11 @@ ALTER TABLE wa_contacts VALIDATE CONSTRAINT wa_contacts_provider_user_id_length;
 
 COMMENT ON COLUMN wa_accounts.account_state IS
     'WS-WB WB-1b: the state of an org number from Meta''s account_update. '
-    'NULL means that no event came. whatsapp_bots.md §14.3.';
+    'NULL means that no event came since the connect. A connect keeps a '
+    'state that is not a lapse, such as a ban. whatsapp_bots.md §14.3.';
 COMMENT ON COLUMN wa_accounts.account_state_at IS
-    'WS-WB WB-1b: the time of the event that set account_state. Only a newer '
-    'event changes the state.';
+    'WS-WB WB-1b: the time of the event that set account_state, or of the '
+    'connect that reset it to NULL. Only a newer event changes the state.';
 COMMENT ON COLUMN wa_accounts.quality_event IS
     'WS-WB WB-1b: the last event of phone_number_quality_update, as Meta '
     'wrote it.';

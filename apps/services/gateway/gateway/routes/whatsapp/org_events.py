@@ -379,6 +379,8 @@ class _Plan:
     params: dict[str, Any] = dataclasses.field(default_factory=dict)
     display_digits: str | None = None
     error_code: str | None = None
+    #: True for a state of LAPSE_STATES: the change also clears the claim.
+    lapse: bool = False
 
 
 def account_event_id(waba_id: str, change: AccountChange) -> str:
@@ -498,16 +500,23 @@ _QUALITY_SQL = f"""UPDATE wa_accounts a
 #: `restricted` (Meta acts on the account, and the org still holds it).
 LAPSE_STATES = frozenset({"disconnected", "deleted"})
 
-# A lapse clears the claim only when its event is newer than the claim, so a
-# late event never undoes a newer connect. No event ever sets the claim, so
-# a replay of an old event revives nothing.
+# The state keeps its own order: only a newer event changes it.
 _ACCOUNT_SQL = f"""UPDATE wa_accounts a
-   SET account_state = :state, account_state_at = :at, updated_at = now(),
-       waba_verified_at = CASE
-           WHEN CAST(:lapse AS boolean) AND a.waba_verified_at < :at THEN NULL
-           ELSE a.waba_verified_at END
+   SET account_state = :state, account_state_at = :at, updated_at = now()
  WHERE {_TARGET} AND {_DIGITS}
    AND (a.account_state_at IS NULL OR a.account_state_at < :at)"""
+
+# The claim keeps another order (delta review C): a lapse clears it when the
+# lapse is not older than the claim, whatever the state order says. Meta's
+# time is whole seconds, and now() has microseconds, so the claim compares
+# at the whole second: a loss in the same second as the connect lapses, and
+# clearing fails closed. A connect after the lapse sets a newer claim, so a
+# replay of the old lapse clears nothing. No event ever sets the claim.
+_LAPSE_SQL = f"""UPDATE wa_accounts a
+   SET waba_verified_at = NULL, updated_at = now()
+ WHERE {_TARGET} AND {_DIGITS}
+   AND date_trunc('second', a.waba_verified_at) <= :at"""
+
 
 _TEMPLATE_SQL = f"""UPDATE wa_templates t
    SET meta_status = :state, meta_status_at = :at, updated_at = now()
@@ -573,8 +582,8 @@ def plan_account_change(waba_id: str, change: AccountChange) -> _Plan:
         if state is None:
             return _Plan(kind=kind, error_code="no_state")
     return _Plan(kind=kind, sql=_ACCOUNT_SQL, display_digits=digits,
-                 params={"state": state, "at": at, "digits": digits,
-                         "lapse": state in LAPSE_STATES})
+                 params={"state": state, "at": at, "digits": digits},
+                 lapse=state in LAPSE_STATES)
 
 
 _ONE_NUMBER_SQL = f"""SELECT a.id FROM wa_accounts a
@@ -594,6 +603,23 @@ async def _one_number(db: Any, ids: list[str], digits: str | None) -> str | None
     return str(rows[0].id) if len(rows) == 1 else None
 
 
+def is_lapse_change(waba_id: str, change: AccountChange) -> bool:
+    """True when *change* says that the org lost the account. Pure."""
+    return plan_account_change(waba_id, change).lapse
+
+
+async def _apply_plan(db: Any, plan: _Plan, account_ids: list[str]) -> bool:
+    """Run one plan. True when it changed a state or cleared a claim."""
+    changed = int((await db.execute(
+        text(plan.sql), {**plan.params, "ids": account_ids})).rowcount or 0) > 0
+    if plan.lapse:
+        cleared = await db.execute(text(_LAPSE_SQL), {
+            "ids": account_ids, "at": plan.params["at"],
+            "digits": plan.params.get("digits")})
+        changed = int(cleared.rowcount or 0) > 0 or changed
+    return changed
+
+
 async def apply_account_events(
     db: Any, *, organization_id: str, waba_id: str, account_ids: list[str],
     changes: list[AccountChange],
@@ -602,12 +628,24 @@ async def apply_account_events(
 
     *db* is the webhook's one session, bound to *organization_id*, the one org
     that the resolver returned for *waba_id*. *account_ids* are the verified
-    org rows that it returned. Returns the counts, or None when the org is
-    not on ``WHATSAPP_BOTS_ORGS``. Then it writes nothing.
+    org rows that it returned. Returns the counts.
+
+    An org that is not on ``WHATSAPP_BOTS_ORGS`` stays dark, with one
+    exception (delta review A). A lapse change still clears the claim and
+    sets its state, because clearing a claim only narrows access, and a
+    lapse that a dark org drops is lost for good (Meta got its 200). It
+    writes NO ledger row: the ledger stays empty for a dark org, and a
+    repeat of the lapse changes nothing more. Every other change writes
+    nothing. With no lapse, the result is None.
     """
     if not bots_enabled(organization_id):
-        _log.info("whatsapp.org_account.dark", changes=len(changes))
-        return None
+        lapsed = 0
+        for change in changes:
+            plan = plan_account_change(waba_id, change)
+            if plan.lapse:
+                lapsed += await _apply_plan(db, plan, account_ids)
+        _log.info("whatsapp.org_account.dark", changes=len(changes), lapsed=lapsed)
+        return {"lapsed_dark": lapsed} if lapsed else None
     counts = {"applied": 0, "ignored": 0, "repeats": 0}
     for change in changes:
         plan = plan_account_change(waba_id, change)
@@ -624,15 +662,13 @@ async def apply_account_events(
         if plan.sql is None:
             counts["ignored"] += 1
             continue
-        result = await db.execute(text(plan.sql),
-                                  {**plan.params, "ids": account_ids})
-        if int(result.rowcount or 0) == 0:
+        if await _apply_plan(db, plan, account_ids):
+            counts["applied"] += 1
+        else:
             # A newer event set the state first, or no row matches.
             await db.execute(text(_EVENT_STATE_SQL),
                              {"id": row.id, "error_code": "stale_or_no_row"})
             counts["ignored"] += 1
-        else:
-            counts["applied"] += 1
     return counts
 
 

@@ -209,11 +209,17 @@ async def receive_webhook(request: Request):
     # They run after every number, so each member and bot message of the
     # batch has committed before a resolver error can give the 500 (a resend
     # writes nothing new for them). Dark means dark: with no org on the flag,
-    # an account change is dropped with no database read.
+    # an account change is dropped with no database read. A lapse is the one
+    # exception: it still clears the claim, because a dropped lapse is lost
+    # for good and clearing only narrows access (delta review A).
     if accounts and not org_events.bots_on_for_any_org():
+        kept = {w: [c for c in cs if org_events.is_lapse_change(w, c)]
+                for w, cs in accounts.items()}
+        kept = {w: cs for w, cs in kept.items() if cs}
         _log.info("whatsapp.webhook.account_dark",
-                  changes=sum(len(v) for v in accounts.values()))
-        accounts = {}
+                  changes=sum(len(v) for v in accounts.values()),
+                  lapses=sum(len(v) for v in kept.values()))
+        accounts = kept
     for waba_id, changes in accounts.items():
         try:
             await _ingest_account(waba_id, changes)
