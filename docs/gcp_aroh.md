@@ -4,7 +4,7 @@
 
 **Status:** the dev box `aroh-dev-1` runs, and its setup is finished
 (2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
-only) to H-449 hold the open work. The Cloud SQL test instance (§4b, task
+only) to H-448 hold the open work. The Cloud SQL test instance (§4b, task
 4238) has a script, and the instance does not exist yet (2026-11-28).
 **Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
@@ -487,7 +487,9 @@ a Google identity (§7a).
 
 The AI Router can call Gemini on Vertex with the identity of the machine. The
 code is `customer_console/vertex_identity.py`. The fence is
-`tests/unit/test_router_vertex_identity.py`. No live call ran yet.
+`tests/unit/test_router_vertex_identity.py`. One live call ran on 2026-11-29
+from `aroh-dev-1`, through the Router seam (task 4241). It did not use the
+HTTP door `/v1`, a tier or billing.
 
 **The setting.** Set it in the environment of the Console unit, then restart
 the unit. Metorite sets neither line, so Metorite does not change.
@@ -513,6 +515,11 @@ now gets the token on a thread before each Vertex call, with a thread lock.
 Then litellm finds a fresh token and takes no lock. If no token comes, the
 Router skips the step, and the chain tries the next one.
 
+**The token step has a deadline of 10 seconds** (task 4376). One thread at a
+time refreshes the token. A call that waits longer than the deadline skips
+the step. A token source that hangs then holds one thread, not one thread for
+each call.
+
 **Settings that stop Vertex.** Set none of these in the Console unit. Each one
 names a key file or sends the token to another host. While one is set, the
 Router skips each Vertex step.
@@ -534,7 +541,9 @@ tries the next one.
 - The Router needs no stored key for `vertex_ai`. It ignores a platform row.
 - An organization with a live `vertex_ai` row of its own chose to pay Google
   itself. The Router skips the Vertex steps for it, so its calls never bill
-  our project. One warning names the vendor and the organization id.
+  our project. One warning names the vendor and the organization id. When no
+  other step is left, the 503 says that the organization's own key causes
+  the skip (task 4376).
 - The Router drops `api_key` and `api_base`, so the token goes to Google only.
 - The catalog health view counts `vertex_ai` as a vendor that can serve.
 - The usage of a Vertex call bills as a platform key does.
@@ -553,8 +562,11 @@ request that breaks a rule below is refused.
   schema, a map of names to schemas, a scalar or a list of scalars.
   The Router drops every other keyword, for example `default`, `examples`,
   `discriminator` and `dependencies`. It also drops a value of the wrong
-  shape. A `$ref` must start with `#`, so it points inside the schema.
+  shape. A `$ref` is `#`, a plain anchor such as `#Item`, or a JSON pointer
+  of plain segments such as `#/$defs/Item`. So it points inside the schema.
   The Router refuses any other `$ref`, and a schema deeper than 64 levels.
+- `stop` is text or a list of text. `tool_choice` is `auto`, `none`,
+  `required` or one function by name. The Router refuses another value.
 - `response_format` keeps `type`, `response_schema` and `json_schema.schema`
   only. These are the keys that litellm reads for Vertex.
 - Plain text that mentions a link passes.
@@ -562,7 +574,10 @@ request that breaks a rule below is refused.
   Vertex.
 
 **A refusal skips the Vertex steps only.** The chain tries the next step of
-another vendor. When no such step is left, the caller gets HTTP 400.
+another vendor. When no such step is left, the caller gets HTTP 400. The
+answer names the rule, for example "Vertex does not take this request: only
+function tools are allowed". The rule is our text and quotes nothing from the
+request. Every other 400 still says "upstream provider error".
 
 To add a field or a model family, an engineer must change the list and its
 test. Treat that change as HIGH.
@@ -616,4 +631,5 @@ IAM blockers and the region.
   on 2026-11-23, and that approval replaces "only when production moves here".
   The patch route is Cloud NAT `aroh-nat` on `aroh-sandbox` only, chosen on
   2026-11-25 (§4a).
-- **The first live Vertex call** (H-449). The code is in place (§7a).
+- **The first live Vertex call.** It ran on 2026-11-29 (§7a, task 4241).
+  A check through the HTTP door `/v1` on the Aroh stack is task 4376.
