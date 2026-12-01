@@ -37,6 +37,7 @@ export const OTHER_PROJECT_TOOLS: readonly string[] = [
   "get_plan",
   "list_reminders",
   "needs_attention",
+  "triage_verdict",
 ];
 
 /** A tool event, or a step of a sub-run. `mcp` marks a connected server. */
