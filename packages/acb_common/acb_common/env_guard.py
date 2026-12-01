@@ -568,6 +568,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_STATE",
     # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
     "KEEPER_LANE_SLICE",
+    # IDLE-6b (task 4496): the record sender of box_health.sh and its test
+    # seams (the idle report, the header helper, the curl). A tenant must never save these.
+    "BOX_HEALTH_IDLE_REPORT", "BOX_HEALTH_HELPER", "BOX_HEALTH_CURL",
     # task 4578: the name prefixes that make a session a lane. A tenant must
     # never save it.
     "KEEPER_LANE_PREFIXES",

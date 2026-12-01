@@ -25,8 +25,10 @@ act that it would do, and writes no file) or ``off`` (it refuses with exit 2).
 
 **The exit codes** (§3.11.4). 0: it freed all items. 1: some items stay, and
 the log names each one with its reason. 2: a usage error, or the mode is
-``off``. 3: it cannot read ``state.tsv``, ``claude agents``, ``/proc`` or the
-worktree list, and it changed nothing. 4: the lane is ``working``, a session of
+``off``. 3: it cannot read ``state.tsv``, ``claude agents``, ``/proc`` (when
+``/proc`` exists) or the worktree list, and it changed nothing. A machine with no
+``/proc`` skips the process step, says "skipped: no /proc on this machine" in the
+output and in the log line, and does the stack step only (LANE-LIFE-5). It also skips the sets, the worktrees and the runs, since only /proc shows a live user, a premerge or a live session. 4: the lane is ``working``, a session of
 the lane is ``busy``, ``premerge.sh`` runs in a worktree of the lane, or another
 release of the lane holds the lock. It changed nothing.
 
@@ -59,6 +61,7 @@ import reaper  # noqa: E402
 from lane_keeper import busy_lanes, read_states  # noqa: E402
 
 EXIT_FREED, EXIT_SOME_STAY, EXIT_USAGE, EXIT_UNREAD, EXIT_WORKING = 0, 1, 2, 3, 4
+SKIP_PROCS = "skipped: no /proc on this machine"
 LANE_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 SET_RE = re.compile(r"^metorite-scratch-(console|tenant)-s([1-9]|1[0-9])$")
 DEFAULT_SET_RE = re.compile(r"^metorite-scratch-(console|tenant)$")
@@ -130,6 +133,8 @@ class Release:
     releaser: Callable[[str, dict], bool] = idle_work.metorite_release
     #: Every row of ps, or None when the machine has no /proc.
     procs: Callable[[], list[reaper.Proc] | None] = lambda: None
+    #: False on a machine with no /proc (the PC). The process step then reports a skip (LANE-LIFE-5).
+    has_proc: Callable[[], bool] = lambda: True
     uid: int | None = None
     self_pid: int = field(default_factory=os.getpid)
     start_of: Callable[[int], int | None] = reaper.proc_start
@@ -147,6 +152,8 @@ class Release:
     freed: dict[str, list[str]] = field(default_factory=lambda: {
         "worktrees": [], "stacks": [], "sets": [], "pids": [], "runs": []})
     refused: list[str] = field(default_factory=list)
+    #: A skipped step. It shows in the log line and never changes the exit code.
+    skipped: list[str] = field(default_factory=list)
 
     # -- small helpers -----------------------------------------------------
 
@@ -197,6 +204,12 @@ class Release:
         if agents is None:
             self.say("cannot read claude agents: nothing changed")
             return EXIT_UNREAD, ("", ""), [], []
+        if not self.has_proc():
+            # LANE-LIFE-5: the machine has no /proc at all. Only the process step skips.
+            self.skip_procs()
+            sid = next((f[5] for f in (ln.split("\t") for ln in text.splitlines())
+                        if len(f) == 9 and f[0] == self.lane), "-")
+            return 0, (row[0], sid), agents, []
         procs = self.procs()
         if procs is None or self.uid is None:
             self.say("cannot read /proc: nothing changed")
@@ -204,6 +217,13 @@ class Release:
         sid = next((f[5] for f in (ln.split("\t") for ln in text.splitlines())
                     if len(f) == 9 and f[0] == self.lane), "-")
         return 0, (row[0], sid), agents, procs
+
+    def skip_procs(self) -> None:
+        self.skipped.append(f"processes {SKIP_PROCS}")
+        self.skipped.append(f"sets {SKIP_PROCS}")
+        self.skipped.append(f"worktrees {SKIP_PROCS}")
+        self.skipped.append(f"runs {SKIP_PROCS}")
+        self.say(f"processes {SKIP_PROCS}")
 
     def gate(self, state: tuple[str, str], agents: list[dict], procs: list[reaper.Proc]) -> tuple[int, dict | None]:
         """Step 1: (EXIT_WORKING or 0, the session of the caller or None).
@@ -284,15 +304,25 @@ class Release:
 
         # Step 5, the read pass first: a worktree with a refused or a protected
         # process keeps all its resources, before any stop of steps 3 and 4.
-        plan, kept = self.classify_processes(paths, live, protect, recent)
+        if self.skipped:  # LANE-LIFE-5: no /proc, so no process is read or stopped
+            plan, kept = [], set()
+        else:
+            plan, kept = self.classify_processes(paths, live, protect, recent)
         paths = [x for x in paths if x not in kept]
         kept |= self.stop_stacks(paths)  # step 3: a refused stack keeps its worktree
         paths = [x for x in paths if x not in kept]
-        self.remove_sets(paths, procs, protect)  # step 4
+        if self.skipped:  # LANE-LIFE-5: no /proc, so no live user of a set can be seen
+            self.say(f"sets: {SKIP_PROCS}")
+        else:
+            self.remove_sets(paths, procs, protect)  # step 4
         plan = [x for x in plan if not any(_inside(k, x[3]) for k in kept)]
         kept |= self.stop_processes(plan, paths, live, protect)  # step 5, the signals
-        self.remove_trees([t for t in free if t["path"] not in kept])  # step 6
-        self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
+        if self.skipped:  # LANE-LIFE-5: no /proc, so a premerge or a live session is not seen
+            self.say(f"worktrees: {SKIP_PROCS}")
+            self.say(f"runs: {SKIP_PROCS}")
+        else:
+            self.remove_trees([t for t in free if t["path"] not in kept])  # step 6
+            self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
         return self.finish()  # step 8
 
     def run_here(self, r: dict) -> bool:
@@ -708,7 +738,7 @@ class Release:
 
     def finish(self) -> int:
         cols = [",".join(self.freed[k]) or "-" for k in ("worktrees", "stacks", "sets", "pids", "runs")]
-        refused = "; ".join(_clean(r) for r in self.refused) or "-"
+        refused = "; ".join(_clean(r) for r in [*self.refused, *self.skipped]) or "-"
         line = "\t".join([_iso(self.now), self.lane, "FREED", *cols, refused])
         if self.mode == "on":
             self.lanes_dir.mkdir(parents=True, exist_ok=True)
@@ -782,7 +812,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, **
     kw: dict = {
         "lane": args.lane, "repo": idle_work.REPO, "lanes_dir": idle_work.LANES_DIR,
         "projects": idle_work.PROJECTS, "keep_file": idle_work.KEEP_FILE,
-        "wt_root": wt_root(env, home), "mode": mode, "agents": read_agents, "procs": read_procs,
+        "wt_root": wt_root(env, home), "mode": mode, "agents": read_agents, "procs": read_procs, "has_proc": idle_work.has_proc,
         "uid": os.getuid() if hasattr(os, "getuid") else None, "busy_paths": reaper._busy_paths,
         "self_session": (env.get("CLAUDE_CODE_SESSION_ID") or "").strip(),
     }
