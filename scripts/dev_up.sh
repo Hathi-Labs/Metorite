@@ -244,7 +244,8 @@ tool_build_env() {
     "SANDBOX_EGRESS_ENABLED=true" \
     "SANDBOX_EGRESS_DOOR_UPSTREAM=$up" \
     "USER_TOOL_FIND_ENABLED=true" \
-    "TOOL_SEARCH_ORGS=$org"
+    "TOOL_SEARCH_ORGS=$org" \
+    "SEAMLESS_TOOLS_ORGS=$org"
   if [ -z "${DEV_UP_TOOL_PACKS:-}" ]; then
     printf '%s\n' "TOOL_PACKS=*" "TOOL_PACKS_ORGS=$org"
   fi

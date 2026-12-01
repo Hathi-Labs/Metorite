@@ -121,8 +121,8 @@ def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     counting lister and caller, a fake clock and a fake writer."""
     raw = RawRedis()
     w = SimpleNamespace(
-        raw=raw, tools=[], answers={}, lists=[], calls=[], saved=[], reads=[],
-        approved=None, approvals_fail=False, approve_all=True, approvals={},
+        raw=raw, tools=[], answers={}, lists=[], calls=[], saved=[], reads=[], rows=[],
+        approvals_fail=False, approve_all=True, approvals={},
         clock=[100.0], tick=0.0, row_reads=[],
         row=SimpleNamespace(
             id=CID, organization_id=ORG, provider=mcp_registry.provider_for(SERVER),
@@ -178,9 +178,15 @@ def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(store, "get_by_id", _get_by_id)
 
-    async def _read_approved(db: Any, connection_id: Any) -> Any:
+    async def _read_shape(db: Any, connection_id: Any, shape_hash: Any) -> Any:
+        # SEM-13e-1: the highest saved row of the hash, in any state, as the
+        # real read. ``w.rows`` holds each row that the fake writer saved,
+        # and each row that a test seeds with ``_seed``.
         w.reads.append(connection_id)
-        return w.approved
+        if not semantic_model.connection_model_allowed(db.org):
+            return None
+        rows = [r for r in w.rows if r.shape_hash == shape_hash]
+        return max(rows, key=lambda r: r.version) if rows else None
 
     async def _save_draft(db: Any, connection_id: Any, body: Any, shape_hash: Any,
                           untrusted_origin: Any) -> int:
@@ -191,9 +197,13 @@ def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         assert semantic_model._HASH.fullmatch(shape_hash)
         w.saved.append({"cid": connection_id, "body": body, "hash": shape_hash,
                         "untrusted": untrusted_origin})
-        return len(w.saved)
+        version = max((r.version for r in w.rows), default=0) + 1
+        w.rows.append(SimpleNamespace(version=version, state=semantic_model.STATE_DRAFT,
+                                      made_by=semantic_model.made_by(body),
+                                      shape_hash=shape_hash))
+        return version
 
-    monkeypatch.setattr(semantic_model, "read_approved", _read_approved)
+    monkeypatch.setattr(semantic_model, "read_shape", _read_shape)
     monkeypatch.setattr(semantic_model, "save_draft", _save_draft)
 
     async def _lister(server: Any) -> list[Any]:
@@ -213,6 +223,22 @@ def _run(w: SimpleNamespace, org: str = ORG, cid: str = CID) -> profiler.Profile
     import asyncio
 
     return asyncio.run(profiler.profile(org, cid, lister=w.lister, caller=w.caller))
+
+
+def _again(w: SimpleNamespace) -> profiler.Profile:
+    """One run with ``again`` true: the admin's "Read it again" (§10.10)."""
+    import asyncio
+
+    return asyncio.run(profiler.profile(ORG, CID, lister=w.lister, caller=w.caller,
+                                        again=True))
+
+
+def _seed(w: SimpleNamespace, shape_hash: str, *, state: str = "draft",
+          made_by: str = "code") -> None:
+    """A saved row of *shape_hash* that no run of the test wrote."""
+    version = max((r.version for r in w.rows), default=0) + 1
+    w.rows.append(SimpleNamespace(version=version, state=state, made_by=made_by,
+                                  shape_hash=shape_hash))
 
 
 def _called(w: SimpleNamespace) -> list[str]:
@@ -571,13 +597,19 @@ def test_a_changed_shape_gives_a_new_hash(pw) -> None:
 
 
 def test_an_approved_shape_with_the_same_hash_saves_no_draft(pw) -> None:
+    """SEM-13e-1: the run reads ``read_shape``, so an approved row of the
+    hash stops the draft. An approved row of another hash does not."""
     pw.tools = [_tool("invoices")]
     first = _run(pw)
-    pw.approved = SimpleNamespace(shape_hash=first.shape_hash)
+    pw.rows[:] = []
+    _seed(pw, first.shape_hash, state="approved")
     second = _run(pw)
-    assert second.outcome == profiler.SAME and len(pw.saved) == 1
-    pw.approved = SimpleNamespace(shape_hash="0" * 64)
-    assert _run(pw).outcome == profiler.SAVED and len(pw.saved) == 2
+    assert second.outcome == profiler.SAME and second.base == "approved"
+    assert len(pw.saved) == 1
+    pw.rows[:] = []
+    _seed(pw, "0" * 64, state="approved")
+    third = _run(pw)
+    assert third.outcome == profiler.SAVED and third.base is None and len(pw.saved) == 2
 
 
 # ── The org window, the flag and the row ────────────────────────────────────
@@ -1067,9 +1099,10 @@ def test_a_same_shape_asks_nothing(dw) -> None:
     first = _run(dw)
     assert first.outcome == profiler.SAVED and len(dw.decides) == 1
     names = list(dw.day.names)
-    dw.approved = SimpleNamespace(shape_hash=first.shape_hash)
+    # SEM-13e-1: the draft of the first run is the saved row of the shape.
     out = _run(dw)
     assert out.outcome == profiler.SAME and out.requests == 0 and out.decide is None
+    assert out.base == "draft"
     assert len(dw.decides) == 1 and dw.day.names == names and len(dw.saved) == 1
 
 
@@ -1121,13 +1154,13 @@ def test_the_decide_runs_with_no_session_open(dw, monkeypatch) -> None:
 
     monkeypatch.setattr(gateway.db, "tenant_session", _counted)
     opened: list[int] = []
-    read = semantic_model.read_approved
+    read = semantic_model.read_shape
 
-    async def _read(db: Any, cid: Any) -> Any:
+    async def _read(db: Any, cid: Any, shape_hash: Any) -> Any:
         opened.append(dw.open[0])
-        return await read(db, cid)
+        return await read(db, cid, shape_hash)
 
-    monkeypatch.setattr(semantic_model, "read_approved", _read)
+    monkeypatch.setattr(semantic_model, "read_shape", _read)
     dw.tools = [_tool("bills"), _tool("invoices")]
     assert _run(dw).outcome == profiler.SAVED
     assert opened == [1], "the read runs inside a session"
@@ -1210,11 +1243,12 @@ def _sized_writer(dw, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(semantic_model, "save_draft", _save)
 
 
-def _write(dw, body: dict[str, Any]) -> profiler.Profile:
+def _write(dw, body: dict[str, Any], *, again: bool = False) -> profiler.Profile:
     import asyncio
 
     reads = SimpleNamespace(calls=1, left_out=0)
-    return asyncio.run(profiler._write(ORG, CID, body, "ab" * 32, reads, PAYER))
+    return asyncio.run(profiler._write(ORG, CID, body, "ab" * 32, reads, PAYER,
+                                       again=again))
 
 
 def test_ai_items_over_the_cap_save_the_code_draft(dw, monkeypatch) -> None:
@@ -1234,6 +1268,22 @@ def test_ai_items_over_the_cap_save_the_code_draft(dw, monkeypatch) -> None:
     assert saved["body"]["ai"] == {} and saved["body"]["code"] == body["code"]
 
 
+def test_an_ask_again_whose_ai_items_pass_the_cap_writes_no_row(dw, monkeypatch) -> None:
+    """§10.10: an ``again`` ask that ends ``ai_dropped`` has no ``ai`` item,
+    so it ends ``same`` and writes no row. The base row is code only.
+    Mutation: test the answer of the decide step and not the body to write,
+    and the run saves a second code row."""
+    _sized_writer(dw, monkeypatch)
+    body = _big_code_body(semantic_model.BODY_BYTES_MAX - 700)
+    _seed(dw, "ab" * 32, made_by="code")
+    dw.script = {"purpose": _answer("invoice")}
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAME and out.base == "draft"
+    assert out.decide == profiler.AI_DROPPED
+    assert out.requests == len(dw.decides) >= 1
+    assert dw.saved == [] and len(dw.rows) == 1
+
+
 def test_a_code_body_over_the_cap_asks_nothing(dw, monkeypatch) -> None:
     _sized_writer(dw, monkeypatch)
     body = _big_code_body(semantic_model.BODY_BYTES_MAX)
@@ -1251,3 +1301,148 @@ def test_a_code_body_that_fails_shape_only_asks_nothing(dw) -> None:
     assert out.outcome.startswith("refused:model:shape")
     assert out.requests == 0 and out.decide is None
     assert dw.decides == [] and dw.day.names == [] and dw.saved == []
+
+
+# ── SEM-13e-1: the compare and the keyword ``again`` (§10.10) ──────────────
+#
+# The fake ``read_shape`` of ``pw`` reads ``w.rows``: each row that the fake
+# writer saved, and each row that ``_seed`` adds. Each decide call is a fake.
+
+
+@pytest.mark.parametrize("mode", ["", "shadow", "on"])
+def test_b1_a_second_run_of_one_shape_asks_nothing_and_saves_no_row(
+        dw, monkeypatch, mode) -> None:
+    """B1. With ``again`` false, a shape with a draft and no approved version
+    ends ``same`` on its second run: no decide call, no request and no row,
+    in ``off``, ``shadow`` and ``on``. Mutation: drop the compare, and the
+    second run saves a row (and asks in ``shadow`` and ``on``)."""
+    _mode(monkeypatch, mode)
+    dw.tools = [_tool("invoices")]
+    dw.script = {"purpose": _answer("invoice")}
+    first = _run(dw)
+    assert first.outcome == profiler.SAVED and first.base is None
+    assert [r.state for r in dw.rows] == ["draft"]
+    asked, names = len(dw.decides), list(dw.day.names)
+    second = _run(dw)
+    assert second.outcome == profiler.SAME and second.base == "draft"
+    assert second.shape_hash == first.shape_hash
+    assert second.requests == 0 and second.questions == 0 and second.decide is None
+    assert len(dw.decides) == asked and dw.day.names == names
+    assert len(dw.saved) == 1 and len(dw.rows) == 1
+
+
+def test_b1_shapes_a_b_and_a_ask_nothing_the_third_time(dw) -> None:
+    dw.tools = [_tool("invoices")]
+    a = _run(dw)
+    dw.answers["invoices"] = _rows(2, Status="open")
+    b = _run(dw)
+    dw.answers["invoices"] = _rows(2)
+    third = _run(dw)
+    assert a.shape_hash != b.shape_hash and third.shape_hash == a.shape_hash
+    assert (a.outcome, b.outcome, third.outcome) == (profiler.SAVED, profiler.SAVED,
+                                                     profiler.SAME)
+    assert len(dw.decides) == 2 and len(dw.saved) == 2 and third.requests == 0
+
+
+def test_b5_again_in_on_with_a_code_base_asks_and_saves_the_ai_items(dw) -> None:
+    """B5. ``again`` true, the mode ``on`` and a base row made by ``code``
+    ask. The answer has an ``ai`` item, so the run saves a new row."""
+    dw.tools = [_tool("invoices")]
+    first = _run(dw)
+    assert first.outcome == profiler.SAVED and dw.rows[-1].made_by == "code"
+    dw.script = {"purpose": _answer("invoice")}
+    out = _again(dw)
+    assert out.outcome == profiler.SAVED and out.base == "draft" and out.version == 2
+    assert out.requests == 1 and out.decide == "done" and len(dw.decides) == 2
+    assert [r.made_by for r in dw.rows] == ["code", "ai"]
+    assert shape_only(dw.saved[-1]["body"]) is None
+
+
+def test_b5_an_ask_with_no_ai_item_writes_no_row(dw) -> None:
+    """B5. An ``again`` run that gets no ``ai`` item writes no row and ends
+    ``same``. Its request still counts."""
+    dw.tools = [_tool("invoices")]
+    assert _run(dw).outcome == profiler.SAVED
+    out = _again(dw)
+    assert out.outcome == profiler.SAME and out.base == "draft"
+    assert out.requests == 1 and out.decide == "done" and len(dw.decides) == 2
+    assert len(dw.saved) == 1 and len(dw.rows) == 1
+
+
+@pytest.mark.parametrize("mode", ["", "shadow"])
+def test_b5_again_in_off_or_shadow_sends_no_request(dw, monkeypatch, mode) -> None:
+    """B5. ``again`` true in ``off`` or ``shadow`` gives zero requests.
+    Mutation: ignore the mode, and the ``shadow`` case asks (the decide
+    step of ``off`` asks nothing on its own, so only ``shadow`` bites)."""
+    dw.tools = [_tool("invoices")]
+    assert _run(dw).outcome == profiler.SAVED and dw.rows[-1].made_by == "code"
+    _mode(monkeypatch, mode)
+    dw.script = {"purpose": _answer("invoice")}
+    asked, names = len(dw.decides), list(dw.day.names)
+    out = _again(dw)
+    assert out.outcome == profiler.SAME and out.base == "draft"
+    assert out.requests == 0 and out.decide is None
+    assert len(dw.decides) == asked and dw.day.names == names and len(dw.rows) == 1
+
+
+@pytest.mark.parametrize("made_by", ["ai", "admin"])
+def test_b5_again_with_an_ai_or_admin_base_sends_no_request(dw, made_by) -> None:
+    """B5. ``again`` true, the mode ``on``, and a base row made by ``ai`` or
+    ``admin`` give zero requests (the row rule of SEM-13e-1). Mutation:
+    ignore ``made_by``, and a request goes out."""
+    dw.tools = [_tool("invoices")]
+    first = _run(dw)
+    _seed(dw, first.shape_hash, state="approved", made_by=made_by)
+    dw.script = {"purpose": _answer("invoice")}
+    asked = len(dw.decides)
+    out = _again(dw)
+    assert out.outcome == profiler.SAME and out.base == "approved"
+    assert out.requests == 0 and out.decide is None and len(dw.decides) == asked
+    assert len(dw.rows) == 2
+
+
+def test_again_on_a_new_shape_runs_as_before(dw) -> None:
+    """With no saved row of the hash, ``again`` changes nothing."""
+    dw.tools = [_tool("invoices")]
+    dw.script = {"purpose": _answer("invoice")}
+    out = _again(dw)
+    assert out.outcome == profiler.SAVED and out.base is None and out.requests == 1
+
+
+def test_again_on_a_new_shape_with_no_ai_item_still_saves_the_code_row(dw) -> None:
+    """The rule "no ``ai`` item writes no row" is for an ask about a saved
+    row only. On a new shape, the code draft is saved, so the next plain run
+    asks nothing. Mutation: end ``same`` on ``again`` with no ``ai`` item,
+    and no row exists, so the next run asks and spends again."""
+    dw.tools = [_tool("invoices")]
+    first = _again(dw)
+    assert first.outcome == profiler.SAVED and first.base is None
+    assert first.requests == 1 and first.decide == "done"
+    assert [r.made_by for r in dw.rows] == ["code"] and len(dw.saved) == 1
+    second = _run(dw)
+    assert second.outcome == profiler.SAME and second.requests == 0
+    assert len(dw.decides) == 1 and len(dw.rows) == 1
+
+
+def test_again_reads_the_mode_of_its_own_org(dw, monkeypatch) -> None:
+    """``mode_of`` binds the org of the run. The list names that org only, so
+    a mode read under another tenant, or under none, gives ``off``. Mutation:
+    bind another org in ``mode_of``, and the run asks nothing."""
+    from gateway.connections import profiler_decide
+
+    dw.tools = [_tool("invoices")]
+    assert _run(dw).outcome == profiler.SAVED and dw.rows[-1].made_by == "code"
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", ORG, raising=False)
+    assert profiler_decide.mode_of(ORG) == "on"
+    assert profiler_decide.mode_of(str(uuid.uuid4())) == "off"
+    dw.script = {"purpose": _answer("invoice")}
+    out = _again(dw)
+    assert out.outcome == profiler.SAVED and out.requests == 1 and out.version == 2
+
+
+def test_the_profiler_reads_no_approved_version() -> None:
+    """§10.10: ``profile`` calls ``read_shape``, and no ``read_approved``."""
+    from pathlib import Path
+
+    source = Path(profiler.__file__).read_text(encoding="utf-8")
+    assert "read_approved(" not in source and "semantic_model.read_shape(" in source

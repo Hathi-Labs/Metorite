@@ -957,6 +957,40 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # PAR-5 (task 3108, chat_parity.md §6.3 rung 3): the member's settings from the
+    # chat. The owner is the pack-only owner `settings-keeper`. The pack has no
+    # surface and is NOT in FOLLOWS: only the owner's pack list turns it on.
+    "settings": {
+        "label": "Settings",
+        "summary": (
+            "Read and change your look, time zone, starred apps and number system, "
+            "read your assistant profile, and change the default look and the logo."
+        ),
+        "description": (
+            "A tool pack: the tools that read the member's settings and assistant "
+            "profile, for the main assistant to load when a turn asks about a "
+            "setting. A change to the member's own setting acts at once and says "
+            "how to undo it. A change to an organization default or to the logo "
+            "shows one card first, and only an admin can make it. A run loads a "
+            "pack only where tool packs are on, so until then this switch has no "
+            "effect."
+        ),
+        "tools": (
+            "settings_read",
+            "profile_read",
+            "settings_set_appearance",
+            "settings_set_time_zone",
+            "settings_star_app",
+            "settings_set_number_system",
+            "settings_set_org_appearance",
+            "settings_set_logo_style",
+            "settings_remove_logo",
+        ),
+        "owner": "settings-keeper",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # STU-G1 (ai_studio.md section 6.2): the AI Studio builder tools, for the
     # one assistant to hold in a Studio turn. The owner is `studio-builder`,
     # which is NOT a second assistant. The history of the tools, now in two packs: eight
@@ -1369,7 +1403,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # eight reads of one meeting and of the live state. Five reads stay out for
     # their side effects (chat_parity.DEBT). Task 4117 adds four writes of the member's own
     # settings, copilot instructions and glossary, each after one card
-    # (notes_write_tools). The pack follows the example of "people": owned by
+    # (notes_write_tools). Task 4345 adds seven writes of one meeting of the
+    # member, each after one card (notes_meeting_write_tools). The pack follows
+    # the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
     # "*" (tool_packs.packs_on). Fences: test_notes_read_tools.py and
@@ -1378,8 +1414,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Meeting notes",
         "summary": (
             "Read your meetings, their transcripts, notes, actions and agenda, the live "
-            "state and the notetaker, and your Note Taker setup, and "
-            "change your settings, copilot instructions and glossary after one card."
+            "state, the notetaker and your Note Taker setup, and change your settings, "
+            "copilot instructions, glossary and own meetings after one card."
         ),
         "description": (
             "A tool pack: fourteen reads of the Notes app, for the main assistant to "
@@ -1387,7 +1423,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agenda, the live meetings, the notetaker or the Note Taker settings. "
             "Each tool calls the routes as the member. Four writes change only your "
             "own Note Taker settings, your copilot instructions and your glossary. "
-            "Each write shows one card first. No tool changes a meeting, joins a "
+            "Seven writes change one of your own meetings: the details, the note, the "
+            "rough notes, the brief, the agenda, the attendees and the speaker names. "
+            "Each write shows one card first. No tool deletes or shares a meeting, joins a "
             "meeting or starts a bot. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1410,6 +1448,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_set_copilot_instructions",
             "notes_add_glossary_term",
             "notes_delete_glossary_term",
+            "notes_update_meeting",
+            "notes_set_meeting_note",
+            "notes_set_meeting_scratch",
+            "notes_set_meeting_brief",
+            "notes_set_meeting_agenda",
+            "notes_set_meeting_attendees",
+            "notes_name_meeting_speakers",
         ),
         "owner": "org-admin",
         "core": False,

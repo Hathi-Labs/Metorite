@@ -1046,29 +1046,40 @@ def test_r8_c2c_a_slow_guard_stays_inside_the_deadline_and_fails_closed(
         world, monkeypatch) -> None:
     """P2. The guard gets at most its cap of the call's budget. A guard that
     sleeps longer than the cap times out, is cached as not ready, and the
-    call returns the records of the exact SQL inside its one deadline."""
-    import time
+    call returns the records of the exact SQL inside its one deadline.
 
+    An event, not a budget: a spy reads the time that is left when the guard
+    statement starts. That time is the ``statement_timeout`` of the guard.
+    Mutation: drop the cap, and the guard gets the whole deadline, the sleep
+    ends and the cache reads ready. Drop the cache, and the second call runs
+    the guard again."""
     monkeypatch.setattr(store, "num_f8_org", lambda: world.a)
     monkeypatch.setattr(store, "_F8_GUARD_CAP_S", 0.2)
     monkeypatch.setattr(store, "_F8_READY_SQL", (
         "SELECT current_setting('app.tenant_id', true), "
         "(SELECT count(*) FROM (SELECT pg_sleep(3)) s) >= 0"))
     store._F8_READY.clear()
+    guards: list[float] = []
+    real_execute = store._Timed.execute
 
-    async def go() -> tuple[float, set[str], float]:
-        start = time.monotonic()
+    async def spy(self: Any, stmt: Any, params: dict[str, Any]) -> Any:
+        if str(stmt) == store._F8_READY_SQL:
+            guards.append(self._deadline - store._clock())
+        return await real_execute(self, stmt, params)
+
+    monkeypatch.setattr(store._Timed, "execute", spy)
+
+    async def go() -> set[str]:
         page = await _query(world.a, world.visit, filter=[
             {"field": "hours", "op": "lte", "value": 5}], limit=100)
-        first = time.monotonic() - start
-        start = time.monotonic()
         again = await _query(world.a, world.visit, filter=[
             {"field": "hours", "op": "lte", "value": 5}], limit=100)
         assert _labels(world, again) == _labels(world, page)
-        return first, _labels(world, page), time.monotonic() - start
+        return _labels(world, page)
 
-    first, labels, second = _run(world.p.app_url, go)
-    assert first < 2.0 and second < 1.0  # the second call pays no guard
+    labels = _run(world.p.app_url, go)
+    assert len(guards) == 1, "the second call pays no guard"
+    assert guards[0] <= 0.2, "the guard got more than its cap"
     assert labels == {"r1", "r2"}
     ready, _ = store._F8_READY[world.a]
     assert ready is False

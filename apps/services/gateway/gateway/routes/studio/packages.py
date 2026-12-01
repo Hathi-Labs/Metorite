@@ -17,6 +17,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages/{id}/versions/{n}``      one version, its manifest and hash
 ``GET /packages/{id}/delete-preview``    what a delete removes, and its token
 ``DELETE /packages/{id}``                delete the package (200 or 202)
+``GET /packages/{id}/install/consent``   what an install at a scope asks the
+                                         installer to agree to
 ``POST /packages/{id}/install``          an org or group install (201 or 200)
 ``DELETE /packages/{id}/install``        remove an org or group install (200)
 ``PUT /packages/{id}/install/run-as``    name the member of a run with no
@@ -147,6 +149,27 @@ an approval. A live version in another state makes the route ask for the
 approval (``store.request_org_approval``) and install nothing: 202
 ``{install: null, review_status: pending}``. A rejected live version is 409
 ``review_conflict``. The group branch does not change.
+
+**The install consent (WS-STU J6b-1, ``ai_studio.md`` §14 J6).**
+``GET /packages/{id}/install/consent?scope=org`` or ``?scope=group:<slug>``
+answers what the install at that scope asks the installer to agree to: the
+live ``version``, the ``installed_version``, the ``consent`` of the live
+manifest (``studio_consent.consent``, with the ``run_as`` member of the
+install), its ``consent_hash`` (``studio_consent.consent_hash``), and the
+lines of ``studio_consent.widens`` from the installed version to the live
+one. ``widens`` is null when the scope holds no install. The checks are
+those of the install up to the right: the two switches, the id, the owner
+read, the scope (422), ``studio:publish`` (403), the group (403). The read
+finds the install under the org lock (``host_store.install_at_scope``) and
+writes nothing.
+
+The install takes ``consent_hash`` in its body. A first install needs it, and
+so does a move to a version that widens. A hash that is missing there, or a
+hash that is not the hash of the live consent, is 409 ``consent_changed``
+with the ``widens`` lines. That answer writes nothing, asks for no approval
+and writes no audit row. A move that adds nothing needs no hash. The audit
+row of an install holds the hash. The private install of a publish
+(``_keep_install``) is the owner's own version, so it asks nothing.
 
 **The org and group uninstall (WS-PKG PKG-8e, ``package_host.md`` §5.3).**
 ``DELETE /packages/{id}/install`` with the same body. The order is that of
@@ -350,6 +373,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
+from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_manifest import manifest_hash
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
@@ -462,6 +486,12 @@ LIVE_MOVED = ("The live version of this app changed after your read, so nothing 
               "installed. Read the live version, then install it again.")
 NOT_LIVE = ("This app has no published version, so nothing can be installed. Publish it "
             "first, then install it again.")
+#: J6b-1: the 409 of an install that the installer did not agree to as it is.
+CONSENT_CHANGED = "consent_changed"
+CONSENT_MOVED = ("This install asks for more than you agreed to, so nothing was installed. "
+                 "Read the consent of the install, then send its consent_hash.")
+BAD_CONSENT_HASH = ("consent_hash is the hash of the consent that you read: 64 hexadecimal "
+                    "digits. Send it, or leave it out.")
 #: B6a: the one refusal of each member that cannot be the member of a run
 #: with no viewer. One code and one text, so the answer says nothing about
 #: another org.
@@ -1309,6 +1339,60 @@ def _approved(raw: object) -> int | None:
     raise _unprocessable(BAD_VERSION, [{"path": "$.version", "message": BAD_VERSION}])
 
 
+def _consent_sent(raw: object) -> str | None:
+    """The ``consent_hash`` that the caller agreed to, or None when the body
+    names none (J6b-1). Any other value than 64 hex digits is 422. It says
+    nothing about the package."""
+    if raw is None:
+        return None
+    if isinstance(raw, str) and _HASH.fullmatch(raw.strip().lower()):
+        return raw.strip().lower()
+    raise _unprocessable(BAD_CONSENT_HASH, [{"path": "$.consent_hash",
+                                             "message": BAD_CONSENT_HASH}])
+
+
+async def _installed_consent(
+    db: Any, user: UserContext, pid: str, kind: str, subject: str, live: dict[str, Any],
+) -> tuple[host_store.Install | None, list[str] | None]:
+    """The install of *pid* at the scope, and what the *live* manifest adds
+    to the manifest of its version (J6b-1). The lines are None when the
+    scope holds no install, or an install with no stored version: then
+    the installer agrees to the whole consent, as on a first install.
+
+    It runs in the session of the caller. ``host_store.install_at_scope``
+    takes the org lock, so the install that it finds stays until the end
+    of the transaction. A bad scope raises ``host_store.InstallError``."""
+    installed = await host_store.install_at_scope(
+        db, app_id=pid, scope_kind=kind, scope_subject=subject)
+    if installed is None or installed.version is None:
+        return installed, None
+    old = await store.get_version(db, user.email, pid, installed.version)
+    if old is None or old.manifest is None:
+        return installed, None
+    return installed, widens(old.manifest, live)
+
+
+async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,
+                         live: dict[str, Any], sent: str | None) -> str:
+    """The consent check of an install (J6b-1), in its session. Answers the
+    hash of the live consent, which the audit row holds.
+
+    A sent hash must be that hash. With no hash, only a move that adds
+    nothing goes on: a first install and a move that widens are 409
+    ``consent_changed``. The 409 names what the live version adds, and no
+    hash, so the caller reads the consent again with the GET."""
+    try:
+        installed, lines = await _installed_consent(db, user, pid, kind, subject, live)
+    except host_store.InstallError as exc:
+        raise _refused(user, exc) from None
+    agreed = consent_hash(live)
+    if (sent is not None and sent != agreed) or (sent is None and lines != []):
+        raise HTTPException(status_code=409, detail={
+            "code": CONSENT_CHANGED, "message": CONSENT_MOVED, "widens": lines,
+            "installed_version": None if installed is None else installed.version})
+    return agreed
+
+
 async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallTarget,
                     version: store.PackageVersion) -> dict[str, Any] | None:
     """The gate of an org install (J2b-1, path A), in the session of the
@@ -1350,7 +1434,12 @@ async def install_package(
 
     J2b-1 (path A): an org install needs the live version ``approved``. With
     any other state the call asks for the approval and installs nothing: 202
-    ``review_status: pending``. A paused package is 423 ``package_paused``."""
+    ``review_status: pending``. A paused package is 423 ``package_paused``.
+
+    J6b-1: the body holds ``consent_hash`` from ``GET .../install/consent``.
+    A first install and a move that widens need it. A missing or another
+    hash there is 409 ``consent_changed``, before the approval ask. A hash
+    that the body sends must be the hash of the live consent."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -1364,6 +1453,7 @@ async def install_package(
     except host_store.InstallError as exc:
         raise _refused(user, exc) from None
     approved = _approved(body.get("version"))
+    sent = _consent_sent(body.get("consent_hash"))
     # D180.3: the share verb gates each install for other people. Fail closed.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_SHARE_RIGHT)
@@ -1387,6 +1477,9 @@ async def install_package(
             version = await store.get_version(db, user.email, pid, target.live_version)
             if version is None or version.manifest is None:
                 raise _not_found()
+        # J6b-1: the consent comes before the approval ask, so its 409 asks
+        # for nothing and writes nothing.
+        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
         if kind == "org":
             asked = await _org_gate(db, user, pid, target, version)
             if asked is not None:
@@ -1402,12 +1495,72 @@ async def install_package(
         await record_app_audit_in(
             db, app_id=pid, user_email=user.email, kind="action", app_version=kept.version,
             detail={"op": "package.install", "scope_kind": kind, "scope": subject,
-                    "version": kept.version, "created": made})
+                    "version": kept.version, "created": made, "consent_hash": agreed})
     if not made:
         response.status_code = 200
     _log.info("studio.packages.installed", package_id=pid, scope_kind=kind,
               version=kept.version, created=made)
     return {"install": _install_out(kept), "created": made}
+
+
+# ── The install consent (WS-STU J6b-1) ─────────────────────────────────────
+
+
+@router.get("/packages/{package_id}/install/consent")
+async def install_consent(
+    package_id: str,
+    scope: str | None = Query(default=None, max_length=MAX_INSTALL_BODY_BYTES),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """What the install of the live version of a package of the caller at
+    *scope* asks the installer to agree to (``ai_studio.md`` §14 J6, J6b-1).
+
+    *scope* is ``org`` or ``group:<slug>``. The checks are those of the
+    install up to the right: ``studio:publish`` (D180.3) and, for a group,
+    a group of that name in the bound org. The answer holds the live
+    ``version``, the ``installed_version``, the ``consent`` with the
+    ``run_as`` member of the install, the ``consent_hash`` that the install
+    takes, and ``widens``: what the live version adds to the installed one,
+    or null when the scope holds no install. A read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    await _require_owned(user.email, pid)
+    try:
+        kind, subject = studio_app.install_scope(scope)
+    except host_store.InstallError as exc:
+        raise _refused(user, exc) from None
+    # D180.3: the right of the install reads what the install asks. Fail closed.
+    if not user.has_permission(SHARE_RIGHT):
+        raise _forbidden(NO_SHARE_RIGHT)
+    async with _tenant_session() as db:
+        if kind == "group" and not await host_store.group_exists(db, group=subject):
+            raise HTTPException(status_code=403, detail={
+                "code": UNKNOWN_GROUP, "message": NO_SUCH_GROUP})
+        with _store_errors():
+            found = await store.get_package(db, user.email, pid)
+            if found is None:
+                raise _not_found()
+            if found.live_version is None:
+                raise HTTPException(status_code=409, detail={
+                    "code": NOT_PUBLISHED, "message": NOT_LIVE})
+            version = await store.get_version(db, user.email, pid, found.live_version)
+            if version is None or version.manifest is None:
+                raise _not_found()
+        try:
+            installed, lines = await _installed_consent(
+                db, user, pid, kind, subject, version.manifest)
+            run_as = (None if installed is None
+                      else await host_store.read_run_as(db, install_id=installed.id))
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
+    member = None if run_as is None else run_as.run_as
+    return {"scope_kind": kind, "scope": subject, "version": version.version,
+            "installed_version": None if installed is None else installed.version,
+            "consent": consent(version.manifest, run_as=member),
+            "consent_hash": consent_hash(version.manifest), "widens": lines}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────

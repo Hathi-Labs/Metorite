@@ -1,0 +1,14 @@
+# The machine health reporter each minute (MCAP-1, task 4489). It starts
+# metorite-machine-health.service. Before you enable it, set MACHINE_LABEL in
+# the env file of the reporter (see the steps in the unit). Enabling it on a
+# live machine is an owner act (MCAP-5).
+[Unit]
+Description=Metorite machine health report each minute (MCAP-1)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
