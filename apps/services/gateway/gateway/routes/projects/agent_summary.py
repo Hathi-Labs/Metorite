@@ -182,6 +182,7 @@ from acb_common.brand import branded
 from acb_common.capacity_advice import FLOOR_ITEMS
 from fastapi import Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
+from gateway.routes.projects import limit_pause
 from gateway.routes.projects.agent_runs import (
     AGENT_HOST_KINDS,
     AGENT_RUN_ROLES,
@@ -909,6 +910,9 @@ _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
 #: last. The read names no address
 #: (``last_seen_addr``) and no chat table (§3.12.4 rules 4 and 5).
 #: ``total_runs`` counts every open run of every node, before the cap.
+#: LIMIT-1b: ``newest_run_id`` is the run that gives the machine, so the
+#: paused word of the node (:func:`limit_pause.paused_of`) reads the same run.
+#: It stays in the server.
 #: SW-107c: ``refs`` holds the dispatcher runs of the open runs of the node.
 #: They stay in the server: only :data:`_MAP_KEEP_SQL` reads them.
 _MAP_SESSIONS_SQL = _MAP_CTE + """
@@ -924,6 +928,7 @@ SELECT node_id,
        (array_agg(box_checked ORDER BY life_at DESC, id DESC))[1] AS box_checked,
        (array_agg(role ORDER BY life_at DESC, id DESC))[1] AS role,
        (array_agg(topology ORDER BY topology IS NULL, life_at DESC, id DESC))[1] AS topology,
+       (array_agg(id ORDER BY life_at DESC, id DESC))[1] AS newest_run_id,
        count(*) AS run_count,
        count(*) FILTER (WHERE quiet) AS quiet_count,
        max(life_at) AS last_at,
@@ -1097,6 +1102,9 @@ _TOPOLOGY_FIRST_SQL = "ORDER BY topology IS NULL, is_open DESC, life_at DESC, id
 #: quiet and the done ones. ``{node}`` keeps one node for ``session=``.
 #: SW-107c: ``refs`` holds the dispatcher runs of the OPEN runs of the node.
 #: They stay in the server: only :data:`_MAP_KEEP_SQL` reads them.
+#: LIMIT-1b: ``newest_run_id`` is the run that gives the machine (the order
+#: of :data:`_NEWEST_SQL`), so the paused word of the node reads the same
+#: run. It stays in the server.
 _MAP_SUMMARY_SQL = _MAP_CUR_CTE + """
 SELECT node_id,
        array_agg(DISTINCT dispatched_by_run_id)
@@ -1110,6 +1118,7 @@ SELECT node_id,
        (array_agg(box_checked """ + _NEWEST_SQL + """))[1] AS box_checked,
        (array_agg(role """ + _NEWEST_SQL + """))[1] AS role,
        (array_agg(topology """ + _TOPOLOGY_FIRST_SQL + """))[1] AS topology,
+       (array_agg(id """ + _NEWEST_SQL + """))[1] AS newest_run_id,
        count(*) FILTER (WHERE is_open) AS run_count,
        count(*) FILTER (WHERE quiet) AS quiet_count,
        COALESCE(max(life_at) FILTER (WHERE is_open), max(ended_at)) AS last_at,
@@ -1880,6 +1889,25 @@ def _session_row(row: Any, state: str, team: str | None = None) -> dict[str, Any
     }
 
 
+def _paused_node(node: dict[str, Any], row: Any, paused: dict[str, str],
+                 on: bool) -> dict[str, Any]:
+    """LIMIT-1b. *node* with ``paused_limit`` after the keys of
+    :data:`MAP_SESSION_KEYS`, only while the flag holds the org: the word of
+    the newest open run of the node, or None. Display data only."""
+    if on:
+        node["paused_limit"] = paused.get(str(getattr(row, "newest_run_id", None) or ""))
+    return node
+
+
+async def _paused_words(db: Any, rows: list[Any]) -> dict[str, str]:
+    """LIMIT-1b. The paused word of the newest run of each node of *rows*
+    (``newest_run_id``), for :func:`_paused_node`. A row with no such run,
+    such as a kept node of SW-107c, adds nothing. The caller checked the
+    flag, and ``seen`` gave the viewer each run."""
+    ids = [str(r.newest_run_id) for r in rows if getattr(r, "newest_run_id", None)]
+    return await limit_pause.paused_of(db, ids) if ids else {}
+
+
 def _run_row(row: Any, view: _RefView) -> dict[str, Any]:
     """One listed run of an answer (:data:`MAP_RUN_KEYS`). SW-117: *view*
     decides the target of the holder of its wait (:func:`_wait_ref_out`)."""
@@ -2095,6 +2123,9 @@ async def _agent_map_summary(
             [r for r in ranked if r.task_rank == 1], admin=admin, me=me)
         # SW-118: the "handed to" lines of the last 24 hours.
         handoffs = await read(_MAP_HANDOFFS_SQL, cap=MAP_HANDOFFS_MAX + 1)
+        # LIMIT-1b (§3.12.20): the paused word of each listed node, as the map.
+        limits_on = limit_pause.limits_on()
+        paused = await _paused_words(db, kept) if limits_on else {}
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -2134,14 +2165,16 @@ async def _agent_map_summary(
     return {
         "people": _people_of([*kept, *stays]),
         "sessions": [{
-            **_session_row(s, _summary_state(s), teams.get(str(s.node_id))),
+            **_paused_node(_session_row(s, _summary_state(s), teams.get(str(s.node_id))),
+                           s, paused, limits_on),
             "subagents": _subagent_counts(counts.get(str(s.node_id))),
             # SW-116: the jobs of the node, apart from its sub-agents.
             "jobs": _job_counts(job_counts.get(str(s.node_id))),
             "tasks": tasks.get(str(s.node_id), []),
         } for s in kept]
         # SW-107c: the kept nodes come after the listed ones, with no run row.
-        + [_kept_row(k, teams.get(k.node_id)) for k in stays]
+        + [_paused_node(_kept_row(k, teams.get(k.node_id)), k, paused, limits_on)
+           for k in stays]
         + (outside.contexts if outside else []),
         "runs": [_run_row(r, view)
                  for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
@@ -2371,11 +2404,16 @@ async def _agent_map_session(
         # AMR-11: one line for each task, with its ``task_id``.
         handoffs = await read(_MAP_HANDOFFS_SQL, MAP_HANDOFFS_MAX + 1, node=_HANDOFF_OF_NODE,
                               hand_task=_HANDOFF_BY_TASK)
+        # LIMIT-1b (§3.12.20): the paused word of the node, as the map. A kept
+        # node has no open run, so it reads null.
+        limits_on = limit_pause.limits_on()
+        paused = await _paused_words(db, sessions) if limits_on else {}
 
     return {
         "people": _people_of(sessions),
         # SW-115: the read lists one node, so its team is its own id.
-        "sessions": [_session_row(s, _summary_state(s)) for s in sessions],
+        "sessions": [_paused_node(_session_row(s, _summary_state(s)), s, paused, limits_on)
+                     for s in sessions],
         "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
         "lines": [],
         "handoffs": _handoffs_out(handoffs, view, by_task=True),
@@ -2535,16 +2573,22 @@ async def _agent_map(
             text(_map_sql(_MAP_HANDOFFS_SQL, vis=vis, admin=admin, scoped=scoped)),
             {**params, "cap": MAP_HANDOFFS_MAX + 1},
         )).fetchall())
+        # LIMIT-1b (§3.12.20): the paused word of the newest run of each
+        # node, which `seen` gave the viewer. Only while the flag holds the org.
+        limits_on = limit_pause.limits_on()
+        paused = await _paused_words(db, kept) if limits_on else {}
 
     # SW-115: the kind of each line, and the team of each node.
     pairs = [(str(x.from_id), str(x.to_id)) for x in lines[:MAP_RUNS_MAX]]
     teams = _teams(pairs, {(str(x.from_id), str(x.to_id)): x.last_at for x in lines})
     return {
         "people": _people_of([*kept, *stays]),
-        "sessions": [_session_row(s, _session_state(s), teams.get(str(s.node_id)))
+        "sessions": [_paused_node(_session_row(s, _session_state(s), teams.get(str(s.node_id))),
+                                  s, paused, limits_on)
                      for s in kept]
         # SW-107c: the kept nodes come after every node with an open run.
-        + [_session_row(k, _summary_state(k), teams.get(k.node_id)) for k in stays],
+        + [_paused_node(_session_row(k, _summary_state(k), teams.get(k.node_id)),
+                        k, paused, limits_on) for k in stays],
         "runs": [_run_row(r, view) for r in listed],
         # SW-107: who dispatched whom, from session node to session node.
         "lines": _line_rows(pairs, {str(s.node_id): s.role for s in [*kept, *stays]}),

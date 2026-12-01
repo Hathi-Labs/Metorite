@@ -157,7 +157,7 @@ def _fake_docker(tmp_path: Path, names: list[str]) -> dict:
         "esac\n", encoding="utf-8")
     (bin_ / "docker").chmod(0o755)
     return {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "METORITE_BOX_LIMITS": "1",
-            "METORITE_SCRATCH_LOG_DIR": str(tmp_path)}
+            "METORITE_SCRATCH_LOG_DIR": str(tmp_path), "METORITE_SCRATCH_LEASE_DIR": str(tmp_path / "lease")}
 
 
 SETS = ["metorite-scratch-console", "metorite-scratch-tenant",

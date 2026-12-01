@@ -73,6 +73,9 @@ def _load() -> Any:
 
 
 mhr = _load()
+#: LIMIT-1b. The real reader of ``machine.env``, before the autouse fixture
+#: replaces it.
+_READ_MACHINE_HOST = mhr.read_machine_host
 
 #: A token in the shape of ``agent_tokens.new_box_token``.
 TOKEN = "mbt_" + "S3cr3tT0k3n" * 4
@@ -97,6 +100,15 @@ def _clean_secrets() -> Iterator[None]:
     mhr._SECRETS.clear()
     yield
     mhr._SECRETS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """LIMIT-1b. No test reads the ``machine.env`` or the limit state of this
+    machine: the host name is unset, and the state file is absent."""
+    monkeypatch.setattr(mhr, "read_machine_host", lambda environ=None: None)
+    monkeypatch.setenv(mhr.LIMIT_STATE_ENV, str(tmp_path / "no-limit-state.json"))
+    monkeypatch.delenv("METORITE_HOST", raising=False)
 
 
 def _reading(**over: Any) -> Any:
@@ -279,6 +291,15 @@ class TestTheBounds:
         assert mhr.HOST_LABEL_MAX == agent_oauth.BOX_HOST_LABEL_MAX
         assert mhr.REPORTER_VERSION_MAX == agent_oauth.BOX_REPORTER_VERSION_MAX
         assert mhr.TEXT_REFUSED_CATEGORIES == agent_oauth.BOX_TEXT_REFUSED_CATEGORIES
+        # LIMIT-1b: the copies of the limit bounds.
+        assert mhr.LIMIT_KINDS == agent_oauth.BOX_LIMIT_KINDS
+        assert mhr.LIMITS_MAX == agent_oauth.BOX_LIMITS_MAX
+        assert mhr.LIMIT_LANES_MAX == agent_oauth.BOX_LIMIT_LANES_MAX
+        assert mhr.LIMIT_LANE_MAX == agent_oauth.BOX_LIMIT_LANE_MAX
+        assert mhr.LIMIT_LANE_REFUSED == agent_oauth.BOX_LIMIT_LANE_REFUSED
+        assert mhr.LIMIT_TIME_PATTERN == agent_oauth.BOX_LIMIT_TIME_PATTERN
+        assert mhr.ACCOUNT_MASKED_PATTERN == agent_oauth.BOX_ACCOUNT_MASKED_PATTERN
+        assert mhr.LIMIT_STATE_MAX_AGE_S == agent_oauth.BOX_LIMIT_FRESH_S
         assert 1 <= len(mhr.REPORTER_VERSION) <= mhr.REPORTER_VERSION_MAX
         assert tools.REPORT_BOX_HEALTH.name == mhr.TOOL
 
@@ -1482,3 +1503,232 @@ class TestTheHelpers:
             assert not re.search(
                 r"agent_box_health", path.read_text(encoding="utf-8"), re.IGNORECASE
             ), path.name
+
+
+# ── The limits (LIMIT-1b, agent_coordination.md §3.12.20) ───────────────────
+
+#: The state file of the lane keeper (LIMIT-1a), 5 minutes old.
+STATE_AT = "2025-11-30T10:48:20Z"
+
+
+def _state(*limits: dict[str, Any], updated_at: str = STATE_AT) -> dict[str, Any]:
+    return {"version": 1, "updated_at": updated_at, "limits": list(limits)}
+
+
+def _item(kind: str = "subscription", **over: Any) -> dict[str, Any]:
+    item = {
+        "kind": kind,
+        "since": "2025-11-30T10:00:00Z",
+        "resets_at": "2025-11-30T14:00:00Z",
+        "account_masked": "a***@example.com",
+        "lanes": ["lane-1", "gcp-2"],
+    }
+    item.update(over)
+    return item
+
+
+class TestTheLimits:
+    def test_an_open_limit_goes_and_sets_quota_limited(self) -> None:
+        limits = mhr.clean_limits(_state(_item(), _item("api_credits", lanes=[])), NOW)
+        assert limits == [_item(), _item("api_credits", lanes=[])]
+        payload = mhr.collect(_reading(), {}, now=NOW, label="VJ PC", limits=limits)
+        assert payload["limits"] == limits and payload["quota_state"] == "limited"
+
+    def test_no_limit_sends_an_empty_list_and_no_quota(self) -> None:
+        limits = mhr.clean_limits(_state(), NOW)
+        payload = mhr.collect(_reading(), {}, now=NOW, label="VJ PC", limits=limits)
+        assert payload["limits"] == [] and "quota_state" not in payload
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            None,
+            [],
+            {"version": 2, "updated_at": STATE_AT, "limits": []},
+            {"version": 1, "limits": []},
+            {"version": 1, "updated_at": "soon", "limits": []},
+            {"version": 1, "updated_at": STATE_AT, "limits": "none"},
+            _state(updated_at="2025-11-30T10:20:00Z"),
+            _state(updated_at="2025-11-30T11:00:00Z"),
+        ],
+    )
+    def test_an_old_or_damaged_state_adds_no_field(self, state: Any) -> None:
+        assert mhr.clean_limits(state, NOW) is None
+        payload = mhr.collect(_reading(), {}, now=NOW, label="x", limits=None)
+        assert "limits" not in payload and "quota_state" not in payload
+
+    def test_an_item_the_server_would_refuse_drops_out(self) -> None:
+        limits = mhr.clean_limits(
+            _state(
+                _item("weekly"),
+                _item(since="yesterday"),
+                _item(),
+                _item(since="2025-11-30T10:30:00Z"),
+                "not an item",
+                _item("api_credits"),
+                _item("api_credits"),
+            ),
+            NOW,
+        )
+        assert limits == [_item(), _item("api_credits")]
+
+    def test_a_bad_optional_value_goes_as_null_and_a_bad_lane_drops(self) -> None:
+        (item,) = mhr.clean_limits(
+            _state(
+                _item(
+                    resets_at="later",
+                    account_masked="alice@example.com",
+                    lanes=[
+                        "lane-1",
+                        "",
+                        "x" * 41,
+                        "lane\u202e2",
+                        7,
+                        "lane-1",
+                        "bob@example.com",
+                        "gcp-2",
+                    ],
+                )
+            ),
+            NOW,
+        )
+        assert item["resets_at"] is None and item["account_masked"] is None
+        assert item["lanes"] == ["lane-1", "gcp-2"]
+        many = mhr.clean_limits(_state(_item(lanes=[f"l{i}" for i in range(40)])), NOW)
+        assert len(many[0]["lanes"]) == mhr.LIMIT_LANES_MAX
+
+    def test_what_leaves_holds_no_raw_address_token_or_error_text(self) -> None:
+        hostile = _item(
+            account_masked="alice@example.com",
+            error="Your credit balance is too low. Token mbt_leak",
+            account="alice@example.com",
+            transcript="/home/alice/.claude/projects/x.jsonl",
+        )
+        limits = mhr.clean_limits(_state(hostile), NOW)
+        text = json.dumps(mhr.collect(_reading(), {}, now=NOW, label="x", limits=limits))
+        for leak in ("alice", "mbt_", "balance", "/home", "jsonl"):
+            assert leak not in text, leak
+        assert set(limits[0]) == {"kind", "since", "resets_at", "account_masked", "lanes"}
+
+    def test_the_payload_with_limits_passes_the_edge_and_the_route(self) -> None:
+        pytest.importorskip("gateway.routes.box_health")
+        from agent_edge import tools
+        from gateway.routes import box_health
+
+        limits = mhr.clean_limits(_state(_item(), _item("api_credits", resets_at=None)), NOW)
+        payload = mhr.collect(_reading(), {}, now=NOW, label="VJ PC", limits=limits)
+        arguments = mhr.rpc_body(payload)["params"]["arguments"]
+        args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, arguments)
+        assert tools.box_limits_ok(args["limits"])
+        body = box_health.BoxHealthIn.model_validate(arguments)
+        assert body.quota_state == "limited" and body.limits is not None
+
+    def test_the_state_file_is_read_from_its_place(self, tmp_path: Path) -> None:
+        path = tmp_path / "limit-state.json"
+        assert mhr.read_limits(path, NOW) is None
+        path.write_text("{not json", encoding="utf-8")
+        assert mhr.read_limits(path, NOW) is None
+        path.write_text(json.dumps(_state(_item())), encoding="utf-8")
+        assert mhr.read_limits(path, NOW) == [_item()]
+        assert mhr.limit_state_path({}, {"HOME": "/h"}) == Path("/h/lanes/limit-state.json")
+        assert mhr.limit_state_path({}, {mhr.LIMIT_STATE_ENV: "/x/s.json"}) == Path("/x/s.json")
+        assert mhr.limit_state_path(
+            {mhr.LIMIT_STATE_ENV: "/e/s.json"}, {mhr.LIMIT_STATE_ENV: "/x/s.json"}
+        ) == Path("/e/s.json")
+
+    def test_a_time_at_the_calendar_edge_drops_its_item(self) -> None:
+        """Review P2 c. A time that the calendar takes and UTC does not never
+        stops the reporter. Its ``since`` drops the item, its ``resets_at``
+        goes as null, and its ``updated_at`` drops the whole file."""
+        edge, high = "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"
+        limits = mhr.clean_limits(
+            _state(_item(since=edge), _item("api_credits", resets_at=edge)), NOW
+        )
+        assert limits == [_item("api_credits", resets_at=None)]
+        assert mhr.clean_limits(_state(_item(), updated_at=edge), NOW) is None
+        assert mhr.clean_limits(_state(_item(), updated_at=high), NOW) is None
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            json.dumps(_state(_item(), updated_at="0001-01-01T00:00:00+01:00")),
+            "[" * 200_000 + "]" * 200_000,
+            '{"a":' * 200_000 + "1" + "}" * 200_000,
+        ],
+    )
+    def test_a_bad_state_file_still_sends_the_report(self, tmp_path: Path, body: str) -> None:
+        """Review P2 c. A state file that nests too deep for the parser, or
+        holds a time at the calendar edge, gives no ``limits``. The report
+        still goes."""
+        state = tmp_path / "limit-state.json"
+        state.write_text(body, encoding="utf-8")
+        assert mhr.read_limits(state, NOW) is None
+        sent: list[Any] = []
+        env = _env_file(tmp_path / "cfg", extra=f"{mhr.LIMIT_STATE_ENV}={state}\n")
+        code = mhr.run(
+            word="linux",
+            env=env,
+            state_file=tmp_path / "state" / "s.json",
+            clock=lambda: NOW,
+            reader=lambda word: _reading(),
+            env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+            sender=lambda url, token, payload: sent.append(payload) or "now",
+            host_reader=lambda: "aroh-dev-1",
+        )
+        assert code == mhr.EXIT_OK
+        (payload,) = sent
+        assert "limits" not in payload and "quota_state" not in payload
+
+    def test_a_run_sends_the_limits_and_the_declared_host(self, tmp_path: Path) -> None:
+        state = tmp_path / "limit-state.json"
+        state.write_text(json.dumps(_state(_item())), encoding="utf-8")
+        sent: list[Any] = []
+        env = _env_file(tmp_path / "cfg", extra=f"{mhr.LIMIT_STATE_ENV}={state}\n")
+        code = mhr.run(
+            word="linux",
+            env=env,
+            state_file=tmp_path / "state" / "s.json",
+            clock=lambda: NOW,
+            reader=lambda word: _reading(),
+            env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+            sender=lambda url, token, payload: sent.append(payload) or "now",
+            host_reader=lambda: "aroh-dev-1",
+        )
+        assert code == mhr.EXIT_OK
+        (payload,) = sent
+        assert payload["limits"] == [_item()] and payload["quota_state"] == "limited"
+        # MACHINE_LABEL of the env file comes before the declared host.
+        assert payload["host_label"] == "VJ PC"
+
+
+class TestTheDeclaredHost:
+    """LIMIT-1b (§3.12.20 rule 5): the label is ``MACHINE_LABEL``, else the
+    ``METORITE_HOST`` that a session notice sends, else the MCAP-1 fallback."""
+
+    def test_the_order(self) -> None:
+        assert mhr.choose_label("VJ PC", "box", "linux", declared="aroh-dev-1") == "VJ PC"
+        assert mhr.choose_label(None, "box", "linux", declared="aroh-dev-1") == "aroh-dev-1"
+        assert mhr.choose_label(None, "box", "linux", declared=None) == "box"
+        assert mhr.choose_label(None, "a@b", "linux", declared="VJ\u202ePC") == "linux"
+
+    def test_the_file_reads_as_the_session_notice_reads_it(self) -> None:
+        text = (
+            "# my box\n"
+            'export METORITE_HOST="aroh-dev-1"  # a VPS\n'
+            "METORITE_HOST_KIND=server\n"
+            "BAD LINE\n"
+        )
+        assert mhr.machine_host(text, {}) == "aroh-dev-1"
+        assert mhr.machine_host("METORITE_HOST=a\nMETORITE_HOST=b\n", {}) == "b"
+        assert mhr.machine_host(text, {"METORITE_HOST": "Ingenuity"}) == "Ingenuity"
+        assert mhr.machine_host("METORITE_HOST=box\x07one\n", {}) == "boxone"
+        assert mhr.machine_host("METORITE_HOST=" + "x" * 70, {}) == "x" * 60
+        assert mhr.machine_host("", {}) is None
+        assert mhr.machine_host("METORITE_HOST=\n", {}) is None
+
+    def test_the_file_of_the_home_folder(self, tmp_path: Path) -> None:
+        folder = tmp_path / ".config" / "metorite"
+        folder.mkdir(parents=True)
+        (folder / "machine.env").write_text("METORITE_HOST=metorite-home\n", encoding="utf-8")
+        assert _READ_MACHINE_HOST({"HOME": str(tmp_path)}) == "metorite-home"
+        assert _READ_MACHINE_HOST({"HOME": str(tmp_path / "none")}) is None

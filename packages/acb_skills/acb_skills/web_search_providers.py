@@ -10,7 +10,8 @@ The rules, in order:
    always offered, as the fallback. The scholarly sources (OpenAlex, arXiv,
    Wikipedia) answer only a call that names ``source="papers"`` or ``"wiki"``.
 2. **Health.** A provider that fails is marked for ``HEALTH_TTL_S`` (5 minutes).
-   The list skips a marked provider. A later success clears the mark.
+   The list skips a marked provider. A later success clears the mark. A ddgs
+   refusal is the exception: its mark lasts ``DDGS_REFUSED_TTL_S`` (rule 7).
 3. **Order.** For a web call: SearXNG, SerpAPI, then ddgs. The list asks the
    next provider only when the hits so far do not fill the call. A full answer
    of SearXNG never costs a SerpAPI call.
@@ -21,17 +22,30 @@ The rules, in order:
 6. **Text.** Hit text comes from outside Metorite. The output holds one line of
    plain text for each field, with no control character, and a cap on each.
 
+7. **ddgs takes turns** (task 4810). DuckDuckGo refuses a burst. So the ddgs
+   calls of this process run one at a time, ``DDGS_SPACING_S`` apart. A refusal
+   gets one more try after ``DDGS_BACKOFF_S``. A call that waits for its turn
+   does not read a mark that starts while it waits: its own call is the test,
+   and a success clears the mark. ``ddgs`` 9.16 never raises
+   ``RatelimitException``. A refused HTTP status gives the same
+   ``DDGSException("No results found.")`` as an empty search. So that text, twice,
+   is an empty answer and marks nothing. A ``DDGSException`` that holds an
+   engine fault counts as a refusal. A timeout and each other fault keep the
+   long mark.
+
 Every provider call has its own timeout. A fault in one provider is a mark and a
 log line, never an exception to the caller.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Awaitable, Callable
+from typing import AsyncIterator, Awaitable, Callable
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -46,6 +60,18 @@ PROVIDER_TIMEOUT_S = 10.0
 HEALTH_TIMEOUT_S = 3.0
 #: The most bytes that one provider answer may hold.
 MAX_ANSWER_BYTES = 2 * 1024 * 1024
+#: The ddgs turn (rule 7). The spacing runs from the end of one call to the
+#: start of the next. The backoff comes before the one retry.
+DDGS_SPACING_S = 0.5
+DDGS_BACKOFF_S = 1.5
+#: How long the list skips ddgs after a refusal that the retry did not clear.
+DDGS_REFUSED_TTL_S = 45.0
+#: The most time that one call waits for its turn, and the time of one try.
+DDGS_QUEUE_WAIT_S = 30.0
+DDGS_ATTEMPT_S = PROVIDER_TIMEOUT_S + 2
+#: The outer limit of one ddgs call. Each inner limit fires before it.
+DDGS_TOTAL_S = DDGS_QUEUE_WAIT_S + 2 * DDGS_ATTEMPT_S + DDGS_BACKOFF_S + DDGS_SPACING_S + 2
+_DDGS_POLL_S = 0.05
 #: Caps on the text of one hit.
 TITLE_CHARS = 200
 SNIPPET_CHARS = 300
@@ -78,15 +104,16 @@ class Hit:
 
 # ── Health marks ─────────────────────────────────────────────────────────────
 
-_FAILED_AT: dict[str, float] = {}
+#: Name to (time of the fault, length of the mark).
+_FAILED_AT: dict[str, tuple[float, float]] = {}
 
 
 def _now() -> float:
     return time.monotonic()
 
 
-def mark_failed(name: str) -> None:
-    _FAILED_AT[name] = _now()
+def mark_failed(name: str, ttl: float | None = None) -> None:
+    _FAILED_AT[name] = (_now(), HEALTH_TTL_S if ttl is None else ttl)
 
 
 def mark_ok(name: str) -> None:
@@ -94,11 +121,12 @@ def mark_ok(name: str) -> None:
 
 
 def is_marked(name: str) -> bool:
-    """True when *name* failed in the last ``HEALTH_TTL_S`` seconds."""
-    at = _FAILED_AT.get(name)
-    if at is None:
+    """True while the mark of the last fault of *name* lasts."""
+    mark = _FAILED_AT.get(name)
+    if mark is None:
         return False
-    if _now() - at >= HEALTH_TTL_S:
+    at, ttl = mark
+    if _now() - at >= ttl:
         _FAILED_AT.pop(name, None)
         return False
     return True
@@ -227,6 +255,10 @@ def _serpapi_key() -> str:
 # ── The providers ────────────────────────────────────────────────────────────
 
 
+#: Headers that describe the bytes on the wire, never the decoded body.
+_WIRE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
+
+
 async def _get(client: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
     """GET with a size cap. The body is read only up to ``MAX_ANSWER_BYTES``."""
     async with client.stream("GET", url, **kw) as resp:
@@ -236,7 +268,11 @@ async def _get(client: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
             body.extend(chunk)
             if len(body) > MAX_ANSWER_BYTES:
                 raise ValueError("answer too large")
-        out = httpx.Response(resp.status_code, headers=resp.headers, content=bytes(body),
+        # ``body`` is decoded. With the old ``Content-Encoding``, the new
+        # response decodes it a second time and raises ``DecodingError``.
+        headers = [(k, v) for k, v in resp.headers.multi_items()
+                   if k.lower() not in _WIRE_HEADERS]
+        out = httpx.Response(resp.status_code, headers=headers, content=bytes(body),
                              request=resp.request)
     return out
 
@@ -291,6 +327,54 @@ async def _serpapi(query: str, n: int) -> list[Hit]:
     return [h for h in hits if h][:n]
 
 
+class DdgsBusy(Exception):
+    """A call got no ddgs turn in ``DDGS_QUEUE_WAIT_S``. It is not a ddgs fault."""
+
+
+# A thread lock, because an ``asyncio.Lock`` belongs to one event loop. A tool
+# can run on another loop, in another thread. A waiter polls, so it never blocks
+# its loop or a worker thread, and a cancel ends its wait.
+_DDGS_LOCK = threading.Lock()
+_ddgs_freed_at = float("-inf")
+
+
+@contextlib.asynccontextmanager
+async def _ddgs_turn() -> AsyncIterator[None]:
+    global _ddgs_freed_at
+    deadline = time.monotonic() + DDGS_QUEUE_WAIT_S
+    while not _DDGS_LOCK.acquire(blocking=False):
+        if time.monotonic() >= deadline:
+            raise DdgsBusy()
+        await asyncio.sleep(_DDGS_POLL_S)
+    called = False
+    try:
+        gap = _ddgs_freed_at + DDGS_SPACING_S - time.monotonic()
+        if gap > 0:
+            await asyncio.sleep(gap)
+        called = True
+        yield
+    finally:
+        if called:
+            _ddgs_freed_at = time.monotonic()
+        _DDGS_LOCK.release()
+
+
+def _ddgs_refused(exc: BaseException) -> bool:
+    """True for a fault that can be a rate limit (rule 7). ``TimeoutException``
+    is a subclass of ``DDGSException``, so the class test is exact."""
+    try:
+        from ddgs.exceptions import DDGSException, RatelimitException
+    except ImportError:
+        return False
+    return isinstance(exc, RatelimitException) or type(exc) is DDGSException
+
+
+def _ddgs_empty(exc: BaseException) -> bool:
+    """True for the text that ``ddgs`` gives when no engine failed and none
+    gave a hit."""
+    return _ddgs_refused(exc) and exc.args == ("No results found.",)
+
+
 async def _ddgs(query: str, n: int) -> list[Hit]:
     try:
         from ddgs import DDGS
@@ -301,7 +385,26 @@ async def _ddgs(query: str, n: int) -> list[Hit]:
         with DDGS() as ddgs:
             return list(ddgs.text(query, max_results=n, backend="auto"))
 
-    rows = await asyncio.to_thread(_sync)
+    async def _attempt() -> list[dict]:
+        # A thread cannot be stopped. After a timeout or a cancel, the turn
+        # ends and the old thread can still run for a short time.
+        return await asyncio.wait_for(asyncio.to_thread(_sync), DDGS_ATTEMPT_S)
+
+    # The retry keeps the turn, so no other call starts during the backoff.
+    async with _ddgs_turn():
+        try:
+            rows = await _attempt()
+        except Exception as exc:
+            if not _ddgs_refused(exc):
+                raise
+            _log.info("web_search.retry", provider="ddgs", fault=type(exc).__name__)
+            await asyncio.sleep(DDGS_BACKOFF_S)
+            try:
+                rows = await _attempt()
+            except Exception as again:
+                if not _ddgs_empty(again):
+                    raise
+                rows = []
     hits = [_hit("ddgs", r.get("title"), r.get("href"), r.get("body"), r.get("date"))
             for r in rows]
     return [h for h in hits if h][:n]
@@ -370,6 +473,8 @@ class Provider:
     #: ``None`` means no ready check beyond :attr:`configured`.
     health: Callable[[], Awaitable[bool]] | None
     configured: Callable[[], bool]
+    #: The outer limit of one call.
+    timeout: float = PROVIDER_TIMEOUT_S + 2
 
 
 def providers() -> list[Provider]:
@@ -378,7 +483,7 @@ def providers() -> list[Provider]:
     return [
         Provider("searxng", SOURCE_WEB, _searxng, _searxng_health, lambda: bool(searxng_url())),
         Provider("serpapi", SOURCE_WEB, _serpapi, None, lambda: bool(_serpapi_key())),
-        Provider("ddgs", SOURCE_WEB, _ddgs, None, lambda: True),
+        Provider("ddgs", SOURCE_WEB, _ddgs, None, lambda: True, DDGS_TOTAL_S),
         Provider("openalex", SOURCE_PAPERS, _openalex, None, lambda: True),
         Provider("arxiv", SOURCE_PAPERS, _arxiv, None, lambda: True),
         Provider("wikipedia", SOURCE_WIKI, _wikipedia, None, lambda: True),
@@ -404,9 +509,11 @@ async def _ready(p: Provider) -> bool:
 async def _ask(p: Provider, query: str, n: int) -> list[Hit] | str:
     """Run one provider. A fault marks it and returns its text for the error line."""
     try:
-        hits = await asyncio.wait_for(p.run(query, n), PROVIDER_TIMEOUT_S + 2)
+        hits = await asyncio.wait_for(p.run(query, n), p.timeout)
     except Exception as exc:
-        mark_failed(p.name)
+        if not isinstance(exc, DdgsBusy):  # a full queue says nothing of ddgs
+            short = p.name == "ddgs" and _ddgs_refused(exc)
+            mark_failed(p.name, DDGS_REFUSED_TTL_S if short else None)
         _log.warning("web_search.provider_fault", provider=p.name, fault=type(exc).__name__)
         return f"{p.name}: {type(exc).__name__}"
     mark_ok(p.name)

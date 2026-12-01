@@ -460,6 +460,21 @@ _LABEL_DISPLAY = frozenset({
     ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "_DISPATCH_PICK_SQL"),
 })
 
+#: LIMIT-1b (§3.7 amendment of 2026-12-01, §3.12.20 rule 5). The ONE server
+#: match of a run to the Claude limit of its machine. It fills the display
+#: field ``paused_limit``, picks the task of a limit bell and skips the
+#: ``agent_quiet`` nudge of a paused run. It grants nothing, opens nothing and
+#: shows no row that the viewer could not see. A lane that changes its label
+#: only loses the mark. Named word for word: :data:`_LIMIT_MATCH_TEXT`.
+_LIMIT_MATCH = frozenset({
+    ("apps/services/gateway/gateway/routes/projects/limit_pause.py", "limit_match_sql"),
+})
+_LIMIT_MATCH_TEXT = (
+    'f" AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({lanes}) AS lane(name)"\n'
+    '        f" WHERE btrim(lane.name) <> \'\'"\n'
+    '        f" AND lower(btrim(lane.name)) = lower(btrim({run}.agent_label)))"'
+)
+
 
 def _label_where_readers(source: str) -> list[str]:
     """Each top-level statement of *source* whose string constants, joined,
@@ -592,7 +607,7 @@ class TestTheLabelGrantsNothing:
         ``agent_label`` after a ``WHERE``. The two writes of the label itself
         are named, word for word. The gate's own read holds the label test, so
         the fence cannot pass on a gate that no longer reads it."""
-        bad, writes, displays, gate = [], set(), set(), []
+        bad, writes, displays, gate, limits = [], set(), set(), [], set()
         for base in ("apps", "packages"):
             for path in sorted((_REPO / base).rglob("*.py")):
                 if ".venv" in path.parts or "node_modules" in path.parts:
@@ -608,6 +623,8 @@ class TestTheLabelGrantsNothing:
                         writes.add((rel, owner))
                     elif (rel, owner) in _LABEL_DISPLAY:
                         displays.add((rel, owner))
+                    elif (rel, owner) in _LIMIT_MATCH:
+                        limits.add((rel, owner))
                     else:
                         bad.append(f"{rel}::{owner}")
         assert not bad, (
@@ -616,6 +633,10 @@ class TestTheLabelGrantsNothing:
         assert writes == set(_LABEL_WRITES), sorted(set(_LABEL_WRITES) - writes)
         assert displays == set(_LABEL_DISPLAY), sorted(set(_LABEL_DISPLAY) - displays)
         assert gate == ["_counted_sql"], gate
+        # LIMIT-1b: the one match statement, word for word.
+        assert limits == set(_LIMIT_MATCH), sorted(set(_LIMIT_MATCH) - limits)
+        (match_file, _), = _LIMIT_MATCH
+        assert _read(_REPO / match_file).count(_LIMIT_MATCH_TEXT) == 1
         assert "nr.agent_label IS NOT DISTINCT FROM CAST(:label AS text)" in _read(
             _REPO / _DECISION_READER)
 
