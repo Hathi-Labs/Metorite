@@ -731,8 +731,9 @@ def test_the_sentence_names_no_agent() -> None:
     ``call_agent``. Mutation: name the owner -> red."""
     assert tp.LOAD_RETIRED_PLAIN == (
         "Not run. Part of the work did not run in this turn, because its tools could "
-        "not load. Tell the member which part did not run. Tell the member that the "
-        "next message can do it.")
+        "not load. Tell the member which part did not run.")
+    # STL-1 (§11.5.5): a note never names a later message.
+    assert "message" not in tp.LOAD_RETIRED_PLAIN
     assert "call_agent" not in tp.LOAD_RETIRED_PLAIN
     assert not _NAMED.search(tp.LOAD_RETIRED_PLAIN)
 
@@ -811,7 +812,7 @@ async def test_made_room_drops_the_hand_off_suffix(store, monkeypatch) -> None:
         answer, _passed = await P._call(loader, P.STRUCTURE, live)
     assert answer.startswith(f"Loaded the {P._label(P.STRUCTURE)} tools"), answer
     assert answer.endswith(tp.LOAD_MADE_ROOM_ASKED.format(labels=P._label(P.PLAN))
-                           + tp.LOAD_MADE_ROOM_TELL), answer
+                           + tp.LEGACY_LOAD_MADE_ROOM_TELL), answer  # seamless off (STL-1)
     # The rules of the loaded pack keep "Do not call call_agent for work that a
     # held or offered pack covers": a line that names no agent and opens no
     # hand-off. The made-room part names no hand-off at all.

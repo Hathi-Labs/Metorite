@@ -2591,11 +2591,14 @@ def _log_pack_request_tools(agents: list[Any]) -> None:
 
     The cap of layer (a) reads an estimate before the injection
     (``_tool_injection._pack_base_count``), and this line gives the true
-    count, so OA-8e can measure the gap."""
+    count, so OA-8e can measure the gap. STL-1: the cap is the guard of the
+    bound tenant (``tool_packs.tool_cap``), 128 with seamless tools on."""
     try:
-        from acb_skills.tool_packs import MAX_REQUEST_TOOLS
+        from acb_common.db import current_tenant
+        from acb_skills.tool_packs import seamless_on, tool_cap
     except ImportError:
         return
+    cap = tool_cap(seamless_on(current_tenant()))
     count = len(_agent_tool_names(agents[0])) if agents else 0
     # OA-8f: the load tool rides in a context provider, so no pool holds it.
     # The estimate counts it (``_apply_tool_packs``), so the true count does too.
@@ -2605,8 +2608,8 @@ def _log_pack_request_tools(agents: list[Any]) -> None:
     # estimate counts it when the search is on (D222 decision 13).
     if agents and _pack_finder(agents[0]) is not None:
         count += 1
-    log = _log.warning if count > MAX_REQUEST_TOOLS else _log.info
-    log("executor.pack_request_tools", tools=count, cap=MAX_REQUEST_TOOLS)
+    log = _log.warning if count > cap else _log.info
+    log("executor.pack_request_tools", tools=count, cap=cap)
 
 
 def _pack_left_block(agent_name: str) -> str:

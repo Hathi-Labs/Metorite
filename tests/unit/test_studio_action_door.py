@@ -197,8 +197,9 @@ class _FakeDB:
         if sql == objects_store._OBJECT_BY_NAME_SQL:
             for o in w.objects:
                 if (o["org"], o["package"], o["name"]) == (self.org, p["pid"], p["name"]):
+                    # OPM-1a: the two object options close the row.
                     return _Result([(o["id"], o["package"], o["name"], None, ANA, NOW, NOW, [],
-                                     None)])
+                                     None, o.get("append_only", False), o.get("writer"))])
             return _Result()
         if sql == objects_store._VIEW_SQL:
             # C8a: the rules, the grants (an open object) and the owner of the package.

@@ -755,7 +755,9 @@ def test_stop_12_is_not_applicable_with_no_search_arm_or_no_app_turn() -> None:
         9,
         10,
         12,
-    ]  # the rest need the pack arm
+        13,
+        14,
+    ]  # the rest need the pack arm. 13 and 14 (STL-8) show n/a without the stl arm
 
 
 def test_stop_12_reports_false_searches_on_their_own() -> None:
