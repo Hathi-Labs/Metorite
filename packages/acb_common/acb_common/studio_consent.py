@@ -52,6 +52,12 @@ that this module cannot read shows up as a widening. It never drops out.
 and :data:`NO_REACH` gives the reason for each field that has no part. The
 fence fails when the schema gains a field that the tables do not name.
 
+**The hash of a consent (J6b-1).** :func:`consent_hash` is the one hash of
+what an installer agrees to. The install route asks the installer for it, and
+the store install of MKT-6 (``app_marketplace.md`` §6.1 step 7) reuses it. It
+leaves out ``run_as``, because the install row holds that member, not the
+manifest.
+
 Fence: ``tests/unit/test_studio_consent.py``.
 """
 
@@ -65,6 +71,7 @@ from acb_common.studio_manifest import (
     CONNECTION_AS,
     OBJECT_OP_CLASSES,
     connection_as,
+    manifest_hash,
     parse_uses,
 )
 
@@ -84,6 +91,9 @@ NO_REACH: dict[str, str] = {
     "Manifest.pages": "places views, and each view is counted under views",
     "Manifest.nav": "places pages, and a row count shows the rows of a counted view",
     "ObjectDef.label": "display text",
+    "ObjectDef.append_only": "only refuses an update and a delete of a record, so it takes reach away",
+    "ObjectDef.writer": ("only refuses the writes of each path but one logic module, and "
+                         "consent counts the module and the writes of each action"),
     "FieldDef.label": "display text",
     "FieldDef.required": "a check on a value that a member types, inside the app",
     "FieldDef.options": "the values of a select, inside the app",
@@ -156,6 +166,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
     "ObjectDef": {
         "name": "viewers", "label": "none", "fields": "fields links sensitive_fields",
         "rules": "rules", "access": "viewers", "record": "records",
+        # OPM-1a: both options only refuse writes, so they give no reach.
+        "append_only": "none", "writer": "none",
     },
     "FieldDef": {
         "key": "fields", "type": "fields", "label": "none", "required": "none",
@@ -523,6 +535,19 @@ def consent(manifest: Any, *, run_as: str | None = None) -> dict[str, Any]:
         "shapes": _shapes(m),
         "run_as": run_as,
     }
+
+
+def consent_hash(manifest: Any) -> str:
+    """THE one hash of the consent of *manifest* (WS-STU J6b-1).
+
+    It is ``manifest_hash`` of :func:`consent` with no ``run_as`` key. Two
+    manifests with the same consent give the same hash, and a change to a
+    display text gives no new hash. The ``run_as`` member changes on the
+    install row and not in the manifest, so it never changes the hash. Pure,
+    and it never raises."""
+    agreed = consent(manifest)
+    agreed.pop("run_as", None)
+    return manifest_hash(agreed)
 
 
 def _rank(kind: str) -> int:

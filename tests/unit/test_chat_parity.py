@@ -417,7 +417,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # J2b-4b (task 3377) added the list, the approve and the reject of /studio/approvals,
     # paid by J2b-3 (task 3090) in P-9 (4 to 7).
     # PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
-    assert cp.DEBT_CEILING["studio"] == 0
+    # J6b-2 (task 1426) added the install POST of the consent screen, paid by P-9 (0 to 1).
+    assert cp.DEBT_CEILING["studio"] == 1
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
@@ -714,9 +715,10 @@ def test_a_ceiling_above_its_baseline_names_the_task_that_pays_it() -> None:
         cp.DEBT_CEILING, cp.P0_CEILING, _ceiling_comments(), cp.WAVES) == []
 
 
-def test_five_ceilings_are_above_p0() -> None:
+def test_four_ceilings_are_above_p0() -> None:
     """The owner met eight on 2026-11-13. Email, the shell and the integrations are
-    under their baselines now, so five are left. The calendar is at its baseline. A ceiling may go down, and one that
+    under their baselines now. PAR-5 (task 3108) took settings from 30 to 10, below its
+    baseline of 21. The calendar is at its baseline. A ceiling may go down, and one that
     goes up here must name its task. Mutation: raise a ceiling and the test above is red."""
     up = sorted(a for a, v in cp.DEBT_CEILING.items() if v > cp.P0_CEILING[a])
     # PAR-8b (task 3903) took the shell below its baseline (16 to 7).
@@ -727,7 +729,9 @@ def test_five_ceilings_are_above_p0() -> None:
     # PAR-11 part c (task 4014) took it from 19 to 11.
     # PAR-12 (task 4129) took AI Studio down to its baseline (4 to 0).
     # CAL-6a (task 1680) took the calendar to its baseline (2 to 1).
-    assert up == ["settings"]
+    # PAR-5 (task 3108) took settings below its baseline (30 to 10).
+    # J6b-2 (task 1426) put AI Studio one above its baseline of 0, with the install POST.
+    assert up == ["studio"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:
@@ -738,10 +742,12 @@ def test_a_raise_with_no_task_in_its_comment_is_found() -> None:
 
 
 def test_a_raise_that_names_a_task_of_another_wave_is_found() -> None:
-    # P-2c (task 3919) took email below its baseline, so the case reads settings (P-8).
+    # PAR-5 (task 3108) took settings below its baseline, and no ceiling is above
+    # its baseline now. So the case raises settings (P-8) by one.
+    ceiling = {**cp.DEBT_CEILING, "settings": cp.P0_CEILING["settings"] + 1}
     comments = {**_ceiling_comments(), "settings": "added a row. Paid by task 3112."}  # P-1, not P-8
     assert [m.split(":")[0] for m in raises_without_a_task(
-        cp.DEBT_CEILING, cp.P0_CEILING, comments, cp.WAVES)] == ["settings"]
+        ceiling, cp.P0_CEILING, comments, cp.WAVES)] == ["settings"]
 
 
 def test_a_ceiling_at_or_below_its_baseline_needs_no_task() -> None:

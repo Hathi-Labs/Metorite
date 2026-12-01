@@ -2490,6 +2490,9 @@ export const projectsApi = {
   summary: (nodeId: string) =>
     call<NodeSummary>(`nodes/${nodeId}/summary`),
 
+  /** One node the caller can see, or a 404. SF-4 reads a suggested project's name. */
+  node: (nodeId: string) => call<ProjectRow>(`nodes/${nodeId}`),
+
   /** The same shape one level up — every space the caller can see. */
   portfolio: () => call<NodeSummary>("summary"),
 
@@ -3967,14 +3970,40 @@ export const intakeApi = {
       { method: "POST", body: "{}" }
     ),
 
-  /** Duplicate: records WHICH task this repeats, then archives the capture. */
-  duplicate: (taskId: string, duplicateOfTaskId: string) =>
-    call<{ task: TaskRow; intake: import("./intake").IntakeInfo }>(
-      `intake/${taskId}/duplicate`,
-      {
-        method: "POST",
-        body: JSON.stringify({ duplicate_of_task_id: duplicateOfTaskId }),
-      }
+  /**
+   * Duplicate: records WHICH task this repeats, then archives the capture.
+   * SF-4: `attach` also writes the `duplicates` link to the known bug and
+   * answers its report count. Without it the body is the old one.
+   */
+  duplicate: (taskId: string, duplicateOfTaskId: string, attach = false) =>
+    call<{
+      task: TaskRow;
+      intake: import("./intake").IntakeInfo;
+      report_count?: number;
+      link_id?: string;
+    }>(`intake/${taskId}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify(
+        attach
+          ? { duplicate_of_task_id: duplicateOfTaskId, attach: true }
+          : { duplicate_of_task_id: duplicateOfTaskId }
+      ),
+    }),
+
+  /** SF-4: undo a duplicate ruling. The link goes, and the item is back in the queue. */
+  undoDuplicate: (taskId: string) =>
+    call<{ task: TaskRow; intake: import("./intake").IntakeInfo; link_removed: boolean }>(
+      `intake/${taskId}/undo-duplicate`,
+      { method: "POST", body: "{}" }
+    ),
+
+  /**
+   * SF-4d (task 4649): the stored triage verdicts of the queue of one
+   * project. With `TRIAGE_VERDICT_ORGS` off, the gateway answers no rows.
+   */
+  verdicts: (projectId: string) =>
+    call<{ rows: import("./triageVerdict").TriageVerdictRow[] }>(
+      `intake/verdicts?${new URLSearchParams({ project_id: projectId }).toString()}`
     ),
 
   /** Snooze: hidden from the queue until `until`, then reappears on its own. */

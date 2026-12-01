@@ -368,7 +368,11 @@ _FIRST = _FIRST_TEXT.split()
 _LAST = _LAST_TEXT.split()
 
 
-async def test_sharath_finds_sharat_first_and_floods_no_table(ns, app_engine) -> None:  # noqa: F811
+async def test_sharath_finds_sharat_first_and_floods_no_table(ns, app_engine, monkeypatch) -> None:  # noqa: F811
+    """"Floods no table" is a count, not a time: SQL hands the matcher at
+    most ``NEAR_CANDIDATES`` rows of each table. Mutation: drop
+    ``LIMIT :near_cap`` from ``_near_candidates`` → the leads table hands
+    over more rows → red."""
     a = ns.org_a
     await _native(ns, a)
     # 5,000 distinct leads: each first name with a stride of the last names.
@@ -396,9 +400,20 @@ async def test_sharath_finds_sharat_first_and_floods_no_table(ns, app_engine) ->
 
     exact = await _list(ns, a, "/crm/leads?q=Sharath")
     assert exact["rows"] == [] and exact["total"] == 0
+    #: The rows that SQL handed the matcher, one count for each table read.
+    handed: list[int] = []
+    real_candidates = core._near_candidates
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        out = await real_candidates(*args, **kwargs)
+        handed.append(len(out))
+        return out
+
+    monkeypatch.setattr(core, "_near_candidates", counted)
     started = time.perf_counter()
     found = await _list(ns, a, "/crm/leads?q=Sharath&near=true&page_size=10")
     elapsed = time.perf_counter() - started
+    assert handed and all(n <= name_match.NEAR_CANDIDATES for n in handed), handed
     rows = found["rows"]
     names = [r["lead_name"] for r in rows]
     # "Sharat" and "Sarath" fold alike. The raw spelling breaks the tie.
@@ -411,7 +426,6 @@ async def test_sharath_finds_sharat_first_and_floods_no_table(ns, app_engine) ->
     print(
         f"\nHRD-18a near pass: {near_in_seed + 1} of 5001 leads near 'Sharath' "
         f"({(near_in_seed + 1) / 5001:.1%}), first «{names[0]}», answer "
-        f"{len(rows)} of total {found['total']}, read in {elapsed * 1000:.0f} ms "
-        "through the router"
+        f"{len(rows)} of total {found['total']}, {handed} candidates handed to "
+        f"the matcher, read in {elapsed * 1000:.0f} ms through the router"
     )
-    assert elapsed < 5.0, elapsed

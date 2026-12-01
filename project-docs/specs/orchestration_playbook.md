@@ -80,7 +80,7 @@ Guidance comes in layers (D140.6, SW-31). P10 adds one at the bottom. The neares
 
 | # | Place | What it holds | Mechanism |
 |---|---|---|---|
-| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, and the session commands of SW-82 | `prompts/list` (EA3-39) |
+| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), and the session commands of SW-82 | `prompts/list` (EA3-39) |
 | 2 | **MCP resources** | One resource for each topic: `metorite://playbook/{slug}`, such as `metorite://playbook/brief-contract` and `metorite://playbook/patterns/one-agent-first`. The slug is the path of the topic in `acb_playbook`. Each has a version | SW-34a, PB-3b |
 | 3 | **Tips in results** | At most 2 short lines in the result of `claim_task`, `my_work` and `delegate_task`. Example on `claim_task`: "Write a brief before you delegate." Each line names a playbook topic and shows once for each run | SW-56 |
 | 4 | **Guidance layers** | The Metorite default, then the organization, the space and the project | SW-31 |
@@ -531,6 +531,7 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 | KIT-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_download_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
 | KIT-5 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_version.py tests/unit/test_agent_doctor_r8.py` (new file first) |
 | §6e (task 4138) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
+| SF-11 (task 4319) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_factory_protocol.py tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py` |
 | PB-0 (this file) | `node .claude/hooks/ste-lint.mjs project-docs/specs/orchestration_playbook.md` and `uv run pytest -q -p no:cacheprovider tests/unit/test_doc_names_resolve.py tests/unit/test_index_completeness.py` |
 
 ---

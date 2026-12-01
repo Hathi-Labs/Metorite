@@ -61,6 +61,7 @@ import {
   templatesApi,
   mapDetail,
 } from "./lib/api";
+import { type WaitRequest, nextWaitRequest, takenWait } from "./lib/askPerson";
 import { readPrefs } from "./lib/agentMapPrefs";
 import type { MapMode } from "./lib/agentScale";
 import {
@@ -1518,7 +1519,10 @@ function ProjectsWorkspace() {
    */
   const [waitOn, setWaitOn] = useState(false);
   const [waitProbed, setWaitProbed] = useState(false);
-  const [waitFor, setWaitFor] = useState<{ taskId: string; n: number } | null>(null);
+  const [waitFor, setWaitFor] = useState<WaitRequest | null>(null);
+  /** AP-9c (F4): the number of each request only grows. */
+  const waitSeq = useRef(0);
+  const takeWait = useCallback((n: number) => setWaitFor((cur) => takenWait(cur, n)), []);
   /**
    * WS-55 EA-13e (EA3-43, EA3-49) — "Agent work" and the count button of the
    * strip. Page state like "Waiting on me": both filter the loaded rows in
@@ -3850,7 +3854,7 @@ function ProjectsWorkspace() {
       showShortcuts: () => setShowingShortcuts(true),
       waitOnSomeone: () => {
         const id = openTaskIdRef.current;
-        if (id) setWaitFor((cur) => ({ taskId: id, n: (cur?.n ?? 0) + 1 }));
+        if (id) setWaitFor(nextWaitRequest(waitSeq, id));
       },
     }),
     [router, setPanelMode, selected, openSettings, allRoots, app],
@@ -5938,7 +5942,7 @@ function ProjectsWorkspace() {
                       const task = tasks.find((t) => t.id === taskId);
                       if (!task) return;
                       void openWithStatuses(task).then(() =>
-                        setWaitFor((cur) => ({ taskId, n: (cur?.n ?? 0) + 1 })),
+                        setWaitFor(nextWaitRequest(waitSeq, taskId)),
                       );
                     }
                   : undefined
@@ -6073,6 +6077,7 @@ function ProjectsWorkspace() {
         setMovingTasks([openTask.id]);
       }}
       waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
+      onWaitTaken={takeWait}
       statuses={panelStatuses}
       fields={fields}
       tags={tags}

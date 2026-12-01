@@ -23,6 +23,12 @@ CIV-4e-1 (task 4495): both rules read the diff.
   Both rules then check every file.
 - A refresh that changes only ``.test_durations`` checks no file here.
 
+CIV-4e-1c (task 4671): both rules multiply their limit by the basis of
+``.test_durations``: its median slowdown against the fixed anchor
+``scripts/scanner_budget_anchor.json`` (``scanner_budget.durations_basis``).
+So a run that is slower as a whole, as under pytest-xdist, flags no file. A
+change to the anchor is a full audit.
+
 ``changed_paths`` reads the diff the way pr-check's ``changes`` job does. On the
 merge ref of a pull request it is ``HEAD^1..HEAD``. The unit shard checks out
 at depth 2 for that. Elsewhere it is the diff from ``origin/main``, which is
@@ -34,6 +40,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import subprocess
 import sys
 import warnings
@@ -47,11 +54,19 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import affected_tests  # noqa: E402
 import scanner_budget  # noqa: E402
 from scanner_budget import (  # noqa: E402
+    ANCHOR_FILE,
     AUDIT_PATHS,
+    BASIS_BAND,
     BUDGET_S,
     LEAVE_BELOW_S,
+    PROBE_MIN_FILES,
+    PROBE_MIN_S,
     TEST_FILE,
+    BasisError,
+    durations_basis,
     file_costs,
+    load_anchor,
+    make_anchor,
     over_budget,
     scanner_files,
     stale_entries,
@@ -136,41 +151,52 @@ def _audit(changed: set[str]) -> bool:
     return bool(changed & AUDIT_PATHS)
 
 
-def new_over_budget(durations: dict[str, float], scanners: set[str], changed: set[str]) -> set[str]:
+def new_over_budget(
+    durations: dict[str, float], scanners: set[str], changed: set[str], basis: float = 1.0
+) -> set[str]:
     """The scanner files over the budget that this change must fix and that
     ``OVER_BUDGET`` does not list. A full audit checks every scanner."""
-    over = over_budget(durations, scanners)
+    over = over_budget(durations, scanners, basis)
     return (over if _audit(changed) else over & changed) - set(OVER_BUDGET)
 
 
-def stale_to_fix(durations: dict[str, float], changed: set[str]) -> set[str]:
+def stale_to_fix(durations: dict[str, float], changed: set[str], basis: float = 1.0) -> set[str]:
     """The stale entries that this change must remove. A full audit checks
     every entry. A change to a listed file checks that file."""
-    stale = stale_entries(durations, set(OVER_BUDGET))
+    stale = stale_entries(durations, set(OVER_BUDGET), basis)
     return stale if _audit(changed) else stale & changed
+
+
+def _basis(durations: dict[str, float]) -> float:
+    """The basis of the tree's timings. It fails loud (``BasisError``)."""
+    return durations_basis(durations, load_anchor(ROOT))
 
 
 def test_no_new_scanner_file_costs_more_than_the_budget() -> None:
     durations, scanners = _durations(), scanner_files()
-    over = new_over_budget(durations, scanners, _judged(changed_paths()))
+    basis = _basis(durations)
+    limit = BUDGET_S * basis
+    over = new_over_budget(durations, scanners, _judged(changed_paths()), basis)
     assert not over, (
-        f"Scanner files over {BUDGET_S:.0f} s. Move the scan fence into a small file "
-        f"beside it, or list the file in OVER_BUDGET with a task: {sorted(over)}"
+        f"Scanner files over {limit:.1f} s ({BUDGET_S:.0f} s x the basis {basis}). Move the scan "
+        f"fence into a small file beside it, or list the file in OVER_BUDGET with a task: {sorted(over)}"
     )
-    rest = sorted(over_budget(durations, scanners) - set(OVER_BUDGET))
+    rest = sorted(over_budget(durations, scanners, basis) - set(OVER_BUDGET))
     if rest:
-        warnings.warn(f"Scanner files over {BUDGET_S:.0f} s that this change does not edit: {rest}", stacklevel=1)
+        warnings.warn(f"Scanner files over {limit:.1f} s that this change does not edit: {rest}", stacklevel=1)
 
 
 def test_a_listed_file_that_is_back_under_the_budget_leaves_the_list() -> None:
     durations = _durations()
-    stale = sorted(stale_to_fix(durations, _judged(changed_paths())))
+    basis = _basis(durations)
+    leave = LEAVE_BELOW_S * basis
+    stale = sorted(stale_to_fix(durations, _judged(changed_paths()), basis))
     assert not stale, (
-        f"Remove these files from OVER_BUDGET, they cost less than {LEAVE_BELOW_S:.0f} s: {stale}"
+        f"Remove these files from OVER_BUDGET, they cost less than {leave:.1f} s: {stale}"
     )
-    rest = sorted(stale_entries(durations, set(OVER_BUDGET)))
+    rest = sorted(stale_entries(durations, set(OVER_BUDGET), basis))
     if rest:
-        warnings.warn(f"OVER_BUDGET lists files under {LEAVE_BELOW_S:.0f} s: {rest}", stacklevel=1)
+        warnings.warn(f"OVER_BUDGET lists files under {leave:.1f} s: {rest}", stacklevel=1)
 
 
 def test_the_list_parses_the_way_the_refresh_reads_it() -> None:
@@ -225,6 +251,105 @@ def test_an_edit_of_the_budget_file_audits_every_scanner() -> None:
     scanners = {"tests/unit/a.py", "tests/unit/b.py"}
     for path in AUDIT_PATHS:
         assert new_over_budget(durations, scanners, {path}) == scanners
+
+
+def test_the_anchor_is_audited_and_names_its_source() -> None:
+    # CIV-4e-1c. A change to the anchor moves every limit, so it is a full audit.
+    assert ANCHOR_FILE == "scripts/scanner_budget_anchor.json" and ANCHOR_FILE in AUDIT_PATHS
+    data = json.loads((ROOT / ANCHOR_FILE).read_text(encoding="utf-8"))
+    assert "merged PR" in data["source"] and "run" in data["source"].lower()
+    assert data["min_s"] == PROBE_MIN_S
+    anchor = load_anchor(ROOT)
+    assert len(anchor) >= 2 * PROBE_MIN_FILES
+    assert min(anchor.values()) >= PROBE_MIN_S
+
+
+#: Real-shaped noise. On 2026-12-01 one file ran 23 s to 49 s across 19 serial
+#: runs (test_idle_work.py). So each file gets its own log-normal factor, and
+#: one file in 20 an outlier of 0.3x to 2.5x.
+_SIGMA = 0.2
+
+
+def _true_costs(n: int = 300, seed: int = 7) -> dict[str, float]:
+    rnd = random.Random(seed)
+    return {f"tests/unit/s{i}.py": round(2 ** rnd.uniform(0, 5.5), 3) for i in range(n)}
+
+
+def _noisy_run(true: dict[str, float], speed: float, seed: int) -> dict[str, float]:
+    rnd = random.Random(seed)
+    out = {}
+    for f, c in true.items():
+        k = rnd.lognormvariate(0, _SIGMA)
+        if rnd.random() < 0.05:
+            k *= rnd.choice((0.3, 2.5))
+        out[f"{f}::t"] = round(speed * c * k, 3)
+    return out
+
+
+def _anchor(true: dict[str, float]) -> dict[str, float]:
+    return make_anchor([_noisy_run(true, 1.0, seed) for seed in range(100, 105)])
+
+
+def test_a_uniform_xdist_slowdown_flags_no_scanner() -> None:
+    # CIV-4e-1c. Under xdist -n 4 every test runs slower. On 2026-12-01 the
+    # absolute rule flagged 13 scanners in run 46565190167, against 5 to 13 in
+    # the serial runs of the same days. A noisy 2x run flags no small scanner.
+    true = _true_costs()
+    anchor = _anchor(true)
+    scanners = {f for f, c in true.items() if 15.0 <= c <= 25.0}
+    serial, xdist = _noisy_run(true, 1.0, seed=1), _noisy_run(true, 2.0, seed=1)
+    basis = durations_basis(xdist, anchor)
+    assert basis == pytest.approx(2.0, rel=0.1)
+    # The noise of a serial run flags a few files near the limit. The same draw
+    # at 2x flags about as many: the two bases are not exactly 2 apart, so a
+    # file at the limit can move. The absolute rule flags nearly all.
+    noise = over_budget(serial, scanners, durations_basis(serial, anchor))
+    flagged = over_budget(xdist, scanners, basis)
+    assert len(noise) < len(scanners) // 4 and len(flagged) <= len(noise) + 2
+    assert len(over_budget(xdist, scanners)) > len(scanners) // 2
+    assert new_over_budget(xdist, scanners, {TEST_FILE}, basis) == flagged
+
+
+def test_a_real_60_s_scanner_is_still_flagged_under_xdist() -> None:
+    # The case of CIV-4e-1: a new scanner of 60 s (test_auto_revert.py, 61 s).
+    # It has no anchor cost, so it does not move the basis.
+    true = _true_costs()
+    anchor = _anchor(true)
+    for speed in (1.0, 1.35, 2.0):  # serial, run 46565190167, the fence case
+        run = _noisy_run(true, speed, seed=2) | {"tests/unit/slow.py::t": speed * 60.0}
+        basis = durations_basis(run, anchor)
+        assert basis == pytest.approx(speed, rel=0.1), speed
+        assert "tests/unit/slow.py" in over_budget(run, {"tests/unit/slow.py"}, basis), speed
+        changed = {"tests/unit/slow.py"}
+        assert new_over_budget(run, {"tests/unit/slow.py"}, changed, basis) == changed
+
+
+def test_a_file_that_grew_more_than_the_run_crosses() -> None:
+    true = _true_costs()
+    anchor = _anchor(true)
+    run = _noisy_run(true, 1.5, seed=3) | {"tests/unit/grew.py::t": 25.0 * 1.5 * 3}
+    basis = durations_basis(run, anchor)
+    assert "tests/unit/grew.py" in over_budget(run, {"tests/unit/grew.py"}, basis)
+
+
+def test_the_basis_is_never_under_one() -> None:
+    # A run faster than the anchor keeps the limit at BUDGET_S, the rule of CIV-4e-1.
+    true = _true_costs()
+    run = _noisy_run(true, 0.8, seed=4)
+    assert durations_basis(run, _anchor(true)) == 1.0
+
+
+def test_a_basis_outside_the_band_fails_loud() -> None:
+    true = _true_costs()
+    anchor = _anchor(true)
+    lo, hi = BASIS_BAND
+    for speed in (lo * 0.8, hi * 1.3):
+        with pytest.raises(BasisError, match="outside"):
+            durations_basis(_noisy_run(true, speed, seed=5), anchor)
+    # The anchor files select the probe set, so files under PROBE_MIN_S never count.
+    few = {f"{f}::t": c for f, c in list(anchor.items())[: PROBE_MIN_FILES - 1]}
+    with pytest.raises(BasisError, match="Re-anchor"):
+        durations_basis(few, anchor)
 
 
 def test_no_diff_off_a_pull_request_warns_and_checks_no_file(tmp_path: Path, monkeypatch, capsys) -> None:

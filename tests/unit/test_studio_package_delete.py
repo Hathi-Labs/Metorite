@@ -955,9 +955,14 @@ class _ObjDb:
         self.purges: list[tuple[str, int]] = []
         self.timeouts: list[str] = []
         self.names: list[str] = []
+        #: OPM-1a. The purge mark of each chunk, in order: "on", then "off".
+        self.marks: list[str] = []
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Res:
         sql, p = str(stmt), dict(params or {})
+        if sql in (objects_store._PURGE_ON_SQL, objects_store._PURGE_OFF_SQL):
+            self.marks.append("on" if sql == objects_store._PURGE_ON_SQL else "off")
+            return _Res()
         if sql == objects_store._TIMEOUT_READ_SQL:
             return _Res([("0",)])
         if sql == objects_store._TIMEOUT_SQL:
@@ -992,6 +997,8 @@ def test_the_purge_stops_at_its_limit_across_objects() -> None:
     assert _run(objects_store.purge_records(db, _PID, limit=500)) == 500
     assert db.records == {_O1: 0, _O2: 100, _O3: 50}
     assert db.purges == [(_O1, 500), (_O2, 200)]
+    # OPM-1a: each chunk runs under the purge mark, and the mark goes off after it.
+    assert db.marks == ["on", "off", "on", "off"]
     # A short answer means that nothing is left.
     assert _run(objects_store.purge_records(db, _PID, limit=500)) == 150
     assert db.records == {_O1: 0, _O2: 0, _O3: 0}
