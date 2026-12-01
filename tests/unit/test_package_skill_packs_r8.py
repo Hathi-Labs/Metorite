@@ -96,6 +96,11 @@ name) have a case each too.
   ``org_install_approved`` still refuses the private install, so those two
   cases do not go red alone.
 
+* V7. ``_tool_injection._named_by_description``: pass every app, the viewer
+  rows too, to ``_app_descriptions``. The description case goes red: Owen's
+  stuffed description ties with Ana's own skill, so no pack loads (review
+  finding 1).
+
 **The sticky turn after a viewer turn (verifier finding 1, 2026-12-01).** A
 viewer turn makes no pack of the Studio owner sticky
 (``tool_packs._viewer_turn_studio_pack``). So the next turn, which names no
@@ -555,15 +560,17 @@ def vworld(_viewer_world, monkeypatch):  # noqa: F811
 
 
 async def _shared(w: Any, name: str, *, scope: str = "org", review: str = "approved",
-                  actions: list[str] | None = None) -> str:
+                  actions: list[str] | None = None, **skill: Any) -> str:
     """An app of Owen with a skill, published once and installed at version 1
     at *scope* (``org``, ``group`` for ``ops``, or ``share`` for a private
     install that Owen shares with Ana by name). The admin then sets the
-    review status of version 1 to *review*."""
+    review status of version 1 to *review*. Each key of *skill* replaces that
+    key of the skill."""
     from gateway.package_host import store
 
     owen = vr.OWEN.lower()
-    manifest = _manifest(vr._mid(), name, actions=list(actions or _READ_AND_WRITE))
+    manifest = _manifest(vr._mid(), name, **{"actions": list(actions or _READ_AND_WRITE),
+                                              **skill})
     async with tenant_session(w.a) as db:
         made = await packages_store.create_package(db, vr.OWEN, manifest)
         assert await packages_store.publish_version(db, vr.OWEN, made.id, "v1", catalog={})
@@ -762,11 +769,11 @@ def test_r8_f10b3_two_apps_with_one_name_both_stay(vworld, monkeypatch) -> None:
         sorted(ids), sorted(got, key=lambda s: s.slug), strict=True))
 
 
-async def _own(w: Any, member: str, name: str) -> str:
+async def _own(w: Any, member: str, name: str, **skill: Any) -> str:
     """An app of *member* in org A with the skill of :data:`_READ_AND_WRITE`,
-    published once. It takes an id of the viewer world, so its teardown
-    removes it."""
-    manifest = _manifest(vr._mid(), name, actions=list(_READ_AND_WRITE))
+    published once. Each key of *skill* replaces that key of the skill. It
+    takes an id of the viewer world, so its teardown removes it."""
+    manifest = _manifest(vr._mid(), name, **{"actions": list(_READ_AND_WRITE), **skill})
     async with tenant_session(w.a) as db:
         made = await packages_store.create_package(db, member, manifest)
         assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
@@ -927,6 +934,35 @@ def test_r8_f10b3_the_reader_keeps_the_rules_of_visible_installs(vworld, monkeyp
     words = "show the " + ", the ".join(f"Rule {k.replace('_', ' ')} claims" for k in ids)
     loaded = [s.slug for s in _skills(w, monkeypatch, w.a, vr.ANA, words)]
     assert loaded == [sp.app_slug(ids["control"])]
+
+
+def test_r8_f10b3_a_viewer_description_never_wins_the_description_pass(
+    vworld, monkeypatch,
+) -> None:
+    """Review finding 1, on the real turn path. Ana owns "Spend desk", whose
+    description is "file an expense report with receipts". Owen's approved
+    org install "Team ledger" has a description stuffed with the same stems.
+    Ana's turn names no app. Her own skill loads, and Owen's does not. With
+    ``STUDIO_CHAT_TOOLS_ORGS`` on, a turn that names "Team ledger" still loads
+    it, with the record read only. Mutation V7 of the header -> a tie -> no
+    pack -> red."""
+    w = vworld
+    monkeypatch.setattr(get_settings(), "studio_chat_tools_orgs", w.a, raising=False)
+    words = "file my expense report with these receipts"
+
+    async def seed() -> tuple[str, str]:
+        own = await _own(w, vr.ANA, "Spend desk",
+                         description="file an expense report with receipts")
+        stuffed = await _shared(w, "Team ledger",
+                                description="file expense receipts report " * 6)
+        return own, stuffed
+
+    own, stuffed = _go(w, seed)
+    got = _skills(w, monkeypatch, w.a, vr.ANA, words)
+    assert [s.slug for s in got] == [sp.app_slug(own)]
+    named = _skills(w, monkeypatch, w.a, vr.ANA, "show the Team ledger")
+    assert [s.slug for s in named] == [sp.app_slug(stuffed)]
+    assert named[0].tools == ("studio_record_list",)
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
