@@ -5279,7 +5279,10 @@ async def _apply_tool_packs(
             is_authorized=is_authorized,
             spare={slug: built[slug] for slug in draft.spare() if slug in built},
             available=available, seamless=seamless)
-    if not builds and not plan.offered and not skills and candidates is None:
+    # STL-3: the run holds the loader while its index lists a pack. With
+    # seamless tools on, that is also a run that holds each allowed pack, so
+    # the tool list does not change with the held set. Off, index is offered.
+    if not builds and not plan.index and not skills and candidates is None:
         return None
     via = plan.via_loader
     persona = _turn_persona(
@@ -5298,7 +5301,7 @@ async def _apply_tool_packs(
     # ``find_tools`` when the search is on, TS-2a), the pack tools, less
     # each specialist tool that leaves (a pack's, and an owner the loader
     # reaches). The inject step after this one adds nothing to the count.
-    planned_tools = (base - int(loader_counted) + int(bool(plan.offered))
+    planned_tools = (base - int(loader_counted) + int(bool(plan.index))
                   + len(added) - sum(_specialist_counts(pool, replaced).values()))
     # SBX-19: ``compute_run`` takes the place that is left, and no other. It
     # leaves room for the largest pack that the loader OFFERS and that fits
@@ -5354,7 +5357,7 @@ async def _apply_tool_packs(
     _add_build_tool(pool, agent_name, run_ctx, pack_turn=search_on and not read_only)
     # TS-2a: with the search on, the run holds ``find_tools`` also with no
     # build, no offer and no candidate, so the run key and the record bind.
-    return applied if builds or plan.offered or skills or candidates is not None else None
+    return applied if builds or plan.index or skills or candidates is not None else None
 
 
 # ── Published skills as packs (WS-STU F3) ───────────────────────────────────
@@ -6516,7 +6519,9 @@ async def _plan_pack_loader(
     after the MCP lookahead, as before TS-2a.
 
     STL-1: *seamless* is ``tool_packs.seamless_on`` of the bound tenant. With
-    it, no count of packs binds, and the plan offers each allowed pack."""
+    it, no count of packs binds, and the plan offers each allowed pack.
+    STL-3: with it, the plan also gives the index of the description
+    (``LoaderPlan.index``), which does not read the held set."""
     from acb_skills import tool_packs
 
     if not _loader_agent_ok(agent):
@@ -6656,11 +6661,16 @@ def _offer_pack_loader(
     ``find_tools`` is in ``context.tools`` when layer (c) counts the live
     list (``LoadSkillTools.load_early``). With no offer, the list holds the
     finder alone. With None the list is as before TS-2a.
+
+    STL-3: the loader goes on while ``plan.index`` lists a pack, also with
+    nothing offered (seamless tools on, each allowed pack held). Its
+    description lists the index, and ``plan.offered`` gates each load.
     """
     from acb_skills import tool_packs
 
     offered = tuple(plan.offered)
-    if not offered and candidates is None:
+    index = tuple(getattr(plan, "index", None) or offered)
+    if not index and candidates is None:
         return False
     try:
         from agent_framework import Agent
@@ -6675,17 +6685,17 @@ def _offer_pack_loader(
     providers: list[Any] = []
     if candidates is not None:
         providers.append(tool_packs.FindToolsProvider(_make_finder(applied, candidates)))
-    if offered:
+    if index:
         loader = tool_packs.LoadSkillTools(
             offered=offered, run_key=applied.run_key, record=applied.record,
-            build=_build_pack_for_load,
+            build=_build_pack_for_load, index=index,
         )
         providers.append(tool_packs.LoadSkillToolsProvider(loader))
     agents[0] = agent_with_providers(agent, providers)
     if candidates is not None:
         _log.info("executor.find_tools_offered", packs=list(candidates.packs),
                   tools=len(candidates.tools), loaded=list(applied.record.slugs))
-    if not offered:
+    if not index:
         return False
     _log.info("executor.pack_loader_offered", packs=list(offered),
               loaded=list(applied.record.slugs))
