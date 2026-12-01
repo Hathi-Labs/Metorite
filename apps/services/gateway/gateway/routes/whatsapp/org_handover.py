@@ -120,6 +120,10 @@ def reply_refusal(reply_text: str | None) -> str | None:
         return f"The reply text is longer than {REPLY_MAX} characters."
     if any(ch != "\n" and unicodedata.category(ch) == "Cc" for ch in reply_text):
         return "The reply text holds a control character. Only a new line is allowed."
+    # A lone surrogate (category Cs) is not text. Postgres refuses it, so the
+    # upsert would answer 500.
+    if any(unicodedata.category(ch) == "Cs" for ch in reply_text):
+        return "The reply text holds a broken character."
     return None
 
 

@@ -794,7 +794,7 @@ Fences (R7):
 - The PUT opens the project through `core.load_visible_project`, as the GitHub opt-in does. `integrations:manage` alone does not open a private or a sealed project. These get the same 404: a hidden project, a project of another org, an unknown id and a bad id. The GET shows a stored project id only when the caller can open the project.
 - The PUT refuses a project for which `github_issues.intake_refusal` gives a word: missing, personal, archived, sealed or no tasks. The 422 has the code `project_<word>`. Each write leaves one audit event, `whatsapp.handover.set`.
 - `org_handover.load_setting` reads the setting in the bound async session, and a fault raises. WB-5b's consumer calls it. It never calls `acb_common.org_settings.load_org_setting`.
-- The PUT refuses a `reply_text` that is blank, longer than 1000 characters, or that holds a NUL or a control character other than a new line.
+- The PUT refuses a `reply_text` that is blank, longer than 1000 characters, or that holds a NUL or a control character other than a new line. It also refuses a lone surrogate, which the database cannot store.
 - `SERVER_INTAKE_SOURCES` of `routes/projects/intake.py` holds `whatsapp`. So `POST /projects/intake` with the source `whatsapp` gets 422, as `github` does.
 - With the flag off, nothing reads the new columns, and no route of WB-5a answers 200.
 

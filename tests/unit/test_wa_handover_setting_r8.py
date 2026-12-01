@@ -390,6 +390,16 @@ def test_a_bad_reply_text_is_422(world, reply) -> None:
     assert _settings_count(w) == 0 and w.audits == []
 
 
+def test_a_lone_surrogate_in_the_reply_is_422(world) -> None:
+    """JSON can carry a lone surrogate as an escape, and Postgres refuses it. The
+    test client cannot encode one, so this runs the pure check. The parametrized
+    422 test above proves that the route calls it."""
+    from gateway.routes.whatsapp import org_handover
+
+    assert org_handover.reply_refusal("a\ud800b") is not None
+    assert org_handover.reply_refusal("a\U0001f600b") is None
+
+
 def test_a_reply_of_1000_characters_with_new_lines_is_kept(world) -> None:
     w = world
     reply = ("line\n" * 200)[:-1] + "!"
