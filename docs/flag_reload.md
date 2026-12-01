@@ -746,8 +746,9 @@ Empty draws the catalog for no org. The flag opens no data and no route. Its
 one reader is
 `gateway.integrations_catalog_flag.integrations_catalog_allowed`, and each
 shell read asks it. `GET /auth/me/shell` serves the answer as
-`integrations_catalog`, so a reload applies at the next shell read. A flip
-stays OWNER-GATE (`enforcement-flip`).
+`integrations_catalog`, so a reload applies at the next shell read. The flip
+is owner-only until the owner approves the captures (D145, `work_plan.md` §6.0
+D4).
 
 `INTEGRATION_ACCESS_ORGS` opens the two admin routes that set who can use each
 integration (`integrations_console.md` §3.9.4, ACC-1). Off,

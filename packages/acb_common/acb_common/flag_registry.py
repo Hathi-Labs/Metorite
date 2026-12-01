@@ -1230,9 +1230,11 @@ class FlagRegistry(BaseSettings):
     # The one reader is
     # `gateway.integrations_catalog_flag.integrations_catalog_allowed`, and
     # `GET /auth/me/shell` serves the answer as `integrations_catalog`. A
-    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
-    # flip is gate `enforcement-flip`. Fences:
-    # tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py.
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # flip is owner-only until the owner approves the captures of the catalog
+    # (D145, `work_plan.md` §6.0 D4). Fences:
+    # tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py,
+    # tests/unit/test_flag_flip.py.
     integrations_catalog_orgs: str = ""
 
     knowledge_orgs: str = ""
@@ -1867,6 +1869,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     home_tools_orgs
     image_analysis_orgs
     integration_access_orgs
+    integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
     module_run_orgs
