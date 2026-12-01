@@ -36,7 +36,8 @@ function Section({ section }: { section: ConsentSection }) {
         ) : (
           <ul className="flex flex-col gap-0.5">
             {lines.map((l, i) => (
-              <li key={i} className="break-words">
+              // A long line (a rule or a shape) shows two lines, and its whole text is the title.
+              <li key={i} className="line-clamp-2 break-words" title={`${l.lead ? `${l.lead} ` : ""}${l.text}`}>
                 {l.lead ? <span className="font-medium">{l.lead}</span> : null}
                 {l.lead && l.text ? " " : null}
                 {l.text ? <span className={l.lead ? "text-muted-foreground" : undefined}>{l.text}</span> : null}
