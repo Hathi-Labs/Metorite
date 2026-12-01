@@ -12,6 +12,8 @@ the daily cap holds the embed (§3.3, §3.3b).
 
 SF-4 (task 4310) is BUILT and dark (§3.4). SF-4b (task 4415) is BUILT: one
 report count, of the reports that the reader can open (§3.4).
+SF-4c (task 4606) is BUILT: an index serves the ruling arm of the count, so
+no step reads all the rulings of the organization (§3.4).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
@@ -645,16 +647,26 @@ this row and its label.
 
 **Cost of the count:** each step of the walk reads only the rows that point
 at the task of that step. `idx_pm_tasks_merged_into` serves the merges, and
-`idx_pm_task_links_target_task_id` serves the links. No index holds
-`pm_intake.duplicate_of_task_id`. So the statement reads the rulings once,
-and each step reads that set. On tables with no statistics, the planner can
-take the organization index for a step. The R8 plan test runs ANALYZE first.
+`idx_pm_task_links_target_task_id` serves the links. On tables with no
+statistics, the planner can take the organization index for a step. The R8
+plan test runs ANALYZE first.
 
-For that one read of the rulings, the planner takes one of two
-indexes. `pm_intake_org_idx` reads each intake row of the organization.
-`idx_pm_intake_status` reads each duplicate ruling of every organization, and
-the organization filter then drops the rows of the other organizations. Task
-4606 holds the index that removes this read.
+**SF-4c (task 4606) removed the read of all the rulings.** Before SF-4c, no
+index held `pm_intake.duplicate_of_task_id`. So the statement read each
+ruling of the organization into a CTE, and each step of the walk scanned that
+CTE. Migration 565 adds the partial index `idx_pm_intake_duplicate_of` on
+`duplicate_of_task_id`, for the rows with the status `duplicate`. The ruling
+arm is now a third step arm of the walk, like the merge arm and the link arm.
+
+The count does not change: the same visibility, the same depth and the same
+dedupe. The R8 plan test proves that each arm looks up by the step value. The
+old form of the statement fails the same test. An R8 test compares the old
+and the new counts on one graph.
+
+**Follow-up (not in SF-4c):** SF-2 search still reads all the rulings of the
+organization once for each search. `POINTER_EDGES_SQL` of `relations.py`, which `similar.py` uses, holds
+that read, and the new index does not serve it. A later slice can make that
+walk a lateral walk too.
 
 **Verify:**
 
@@ -2120,6 +2132,7 @@ the gaps as "not found", not "does not exist".
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
 | SF-4d | F1 | The verdict route for the Triage rail (dark) | HIGH | 4649 |
 | SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
+| SF-4c | F1 | An index on the ruling pointer, so each step of the report count is an index lookup and reads no set of the organization (BUILT) | HIGH | 4606 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
 | SF-5b | F1 | The verdict card in chat (BUILT, waits for the owner preview before the merge) | STANDARD | 4385 |
 | SF-5c | F1 | `triage_verdict` over the MCP (waits for an owner ruling on D11) | HIGH | 4660 |
@@ -2178,6 +2191,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | A report link points from the intake item to the known bug. Search, the relations read and the attach give one count, of the reports that the reader can open (SF-4b) | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
+| Each arm of the report count, and the task of each step, looks up by the step value on the inner side of a Nested Loop over the walk. The ruling arm reads `idx_pm_intake_duplicate_of`, and no `rulings` CTE exists (SF-4c) | `test_no_step_of_the_count_scans_every_link` and `test_the_new_count_equals_the_old_count` in `tests/unit/test_projects_intake_attach_r8.py`, `tests/unit/test_projects_intake_attach.py` | Binds now |
 | A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
 | A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
 | The first-review share counts only whole, visible round-1 records, and never shows that a hidden one exists in a count | `tests/unit/test_agent_review_read_r8.py` | Binds now |

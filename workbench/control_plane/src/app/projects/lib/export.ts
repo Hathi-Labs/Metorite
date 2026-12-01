@@ -74,13 +74,26 @@ export function exportQuery(request: ExportRequest): Record<string, string> {
   return params;
 }
 
-/** `exportQuery` as the path the BFF proxy serves. */
+/**
+ * `exportQuery` as the path of the CSV export. A read of the chat tool
+ * `export_tasks` too, so the parity fence F3 maps it to that tool.
+ */
+export function exportCsvPath(request: ExportRequest): string {
+  return `/api/projects/export/tasks.csv?${new URLSearchParams(exportQuery(request)).toString()}`;
+}
+
+/**
+ * Task 4139: `exportQuery` as the path of the Excel twin. The route is class X
+ * (the chat makes Excel with make_document), so F3 holds it in UI_EXEMPT. It
+ * is a function of its own so that each path has exactly one decision.
+ */
+export function exportXlsxPath(request: ExportRequest): string {
+  return `/api/projects/export/tasks.xlsx?${new URLSearchParams(exportQuery(request)).toString()}`;
+}
+
+/** The path of one export in `format`, for the Export menu. */
 export function exportPath(request: ExportRequest, format: ExportFormat = "csv"): string {
-  const qs = new URLSearchParams(exportQuery(request));
-  // Two literal paths, so the chat parity reader follows each one.
-  const path =
-    format === "xlsx" ? "/api/projects/export/tasks.xlsx" : "/api/projects/export/tasks.csv";
-  return `${path}?${qs.toString()}`;
+  return format === "xlsx" ? exportXlsxPath(request) : exportCsvPath(request);
 }
 
 /**
