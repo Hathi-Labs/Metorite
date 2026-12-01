@@ -16,7 +16,7 @@ writer and the take. It prints the row id. lane-orch and metorite-78 call it
 (decision 6, owner 2026-12-01).
 
 Exit: 0 the row is added, 2 a bad input (nothing written), 3 the lock did not
-come within 60 seconds (nothing written).
+come within 240 seconds (nothing written).
 Fence: ``tests/unit/test_lane_queue.py``.
 """
 
@@ -36,7 +36,7 @@ if str(HERE) not in sys.path:
 import lane_keeper as lk  # noqa: E402 - the path above first
 
 EXIT_OK, EXIT_BAD, EXIT_LOCK = 0, 2, 3
-LOCK_WAIT_S = 60.0
+LOCK_WAIT_S = 240.0  # the take holds the lock through claude --bg (120 s)
 BRIEF_FILE_MAX = 16384
 # A brief file may hold a tab and a new line. Any other control character is refused.
 BAD_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -75,7 +75,7 @@ def add(args: argparse.Namespace, brief: str, now: dt.datetime | None = None) ->
         return EXIT_BAD
     with lk.queue_lock(lk.LANES_DIR, LOCK_WAIT_S) as got:
         if not got:
-            print("queue.sh add: queue.lock did not come in 60 seconds, so no row is written",
+            print("queue.sh add: queue.lock did not come in 240 seconds, so no row is written",
                   file=sys.stderr)
             return EXIT_LOCK
         if long_brief:

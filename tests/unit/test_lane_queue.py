@@ -71,6 +71,10 @@ def test_add_writes_one_row_in_the_column_order_of_the_spec(tmp_path, monkeypatc
     [
         ("--task", "12; rm -rf /", "--tier", "HIGH", "--model", "opus"),
         ("--task", "0", "--tier", "HIGH", "--model", "opus"),
+        ("--task", "4631\n", "--tier", "HIGH", "--model", "opus"),  # "$" lets a new line through
+        ("--task", "4631", "--tier", "HIGH", "--model", "opus\n"),
+        (*GOOD, "--lane", "lane-devx\n"),
+        (*GOOD, "--dispatched-by", "run-9\n"),
         ("--task", "4631", "--tier", "MEGA", "--model", "opus"),
         ("--task", "4631", "--tier", "HIGH", "--model", "--dangerously-skip-permissions"),
         ("--task", "4631", "--tier", "HIGH", "--model", "opus $(id)"),
@@ -134,3 +138,11 @@ def test_the_keeper_skips_a_hand_edited_bad_line(tmp_path, monkeypatch):
     (tmp_path / "lanes" / "queue.tsv").write_text(f"{bad}\nshort line\n{good}\n", encoding="utf-8")
     rows = lk.read_queue(tmp_path / "lanes" / "queue.tsv")
     assert [r.brief for r in rows] == ["ok"]
+
+
+def test_the_lock_wait_of_add_outlasts_a_take(tmp_path, monkeypatch):
+    lk, lq = _keeper(tmp_path, monkeypatch)
+    assert lq.LOCK_WAIT_S >= 240  # the take holds the lock through claude --bg (120 s)
+    row = lk.QueueRow("q20261201120000-abcdef", "4631\n", "LOW", "sonnet", "*", "-",
+                      "2026-12-01T12:00:00Z", "x")
+    assert lk.row_problem(row) == "bad the task (a task number)"

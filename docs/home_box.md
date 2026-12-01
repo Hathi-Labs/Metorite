@@ -767,7 +767,12 @@ the next row with no message from a person.
   the file by hand. The command is
   `bash scripts/home_server/queue.sh add --task <n> --tier <tier> --model <model> [--lane <lane>] [--dispatched-by <run id>] --brief <text>`.
   `--brief -` reads the brief from stdin. It prints the row id. Exit 2 is a
-  bad input, and exit 3 is a lock that did not come. Both write nothing.
+  bad input, and exit 3 is a lock that did not come in 240 seconds. Both
+  write nothing.
+- Before the start, the keeper appends `<row id>  <lane>  starting  <ISO>` to
+  `queue-taken.tsv`. After the start, it appends a line with the session id,
+  `-` or `failed`. A row with a taken line never starts again. A person adds
+  a failed row again with `queue.sh add`.
 - The take needs fewer live lanes than `KEEPER_LANE_CAP` (default 6,
   decision 5).
 - **The take.** Only the keeper takes a row. It holds `flock ~/lanes/queue.lock`,
@@ -790,6 +795,8 @@ the next row with no message from a person.
   open runs it read, and found empty. No runs reader exists yet, so the
   release, the stop and the take wait for a later slice. Until then, such a
   lane keeps its plain wake, and the log gets one line for each change of state.
+- The acts run after the wakes. One release runs in a pass, for at most 300
+  seconds. The start note marks the brief as data, not instructions.
 - **An empty queue.** A lane is `free`, and no open row fits it. The keeper
   runs `lane_release.sh <lane>`. On exit 0 it asks for the gated stop of
   §3.11.4, and the memory of the session goes back to the box. `lane-orch`
