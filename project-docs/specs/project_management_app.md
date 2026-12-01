@@ -1004,7 +1004,7 @@ guarantee.
 > no run. A database error in the cap starts no run. The timeline keeps the
 > "started" and closing rows, and both carry `run_id` and `assigned_by`.
 >
-> The three defaults are in `agent_dispatch.dispatch_cap`. **Owner confirms (task 4693):**
+> The three defaults are in `agent_dispatch.dispatch_cap`. **The owner confirmed all three on 2026-12-01 (task 4693, answer 59d4bf30):**
 >
 > 1. The limit is `CHAT_MAX_RUNS_PER_MEMBER` (D-3, 5 for each member), read
 >    through `run_cap_limit`. No cap applies to the org as a whole.
