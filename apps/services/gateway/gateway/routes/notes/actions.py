@@ -44,6 +44,18 @@ class ApproveResponse(BaseModel):
     resulting_task_id: str | None = None
 
 
+#: The text of an item that repeats a commitment that already acted in the
+#: same meeting (task 4829). A regenerate inserts a possible repeat with this
+#: text, and ``_dispatch`` and approve refuse a repeat with it. No path acts
+#: on such an item. The member does the follow-up by hand when it is new.
+DUPLICATE_ITEM = branded(
+    "This item looks like a follow-up that Metorite did already for this "
+    "meeting, so Metorite will not do it again. If it is a new follow-up, do "
+    "it from your mailbox or in My work. Then close this item with the "
+    "reject (X) button."
+)
+
+
 #: The prefix of a dispatch claim in ``action_item.dispatch_ref`` (task 4778).
 #: ``dispatch._claim`` writes ``claim:<uuid>`` before any outside act, so a
 #: second tab, a retry or a racing approve-all cannot act on the item again.
@@ -133,7 +145,7 @@ async def _load_action(db, action_id: str, owner_email: str | None):
             text(
                 "SELECT a.id, a.meeting_id, a.description, a.confidence, "
                 "a.status, a.due_hint, a.segment_ids, a.resulting_task_id, "
-                "a.kind, a.dispatch_ref "
+                "a.kind, a.dispatch_ref, a.payload "
                 "FROM action_item a JOIN meeting m ON m.id = a.meeting_id "
                 f"WHERE a.id = :id AND {OWNED_MEETING_PREDICATE}"
             ),
@@ -170,6 +182,13 @@ async def approve_action(
             # Task 4778: a dispatch holds the item. Do not write over its
             # claim, because the dispatch can then not record its result.
             raise HTTPException(status_code=409, detail=CLAIM_BUSY)
+        # Task 4829: a commitment that acted in another row of the meeting
+        # (a copy that a regenerate before the fix left) makes no task. The
+        # chat tool ``notes_approve_action`` calls this route.
+        from gateway.routes.notes import dispatch as notes_dispatch
+
+        if await notes_dispatch.is_repeat(db, action):
+            raise HTTPException(status_code=409, detail=DUPLICATE_ITEM)
         task_id = await _create_task_from_action(db, user.email or "anonymous", action)
         # `dispatch_ref`, never `resulting_task_id`: that column's foreign key
         # names the legacy `task` table and refuses a `pm_tasks` id.

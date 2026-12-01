@@ -17,7 +17,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.actions import task_ref
+from gateway.routes.notes.actions import DUPLICATE_ITEM, task_ref
 from gateway.routes.notes.core import _log, _tenant_session, load_owned_meeting, router
 from gateway.routes.notes.live import job_meeting_org
 from gateway.routes.notes.templates import (
@@ -228,6 +228,111 @@ def _collect_refs(data: dict) -> set[int]:
     return refs
 
 
+async def _replace_action_items(
+    db, meeting_id: str, data: dict, idx_to_uuid: dict[int, str],
+) -> dict[str, int]:
+    """Replace the draft action items of a meeting with the extracted ones.
+
+    Runs inside the write block of ``generate_notes``, in its session.
+    Answers the count of skipped and held repeats (task 4829).
+    """
+    # Regenerate draft action items: drop prior drafts not yet turned
+    # into tasks; keep any already created/approved (HITL, slice 2).
+    # Task 4778: keep a claimed draft (`dispatch_ref` holds a claim).
+    # Its dispatch can be in flight, or its email can be out with no
+    # recorded result. The row is the only trace of that act.
+    # The UPDATE of the meeting above holds its row lock to the
+    # commit, so two regenerates of one meeting run this block one
+    # after the other.
+    await db.execute(
+        text(
+            "DELETE FROM action_item WHERE meeting_id=:id "
+            "AND status='draft' AND resulting_task_id IS NULL "
+            "AND dispatch_ref IS NULL"
+        ),
+        {"id": meeting_id},
+    )
+    # Task 4829: compare each extracted item with the rows that
+    # acted. SAME is not inserted, so no second draft of a sent,
+    # drafted, claimed or UNSURE commitment appears. MAYBE (an email
+    # to the same person, from the same transcript lines, in other
+    # words) is inserted with DUPLICATE_ITEM, and no path acts on it.
+    from gateway.routes.notes import dispatch as notes_dispatch
+
+    att = (
+        await db.execute(
+            text("SELECT attendees FROM meeting WHERE id=:id"),
+            {"id": meeting_id},
+        )
+    ).fetchone()
+    attendees = notes_dispatch._attendees_list(att)
+    acted = await notes_dispatch.acted_commitments(
+        db, meeting_id, attendees
+    )
+    repeats = {"skipped": 0, "held": 0}
+    for a in data.get("action_items") or []:
+        if not isinstance(a, dict):
+            continue
+        desc = str(a.get("description") or "").strip()
+        if not desc:
+            continue
+        sids = [
+            idx_to_uuid[int(r)]
+            for r in (a.get("refs") or [])
+            if isinstance(r, int) and int(r) in idx_to_uuid
+        ]
+        try:
+            conf = max(0.0, min(1.0, float(a.get("confidence") or 0.0)))
+        except (TypeError, ValueError):
+            conf = 0.0
+        kind = str(a.get("kind") or "task").strip().lower()
+        if kind not in ("task", "email", "document"):
+            kind = "task"
+        payload: dict = {}
+        for key in ("owner_hint", "email_to"):
+            val = str(a.get(key) or "").strip()
+            if val:
+                payload[key] = val[:200]
+        level = notes_dispatch.repeat_level(
+            notes_dispatch.commitment_of(
+                kind, desc[:2000], payload, sids, attendees),
+            acted,
+        )
+        if level == notes_dispatch.SAME:
+            repeats["skipped"] += 1
+            continue
+        if level == notes_dispatch.MAYBE:
+            repeats["held"] += 1
+        await db.execute(
+            text(
+                "INSERT INTO action_item (meeting_id, description, "
+                "confidence, status, segment_ids, due_hint, kind, "
+                "payload, dispatch_error) VALUES "
+                "(:id, :desc, :conf, 'draft', CAST(:sids AS uuid[]), "
+                ":due, :kind, CAST(:payload AS JSONB), :held)"
+            ),
+            {
+                "id": meeting_id,
+                "desc": desc[:2000],
+                "conf": conf,
+                # Task 4778: a list, not a '{...}' text. asyncpg
+                # takes only a sequence for a uuid[] parameter, so
+                # the text form failed every item on a real database.
+                "sids": sids,
+                "due": (str(a.get("due_hint")).strip()[:200]
+                        if a.get("due_hint") else None),
+                "kind": kind,
+                "payload": json.dumps(payload),
+                "held": (DUPLICATE_ITEM
+                         if level == notes_dispatch.MAYBE else None),
+            },
+        )
+    if repeats["skipped"] or repeats["held"]:
+        _log.info("notes.regenerate_repeats", meeting_id=meeting_id,
+                  **repeats)
+    return repeats
+
+
 async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> None:
     """Background job: transcript → notes. Never raises.
 
@@ -242,6 +347,11 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
     ``live.job_meeting_org``, and every session below is ``_tenant_session()``.
     A meeting that does not resolve, or an ambient tenant of another org,
     writes nothing. No block commits by itself: a commit ends ``SET LOCAL``.
+
+    Task 4829: a regenerate never makes a second act. An extracted item that
+    is the same commitment as an acted row (``dispatch.same_commitment``) is
+    not inserted. A possible repeat of an email is inserted with
+    ``DUPLICATE_ITEM``, and no path acts on it.
     ``auto_dispatch`` runs inside the binding, but its sessions are still the
     unbound ``get_db()``, which never reads the binding. It stays dark until
     slice B2 (fence: ``tests/unit/test_notes_jobs_bound_r8.py``).
@@ -327,64 +437,9 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                 ),
                 {"id": meeting_id, "md": summary_md, "j": json.dumps(data)},
             )
-            # Regenerate draft action items: drop prior drafts not yet turned
-            # into tasks; keep any already created/approved (HITL, slice 2).
-            # Task 4778: keep a claimed draft (`dispatch_ref` holds a claim).
-            # Its dispatch can be in flight, or its email can be out with no
-            # recorded result. The row is the only trace of that act.
-            await db.execute(
-                text(
-                    "DELETE FROM action_item WHERE meeting_id=:id "
-                    "AND status='draft' AND resulting_task_id IS NULL "
-                    "AND dispatch_ref IS NULL"
-                ),
-                {"id": meeting_id},
+            repeats = await _replace_action_items(
+                db, meeting_id, data, idx_to_uuid
             )
-            for a in data.get("action_items") or []:
-                if not isinstance(a, dict):
-                    continue
-                desc = str(a.get("description") or "").strip()
-                if not desc:
-                    continue
-                sids = [
-                    idx_to_uuid[int(r)]
-                    for r in (a.get("refs") or [])
-                    if isinstance(r, int) and int(r) in idx_to_uuid
-                ]
-                try:
-                    conf = max(0.0, min(1.0, float(a.get("confidence") or 0.0)))
-                except (TypeError, ValueError):
-                    conf = 0.0
-                kind = str(a.get("kind") or "task").strip().lower()
-                if kind not in ("task", "email", "document"):
-                    kind = "task"
-                payload: dict = {}
-                for key in ("owner_hint", "email_to"):
-                    val = str(a.get(key) or "").strip()
-                    if val:
-                        payload[key] = val[:200]
-                await db.execute(
-                    text(
-                        "INSERT INTO action_item (meeting_id, description, "
-                        "confidence, status, segment_ids, due_hint, kind, "
-                        "payload) VALUES "
-                        "(:id, :desc, :conf, 'draft', CAST(:sids AS uuid[]), "
-                        ":due, :kind, CAST(:payload AS JSONB))"
-                    ),
-                    {
-                        "id": meeting_id,
-                        "desc": desc[:2000],
-                        "conf": conf,
-                        # Task 4778: a list, not a '{...}' text. asyncpg
-                        # takes only a sequence for a uuid[] parameter, so
-                        # the text form failed every item on a real database.
-                        "sids": sids,
-                        "due": (str(a.get("due_hint")).strip()[:200]
-                                if a.get("due_hint") else None),
-                        "kind": kind,
-                        "payload": json.dumps(payload),
-                    },
-                )
             await db.execute(
                 text(
                     "UPDATE summary_run SET status='done', stage='done', "
@@ -398,6 +453,9 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                         {
                             "action_items": len(data.get("action_items") or []),
                             "decisions": len(data.get("decisions") or []),
+                            # Task 4829: the repeats of acted items.
+                            "repeats_skipped": repeats["skipped"],
+                            "repeats_held": repeats["held"],
                         }
                     ),
                 },

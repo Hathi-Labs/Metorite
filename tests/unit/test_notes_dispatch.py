@@ -145,3 +145,55 @@ def test_auto_confidence_gate_matches_bulk_approve() -> None:
     """Auto-dispatch inherits the same 0.8 bar the approve-all button set —
     lowering it silently would auto-send lower-quality extractions."""
     assert dispatch.MIN_AUTO_CONFIDENCE == 0.8
+
+
+# ── Task 4829: the identity of a commitment ──────────────────────────────────
+
+
+def _c(text: str, kind: str = "email", to: str | None = "Sarah",
+       segs: tuple[str, ...] = ()) -> dispatch.Commitment:
+    return dispatch.commitment_of(
+        kind, text, {"email_to": to} if to else {}, list(segs), _ATTENDEES)
+
+
+def test_a_reworded_email_to_the_same_attendee_is_the_same_commitment() -> None:
+    sent = _c("Send Sarah the price list")
+    assert dispatch.same_commitment(_c("Send Sarah the price list"), sent) == "same"
+    # The address and the name of one attendee are one recipient.
+    again = _c("Email the updated price lists to Sarah", to="sarah@acme.com")
+    assert dispatch.same_commitment(again, sent) == "same"
+
+
+def test_a_changed_email_or_another_attendee_is_a_new_commitment() -> None:
+    sent = _c("Send Sarah the price list", segs=("s1",))
+    assert dispatch.same_commitment(_c("Send Sarah the signed contract"), sent) is None
+    other = _c("Send Rahul the price list", to="Rahul", segs=("s1",))
+    assert dispatch.same_commitment(other, sent) is None
+    # Two kinds are two commitments.
+    assert dispatch.same_commitment(
+        _c("Send Sarah the price list", kind="task", to=None), sent) is None
+
+
+def test_other_words_from_the_same_line_are_a_possible_repeat() -> None:
+    sent = _c("Send Sarah the price list", segs=("s1",))
+    assert dispatch.same_commitment(
+        _c("Share pricing with Sarah", segs=("s1",)), sent) == "maybe"
+    # A text that names only the recipient.
+    assert dispatch.same_commitment(_c("Email Sarah"), sent) == "maybe"
+    assert dispatch.same_commitment(_c("Email Sarah"), _c("Mail Sarah")) == "same"
+
+
+def test_a_task_is_the_same_only_by_near_equal_text() -> None:
+    old = _c("Book the venue for the pilot", kind="task", to=None)
+    assert dispatch.same_commitment(
+        _c("Book a venue for the pilot", kind="task", to=None), old) == "same"
+    assert dispatch.same_commitment(
+        _c("Book the hotel", kind="task", to=None), old) is None
+
+
+def test_repeat_level_takes_the_strongest_answer() -> None:
+    sent = _c("Send Sarah the price list", segs=("s1",))
+    maybe = _c("Share pricing with Sarah", segs=("s1",))
+    assert dispatch.repeat_level(maybe, [sent]) == "maybe"
+    assert dispatch.repeat_level(sent, [maybe, sent]) == "same"
+    assert dispatch.repeat_level(sent, []) is None
