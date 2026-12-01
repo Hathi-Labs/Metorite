@@ -622,9 +622,12 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # serve route: it reads one record with the viewer, so a file never leaves for
     # a member who may not read its record. OPM-1b adds the catalog product of the
     # CRM: its list and its create pass a Viewer of the session member.
+    # OPM-1d adds the opening-stock loader: each read and create passes the
+    # Viewer of the member who runs the load.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/routes/crm/products.py",
+                       "apps/services/gateway/gateway/studio/ops_opening_load.py",
                        "apps/services/gateway/gateway/studio/batch_store.py",
                        "apps/services/gateway/gateway/studio/search.py"}
 

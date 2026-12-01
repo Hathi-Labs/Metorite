@@ -4157,6 +4157,8 @@ The router is `gateway.routes.crm`, with 136 method and path pairs on 2026-10-29
 
 **CRM-M2a, 2026-11-08.** `app_manifests/crm.py` gives class B or C to the writes of Setup, the questions, the AI runs and the saved views. This table gives class X to them. The chat-parity ratchet then counts each one as chat debt, because each UI action must also work from chat. Each of those rows stays `off_door`, with the reason that this table gives. MCP-P2a keeps them off the door, unless the owner opens one.
 
+**Task 3959.** `PATCH /crm/settings`, the cutover start, the switch and the reset are class X in `crm.py` now, as this table says. So they are not chat debt.
+
 On 2026-11-08 the CRM router had 144 method and path pairs.
 
 ### 19.10 Email: the classes (MCP-P2)

@@ -1551,7 +1551,11 @@ CARD_WRITE_KEY = "card_write"
 #: with its activities, and it can queue a Zoho delete for a later engine.
 #: ``crm_remove_deal_contact`` is a DELETE. No owner decision keeps
 #: ``crm_update_module_record`` or ``crm_add_deal_contact``. So a held chat
-#: drops all four. ``nudge_task`` tells another
+#: drops all four. Task 3958 (P-3h): ``crm_sync_now`` starts a Zoho run that
+#: spends the Zoho API credits of the org, and no owner decision keeps
+#: ``crm_set_module_sync``. So a held chat drops both. Task 3959 (P-3i): no
+#: owner decision keeps ``crm_rename_records``, so a held chat drops it.
+#: ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write
@@ -1675,6 +1679,10 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     "set_epic_contract": _pin(
         "task_id acceptance outcome out_of_scope risk_tier appetite_credits "
         "appetite_review_hours workstream spec_link"),
+    # WS-SF SF-5b (task 4385): the verdict card of one intake item. Its card
+    # says what Approve does. In a held chat, it also carries the mailbox line
+    # and who sees the project of the item, as capture_intake does.
+    "check_known_bug": _pin("task_id"),
     # The CRM record writes.
     "create_lead": _pin("lead_name email phone organization_name description"),
     "update_deal_status": _pin("deal_id stage lost_reason"),
