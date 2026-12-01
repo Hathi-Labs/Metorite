@@ -23,7 +23,9 @@ a. With a test module named ``ops_post_stock`` in ``MODULES``, one call of
    ``create_from_template`` publishes the listing and keeps the private install.
    ``stock_ledger`` is append-only, and the three objects of the module carry
    its name as their writer.
-b. With the real, empty ``MODULES``, the publish refuses, and no org installs.
+b. OPM-1c: with the real ``MODULES``, the listing publishes for an org on
+   ``OPS_APPS_ORGS``. A copy of it under another id, in an org off the flag,
+   does not publish: the catalog of that org leaves the module out.
 c. A write that takes the stock of an item at a location below zero is refused.
 d. A create of a ledger, balance or valuation row from a form or the chat (the
    store path of the door, with no module) is refused. A form create of a stock
@@ -74,6 +76,8 @@ ZED = f"zed.{TAG}@opm1.test"
 TID = "operations"
 WRITER = "ops_post_stock"
 WRITTEN = ("stock_ledger", "stock_balance", "item_valuation")
+#: The real module of OPM-1c. The fixture takes it out, and a test puts it back.
+REAL = logic.MODULES[WRITER]
 OBJECTS = {"item_stock", "location", "stock_ledger", "stock_balance", "item_valuation",
            "unit_conversion", "batch", "serial"}
 
@@ -226,18 +230,34 @@ def test_r8_the_listing_installs_with_a_module_of_that_name(world, monkeypatch) 
         assert options[name] == (False, None), name
 
 
-# ── b. With the real, empty MODULES, the publish refuses ──────────────────
+# ── b. With the real MODULES, the publish follows the flag ─────────────────
 
 
-def test_r8_with_the_real_empty_modules_the_publish_refuses(world) -> None:
+def test_r8_with_the_real_empty_modules_the_publish_refuses(world, monkeypatch) -> None:
+    """OPM-1c changed this fence to the new truth, and kept its name. The real
+    ``MODULES`` holds ``ops_post_stock``. Org A is on ``OPS_APPS_ORGS``, so the
+    listing publishes and installs. Org B is off it. A copy of the listing under
+    another id is a draft there, and its publish refuses with 422, because the
+    catalog of org B leaves the module out."""
     w = world
-    assert WRITER not in logic.MODULES
+    monkeypatch.setitem(logic.MODULES, WRITER, REAL)
     status, got = _run(w, lambda: _route("create_from_template", w.a, ANA, {"template": TID}))
+    assert status == 200, got
+    assert [a[2] for a in _apps(w)] == [1] and _installs(w) == 1
+    copy = {**reg.get_template(TID), "id": f"opscopy{TAG}"}
+
+    async def draft() -> str:
+        status, got = await _call("create_package", w.b, ZED, payload=copy)
+        assert status in (200, 201), got
+        return str(got["package"]["id"])
+
+    pid = _run(w, draft)
+    status, got = _run(w, lambda: _call("publish", w.b, ZED, pid, payload={}))
     assert status == 422, got
     assert "logic:ops_post_stock" in json.dumps(got)
-    # No live version and no install: the create leaves a draft only.
-    assert [a[2] for a in _apps(w)] == [None]
-    assert _installs(w) == 0
+    # Org B has a draft only: no live version and no install.
+    assert sorted(str(a[2]) for a in _apps(w)) == ["1", "None"]
+    assert _installs(w) == 1
 
 
 # ── c. No negative stock ──────────────────────────────────────────────────

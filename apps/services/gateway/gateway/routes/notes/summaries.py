@@ -15,9 +15,11 @@ import os
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import bind_tenant, release_tenant
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.actions import task_ref
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, load_owned_meeting, router
+from gateway.routes.notes.core import _log, _tenant_session, load_owned_meeting, router
+from gateway.routes.notes.live import job_meeting_org
 from gateway.routes.notes.templates import (
     build_system_prompt,
     get_template,
@@ -235,13 +237,21 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
     which can send mail from the owner's mailbox — so the dispatcher has to
     know who asked, and the answer must come from the request rather than from
     the row it is about.
+
+    Task 4778: the job binds the tenant of the meeting at its entry, through
+    ``live.job_meeting_org``, and every session below is ``_tenant_session()``.
+    A meeting that does not resolve, or an ambient tenant of another org,
+    writes nothing. No block commits by itself: a commit ends ``SET LOCAL``.
+    ``auto_dispatch`` runs inside the binding, but its sessions are still the
+    unbound ``get_db()``, which never reads the binding. It stays dark until
+    slice B2 (fence: ``tests/unit/test_notes_jobs_bound_r8.py``).
     """
+    org = await job_meeting_org(meeting_id, "summary")
+    if org is None:
+        return
+    token = bind_tenant(org)
     try:
-        # H4: background job (spawned via `enqueue_summary`) — no ambient
-        # tenant; derive it from the meeting row / `triggered_by` when H4
-        # threads an explicit tenant through. Applies to every `_get_db`
-        # block in this function.
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             m = (
                 await db.execute(
                     text(
@@ -267,7 +277,6 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                 ),
                 {"id": run_id},
             )
-            await db.commit()
 
         if not segs:
             raise RuntimeError("no transcript segments to summarize")
@@ -278,12 +287,11 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
         model = _model("meeting_summary")
         total_chars = sum(len(_tag(s)) for s in segs)
         chunk_total = max(1, (total_chars // _PASS_CHARS) + 1)
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             await db.execute(
                 text("UPDATE summary_run SET chunk_total=:n WHERE id=:id"),
                 {"n": chunk_total, "id": run_id},
             )
-            await db.commit()
 
         if total_chars <= _PASS_CHARS:
             data = await _single_pass(segs, template, model, scratch, names)
@@ -295,7 +303,7 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
         idx_to_uuid = {s.idx: str(s.id) for s in segs}
         summary_md = render_markdown(data)
 
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             await db.execute(
                 text(
                     "UPDATE meeting SET summary_json=CAST(:j AS JSONB), "
@@ -343,7 +351,6 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                     for r in (a.get("refs") or [])
                     if isinstance(r, int) and int(r) in idx_to_uuid
                 ]
-                arr = "{" + ",".join(sids) + "}"
                 try:
                     conf = max(0.0, min(1.0, float(a.get("confidence") or 0.0)))
                 except (TypeError, ValueError):
@@ -368,7 +375,10 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                         "id": meeting_id,
                         "desc": desc[:2000],
                         "conf": conf,
-                        "sids": arr,
+                        # Task 4778: a list, not a '{...}' text. asyncpg
+                        # takes only a sequence for a uuid[] parameter, so
+                        # the text form failed every item on a real database.
+                        "sids": sids,
                         "due": (str(a.get("due_hint")).strip()[:200]
                                 if a.get("due_hint") else None),
                         "kind": kind,
@@ -392,7 +402,6 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                     ),
                 },
             )
-            await db.commit()
         _log.info("notes.summary_done", meeting_id=meeting_id, run_id=run_id)
 
         # Auto-dispatch: confident action items become real work (a task,
@@ -411,7 +420,7 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
     except Exception as exc:
         _log.error("notes.summary_failed", meeting_id=meeting_id, error=str(exc))
         try:
-            async with await _get_db() as db:
+            async with _tenant_session() as db:
                 await db.execute(
                     text(
                         "UPDATE summary_run SET status='failed', "
@@ -419,9 +428,10 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                     ),
                     {"id": run_id, "e": str(exc)[:2000]},
                 )
-                await db.commit()
         except Exception as exc2:
             _log.error("notes.summary_failure_unrecorded", error=str(exc2))
+    finally:
+        release_tenant(token)
 
 
 _ENQUEUE_SQL = (
@@ -441,21 +451,15 @@ async def enqueue_summary(
     question rather than inherit somebody else's authority.
 
     ``bound=True`` is ``POST /summarize``, which already checked the owner:
-    the run row lands in the tenant of the request (task 3966). The spawned
-    ``generate_notes`` job keeps its own H4 sessions.
+    the run row lands in the tenant of the request (task 3966). The other
+    caller is ``pipeline.run_transcription``, which bound the tenant of the
+    meeting at its entry (task 4778). So both open ``_tenant_session()``,
+    and the flag stays only to name the caller. With nothing bound the
+    session raises ``TenantUnbound``, and no run row is written. The spawned
+    ``generate_notes`` job binds the meeting's tenant itself.
     """
-    if bound:
-        async with _tenant_session() as db:
-            row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
-    else:
-        # H4: shared entry point also called from the background
-        # transcription pipeline (`pipeline.run_transcription`). A browser
-        # upload's task sees the member's bound tenant (`create_task` copies
-        # the context). The meeting-bot ingest's task has none. Derive it
-        # from the meeting row.
-        async with await _get_db() as db:
-            row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
-            await db.commit()
+    async with _tenant_session() as db:
+        row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
     run_id = str(row.id)
     _spawn(generate_notes(meeting_id, run_id, triggered_by))
     return run_id
