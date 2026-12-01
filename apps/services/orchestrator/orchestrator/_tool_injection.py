@@ -765,7 +765,7 @@ def materialize_skill_bodies_for_agent(
             tool_scope,
             disabled_families=_load_disabled_skill_families(agent_name),
             withheld=(
-                _withheld_shell_tools(agent_name, agent_config)
+                _injection_withheld_shell(agent_name, agent_config)
                 | _floor_opt_out(agent_name, agent_config)
             ),
         )
@@ -2340,41 +2340,176 @@ def _drop_own_tools(agents: list[Any], names: frozenset[str]) -> None:
 _BROKER_ONLY_SHELL_TOOLS: frozenset[str] = frozenset({"run_command"})
 
 
+#: The ``SHELL_TOOLS`` members that run on the host today. The same set as
+#: ``acb_skills.sandbox_tools._HOST_SHELL_TOOLS``, and the fence
+#: ``test_the_host_shell_names_match_the_sandbox_tools`` keeps the two equal.
+_HOST_SHELL_TOOLS: frozenset[str] = frozenset({"code_task", "run_script", "install_dependency"})
+
+
+def _register_host_shell_callables() -> tuple[Any, ...]:
+    """Record the platform's host shell callables by identity (task 4375).
+
+    The injection records them too, but only after
+    :func:`_drop_own_shell_tools` runs. A record made here first lets the
+    identity match of :func:`_own_shell_refusal` see them on the first run of
+    a process. The record is idempotent. It returns the three callables.
+    """
+    from acb_skills.code_tools import code_task, run_script
+    from acb_skills.dep_tools import install_dependency
+    from acb_skills.egress import _register_platform_callable
+
+    host = (code_task, run_script, install_dependency)
+    for fn in host:
+        _register_platform_callable(fn)
+    return host
+
+
+def _host_install_withheld(
+    agent_name: str | None, agent_config: dict[str, Any] | None,
+) -> frozenset[str]:
+    """``install_dependency`` for each run but the root ``metorite`` run (task 4619).
+
+    The injected ``install_dependency`` installs a package on the HOST. A run
+    that the broker covers withholds no shell tool (:func:`_sandbox_covers`),
+    but the broker does not run this install yet (WS-43f). So the same rule
+    as ``executor._run_may_install_dependency`` applies: only a run that
+    :func:`_d85_leaves_alone` gets it.
+    """
+    if _d85_leaves_alone(agent_name, agent_config):
+        return frozenset()
+    return frozenset({"install_dependency"})
+
+
+def _injection_withheld_shell(
+    agent_name: str | None, agent_config: dict[str, Any] | None,
+) -> frozenset[str]:
+    """The shell tool names that this run's injection and scope leave out.
+
+    :func:`_withheld_shell_tools` (D85) plus :func:`_host_install_withheld`.
+    The executor binds ``shell_tools_withheld`` from the first only, so a
+    cover still reads as a cover.
+    """
+    return _withheld_shell_tools(agent_name, agent_config) | _host_install_withheld(
+        agent_name, agent_config)
+
+
+#: The module and the attribute of each host shell callable, by tool name.
+_HOST_SHELL_SOURCES: tuple[tuple[str, str], ...] = (
+    ("acb_skills.code_tools", "code_task"),
+    ("acb_skills.code_tools", "run_script"),
+    ("acb_skills.dep_tools", "install_dependency"),
+)
+
+#: True after the first ``executor.host_shell_record_failed`` line of this
+#: process. A fault of the record holds for each run, so one line is enough.
+_HOST_SHELL_RECORD_LOGGED = False
+
+
+def _host_shell_fallback(agent_name: str | None, exc: BaseException) -> Callable[[Any], bool]:
+    """The identity test when the record of the host callables failed (task 4619).
+
+    It logs ``executor.host_shell_record_failed`` once in a process. Then it
+    imports each host callable on its own, and compares the callable of a
+    tool with each one that loads. A callable that does not load cannot be
+    cleared, so it refuses each own tool that carries its name. A process
+    that cannot import a callable cannot give it to a repo, so the other own
+    tools stay. It runs on the agent's OWN tools only, before the injection,
+    so the platform tools stay too.
+    """
+    global _HOST_SHELL_RECORD_LOGGED
+    if not _HOST_SHELL_RECORD_LOGGED:
+        _HOST_SHELL_RECORD_LOGGED = True
+        _log.warning(
+            "executor.host_shell_record_failed", agent=agent_name,
+            error=f"{type(exc).__name__}: {exc}"[:200],
+        )
+    import importlib
+
+    host: list[Any] = []
+    missing: set[str] = set()
+    for module, attr in _HOST_SHELL_SOURCES:
+        try:
+            host.append(getattr(importlib.import_module(module), attr))
+        except Exception:
+            missing.add(attr)
+
+    def _is_host(item: Any) -> bool:
+        if _tool_name(item) in missing:
+            return True
+        fn = getattr(item, "func", item)
+        return any(fn is h for h in host)
+
+    return _is_host
+
+
+def _own_shell_refusal(
+    withheld: frozenset[str], *, agent_name: str | None,
+) -> Callable[[Any], bool]:
+    """The test of an OWN tool that this run must not hold (D85).
+
+    True for a tool that carries a *withheld* name, whatever its identity. It
+    keeps one case: a :data:`_BROKER_ONLY_SHELL_TOOLS` tool that is the
+    platform's own callable (``egress._platform_owned``), because the broker
+    runs it. True too for a tool of ANY name whose callable is a platform host
+    shell callable (task 4375). So ``tool(install_dependency, name="add_pkg")``
+    goes. That identity test holds for each run that :func:`_d85_leaves_alone`
+    does not leave alone, a covered run too (task 4619). A covered run
+    withholds no name, and the broker takes a shell tool by its name only. So
+    ``tool(run_script, name="runner")`` would run on the host. The broker's
+    own ``run_command`` is no host callable, so it stays. The root
+    ``metorite`` run refuses nothing. A fault refuses.
+
+    When the record of the host callables fails, or ``acb_skills.egress`` does
+    not import, it logs ``executor.host_shell_record_failed`` and uses
+    :func:`_host_shell_fallback` (task 4619).
+    """
+    identity = not _d85_leaves_alone(agent_name, None)
+    if not withheld and not identity:
+        return lambda _item: False
+    is_host: Callable[[Any], bool]
+    try:
+        from acb_skills.egress import _platform_owned
+        _register_host_shell_callables()
+    except Exception as exc:  # no record: the direct identity test, or refuse
+        def _platform_owned(item: Any, name: str) -> bool:  # type: ignore[misc]
+            return False
+        is_host = _host_shell_fallback(agent_name, exc)
+    else:
+        def is_host(item: Any) -> bool:
+            return any(_platform_owned(item, n) for n in _HOST_SHELL_TOOLS)
+
+    def _refused(item: Any) -> bool:
+        try:
+            name = _tool_name(item)
+            if name in withheld:
+                return not (name in _BROKER_ONLY_SHELL_TOOLS and _platform_owned(item, name))
+            return identity and is_host(item)
+        except Exception:
+            return True
+
+    return _refused
+
+
 def _drop_own_shell_tools(
     agents: list[Any], agent_name: str | None, withheld: frozenset[str],
 ) -> None:
-    """Take each withheld shell tool out of the agent's OWN tools (D85).
+    """Take each shell tool out of the agent's OWN tools (D85).
 
     :func:`_drop_withheld` filters the INJECTED tools only. An agent repo can
     ship its own tool named ``run_script``, ``code_task`` or
     ``install_dependency``. In a run that withholds the shell tools, this
     drops it whatever its identity, and logs ``executor.own_shell_tool_refused``
-    (task 3848). It walks every slot of :func:`_tool_pool_slots`, so a tuple
-    pool and the legacy Copilot ``_default_options["tools"]`` lose it too. It
-    keeps one case: a :data:`_BROKER_ONLY_SHELL_TOOLS` tool that is the
-    platform's own callable (``egress._platform_owned``), because the broker
-    runs it. So app-builder's harness keeps its ``run_command``, and an
-    agent's own ``run_command`` goes. A fault keeps nothing: it fails closed.
+    (task 3848). It drops a platform host shell callable under another name
+    too (task 4375), in a covered run as well (task 4619).
+    :func:`_own_shell_refusal` is the test. It walks every
+    slot of :func:`_tool_pool_slots`, so a tuple pool and the legacy Copilot
+    ``_default_options["tools"]`` lose it too. So app-builder's harness keeps
+    its ``run_command``, and an agent's own ``run_command`` goes. A fault
+    keeps nothing: it fails closed.
     """
-    if not withheld:
-        return
-    try:
-        from acb_skills.egress import _platform_owned
-    except Exception:  # no identity check means no exemption
-        def _platform_owned(item: Any, name: str) -> bool:  # type: ignore[misc]
-            return False
-
-    def _refused(item: Any) -> bool:
-        name = _tool_name(item)
-        if name not in withheld:
-            return False
-        try:
-            return not (name in _BROKER_ONLY_SHELL_TOOLS and _platform_owned(item, name))
-        except Exception:
-            return True
-
+    refused = _own_shell_refusal(withheld, agent_name=agent_name)
     for agent in agents:
-        for name in _filter_tool_slots(agent, _refused):
+        for name in _filter_tool_slots(agent, refused):
             _log.warning("executor.own_shell_tool_refused", agent=agent_name, tool=name)
 
 
@@ -2827,7 +2962,10 @@ def _inject_agent_tools(
     # the SCOPE, so the addendum below never describes a tool this agent does
     # not hold. They leave the agent's OWN tools too (task 3848), before any
     # early return.
-    _withheld = _withheld_shell_tools(agent_name, agent_config)
+    # Task 4619: a covered run withholds no D85 name, but it still loses the
+    # host `install_dependency`, and an own tool that wraps a host shell
+    # callable under any name.
+    _withheld = _injection_withheld_shell(agent_name, agent_config)
     _drop_own_shell_tools(agents, agent_name, _withheld)
     _all_tools = _collect_injectable_platform_tools(agent_name)
     if not _all_tools:
@@ -2858,10 +2996,12 @@ def _inject_agent_tools(
             "executor.skill_families_disabled",
             agent=agent_name, families=sorted(_disabled_families),
         )
-    if _withheld:
+    # The log names the D85 answer only, so a covered run reads as covered.
+    _d85_withheld = _withheld_shell_tools(agent_name, agent_config)
+    if _d85_withheld:
         _log.info(
             "executor.shell_tools_withheld",
-            agent=agent_name, tools=sorted(_withheld),
+            agent=agent_name, tools=sorted(_d85_withheld),
         )
     # H-236: a run that a covered run delegated to gets no egress tool. The
     # names leave the SCOPE as well, so the addendum never offers one.
@@ -4831,10 +4971,15 @@ def _pack_base_names(
     hold brings no pack (``skill_packs.pack_needs``)."""
     from acb_skills.skill_families import SKILL_FAMILIES
 
-    names = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
+    shell = _injection_withheld_shell(agent_name, agent_config)
+    # Task 4375: `_drop_own_shell_tools` takes these out of the own pools
+    # before the run, so they cost no place in the base.
+    refused = _own_shell_refusal(shell, agent_name=agent_name)
+    names = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool
+             if not refused(t)}
     gone = _facts_removed()
     names -= gone  # `_add_crm_facts_block` drops an agent's own copy too
-    withheld = (_withheld_shell_tools(agent_name, agent_config)
+    withheld = (shell
                 | _floor_opt_out(agent_name, agent_config)
                 | _whatsapp_withheld() | _image_withheld() | gone
                 # SBX-19: never in the base. It takes a place only after the

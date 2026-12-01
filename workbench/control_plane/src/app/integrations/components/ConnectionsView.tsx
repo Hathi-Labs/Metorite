@@ -50,13 +50,17 @@ import {
   heldSwitches,
   mcpConnect,
   mcpName,
+  OWN_APP_NEEDED,
+  ownClientBody,
   rowLabel,
   statusPills,
   switchesSavedText,
   testMessage,
   type AppFilter,
   type HeldSwitches,
+  type McpOAuthClient,
   type McpSwitches,
+  type OwnAppInput,
   type StatusFilter,
   openAppLabel,
 } from "../lib/connections";
@@ -73,6 +77,7 @@ import {
   type AccessItem,
 } from "../lib/whoCanUse";
 import { ApiConnectReturn } from "./ApiConnect";
+import { McpOwnAppFields } from "./McpOwnApp";
 import ApiKeysView from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
 import ConnectionList from "./ConnectionList";
@@ -111,6 +116,10 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
   const [askingConnect, setAskingConnect] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
+  // IN-8e: the company's own client. `null` while the gateway serves no form.
+  const [ownForm, setOwnForm] = useState<McpOAuthClient | null>(null);
+  const [ownInput, setOwnInput] = useState<OwnAppInput>({ clientId: "", secret: "" });
+  const [ownOpen, setOwnOpen] = useState(false);
   const { access } = useAccess();
   const searchParams = useSearchParams();
   const returned = useRef(false);
@@ -178,7 +187,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         </p>
         {/* P3 of the API-5 review: a Zoho Books return never lands in silence. */}
         <ApiConnectReturn onConnected={invalidateConnections} />
-        <ApiKeysView />
+        <ApiKeysView canRead canManage={canManage} />
       </div>
     );
   }
@@ -195,7 +204,8 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
     } catch (err) {
       setConfirming(false);
       // The row stays: nothing here removes it from the list.
-      const fail = disconnectFailure(err instanceof Error ? (err as api.IntegrationsError) : null, open);
+      const refusal = err instanceof Error ? (err as api.IntegrationsError) : null;
+      const fail = disconnectFailure(refusal, open, access.email);
       const href = fail.href;
       toast.show({
         key: "integrations-disconnect",
@@ -298,12 +308,33 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
     setConnecting(true);
     setConnectError(null);
     try {
-      const url = await api.startMcpOAuth(name);
+      const url = await api.startMcpOAuth(name, ownClientBody(ownForm, ownInput));
       // The URL is the gateway's, checked by the BFF: https, no user info.
       window.location.assign(url);
     } catch (err) {
       setConnectError(err instanceof Error ? err.message : `${productName()} cannot start the sign-in.`);
+      // IN-8e: a server that refuses registration opens "Use your own app".
+      const code = err instanceof api.IntegrationsError ? err.code : undefined;
+      if (code && OWN_APP_NEEDED.has(code)) setOwnOpen(true);
       setConnecting(false);
+    }
+  }
+
+  // IN-8e: read the form when the dialog opens. A 404 (the flag is off) or
+  // a fault draws the dialog as before.
+  async function askConnect() {
+    const name = open ? mcpName(open) : null;
+    setConnectError(null);
+    setOwnForm(null);
+    setOwnInput({ clientId: "", secret: "" });
+    setOwnOpen(false);
+    setAskingConnect(true);
+    if (!name) return;
+    const form = await api.getMcpOAuthClient(name).catch(() => null);
+    setOwnForm(form);
+    if (form) {
+      setOwnInput({ clientId: form.clientId, secret: "" });
+      setOwnOpen(Boolean(form.clientId));
     }
   }
 
@@ -443,6 +474,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         <ConnectionSheet
           row={open}
           canManage={canManage}
+          viewer={access.email}
           busy={busy}
           testing={testing}
           onClose={() => {
@@ -457,10 +489,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
           switches={heldView?.switches ?? null}
           onDescription={saveDescription}
           savingDescription={savingDescription}
-          onConnect={() => {
-            setConnectError(null);
-            setAskingConnect(true);
-          }}
+          onConnect={askConnect}
           connecting={connecting}
         />
       )}
@@ -481,6 +510,16 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
             setConnectError(null);
           }}
         >
+          {ownForm ? (
+            <McpOwnAppFields
+              form={ownForm}
+              value={ownInput}
+              onChange={setOwnInput}
+              open={ownOpen}
+              onOpenChange={setOwnOpen}
+              disabled={connecting}
+            />
+          ) : null}
           {connectError ? (
             <p role="alert" className="text-xs text-destructive">
               {connectError}
