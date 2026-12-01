@@ -257,35 +257,24 @@ async def run_control_verdict(thread_id: str, organization_id: str | None) -> st
     Fences: ``tests/unit/test_run_control_tenant.py``,
     ``tests/unit/test_run_control_tenant_r8.py`` (R8).
     """
-    if not organization_id:
-        return RUN_FOREIGN if await _active_or_unknown(thread_id) else RUN_IDLE
+    # Each read goes through a reader that already holds its Redis site
+    # (`stream_relay.is_active`, `_dead_run_snapshot`, `live_run_listed`), so
+    # this check adds no raw site (`tests/unit/test_redis_key_sites.py`).
+    # Each of the three raises on a Redis fault.
     try:
-        r = await _client()
-        if await r.get(stream_relay._active_key(thread_id)) != "1":
+        if not await stream_relay.is_active(thread_id):
             return RUN_IDLE
-        owner = await r.get(run_owner_key(thread_id))
-        raw = await r.hget(instance_runs_key(owner), thread_id) if owner else None
-        try:
-            record = json.loads(raw) if raw else {}
-        except (json.JSONDecodeError, TypeError):
-            record = {}
-        org = str(record.get("org") or "") if isinstance(record, dict) else ""
+        if not organization_id:
+            return RUN_FOREIGN
+        snap = await _dead_run_snapshot(thread_id, field="org", live_too=True)
+        org = snap[1] if snap else ""
         if org:
             return RUN_OWN if org == str(organization_id) else RUN_FOREIGN
         listed = await stream_relay.live_run_listed(str(organization_id), thread_id)
     except Exception:
         _log.warning("run_liveness.verdict_read_failed", thread_id=thread_id[:12])
-        return RUN_UNKNOWN
+        return RUN_FOREIGN if not organization_id else RUN_UNKNOWN
     return RUN_OWN if listed else RUN_FOREIGN
-
-
-async def _active_or_unknown(thread_id: str) -> bool:
-    """True when a run is marked active on *thread_id*, or Redis did not say."""
-    try:
-        r = await _client()
-        return await r.get(stream_relay._active_key(thread_id)) == "1"
-    except Exception:
-        return True
 
 
 # ---------------------------------------------------------------------------
@@ -373,18 +362,43 @@ def _stop_keeper(thread_id: str, token: str | None) -> None:
     held[1].cancel()
 
 
-async def _dead_run_snapshot(thread_id: str) -> tuple[str, str] | None:
-    """``(owner, runId)`` of the run on *thread_id* while it is dead, else None."""
-    if await run_liveness(thread_id) != "dead":
+async def _dead_run_snapshot(
+    thread_id: str, *, field: str = "runId", live_too: bool = False,
+) -> tuple[str, str] | None:
+    """``(owner, runId)`` of the run on *thread_id* while it is dead, else None.
+
+    This is the ONE reader of ``cc:runowner`` and ``cc:instance-runs`` for a
+    thread (``tests/unit/test_redis_key_sites.py`` counts its two sites).
+    Task 4831 (:func:`run_control_verdict`) reads the org of the record
+    through it with two keywords:
+
+    * *field*: the record field of the second item. ``"org"`` gives
+      ``(owner, org)``.
+    * *live_too*: read the run whatever its liveness, and let a Redis fault
+      raise. A record that does not parse reads as an empty record. The
+      owner is ``""`` when ``cc:runowner`` is gone.
+    """
+    if not live_too and await run_liveness(thread_id) != "dead":
         return None
     try:
         r = await _client()
         owner = await r.get(run_owner_key(thread_id)) or ""
         raw = await r.hget(instance_runs_key(owner), thread_id) if owner else None
-        run_id = str((json.loads(raw) if raw else {}).get("runId") or "")
     except Exception:
+        if live_too:
+            raise
         return None
-    return owner, run_id
+    try:
+        record = json.loads(raw) if raw else {}
+    except (json.JSONDecodeError, TypeError):
+        if not live_too:
+            return None
+        record = {}
+    if not isinstance(record, dict):
+        if not live_too:
+            return None
+        record = {}
+    return owner, str(record.get(field) or "")
 
 
 async def claim_dead_run(thread_id: str, *, owner: str | None = None) -> str | None:
