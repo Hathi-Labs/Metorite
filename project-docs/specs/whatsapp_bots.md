@@ -714,7 +714,7 @@ A chat id that is not a UUID in its one 36-character form gives `not_found`, and
 - The `number_unclaimed` check must stay. A lapse clears the claim by its own order. So a number with no claim can show the state NULL, `active` or `restricted`.
 - A reconnect keeps a ban (WB-1b), so `disabled` stays dead after a reconnect.
 - The rule does not reuse `LAPSE_STATES`. A lapse is a loss of the claim, and a dead number is a wider set.
-- **`restricted` refuses each send.** This is the strict choice, and it fails closed. Q-WB-3 (§16) asks the owner whether a reply inside the window may go out.
+- **`restricted` refuses each send.** The owner chose this on 2026-12-01 (Q-WB-3, §16). It fails closed.
 
 **The template rule.** A template sends only when a `wa_templates` row of that account has the name, the language in the form of `org_events.language_key`, and `meta_status` `approved`. So `en-US` matches `en_US`. No row, or another state, gives `template_not_approved`. The column defaults to `pending`, so a new row never sends.
 
@@ -905,7 +905,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | **Q-WB-1** | D115 freezes new WhatsApp work. D205.3 and D241.14 move WhatsApp forward. Does the freeze still stop the WS-WB build, dark, on Meta's test number? | **Answered 2026-11-30, 19:50 UTC, task 2652: "Yes, build."** The freeze no longer stops a dark WS-WB slice on the test number. A live number, a live send and each flag flip stay owner acts. `work_plan.md` D115 holds the dated note |
 | **Q-WB-2** | On the board, task 666 blocks task 1511 (O6). The O6 build on the test number needs no Tech Provider step. Remove that link? | **Answered 2026-11-30, 19:50 UTC, task 2652: "Yes, remove the link."** The board link is gone. Task 666 stays the gate of WB-3 and each live number |
 | Asked | Q-WB-1 and Q-WB-2 were asked on task 2652 (WB-1), 2026-11-30 | The owner answered both on the same day |
-| **Q-WB-3** | A number in the `restricted` state: may the bot send a reply inside the 24-hour window? Asked on task 4635 | **Open.** Until the owner answers, WB-1c refuses each send with `number_restricted`. That is the strict choice, and it fails closed. §17 marks Meta's meaning of `ACCOUNT_RESTRICTION` [GAP] |
+| **Q-WB-3** | A number in the `restricted` state: may the bot send a reply inside the 24-hour window? Asked on task 4635 | **Answered 2026-12-01, 04:36 UTC, task 4635: "Strict: a restricted number sends nothing."** WB-1c refuses each send with `number_restricted`. §17 marks Meta's meaning of `ACCOUNT_RESTRICTION` [GAP] |
 | **QW-4** | The "My WhatsApp" pane against D241.14 | Decided (D241.18): the pane is `preview`. `front_office_apps.md` §8.2 holds the answer |
 
 **Decided here (proposed for review, the owner may correct each one).**
@@ -952,7 +952,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | `account_update`: `entry.id`, `entry.time`, and a value with `event`, an optional `phone_number`, and `ban_info.waba_ban_state` (`DISABLE`, `REINSTATE`, `SCHEDULE_FOR_DISABLE`) for `DISABLED_UPDATE` | [V] 2026-11-30, page updated 2026-11-19 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update |
 | `account_update` partner events (`PARTNER_ADDED`, `PARTNER_REMOVED`, `PARTNER_APP_INSTALLED`, `PARTNER_APP_UNINSTALLED`, `AD_ACCOUNT_LINKED`, `MM_LITE_TERMS_SIGNED`): the account is `value.waba_info.waba_id`. In each example `entry.id` is `2949482758682047`, which `solution_partner_business_ids` also names, so it is the partner's business id | [V] 2026-12-01, page updated 2026-11-19 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update |
 | `messages`: `contacts[].user_id` and `messages[].from_user_id` carry the business-scoped user id. `from` and `wa_id` can be absent | [V] 2026-11-30 | https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids |
-| What `ACCOUNT_RESTRICTION` stops: all sends, or only the sends that the business starts | [GAP] not read in WB-1c, because the build calls no outside service. Q-WB-3 holds the open question | none |
+| What `ACCOUNT_RESTRICTION` stops: all sends, or only the sends that the business starts | [GAP] not read in WB-1c, because the build calls no outside service. Q-WB-3 holds the answer of the owner | none |
 | The `messages` statuses, `smb_message_echoes` and `group_participants_update` of §9.7 | [GAP] not read again in WB-1b. WB-1a and CH-TEAM-1 own them | none |
 | Meta's local storage of data in India | [GAP] read at registration | none |
 | Unofficial libraries break the WhatsApp terms | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
@@ -970,6 +970,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-12-01: after the delta review of WB-1b, a lapse applies for a dark org too. A connect keeps a ban, and the claim has its own order. §9.7 and §14.3 say what holds.
 - 2026-12-01: the review of WB-1b asked for a claim that lapses, a token-free paging link and a deterministic race test. §14.3 says what holds.
 - 2026-12-01: the verify of WB-1b found that a partner event names its account in `waba_info`. §9.7 and §17 now say which id each shape uses. §14.3 adds the fail-closed check, the paging, the one form of a language and the release gap.
+- 2026-12-01: the owner answered Q-WB-3: a restricted number sends nothing.
 - 2026-12-01: the audit of WB-1c (task 4635). §5, §9.6, §10.3 and §14.3 give the send function, the dead rule, the template rule, the early status and the capabilities. §16 adds Q-WB-3, and §17 marks `ACCOUNT_RESTRICTION` [GAP]. §14.3 names the exception of a connect in the same second as a lapse.
 - 2026-12-01: the verify of WB-1c returned FAIL. The function now opens its own sessions and holds none across the Meta call. It takes one lock for each account, keeps the payload order, survives a cancel and checks each input. Reach and WB-1c share one retry classification.
 - 2026-11-30: WB-1b is built dark (task 4634, migration 566). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].

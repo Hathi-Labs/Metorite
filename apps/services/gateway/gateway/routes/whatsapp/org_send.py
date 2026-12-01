@@ -76,7 +76,7 @@ RECORD_FAILED = "record_failed"
 DEAD_STATES = frozenset({"disabled", "deleted", "offboarded", "disconnected"})
 #: The states that send. NULL means that no event came since the connect.
 LIVE_STATES = frozenset({None, "active", "scheduled_for_disable"})
-#: Q-WB-3 is open. Until the owner answers, this state refuses each send.
+#: The owner chose strict on 2026-12-01 (Q-WB-3): this state refuses each send.
 RESTRICTED_STATE = "restricted"
 
 #: The longest text of one Cloud API text message.
