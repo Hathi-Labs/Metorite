@@ -264,6 +264,18 @@ export function rollupParts(sessions: readonly LensSession[], opts: { machines?:
   ].filter(Boolean);
 }
 
+/**
+ * AMR-22 (task 4781). The words at the foot of a folded person card of the
+ * whole map: "2 machines" and "250 subagents". The lines above already say the
+ * agents, who needs you and who works, so the foot does not repeat them and no
+ * cut hides a part. The title of the foot holds the full rollup.
+ */
+export function personFootParts(sessions: readonly LensSession[], opts: { machines?: number } = {}): string[] {
+  const subs = sessions.reduce((n, s) => n + s.subs.total, 0);
+  const machines = opts.machines ?? 0;
+  return [machines > 0 ? plural(machines, "machine", "machines") : "", plural(subs, "subagent", "subagents")].filter(Boolean);
+}
+
 /** "1 needs you", "3 need you": the part of a rollup that a view draws in the warning tone. */
 export function needsYouPart(n: number): string {
   return `${n} ${n === 1 ? "needs" : "need"} you`;

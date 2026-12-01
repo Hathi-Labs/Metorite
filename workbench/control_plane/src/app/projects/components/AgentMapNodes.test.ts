@@ -12,7 +12,8 @@ import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails, machineSelection, selectionNodeId, selectionTitle } from "./AgentDetails";
 import { DownShort, MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
-import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
+import { CARD_FIT, CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, cardNeeds, readingOrder } from "./AgentGraphLens";
+import { ROW_FIT, rowSquares } from "./AgentSquares";
 import { GRAPH_H, GRAPH_W, labelWidth } from "../lib/agentGraph";
 import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 
@@ -451,5 +452,113 @@ describe("the host chip shows its whole text when the row has room (AMR-20 revie
     expect(out).toContain("max-w-[75%]");
     expect(out).toContain(`title="${NO_MACHINE_WORD}"`);
     expect(out).toContain(`aria-label="${machineChipLabel(NO_MACHINE_WORD)}"`);
+  });
+});
+
+// AMR-22 (task 4781): the person card of the map was cut. The squares wrapped to a second row, and the foot ran past the edge.
+describe("a folded person card keeps all its words inside its box (AMR-22)", () => {
+  const DENSITIES = [0.92, 1, 1.08];
+  /** The room of one row of squares, in px, less what the "+N" needs. */
+  const inner = (u: number) => GRAPH_W.person * u - ROW_FIT.border - ROW_FIT.inset * u;
+
+  it("draws one row of squares that never wraps, and a bounded number of them", () => {
+    for (const u of DENSITIES) {
+      const step = (ROW_FIT.side + ROW_FIT.gap) * u;
+      for (const total of [1, 5, 15, 16, 20, 28, 120, 1000]) {
+        const n = rowSquares(total, GRAPH_W.person * u, u);
+        expect(n, `${total} at ${u}`).toBeLessThanOrEqual(total);
+        // The squares, then the room of "+N" when some are left out, fit in one row.
+        const rest = total > n ? ROW_FIT.plus + ROW_FIT.digit * String(total).length : 0;
+        expect(n * step - ROW_FIT.gap * u + rest, `${total} at ${u}`).toBeLessThanOrEqual(inner(u));
+      }
+      // Few agents show them all. Many show at most one row, and never 28 as before.
+      expect(rowSquares(1, GRAPH_W.person * u, u)).toBe(1);
+      expect(rowSquares(120, GRAPH_W.person * u, u)).toBeLessThan(15);
+      expect(rowSquares(120, GRAPH_W.person * u, u)).toBeGreaterThan(8);
+    }
+  });
+  it("draws that row with no wrap and a '+N' for the rest, for 1, 20 and 120 agents", () => {
+    const fleet = (n: number) => {
+      const f = splitFleet();
+      f.sessions = Array.from({ length: n }, (_, i) => ({ ...f.sessions[0], id: `m${i}`, name: `m${i}`, person: "ana@x.test", state: "waiting" as const }));
+      f.runs = [];
+      return f;
+    };
+    for (const n of [1, 20, 120]) {
+      const g = layoutGraph(buildLensModel(fleet(n), new Map(), { email: "ana@x.test" }), {
+        ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: FOLDED_TREE, subs: new Map() },
+      });
+      const html = renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((x) => x.id === "p:ana@x.test")!) }));
+      const shown = (html.match(/data-agent-square="/g) ?? []).length;
+      expect(shown, String(n)).toBe(rowSquares(n, GRAPH_W.person, 1));
+      expect(html, String(n)).toMatch(/class="[^"]*flex-nowrap[^"]*" data-agent-squares=""/);
+      expect(html, String(n)).not.toMatch(/class="[^"]*flex-wrap[^"]*" data-agent-squares=""/);
+      if (n > shown) expect(text(html), String(n)).toContain(`+${n - shown}`);
+      else expect(html).not.toContain("data-agent-squares-more");
+    }
+  });
+  it("says at its foot only what the lines above leave out, with the full words in the title", () => {
+    const m = buildLensModel(
+      {
+        ...splitFleet(),
+        sessions: splitFleet().sessions.map((x, i) =>
+          i < 3 ? { ...x, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const, subagents: { total: 120, working: 2, failed: 0, done: 118, names: [] } } : x,
+        ),
+      },
+      new Map(),
+      { email: "ana@x.test" },
+    );
+    const g = layoutGraph(m, { ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: FOLDED_TREE, subs: new Map() } });
+    const html = renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((x) => x.id === "p:ana@x.test")!) }));
+    const foot = /data-agent-rollup="" title="([^"]*)"[^>]*>([\s\S]*?)<\/div>/.exec(html);
+    expect(foot).not.toBeNull();
+    // The agents, who works and who needs you are on the lines above: the foot holds the machines and the sub-agents.
+    expect(text(foot![2])).toMatch(/^\s*1 machine · 360 subagents\s*$/);
+    expect(foot![1]).toMatch(/^1 machine · 47 agents · 360 subagents · 2 working/);
+    expect(text(html)).toContain("47 agents · 4 active");
+  });
+  it("gives a folded person card the height of its worst case, at every density", () => {
+    expect(CARD_FIT.countLines).toBeGreaterThanOrEqual(3);
+    for (const u of DENSITIES) {
+      expect(cardNeeds(u), String(u)).toBeLessThanOrEqual(GRAPH_H.card * u);
+    }
+    // The layout gives that height to the node, so the node is as tall as the card needs.
+    const g = layoutGraph(buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" }), {
+      ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 0.92, nameOf: (e) => e, whole: { folds: FOLDED_TREE, subs: new Map() },
+    });
+    const person = g.nodes.find((x) => x.id === "p:ana@x.test")!;
+    expect(person.h).toBeCloseTo(GRAPH_H.card * 0.92, 5);
+    expect(cardNeeds(0.92)).toBeLessThanOrEqual(person.h);
+  });
+  it("gives an open person card, and the root card, the height of their lines at every density", () => {
+    // Border, padding, the head (avatar or name line), a gap and the count line of 11 px.
+    const open = (u: number) => 2 + 12 * u + Math.max(28, 20 * u + 16.5) + 4 * u + 16.5;
+    // The name, the totals (two lines when they wrap), "needs you" and the sub-agents, and 3 gaps.
+    const root = (u: number) => 2 + 20 * u + 16.5 * 4 + 6 * u;
+    for (const u of DENSITIES) {
+      expect(open(u), String(u)).toBeLessThanOrEqual(GRAPH_H.person * u);
+      expect(root(u), String(u)).toBeLessThanOrEqual(GRAPH_H.root * u);
+    }
+  });
+  it("gives the machine rollup a title, and the names of the root, person and machine one", () => {
+    const m = buildLensModel(
+      { ...splitFleet(), sessions: splitFleet().sessions.map((x, i) => (i < 3 ? { ...x, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const } : x)) },
+      new Map(),
+      { email: "ana@x.test" },
+    );
+    const g = layoutGraph(m, { ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
+    const machine = renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((x) => x.kind === "machine" && x.label === "metorite-home")!) }));
+    expect(machine).toMatch(/data-agent-rollup="" title="[^"]+" class="[^"]*line-clamp-2/);
+    expect(machine).toContain('title="metorite-home"');
+    expect(renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((x) => x.id === "p:ana@x.test")!) }))).toContain('title="ana@x.test"');
+    expect(renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((x) => x.id === "root")!) }))).toContain('title="Everyone"');
+  });
+  it("drops the icon of the root card under 60 % zoom, so its name at 20 px has the room", () => {
+    const g = layoutGraph(buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" }), {
+      ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: OPEN_TREE, subs: new Map() },
+    });
+    const root = g.nodes.find((x) => x.id === "root")!;
+    expect(renderToStaticMarkup(createElement(GraphCard, { data: data(root, { namesOnly: true }) }))).not.toContain("lucide-users");
+    expect(renderToStaticMarkup(createElement(GraphCard, { data: data(root) }))).toContain("lucide-users");
   });
 });
