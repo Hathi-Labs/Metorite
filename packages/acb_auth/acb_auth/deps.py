@@ -1632,9 +1632,13 @@ def _with_run_agent(
     exactly, with no change of case. Any other input leaves *user* unchanged.
     The header names the agent that acts and grants nothing.
 
-    The value comes in as a ``Header`` parameter of ``get_current_user``, not
-    from ``request``: the branch-0 scan refuses a new read of ``request`` there
-    (``test_tenant_request_binding.py``).
+    Branch 1a reads *values* and *task_values* from the request with
+    ``request.headers.getlist``. Neither is a ``Header`` parameter of
+    ``get_current_user``: FastAPI analyses each such parameter again in every
+    route's dependency tree, and that made each build of an app slower (task
+    4842). The branch-0 scan of ``test_tenant_request_binding.py`` allows
+    these reads, by the named constants, only in a branch that the internal
+    bearer opened.
 
     H-444 gap 4: *task_values* are each value of ``X-Run-Task``. With a valid
     agent, the header sets ``run_task`` by the same checks: exactly once, and
@@ -1665,8 +1669,6 @@ async def get_current_user(
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     request: Request = None,  # type: ignore[assignment]
-    x_run_agent: Annotated[list[str] | None, Header(alias=RUN_AGENT_HEADER, include_in_schema=False)] = None,
-    x_run_task: Annotated[list[str] | None, Header(alias=RUN_TASK_HEADER, include_in_schema=False)] = None,
 ) -> UserContext:
     """Resolve identity from SSO-injected headers or an internal Bearer token.
 
@@ -1738,13 +1740,18 @@ async def get_current_user(
         _bind_session_member(email or x_user_email)
         # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
         # this branch reads it, because only here did the bearer check. Gap 4
-        # adds the run's task, from `X-Run-Task`, by the same rule.
+        # adds the run's task, from `X-Run-Task`, by the same rule. Each is a
+        # read of the request, not a parameter (task 4842).
+        run_agents = (request.headers.getlist(RUN_AGENT_HEADER)
+                      if request is not None else None)
+        run_tasks = (request.headers.getlist(RUN_TASK_HEADER)
+                     if request is not None else None)
         return _with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        ), x_run_agent, x_run_task)
+        ), run_agents, run_tasks)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode
@@ -1757,11 +1764,14 @@ async def get_current_user(
     #     `X-Run-Agent` (or `X-Run-Task`) and names no member. As the service
     #     principal it would hold every grant, and the run gate would not see
     #     it. So it resolves to nobody, and `require_authenticated` answers 401.
-    if bearer_ok and (x_run_agent or x_run_task):
-        _log.warning("auth.run_without_member_refused",
-                     count=len(x_run_agent or []) + len(x_run_task or []))
-        return UserContext(email=None, role=UserRole.EMPLOYEE)
+    #     The run headers are reads of the request, not parameters (task 4842).
     if bearer_ok:
+        run_headers = ([*request.headers.getlist(RUN_AGENT_HEADER),
+                        *request.headers.getlist(RUN_TASK_HEADER)]
+                       if request is not None else [])
+        if run_headers:
+            _log.warning("auth.run_without_member_refused", count=len(run_headers))
+            return UserContext(email=None, role=UserRole.EMPLOYEE)
         return UserContext(
             email="system:internal",
             role=UserRole.AGENT,

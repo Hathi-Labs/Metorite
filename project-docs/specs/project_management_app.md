@@ -1046,8 +1046,10 @@ guarantee.
 > - the header `X-Run-Agent: <name>`, which `internal_auth_headers()` adds
 >   only while the ContextVar is bound.
 > - the field `UserContext.run_agent`, which only branch 1a of
->   `get_current_user` sets. Branch 1a takes the header as the `Header`
->   parameter `x_run_agent`, so branch 0 never reads it.
+>   `get_current_user` sets. Branch 1a reads the header from the request,
+>   after the bearer checks. The branch-0 scan allows that read only in a
+>   bearer branch, so branch 0 never reads it. It is not a `Header`
+>   parameter, because each one made each app build slower (task 4842).
 >
 > The header does not use the `X-Agent-` prefix, because branch 0 takes each
 > such header. Branch 1a reads the header only when the internal bearer
@@ -1115,9 +1117,9 @@ guarantee.
 > - the header `X-Run-Task: <task id>`. `internal_auth_headers()` adds it
 >   only beside `X-Run-Agent`, so only with the bearer.
 > - the field `UserContext.run_task`. Only branch 1a of `get_current_user`
->   sets it, from the `Header` parameter `x_run_task`, and only beside a valid
->   `run_agent`. The header must come once and hold a valid UUID
->   (`run_task_id`).
+>   sets it, from a read of the request (not a parameter, task 4842), and
+>   only beside a valid `run_agent`. The header must come once and hold a
+>   valid UUID (`run_task_id`).
 > - `core.run_scope`, which turns the run into an `AgentScope`, and
 >   `core.run_reach`, which narrows the personal lens.
 >
