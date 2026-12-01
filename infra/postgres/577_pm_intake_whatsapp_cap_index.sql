@@ -1,13 +1,13 @@
 -- ============================================================================
--- 576_pm_intake_whatsapp_cap_index.sql - the index that serves the daily cap
+-- 577_pm_intake_whatsapp_cap_index.sql - the index that serves the daily cap
 -- of the WhatsApp hand-over (WS-WB WB-5b, Metorite task 2656)
 -- ============================================================================
 -- Spec: project-docs/specs/whatsapp_bots.md §14.3 (WB-5b, "The daily cap") ·
 --   R1 · R5 · R6 · R7 · R8.
 --
 -- R1: the number was taken at build time. main held 575, and the open pull
---   requests held 570, 573 and 574. Check the number again at merge
---   (scripts/premerge.sh).
+--   requests held 570, 573, 574, 576, 580 and 581. Check the number again at
+--   merge (scripts/premerge.sh).
 --
 -- Why: the consumer of the hand-over (routes/whatsapp/org_handover.py) counts
 --   the captures of one org number in 24 hours before each new task. The

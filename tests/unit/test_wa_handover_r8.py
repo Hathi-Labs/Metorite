@@ -33,6 +33,12 @@ R7 fences named here:
   on the outbound lock of one account.
 * ``wa-handover-logs``: no log line holds a text, a phone, a ``wamid`` or a
   token.
+* The repair of part 1, each on two real connections with a forced overlap
+  and no sleep: two ledger rows of one new chat (the chat lock), two chats
+  under a daily cap of 1 (the capture lock), a stale row list after the task
+  closed, a late finish after the stale end, and a fault in the final
+  session. A direct call on a dark org writes nothing, an outbound message
+  opens nothing, and no error path logs the text of its error.
 
 Run (real Postgres)::
 
@@ -42,6 +48,7 @@ Run (real Postgres)::
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -959,3 +966,309 @@ def test_a_send_on_another_account_records_while_the_consumer_waits(world, meta,
     out = _all(world.p, "SELECT 1 FROM wa_messages WHERE account_id = CAST(:a AS uuid) "
                "AND direction = 'out'", a=world.account)
     assert len(out) == 3
+
+
+# ── The repair of part 1: the overlap, the stale list, the finish, the logs ──
+#
+# Each concurrency case below runs on two real connections. The overlap is
+# forced by a gate in the code path, and never by a sleep. The gate holds the
+# first row until the second row reaches the same point (the rule is gone) or
+# waits on a lock in Postgres (the rule holds). A poll with a deadline reads
+# `pg_stat_activity`. The deadline is a hang guard, not a budget.
+
+
+def _event_row(p: Any, row: str) -> Any:
+    """The ledger row as ``open_message_events`` returns it."""
+    return _one(p, "SELECT id, account_id, event_id, received_at FROM wa_event "
+                "WHERE id = CAST(:i AS uuid)", i=row)
+
+
+def _lock_waiters(p: Any) -> int:
+    with p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database()")).scalar_one()
+
+
+def _gate(p: Any, real: Any) -> tuple[Any, dict]:
+    """A wrapper of *real* that holds the first caller until a second caller
+    arrives or a session waits on a lock."""
+    seen: dict = {"arrived": 0, "waited": False}
+
+    async def gated(*a: Any, **k: Any) -> Any:
+        seen["arrived"] += 1
+        deadline = time.monotonic() + 60  # a hang guard, not a budget
+        while seen["arrived"] < 2:
+            if _lock_waiters(p):
+                seen["waited"] = True
+                break
+            assert time.monotonic() < deadline, "no overlap: the second row never came"
+            await asyncio.sleep(0.02)
+        return await real(*a, **k)
+
+    return gated, seen
+
+
+async def _handle_and_send(org: str, row: Any) -> Any:
+    """One row as ``consume_org`` handles it: the transaction, then the send."""
+    from gateway.db import bind_tenant, release_tenant
+    from gateway.routes.whatsapp import org_handover
+
+    token = bind_tenant(org)
+    try:
+        reply = await org_handover.handle_row(org, row)
+        if reply is not None:
+            await org_handover._send_reply(reply)
+        return reply
+    finally:
+        release_tenant(token)
+
+
+def _overlap(p: Any, org: str, rows: list[Any]) -> list[Any]:
+    async def go() -> list[Any]:
+        async with tenant_engine_scope(_url(p)):
+            return await asyncio.wait_for(asyncio.gather(
+                *(_handle_and_send(org, r) for r in rows)), timeout=120)
+    return asyncio.run(go())
+
+
+def test_two_rows_of_one_new_chat_at_once_make_one_task_and_one_reply(
+        world, meta, monkeypatch):
+    """F1: the chat lock. Two DIFFERENT ledger rows of one new chat, on two
+    connections at once. The second row waits on the chat row, then reads
+    the claim of the first and comments."""
+    from gateway.routes.whatsapp import org_handover
+
+    chat, _ = world.chat()
+    first, _ = world.message(chat)
+    second, _ = world.message(chat, body="A second text of the same thread.")
+    gated, seen = _gate(world.p, org_handover.load_setting)
+    monkeypatch.setattr(org_handover, "load_setting", gated)
+
+    replies = _overlap(world.p, world.org,
+                       [_event_row(world.p, first), _event_row(world.p, second)])
+
+    [task] = _tasks(world.p, chat)
+    assert len(meta["payloads"]) == 1, "two rows of one chat sent two replies"
+    assert sum(r is not None for r in replies) == 1
+    assert {_ledger(world.p, first), _ledger(world.p, second)} == {("done", None)}
+    assert len(_comments(world.p, task.id)) == 1
+    assert seen["waited"] and seen["arrived"] == 1, seen
+
+
+def test_two_chats_under_a_cap_of_one_make_one_task(world, meta, monkeypatch):
+    """F4: the capture lock. Two chats of one number, with a daily cap of 1, on
+    two connections at once. The second waits on the capture lock, then
+    counts the first capture."""
+    from gateway.routes.projects import intake
+    from gateway.routes.whatsapp import org_handover
+
+    monkeypatch.setattr(org_handover, "DAILY_CAP", 1)
+    chats = [world.chat()[0] for _ in range(2)]
+    rows = [world.message(c)[0] for c in chats]
+    gated, seen = _gate(world.p, intake.capture_task_in)
+    monkeypatch.setattr(intake, "capture_task_in", gated)
+
+    _overlap(world.p, world.org, [_event_row(world.p, r) for r in rows])
+
+    assert sum(len(_tasks(world.p, c)) for c in chats) == 1, "two processes passed the cap"
+    assert sorted(_ledger(world.p, r) for r in rows) == [
+        ("done", None), ("ignored", "daily_cap")]
+    assert len(meta["payloads"]) == 1
+    assert seen["waited"] and seen["arrived"] == 1, seen
+
+
+def test_a_stale_row_list_after_the_task_closed_makes_no_second_task(
+        world, meta, monkeypatch):
+    """F2: the claim is the first write. A sweep that read the row before
+    another sweep took it, and runs after the task closed, claims nothing."""
+    from gateway.routes.whatsapp import org_events
+
+    chat, _ = world.chat()
+    row, _ = world.message(chat)
+    stale = _event_row(world.p, row)
+    _run(world.p, world.org)
+    [task] = _tasks(world.p, chat)
+    _exec(world.p, "UPDATE pm_tasks SET status_id = CAST(:s AS uuid) WHERE id = CAST(:t AS uuid)",
+          s=world.lanes["done"], t=task.id)
+
+    async def _stale_list(db, limit):
+        return [stale]
+
+    monkeypatch.setattr(org_events, "open_message_events", _stale_list)
+    counts = _run(world.p, world.org)
+
+    assert counts["replies"] == 0, counts
+    assert [t.id for t in _tasks(world.p, chat)] == [task.id]
+    assert len(meta["payloads"]) == 1, "a stale row list sent a second reply"
+    assert _ledger(world.p, row) == ("done", None)
+    assert _chat_row(world.p, chat).task == task.id
+
+
+def test_a_late_finish_never_overwrites_the_stale_end(world, meta):
+    """F3: the final UPDATE matches only running with reply_due. The stale rule
+    ends the row during the send, and the finish then leaves it."""
+    from gateway.db import tenant_session
+    from gateway.routes.whatsapp import org_events
+
+    chat, _ = world.chat()
+    row, _ = world.message(chat)
+
+    async def _stale_end(_payload) -> None:
+        _exec(world.p, "UPDATE wa_event SET state = 'failed', error_code = 'reply_unsure' "
+              "WHERE id = CAST(:i AS uuid)", i=row)
+
+    meta["before"] = _stale_end
+    _run(world.p, world.org)
+    assert _ledger(world.p, row) == ("failed", "reply_unsure")
+    assert len(meta["payloads"]) == 1
+
+    other_chat, _ = world.chat()
+    received, _ = world.message(other_chat)
+
+    async def go() -> list[bool]:
+        async with tenant_engine_scope(_url(world.p)), tenant_session(world.org) as db:
+            return [await org_events.finish_reply(db, row, "done", None),
+                    await org_events.finish_reply(db, received, "done", None)]
+
+    assert asyncio.run(go()) == [False, False]
+    assert _ledger(world.p, row) == ("failed", "reply_unsure")
+    assert _ledger(world.p, received) == ("received", None)
+
+
+def test_a_fault_in_the_final_session_never_stops_the_pass(world, meta, monkeypatch):
+    """Review P2: the finish of row 1 raises. The pass goes on with row 2, and
+    no pass sends row 1 again."""
+    from gateway.routes.whatsapp import org_events
+
+    chats = [world.chat()[0] for _ in range(2)]
+    rows = [world.message(c)[0] for c in chats]
+    real = org_events.finish_reply
+
+    async def _finish(db, event_pk, state, code):
+        if event_pk == rows[0]:
+            raise RuntimeError("the final session failed")
+        return await real(db, event_pk, state, code)
+
+    monkeypatch.setattr(org_events, "finish_reply", _finish)
+    with structlog.testing.capture_logs() as logs:
+        counts = _run(world.p, world.org)
+
+    assert counts["failed"] == 0, counts
+    assert _ledger(world.p, rows[0]) == ("running", "reply_due")
+    assert _ledger(world.p, rows[1]) == ("done", None)
+    assert len(meta["payloads"]) == 2
+    [line] = [x for x in logs if x["event"] == "whatsapp.handover.finish_failed"]
+    assert line["error_class"] == "RuntimeError" and line["ledger_row"] == rows[0]
+
+    monkeypatch.setattr(org_events, "finish_reply", real)
+    _run(world.p, world.org)
+    assert len(meta["payloads"]) == 2, "a row whose finish failed was sent again"
+
+
+def test_a_direct_call_on_a_dark_org_writes_nothing(world, meta, monkeypatch):
+    """F5: the flag check of consume_org. A direct call with the flag off, or
+    with the flag of another org only, writes nothing, the stale UPDATE too."""
+    chat, _ = world.chat()
+    row, _ = world.message(chat)
+    old_chat, _ = world.chat()
+    claimed, _ = world.message(old_chat)
+    _exec(world.p, "UPDATE wa_event SET state = 'running', error_code = 'reply_due', "
+          "updated_at = now() - interval '16 minutes' WHERE id = CAST(:i AS uuid)", i=claimed)
+    before = _all(world.p, "SELECT id::text, state, error_code, tries, updated_at FROM wa_event "
+                  "WHERE id IN (CAST(:a AS uuid), CAST(:b AS uuid)) ORDER BY id",
+                  a=row, b=claimed)
+
+    for value in ("", world.p.org_b):
+        _flag(monkeypatch, value)
+        counts = _run(world.p, world.org)
+        assert counts == {"rows": 0, "replies": 0, "failed": 0, "stale": 0}, (value, counts)
+
+    after = _all(world.p, "SELECT id::text, state, error_code, tries, updated_at FROM wa_event "
+                 "WHERE id IN (CAST(:a AS uuid), CAST(:b AS uuid)) ORDER BY id",
+                 a=row, b=claimed)
+    assert after == before, "a dark org got a write"
+    assert _tasks(world.p, chat) == [] and meta["payloads"] == []
+
+
+def test_an_outbound_message_never_opens_a_hand_over(world, meta):
+    """F5: the direction filter. A ledger row that names the wamid of an
+    outbound message finds no message."""
+    chat, _ = world.chat()
+    row, wamid = world.message(chat)
+    _exec(world.p, "UPDATE wa_messages SET direction = 'out' WHERE wa_message_id = :w", w=wamid)
+    _run(world.p, world.org)
+    assert _ledger(world.p, row) == ("ignored", "no_message_ref")
+    assert _tasks(world.p, chat) == [] and meta["payloads"] == []
+
+
+class _LeakyError(RuntimeError):
+    """An error whose message holds what no log line may hold, as the message
+    of a SQLAlchemy error holds the parameters of its statement."""
+
+
+@pytest.mark.parametrize("path", ["row", "try", "send", "finish", "stale", "org", "loop"])
+def test_no_error_path_logs_the_text_of_the_error(world, meta, monkeypatch, path):
+    """F3b: each error path of the consumer logs the error class only."""
+    from gateway.routes.projects import intake
+    from gateway.routes.whatsapp import org_events, org_handover, org_send
+
+    chat, phone = world.chat()
+    _row, wamid = world.message(chat)
+    secrets = (_TEXT, phone, wamid, _TOKEN, "Meena")
+    leaky = _LeakyError(f"[parameters: text={_TEXT!r} to={phone} wamid={wamid} "
+                        f"token={_TOKEN} name=Meena]")
+
+    async def _raise(*a: Any, **k: Any) -> Any:
+        raise leaky
+
+    expected = {
+        "row": "whatsapp.handover.row_failed",
+        "try": "whatsapp.handover.try_not_counted",
+        "send": "whatsapp.handover.send_raised",
+        "finish": "whatsapp.handover.finish_failed",
+        "stale": "whatsapp.handover.org_failed",
+        "org": "whatsapp.handover.org_failed",
+        "loop": "whatsapp.handover.pass_failed",
+    }[path]
+    if path in ("row", "try"):
+        monkeypatch.setattr(intake, "capture_task_in", _raise)
+    if path == "try":
+        monkeypatch.setattr(org_events, "note_consumer_error", _raise)
+    if path == "send":
+        monkeypatch.setattr(org_send, "send_from_org_number", _raise)
+    if path == "finish":
+        monkeypatch.setattr(org_events, "finish_reply", _raise)
+    if path == "stale":
+        monkeypatch.setattr(org_events, "end_stale_replies", _raise)
+    if path == "org":
+        monkeypatch.setattr(org_events, "open_message_events", _raise)
+    if path == "loop":
+        monkeypatch.setattr(org_handover, "consume_once", _raise)
+
+    async def go(logs: list) -> None:
+        async with tenant_engine_scope(_url(world.p)):
+            if path in ("row", "try", "send", "finish"):
+                await asyncio.wait_for(org_handover.consume_org(world.org), timeout=60)
+            elif path in ("stale", "org"):
+                await asyncio.wait_for(org_handover.consume_once(), timeout=60)
+            else:
+                loop = asyncio.create_task(org_handover._consumer_loop())
+                deadline = time.monotonic() + 60  # a hang guard, not a budget
+                try:
+                    while not any(x["event"] == expected for x in logs):
+                        assert time.monotonic() < deadline and not loop.done()
+                        await asyncio.sleep(0.02)
+                finally:
+                    loop.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await loop
+
+    with structlog.testing.capture_logs() as logs:
+        asyncio.run(go(logs))
+
+    hits = [x for x in logs if x["event"] == expected]
+    assert hits and all(x["error_class"] == "_LeakyError" for x in hits), logs
+    shown = repr(logs)
+    for secret in secrets:
+        assert secret not in shown, (path, secret)

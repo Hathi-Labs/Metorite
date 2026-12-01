@@ -324,6 +324,26 @@ async def lock_outbound(db: Any, account_id: Any) -> None:
     await db.execute(text(_LOCK_SQL), {"key": outbound_lock_key(account_id)})
 
 
+def capture_lock_key(account_id: Any) -> str:
+    """``wa_cap:<account_id>``, the text of the capture lock of one org
+    number (WB-5b, the daily cap). Pure."""
+    return f"wa_cap:{str(account_id).strip().lower()}"
+
+
+async def lock_capture(db: Any, account_id: Any) -> None:
+    """Take the ONE capture lock of *account_id*. It ends with the
+    transaction of *db*.
+
+    The hand-over consumer takes it before it counts the captures of one org
+    number and makes the task, so two processes cannot both pass the daily
+    cap. Only the consumer takes it. The lock order of the consumer is the
+    chat row, then this lock, then the project row. The webhook and the send
+    take the outbound lock and then a chat row, and never this lock, so no
+    cycle can form (``whatsapp_bots.md`` §14.3, "The daily cap").
+    """
+    await db.execute(text(_LOCK_SQL), {"key": capture_lock_key(account_id)})
+
+
 async def _message_exists(db: Any, account_id: str, wamid: str) -> bool:
     row = (await db.execute(text(_MESSAGE_EXISTS_SQL),
                             {"account_id": account_id, "wamid": wamid})).fetchone()

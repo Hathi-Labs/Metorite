@@ -294,6 +294,12 @@ async def put_org_handover(
 # * A row whose transaction raises gets a try (``note_consumer_error``), in a
 #   new short transaction. On the third try it ends ``failed`` with
 #   ``consumer_error``, so a poison row never blocks the newer rows.
+# * A fault in the final session after a send never stops the pass. The row
+#   stays ``running``, and the stale rule ends it. Nothing sends again.
+# * Rules 7 and 8 run under the capture lock of the number
+#   (``org_events.lock_capture``), so two processes cannot both pass the daily
+#   cap. The lock order is the chat row, then the capture lock, then the
+#   project row. The webhook and the send never take the capture lock.
 #
 # A log line holds ids and codes only: the org, the account, the chat, the
 # ledger row id, the task id and a code. Never a text, a phone number, a
@@ -638,6 +644,10 @@ async def _apply_rules(db: Any, org: str, row: Any) -> Reply | None:
     if setting is None:
         await _end(db, org, row, "ignored", "no_setting", chat_id=chat_id)
         return None
+    # Rules 7 and 8 run under the capture lock of the number, so two
+    # processes cannot both pass the daily cap. The lock order is the chat
+    # row, then this lock, then the project row (§14.3, "The daily cap").
+    await org_events.lock_capture(db, row.account_id)
     # Rule 7. The project again, now, by a plain bound SELECT.
     canonical = canonical_id(str(setting["project_id"]))
     project = None if canonical is None else (await db.execute(
@@ -718,8 +728,17 @@ async def _send_reply(reply: Reply) -> str | None:
         _log_c.error("whatsapp.handover.send_raised", error_class=type(exc).__name__, **ids)
         return None
     state, code = send_end(result)
-    async with tenant_session(reply.organization_id) as db:
-        ended = await org_events.finish_reply(db, reply.event_pk, state, code)
+    try:
+        async with tenant_session(reply.organization_id) as db:
+            ended = await org_events.finish_reply(db, reply.event_pk, state, code)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # The message went out, and the row stays running. The stale rule
+        # ends it reply_unsure, and nothing sends again. The pass goes on.
+        _log_c.error("whatsapp.handover.finish_failed", state=state, code=code,
+                     error_class=type(exc).__name__, **ids)
+        return None
     _log_c.info("whatsapp.handover.replied", state=state, code=code, ended=ended, **ids)
     return code
 
