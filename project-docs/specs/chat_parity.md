@@ -55,7 +55,7 @@ The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
 A change to the member's own look, time zone, starred apps or number system
 acts at once. Its answer names the old value for the undo (D-CF-5). A change
 to the default look, the number system of the organization or the logo shows
-one card. Ten Settings rows stay in the debt:
+one card. Ten Settings rows stayed in the debt:
 
 - The guidance read and save stay with SW-31c (task 1531).
 - Forget everything, the interview reset and the summary deletes stay because
@@ -63,9 +63,40 @@ one card. Ten Settings rows stay in the debt:
   chat write of them with 422. The owner decides first.
 - The write of the agent switch stays because EA-6h says that only the member
   sets it, in Metorite. The owner decides first.
-- `GET /auth/me` and `GET /settings/llm` were not in the slice.
+- `GET /auth/me` and `GET /settings/llm` were not in the slice. Task 4662
+  paid them.
 
 Fence: `tests/unit/test_settings_tools.py`.
+
+**Task 4662 (wave P-8) is BUILT, 2026-12-01, dark, with no flag and no
+migration.** Two new parts of `settings_read` in the pack `settings` pay the
+last two Settings reads, so the settings ceiling goes from 10 to 8. The part
+`access` reads `GET /auth/me`: the roles, the apps that the member may open
+and why not, the agents and the rights. The part `models` reads
+`GET /settings/llm`: the model of each AI tier, and which providers have a key.
+
+Neither route answers a secret, so the parity table puts both rows in
+COVERED, and neither is a `secret` exemption. The two parts keep an allow-list of fields. They drop
+`user_id`, the id of the organization, the env var name of each key and the
+proxy URL. The tool keeps out each new field of a route. Each route needs only a
+signed-in member, and the tool adds no rule. So a member whom the route
+refuses gets the same status from the chat and from the page.
+
+The part `access` shows nothing when `/auth/me` names another identity. The
+name of the organization goes in one untrusted frame.
+
+`offset` and `limit` page each list of `access` through `acb_common.paging.paged`. Each list is at
+the top of the answer, so its hint reaches the rest of that list. The part
+`models` pages one list: a flat list of model rows, and each row names its
+provider. The tiers and the providers are not paged, because the route builds
+them from fixed tables in code. A test follows each hint to the end at several
+limits, and it reads every row.
+
+The two parts use the HTTP call and the run member of the other parts. So the
+pack has one path to Settings. The pack words for the two parts are whole
+questions, such as "what are my roles" and "which model tiers". A bare "my
+access" or "model tier" loads the pack in a mail turn, so it is not a word.
+Fence: `tests/unit/test_settings_access_read.py`.
 
 **P-4b (task 3961, the WhatsApp writes) is BUILT, 2026-11-26, in review, with
 no flag and no migration.** The WhatsApp agent gets seven tools, and each one
@@ -190,6 +221,45 @@ credential (`ZOHO_REFRESH_TOKEN`), not with the token of the tenant. Its
 So the slice pays seven CRM UI actions, and the CRM ceiling goes from 16 to 9.
 Fences: `tests/unit/test_crm_sync_tools.py`,
 `tests/unit/test_crm_sync_tools_r8.py` and `tests/unit/test_crm_ui_actions.py`.
+
+**P-3i, task 3959 (the cutover, the settings and the record names) is BUILT,
+2026-12-01, in review, with no flag and no migration.** The CRM agent gets
+five tools. `crm_cutover_preview` reads what moves when a CRM in Mirror mode
+leaves Zoho, and `crm_cutover_status` reads the final sync and the switch.
+`crm_settings` reads the mode and the access rule. `crm_record_counts` reads
+the count of each record type. `crm_rename_records` renames one record type of
+a Native CRM on one card.
+
+Each route needs `admin:access:manage`, so a member who is no admin gets words
+and no card. The preview says so in words when Mirror is off (404) or when the
+CRM is not in Mirror mode (409 `not_mirror`). The status says so when the
+cutover is not on for the org (404). A label, an owner name, a group and a
+member email reach the model in a « » fence. No read prints a consent URL, a
+token or a secret, and a test feeds each of them into each read.
+
+The rename reads `GET /crm/settings` first, and refuses Mirror mode and a CRM
+with no mode before the card. The PUT is a new entry of `_LISTED_WRITES`, with
+the body key `labels` only. The body is the whole map: the stored names, with
+the one type changed. A new name must be in the member's own words
+(`member_said`, the CRM-Q33 guard). The rename reads again after the click, and
+writes nothing when a name or the mode moved. The route writes one Change
+history row. The row says `chat`, and an admin can undo it there.
+
+A held chat drops the rename (D169), because no owner decision keeps it. A
+Mirror run keeps it, because `MIRROR_RECORD_WRITES` holds record writes only.
+The tool refuses Mirror mode before its card. An R8 test proves that the names
+on the card are the names that the route writes, in org A only.
+
+Four rows are class X, by the recommended option of question 61a5bd20 on task
+3959. They are `POST /crm/cutover/start`, `POST /crm/cutover`,
+`POST /crm/reset` and `PATCH /crm/settings`. Each is destructive or an access
+write, and an admin does it in CRM settings. No tool and no door reaches them.
+The agent instructions give the link to the Setup and sync section or to the
+Access section.
+
+So the slice pays nine CRM UI actions, and the CRM ceiling goes from 9 to 0.
+Fences: `tests/unit/test_crm_setup_admin_tools.py` and
+`tests/unit/test_crm_setup_admin_tools_r8.py`.
 
 **PAR-11c (task 4014, rung 8) is BUILT, 2026-11-27, and it ships dark.** The
 new pack `chat-files` of `org-admin` holds four tools in
@@ -884,7 +954,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
 | email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
-| crm | 74 | 9 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7) |
+| crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
 | people | 19 | 19 | P-5 | 3114 |
@@ -895,7 +965,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 28 | P-7 | 3115 |
 | shell | 15 | 9 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them |
-| settings | 21 | 30 | P-8 | 3108 |
+| settings | 21 | 30 | P-8 | 3108, 4662 |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |
@@ -1237,7 +1307,7 @@ PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
 took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
-to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3958 took it from 16 to 9. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
+to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3958 took it from 16 to 9, and task 3959 took it from 9 to 0. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Tasks
 3963, 4117, 4271, 4345 and 4645 took notes to 45, 41, 33, 26 and 22. P-5b-5 took people to 5.
@@ -1246,12 +1316,12 @@ took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 113, the sum of its
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 104, the sum of its
 rows on 2026-12-01 after task 4645. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
-3994, 3952, 3956, 3957 and 3958.
+3994, 3952, 3956, 3957, 3958 and 3959.
 
-The rows of the table add up to 412 in the P-0 column and to 324 in the
+The rows of the table add up to 412 in the P-0 column and to 315 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
 they do not change.
 

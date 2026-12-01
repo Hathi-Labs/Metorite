@@ -147,7 +147,8 @@ NOTE = (
     "When you wait on CI or a merge, run one `sleep 600` and look again. "
     "When you hold an open owner question and have no other free work, check it "
     "with get_agent_run, and stop only if it is still open. Do not end the turn "
-    "after a hand-over."
+    "after a hand-over. Never use the EnterWorktree tool. To work in a worktree, run "
+    "`bash scripts/worktree.sh new <slug>`, then cd into it in Bash."
 )
 # CIV-ORCH (task 4058): the lane that reads ~/lanes/orch-events.log.
 ORCH_LANE = "lane-orch"
