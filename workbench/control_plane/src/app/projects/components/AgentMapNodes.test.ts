@@ -110,6 +110,44 @@ describe("the node cards of the map", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(out.indexOf("data-agent-card-foot")).toBeLessThan(out.lastIndexOf("data-agent-sub-count"));
   });
+  // AMR-22 (task 4781): the sub-agent count was drawn on top of the role pill.
+  const footOf = (id: string, index: number, waiting: boolean) => {
+    const fleet = splitFleet();
+    fleet.sessions[index] = {
+      ...fleet.sessions[index], role: "orchestrator", subagents: { total: 21, working: 3, failed: 0, done: 0, names: [] },
+      ...(waiting ? { state: "waiting" as const } : {}),
+    };
+    if (waiting) fleet.runs[index] = { ...fleet.runs[index], state: "waiting", waiting_on: "ci", waiting_until: "2026-11-26T12:46:00Z" };
+    const g = layoutGraph(buildLensModel(fleet), { ...NEW_VIEW, mode: "active", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e });
+    const out = renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((n) => n.id === id)!) }));
+    return out.slice(out.indexOf("data-agent-card-foot"));
+  };
+  const classOf = (html: string, mark: string) => new RegExp(`${mark}[^>]*?class="([^"]*)"`).exec(html)?.[1] ?? "";
+
+  it("lets the foot pills shrink and cut, so the count keeps its own room (AMR-22)", () => {
+    const foot = footOf("s:lane-1", 1, true);
+    const wait = /<span data-agent-lens-state="waiting" title="([^"]+)" class="([^"]+)"/.exec(foot)!;
+    expect(wait[1]).toBe("Waiting · CI · 46 min");
+    expect(wait[2].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "shrink"]));
+    expect(wait[2]).not.toContain("shrink-0");
+    const role = classOf(foot, 'data-agent-role="orchestrator"') || /class="([^"]*)" data-agent-role/.exec(foot)![1];
+    expect(role).not.toContain("shrink-0");
+    expect(role).toContain("min-w-12");
+    expect(foot).toContain('title="Role: Orchestrator"');
+  });
+  it("says the count in numbers only beside a wait pill, and keeps the words in its title (AMR-22)", () => {
+    for (const [id, index] of [["s:lane-1", 1], ["s:boss", 0]] as const) {
+      const waits = footOf(id, index, true);
+      expect(text(`<${waits}`), id).toContain("21");
+      expect(text(`<${waits}`), id).not.toContain("21 · 3 working");
+      expect(text(`<${footOf(id, index, false)}`), id).toContain("21 · 3 working");
+    }
+    expect(footOf("s:lane-1", 1, true)).toContain("3 working");
+  });
+  it("gives the room of the orchestrator chip to the wait pill on the narrow head card (AMR-22)", () => {
+    expect(footOf("s:boss", 0, true)).not.toContain("data-agent-role");
+    expect(footOf("s:boss", 0, false)).toContain('data-agent-role="orchestrator"');
+  });
   it("gives the tab stops column by column, from the scope to the agents", () => {
     expect(readingOrder(graph.nodes)[0].id).toBe("root");
     expect(readingOrder(graph.nodes).map((n) => n.x)).toEqual(graph.nodes.map((n) => n.x).sort((a, b) => a - b));

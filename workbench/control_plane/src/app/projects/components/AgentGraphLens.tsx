@@ -608,11 +608,12 @@ export function GraphCard({ data }: { data: NodeData }) {
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
                 <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
-                <RoleChip role={s.role} />
+                {/* AMR-22: on this narrow card the bot icon says "orchestrator", so a wait pill takes the room of that chip. */}
+                {fact && s.role === "orchestrator" ? null : <RoleChip role={s.role} />}
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
-                    <DownShort session={s} />
+                    <DownShort session={s} short={fact !== null} />
                   </span>
                 ) : null}
               </span>
@@ -633,7 +634,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           onClick={() => onToggleSubs(s.id)}
           layout={`!absolute bottom-1.5 right-2.5 z-10 flex ${CHIP} items-center`}
         >
-          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} />
+          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} short={fact !== null} />
         </Button>
       ) : null}
     </div>
