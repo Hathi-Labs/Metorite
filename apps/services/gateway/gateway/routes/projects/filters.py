@@ -892,10 +892,16 @@ async def attach_parent_context(
         }
         for r in found
     }
+    # H-444 gap 4: for a dispatched run, a hidden parent also drops its id.
+    # The run reads only its tree, and an id is a fact about another task.
+    agent = getattr(vis, "agent", None)
+    run = agent is not None and bool(getattr(agent, "run_task", ""))
     for row in rows:
         parent = row.get("parent_task_id")
         if parent:
             row["parent"] = seen.get(str(parent), {"hidden": True})
+            if run and str(parent) not in seen:
+                row["parent_task_id"] = None
     return rows
 
 def open_block_sql(link: str, blocker_status: str) -> str:

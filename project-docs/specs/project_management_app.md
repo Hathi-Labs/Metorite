@@ -1142,12 +1142,35 @@ guarantee.
 > - the paths that do not pass the gateway. Integration credentials
 >   (`_integration_authorizer`) run in the process of the run. A run can
 >   also call another service directly. The gate does not see these.
+> - `write_artifact` registers a workspace with a bearer that it builds
+>   itself, with no run signal. It reaches only the fixed routes under
+>   `/agent/workspace/{session}` as the service principal.
+> - The single read `GET /projects/tasks/{task_id}` of a task in reach still
+>   shows the id of a parent out of reach in `parent_task_id`. The file
+>   `routes/projects/tasks.py` is in an open pull request. Each list and the
+>   personal lens drop that id for a run (`filters.attach_parent_context`).
+> - A run that makes a schedule, a workflow or a later job starts work that
+>   is not a dispatched run. That work reads as the member.
+>
+> **The signal, path by path (fix round 3).** The gate sees a run only by
+> its two headers. Each way a run reaches the gateway keeps them, or fails
+> closed:
+>
+> - an in-process skill and a sync tool (MAF runs it with `to_thread`), and
+>   a child or a background task: each copies the context.
+> - a child process: `child_env()` gives it no internal token.
+> - a sandbox: `sandbox_capabilities.mint` refuses while a run is bound.
+> - a call with the signal and no member: branch 1b answers nobody (401),
+>   not the service principal.
 >
 > **Fence:** `tests/unit/test_projects_agent_dispatch_reach_r8.py` (R8, the
-> real `get_current_user` and the real sink), and
-> `tests/unit/test_run_gate_covers_every_route.py`. The second one sends a
-> run to every route of the real app. Run the four R8 suites of gap 5 and
-> gap 4 with 0 skipped.
+> real `get_current_user` and the real sink). Its probe test calls each
+> route of the allowlist on the real app, as the run, and finds no id or
+> title out of reach. A key with no probe fails.
+> `tests/unit/test_run_gate_covers_every_route.py` sends a run to every
+> other route of the real app. `tests/unit/test_run_signal_paths.py` holds
+> the signal paths. Run the four R8 suites of gap 5 and gap 4 with 0
+> skipped.
 
 ### 6.5 Email / WhatsApp / Notes
 Bind at the activity spine: email-to-task capture (`capture_email.py`) gains a `pm_tasks`

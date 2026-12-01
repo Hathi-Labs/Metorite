@@ -221,6 +221,14 @@ def world(promoted):  # noqa: F811
     t.c = _task(p, org, p2, r1, s1, "Child of the shared task", assignee=ASSIGNER)
     _one(p, org, "UPDATE pm_tasks SET parent_task_id = CAST(:v AS uuid) "
          "WHERE id = CAST(:c AS uuid) RETURNING id", v=t.v, c=t.c)
+    # Fix round 3: an open decision on W for the assigner. A route that lists
+    # the assigner's decisions shows W's title. No allowed route may.
+    _one(p, org, "INSERT INTO pm_decisions (organization_id, subject_kind, "
+         "subject_id, decider, options, question, asked_by) VALUES "
+         "(CAST(:o AS uuid), 'task', CAST(:t AS uuid), :d, "
+         "CAST(:opts AS jsonb), 'Ship the other tree?', :a) RETURNING id",
+         o=org, t=t.w, d=ASSIGNER, a=DENIED,
+         opts='[{"key": "yes", "label": "Yes"}, {"key": "no", "label": "No"}]')
 
     # Fix round 1: the reads outside the seam. The assigner leads P1 (in the
     # run's tree) and R2 (another tree). The overlay holds a context and one
@@ -753,4 +761,128 @@ def test_a_child_with_a_name_outside_the_rule_does_not_start(monkeypatch) -> Non
     assert all("not a valid agent name" in line for line in said), said
     assert started == []
     assert agent_tools._delegation_refusal("Bad Name") is None
+
+
+# ── Fix round 3: every allowed route, probed for a leak ─────────────────────
+#
+# Each key of `run_gate.RUN_ALLOWED_ROUTES` gets one probe: a request of the
+# run of X on the REAL gateway app (`gateway.main.app`). The body of the
+# answer must hold no id and no title of W (another tree), Q (personal), V
+# (email grant only) or X2 (personal). A key with no probe fails, so a route
+# added to the allowlist stays red until somebody probes it.
+
+#: The ids and titles that no answer of a run of X may hold.
+_OUT_OF_REACH_TITLES = ("Other tree", "Personal sibling", "Shown by an email grant",
+                        "Personal run task")
+
+
+def _comment_by_run(armed: Any, app: Any, body: str) -> str:
+    """A comment of the run on X, and its id."""
+    r = _call_app(armed, app, "POST", f"/projects/tasks/{armed.w.x}/comments",
+                  _run(armed.w.x), {"body": body})
+    assert r.status_code == 201, r.text
+    return str(r.json()["id"])
+
+
+#: ``(METHOD, template) -> probe(armed, app) -> (path, query, json body)``.
+PROBES: dict[tuple[str, str], Any] = {
+    ("GET", "/projects/tasks"): lambda a, app: ("/projects/tasks", {"page_size": 100}, None),
+    ("GET", "/projects/tasks/{task_id}"): lambda a, app: (f"/projects/tasks/{a.w.x}", None, None),
+    ("GET", "/projects/tasks/{task_id}/timeline"):
+        lambda a, app: (f"/projects/tasks/{a.w.x}/timeline", None, None),
+    ("GET", "/projects/nodes"): lambda a, app: ("/projects/nodes", None, None),
+    ("GET", "/projects/nodes/{project_id}"): lambda a, app: (f"/projects/nodes/{a.w.p1}", None, None),
+    ("GET", "/projects/my/inbox"):
+        lambda a, app: ("/projects/my/inbox", {"include_deferred": "true", "page_size": 100}, None),
+    ("GET", "/projects/my/tasks/{task_id}"): lambda a, app: (f"/projects/my/tasks/{a.w.c}", None, None),
+    ("GET", "/projects/my/tasks/{task_id}/lanes"):
+        lambda a, app: (f"/projects/my/tasks/{a.w.x}/lanes", None, None),
+    ("GET", "/projects/my/project"): lambda a, app: ("/projects/my/project", None, None),
+    ("GET", "/projects/my/areas"): lambda a, app: ("/projects/my/areas", None, None),
+    ("GET", "/projects/assigned-to-me"):
+        lambda a, app: ("/projects/assigned-to-me", {"page_size": 100}, None),
+    ("GET", "/projects/my/led"): lambda a, app: ("/projects/my/led", None, None),
+    ("GET", "/projects/my/contexts"): lambda a, app: ("/projects/my/contexts", None, None),
+    ("GET", "/projects/my/calendar"): lambda a, app: (
+        "/projects/my/calendar",
+        {"start": "2000-01-01T00:00:00+00:00", "end": "2100-01-01T00:00:00+00:00"}, None),
+    ("GET", "/projects/my/calendar/estimate-stats"):
+        lambda a, app: ("/projects/my/calendar/estimate-stats", None, None),
+    ("POST", "/projects/tasks/{task_id}/comments"):
+        lambda a, app: (f"/projects/tasks/{a.w.x}/comments", None, {"body": "probe"}),
+    ("PATCH", "/projects/comments/{activity_id}"): lambda a, app: (
+        f"/projects/comments/{_comment_by_run(a, app, 'probe to edit')}", None,
+        {"body": "probe, edited"}),
+    ("DELETE", "/projects/comments/{activity_id}"): lambda a, app: (
+        f"/projects/comments/{_comment_by_run(a, app, 'probe to delete')}", None, None),
+    ("PATCH", "/projects/tasks/{task_id}"):
+        lambda a, app: (f"/projects/tasks/{a.w.x}", None, {"description": "probe"}),
+    ("POST", "/projects/tasks/{task_id}/refs"):
+        lambda a, app: (f"/projects/tasks/{a.w.x}/refs", None,
+                        {"url": "https://github.com/acme/widgets/pull/9"}),
+}
+
+
+def _call_app(armed: Any, app: Any, method: str, path: str, headers: Any,
+              body: Any = None, params: dict[str, Any] | None = None) -> httpx.Response:
+    async def go() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=GATEWAY,
+        ) as c:
+            return await c.request(method, path, headers=headers, json=body, params=params)
+
+    async def scoped() -> httpx.Response:
+        async with tenant_engine_scope(armed.w.url):
+            return await asyncio.create_task(go())
+
+    return asyncio.run(scoped())
+
+
+def _allowed_keys() -> list[tuple[str, str]]:
+    from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES
+
+    return sorted(RUN_ALLOWED_ROUTES)
+
+
+@pytest.mark.parametrize("key", _allowed_keys(), ids=lambda k: f"{k[0]} {k[1]}")
+def test_every_allowed_route_leaks_nothing_out_of_reach(
+    armed, monkeypatch, app_engine, key,  # noqa: F811
+) -> None:
+    """The run of X calls the route through the real gateway app. No id and
+    no title of W, Q, V or X2 is in the answer. A key with no probe fails."""
+    from acb_common import get_settings
+    from gateway.main import app
+
+    probe = PROBES.get(key)
+    if probe is None:
+        pytest.fail(f"{key} is on RUN_ALLOWED_ROUTES with no probe in PROBES")
+    # The dark flags a leaking route would sit behind are ON, so a route that
+    # leaks when allowed shows it here (the R7 of this test).
+    settings = get_settings()
+    for name in ("calendar_events", "waiting_orgs", "decisions_orgs"):
+        if hasattr(settings, name):
+            monkeypatch.setattr(settings, name,
+                                True if name == "calendar_events" else "*")
+    w = armed.w
+    path, params, body = probe(armed, app)
+    r = _call_app(armed, app, key[0], path, _run(w.x), body, params)
+    assert r.status_code < 500, (key, r.status_code, r.text)
+    assert r.status_code != 404 or key[1].endswith("/my/project"), (key, r.text)
+    answer = r.text
+    for secret in (w.w, w.q, w.v, w.x2, *_OUT_OF_REACH_TITLES):
+        assert secret not in answer, (key, secret, answer[:400])
+
+
+def test_a_run_call_with_no_member_is_refused(armed, app_engine) -> None:  # noqa: F811
+    """Item 2: a call of a run that names no member (``internal_auth_headers()``
+    alone) reached branch 1b as the service principal, with every grant, and
+    the run gate did not see it. Now it resolves to nobody: 401."""
+    w = armed.w
+    for headers in (
+        {"Authorization": f"Bearer {INTERNAL}", RUN_AGENT_HEADER: AGENT,
+         RUN_TASK_HEADER: w.x},
+        {"Authorization": f"Bearer {INTERNAL}", RUN_TASK_HEADER: w.x},
+    ):
+        r = _get(armed, f"/projects/tasks/{w.w}", headers)
+        assert r.status_code == 401, (headers, r.text)
 

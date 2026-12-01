@@ -51,6 +51,14 @@ NAMED_DENIED: tuple[tuple[str, str], ...] = (
     ("GET", "/projects/decisions"),
     ("GET", "/projects/my/reminders"),
     ("GET", "/projects/my/focus-sessions"),
+    # Fix round 3: the doors the verifier proved to leak when allowed.
+    ("GET", "/shell/waiting"),
+    ("POST", "/tasks/calendar/plan-today"),
+    ("POST", "/tasks/calendar/replan-today"),
+    ("POST", "/tasks/calendar/rollover-today"),
+    ("GET", "/tasks/calendar/rollover/log"),
+    ("POST", "/tasks/items/{item_id}/enrich"),
+    ("POST", "/tasks/items/{item_id}/suggest-title"),
 )
 
 #: One route each of email, notes and the knowledge base. A prefix, so a

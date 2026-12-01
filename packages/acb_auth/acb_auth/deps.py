@@ -1752,6 +1752,15 @@ async def get_current_user(
     #
     #     Granted everything: whoever holds the internal token can already
     #     assert any X-User-Email, so a narrower set would be theatre.
+    #
+    #     H-444 gap 4: NOT for a call of a dispatched run. Such a call carries
+    #     `X-Run-Agent` (or `X-Run-Task`) and names no member. As the service
+    #     principal it would hold every grant, and the run gate would not see
+    #     it. So it resolves to nobody, and `require_authenticated` answers 401.
+    if bearer_ok and (x_run_agent or x_run_task):
+        _log.warning("auth.run_without_member_refused",
+                     count=len(x_run_agent or []) + len(x_run_task or []))
+        return UserContext(email=None, role=UserRole.EMPLOYEE)
     if bearer_ok:
         return UserContext(
             email="system:internal",

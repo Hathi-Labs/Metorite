@@ -1402,8 +1402,16 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # 3.12.16 and 3.13.18 gave the new pins with this test's own function.
     # This pin needs the diff-reviewer review and the independent
     # verification.
-    (3, 12): "e008f2a17df66d360f2b377efe2a4db126c6f3bfdaed5b7583eb98bea1e2f081",
-    (3, 13): "58db69505c1c772d3d84d6f7d504e6dbf2d6ed3a6b06c9b334e22d4d02ab68a9",
+    # H-444 gap 4, fix round 3 (2026-12-01, task 4692): branch 1b of
+    # `get_current_user` refuses a call with `X-Run-Agent` or `X-Run-Task`
+    # and no member. It returns nobody, so a run cannot reach the gateway as
+    # the service principal. Branch 0 and the sandbox sibling do not change.
+    # The pins before it were 3.12 ``e008f2a1…1e2f081`` and 3.13
+    # ``58db6950…02ab68a9``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # with this test's own function. This pin needs the diff-reviewer review
+    # and the independent verification.
+    (3, 12): "565e1544c79c189ad37b256075bd03750bb214fb38134ad2639176c97ab35a4e",
+    (3, 13): "6837478f7dd8683becbb909bd4d078a369180311a73a36d05162fb5e28ff2a33",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
