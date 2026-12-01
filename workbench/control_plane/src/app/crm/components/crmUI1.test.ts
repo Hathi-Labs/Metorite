@@ -463,6 +463,10 @@ describe("the editor draws through the house controls", () => {
     expect(bar).toContain("customFilters(layout.fields, true, words)");
   });
 
+  it("draws no word chip off words_on, because the list applies no word there", () => {
+    expect(bar).toContain("activeFilterChips(words ? view : { ...view, words: undefined }, fields)");
+  });
+
   it("uses SelectButton, Input and Button, and no raw control", () => {
     const word = bar.slice(bar.indexOf("function WordFilter"), bar.indexOf("function EqualsFilter"));
     expect(word).toContain("<SelectButton");

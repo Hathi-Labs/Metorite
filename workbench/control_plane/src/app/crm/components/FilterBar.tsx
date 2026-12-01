@@ -173,7 +173,9 @@ export default function FilterBar({
       ? customFilters(layout.fields, true, words)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
   const fields = filterFields(entity, custom, entity === null ? true : mirror);
-  const chips = activeFilterChips(view, fields);
+  // A word shows as a chip only where the list applies it. Off `words_on`,
+  // the page drops each word before the fetch and names it in the note.
+  const chips = activeFilterChips(words ? view : { ...view, words: undefined }, fields);
   const listNoun = entity ? viewLabel(entity, labels) : (noun ?? "records");
   const stageName = entity === "leads" ? "Status" : "Stage";
   const stageChoices = stageOptions(stages, stageName);
