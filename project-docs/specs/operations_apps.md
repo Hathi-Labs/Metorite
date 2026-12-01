@@ -373,7 +373,9 @@ transfer: no change of rate. The two entries carry the same value
 
 Check: 10 at 10000 paise and 10 at 11000 paise give 210000 / 20 = 10500 paise (₹105). An issue of 5 then posts −52500 paise (−₹525).
 
-**A location value is an allocation.** The moving average is one rate for each item, over all own locations. So the value of one balance row is a share of the item value. That share can fall below 0 after ordinary postings, while the item total stays sound. For example: 10 at A at 10 paise, 10 at B at 1000 paise, then an issue of 9 at A. The stock view shows qty × `avg_rate` for each location, not the stored row value. A rate for each location is Later (review of OPM-1c).
+A location value is an allocation. The moving average is one rate for each item, over all own locations. So the value of one balance row is a share of the item value. That share can fall below 0 after ordinary postings, while the item total stays sound. An example: receive 10 at A at 10 paise and 10 at B at 1000 paise. Then issue 9 at A.
+
+The stock view shows qty × `avg_rate` for each location, not the stored row value. A rate for each location is Later (review of OPM-1c).
 
 When `on_hand` is 0 or less, `avg_rate` keeps its last value. An item can reach qty 0 with a value that is not 0. Then the module posts a `rounding` entry at each balance row that holds a rest. That entry has qty 0 and the rest as a negative value.
 
