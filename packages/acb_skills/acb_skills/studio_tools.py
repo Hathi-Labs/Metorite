@@ -6276,6 +6276,10 @@ _INS_UNREAD = "The install terms could not be read. Nothing was installed. Try a
 _INS_MAYBE = ("The install may have worked. Call studio_install_package once more: it reads the "
               "install first, and when the scope holds this version it installs nothing.")
 _INS_SHAPE = "The install route answered in a shape that this tool cannot read. Nothing was installed."
+_INS_APP_UNREAD = ("The app could not be read, so no card showed and nothing was installed. "
+                   "Try again.")
+_INS_READS_DIFFER = ("The app changed between the two reads of this call, so no card showed and "
+                     "nothing was installed. Call studio_install_package again.")
 _INS_NOT_FOUND = ("No package of yours has this id, or AI Studio or the app install is not open "
                   "for your organization. Nothing was installed.")
 _INS_SAME = ("The scope holds version {version} of this app already, so nothing was installed "
@@ -6444,20 +6448,24 @@ def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
     return data
 
 
-def _install_rows(pid: str, scope: str, read: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
-    """The rows of the install card, from the consent read of this call only:
-    the app, the scope, the version move, what the live version adds, the
-    terms, and the hash. The second value counts the characters that the card
-    cannot show."""
+def _install_rows(pid: str, name: str, scope: str,
+                  read: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
+    """The rows of the install card, from the two reads of this call only: the
+    name of the app from the package read, then the package id, the scope, the
+    version move, what the live version adds, the terms and the hash from the
+    consent read. The second value counts the characters that the card cannot
+    show."""
     version, installed = read["version"], read["installed_version"]
     where, n_scope = _shown_count(scope.removeprefix("group:"))
+    shown_name, n_name = _shown_count(name)
     rows: list[tuple[str, str]] = [
-        ("app", f"App: package {pid}"),
+        ("app", f"App: {shown_name}"),
+        ("package", f"Package: {pid}"),
         ("scope", "Scope: the whole organization" if scope == "org" else f"Scope: the group {where}"),
         ("version", f"Version: install version {version}" if installed is None
          else f"Version: move from version {installed} to version {version}"),
     ]
-    dropped = n_scope
+    dropped = n_scope + n_name
     widens = read["widens"]
     if widens is None:
         rows.append(("widens", "Adds: a first install at this scope, so you agree to all the terms below."))
@@ -6503,7 +6511,19 @@ async def _install_card(pid: str, scope: str) -> tuple[dict[str, Any] | None, di
     ``version`` of that read, so the route installs only what the card
     showed. A scope that holds the live version already shows no card. Terms
     with characters that no person sees, and terms that do not fit on one
-    card, are refused with no card."""
+    card, are refused with no card.
+
+    The name of the app comes from ``GET /studio/packages/{id}`` of this
+    call, as the member, never from the model. That read must name the same
+    package and the same live version as the consent read, or no card shows.
+    A name that holds a character that no person sees shows no card."""
+    found = await _pkg_get(f"/studio/packages/{pid}")
+    if not found.ok:
+        return _install_fail(found), {}
+    package = _package_of(found)
+    name, live = package.get("name"), package.get("live_version")
+    if _skill_path(package.get("id")) != pid or not isinstance(name, str) or not name.strip():
+        return _refusal(_INS_APP_UNREAD, status=found.status), {}
     reply = await _send("GET", f"/studio/packages/{pid}/install/consent?scope={quote(scope, safe='')}",
                         None, miss=_INS_UNREAD)
     if not reply.ok:
@@ -6511,20 +6531,23 @@ async def _install_card(pid: str, scope: str) -> tuple[dict[str, Any] | None, di
     read = _install_read(reply.data, scope)
     if read is None:
         return _refusal(_INS_SHAPE, status=reply.status), {}
+    if live != read["version"]:
+        return _refusal(_INS_READS_DIFFER), {}
     version = read["version"]
     if read["installed_version"] == version:
         return _result(True, [], [], package_id=pid, scope=scope, version=version,
                        installed_version=version, changed=False,
                        note=_INS_SAME.format(version=version)), {}
-    rows, dropped = _install_rows(pid, scope, read)
-    if dropped or _hidden_in(read):
+    rows, dropped = _install_rows(pid, name, scope, read)
+    if dropped or _hidden_in(read) or _hidden_in(name):
         return _refusal(_INS_HIDDEN), {}
     if scope == "org":
-        title = "Install the app for the whole organization?"
+        title = f"Install the app {_title_name(name)} for the whole organization?"
         detail = (f"Version {version}. Each member of the organization gets the app. A version "
                   "with no approval is sent for an approval, and nothing installs yet.")
     else:
-        title = f"Install the app for the group {_shown(scope.removeprefix('group:'))}?"
+        title = (f"Install the app {_title_name(name)} for the group "
+                 f"{_shown(scope.removeprefix('group:'))}?")
         detail = f"Version {version}. Each member of the group gets the app."
     context = await _card(_INS_NOTE, rows, _INS_WONT_FIT)
     decision = await _decide(title, detail, context)

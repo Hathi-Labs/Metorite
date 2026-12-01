@@ -29,7 +29,8 @@ is not a pass.
 **Acceptance (PAR-9b).**
 
 b. The POST carries the ``consent_hash`` and the ``version`` of the read of
-   this call. The ``app_audit`` ``detail.consent_hash`` equals the hash on the
+   this call. The name row of the card is the name of the package in the
+   database (review P2). The ``app_audit`` ``detail.consent_hash`` equals the hash on the
    card, and the scope and the version of the install row equal the card's.
 c. A version that is published while the card is open gives 409
    ``version_changed``. Nothing is written, and no second card shows.
@@ -168,6 +169,15 @@ def _card_value(card: dict[str, Any], lead: str) -> str:
     return line[len(lead):]
 
 
+def _db_name(t: Any, pid: str) -> str:
+    """The name of *pid* in ``apps``, read as the superuser."""
+    from sqlalchemy import text
+
+    with t.w.p.admin_engine.connect() as c:
+        return str(c.execute(text("SELECT name FROM apps WHERE id = CAST(:p AS uuid)"),
+                             {"p": pid}).scalar_one())
+
+
 def _mid_of(t: Any, pid: str) -> str:
     """The manifest id of *pid*, read as the superuser."""
     from sqlalchemy import text
@@ -193,6 +203,9 @@ def test_r8_a_group_install_carries_the_hash_and_the_version_of_the_card(tool) -
     assert (row["kind"], row["subject"], row["version"], row["by"]) == (
         "group", OPS, 1, OWEN)
     assert _card_value(card, "Scope: the group ") == f"«{OPS.removeprefix('group:')}»"
+    # Review P2: the name row is the name of the package in the database.
+    assert _card_value(card, "App: ") == f"«{_db_name(tool, pid)}»"
+    assert _card_value(card, "Package: ") == pid
     assert _card_value(card, "Version: install version ") == str(row["version"])
     [audit] = _audits(tool.w, pid)
     assert audit["detail"]["consent_hash"] == _card_value(card, "Terms hash: ")

@@ -2016,12 +2016,17 @@ timeout 580 uv run pytest -q -rs -p no:cacheprovider -p no:randomly tests/unit/t
   pack `studio-approvals`. The tool is not in `studio-more`. That pack
   follows `studio`, so the write goes live at the next release, and
   `studio` with `studio-more` is at its room limit of 23 tools.
-- **The card.** The tool reads `GET /studio/packages/{id}/install/consent`
-  first. The card shows the app, the scope, the version move, what the live
-  version adds, and each section of the terms. Each section has its label
-  from `installConsent.ts`. The card also shows the whole hash. A
-  section of rules and shapes shows a count for each part, as the screen
-  shows it. The card always shows, in every chat. Only Approve installs.
+- **The card.** The tool reads `GET /studio/packages/{id}` first, for the
+  name of the app. Then it reads `GET /studio/packages/{id}/install/consent`.
+  Both reads must name the same package and the same live version, or no card
+  shows. The card shows the name of the app, the package id, the scope and
+  the version move. It also shows what the live version adds, and each
+  section of the terms.
+  Each section has its label from `installConsent.ts`. The card also shows
+  the whole hash.
+- **More card rules.** A section of rules and shapes shows a count for each
+  part, as the screen shows it. A name with a character that no person sees
+  gets no card. The card always shows, in every chat. Only Approve installs.
 - **The POST.** It sends `scope`, `version` and `consent_hash`, all from that
   read. The route takes `org` and `group:<slug>` only. The tool checks that
   grammar before the read, so it sends nothing for a personal scope.
@@ -2034,7 +2039,7 @@ timeout 580 uv run pytest -q -rs -p no:cacheprovider -p no:randomly tests/unit/t
 | Item | Acceptance | Test |
 |---|---|---|
 | a | `DEBT_CEILING["studio"]` is 0, and `COVERED` names a tool for the POST row whose source sends it | `test_chat_parity.py::test_par9b_the_install_post_is_covered_by_its_chat_tool` |
-| b | The card rows come only from the read of this call. The POST carries that read's hash and version. The audit hash, and the scope and the version of the install row, equal the card's | `test_studio_install_tool_r8.py::test_r8_a_group_install_carries_the_hash_and_the_version_of_the_card` |
+| b | The card rows come only from the two reads of this call. The POST carries the hash and the version of the consent read. The audit hash, and the scope and the version of the install row, equal the card's. The name row equals the name of the package in the database | `test_studio_install_tool_r8.py::test_r8_a_group_install_carries_the_hash_and_the_version_of_the_card` |
 | c | A version published while the card is open gives 409, writes nothing, and shows no second card | `test_studio_install_tool_r8.py::test_r8_a_version_published_while_the_card_is_open_writes_nothing` |
 | d | An org scope with an unapproved version gives 202 pending and no install row | `test_studio_install_tool_r8.py::test_r8_an_org_install_with_no_approval_is_pending_and_installs_nothing` |
 | e | No `studio:publish`, a scope that is not org or a group, an unknown group, another owner and org B each get the route's refusal, no card, and no write | `test_studio_install_tool_r8.py::test_r8_a_refused_install_shows_no_card_and_writes_nothing` |

@@ -25,6 +25,9 @@ The checks here:
 5. Each answer of the route: 201, 200, 202 pending, 409 ``consent_changed``,
    409 ``version_changed``, and the refusals of the read. None shows a second
    card.
+5b. The name of the app comes from ``GET /studio/packages/{id}`` of the same
+   call (review P2). A hidden character in it, a failed read, and two reads
+   that disagree each show no card.
 6. Terms that hold characters that no person sees, and terms that do not
    fit, are refused with no card. A scope that holds the live version shows
    no card.
@@ -88,6 +91,9 @@ class _Gateway:
             "scope_subject": "org"}, "created": True})
         self.seen: list[tuple[str, str, Any]] = []
         self.fail_post = False
+        self.package: tuple[int, Any] = (200, {"package": {
+            "id": PID, "name": "Site visits", "live_version": 2, "status": "active"},
+            "objects": []})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
@@ -95,6 +101,8 @@ class _Gateway:
         self.seen.append((request.method, path, body))
         if request.method == "GET" and request.url.path.endswith("/install/consent"):
             return httpx.Response(self.read_status, json=self.read)
+        if request.method == "GET" and request.url.path == f"/studio/packages/{PID}":
+            return httpx.Response(self.package[0], json=self.package[1])
         if request.method == "POST" and request.url.path.endswith("/install"):
             if self.fail_post:
                 raise httpx.ConnectError("down")
@@ -105,7 +113,12 @@ class _Gateway:
         return [b for m, _, b in self.seen if m == "POST"]
 
     def gets(self) -> list[str]:
-        return [p for m, p, _ in self.seen if m == "GET"]
+        """The consent reads."""
+        return [p for m, p, _ in self.seen if m == "GET" and "/install/consent" in p]
+
+    def app_reads(self) -> list[str]:
+        """The package reads, for the name of the app."""
+        return [p for m, p, _ in self.seen if m == "GET" and p == f"/studio/packages/{PID}"]
 
 
 class _World:
@@ -245,7 +258,10 @@ async def test_one_card_always_shows_and_the_post_carries_the_read(
                                  "consent_hash": world.gw.read["consent_hash"]}]
     rows = _rows(world)
     assert rows[0] == st._INS_NOTE
-    assert f"App: package {PID}" in rows
+    assert rows[1:3] == ["App: «Site visits»", f"Package: {PID}"]
+    assert world.gw.app_reads() == [f"/studio/packages/{PID}"]
+    assert world.card.shown[0]["title"] == (
+        "Install the app «Site visits» for the whole organization?")
     assert "Scope: the whole organization" in rows
     assert "Version: install version 2" in rows
     assert f"Terms hash: {world.gw.read['consent_hash']}" in rows
@@ -270,7 +286,7 @@ async def test_a_move_shows_the_versions_and_what_the_live_version_adds(world: _
     assert "Version: move from version 1 to version 2" in rows
     assert "Adds: «Writes `note`: create, delete, update»" in rows
     assert "Runs as: «ann@par9b.test»" in rows
-    assert world.card.shown[0]["title"] == "Install the app for the group «ops»?"
+    assert world.card.shown[0]["title"] == "Install the app «Site visits» for the group «ops»?"
 
 
 @pytest.mark.parametrize("answer", [False, ask_tools.REVISED])
@@ -375,6 +391,37 @@ async def test_an_answer_of_another_shape_shows_no_card(world: _World, bad: dict
 def test_the_r8_twin_is_in_the_must_run_list() -> None:
     """The lists of the R8 guard live in ``tests/fences.json`` (CIV-33c-2)."""
     assert "tests/unit/test_studio_install_tool_r8.py" in r8_lists.must_run()
+
+
+# ── 5b. The name of the app comes from the package read of this call ──────
+
+
+@pytest.mark.parametrize("name", ["Site\u200bvisits", "Site visits\u2066", "\U000e0041pp"])
+async def test_a_name_with_hidden_characters_shows_no_card(world: _World, name: str) -> None:
+    """Review P2. The name row is the server's name, so a hidden character in
+    it refuses the card."""
+    world.gw.package[1]["package"]["name"] = name
+    out = await st.studio_install_package(PID, "org")
+    assert out["ok"] is False and _msg(out) == st._INS_HIDDEN, out
+    assert world.card.shown == [] and world.gw.posts() == []
+
+
+@pytest.mark.parametrize(("status", "body", "message"), [
+    (404, {"detail": "Not found"}, st._INS_NOT_FOUND),
+    (200, {"package": {"id": str(uuid.uuid4()), "name": "Other", "live_version": 2}},
+     st._INS_APP_UNREAD),
+    (200, {"package": {"id": PID, "name": "", "live_version": 2}}, st._INS_APP_UNREAD),
+    (200, {"package": {"id": PID, "name": 7, "live_version": 2}}, st._INS_APP_UNREAD),
+    (200, {"package": {"id": PID, "name": "Site visits", "live_version": 1}},
+     st._INS_READS_DIFFER),
+])
+async def test_a_package_read_that_fails_or_disagrees_shows_no_card(
+        world: _World, status: int, body: Any, message: str) -> None:
+    """Review P2. The two reads must name the same package and live version."""
+    world.gw.package = (status, body)
+    out = await st.studio_install_package(PID, "org")
+    assert out["ok"] is False and _msg(out) == message, out
+    assert world.card.shown == [] and world.gw.posts() == []
 
 
 # ── 6. Nothing to do, hidden characters, and no room ──────────────────────
