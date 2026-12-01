@@ -4864,6 +4864,7 @@ def _turn_persona(
     persona: str, loaded: Sequence[tuple[str, bool]], bullets: Mapping[str, str],
     via: Iterable[str], build_ctx: Mapping[str, Any], *, skills: Sequence[Any],
     builds: Sequence[PackBuild], read_only: bool, retired: frozenset[str] = frozenset(),
+    offered: Sequence[str] = (),
 ) -> str | None:
     """The persona of a pack turn, or None when the swap fails.
 
@@ -4874,7 +4875,9 @@ def _turn_persona(
 
     RSA-2: each owner of *retired* loses its delegation text too, and the
     other persona lines that name it (``agents.RETIRED_PERSONA_SWAPS``). A
-    swap that fails gives None, so the run keeps the shape of main."""
+    swap that fails gives None, so the run keeps the shape of main.
+    *offered* is ``plan.offered`` of the run: the rules of a retired owner
+    name a load only where the loader offers a pack of that owner."""
     from acb_skills import tool_packs
 
     if read_only:
@@ -4882,7 +4885,7 @@ def _turn_persona(
         return f"{persona.rstrip(chr(10))}\n\n{rules}\n" if rules else persona
     try:
         text = tool_packs.persona_for(persona, loaded, bullets, via, build_ctx, skills=skills,
-                                      retired=retired)
+                                      retired=retired, offered=offered)
     except RuntimeError as exc:
         _log.error("executor.packs_refused", reason="persona_swap", error=str(exc)[:200])
         return None
@@ -5233,7 +5236,8 @@ async def _apply_tool_packs(
     via = plan.via_loader
     persona = _turn_persona(
         str(opts.get("instructions") or ""), loaded, bullets, via, build_ctx,
-        skills=skills, builds=builds, read_only=read_only, retired=retired)
+        skills=skills, builds=builds, read_only=read_only, retired=retired,
+        offered=plan.offered)
     # RSA-2: the copy of ``delegate_to_agent`` with no retired name. A failed
     # swap takes the same exit as a failed persona swap.
     tool_swaps = _retired_tool_swaps(pool, retired) if persona is not None else None

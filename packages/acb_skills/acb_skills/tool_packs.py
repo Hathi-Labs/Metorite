@@ -2700,14 +2700,21 @@ def _swap_once(text: str, old: str, new: str, owner: str) -> str:
     so a text that holds *old* as written changes as before. Else each line
     of *old* matches with any run of spaces or tabs at its start, and each
     line of *new* takes the indent of the match in place of the indent of
-    *old*. Raises ``RuntimeError`` unless exactly one match exists."""
+    *old*. Raises ``RuntimeError`` unless exactly one match exists.
+
+    An *old* that starts with an indent is a whole line, so its first line
+    matches only at the start of a line of *text* (``(?m)^``). Text inside a
+    longer line never matches it (fix round 2)."""
+    whole_line = old[:1] in (" ", "\t")
     exact = text.count(old)
-    if exact == 1:
+    at = text.find(old)
+    if exact == 1 and (not whole_line or at == 0 or text[at - 1] == "\n"):
         return text.replace(old, new, 1)
     lines = old.split("\n")
     # A blank line matches any spaces, and the empty part after a last "\n"
     # matches nothing, so the indent of the next line of *text* stays.
-    pattern = re.compile("\n".join(
+    anchor = "(?m)^" if whole_line else ""
+    pattern = re.compile(anchor + "\n".join(
         "[ \t]*" + re.escape(line.lstrip(" \t")) if line.strip()
         else ("" if i == len(lines) - 1 else "[ \t]*")
         for i, line in enumerate(lines)))
@@ -4325,6 +4332,7 @@ def persona_for(
     ctx: Mapping[str, Any] | None = None,
     skills: Sequence[Any] = (),
     retired: Iterable[str] = (),
+    offered: Iterable[str] = (),
 ) -> str:
     """The persona of a run that holds the packs *loaded*, in load order.
 
@@ -4356,8 +4364,11 @@ def persona_for(
     the code packs, in the order of *skills* (``Choice.skills``).
 
     RSA-2: each owner of *retired* loses its delegation text as a via owner
-    does, also with no pack loaded. The rules of its packs keep the line that
-    says no such agent exists (:func:`_rules_block`).
+    does, also with no pack loaded. The rules of its packs give the
+    :attr:`Pack.loader_route` line only where *offered* (the packs that
+    ``load_skill_tools`` offers in this run) names a pack of that owner that
+    the run does not hold. Else they keep the line that says no such agent
+    exists (:func:`_rules_block`).
     """
     text = str(persona)
     held_slugs = {slug for slug, _held in loaded}
@@ -4391,7 +4402,8 @@ def persona_for(
                         f"orchestrator persona has no single delegation text of {found.owner!r}")
                 text = text.replace(old, "", 1)
             swapped.add(found.owner)
-        blocks.append(_rules_block(found, held, held_slugs, via, ctx, retired=gone))
+        blocks.append(_rules_block(found, held, held_slugs, via, ctx, retired=gone,
+                                   offered=offered))
     blocks.extend(str(getattr(s, "rules", "")).rstrip("\n") for s in skills
                   if str(getattr(s, "rules", "")).strip())
     if not blocks:
@@ -4402,6 +4414,7 @@ def persona_for(
 def _rules_block(
     found: Pack, held: bool, held_slugs: Iterable[str], via_loader: Iterable[str] = (),
     ctx: Mapping[str, Any] | None = None, *, retired: Iterable[str] = (),
+    offered: Iterable[str] = (),
 ) -> str:
     """The rules of pack *found* in a run that holds the packs *held_slugs*.
 
@@ -4415,20 +4428,23 @@ def _rules_block(
     exactly once.
 
     RSA-2: the rules of a pack of an owner in *retired* never route work to
-    the owner. While the run does not hold each pack of that owner, the
-    :attr:`Pack.loader_route` line takes the place of the line that says no
-    such agent exists, as for a via owner. Else that line stays, and it is
-    true. Each other line that sends work to the owner takes its swap of
+    the owner. The :attr:`Pack.loader_route` line takes the place of the line
+    that says no such agent exists only when *offered* (the packs that
+    ``load_skill_tools`` offers in this run) names a pack of that owner that
+    the run does not hold. Else that line stays, and it is true. So the rules
+    never send the model to a load that the run does not offer (fix round 2).
+    Each other line that sends work to the owner takes its swap of
     :data:`RETIRED_RULES_SWAPS`."""
     block = found.rules.rstrip("\n")
     if found.owner in set(retired):
         block = swap_retired_text(block, (found.owner,),
                                   {found.owner: RETIRED_RULES_SWAPS.get(found.slug, ())})
-        # Fix round 1, P2: while the run does not hold each pack of the owner,
-        # the loader route takes the place of the line, as for a via owner. It
-        # names no agent. A load that cannot fit answers LOAD_RETIRED_PLAIN.
-        if (found.handoff_swap and found.loader_route
-                and not set(owner_packs(found.owner)) <= set(held_slugs)):
+        # Fix rounds 1 and 2: the loader route takes the place of the line only
+        # when the loader offers a pack of the owner that the run does not
+        # hold. It names no agent. A load that cannot fit answers
+        # LOAD_RETIRED_PLAIN.
+        rest = set(owner_packs(found.owner)) - set(held_slugs)
+        if found.handoff_swap and found.loader_route and rest & set(offered):
             line = found.handoff_swap[0]
             if block.count(line) != 1:
                 raise RuntimeError(f"pack {found.slug!r} rules have no single {line[:40]!r}")
@@ -5433,7 +5449,7 @@ class LoadSkillTools(FunctionMiddleware):
         before = tuple(s for s in run.holds() if s not in leaving)
         try:
             rules = _rules_block(found, held, (*before, slug), run.via_loader, ctx,
-                                 retired=run.retired)
+                                 retired=run.retired, offered=self.offered)
         except Exception as exc:  # RuntimeError: nothing loads
             _log.warning("tool_packs.load_refused", pack=slug, reason="rules",
                          error=type(exc).__name__)
@@ -5980,11 +5996,15 @@ class FindTools(FunctionMiddleware):
 
     def _rules_text(self, found: Pack, held: bool, run: PackRun, ctx: Mapping[str, Any]) -> str:
         """The rules text of *found* for this answer, or "" when this run gave
-        it already. Raises ``RuntimeError`` as :func:`_rules_block` does."""
+        it already. Raises ``RuntimeError`` as :func:`_rules_block` does.
+
+        RSA-2 fix round 2: the finder does not know the offer of the loader,
+        so it passes none. The rules of a retired owner then keep the line
+        that says no such agent exists, and never name a load."""
         given = self.ruled.get(found.slug)
         if given is None:
             return _rules_block(found, held, run.holds(), run.via_loader, ctx,
-                                retired=run.retired)
+                                retired=run.retired, offered=())
         if held and not given:
             return _hold_note(found.owner, ctx)
         return ""

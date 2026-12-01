@@ -5,8 +5,10 @@ With ``SPECIALISTS_RETIRED_ORGS`` naming the bound tenant, a pack-turn run of
 the orchestrator holds no tool, persona line, registry entry or docstring
 name of a retired owner (``tool_packs.RETIRED_OWNERS``). A failed or refused
 load answers ``tool_packs.LOAD_RETIRED_PLAIN``. With the flag empty, each
-surface stays byte for byte as on main. Each case names, in its docstring,
-the mutation that turns it red (R7).
+surface stays as on main: the system text and the names and schemas of the
+tools byte for byte, and each tool description through ``inspect.cleandoc``
+(the note on the golden below). Each case names, in its docstring, the
+mutation that turns it red (R7).
 
 The golden file ``tests/unit/golden/specialists_retired_off.json`` came from
 the code of main with no RSA-2 change (its ``base``). It holds, for the three
@@ -823,24 +825,113 @@ async def test_made_room_drops_the_hand_off_suffix(store, monkeypatch) -> None:
 
 
 def test_the_rules_keep_the_load_route_of_a_retired_owner() -> None:
-    """Fix round 1 (P2). With ``email`` held and ``email-setup`` not held, the
-    rules of a retired owner send the setup work to ``load_skill_tools``, as
-    for a via owner, and name no agent. With every pack held, the line that
-    says no agent exists stays. Mutation: skip the loader route for a
-    retired owner -> red."""
+    """Fix rounds 1 (P2) and 2 (P1). With ``email`` held, ``email-setup`` not
+    held and the loader offering ``email-setup``, the rules of a retired owner
+    send the setup work to ``load_skill_tools`` and name no agent. With no
+    offer of that pack, and with every pack held, the line that says no agent
+    exists stays. Mutation: skip the loader route for a retired owner, or
+    give it with no offer -> red."""
     found = tp.PACKS["email"]
-    block = tp._rules_block(found, False, ("email",), retired=(EA,))
+    block = tp._rules_block(found, False, ("email",), retired=(EA,), offered=("email-setup",))
     assert tp._EMAIL_SETUP_LOAD_LINE in block and tp._EMAIL_NO_AGENT_LINE not in block
     assert not _NAMED.search(block) and "call_agent" not in block
-    whole = tp._rules_block(found, False, ("email", "email-setup"), retired=(EA,))
+    for offer in ((), ("projects",)):
+        none = tp._rules_block(found, False, ("email",), retired=(EA,), offered=offer)
+        assert tp._EMAIL_NO_AGENT_LINE in none and tp._EMAIL_SETUP_LOAD_LINE not in none
+    whole = tp._rules_block(found, False, ("email", "email-setup"), retired=(EA,),
+                            offered=("email-setup",))
     assert tp._EMAIL_NO_AGENT_LINE in whole and tp._EMAIL_SETUP_LOAD_LINE not in whole
-    core = tp._rules_block(tp.PACKS["projects"], False, ("projects",), retired=(PA,))
+    core = tp._rules_block(tp.PACKS["projects"], False, ("projects",), retired=(PA,),
+                           offered=("projects-waiting",))
     assert tp._PROJECTS_LOAD_LINE in core and not _NAMED.search(core)
+    alone = tp._rules_block(tp.PACKS["projects"], False, ("projects",), retired=(PA,),
+                            offered=("email-setup",))
+    assert tp._PROJECTS_LOAD_LINE not in alone and tp._PROJECTS_NO_AGENT_LINE in alone
     bullet = "- hand mail to the agent\n"
     persona = tp.persona_for("BASE PERSONA\n" + bullet, [("email", False)], {EA: bullet},
-                             retired=(EA,))
+                             retired=(EA,), offered=("email-setup",))
     assert tp._EMAIL_SETUP_LOAD_LINE in persona and not _NAMED.search(persona)
     assert "hand mail to the agent" not in persona
+
+
+def _loader_offer(agent: Any) -> tuple[str, ...]:
+    """The packs that the ``load_skill_tools`` of the run offers, or ()."""
+    found = [p for p in getattr(agent, "context_providers", None) or []
+             if isinstance(p, tp.LoadSkillToolsProvider)]
+    return tuple(found[0].loader.offered) if found else ()
+
+
+async def test_the_apply_names_a_load_only_where_the_loader_offers_it(
+    store, monkeypatch,
+) -> None:
+    """Fix round 2 (P1), at the level of ``_apply_tool_packs``. A turn that
+    loads ``email``:
+
+    - with ``email-setup`` turned off by an admin, the persona keeps
+      ``_EMAIL_NO_AGENT_LINE`` and names no load, while the context names the
+      off pack (B4);
+    - with ``email-setup`` offered, the persona holds the load line.
+
+    Mutation: give the loader route with no offer -> the off case names a
+    load of a pack that is off -> red."""
+    _flag(monkeypatch, ORG)
+    both = frozenset({"email", "email-setup"})
+    monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _n: frozenset({"email-setup"}))
+    agents = _agents()
+    applied = await _apply(agents, "check my inbox", allowed=both)
+    assert applied is not None and applied.record.slugs == ("email",), applied
+    assert "email-setup" not in _loader_offer(agents[0])
+    persona = agents[0].default_options["instructions"]
+    assert tp._EMAIL_NO_AGENT_LINE in persona and tp._EMAIL_SETUP_LOAD_LINE not in persona
+    assert not _NAMED.search(persona)
+    with _in_run(applied):
+        assert ex._pack_left_block("orchestrator") == tp.RETIRED_OFF.format(label="Email setup")
+    monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _n: frozenset())
+    agents = _agents()
+    applied = await _apply(agents, "check my inbox", allowed=both)
+    assert applied is not None and applied.record.slugs == ("email",), applied
+    assert "email-setup" in _loader_offer(agents[0]), "non-vacuity: the loader offers it"
+    persona = agents[0].default_options["instructions"]
+    assert tp._EMAIL_SETUP_LOAD_LINE in persona and not _NAMED.search(persona)
+
+
+async def test_a_projects_run_at_the_pack_cap_keeps_the_no_agent_line(
+    store, monkeypatch,
+) -> None:
+    """Fix round 2 (P1). Three Projects packs fill the pack cap, and with
+    ``HELD_CARD_WRITES_ORGS`` off no pack is spare, so the loader offers no
+    Projects pack. The rules keep the line that says no Projects agent
+    exists, and name no load. Mutation: give the loader route with no offer
+    -> red."""
+    _flag(monkeypatch, ORG)
+    monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "", raising=False)
+    words = "show my tasks in the next cycle and ask him about the task"
+    agents = _agents()
+    applied = await _apply(agents, words, allowed=frozenset(tp.owner_packs(PA)))
+    assert applied is not None and len(applied.record.slugs) == tp.MAX_PACKS, applied
+    assert not set(_loader_offer(agents[0])) & set(tp.owner_packs(PA))
+    persona = agents[0].default_options["instructions"]
+    assert tp._PROJECTS_NO_AGENT_LINE in persona
+    assert "Call load_skill_tools with the pack that you need" not in persona
+    assert not _NAMED.search(persona)
+
+
+async def test_a_load_answer_names_a_load_only_where_its_loader_offers_it(
+    store, monkeypatch,
+) -> None:
+    """Fix round 2 (P1). The answer of a load of ``email`` gives the rules of
+    the pack. With the loader offering ``email-setup`` too, they name its
+    load. With an offer of ``email`` alone, they keep the no-agent line.
+    Mutation: pass no offer from ``_admit_pack`` -> red."""
+    LS._stub_email(monkeypatch)
+    for offer, route in ((("email", "email-setup"), True), (("email",), False)):
+        loader = LS._loader(_record(retired=(EA,)), offered=offer)
+        with LS._in_run(loader):
+            answer, _ = await LS._call(loader, "email", LS._dummies(20))
+        assert answer.startswith("Loaded the Email tools"), answer
+        assert (tp._EMAIL_SETUP_LOAD_LINE in answer) is route, (offer, answer)
+        assert (tp._EMAIL_NO_AGENT_LINE in answer) is not route
+        assert not _NAMED.search(answer)
 
 
 def test_the_rules_of_a_retired_owner_name_no_agent() -> None:
@@ -999,8 +1090,10 @@ def test_the_delegate_swap_holds_for_each_indent(shape: str) -> None:
 
 def test_a_swap_still_refuses_a_text_that_moved() -> None:
     """The indent-free match still needs the words of each line, once. A
-    moved or a doubled line raises, so the apply keeps the shape of main.
-    Mutation: return the text when no match exists -> red."""
+    moved or a doubled line raises, so the apply keeps the shape of main. An
+    old text that starts with an indent matches only at the start of a line.
+    Mutation: return the text when no match exists, or drop the ``(?m)^``
+    anchor -> red."""
     old = "    - one line\n      two line\n"
     assert tp.swap_retired_text("x\n- one line\n  two line\ny", (PA,), {PA: ((old, ""),)}) \
         == "x\ny"
@@ -1009,6 +1102,11 @@ def test_a_swap_still_refuses_a_text_that_moved() -> None:
     with pytest.raises(RuntimeError):
         tp.swap_retired_text("- one line\n two line\n- one line\n two line\n", (PA,),
                              {PA: ((old, ""),)})
+    # Fix round 2: a whole line never matches inside a longer line, also as
+    # an exact text.
+    for joined in ("x - one line\n  two line\ny", "x" + old + "y"):
+        with pytest.raises(RuntimeError):
+            tp.swap_retired_text(joined, (PA,), {PA: ((old, ""),)})
 
 
 @pytest.mark.parametrize("retired", [(), (EA, PA)], ids=["main", "retired"])
