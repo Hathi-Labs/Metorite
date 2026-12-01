@@ -190,6 +190,7 @@
     "revert_activity",
     "set_report_schedule",
     "set_status_set",
+    "set_project_github_repo",
     "unarchive_project",
     "list_reminders",
     "set_reminder",

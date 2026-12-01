@@ -184,7 +184,7 @@ import {
 import { epicOptions, filterByEpic } from "./lib/epicFilter";
 import { TaskPanel } from "./components/TaskPanel";
 import type { TaskWhere } from "@/components/TaskPanelHeader";
-import { ShortcutsSheet } from "./components/ShortcutsSheet";
+import { SequenceIntro, ShortcutsSheet } from "@/components/ShortcutsSheet";
 import { TriageRail } from "./components/TriageRail";
 import { AssistantRail } from "./components/AssistantRail";
 import SidePanelEditor from "@/components/SidePanelEditor";
@@ -233,6 +233,7 @@ import {
   availableCommands,
   isSequenceKey,
   isTypingTarget,
+  shortcutSections,
   stepSequence,
 } from "./lib/commands";
 import {
@@ -6328,9 +6329,13 @@ function ProjectsWorkspace() {
 
       {/* WS-27ab — `?`, and the palette's own Keyboard-shortcuts command. The
           sheet is PRINTED from the registry, so it cannot advertise a key the
-          keyboard does not honour. */}
+          keyboard does not honour. The sheet is the shared one (CRM-X9). */}
       {showingShortcuts ? (
-        <ShortcutsSheet onClose={() => setShowingShortcuts(false)} />
+        <ShortcutsSheet
+          sections={shortcutSections()}
+          intro={<SequenceIntro example="g p" />}
+          onClose={() => setShowingShortcuts(false)}
+        />
       ) : null}
 
       {managingTags ? (
