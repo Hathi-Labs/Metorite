@@ -1397,7 +1397,7 @@ A field that the OS cannot give is sent as null, and the server accepts null for
 
 The record and the read:
 
-- The migration is 567, booked on the box ledger. The branch took 551, then 558, then 561, and other merges took each number first (R1).
+- The migration is 572, booked on the box ledger. The branch took 551, then 558, then 561, then 567, and other merges took each number first (R1).
 - The three percent columns are `NUMERIC(5, 2)`, not `REAL`. A `REAL` column reads 12.3 back as 12.300000190734863. `load_1m` is `NUMERIC` too.
 - `host_label` and `reporter_version` hold 1 or more characters. An empty label cannot match a run, because `agent_host` holds 1 to 60 characters.
 - The label and the version refuse a format character (Unicode Cf) and a control character (Cc). A bidi override such as U+202E, or a zero-width character, could make one label look like another on the map. `agent_oauth.box_text_refused` holds the rule for the route and the edge run. The edge schema pattern holds the part of the rule in the Basic Multilingual Plane. The CHECK `agent_box_health_labels` holds the whole rule too, NUL aside, which a text value cannot hold. Each source file writes these characters as escapes, never raw, so no bidi character hides in the code (Trojan Source).
@@ -1527,7 +1527,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 #### 3.12.20 A machine that ran out of Claude capacity (LIMIT-1, task 4680, 2026-12-01)
 
-**Status: LIMIT-1b BUILT AND DARK (2026-12-01, migration 571), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1a and LIMIT-1c wait for their merge or build.** MCAP-1 (PR 3192, task 4489) is not merged at this date, and LIMIT-1b starts on it. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
+**Status: LIMIT-1b BUILT AND DARK (2026-12-01, migration 573), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1a and LIMIT-1c wait for their merge or build.** MCAP-1 (PR 3192, task 4489) is not merged at this date, and LIMIT-1b starts on it. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
 
 **The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
 
@@ -1585,7 +1585,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 **LIMIT-1b as built (task 4703, 2026-12-01).** The build adds these points to the text above.
 
-- The migration is 571. Its CHECK `agent_box_health_limits` holds an array of at most 2 items and an object.
+- The migration is 573, booked on the box ledger after MCAP-1 took 572. Its CHECK `agent_box_health_limits` holds an array of at most 2 items and an object.
 - `agent_oauth.limit_alerts_allowed` is the one reader of the flag. Only the gateway reads it.
 - The wire fields for LIMIT-1c:
   - A run of the runs wire reads `paused_limit`: `usage_limit`, `credits_out` or null. The key is there only while the flag holds the org.
