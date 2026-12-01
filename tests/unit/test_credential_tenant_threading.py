@@ -214,7 +214,10 @@ BLOB_LINES_CEILING = 10
 #: **11** untenanted tenant-scoped store calls and **10** untenanted blob
 #: calls. Round 1 banked 11 → 9 and 10 → 1; round 2 banks 9 → 4 (the five
 #: ``routes/integrations.py`` sites), leaving exactly the H4 remainder below.
-UNTENANTED_KEY_STORE_BASELINE = 4
+#: Task 4382 (H-43b) banks 4 → 0: it removed the first-boot seed, which held
+#: all four (``get_all`` and ``put`` in the gateway lifespan and in
+#: ``client._ensure_keys_loaded``). No site was threaded with a guessed tenant.
+UNTENANTED_KEY_STORE_BASELINE = 0
 UNTENANTED_BLOB_BASELINE = 1
 
 #: Files converted to ZERO untenanted sites, pinned parametrically — the
@@ -236,6 +239,12 @@ CONVERTED_FILES: tuple[str, ...] = (
     # app-wide `require_authenticated` — the module's only `PUBLIC_ROUTES`
     # entry is the OAuth callback, which touches none of them.
     "apps/services/gateway/gateway/routes/integrations.py",
+    # Task 4382 (H-43b): the first-boot env seed is gone from the lifespan, so
+    # the file holds no untenanted key_store call. It still calls
+    # `configure_integrations`, which the walker does not count. `client.py`
+    # lost its seed too, but it keeps one H4 blob site (`_init_tier_models`),
+    # so the zero baseline above pins its key_store half.
+    "apps/services/gateway/gateway/main.py",
 )
 
 #: Sites that STAY untenanted, as file → exact remaining count, each a decision
@@ -244,21 +253,12 @@ CONVERTED_FILES: tuple[str, ...] = (
 #: somebody threaded a guessed tenant through a path that has none, which is
 #: the R5/R11 violation this class of marker exists to prevent. Every site
 #: carries a matching ``H4:`` comment in place.
-H4_KEY_STORE_SITES: dict[str, int] = {
-    "apps/services/gateway/gateway/main.py":
-        # lifespan startup: no request, no session, no bound tenant. The two
-        # calls are the first-boot env seed (`get_all`, `put`). Since task 625
-        # (D58.2) no provider key goes into a process global here.
-        2,
-    "packages/acb_llm/acb_llm/client.py":
-        # `_ensure_keys_loaded` — the first-boot env seed, once per process.
-        # Its caller on the live path (`/v1/chat/completions`) is
-        # authenticated by the deployment-wide LITELLM_MASTER_KEY and binds no
-        # tenant. Since task 625 each call takes its key per call
-        # (`call_credentials`). A tenant-scoped key for that door is owner
-        # gate (f), task 569.
-        2,
-}
+#: Empty since task 4382 (H-43b). The four sites were the first-boot env
+#: seed, two in the gateway lifespan and two in ``client._ensure_keys_loaded``.
+#: The task removed the seed, so no untenanted key_store call is left that the
+#: walker can see. Do not add a site here to make a new call pass. Pass
+#: ``organization_id`` from the bound tenant instead.
+H4_KEY_STORE_SITES: dict[str, int] = {}
 
 H4_BLOB_SITES: dict[str, int] = {
     "packages/acb_llm/acb_llm/client.py":
@@ -381,22 +381,22 @@ def test_converted_files_stay_converted(relative_path: str):
     )
 
 
-@pytest.mark.parametrize(
-    ("relative_path", "expected"), sorted(H4_KEY_STORE_SITES.items())
-)
-def test_h4_key_store_sites_hold_their_exact_count(relative_path: str, expected: int):
+def test_h4_key_store_sites_hold_their_exact_count():
     """Exact, in both directions — the H2 exempt-site discipline.
 
     Growing means a new unthreadable site appeared without an argument.
     *Shrinking* means somebody threaded a tenant through a path that has none,
     which is the guess R5 forbids and is worse than the leftover: it would look
     converted while resolving to whatever happened to be in context.
+
+    One test over the whole table, not one per entry: the table is empty since
+    task 4382, and an empty parametrize would SKIP, not pass.
     """
     key_store, _ = untenanted_sites()
-    found = key_store.get(relative_path, [])
-    assert len(found) == expected, (
-        f"{relative_path}: {len(found)} untenanted key_store calls, pinned at "
-        f"{expected}. Sites: {found}"
+    measured = {path: len(key_store.get(path, [])) for path in H4_KEY_STORE_SITES}
+    assert measured == H4_KEY_STORE_SITES, (
+        f"untenanted key_store calls {measured}, pinned at "
+        f"{H4_KEY_STORE_SITES}. Sites: {key_store}"
     )
 
 
@@ -446,6 +446,10 @@ def test_every_remaining_untenanted_site_is_an_owner_gated_one():
     🆕 **Task 625 (D58.2) removed ``configure_litellm`` and its ``get_all``.**
     The remainder below is now the two calls in ``configure_integrations``.
     ``provider_key`` calls ``self.get`` with the caller's ``organization_id``.
+
+    🆕 **Task 4382 (H-43b) removed the first-boot seed.** The walker-visible
+    key_store remainder is now empty: the lifespan and the latch call no
+    tenant-scoped method. The import-time tier map (a blob site) remains.
 
     ⚠️ **Known remainder this test does NOT count: three untenanted calls
     inside ``packages/acb_llm/acb_llm/key_store.py`` itself**, verified against

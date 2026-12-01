@@ -459,11 +459,11 @@ def test_the_projects_words_leave_out_the_bare_words() -> None:
 
 
 def test_no_projects_word_matches_an_email_or_crm_turn() -> None:
-    """The 18 member turns of the OA-5 email measure and the OA-8a CRM turns
+    """The 19 member turns of the OA-5 email measure (EMR-1 added one) and the OA-8a CRM turns
     load no Projects pack. Mutation: a word that those turns use ("invoice"
     or "pipeline") joins a list -> red."""
     turns = [t.words for s in SCENARIOS for t in s.turns]
-    assert len(turns) == 18, "non-vacuity: the 18 turns of OA-5"
+    assert len(turns) == 19, "non-vacuity: the 19 turns of OA-5"
     for words in [*turns, *CRM_TURNS]:
         for slug in SLUGS:
             assert tp.matched_layer(slug, words) is None, (slug, words)
