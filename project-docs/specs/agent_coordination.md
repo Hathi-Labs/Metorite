@@ -45,7 +45,7 @@
 
 **AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
 
-**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-3 (task 4490) is built, dark behind `AGENT_BOX_HEALTH_ORGS`. The rest is not built.**
+**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 572, the capacity fields and the reporter. MCAP-3 (task 4490) is built, dark behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2, MCAP-4 and MCAP-5 are not built.**
 
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
@@ -1327,7 +1327,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
-**Status: PLANNED, 2026-11-30. MCAP-3 is BUILT (dark, client only).** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-2, MCAP-4 and MCAP-5 wait for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
 
 **The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
 
@@ -1353,7 +1353,7 @@ He then asked to plan the build, and to put all tasks on Metorite. The answer to
 
 **MCAP-1: the capacity fields and the reporter (task 4489, HIGH).**
 
-**Files.** The migration, `box_health.py`, `agent_oauth.py`, `capacity_advice.py` (the `Machine` input) and `apps/services/agent_edge/agent_edge/tools.py`. The edge file holds the input schema of `report_box_health` and `_MACHINE_SCHEMA` with `machine()`. Those pin their keys, so a new field drops without a change there.
+**Files.** The migration, `box_health.py`, `agent_oauth.py` and `apps/services/agent_edge/agent_edge/tools.py`, plus the reporter and its install helpers. `capacity_advice.py` does not change in MCAP-1. MCAP-4 owns it, and MCAP-4 gives its `Machine` input the new fields. The edge file holds the input schema of `report_box_health` and `_MACHINE_SCHEMA` with `machine()`. Those pin their keys, so a new field drops without a change there.
 
 One expand-only migration (R6) adds nullable columns to `agent_box_health`. The CHECKs on the live table use `NOT VALID` and then `VALIDATE`, or a guarded add. The builder takes the migration number at build time, and the merge check re-checks it (R1). This spec picks no number. The columns and their bounds:
 
@@ -1367,10 +1367,12 @@ One expand-only migration (R6) adds nullable columns to `agent_box_health`. The 
 | `disk_total_mb` | int, 0 to `BOX_MB_MAX` | Total disk of the main volume |
 | `disk_busy_pct` | real, 0 to 100 | The busiest disk over 1 minute, best effort |
 | `os` | closed list: `linux`, `windows`, `macos` | The operating system |
-| `host_label` | text, at most 60 characters, no control character | The display label of the machine |
-| `reporter_version` | text, at most 20 characters, no control character | The version of the script |
+| `host_label` | text, at most 60 characters, no control character and no format character | The display label of the machine |
+| `reporter_version` | text, at most 20 characters, no control character and no format character | The version of the script |
 
-`report_box_health` accepts the new fields with these bounds. The old fields and their bounds do not change. `GET /agent-machines` and `list_agent_machines` return the new fields. The read contract also holds two optional fields, `room_for` (int or null) and `room_limit` (one of `ram`, `cpu`, `disk`, `quota`, `offline` or `not_reported`). They are absent until MCAP-4 fills them, and MCAP-1 freezes the contract with them in the edge schema. The `account_note` stays out of the read, as SW-77b says.
+`report_box_health` accepts the new fields with these bounds. The old fields and their bounds do not change. `GET /agent-machines` and `list_agent_machines` return the new fields.
+
+MCAP-4 adds two optional fields to the read contract: `room_for` (int or null) and `room_limit` (one of `ram`, `cpu`, `disk`, `quota`, `offline` or `not_reported`). MCAP-4 adds them to the gateway read AND to the edge schema (`_MACHINE_SCHEMA` and `machine()`), because the edge pins its keys. Until MCAP-4 lands, the read does not hold them. The `account_note` stays out of the read, as SW-77b says.
 
 A field that the OS cannot give is sent as null, and the server accepts null for each new field. The pydantic model, the closed lists and the control-character rule live in `box_health.py` and `agent_oauth.py`, as the bounds of SW-77a do.
 
@@ -1388,6 +1390,40 @@ A field that the OS cannot give is sent as null, and the server accepts null for
 - **The label.** `host_label` comes from `MACHINE_LABEL` in the env file. If it is absent, the reporter uses the system host name only when that name holds no `\`, `/` or `@`. Otherwise it uses the closed OS word (`linux`, `windows` or `macos`). The match of rule 4 reads it.
 - **The one-channel rule.** The reporter and its helpers never name `agent_box_health`. The fence `test_one_channel_writes_the_machine_record` scans `scripts/` too, and the MCAP-1 PR adds the new migration to its allowed set, which the test finds by content.
 - **The hostile fixture.** A test of `collect()` gets a hostile process list and a path. It proves that only numbers and closed words come out.
+
+**MCAP-1 as built (task 4489, 2026-11-30, fix round the same day).** The build differs from the text above, or adds to it, in these points.
+
+The record and the read:
+
+- The migration is 567, booked on the box ledger. The branch took 551, then 558, then 561, and other merges took each number first (R1).
+- The three percent columns are `NUMERIC(5, 2)`, not `REAL`. A `REAL` column reads 12.3 back as 12.300000190734863. `load_1m` is `NUMERIC` too.
+- `host_label` and `reporter_version` hold 1 or more characters. An empty label cannot match a run, because `agent_host` holds 1 to 60 characters.
+- The label and the version refuse a format character (Unicode Cf) and a control character (Cc). A bidi override such as U+202E, or a zero-width character, could make one label look like another on the map. `agent_oauth.box_text_refused` holds the rule for the route and the edge run. The edge schema pattern holds the part of the rule in the Basic Multilingual Plane. The CHECK `agent_box_health_labels` holds the whole rule too, NUL aside, which a text value cannot hold. Each source file writes these characters as escapes, never raw, so no bidi character hides in the code (Trojan Source).
+- MCAP-1 adds no `room_for` and no `room_limit`. MCAP-4 adds them to the gateway read and to the edge schema.
+- `capacity_advice.py` does not change. MCAP-4 owns it.
+
+The reporter:
+
+- It tries at most once in each minute of the clock, also after a failure. A gap of 60 seconds would skip a report when the timer starts a little early.
+- `sessions` counts the processes named `claude` or `claude.exe`. The Claude desktop app does not count: a process under its install folder, a macOS process named `Claude` and an Electron child stay out. An Electron child has an argument that starts with `--type=`. The same text inside a prompt does not make a session a child. The names, paths and command lines stay on the machine. With no process list, `sessions` is null, never zero (rule 3).
+- Without `psutil`, Windows and macOS send no memory, no CPU use and no sessions. One WARNING line then names the install command. Linux reads `/proc` and needs no `psutil`.
+- It adds `--dry-run` (`-n`), which prints the report and sends nothing. It adds `--log-file`, for the Windows task, because `pyw.exe` has no console.
+- The URL must be `https`, or `http` to `localhost`, `127.0.0.1` or `::1`. A local URL uses no proxy, so an `http_proxy` never reads the bearer. An `https` URL keeps the proxy of the system, which sees only a TLS tunnel.
+- It refuses each redirect, and it keeps the TLS checks of the default context.
+- The reporter redacts an error answer of the server first, and then cuts it to 200 characters. So a token that crosses the cut leaves no piece.
+- A watchdog ends the whole run after 45 seconds, DNS included.
+- It reads the env file as UTF-8, with or without a BOM. A UTF-16 file gets the line "Save machine-health.env as UTF-8."
+- The state file has mode 600 in a folder of mode 700. It goes in with a unique temp name and an atomic replace.
+- The Windows ACL check refuses an ACL that names SYSTEM or the administrators. MCAP-5 runs `icacls "%APPDATA%\Metorite" /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:(OI)(CI)F"` before it writes the env file.
+
+The install helpers:
+
+- They are static files, so they cannot prompt. Each header holds the step that sets `MACHINE_LABEL`, and MCAP-5 does the step.
+- The headers of the Windows task and the launchd plist install `psutil`. They then run the dry run once and check that `mem_total_mb`, `cpu_pct` and `sessions` show. An XML comment cannot hold two hyphens in a row, so those steps use `PIP_USER=1` and `-n`.
+- The Windows task has a time trigger that repeats each minute, and it is not hidden. Its principal holds the placeholder `METORITE_CURRENT_USER`, and the register step replaces it with the domain and the name of the user. The task passes `--log-file`.
+- The systemd unit sets `UMask=0077`. Its header makes the env file under `umask 077`, never with a write and then a chmod.
+- The launchd plist passes `--log-file "$HOME/Library/Logs/Metorite/machine-health.log"`, so the script cuts its log at 1 MB. The agent sends stdout and stderr to `machine-health-crash.log`, which only a crash fills. A plist value cannot use a tilde, so the install step replaces the placeholder `METORITE_HOME`.
+- The launchd agent runs `/usr/bin/python3`. The install step, the dry-run step and the WARNING text of the reporter name that same Python. A `python3` first on PATH (python.org, Homebrew, pyenv or uv) is another Python, and psutil would go into it.
 
 **MCAP-2: the hover card on the host chip (task 4398, AMR-20b).**
 
@@ -1469,7 +1505,7 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 | MCAP-5 | 4492 | LOW | OWNER-GATE | M4 | 4493 | MCAP-1 | One row for each machine on production, and "offline" after 3 minutes | The evidence in a task comment |
 | Demo | 4493 | LOW | AGENT-SAFE | M4 | 4493 | MCAP-2, MCAP-3, MCAP-4, MCAP-5 | The demo above | The owner |
 
-MCAP-3 builds on the frozen read contract, and MCAP-4 later fills `room_for` and `room_limit`. MCAP-3 and MCAP-2 never run in two lanes at once, because they share `AgentLenses.tsx`, `AgentDetails.tsx`, `AgentSessionCard.tsx` and `agentTree.ts`. MCAP-3 goes first. MCAP-4 lands after MCAP-1, because both touch `capacity_advice.py` and its test.
+MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` and `room_limit` to the gateway read and to the edge schema. MCAP-3 and MCAP-2 never run in two lanes at once, because they share `AgentLenses.tsx`, `AgentDetails.tsx`, `AgentSessionCard.tsx` and `agentTree.ts`. MCAP-3 goes first. MCAP-4 lands after MCAP-1, because it reads the capacity fields of MCAP-1 and adds two keys to the same read.
 
 **Fences.**
 
