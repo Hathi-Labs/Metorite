@@ -269,7 +269,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
     views: detail.views, pages: detail.pages, actions: detail.actions, objects: detail.objects,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
   // REL-R3. A relation field of a form picks its record from these objects, through the door.
-  const targets = useMemo(() => relationTargets(detail.objects), [detail.objects]);
+  const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   const built = useMemo(() => buildPage(manifest, pageParam), [manifest, pageParam]);
   const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page);

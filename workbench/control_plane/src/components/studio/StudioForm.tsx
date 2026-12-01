@@ -213,6 +213,10 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
     const warnId = `${id}-unlink`;
     return (
       <div className="space-y-1.5">
+        {/* Above the box, so the open list of the picker never covers it. */}
+        {unlinks ? (
+          <p id={warnId} className={`text-xs ${accentForHue("amber").text}`}>{UNLINK_WARNING}</p>
+        ) : null}
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {ids.length > 0 ? (
             <>
@@ -240,9 +244,6 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
             </>
           )}
         </div>
-        {unlinks ? (
-          <p id={warnId} className={`text-xs ${accentForHue("amber").text}`}>{UNLINK_WARNING}</p>
-        ) : null}
       </div>
     );
   }

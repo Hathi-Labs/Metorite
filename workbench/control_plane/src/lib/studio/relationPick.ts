@@ -17,7 +17,7 @@ import { LINKED_RECORD } from "./blocks";
 import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { fieldSpecs, recordTitle, titleKeyOf } from "./packagePreview";
-import { DoorReadError, type ObjectRow } from "./realDoor";
+import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
 
 /** One object that a relation can pick from: its label and its fields. */
 export interface RelationTarget {
@@ -36,10 +36,17 @@ export const PICK_SCAN = 50;
 /** The words of a search that failed with no sentence of the door. */
 export const PICK_FAILED = "The search failed. Try again.";
 
-/** The pick targets of the objects of an app. */
-export function relationTargets(objects: readonly ObjectRow[]): RelationTargets {
+/**
+ * The pick targets of the objects of an app. Only an object whose list the app declares is a
+ * target: the picker reads `object:<to>.list`. Another relation keeps the id box of REL-R2.
+ */
+export function relationTargets(objects: readonly ObjectRow[], actions: readonly DeclaredAction[] | undefined): RelationTargets {
+  const verbs = verbMap(actions);
   const out: Record<string, RelationTarget> = {};
-  for (const o of objects) out[o.name] = { label: o.label ?? o.name, fields: fieldSpecs(o) };
+  for (const o of objects) {
+    if (verbs[`object:${o.name}.list`] === undefined) continue;
+    out[o.name] = { label: o.label ?? o.name, fields: fieldSpecs(o) };
+  }
   return out;
 }
 

@@ -194,7 +194,7 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
   const active = pickRecordTab(tabs, tab);
   const lists = useMemo(() => relatedLists(object.name, objects), [object.name, objects]);
   const sheets = useMemo(() => linesFields(object.name, objects), [object.name, objects]);
-  const targets = useMemo(() => relationTargets(objects), [objects]);
+  const targets = useMemo(() => relationTargets(objects, actions), [objects, actions]);
   // The title of the record shows on every tab, so the shell reads the record, not only Details.
   const { record, names } = useRecordRead(object, recordId, door, actions);
   const title = record ? recordTitle(detailFields(fieldSpecs(object)), record, names) : null;

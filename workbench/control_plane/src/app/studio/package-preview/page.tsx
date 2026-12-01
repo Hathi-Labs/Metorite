@@ -100,7 +100,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
-  const targets = useMemo(() => relationTargets(detail.data?.objects ?? []), [detail.data?.objects]);
+  const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions), [detail.data?.objects, controls.actions]);
   // One page holds at most 100 records, the most that the store gives. The Table and the Board read it.
   const list = useMemo(() => ({ action: `object:${object?.name ?? "none"}.list`, args: { limit: PAGE_LIMIT } }), [object?.name]);
   const canUpdate = !!object && verbMap(controls.actions)[`object:${object.name}.update`] !== undefined;

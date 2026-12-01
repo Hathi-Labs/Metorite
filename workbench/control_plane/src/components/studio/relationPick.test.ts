@@ -45,7 +45,7 @@ import { type Row, type StudioDataDoor, type StudioSource, withMeta } from "@/li
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, storedLinks } from "@/lib/studio/formModel";
 import { DoorReadError } from "@/lib/studio/realDoor";
-import {
+import { relationTargets,
   PICK_FAILED, PICK_PAGE, PICK_SCAN, type RelationTargets, pickFailed, pickSource, pickTarget, searchRecords,
 } from "@/lib/studio/relationPick";
 
@@ -90,6 +90,22 @@ beforeEach(() => {
   pickers.length = 0;
   buttons.length = 0;
   reads.length = 0;
+});
+
+describe("the targets of an app", () => {
+  const objects = [
+    { name: "site", label: "Site", fields: [{ key: "name", type: "text" }] },
+    { name: "note", label: "Note", fields: [{ key: "body", type: "text" }] },
+  ] as never;
+  it("keeps only an object whose list the app declares, so another relation keeps its id box", () => {
+    const t = relationTargets(objects, [
+      { id: "list_sites", uses: "object:site.list" },
+      { id: "add_note", uses: "object:note.create" },
+    ]);
+    expect(Object.keys(t)).toEqual(["site"]);
+    expect(relationTargets(objects, undefined)).toEqual({});
+    expect(relationTargets(objects, [{ id: "fill", uses: "object:site.list", set: { a: 1 } }])).toEqual({});
+  });
 });
 
 describe("the read of a pick", () => {
