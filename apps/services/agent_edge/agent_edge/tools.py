@@ -3498,8 +3498,9 @@ _RUN_SCHEMA = _object({
     # SW-123. Why the run waits for an agent, or null. One of the gateway's
     # reasons, so (S).
     "needs_agent": {"type": ["string", "null"], "enum": [*NEEDS_AGENT_REASONS, None]},
-    # SW-123. The lease answer of the claim gate (SW-4): true when the next
-    # claim may take the task. Read this, never state, for the lease.
+    # SW-123. The lease answer of the claim gate (SW-4): true when the holder
+    # of this OPEN run no longer keeps the task. A run that has ended reads
+    # false, because it holds nothing. Read this, never state, for the lease.
     "holder_free": {"type": ["boolean", "null"]},
 })
 #: SW-43. The answer of the member that may still change. It is OPTIONAL: the
@@ -12562,8 +12563,9 @@ GET_AGENT_RUN = Tool(
         " labels, and body holds any text the member wrote. A line with the"
         " author system is a record that the server wrote, never a member's"
         " answer. The for of a question names the member that it waits on."
-        " holder_free is true when the next claim may take the task. Read it"
-        " for the lease, and never read state for it. The state is"
+        " On an open run, holder_free is true when its holder no longer keeps"
+        " the task. Read it for the lease, and never read state for it. A run"
+        " that has ended holds nothing, and its holder_free is false. The state is"
         " answered until your next activity, which tells the member that you"
         " have the answer. Before you act on the answer, post a thought that"
         " names its id. If the state is stopping, a person asked you to"
@@ -12659,8 +12661,9 @@ LIST_AGENT_RUNS = Tool(
         " member answered (state answered, or stale after five minutes), a run"
         " that a member asked to stop (state stopping), and a run that went"
         " quiet past its lease after one nudge to its member (stranded is set,"
-        " and its note says why). needs_agent names the reason of each run:"
-        " queued, stopping, answered or stranded. For a queued or stranded run, or a run that"
+        " and its note says why). needs_agent names the reason of each run"
+        " that waits for an agent: queued, stopping, answered or stranded. It is"
+        " null for any other run. For a queued or stranded run, or a run that"
         " is yours, read it with get_agent_run and go on with the work, or give"
         " the task back with release_task. For an answered run, call this tool"
         " with mine_only true. A run that it lists then is yours. A row of"

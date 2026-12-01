@@ -18,8 +18,11 @@ showed server text as the agent's own line.
    (``_runs_out``, and each key that a route adds to ``out_run``) and of the
    gateway activity wire (``_activity_out``) is PASSED to a named edge key,
    or it is in ``RUN_DROPPED`` or ``ACTIVITY_DROPPED`` with a reason. The
-   keys of ``content`` are fenced the same way, against each key that
-   ``agent_runs.py`` writes into ``content``. A new gateway field that the
+   keys of ``content`` are fenced the same way, against the keys that a
+   source scan of ``agent_runs.py`` finds: ``content["k"] =``, ``extra=``,
+   ``content.update({...})``, the literal of a writer, a SQL merge through
+   ``"mark": _jsonb({...})`` and the images. A write in another form, or in
+   another module, is not seen (advisory). A new gateway field that the
    edge leaves out fails here until someone decides.
 2. **Values (hermetic).** The four fields and ``for`` reach the edge output
    with their values. A server line reads ``author: system``.
@@ -166,6 +169,7 @@ CONTENT_DROPPED: dict[str, str] = {
     "server_reopen": "A reason code on a server line. Its body says it to the agent.",
     "agent_finished": "A marker on a server line after a late finish. The body says it.",
     "review_changes": "The body holds the review request. SW-124 decides the wake kinds.",
+    "read_at": "When the agent's read returned the answer. The run's state says it.",
 }
 
 
@@ -217,6 +221,8 @@ def _gateway_content_keys() -> set[str]:
     keys = set(re.findall(r'content\[\s*"(\w+)"\s*\]\s*=', src))
     keys |= set(re.findall(r'extra=\{\s*"(\w+)"\s*:', src))
     keys |= set(re.findall(r'extra=dict\(\s*(\w+)\s*=', src))
+    # A merge in SQL (``content = content || CAST(:mark AS jsonb)``).
+    keys |= set(re.findall(r'"mark":\s*_jsonb\(\{\s*"(\w+)"', src))
     for literal in re.findall(r'content\.update\(\s*\{([^}]*)\}', src):
         keys |= set(re.findall(r'"(\w+)"\s*:', literal))
     # The images of a prompt (``_task_images``) and their urls
@@ -250,7 +256,8 @@ class TestTheKeys:
 
     def test_each_content_key_is_passed_or_dropped(self):
         keys = _gateway_content_keys()
-        assert {"system", agent_runs.ASK_FOR_KEY, "action", "attachments"} <= keys
+        assert {"system", agent_runs.ASK_FOR_KEY, "action", "attachments", "read_at",
+                "withdrawn"} <= keys
         unknown = keys - set(CONTENT_PASSED) - set(CONTENT_DROPPED)
         # body, resume and archived come from the writer's literal and from
         # callers. Each listed key must still be named in the gateway.
