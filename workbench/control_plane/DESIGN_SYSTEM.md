@@ -115,6 +115,11 @@ darkens the fill when white needs it. A light accent keeps black ink. `text-prim
 and rings keep `--primary`. Never paint accent text with
 `background: var(--primary)`. Fence: `e2e/accent-ink.spec.ts`.
 
+The hover of a filled control is `hover:bg-primary-hover`. It darkens the fill
+only. Do not use `hover:opacity-90`, `hover:brightness-90` or
+`hover:bg-primary/90` there. Each one lowers the contrast of the text. Fence:
+`src/lib/theme/contrast.test.ts`.
+
 **Text on a coloured fill takes the `-foreground` partner**, not white.
 `text-white` on `bg-warning` is invisible on a theme with a pale warning colour —
 which is not hypothetical, it was a real bug in the sandbox stylesheet.

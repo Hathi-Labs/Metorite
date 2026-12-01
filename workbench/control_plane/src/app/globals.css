@@ -628,6 +628,9 @@ html[data-look="glass"][data-brand="aroh"].light {
      ink at 4.5 : 1. Tailwind reads `--background-color-*` before `--color-*`
      for the `bg-` utilities only, so `text-primary` and rings keep the accent. */
   --background-color-primary: var(--primary-fill, var(--primary));
+  /* The hover of a filled control (`hover:bg-primary-hover`). It darkens the
+     fill only. A filter or an opacity dims the ink too. */
+  --background-color-primary-hover: color-mix(in srgb, var(--primary-fill, var(--primary)) 90%, #000);
   --background-color-accent: var(--primary-fill, var(--accent));
   --background-color-sidebar-primary: var(--primary-fill, var(--sidebar-primary));
   --color-secondary: var(--secondary);

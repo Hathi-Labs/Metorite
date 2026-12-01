@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 /**
  * Contrast gate — every theme, every mode.
@@ -365,10 +365,26 @@ describe("accentInk and accentFill (UI-INK, task 4788)", () => {
     expect(contrast("#ffffff", fill)!).toBeLessThan(4.75);
   });
 
-  it("darkens a filled primary button on hover, never lightens it", () => {
-    const button = readFileSync(join(__dirname, "../../components/ui/Button.tsx"), "utf-8");
-    expect(button).toContain("glass:not-disabled:hover:brightness-90");
-    expect(button).not.toContain("hover:brightness-110");
+  it("never dims the ink of a filled primary control on hover", () => {
+    // A filter or an opacity dims the ink with the fill. A tint (`bg-primary/90`)
+    // lets the surface through. Only `hover:bg-primary-hover` keeps the pair.
+    const solid = /(?<![\w/:[-])bg-primary(?![\w/-])/;
+    const dims = /(?<![\w-])hover:(opacity-(?!100)\d+|brightness-\d+|bg-primary\/\d+)/;
+    const src = join(__dirname, "../..");
+    const found: string[] = [];
+    for (const name of readdirSync(src, { recursive: true }) as string[]) {
+      if (!/\.tsx?$/.test(name) || /\.test\./.test(name)) continue;
+      const lines = readFileSync(join(src, name), "utf-8").split("\n");
+      lines.forEach((line, i) => {
+        if (!dims.test(line)) return;
+        if (lines.slice(Math.max(0, i - 4), i + 5).some((near) => solid.test(near))) found.push(`${name}:${i + 1}`);
+      });
+    }
+    // The one exception is the classic base of Button. The glass classes cancel it.
+    expect(found.filter((hit) => !hit.startsWith("components/ui/Button.tsx:"))).toEqual([]);
+    const button = readFileSync(join(src, "components/ui/Button.tsx"), "utf-8");
+    expect(button).toContain("glass:not-disabled:hover:opacity-100 glass:not-disabled:hover:bg-primary-hover");
+    expect(button).not.toContain("hover:brightness-");
   });
 
   it("matches the glass dark default of globals.css", () => {

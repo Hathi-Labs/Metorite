@@ -1160,7 +1160,7 @@ function AddAgentModal({
                   onAdded(addedAgent);
                   onClose();
                 }}
-                className="w-full rounded-lg bg-primary px-5 py-2 text-sm font-medium text-white hover:opacity-90 transition-colors"
+                className="w-full rounded-lg bg-primary px-5 py-2 text-sm font-medium text-white hover:bg-primary-hover transition-colors"
               >
                 Done
               </button>
@@ -2060,7 +2060,7 @@ function AgentSidePanel({
         <div className="flex gap-2 pt-2">
           <Link
             href={`/chat?agent=${encodeURIComponent(agent.name)}`}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:opacity-90 text-sm font-medium text-primary-foreground transition-colors"
+            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-sm font-medium text-primary-foreground transition-colors"
           >
             <AppIcon name="MessageCircle" className="w-4 h-4" /> Chat
           </Link>
