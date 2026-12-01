@@ -798,17 +798,24 @@ async def test_a_member_connect_cannot_claim_an_org_number(
 
 def test_a_member_purge_never_reaches_an_org_number(granted):
     """The purge deletes ``wa_accounts`` by ``lower(user_id)``. An org row has
-    none, so its predicate never matches it."""
+    none, so its predicate never matches it.
+
+    WB-1b repair: the email is a real member's, and that member's own row
+    matches. So the org row stays out for one reason only, its NULL
+    ``user_id``, and not because the email matches no row at all."""
     from gateway.routes.admin.members import _CREDENTIAL_CASCADES, _PURGE_DELETES
 
     assert "wa_event" in _CREDENTIAL_CASCADES["wa_accounts"]
     row = next(r for r in _PURGE_DELETES if r.table == "wa_accounts")
     p = granted
+    email = f"purge-{uuid.uuid4().hex[:6]}@wb1a-a.test"
+    member = _seed_member(p.admin_engine, org=p.org_a, pnid=_pnid(), user=email)
     acct = _seed_org_number(p.admin_engine, org=p.org_a, pnid=_pnid())
     hit = _rows_as(p.app_url, p.org_a,
-                   f"SELECT id FROM wa_accounts WHERE {row.where} "
-                   "AND id = CAST(:a AS uuid)", email="", a=acct)
-    assert hit == []
+                   f"SELECT id::text AS id FROM wa_accounts WHERE {row.where} "
+                   "AND id IN (CAST(:a AS uuid), CAST(:m AS uuid))",
+                   email=email, a=acct, m=member)
+    assert [r.id for r in hit] == [member]
 
 
 # ── wa-event-retention ──────────────────────────────────────────────────────
