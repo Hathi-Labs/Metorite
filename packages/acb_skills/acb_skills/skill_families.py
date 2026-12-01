@@ -635,7 +635,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "Many tasks at once, and the acts that are hard to undo: "
             "create, file, merge or bulk-edit tasks, archive, restore, "
             "move or delete a task or a project, comments and attachments, "
-            "a nudge, a revert, watch, and the edit forms."
+            "a nudge, a revert, watch, the edit forms, and the agent guidance."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for bulk work "
@@ -643,11 +643,14 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "turn needs them. It holds the tools to create, file, merge and "
             "bulk-edit tasks, to archive, restore, move and delete a task "
             "or a project, to edit or delete a comment or an attachment, "
-            "a nudge, a revert, a watch, and the edit forms. "
+            "a nudge, a revert, a watch, and the edit forms. It also holds "
+            "the read and the save of the agent guidance of the organization, "
+            "a space or a project. "
             "Each act asks the member first. A run loads a pack only where "
             "tool packs are on, so until then this switch has no effect."
         ),
         "tools": (
+            "agent_guidance",
             "archive_project",
             "archive_task",
             "attach_to_task",
@@ -666,6 +669,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_led_projects",
             "nudge_task",
             "revert_activity",
+            "set_agent_guidance",
             "unarchive_project",
             "unarchive_task",
             "update_tasks",
