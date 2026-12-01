@@ -4311,7 +4311,10 @@ _KIND_TOOLS: dict[str, tuple[str, ...]] = {
                     "capture_intake", "promote_reminder", "my_tasks_capture_from_mail"),
     "task.update": ("update_task", "update_tasks", "edit_task", "assign", "complete", "defer",
                     "move_task", "set_my_overlay", "bulk_update", "file_tasks", "merge_tasks",
-                    "triage_intake", "revert_activity", "set_recurrence"),
+                    "triage_intake", "revert_activity", "set_recurrence",
+                    # WS-SF SF-5b: Approve on a verdict rules on the intake item,
+                    # as triage_intake does.
+                    "check_known_bug"),
     "task.archive": ("archive_task", "unarchive_task", "delete_task"),
     "task.link": ("link_tasks", "link_tasks_batch", "unlink_tasks", "add_task_ref",
                   "remove_task_ref"),

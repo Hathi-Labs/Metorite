@@ -755,7 +755,8 @@ that this text did not record:
   tool then says "No verdict is available yet."
 - `projects-authority` holds 12 tools now, and that is more than
   `tool_packs.REACH_MIN_TOOLS`. So `REACH_NOT_WORK` names it, and the reach
-  test of the loader acts as it did before.
+  test of the loader acts as it did before. `check_known_bug` joins the
+  `task.update` write kind, beside `triage_intake`.
 
 - **Two steps and two cards.** A write tool shows exactly one card, and only
   reads come before it (`tests/unit/test_projects_agent_writes.py`). So

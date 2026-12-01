@@ -607,7 +607,8 @@ def test_sf4d_the_route_is_in_no_door_set_and_takes_no_shadow_switch() -> None:
 
     assert ("GET", "/projects/intake/verdicts") not in agent_oauth.MCP_ROUTES
     params = set(inspect.signature(intake.list_intake_verdicts).parameters)
-    assert params == {"user", "project_id", "page"}
+    # SF-5b (task 4385) added the one-item filter `task_id`.
+    assert params == {"user", "project_id", "page", "task_id"}
     assert "include_shadow" not in inspect.getsource(intake.list_intake_verdicts)
 
 
