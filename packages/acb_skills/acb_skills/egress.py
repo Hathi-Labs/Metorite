@@ -1550,7 +1550,9 @@ CARD_WRITE_KEY = "card_write"
 #: with its activities, and it can queue a Zoho delete for a later engine.
 #: ``crm_remove_deal_contact`` is a DELETE. No owner decision keeps
 #: ``crm_update_module_record`` or ``crm_add_deal_contact``. So a held chat
-#: drops all four. ``nudge_task`` tells another
+#: drops all four. Task 3958 (P-3h): ``crm_sync_now`` starts a Zoho run that
+#: spends the Zoho API credits of the org, and no owner decision keeps
+#: ``crm_set_module_sync``. So a held chat drops both. ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write

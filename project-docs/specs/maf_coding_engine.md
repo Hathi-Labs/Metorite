@@ -6830,7 +6830,8 @@ acceptance, fence and risk tier. The risk follows the item.
      control. It runs under the member's own access (D130 rule 1).
   2. Each surface picks a profile. `code` has a repo workspace.
      `tool_builder` (SBX) writes one tool, smoke-tests it and stores it only
-     after a good run. `app_builder` serves the App Workshop. `agent_builder`
+     after a good run. (D245.8) A Studio build of the same session writes the
+     module into the draft of a package after the good run. `app_builder` serves the App Workshop. `agent_builder`
      serves the Agent Workshop and writes an agent's manifest and skills.
      Self-mutation uses a profile too. A profile only narrows tools and paths.
      It never adds a loop.

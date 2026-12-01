@@ -622,5 +622,6 @@ def test_the_parity_rows_name_the_tools_and_the_ceiling_went_down() -> None:
     assert cp.COVERED["POST /api/agent-guidance"] == "set_agent_guidance"
     assert not {k for k in cp.DEBT if k.startswith(("GET /api/agent-guidance",
                                                      "POST /api/agent-guidance"))}
-    assert cp.DEBT_CEILING["settings"] == 8
+    # Task 4662 paid two rows (10 to 8), and this slice paid two more (8 to 6).
+    assert cp.DEBT_CEILING["settings"] == 6
     assert "packages/acb_skills/acb_skills/guidance_tools.py" in cp.TOOL_SOURCES
