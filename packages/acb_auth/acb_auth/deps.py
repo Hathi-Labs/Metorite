@@ -1641,7 +1641,7 @@ async def get_current_user(
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     request: Request = None,  # type: ignore[assignment]
-    x_run_agent: Annotated[list[str] | None, Header(alias=RUN_AGENT_HEADER)] = None,
+    x_run_agent: Annotated[list[str] | None, Header(alias=RUN_AGENT_HEADER, include_in_schema=False)] = None,
 ) -> UserContext:
     """Resolve identity from SSO-injected headers or an internal Bearer token.
 

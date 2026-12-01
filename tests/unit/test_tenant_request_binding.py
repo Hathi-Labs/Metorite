@@ -1383,8 +1383,15 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``db128e76…47ce6f06e``. CPython 3.12.16 and 3.13.18 gave the new pins
     # with this test's own function. This pin needs the diff-reviewer review
     # and the independent verification.
-    (3, 12): "6931b02ba9225e5904a3fa0aaffdb299853b93be63a89043c75a9a1e50b39f1b",
-    (3, 13): "bbc8c616d48c5c5dea957c92a033e7c7c3015d4332546bfc682c54be7e4b0b1f",
+    # H-444 gap 5, pr-check fix (2026-12-01, task 4696): the `x_run_agent`
+    # parameter takes `include_in_schema=False`. The header is internal, so
+    # the OpenAPI schema of each route stays as it was (fence: o22 of
+    # test_mcp_oauth_own_client). The behaviour does not change. The pins
+    # before it were 3.12 ``6931b02b…a9a1e50b39f1b`` and 3.13
+    # ``bbc8c616…bc682c54be7e4b0b1f``. CPython 3.12 and 3.13 gave the new pins
+    # with this test's own function.
+    (3, 12): "4174edbff6cd8afa78859a9729c6e1aebd1cdbf75e871e55916844d1edfb4353",
+    (3, 13): "3753e501e254edf391479332af053d22475dfefc32502760c8f5fce3fabb3583",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
