@@ -540,3 +540,99 @@ def test_no_task_text_and_no_other_app_table_in_the_new_modules() -> None:
     # The log line of the job carries ids, a reason and counts only.
     for call in re.findall(r"_line\(([^)]*)\)", inspect.getsource(triage.run_job)):
         assert "title" not in call and "description" not in call and "words" not in call
+
+
+# ── SF-4d (task 4649): the batch read and the verdict route ─────────────────
+
+
+def test_sf4d_one_builder_serves_the_single_and_the_batch_read() -> None:
+    from gateway.routes.projects.core import Visibility, task_visibility_clause
+
+    vis = Visibility(unrestricted=False, email="c@sf3b.test", groups=(),
+                     organization_id=ORG)
+    one, many = triage.read_sql(vis), triage.read_sql(vis, many=True)
+    assert "f.subject_id = CAST(:task_id AS uuid)" in one and one.endswith("LIMIT 1")
+    assert "f.subject_id = ANY(CAST(:task_ids AS uuid[]))" in many
+    assert "LIMIT" not in many and ":task_id " not in many
+    # The two differ only in the subject predicate and the limit.
+    assert many.replace("ANY(CAST(:task_ids AS uuid[]))", "CAST(:task_id AS uuid)") + \
+        " LIMIT 1" == one
+    for alias in ("t", "g", "e"):
+        assert task_visibility_clause(vis, alias) in many
+    assert "f.visibility = 'live'" in many
+
+
+def test_sf4d_the_batch_read_with_no_id_or_no_org_sends_no_sql() -> None:
+    from gateway.routes.projects.core import Visibility
+
+    vis = Visibility(unrestricted=True, email="a@sf3b.test", groups=(),
+                     organization_id=ORG)
+    assert asyncio.run(triage.read_triage_findings(_NoDatabase(), vis, [])) == []
+    assert asyncio.run(triage.read_triage_findings(_NoDatabase(), vis, ["x"])) == []
+    assert asyncio.run(triage.read_triage_findings(_NoDatabase(), None, [TASK])) == []
+
+
+def test_sf4d_both_reads_share_one_row_rule() -> None:
+    """The stale-hash rule and the hidden-suggestion rule live in ONE place."""
+    for read in (triage.read_triage_finding, triage.read_triage_findings):
+        src = inspect.getsource(read)
+        assert "_finding_of(" in src and "content_hash(" not in src
+        assert "project_seen" not in src and "_seen_rung" not in src
+
+
+def _verdict_route() -> Any:
+    from fastapi.routing import APIRoute
+    from gateway.routes.projects import router
+
+    return [r for r in router.routes if isinstance(r, APIRoute)
+            and r.path == "/projects/intake/verdicts"]
+
+
+def test_sf4d_the_route_is_registered_and_no_path_parameter_takes_it() -> None:
+    from fastapi.routing import APIRoute
+    from gateway.routes.projects import router
+    from starlette.routing import Match
+
+    (route,) = _verdict_route()
+    assert route.methods == {"GET"} and route.endpoint is intake.list_intake_verdicts
+    scope = {"type": "http", "method": "GET", "path": "/projects/intake/verdicts",
+             "root_path": ""}
+    first = next(r for r in router.routes if isinstance(r, APIRoute)
+                 and r.matches(scope)[0] == Match.FULL)
+    assert first is route, f"{first.path} takes the verdict path first"
+
+
+def test_sf4d_the_route_is_in_no_door_set_and_takes_no_shadow_switch() -> None:
+    from acb_auth import agent_oauth
+
+    assert ("GET", "/projects/intake/verdicts") not in agent_oauth.MCP_ROUTES
+    params = set(inspect.signature(intake.list_intake_verdicts).parameters)
+    assert params == {"user", "project_id", "page"}
+    assert "include_shadow" not in inspect.getsource(intake.list_intake_verdicts)
+
+
+def test_sf4d_the_flag_off_route_opens_no_session(gate: Any, monkeypatch: Any) -> None:
+    from gateway.routes.projects.core import Page
+
+    def no_session() -> Any:
+        raise AssertionError("the flag-off route opened a session")
+
+    monkeypatch.setattr(gate, "triage_verdict_orgs", "", raising=False)
+    monkeypatch.setattr(intake, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(intake, "_tenant_session", no_session)
+    out = asyncio.run(intake.list_intake_verdicts(
+        user=SimpleNamespace(email=MEMBER), project_id=PROJECT, page=Page(1, 50)))
+    assert out == {"rows": []}
+
+
+def test_sf4d_the_wire_holds_no_visibility_and_no_score() -> None:
+    found = triage.TriageFinding(
+        id="f", task_id=TASK, verdict="new", target_task_id=None,
+        suggested_project_id=None, suggested_epic_id=None, suggested_rung=None,
+        reason="r", origin="model", score=0.9, visibility="live",
+        raised_at=None, surfaced_at=None)
+    wire = intake._verdict_wire(found)
+    assert set(wire) == {"task_id", "verdict", "target_task_id", "reason", "suggested"}
+    assert wire["suggested"] is None
+    shaped = intake._verdict_wire(SimpleNamespace(**{**found.__dict__, "suggested_rung": 0}))
+    assert shaped["suggested"] == {"project_id": None, "epic_id": None, "rung": 0}

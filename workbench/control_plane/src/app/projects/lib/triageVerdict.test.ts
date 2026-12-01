@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   type PairStore,
   type TriageVerdict,
+  type TriageVerdictRow,
   isUndone,
   primaryAct,
   readVerdicts,
@@ -15,6 +16,7 @@ import {
   suggestedPlace,
   undoneKey,
   verdictLabel,
+  verdictOfRow,
 } from "./triageVerdict";
 
 const P = "project-1";
@@ -47,9 +49,68 @@ const fresh: TriageVerdict = {
   suggested: { project_id: "p", epic_id: "e", rung: 0 },
 };
 
-describe("the stub read (dark until SF-3b)", () => {
-  it("answers no rows", async () => {
+/** Answer each fetch with *body* and *status*, and keep each URL. */
+function stubFetch(status: number, body: unknown): string[] {
+  const urls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    })
+  );
+  return urls;
+}
+
+const ROW_DUP: TriageVerdictRow = {
+  task_id: "item-1",
+  verdict: "duplicate_of",
+  target_task_id: "bug-1",
+  reason: "Same stack trace",
+  suggested: null,
+};
+const ROW_NEW: TriageVerdictRow = {
+  task_id: "item-3",
+  verdict: "new",
+  target_task_id: null,
+  reason: null,
+  suggested: { project_id: "p", epic_id: null, rung: 0 },
+};
+
+describe("the read of the route (SF-4d)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads GET /projects/intake/verdicts for the project", async () => {
+    const urls = stubFetch(200, { rows: [ROW_DUP] });
+    expect(await readVerdicts("project 1")).toEqual([dup]);
+    expect(urls).toEqual(["/api/projects/intake/verdicts?project_id=project+1"]);
+  });
+
+  it("answers no rows when the route has none (the flag off)", async () => {
+    stubFetch(200, { rows: [] });
     expect(await readVerdicts(P)).toEqual([]);
+  });
+
+  it("throws on a failed read, so the rail draws no line", async () => {
+    stubFetch(500, { detail: "boom" });
+    await expect(readVerdicts(P)).rejects.toThrow();
+  });
+
+  it("maps a null target to absent, a null reason to '' and keeps only a present suggestion", () => {
+    expect(verdictOfRow(ROW_NEW)).toEqual({
+      task_id: "item-3",
+      verdict: "new",
+      reason: "",
+      suggested: { project_id: "p", rung: 0 },
+    });
+    const bare = verdictOfRow({ ...ROW_NEW, suggested: { project_id: null, epic_id: null, rung: null } });
+    expect(bare).not.toHaveProperty("suggested");
+    expect(bare).not.toHaveProperty("target_task_id");
   });
 
   it("shows nothing with no verdict rows", () => {

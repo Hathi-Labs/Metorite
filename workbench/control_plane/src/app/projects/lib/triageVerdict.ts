@@ -1,12 +1,14 @@
 /**
  * Projects · the triage verdict on the Triage rail (WS-SF SF-4, task 4310).
  *
- * Spec: `project-docs/specs/software_factory.md` §3.3 and §3.4.
+ * Spec: `project-docs/specs/software_factory.md` §3.3, §3.4 and §3.4.1.
  *
- * ⚠️ THE READ IS A STUB. `readVerdicts` answers `[]` today, so the rail looks
- * and acts as it did before SF-4 (dark). SF-3b (task 4384) adds the table
- * `pm_alignment_findings` and its read. When SF-3b lands, the real read
- * replaces the body of `readVerdicts`, and nothing else here changes.
+ * `readVerdicts` reads the stored verdicts through `GET
+ * /projects/intake/verdicts` (SF-4d, task 4649). The route reads
+ * `pm_alignment_findings` (SF-3b). It is dark: with `TRIAGE_VERDICT_ORGS` off,
+ * it answers no rows, so the rail looks and acts as it did before SF-4. SF-4d
+ * replaced the stub body of `readVerdicts`. It added the row type, its map
+ * (`verdictOfRow`) and the fail-open wrapper (`verdictsOrNone`). The rules of what the rail draws did not change.
  *
  * A verdict carries ids and a short reason only, never task text (D12). The
  * verdict suggests, and a member acts (D-PC-13, D237.3).
@@ -17,10 +19,12 @@
  * rail still works.
  */
 
+import { intakeApi } from "./api";
+
 /** The three answers of the SF-3 check. */
 export type VerdictKind = "duplicate_of" | "related_to" | "new";
 
-/** One verdict row, in the shape SF-3b will serve. */
+/** One verdict, as the rail uses it. */
 export interface TriageVerdict {
   /** The intake item the verdict is about. */
   task_id: string;
@@ -33,14 +37,60 @@ export interface TriageVerdict {
   suggested?: { project_id?: string; epic_id?: string; rung?: number };
 }
 
+/** One row of `GET /projects/intake/verdicts`, as the gateway sends it. */
+export interface TriageVerdictRow {
+  task_id: string;
+  verdict: VerdictKind;
+  target_task_id: string | null;
+  reason: string | null;
+  suggested: {
+    project_id: string | null;
+    epic_id: string | null;
+    rung: number | null;
+  } | null;
+}
+
 /** The one read the rail calls. A test or a capture rig passes its own. */
 export type ReadVerdicts = (projectId: string) => Promise<TriageVerdict[]>;
 
+/** A route row in the rail's shape. A null field is absent, and a null reason is "". */
+export function verdictOfRow(row: TriageVerdictRow): TriageVerdict {
+  const out: TriageVerdict = { task_id: row.task_id, verdict: row.verdict, reason: row.reason ?? "" };
+  if (row.target_task_id) out.target_task_id = row.target_task_id;
+  const s = row.suggested;
+  if (s) {
+    const suggested: NonNullable<TriageVerdict["suggested"]> = {};
+    if (s.project_id) suggested.project_id = s.project_id;
+    if (s.epic_id) suggested.epic_id = s.epic_id;
+    if (typeof s.rung === "number") suggested.rung = s.rung;
+    if (Object.keys(suggested).length) out.suggested = suggested;
+  }
+  return out;
+}
+
 /**
- * The verdicts of the items of one project. STUB until SF-3b (task 4384):
- * it answers no rows, so the rail stays as it was.
+ * The verdicts of the items of one project (SF-4d). A failed read throws,
+ * and the rail then draws no verdict line, as it did before SF-4.
  */
-export const readVerdicts: ReadVerdicts = async () => [];
+export const readVerdicts: ReadVerdicts = async (projectId) => {
+  const res = await intakeApi.verdicts(projectId);
+  return (res?.rows ?? []).map(verdictOfRow);
+};
+
+/**
+ * The rows of *read*, or no rows when the read fails. The rail calls the read
+ * through this, so a failed route draws what the rail drew before SF-4.
+ */
+export async function verdictsOrNone(
+  read: ReadVerdicts,
+  projectId: string
+): Promise<TriageVerdict[]> {
+  try {
+    return await read(projectId);
+  } catch {
+    return [];
+  }
+}
 
 // ── The undone pairs ───────────────────────────────────────────────────────
 
