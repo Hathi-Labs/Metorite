@@ -18,6 +18,13 @@ host, and a run against another host stops with `source_changed`. The deny
 rules and the secret-name field rule of §4.2 hold, and the fence scans every
 reader file. MIR-4 holds the reader checks of MIR-12.
 
+MIR-4 is BUILT (task 4709, MR1 to MR17 and MR19), dark behind the four flags
+of MR1. The chat reads the copy with three tools, and the reader is
+`crm_sync/salesforce_mirror_read.py`. Each run and each read compares the
+sealed Salesforce org id beside the host (MR5). The dev seed of MR18 is
+`scripts/dev_seed_salesforce_mirror.py`, and the R8 suite runs it. The
+owner run of MR18 on dev_up, with the captures, is open.
+
 MIR-1c and MIR-3 come after rung 1. The other connectors and the mapping
 (MIR-3) are PLANNED. Each slice needs its own audit (`work_plan.md` §1).
 
@@ -472,6 +479,19 @@ No WhatsApp until the owner answers MIR-Q7.
 **The copy can hold a secret.** A name rule cannot be complete. So the caps
 and the framing of MR8, MR9 and MR14 must not assume that the copy holds no
 secret.
+
+**Facts of the build (task 4709).**
+
+- MR5: the org id is the `00D` part of the `id` URL of each token answer.
+  `connect.client_token` writes it into the sealed meta as `source_org_id`
+  (`connect.META_SOURCE_ORG_ID`), and drops an older one. A credential with
+  no org id asks for one new token (`salesforce_mirror._needs_refresh`). A
+  copy or a credential with no org id counts as changed.
+- MR4: a row in `needs_reconnect` gives the reconnect text of API-4, after
+  the grant. A copy with no object cursor attaches no tool.
+- MR9: `crm_field_defs` keeps no field length. So the default fields leave
+  out every `textarea` field, and not only the long ones.
+- MR17: each call checks the WhatsApp run and the card channel again.
 
 | # | Done when | Fence |
 |---|---|---|

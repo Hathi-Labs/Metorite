@@ -49,6 +49,15 @@ brings another host raises :class:`SourceChanged` in the refresh itself
 (:func:`_same_host`), so no request goes with that credential. Each write
 after a Salesforce call checks the host again (:func:`_check_source`).
 
+**The Salesforce org of the copy (MIR-4, §7.4 MR5).** A sandbox refresh keeps
+the host and makes a new org. So each run also writes the sealed org id of
+the token answer (``connect.META_SOURCE_ORG_ID``) into ``salesforce:run`` and
+into each object cursor, as ``source_org_id``, and every check above compares
+it beside the host. A credential with no org id asks for a new token once
+(:func:`_needs_refresh`), and a run whose credential still has none stops
+with :data:`SOURCE_CHANGED`. The chat reader
+(``crm_sync/salesforce_mirror_read.py``) compares both too.
+
 **Logs.** A log line holds an object name, a count and a code. It holds no
 record value, no field value, no host, no token and no secret.
 
@@ -452,6 +461,8 @@ class _Run:
     #: The sealed host of the copy (MS1). Before the check of MS2 it is the
     #: host of the last run, so a stop keeps it.
     source_host: str | None = None
+    #: The sealed Salesforce org id of the copy (MR5), kept as the host is.
+    source_org_id: str | None = None
 
     @contextlib.asynccontextmanager
     async def tx(self) -> AsyncIterator[tuple[Any, datetime]]:
@@ -486,6 +497,7 @@ class _Run:
             "calls": int(getattr(src, "credits_used", 0) or 0),
             "skipped": dict(sorted(self.skipped.items())),
             "source_host": self.source_host,
+            "source_org_id": self.source_org_id,
         }
 
 
@@ -500,11 +512,22 @@ def _refresh_for(org: str, row_id: str) -> Any:
         return await shared_token.fresh_credential(
             org, provider=PROVIDER, owning_app=OWNING_APP,
             refresh=api_egress.refresher(SALESFORCE),
-            needs_refresh=auth.needs_refresh, now=auth.utcnow,
+            needs_refresh=_needs_refresh, now=auth.utcnow,
             accept=lambda found: found.id == row_id,
         )
 
     return _refresh
+
+
+def _needs_refresh(credential: SourceCredential, now: datetime) -> bool:
+    """``auth.needs_refresh``, and also True for a credential with no sealed
+    Salesforce org id (MR5). A token from before MIR-4 holds none, and one
+    new token seals it."""
+    from gateway.connections.api import connect
+    from gateway.crm_sources.zoho import auth
+
+    return auth.needs_refresh(credential, now) or not credential.provider_meta.get(
+        connect.META_SOURCE_ORG_ID)
 
 
 async def _source_for(org: str, budget: int) -> Any:
@@ -538,19 +561,21 @@ async def _source_for(org: str, budget: int) -> Any:
         call.check_host(SALESFORCE, domain, api_templates.CLIENT_HOSTS)
     except UntrustedHost:
         return "untrusted_host"
-    return SalesforceSource(credential, refresh=_same_host(refresh, domain), budget=budget)
+    _host, org_id = sealed_source(credential)
+    return SalesforceSource(credential, refresh=_same_host(refresh, domain, org_id=org_id),
+                            budget=budget)
 
 
-def _same_host(refresh: Any, host: str) -> Any:
-    """*refresh*, guarded (MS2): a fresh credential whose sealed host is not
-    *host* raises :class:`SourceChanged` in the refresh itself. So the
-    adapter sends no request with it, and no answer of the other org comes
-    back to a write, a skip or the summary."""
-    from gateway.crm_sources.zoho import auth
+def _same_host(refresh: Any, host: str, *, org_id: str | None = None) -> Any:
+    """*refresh*, guarded (MS2, MR5): a fresh credential whose sealed host is
+    not *host*, or whose sealed org id is not *org_id*, raises
+    :class:`SourceChanged` in the refresh itself. So the adapter sends no
+    request with it, and no answer of the other org comes back to a write, a
+    skip or the summary."""
 
     async def _guarded() -> SourceCredential | None:
         fresh = await refresh()
-        if fresh is not None and fresh.provider_meta.get(auth.META_API_DOMAIN) != host:
+        if fresh is not None and sealed_source(fresh) != (host, org_id):
             raise SourceChanged()
         return fresh
 
@@ -567,44 +592,79 @@ _COPY_SQL = (
 )
 
 
+def _text_of(state: Mapping[str, Any] | None, key: str) -> str | None:
+    found = state.get(key) if isinstance(state, Mapping) else None
+    return found if isinstance(found, str) and found else None
+
+
 def _host_of(state: Mapping[str, Any] | None) -> str | None:
     """The ``source_host`` of a stored state, or ``None``."""
-    found = state.get("source_host") if isinstance(state, Mapping) else None
-    return found if isinstance(found, str) and found else None
+    return _text_of(state, "source_host")
+
+
+def _org_of(state: Mapping[str, Any] | None) -> str | None:
+    """The ``source_org_id`` of a stored state, or ``None`` (MR5)."""
+    return _text_of(state, "source_org_id")
+
+
+def stored_source(state: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
+    """The ``(source_host, source_org_id)`` of a stored state. The chat
+    reader compares it with :func:`sealed_source`."""
+    return _host_of(state), _org_of(state)
+
+
+def sealed_source(credential: Any) -> tuple[str | None, str | None]:
+    """The sealed ``api_domain`` and the sealed Salesforce org id of
+    *credential*, each ``None`` when absent (MS1, MR5)."""
+    from gateway.connections.api import connect
+    from gateway.crm_sources.zoho import auth
+
+    meta = getattr(credential, "provider_meta", None)
+    return (_text_of(meta, auth.META_API_DOMAIN) if isinstance(meta, Mapping) else None,
+            _text_of(meta, connect.META_SOURCE_ORG_ID) if isinstance(meta, Mapping) else None)
 
 
 def _sealed_host(src: Any) -> str | None:
     """The sealed ``api_domain`` of the credential that *src* holds now. A
     refresh replaces the credential, so each call reads it again."""
-    from gateway.crm_sources.zoho import auth
-
-    credential = getattr(src, "credential", None)
-    meta = getattr(credential, "provider_meta", None)
-    found = meta.get(auth.META_API_DOMAIN) if isinstance(meta, Mapping) else None
-    return found if isinstance(found, str) and found else None
+    return sealed_source(getattr(src, "credential", None))[0]
 
 
-async def _source_changed(run: _Run, host: str | None) -> bool:
-    """True when the copy of *run.org* names another source than *host*.
+def _sealed_org(src: Any) -> str | None:
+    """The sealed Salesforce org id of the credential that *src* holds now."""
+    return sealed_source(getattr(src, "credential", None))[1]
 
-    The stored hosts are the host of the last run and the host of each
-    object cursor. A cursor with no host counts as another source. A record
-    or a field of the copy with no stored host counts as another source too.
-    The read runs in a transaction that holds the lock of the run."""
+
+async def _source_changed(run: _Run, host: str | None, org_id: str | None = None) -> bool:
+    """True when the copy of *run.org* names another source than *host* and
+    *org_id*.
+
+    The stored sources are the host and org id of the last run and of each
+    object cursor. A cursor with no host or no org id counts as another
+    source. A record or a field of the copy with no stored source counts as
+    another source too. The read runs in a transaction that holds the lock of
+    the run."""
     async with run.tx() as (db, _):
         cursors = await runs.read_cursors(db, run.org, OBJECT_KEY_PREFIX)
         copy = bool((await db.execute(text(_COPY_SQL), {"org": run.org})).scalar())
-    stored: list[str | None] = [run.source_host] if run.source_host is not None else []
-    stored.extend(_host_of(row.state) for row in cursors.values())
-    if copy and not stored:
-        stored.append(None)
-    return host is None or any(found != host for found in stored)
+    hosts: list[str | None] = [run.source_host] if run.source_host is not None else []
+    orgs: list[str | None] = [run.source_org_id] if run.source_org_id is not None else []
+    hosts.extend(_host_of(row.state) for row in cursors.values())
+    orgs.extend(_org_of(row.state) for row in cursors.values())
+    if copy and not hosts:
+        hosts.append(None)
+    if copy and not orgs:
+        orgs.append(None)
+    return (host is None or org_id is None or any(found != host for found in hosts)
+            or any(found != org_id for found in orgs))
 
 
 def _check_source(run: _Run) -> None:
     """:class:`SourceChanged` when the credential of *run* names another host
-    than the copy. A refresh during the run can change the credential."""
-    if _sealed_host(run.source) != run.source_host:
+    or another Salesforce org than the copy. A refresh during the run can
+    change the credential."""
+    if (_sealed_host(run.source), _sealed_org(run.source)) != (
+            run.source_host, run.source_org_id):
         raise SourceChanged()
 
 
@@ -717,6 +777,7 @@ async def _read_object(run: _Run, sobject: str) -> None:
                 "done": bool(state.get("done")) or done,
                 "keyset": described.keyset,
                 "source_host": run.source_host,
+                "source_org_id": run.source_org_id,
                 "secret_fields": int(described.secret_fields),
                 "secret_field_names": list(described.secret_field_names),
             }
@@ -740,7 +801,7 @@ async def _skip(run: _Run, sobject: str, code: str) -> None:
         found = await runs.read_cursors(db, run.org, key)
         row = found.get(key)
         state = {**(dict(row.state or {}) if row is not None else {}), "skipped": code,
-                 "source_host": run.source_host}
+                 "source_host": run.source_host, "source_org_id": run.source_org_id}
         await runs.write_cursor(db, run.org, CursorRow(
             key, row.last_pulled_at if row else None, state,
             row.initial_done_at if row else None, None), "skipped")
@@ -816,6 +877,7 @@ async def execute(org: str, run_id: str) -> str:
         # The host of the last run goes into each summary of this run, so the
         # first write below keeps it for the check of MS2.
         run.source_host = _host_of(last.state if last is not None else None)
+        run.source_org_id = _org_of(last.state if last is not None else None)
         left = int(budget_view(budget_state, db_now)["left"] or 0)
         await _write_run(run, STATUS_RUNNING, None, final=False)
         if left <= 0:
@@ -824,12 +886,13 @@ async def execute(org: str, run_id: str) -> str:
         if isinstance(made, str):
             status = STATUS_FAILED if made == "untrusted_host" else STATUS_STOPPED
             code = made
-        elif await _source_changed(run, _sealed_host(made)):
+        elif await _source_changed(run, _sealed_host(made), _sealed_org(made)):
             # MS2: before any read of an object, and before any write of a
             # record, a field or an object cursor.
             raise SourceChanged()
         else:
             run.source_host = _sealed_host(made)
+            run.source_org_id = _sealed_org(made)
             run.source = made
             await _read_objects(run)
     except RunLost:
@@ -1032,6 +1095,8 @@ __all__ = [
     "mirror_allowed",
     "module_of",
     "run_active",
+    "sealed_source",
     "start",
     "state",
+    "stored_source",
 ]

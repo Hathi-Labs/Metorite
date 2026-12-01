@@ -1,0 +1,443 @@
+"""The Salesforce mirror: the read tools of the chat (WS-MIR MIR-4, task 4709).
+
+Spec: ``project-docs/specs/crm_connectors.md`` §4.7 and §7.4 (MR1 to MR17).
+Three native tools read the Metorite copy of Salesforce. They make no
+outbound call, so they carry no MCP marker, and their risk note says
+``read_only`` and ``open_world=False``:
+
+* ``mirror_find_objects(source, words)``: the objects of the copy, with
+  their fields.
+* ``mirror_read_records(source, object, filters, fields, limit, after)``: one
+  page of records, newest first.
+* ``mirror_count_records(source, object, filters, group_by)``: an exact
+  count, or the largest groups of one field.
+
+``source`` takes only ``salesforce``.
+
+**The call path.** Each tool calls ``gateway.crm_sync.salesforce_mirror_read``
+in process. That read checks the ``api:salesforce`` row again, THE grant of
+the routes (``routes/api_connections.granted``) and the source of the copy,
+in the tenant session of the run, on each call (MR3 to MR5).
+
+**The attach (MR1, MR2, MR17).** ``_tool_injection._inject_api_connections``
+applies the rules of API-4, then calls :func:`attach` in its own step after
+``api_tools.attach``. So a change of the Salesforce template, which blocks
+``api_read``, does not block these tools. :func:`attach` also needs
+``SALESFORCE_MIRROR_ORGS``, and attaches nothing in a run that refuses cards:
+a WhatsApp run (``whatsapp_ui.current_run()``) and a stream that shows no
+card (``_maf_mcp._refuses_cards``). Each call reads the four flags, the run
+binding and that check again.
+
+**The org and the member (R5, R11).** They come from the run binding only. No
+tool takes an org, a member, a host or a credential.
+
+**The answer (MR8, MR9, MR12, MR14).** Each answer goes through
+``acb_skills.hidden_text.strip_hidden``, value by value, and then into ONE
+``UntrustedFrame`` with the label ``TOOL DATA``. Object names, field labels
+and values are all inside it. The note before it names Salesforce and the
+time of the copy, and says that a deleted record can still show. One answer
+is at most :data:`MAX_ANSWER_BYTES`. A refusal is a fixed text
+(:func:`refusal_text`). The ``mirror.read`` log line holds the tool, the
+object, the count and the code only. Nothing here marks the session (D-API-9,
+MR16).
+
+Fences: ``tests/unit/test_mirror_chat_tools.py`` and
+``tests/unit/test_mirror_chat_r8.py`` (R8).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from acb_common import get_logger
+
+_log = get_logger("orchestrator.mirror_tools")
+
+FIND_TOOL = "mirror_find_objects"
+READ_TOOL = "mirror_read_records"
+COUNT_TOOL = "mirror_count_records"
+#: The three tools, in the order of the tool list.
+TOOL_NAMES = (FIND_TOOL, READ_TOOL, COUNT_TOOL)
+#: The sources that a tool takes.
+SOURCES = ("salesforce",)
+
+#: The most bytes of one answer, in UTF-8 (MR9).
+MAX_ANSWER_BYTES = 32 * 1024
+#: The cut of one text value, as the reader cuts it. A guard of this side.
+CUT = 2000
+#: The risk note of each tool: it reads the copy in Metorite, and sends
+#: nothing off the platform (H-236).
+_LOCAL_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,
+                    "open_world": False}
+
+# ── The fixed texts ─────────────────────────────────────────────────────────
+
+NOT_FOUND_TEXT = ("Not found: no copy of that source or object is open to you in this chat. "
+                  "Call mirror_find_objects to see the objects.")
+BAD_ARGUMENT_TEXT = ("An argument is not allowed or has the wrong shape. Use the field keys "
+                     "that mirror_find_objects gives, at most 5 filter terms, the operators "
+                     "eq, contains, gte or lte, and values of at most 200 characters.")
+TOO_SLOW_TEXT = ("The copy did not answer in time. Narrow the filter, then ask again. Do not "
+                 "guess a number.")
+EMPTY_TEXT = ("The Metorite copy of Salesforce holds no records yet. An admin syncs it on "
+              "the Salesforce mirror. Say so, and do not guess its data.")
+RECONNECT_TEXT = ("The Salesforce connection needs an admin to connect it again. Say so, "
+                  "and do not guess its data.")
+FAILED_TEXT = "The read failed. Say so, and do not guess its data."
+#: MR12: the fixed line of each answer.
+DELETED_LINE = "A record that someone deleted in Salesforce after that time can still show here."
+_UNKNOWN_TIME = "a time that Metorite does not know"
+
+
+def source_changed_text() -> str:
+    """MR5: the next step of the runner (``salesforce_mirror.NEXT_STEPS``),
+    and the rule of the answer."""
+    from gateway.crm_sync import salesforce_mirror
+
+    step = salesforce_mirror.NEXT_STEPS[salesforce_mirror.SOURCE_CHANGED]
+    return f"{step} Say so, and do not guess its data."
+
+
+def refusal_text(code: str) -> str:
+    """The fixed text of one code of the reader. It never holds a value."""
+    from gateway.crm_sync import salesforce_mirror_read as reader
+
+    return {
+        reader.NOT_FOUND: NOT_FOUND_TEXT,
+        reader.BAD_ARGUMENT: BAD_ARGUMENT_TEXT,
+        reader.TOO_SLOW: TOO_SLOW_TEXT,
+        reader.EMPTY: EMPTY_TEXT,
+        reader.NEEDS_RECONNECT: RECONNECT_TEXT,
+    }.get(code) or (source_changed_text() if code == reader.SOURCE_CHANGED else FAILED_TEXT)
+
+
+# ── The binding of one run ──────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Binding:
+    """What the tools of ONE run hold: the org and the verified member of the
+    run binding, and the folded permission check of the run."""
+
+    org: str
+    member: str
+    has: Callable[[str], bool] = field(repr=False)
+
+
+def flags_on(org: str) -> bool:
+    """True when ``SALESFORCE_MIRROR_ORGS``, ``API_CONNECTIONS_ORGS``,
+    ``API_CHAT_ORGS`` and ``CONNECTED_SYSTEMS_ORGS`` each hold *org* (MR1)."""
+    from gateway.crm_sync.salesforce_mirror import mirror_allowed
+
+    from orchestrator import _maf_mcp, api_tools
+
+    return (bool(org) and api_tools.flags_on(org) and _maf_mcp.connected_systems_org_allowed(org)
+            and mirror_allowed(org))
+
+
+def _refuses_cards() -> bool:
+    """MR17: a WhatsApp run, or a stream that shows no card. A fault reads as
+    True."""
+    try:
+        from orchestrator import _maf_mcp
+
+        return bool(_maf_mcp._refuses_cards())
+    except Exception:
+        return True
+
+
+def _caller(binding: Binding) -> Any:
+    """The ``ChatCaller`` of a call, or None. It reads the flags, the run
+    binding and the card check again (MR1, MR17)."""
+    from orchestrator import api_tools
+
+    if not binding.org or not binding.member or not flags_on(binding.org):
+        return None
+    if api_tools._bound_org() != binding.org or api_tools._bound_member() != binding.member:
+        return None
+    if _refuses_cards():
+        return None
+    from gateway.routes.api_connections import ChatCaller
+
+    return ChatCaller(organization_id=binding.org, email=binding.member,
+                      has_permission=binding.has)
+
+
+# ── The answer ──────────────────────────────────────────────────────────────
+
+
+def _clean(value: Any) -> Any:
+    """*value* with the hidden characters of each text removed (MR8), and
+    each text longer than :data:`CUT` cut."""
+    from acb_skills.hidden_text import strip_hidden
+
+    if isinstance(value, str):
+        text = strip_hidden(value)
+        return text if len(text) <= CUT + 60 else f"{text[:CUT]}… [cut: {len(text)} characters in all]"
+    if isinstance(value, Mapping):
+        return {_clean(str(k)): _clean(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_clean(v) for v in value]
+    return value
+
+
+def _when(as_of: str | None) -> str:
+    return as_of or _UNKNOWN_TIME
+
+
+def _note(as_of: str | None) -> str:
+    """The Metorite text before the frame: the source, the time of the copy
+    and the line of MR12. *as_of* is a time that the runner wrote."""
+    return (f"The answer below comes from the Metorite copy of Salesforce, as of "
+            f"{_when(as_of)}. {DELETED_LINE} Its names and values come from Salesforce, and "
+            "Metorite did not write them.")
+
+
+def framed(body: Mapping[str, Any], as_of: str | None) -> str:
+    """The note and ONE ``TOOL DATA`` frame around the cleaned JSON of *body*."""
+    from acb_skills.untrusted import UntrustedFrame
+
+    frame = UntrustedFrame.new()
+    text = json.dumps(_clean(dict(body)), ensure_ascii=True, default=str)
+    # The label is a literal, so the frame label fence can read it.
+    return f"{frame.note(_note(as_of))}\n{frame.wrap('TOOL DATA', text)}"
+
+
+def _field_rows(fields: Any) -> list[dict[str, str]]:
+    return [{"key": f.key, "label": f.label, "type": f.type} for f in fields]
+
+
+def find_answer(found: Any) -> str:
+    objects = [{"object": o.name, "records": o.records, "read_at": o.read_at,
+                **({"fields": _field_rows(o.fields)} if o.fields else {})}
+               for o in found.objects]
+    body = {"source": "Salesforce", "as_of": found.as_of, "objects": objects,
+            "more_objects": found.more}
+    text = framed(body, found.as_of)
+    while len(text.encode("utf-8")) > MAX_ANSWER_BYTES and objects:
+        objects.pop()
+        body["more_objects"] = found.more + len(found.objects) - len(objects)
+        text = framed(body, found.as_of)
+    return text
+
+
+def page_answer(page: Any) -> tuple[str, int]:
+    """The answer of one page, and the records that it holds. It drops whole
+    records from the end until the answer fits :data:`MAX_ANSWER_BYTES`,
+    and then gives the ``after`` cursor of the last record it holds (MR9)."""
+    records = list(page.records)
+
+    def _render(n: int) -> str:
+        more = page.more or n < len(records)
+        body = {"source": "Salesforce", "as_of": page.as_of, "object": page.object,
+                "fields": _field_rows(page.fields), "records": records[:n],
+                "after": page.afters[n - 1] if more and n > 0 else None}
+        return framed(body, page.as_of)
+
+    n = len(records)
+    text = _render(n)
+    while len(text.encode("utf-8")) > MAX_ANSWER_BYTES and n > 0:
+        n -= 1
+        text = _render(n)
+    return text, n
+
+
+def count_answer(counted: Any) -> str:
+    body: dict[str, Any] = {"source": "Salesforce", "as_of": counted.as_of,
+                            "object": counted.object, "count": counted.total}
+    if counted.group_by:
+        body.update(group_by=counted.group_by, rest=counted.rest,
+                    groups=[{"value": v, "count": n} for v, n in counted.groups])
+    text = framed(body, counted.as_of)
+    groups = body.get("groups") or []
+    while len(text.encode("utf-8")) > MAX_ANSWER_BYTES and groups:
+        groups.pop()
+        body["rest"] = counted.total - sum(g["count"] for g in groups)
+        text = framed(body, counted.as_of)
+    return text
+
+
+async def _guarded(tool: str, call: Callable[[], Any]) -> tuple[Any, str | None, str]:
+    """Run *call*. A refusal of the reader gives its fixed text and code. Any
+    other fault gives :data:`FAILED_TEXT`, with the class in the log only."""
+    from gateway.crm_sync import salesforce_mirror_read as reader
+
+    try:
+        return await call(), None, "ok"
+    except reader.Refused as refused:
+        return None, refusal_text(refused.code), refused.code
+    except Exception as exc:  # the class only: a DB text can echo a value
+        _log.warning("mirror.tool_failed", tool=tool, error=type(exc).__name__)
+        return None, FAILED_TEXT, "failed"
+
+
+def _logged(tool: str, sobject: str | None, count: int | None, code: str) -> None:
+    """MR14: the tool, the object, the count and the code only. The object
+    is a name that the copy holds, or None."""
+    _log.info("mirror.read", tool=tool, object=sobject, count=count, code=code)
+
+
+# ── The three tools ─────────────────────────────────────────────────────────
+
+_SOURCE_SCHEMA = {"type": "string", "enum": list(SOURCES)}
+_OBJECT_SCHEMA = {"type": "string",
+                  "description": "The object name that mirror_find_objects gives."}
+_FILTERS_SCHEMA = {"type": "array", "maxItems": 5, "description": "All terms must match.",
+    "items": {"type": "object", "properties": {
+        "field": {"type": "string"},
+        "op": {"type": "string", "enum": ["eq", "contains", "gte", "lte"]},
+        "value": {"type": "string"},
+    }, "required": ["field", "value"], "additionalProperties": False}}
+_FIND_DESCRIPTION = (
+    "Find the objects of the Metorite copy of Salesforce by words, with their record "
+    "counts and field keys. With no words, list the objects that hold records."
+)
+_READ_DESCRIPTION = (
+    "Read the records of one object of the Metorite copy, newest first. Send after to "
+    "read the next page."
+)
+_COUNT_DESCRIPTION = (
+    "Count the records of one object of the Metorite copy exactly. Set group_by to a "
+    "field key to count each value of it."
+)
+
+
+def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
+    """The three tools of one run, bound to *binding*."""
+    from agent_framework import FunctionTool
+    from gateway.crm_sync import salesforce_mirror_read as reader
+
+    async def mirror_find_objects(source: str, words: str = "") -> str:
+        caller = _caller(binding)
+        if caller is None or source not in SOURCES:
+            _logged(FIND_TOOL, None, None, reader.NOT_FOUND)
+            return NOT_FOUND_TEXT
+        found, refused, code = await _guarded(FIND_TOOL, lambda: reader.find_objects(
+            caller, words if isinstance(words, str) else ""))
+        _logged(FIND_TOOL, None, len(found.objects) if found is not None else None, code)
+        return refused or find_answer(found)
+
+    async def mirror_read_records(source: str, object: str,
+                                  filters: list[dict[str, Any]] | None = None,
+                                  fields: list[str] | None = None, limit: int | None = None,
+                                  after: str | None = None) -> str:
+        caller = _caller(binding)
+        if caller is None or source not in SOURCES:
+            _logged(READ_TOOL, None, None, reader.NOT_FOUND)
+            return NOT_FOUND_TEXT
+        page, refused, code = await _guarded(READ_TOOL, lambda: reader.read_records(
+            caller, object, filters, fields, limit, after))
+        if refused is not None:
+            _logged(READ_TOOL, None, None, code)
+            return refused
+        text, held = page_answer(page)
+        _logged(READ_TOOL, page.object, held, code)
+        return text
+
+    async def mirror_count_records(source: str, object: str,
+                                   filters: list[dict[str, Any]] | None = None,
+                                   group_by: str | None = None) -> str:
+        caller = _caller(binding)
+        if caller is None or source not in SOURCES:
+            _logged(COUNT_TOOL, None, None, reader.NOT_FOUND)
+            return NOT_FOUND_TEXT
+        counted, refused, code = await _guarded(COUNT_TOOL, lambda: reader.count_records(
+            caller, object, filters, group_by))
+        if refused is not None:
+            _logged(COUNT_TOOL, None, None, code)
+            return refused
+        _logged(COUNT_TOOL, counted.object, counted.total, code)
+        return count_answer(counted)
+
+    for fn in (mirror_find_objects, mirror_read_records, mirror_count_records):
+        fn.__tool_risk__ = dict(_LOCAL_READ_RISK)  # type: ignore[attr-defined]
+
+    find = FunctionTool(
+        name=FIND_TOOL, description=_FIND_DESCRIPTION, func=mirror_find_objects,
+        input_model={"type": "object", "properties": {
+            "source": _SOURCE_SCHEMA,
+            "words": {"type": "string"},
+        }, "required": ["source"], "additionalProperties": False},
+    )
+    read = FunctionTool(
+        name=READ_TOOL, description=_READ_DESCRIPTION, func=mirror_read_records,
+        input_model={"type": "object", "properties": {
+            "source": _SOURCE_SCHEMA, "object": _OBJECT_SCHEMA, "filters": _FILTERS_SCHEMA,
+            "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 20,
+                       "description": "Field keys to show. Empty: the main fields."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            "after": {"type": "string"},
+        }, "required": ["source", "object"], "additionalProperties": False},
+    )
+    count = FunctionTool(
+        name=COUNT_TOOL, description=_COUNT_DESCRIPTION, func=mirror_count_records,
+        input_model={"type": "object", "properties": {
+            "source": _SOURCE_SCHEMA, "object": _OBJECT_SCHEMA, "filters": _FILTERS_SCHEMA,
+            "group_by": {"type": "string"},
+        }, "required": ["source", "object"], "additionalProperties": False},
+    )
+    return find, read, count
+
+
+# ── The attach of one run ───────────────────────────────────────────────────
+
+
+async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool]) -> list[str]:
+    """Give *agent* the three tools and the one brief line (MR1 to MR3,
+    MR15, MR17).
+
+    The caller applied the rules of API-4. This checks the four flags and
+    the card check, then the row and THE grant of the routes, and that the
+    copy holds an object (``salesforce_mirror_read.attachable``). Nothing
+    attaches when the agent holds a tool of one of the three names. Returns
+    the names that attached."""
+    from acb_skills import server_brief
+    from gateway.crm_sync import salesforce_mirror_read as reader
+    from gateway.routes.api_connections import ChatCaller
+
+    from orchestrator import _maf_mcp
+
+    if not flags_on(org) or _refuses_cards():
+        return []
+    caller = ChatCaller(organization_id=org, email=member, has_permission=has)
+    if not await reader.attachable(caller):
+        return []
+    clash = sorted(_maf_mcp._names_held(agent) & set(TOOL_NAMES))
+    if clash:
+        _log.warning("mirror.name_collision", tools=clash)
+        return []
+    opts = getattr(agent, "default_options", None)
+    if not isinstance(opts, dict):
+        return []
+    tools = build_tools(Binding(org=org, member=member, has=has))
+    # A NEW dict and list, so an agent object that another run holds never
+    # changes (a per-run view shares the dict of its agent).
+    agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}
+    server_brief.set_mirror_attached([(MIRROR_BRIEF_NAME, server_brief.MIRROR_LINE)])
+    _log.info("mirror.attached", source="salesforce")
+    return list(TOOL_NAMES)
+
+
+#: The name of the brief line of the copy, for the order of the block.
+MIRROR_BRIEF_NAME = "mirror:salesforce"
+
+
+__all__ = [
+    "BAD_ARGUMENT_TEXT",
+    "DELETED_LINE",
+    "EMPTY_TEXT",
+    "FAILED_TEXT",
+    "MAX_ANSWER_BYTES",
+    "NOT_FOUND_TEXT",
+    "RECONNECT_TEXT",
+    "TOOL_NAMES",
+    "TOO_SLOW_TEXT",
+    "Binding",
+    "attach",
+    "build_tools",
+    "flags_on",
+    "refusal_text",
+]
