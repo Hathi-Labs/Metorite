@@ -1386,16 +1386,24 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``db128e76…47ce6f06e``. CPython 3.12.16 and 3.13.18 gave the new pins
     # with this test's own function. This pin needs the diff-reviewer review
     # and the independent verification.
-    # H-444 gap 4 (2026-12-01, task 4692): `get_current_user` takes the header
-    # `X-Run-Task` as the `Header` parameter `x_run_task`, beside
-    # `x_run_agent`. Only branch 1a passes it to `_with_run_agent`. Branch 0
-    # and the sandbox sibling do not change. The pins before it were 3.12
-    # ``6931b02b…50b39f1b`` and 3.13 ``bbc8c616…4b0b1f``. CPython 3.12.16 and
-    # 3.13.18 gave the new pins with the steps of this test's own function.
+    # H-444 gap 5, pr-check fix (2026-12-01, task 4696): the `x_run_agent`
+    # parameter takes `include_in_schema=False`. The header is internal, so
+    # the OpenAPI schema of each route stays as it was (fence: o22 of
+    # test_mcp_oauth_own_client). The behaviour does not change. The pins
+    # before it were 3.12 ``6931b02b…a9a1e50b39f1b`` and 3.13
+    # ``bbc8c616…bc682c54be7e4b0b1f``. CPython 3.12 and 3.13 gave the new pins
+    # with this test's own function.
+    # H-444 gap 4 (2026-12-01, task 4692): `get_current_user` also takes the
+    # header `X-Run-Task` as the `Header` parameter `x_run_task`, with
+    # `include_in_schema=False` as `x_run_agent` has. Only branch 1a passes it
+    # to `_with_run_agent`. Branch 0 and the sandbox sibling do not change.
+    # The pins cover both headers. The pins before it were the gap 5 fix's,
+    # 3.12 ``4174edbf…1edfb4353`` and 3.13 ``3753e501…3fabb3583``. CPython
+    # 3.12.16 and 3.13.18 gave the new pins with this test's own function.
     # This pin needs the diff-reviewer review and the independent
     # verification.
-    (3, 12): "cf608f0c1db96d4d376db52ab9d49e630cd2d466a448998faeabbe2eefea7028",
-    (3, 13): "75a9a875e17bff1a10a05dcd1a18cbc04e34a6ce86b0ec37e82673ecfef37114",
+    (3, 12): "e008f2a17df66d360f2b377efe2a4db126c6f3bfdaed5b7583eb98bea1e2f081",
+    (3, 13): "58db69505c1c772d3d84d6f7d504e6dbf2d6ed3a6b06c9b334e22d4d02ab68a9",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
