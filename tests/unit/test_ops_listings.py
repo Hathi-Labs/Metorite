@@ -14,7 +14,7 @@ b. :func:`listing_problems` is the listing test of §5.6 rule 7. The three objec
    that the posting module writes have the writer ``ops_post_stock`` and no
    ``access``. ``stock_ledger`` is append-only. No action creates, changes or
    deletes a record of them. A copy with ``access`` on one of them fails here.
-c. The hot fields equal §5.9: 11 in the package, at most 8 for one object.
+c. The hot fields equal §5.9: 10 in the package, at most 8 for one object.
 d. The rules: ``group_sum_min`` on the ledger, ``unique`` on each key, and the
    hierarchy on ``location``.
 e. The party fields of §5.2 sit on ``crm.company``.
@@ -58,9 +58,9 @@ EDITED = ("item_stock", "location", "unit_conversion", "batch")
 HOT = {
     "stock_ledger": {"item_key", "location_key", "qty"},
     "stock_balance": {"balance_key", "item_key", "location_key"},
-    "item_stock": {"product_key"},
+    "item_stock": {"product"},
     "item_valuation": {"item_key"},
-    "location": {"location_key", "parent"},
+    "location": {"parent"},
     "serial": {"item_serial"},
 }
 _READ_OPS = frozenset({"list", "get", "aggregate", "tree", "history"})
@@ -167,7 +167,7 @@ def test_the_hot_fields_equal_the_budget_of_section_5_9() -> None:
     doc = _doc()
     hot = {o["name"]: {f["key"] for f in o["fields"] if f.get("hot")} for o in doc["objects"]}
     assert {k: v for k, v in hot.items() if v} == HOT
-    assert sum(len(v) for v in hot.values()) == 11
+    assert sum(len(v) for v in hot.values()) == 10
     assert all(len(v) <= MAX_HOT_PER_OBJECT for v in hot.values())
     assert sum(len(v) for v in hot.values()) <= MAX_HOT_PER_ORG
 
@@ -189,14 +189,14 @@ def test_the_ledger_refuses_negative_stock_by_item_and_location() -> None:
     assert {fields[k]["type"] for k in rule["group_by"]} == {"text"}
 
 
-@pytest.mark.parametrize(("name", "key"), [
-    ("item_stock", "product_key"), ("stock_balance", "balance_key"),
-    ("item_valuation", "item_key"), ("serial", "item_serial")])
-def test_each_key_is_unique_hot_text(name: str, key: str) -> None:
+@pytest.mark.parametrize(("name", "key", "kind"), [
+    ("item_stock", "product", "relation"), ("stock_balance", "balance_key", "text"),
+    ("item_valuation", "item_key", "text"), ("serial", "item_serial", "text")])
+def test_each_key_is_unique_and_hot(name: str, key: str, kind: str) -> None:
     assert {"kind": "unique", "fields": [key]}.items() <= next(
         r for r in _rules(_doc(), name) if r["kind"] == "unique").items()
     field = _fields(_doc(), name)[key]
-    assert field["type"] == "text" and field["hot"] is True
+    assert field["type"] == kind and field["hot"] is True
 
 
 def test_the_location_is_a_tree_over_a_hot_parent() -> None:
@@ -206,10 +206,18 @@ def test_the_location_is_a_tree_over_a_hot_parent() -> None:
     assert (parent["type"], parent["to"], parent["hot"]) == ("relation", "location", True)
 
 
-def test_the_item_reads_the_crm_product_through_one_relation_and_a_hot_key() -> None:
+def test_the_item_reads_the_crm_product_through_one_hot_unique_relation() -> None:
+    """Repair round 1: the store keys `unique` on a hot relation (KEY_TYPES), so one
+    product has one stock item. No typed `product_key` can drift from the pick, and
+    the location has no typed key either. `name` is the title (the first text field)."""
     fields = _fields(_doc(), "item_stock")
-    assert (fields["product"]["type"], fields["product"]["to"]) == ("relation", "crm.product")
-    assert (fields["product_key"]["type"], fields["product_key"]["hot"]) == ("text", True)
+    product = fields["product"]
+    assert (product["type"], product["to"], product["hot"], product["required"]) == (
+        "relation", "crm.product", True, True)
+    assert "product_key" not in fields and "location_key" not in _fields(_doc(), "location")
+    assert next(iter(fields)) == "name" and fields["name"]["type"] == "text"
+    assert not any(k in json.dumps(v) for v in _doc()["views"] if v["block"] == "form"
+                   for k in ("product_key", "location_key"))
     # The listing declares no product object of its own (one owner: the crm package).
     assert "product" not in _objects(_doc())
 

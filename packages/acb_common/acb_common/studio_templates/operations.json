@@ -10,16 +10,16 @@
       "label": "Stock item",
       "fields": [
         {
+          "key": "name",
+          "type": "text",
+          "label": "Item name",
+          "required": true
+        },
+        {
           "key": "product",
           "type": "relation",
           "label": "Product",
           "to": "crm.product",
-          "required": true
-        },
-        {
-          "key": "product_key",
-          "type": "text",
-          "label": "Product id",
           "required": true,
           "hot": true
         },
@@ -183,7 +183,7 @@
           "name": "one_item_per_product",
           "kind": "unique",
           "fields": [
-            "product_key"
+            "product"
           ],
           "message": "This product has a stock item already."
         }
@@ -233,12 +233,6 @@
           "key": "party_id",
           "type": "text",
           "label": "Job worker company id"
-        },
-        {
-          "key": "location_key",
-          "type": "text",
-          "label": "Location id",
-          "hot": true
         }
       ],
       "rules": [
@@ -751,8 +745,8 @@
         "object": "item_stock"
       },
       "columns": [
+        "name",
         "product",
-        "product_key",
         "kind",
         "base_unit",
         "tracking",
@@ -764,8 +758,8 @@
       "block": "detail",
       "object": "item_stock",
       "fields": [
+        "name",
         "product",
-        "product_key",
         "kind",
         "base_unit",
         "uqc",
@@ -783,8 +777,8 @@
       "title": "New stock item",
       "object": "item_stock",
       "fields": [
+        "name",
         "product",
-        "product_key",
         "kind",
         "base_unit",
         "uqc",
@@ -807,8 +801,7 @@
         "parent",
         "kind",
         "gstin",
-        "party_id",
-        "location_key"
+        "party_id"
       ],
       "submit": "location_create"
     },

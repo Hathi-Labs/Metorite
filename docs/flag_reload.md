@@ -833,7 +833,8 @@ owner preview (D218).
 `GET /studio/templates` lists the `operations` listing, and
 `POST /studio/packages/from-template` installs it. `*` lists every org, and the
 default is empty. Empty leaves the listing out of the list, and an install of
-it answers 422 `unknown_template`. The publish also needs `STUDIO_LOGIC_ORGS`
+it answers 422 `unknown_template`. A publish of a draft with its id answers 422
+too. Do not turn it on before OPM-1c registers `ops_post_stock`. The publish also needs `STUDIO_LOGIC_ORGS`
 and the module `ops_post_stock` in `MODULES` (OPM-1c). Until then, it refuses
 the listing.
 

@@ -45,6 +45,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
+from acb_common import studio_templates as reg
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from fastapi import HTTPException
@@ -63,6 +64,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 from tests.unit.test_studio_action_door_r8 import DIRECT_KEY, _headers, _run
 from tests.unit.test_studio_action_door_r8 import _Request as _DoorRequest
 from tests.unit.test_studio_action_door_r8 import _user as _door_user
+from tests.unit.test_studio_package_delete_r8 import _call
 
 pytestmark = _DB_GATE
 
@@ -293,17 +295,26 @@ def test_r8_a_form_create_of_a_ledger_balance_or_valuation_row_is_refused(
     assert _count(w, pid, name) == 0
 
 
-def test_r8_a_form_create_of_a_stock_item_passes(world, monkeypatch) -> None:
+def _new_item(w: Any, pid: str, name: str, product: str) -> tuple[int, Any]:
+    return _run(w, lambda: _door(w.a, pid, "item_stock_create", {"data": {
+        "name": name, "product": {"id": product}, "kind": "raw"}}))
+
+
+def test_r8_one_product_has_one_stock_item(world, monkeypatch) -> None:
+    """Repair round 1 (§5.1). `unique` keys on the hot relation `product`, so a
+    second stock item of the same product is refused, also when its id is written
+    in another case. Two products give two items."""
     w = world
     pid = _install(w, monkeypatch)
-    status, got = _run(w, lambda: _door(w.a, pid, "item_stock_create", {"data": {
-        "product": {"id": "prod-1"}, "product_key": "prod-1", "kind": "raw"}}))
+    prod_a, prod_b = str(uuid.uuid4()), str(uuid.uuid4())
+    status, got = _new_item(w, pid, "Bolt", prod_a)
     assert status == 200, got
-    assert _count(w, pid, "item_stock") == 1
-    # A second stock item of the same product is refused by the unique rule.
-    status, got = _run(w, lambda: _door(w.a, pid, "item_stock_create", {"data": {
-        "product": {"id": "prod-1"}, "product_key": "prod-1"}}))
-    assert status == 422 and got["rule"] == "one_item_per_product", got
+    for again in (prod_a, prod_a.upper()):
+        status, got = _new_item(w, pid, "Bolt again", again)
+        assert status == 422 and got["rule"] == "one_item_per_product", got
+    status, got = _new_item(w, pid, "Nut", prod_b)
+    assert status == 200, got
+    assert _count(w, pid, "item_stock") == 2
 
 
 # ── e. The party claims ───────────────────────────────────────────────────
@@ -347,6 +358,31 @@ def test_r8_an_org_off_the_list_gets_the_same_answer(world, monkeypatch) -> None
     status, got = _run(w, lambda: _route("list_app_templates", w.a, ANA))
     assert TID in [t["id"] for t in got["templates"]], got
     assert _apps(w) == []
+
+
+def test_r8_the_publish_route_refuses_the_listing_for_an_org_off_the_flag(
+        world, monkeypatch) -> None:
+    """Repair round 1. The publish route is the second door to the listing: a
+    draft with the listing id publishes only for an org on `OPS_APPS_ORGS`. It is
+    422 before any write, so no version and no install appear."""
+    w = world
+    monkeypatch.setitem(logic.MODULES, WRITER, _module())
+    monkeypatch.setattr(get_settings(), "ops_apps_orgs", "")
+
+    async def draft() -> str:
+        status, got = await _call("create_package", w.a, ANA, payload=reg.get_template(TID))
+        assert status in (200, 201), got
+        return str(got["package"]["id"])
+
+    pid = _run(w, draft)
+    status, got = _run(w, lambda: _call("publish", w.a, ANA, pid, payload={}))
+    assert status == 422 and got["message"] == packages.TEMPLATE_OFF, got
+    assert [a[2] for a in _apps(w)] == [None] and _installs(w) == 0
+    # On the flag, the same draft publishes.
+    monkeypatch.setattr(get_settings(), "ops_apps_orgs", w.a)
+    status, got = _run(w, lambda: _call("publish", w.a, ANA, pid, payload={}))
+    assert status == 200, got
+    assert [a[2] for a in _apps(w)] == [1] and _installs(w) == 1
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

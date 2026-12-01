@@ -437,6 +437,8 @@ OWNER_ACTIVE = "owner_active"
 UNKNOWN_TEMPLATE = ("The template is not in the registry. Send an id that GET /studio/templates "
                     "lists.")
 
+TEMPLATE_OFF = ("This app is not open for your organization yet, so it was not published. "
+                "Ask an admin to turn it on.")
 CATALOG_DOWN = "The action catalog is not available now, so try the publish again later."
 BODY_OVER_CAP = "This body is too large, so send a smaller manifest."
 NOT_JSON = "The body must be a JSON object."
@@ -965,16 +967,25 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     lock, and a package that is live already is 409 ``package_exists``. So of
     two parallel template calls only one publishes. With *template_manifest*,
     the stored draft must still hash the same, or the answer is 409
-    ``package_exists`` and nothing is written."""
+    ``package_exists`` and nothing is written.
+
+    OPM-1: a draft whose manifest id is an Operations listing
+    (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
+    ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
+    any write. So the publish route is no second door to the listing."""
     if known is None:
         known = await _catalog()
     async with _tenant_session() as db:
         with _store_errors():
             if first_of is not None:
                 await store.lock_create(db, user.email, first_of)
-                current = await store.get_package(db, user.email, pid)
-                if current is None:
-                    raise _not_found()
+            current = await store.get_package(db, user.email, pid)
+            if current is None:
+                raise _not_found()
+            draft_id = current.manifest.get("id") if isinstance(current.manifest, dict) else None
+            if not _template_served(draft_id, user.organization_id):
+                raise _unprocessable(TEMPLATE_OFF, [{"path": "$.id", "message": TEMPLATE_OFF}])
+            if first_of is not None:
                 if current.live_version is not None:
                     raise _package_exists(pid)
                 if template_manifest is not None and (
