@@ -38,6 +38,10 @@ R8 guard read the lists of the release commit.
 HIGH tier. A green batch also puts the commit status `green/main` on its
 commit, and a slot run picks at its slot, not before. §8.7 holds the change.
 
+**CIV-30b is BUILT on 2026-12-01** (task 3079, branch `greenptr-mt-e7d2de52`).
+STANDARD tier. The readers of the push batch read the unit batch job, not the
+run. The hourly health check names a red main. §8.7 holds the change.
+
 **CIV-31 is BUILT on 2026-11-14** (task 3056, branch
 `civ31-auto-revert-mt-7191b0bd`). HIGH tier, and dark. The code default of
 `AUTO_REVERT_MODE` is `off`. The unit file sets `dry` for the one-week dry
@@ -1450,7 +1454,7 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 | CIV-36 | 3061 | 0 | LOW | The preview gates the flag |
 | CIV-37 | 3062 | 0 | LOW | Model routing by job |
 | CIV-38 | 3063 | 0 | LOW | The quality numbers and the rollback rule |
-| CIV-30 | 3055 | 1 | HIGH | The green pointer. A release ships green. CIV-30c BUILT 2026-11-14 (task 3121): the status `green/main` marks a batch when GitHub refuses the ref, and a slot run picks at its slot (§8.7) |
+| CIV-30 | 3055 | 1 | HIGH | The green pointer. A release ships green. CIV-30c BUILT 2026-11-14 (task 3121): the status `green/main` marks a batch when GitHub refuses the ref, and a slot run picks at its slot (§8.7). CIV-30b BUILT 2026-12-01 (task 3079): the batch readers (the bisect poller, stop the line and the weekly metrics) read the unit batch job, not the run, and the health check names a red main (§8.7) |
 | CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on`. CIV-31g (task 3056, 2026-11-30): the probe runs in a private loopback with Python 3.12, as CI does (§8.8). CIV-31h BUILT 2026-11-30 (task 3389): a pytest plugin of the helper records the outcome of each node id, so a skipped test is `absent`, not a pass. The revert commit states only what the checks proved (§8.8) |
 | CIV-32 | 3057 | 2 | STANDARD | **BUILT 2026-11-13.** A repair round tests what failed and what the fix reaches (`ci_unit_guard.py repair`). CIV-4e-5 BUILT 2026-11-30 (task 4501): across a merge of main, the round compares the two tested trees |
 | CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
@@ -1577,6 +1581,63 @@ The fence of this change is `tests/unit/test_green_slot.py`.
 - **A known limit: a cron from the gap does not ship.** A cron that starts in the
   gap before a window no longer ships in that window. When the box is down,
   the slot then waits for the cron of the slot itself.
+
+**CIV-30b (2026-12-01, task 3079).** A failed `mark-green` turns a push run
+red, but the tests passed. Four readers took that red run as a red batch.
+The fences are `tests/unit/test_batch_verdict.py`,
+`tests/unit/test_bisect_main.py`, `tests/unit/test_stop_the_line.py`,
+`tests/unit/test_delivery_metrics.py`, `tests/unit/test_daily_release.py` and
+`tests/unit/test_green_pointer.py`.
+
+- **One rule for the verdict.** `scripts/batch_verdict.py` reads the jobs of a
+  run. The suite job is "Unit batch (every shard)" since CIV-4d. A run from
+  before CIV-4d has the single job "Unit tests (...)". The range step of
+  `unit-batch.yml` uses the same two names. It keeps its own copy, because a
+  slot run checks out the green tree. A fence fails when the copies differ.
+  The shell readers source one helper, `scripts/home_server/batch_verdict.sh`.
+- **Fail closed.** A run with no suite job, or a suite job with the conclusion
+  `skipped`, has no verdict. No reader counts it as green.
+- **A cancelled aggregate is red.** A fold cancels the caller before
+  `unit-batch.yml` starts, so a fold has no aggregate job. An aggregate with
+  the conclusion `cancelled` hit its timeout, or a person cancelled it. A
+  cancelled "Unit tests (...)" entry has no verdict, because a fold leaves it.
+- **Folds drop out first.** The shell helper keeps only the runs with the run
+  conclusion `success`, `failure` or `timed_out`, before any jobs read. A fold
+  has the run conclusion `cancelled`. On 2026-12-01, 141 of the last 200
+  completed push runs were folds. A run that is red only in `mark-green` has
+  the run conclusion `failure`, so the filter keeps it.
+- **The bisect poller.** It lists 50 completed runs for the red end and 200
+  for the good end. A good end 20 runs deep (run 46291992305) once fell off a
+  list of 20. The newest run with a verdict decides. A red run whose batch
+  passed starts no bisect. A red run with no suite verdict, such as a failed
+  lint, names no failed test, so the poller reads the next older run. The good
+  end is the newest older run whose batch passed, also when its run is red.
+  When `gh` cannot read the jobs, the pass stops with an error and records
+  nothing.
+- **Stop the line.** `stop_the_line.sh` lists 50 completed runs. The newest
+  run with a verdict decides. A red run whose batch passed gives GO, and a red
+  batch gives STOP. A red run with no suite verdict gives STOP too, because
+  main is broken another way. A failed lint skips `test`, for example. The
+  merge line must stop there, so this rule lives in that reader only.
+  The STOP line names the failed jobs from the same read. When `gh` cannot
+  read the jobs, the script says UNKNOWN and exits 0, never "GO main is
+  green". The merge line keeps its rule for a blind `gh`: it must not freeze
+  the queue. Each merge reads again, and `pr-check` still gates each PR.
+- **The weekly metrics.** `batch_main.red_rate`, `selection_misses` and
+  `red_main_minutes_per_day` read the verdict. Only a green batch ends a red
+  stretch. The new key `batch_main.no_verdict` counts the runs with no verdict.
+  A red run with no suite verdict stays in `no_verdict`, because the metrics
+  measure the test batches.
+- **The hourly health check.** When `release` is 30 hours behind main and
+  `green/main` equals `release`, the slots ran. The check then says "main has
+  been red since <sha>. green/main holds the release." Otherwise it keeps the
+  message "The daily release did not run".
+- **The skew is in the header.** The header of `deploy.yml` names each job
+  that runs a script of the release tree on a slot run, and each script.
+- **A known limit: the ref and the status.** The health check compares the
+  ref `green/main` only. When a slot shipped a newer commit with the status
+  `green/main`, `release` is ahead of the ref. Then the check keeps the old
+  message.
 
 ### 8.8 CIV-31 as built: the automatic revert (2026-11-14)
 

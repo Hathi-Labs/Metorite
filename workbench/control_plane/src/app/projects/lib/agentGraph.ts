@@ -135,9 +135,9 @@ export type GraphNode = {
       sessions: LensSession[];
       folded: boolean;
       canFold: boolean;
-      /** AMR-7: on the whole map, the named machines of the person, for the rollup of its folded card. */
+      /** AMR-7: on the whole map, the distinct named hosts of the person, for the rollup of its folded card. */
       machines?: number;
-      /** AMR-20: its groups of "Machine not named", which the rollup names in its tip only. */
+      /** AMR-20c: its agents with no machine named, which the rollup names in its tip only. */
       unnamed?: number;
     }
   /** `hidden`: the agents under it that draw no card. */
@@ -1136,7 +1136,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
         sessions: p.sessions,
         folded: pFolded,
         canFold: true,
-        ...machineCount(p.machines),
+        ...machineCount(p.sessions),
         ...(fade ? { fade } : {}),
       },
       X.person,

@@ -49,10 +49,12 @@ from evals.projects_ops.dataset import (
     AGENT_NAME,
     AGENT_QUESTION,
     AREAS,
+    BUG_REASON,
     CLOSED,
     DELEGATED,
     FOLDER,
     FOLDER_PROJECTS,
+    KNOWN_BUG,
     LED_PROJECTS,
     REPORT_BOARD,
     REPORT_WEEKLY,
@@ -155,6 +157,8 @@ class OpsStub:
     agent_runs: list[dict[str, Any]] = field(default_factory=list)
     #: WS-64 OP-10: the folders of the space, by id, each with the projects inside it.
     folders: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: WS-SF SF-5b: the intake wrapper of each capture, by task id (PO-29).
+    intake: dict[str, dict[str, Any]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
@@ -245,6 +249,11 @@ class OpsStub:
              lambda i, _q, _b: self._exists(i, {"rows": [], "total": 0})),
             ("GET", f"/projects/nodes/{_ID}", lambda i, _q, _b: self.node(i)),
             ("POST", f"/projects/nodes/{_ID}/convert", lambda i, _q, b: self.convert(i, b)),
+            # WS-SF SF-5b (PO-29): the capture, its stored verdict and the attach.
+            ("POST", "/projects/intake", lambda _i, _q, b: self.capture(b)),
+            ("GET", "/projects/intake/verdicts", lambda _i, q, _b: self.verdicts(q)),
+            ("POST", f"/projects/intake/{_ID}/duplicate",
+             lambda i, _q, b: self.duplicate(i, b)),
             ("GET", f"/projects/nodes/{_ID}/grants", lambda i, _q, _b: self.list_grants(i)),
             ("POST", f"/projects/nodes/{_ID}/grants", lambda i, _q, b: self.add_grant(i, b)),
             # The grant id is the named group. The project id is in the path too.
@@ -337,6 +346,59 @@ class OpsStub:
                     "parent_id": self.dataset.space_id, "status": "active",
                     "can_convert": folder["kind"] == "folder"}
         raise StubError(404, NOT_VISIBLE)
+
+    # ── intake (WS-SF SF-5b, PO-29) ─────────────────────────────────────────
+
+    def capture(self, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST /projects/intake``: a task in triage and its wrapper. The id is
+        fixed by the title, so a sequence names it before the capture."""
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise StubError(422, "A capture needs a title.")
+        project = self._project_of(str(body.get("project_id") or ""))
+        number = 1 + max(int(r["task_number"]) for r in self.tasks.values())
+        tid = ident("intake", title)
+        row = {
+            "id": tid, "task_number": number, "title": title,
+            "project_id": project.id, "root_project_id": project.id,
+            "project_name": project.name, "status_id": project.lanes[0].id,
+            "due_at": None, "start_date": None, "assignees": [], "tags": [],
+            "description": str(body.get("description") or ""), "source": "manual",
+            "archived_at": None, "completed_at": None,
+        }
+        self.tasks[tid] = row
+        self.intake[tid] = {"task_id": tid, "status": "pending",
+                            "source": body.get("source"), "duplicate_of_task_id": None}
+        return {"task": self._public(row), "intake": dict(self.intake[tid])}
+
+    def verdicts(self, q: dict[str, str]) -> dict[str, Any]:
+        """``GET /projects/intake/verdicts``: each pending capture is a duplicate
+        of the known bug. ``task_id`` narrows it to one item."""
+        known = self.dataset.task(KNOWN_BUG).id
+        wanted = (q.get("task_id") or "").lower()
+        rows = [
+            {"task_id": tid, "verdict": "duplicate_of", "target_task_id": known,
+             "reason": BUG_REASON, "suggested": None}
+            for tid, wrapper in self.intake.items()
+            if wrapper["status"] == "pending" and (not wanted or tid == wanted)
+        ]
+        return {"rows": rows}
+
+    def duplicate(self, task_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST /projects/intake/{id}/duplicate``: the ruling, and the attach."""
+        wrapper = self.intake.get(task_id.lower())
+        if wrapper is None:
+            raise StubError(404, "Intake item not found")
+        if wrapper["status"] != "pending":
+            raise StubError(422, f"This intake item was already resolved ('{wrapper['status']}').")
+        original = self._task(str(body.get("duplicate_of_task_id") or ""))
+        row = self._task(task_id)
+        row["archived_at"] = datetime.now(UTC).isoformat()
+        wrapper.update(status="duplicate", duplicate_of_task_id=original["id"])
+        answer: dict[str, Any] = {"task": self._public(row), "intake": dict(wrapper)}
+        if body.get("attach"):
+            answer["report_count"] = 1
+        return answer
 
     def convert(self, node_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """``POST /projects/nodes/{id}/convert`` (WS-64 OP-10): a folder becomes a project."""
