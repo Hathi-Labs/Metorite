@@ -526,3 +526,62 @@ async def test_the_approve_body_is_read_after_the_gates(flag_off, no_session) ->
 
     for route in integrations_connectors.router.routes:
         assert not getattr(route, "body_field", None), route.path
+
+
+# ── Repair round 1 ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("stored", ["", None, "   ", "."])
+def test_an_org_with_no_domain_never_matches(stored: Any) -> None:
+    """LNK-Q1: an org with no domain always asks the admin to confirm again."""
+    for typed in ("example.com", "", "."):
+        assert cp.domain_matches(typed, cp.normalise_domain(stored)) is False
+
+
+def test_a_domain_matches_only_its_own_org_domain() -> None:
+    assert cp.domain_matches("Example.COM.", "example.com") is True
+    assert cp.domain_matches("example.com", "other.example") is False
+
+
+def test_the_repr_of_a_pairing_holds_no_credential_and_no_code() -> None:
+    credential = "mlc_" + "C" * 43
+    paired = cp.Paired(credential=credential, connector_id=str(uuid.uuid4()),
+                       company_name="Acme")
+    assert credential not in repr(paired) and "credential=" not in repr(paired)
+    started = cp.Started(device_code="D" * 43, user_code="K7M2P9QA", expires_in=600,
+                         interval=5, pairing_id=str(uuid.uuid4()))
+    assert "D" * 43 not in repr(started) and "K7M2P9QA" not in repr(started)
+
+
+async def test_a_streamed_body_over_the_cap_is_413_with_no_length(edge_on, flag_on,
+                                                                  monkeypatch) -> None:
+    """A chunked body carries no Content-Length, so only the capped read
+    stops it. The store never runs."""
+    async def _never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the store ran")
+
+    monkeypatch.setattr(cp, "start", _never)
+    monkeypatch.setattr(cp, "poll", _never)
+    seen: list[dict[str, str]] = []
+
+    async def _chunks() -> Any:
+        yield b'{"device_code": "'
+        for _ in range(5):
+            yield b"x" * 1000
+        yield b'"}'
+
+    from agent_edge.app import create_app
+
+    async def _record(request: httpx.Request) -> None:
+        seen.append(dict(request.headers))
+
+    for path in ("/connectors/pair/start", "/connectors/pair/poll"):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
+                                     base_url="http://edge.test",
+                                     event_hooks={"request": [_record]}) as client:
+            res = await client.post(path, content=_chunks(),
+                                    headers={"content-type": "application/json"})
+        assert res.status_code == 413, (path, res.text)
+        assert res.json() == {"error": "invalid_request"}
+        assert res.headers["cache-control"] == "no-store"
+    assert seen and all("content-length" not in h for h in seen)

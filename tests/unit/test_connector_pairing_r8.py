@@ -35,7 +35,9 @@ What this proves:
 
 Run::
 
-    export METORITE_SCRATCH_SLOT=7
+    # Slots are shared between lanes, and the H3 fixture drops a database.
+    # Pick a free slot: one whose containers `docker ps` does not list.
+    export METORITE_SCRATCH_SLOT=<a free slot>
     eval "$(bash scripts/dev_db.sh --export)"
     uv run pytest tests/unit/test_connector_pairing_r8.py -v -rs
 """
@@ -163,7 +165,8 @@ async def _poll(device_code: str) -> httpx.Response:
     return await _edge("/connectors/pair/poll", {"device_code": device_code})
 
 
-async def _console(user: Any, path: str, body: Any) -> httpx.Response:
+async def _console(user: Any, path: str, body: Any, *, params: dict[str, str] | None = None,
+                   headers: dict[str, str] | None = None) -> httpx.Response:
     from acb_auth import get_current_user
     from fastapi import FastAPI
     from gateway.routes import integrations, integrations_connections, integrations_connectors
@@ -181,7 +184,7 @@ async def _console(user: Any, path: str, body: Any) -> httpx.Response:
     try:
         async with REAL_CLIENT(transport=httpx.ASGITransport(app=app),
                                base_url="http://gateway.test") as client:
-            return await client.post(path, json=body)
+            return await client.post(path, json=body, params=params, headers=headers)
     finally:
         release_tenant(scope)
 
@@ -826,6 +829,49 @@ async def test_a_delete_waits_for_a_claim_and_takes_its_credential(lnk) -> None:
     assert await asyncio.wait_for(removing, 10) is True
     assert _q(lnk, "SELECT count(*) AS n FROM connector_link_credential")[0]["n"] == 0
     assert name not in _registry(lnk, org)
+
+
+async def test_an_org_with_no_domain_needs_the_second_confirm(lnk) -> None:
+    """LNK-Q1: org B has no ``organization.domain``. Its lookup says so, and
+    its approve needs ``confirm_other_domain`` whatever domain was typed."""
+    started = await _start(domain="lnk2-b.example")
+    admin_b = _admin(ADMIN_B, lnk.org_b)
+    looked = await _lookup(admin_b, started["user_code"])
+    assert looked.status_code == 200
+    assert (looked.json()["domain_matches"], looked.json()["org_domain"]) == (False, "")
+    res = await _approve(admin_b, started["user_code"], _name("nodom"))
+    assert res.status_code == 409
+    assert res.json()["detail"] == {"code": "domain_mismatch", "domain": "lnk2-b.example",
+                                    "org_domain": ""}
+    assert _q(lnk, "SELECT approved_at FROM connector_pairing")[0]["approved_at"] is None
+    ok = await _approve(admin_b, started["user_code"], _name("nodom"), confirm_other_domain=True)
+    assert ok.status_code == 200 and ok.json()["domain_matches"] is False
+
+
+async def test_the_org_comes_only_from_the_session(lnk) -> None:
+    """R11: an admin of org B sends org A in each field, header and query
+    parameter that a careless route could read. The row lands in org B."""
+    started = await _start(domain="lnk2-b.example")
+    a = lnk.org_a
+    planted = {"org": a, "org_id": a, "organization": a, "organization_id": a,
+               "tenant": a, "tenant_id": a}
+    headers = {"X-Organization-Id": a, "X-Org-Id": a, "X-Tenant-Id": a,
+               "X-User-Email": ADMIN_A}
+    admin_b = _admin(ADMIN_B, lnk.org_b)
+    looked = await _console(admin_b, "/integrations/connectors/pair/lookup",
+                            {"user_code": started["user_code"], **planted},
+                            params=planted, headers=headers)
+    assert looked.status_code == 200 and looked.json()["org_domain"] == ""
+    name = _name("r11")
+    res = await _console(admin_b, "/integrations/connectors/pair/approve",
+                         {**_approve_body(started["user_code"], name,
+                                          confirm_other_domain=True), **planted},
+                         params=planted, headers=headers)
+    assert res.status_code == 200, res.text
+    assert name in _registry(lnk, lnk.org_b) and name not in _registry(lnk, lnk.org_a)
+    [row] = _q(lnk, "SELECT organization_id FROM connector_pairing WHERE kind = 'pairing'")
+    assert str(row["organization_id"]) == lnk.org_b
+    assert _registry(lnk, lnk.org_b)[name]["connected_by"] == ADMIN_B
 
 
 # ── The program ─────────────────────────────────────────────────────────────

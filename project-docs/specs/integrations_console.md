@@ -1132,14 +1132,14 @@ The door writes the last poll time and the Tally state to a tenant Redis key on 
 | No poll for 60 seconds. A run then leaves the server out | `connected` | `error`, with the code `link_no_poll` | failing | "The program on OFFICE-PC has not called for 12 minutes." |
 | An admin approved, and the program has not polled the link yet | `needs_reconnect` | `needs_reconnect` | needs consent | "Waiting for OFFICE-PC. The customer confirms there." With no credential taken after 10 minutes: "Pair this machine again." |
 | The credential is revoked | `needs_reconnect` | `needs_reconnect` | needs consent | "Pair this machine again." |
-| An admin pressed Disconnect | `disconnected` | `disconnected` | none | The row, with no tools |
+| An admin pressed Disconnect | No row (LNK-2: Disconnect deletes a `link` row) | No row | none | Nothing. The admin pairs the machine again to add it back |
 
 "Quiet" in `company_context.md` §6.2 means a source with no new records. A link carries no records, so it never reads as quiet.
 
 **Revoke.**
 
-- Disconnect revokes the credential and sets `disconnected`. The next poll gets 401, and the program shows "Disconnected by your admin".
-- A delete removes the row and revokes the credential.
+- Disconnect deletes a `link` row through `mcp.remove`, as it deletes every MCP row (LNK-2, §3.8.4). The cascade of migration 570 deletes each credential and each pairing record of that row in the same transaction. The next poll gets 401, and the program shows "Disconnected by your admin".
+- A delete is at least as strong as a revoke and a `disconnected` status. No credential row is left to revive, and no re-enable or status write can make one live again. A new pairing makes a new row and a new credential. `lookup_link_credential` also refuses a row with the status `disconnected`, in case a later slice keeps the row.
 - The door checks the revoke again before it answers a held poll. So a poll that waits during a Disconnect gets 401 and no request.
 - Disconnect also deletes the queue of the connection.
 - A request that waits when the credential ends gets no reply. It fails at its 30 s deadline.
@@ -1881,7 +1881,9 @@ No R8 suite may skip.
 **Verify LNK-2 (§3.8.4).** No R8 suite may skip.
 
 ```bash
-export METORITE_SCRATCH_SLOT=7
+# Slots are shared between lanes, and the H3 fixture drops a database.
+# Pick a free slot: one whose containers `docker ps` does not list.
+export METORITE_SCRATCH_SLOT=<a free slot>
 eval "$(bash scripts/dev_db.sh --export)"
 timeout 1800 uv run pytest tests/unit/test_connector_pairing.py tests/unit/test_connector_pairing_r8.py \
   tests/unit/test_connector_link_shape.py tests/unit/test_tally_bridge_link.py \
