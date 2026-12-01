@@ -12,23 +12,28 @@ refresh that first gives it a cost over the budget records it in
 ``OVER_BUDGET`` and names it in the refresh PR body.
 
 CIV-4e-1c (task 4671): the budget follows the speed of the run. pytest-xdist
-makes each test slower, and so does a slow runner. ``DURATIONS_BASIS`` in the
-test file holds the slowdown of the timings in ``.test_durations`` against the
-timings that ``BUDGET_S`` was set on. Each refresh multiplies it by
-``run_slowdown``: the median ratio, new cost over recorded cost, of the files
-that cost at least ``PROBE_MIN_S``. Both rules then compare a cost with the
-limit times the basis. So a uniform slowdown flags no file, and a file that
-grew more than the run as a whole still crosses. The rule needs no worker
-count. The file then holds mostly the newest run, so the product of the ratios
-tracks the speed of that run. It does not add up the noise of each run.
+makes each test slower, and so does a slow runner. ``ANCHOR_FILE`` holds fixed
+file costs from serial FULL runs of merged PRs. ``durations_basis`` is the
+median ratio, cost in ``.test_durations`` over anchor cost, of the anchor
+files. It reads nothing but those two files, so it holds no state. Noise and a
+hand edit cannot add up from one refresh to the next. Both rules compare a cost
+with the limit times the basis. So a uniform slowdown flags no file, and a file
+that grew more than the run as a whole still crosses. The rule needs no worker
+count. The basis is never under 1.0, so the limit is never under ``BUDGET_S``.
+A raw median outside ``BASIS_BAND`` fails loud: re-anchor, or refresh the file.
+To re-anchor, run ``python scripts/scanner_budget.py --anchor`` (see ``main``)
+in a PR of its own. ``ANCHOR_FILE`` is in ``AUDIT_PATHS``, so that PR is a full
+audit.
 
 Fence: tests/unit/test_scanner_budget.py, tests/unit/test_refresh_test_durations.py.
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import functools
+import json
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -45,21 +50,31 @@ BUDGET_S = 30.0
 LEAVE_BELOW_S = 20.0
 #: The file that holds ``OVER_BUDGET``.
 TEST_FILE = "tests/unit/test_scanner_budget.py"
+#: CIV-4e-1c. The fixed anchor of the run speed. ``--anchor`` writes it.
+ANCHOR_FILE = "scripts/scanner_budget_anchor.json"
 #: A change to one of these paths is a full audit: both rules check every file.
-AUDIT_PATHS = frozenset({TEST_FILE, "scripts/scanner_budget.py"})
+AUDIT_PATHS = frozenset({TEST_FILE, "scripts/scanner_budget.py", ANCHOR_FILE})
 #: The task that a refresh names for each file it adds to ``OVER_BUDGET``.
 REFRESH_TASK = "task 4495"
 
 _LIST_START = "OVER_BUDGET: dict[str, str] = {"
-_BASIS_START = "DURATIONS_BASIS: float = "
-#: CIV-4e-1c. A file is a probe of the run speed when its recorded cost is at
-#: least this. On 2026-12-01 the files of 20 s to 60 s ran 1.32 times slower
-#: under xdist -n 4, and the files of 5 s or more 1.34 times. Smaller files
-#: slow down more (1.59 under 1 s), so they would set the budget too high.
+#: CIV-4e-1c. A file is in the anchor when its anchor cost is at least this.
+#: The anchor cost selects it, never the new cost. On 2026-12-01 the files of
+#: 20 s to 60 s ran 1.32 times slower under xdist -n 4, and the files of 5 s to
+#: 20 s 1.34 times. Smaller files slow down more (1.59 under 1 s), so they would
+#: set the budget too high.
 PROBE_MIN_S = 5.0
-#: With fewer probe files than this, the run speed is unknown and the basis
-#: stays the same. A real FULL run has about 290.
-PROBE_MIN_FILES = 20
+#: With fewer anchor files than this in the durations, the anchor is too old.
+#: The anchor of 2026-12-01 holds 387 files.
+PROBE_MIN_FILES = 100
+#: A raw median outside this band is not a run speed. It is a broken run, a
+#: broken hand edit or an old anchor. On 2026-12-01 the serial runs gave 0.97 to
+#: 1.12, the xdist run 1.35, and the old .test_durations 0.78.
+BASIS_BAND = (0.6, 3.0)
+
+
+class BasisError(ValueError):
+    """The durations and the anchor give no run speed. Fail loud."""
 
 
 def file_costs(durations: dict[str, float]) -> dict[str, float]:
@@ -70,8 +85,8 @@ def file_costs(durations: dict[str, float]) -> dict[str, float]:
 
 
 def over_budget(durations: dict[str, float], scanners: set[str], basis: float = 1.0) -> set[str]:
-    """The scanners that cost more than the budget. ``basis`` is the slowdown
-    of ``durations`` (``DURATIONS_BASIS``), so the limit is ``BUDGET_S * basis``."""
+    """The scanners that cost more than the budget. ``basis`` is the
+    ``durations_basis`` of ``durations``, so the limit is ``BUDGET_S * basis``."""
     cost = file_costs(durations)
     return {f for f in scanners if cost[f] > BUDGET_S * basis}
 
@@ -81,18 +96,52 @@ def stale_entries(durations: dict[str, float], listed_files: set[str], basis: fl
     return {f for f in listed_files if cost[f] < LEAVE_BELOW_S * basis}
 
 
-def run_slowdown(old: dict[str, float], new: dict[str, float]) -> float:
-    """CIV-4e-1c. How much slower ``new`` ran than ``old``: the median ratio
-    of the file costs, over the files that cost at least ``PROBE_MIN_S`` in
-    ``old`` and that ran in ``new``. It is 1.0 with too few such files."""
-    before, after = file_costs(old), file_costs(new)
-    ratios = sorted(
-        after[f] / before[f] for f in before if before[f] >= PROBE_MIN_S and after.get(f, 0) > 0
-    )
-    if len(ratios) < PROBE_MIN_FILES:
-        return 1.0
-    mid = len(ratios) // 2
-    return ratios[mid] if len(ratios) % 2 else (ratios[mid - 1] + ratios[mid]) / 2
+def _median(xs: list[float]) -> float:
+    xs = sorted(xs)
+    mid = len(xs) // 2
+    return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2
+
+
+def raw_basis(durations: dict[str, float], anchor: dict[str, float]) -> tuple[float, int]:
+    """The median of ``cost / anchor cost`` over the anchor files of
+    ``PROBE_MIN_S`` or more that have a cost, and the count of those files."""
+    cost = file_costs(durations)
+    ratios = [cost[f] / a for f, a in anchor.items() if a >= PROBE_MIN_S and cost.get(f, 0) > 0]
+    return (_median(ratios) if ratios else 0.0), len(ratios)
+
+
+def durations_basis(durations: dict[str, float], anchor: dict[str, float]) -> float:
+    """CIV-4e-1c. The slowdown of ``durations`` against the fixed anchor.
+
+    It is the raw median, never under 1.0, at 3 places. It raises
+    ``BasisError`` with too few anchor files or a raw median outside
+    ``BASIS_BAND``."""
+    raw, n = raw_basis(durations, anchor)
+    if n < PROBE_MIN_FILES:
+        raise BasisError(
+            f"only {n} anchor files have a cost, under {PROBE_MIN_FILES}. Re-anchor {ANCHOR_FILE}."
+        )
+    lo, hi = BASIS_BAND
+    if not lo <= raw <= hi:
+        raise BasisError(
+            f"the median slowdown against {ANCHOR_FILE} is {raw:.3f}, outside {BASIS_BAND}. "
+            "The timings are broken, or the anchor is old."
+        )
+    return round(max(1.0, raw), 3)
+
+
+def load_anchor(root: Path = ROOT) -> dict[str, float]:
+    data = json.loads((root / ANCHOR_FILE).read_text(encoding="utf-8"))
+    return {str(k): float(v) for k, v in data["files"].items()}
+
+
+def make_anchor(runs: list[dict[str, float]]) -> dict[str, float]:
+    """The anchor of some serial FULL runs: the median cost of each file that
+    is in every run, for each median of ``PROBE_MIN_S`` or more."""
+    costs = [file_costs(r) for r in runs]
+    common = set.intersection(*(set(c) for c in costs))
+    med = {f: round(_median([c[f] for c in costs]), 3) for f in common}
+    return dict(sorted((f, v) for f, v in med.items() if v >= PROBE_MIN_S))
 
 
 @functools.cache
@@ -112,15 +161,6 @@ def listed(text: str) -> dict[str, str]:
         if isinstance(target, ast.Name) and target.id == "OVER_BUDGET" and node.value is not None:
             return dict(ast.literal_eval(node.value))
     raise ValueError("OVER_BUDGET is not in the text")
-
-
-def basis(text: str) -> float:
-    """The ``DURATIONS_BASIS`` literal of the test file text."""
-    for node in ast.parse(text).body:
-        target = node.target if isinstance(node, ast.AnnAssign) else None
-        if isinstance(target, ast.Name) and target.id == "DURATIONS_BASIS" and node.value is not None:
-            return float(ast.literal_eval(node.value))
-    raise ValueError("DURATIONS_BASIS is not in the text")
 
 
 def crossed(
@@ -148,26 +188,20 @@ def refresh_list(
     new: dict[str, float],
     scanners: set[str],
     stamp: str,
-    slowdown: float = 1.0,
+    anchor: dict[str, float],
 ) -> tuple[str, dict[str, float], set[str], float]:
     """The new test file text, the files it adds, the files it drops, and the
-    new ``DURATIONS_BASIS``.
+    basis of ``new``.
 
-    The new basis is the old basis times ``slowdown`` (``run_slowdown``). It
-    adds each scanner that crosses the budget at that basis. It drops each
-    listed file under ``LEAVE_BELOW_S`` at that basis. A refresh that edits the
-    file is a full audit (``AUDIT_PATHS``). The fence reads the same basis, so
-    the audit stays green."""
+    The basis is ``durations_basis(new, anchor)``. It reads no basis of an
+    earlier refresh. It adds each scanner that crosses the budget at that
+    basis. It drops each listed file under ``LEAVE_BELOW_S`` at that basis. A
+    refresh that edits the file is a full audit (``AUDIT_PATHS``). The fence
+    computes the same basis from the same file, so the audit stays green."""
     have = listed(text)
-    old_basis = basis(text)
-    new_basis = round(old_basis * slowdown, 3)
+    new_basis = durations_basis(new, anchor)
     added = crossed(old, new, scanners, set(have), new_basis)
     dropped = stale_entries(new, set(have), new_basis)
-    if new_basis != old_basis:
-        text = "".join(
-            f"{_BASIS_START}{new_basis}\n" if line.startswith(_BASIS_START) else line
-            for line in text.splitlines(keepends=True)
-        )
     if not added and not dropped:
         return text, added, dropped, new_basis
     lines = text.splitlines(keepends=True)
@@ -185,16 +219,14 @@ def refresh_list(
         ]
     out = "".join(lines[: start + 1] + body + lines[end:])
     assert set(listed(out)) == (set(have) - dropped) | set(added)
-    assert basis(out) == new_basis
     return out, added, dropped, new_basis
 
 
 def body_block(
     added: dict[str, float],
     dropped: set[str],
-    slowdown: float = 1.0,
-    old_basis: float = 1.0,
     new_basis: float = 1.0,
+    raw: float = 1.0,
 ) -> str:
     """The lines of the refresh PR body that name the changes to ``OVER_BUDGET``."""
     limit, leave = BUDGET_S * new_basis, LEAVE_BELOW_S * new_basis
@@ -207,7 +239,41 @@ def body_block(
         out.append(f"Left OVER_BUDGET (under {LEAVE_BELOW_S:.0f} s x {new_basis} = {leave:.1f} s):")
         out += [f"- {f}" for f in sorted(dropped)]
     out.append(
-        f"Run slowdown against the recorded file: {slowdown:.2f} (median over the files of "
-        f"{PROBE_MIN_S:.0f} s or more). DURATIONS_BASIS {old_basis} -> {new_basis}."
+        f"Slowdown against {ANCHOR_FILE}: {raw:.3f} (median over its files of "
+        f"{PROBE_MIN_S:.0f} s or more). The basis is {new_basis} (never under 1.0)."
     )
     return "\n".join(out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``--anchor RUN.json ...`` writes ``ANCHOR_FILE`` from the
+    ``test_durations.json`` of serial FULL runs of merged PRs. Name the runs
+    in ``--source``."""
+    p = argparse.ArgumentParser(description="CIV-4e-1c: write the scanner budget anchor")
+    p.add_argument("--anchor", nargs="+", required=True, type=Path, help="test_durations.json files")
+    p.add_argument("--source", required=True, help="the runs and the merged PRs, for the reviewer")
+    args = p.parse_args(argv)
+    runs = [json.loads(f.read_text(encoding="utf-8")) for f in args.anchor]
+    files = make_anchor(runs)
+    print(reanchor_body(files, args.source))
+    text = json.dumps({"source": args.source, "min_s": PROBE_MIN_S, "files": files}, indent=0)
+    (ROOT / ANCHOR_FILE).write_text(text + "\n", encoding="utf-8")
+    return 0
+
+
+def reanchor_body(files: dict[str, float], source: str) -> str:
+    """The lines that a re-anchor PR puts in its body: the count of files, and
+    the median ratio of ``.test_durations`` against the old and the new anchor."""
+    durations_path, anchor_path = ROOT / ".test_durations", ROOT / ANCHOR_FILE
+    durations = json.loads(durations_path.read_text(encoding="utf-8")) if durations_path.exists() else {}
+    out = [f"Re-anchor {ANCHOR_FILE}: {len(files)} files. Source: {source}"]
+    if anchor_path.exists():
+        raw, n = raw_basis(durations, load_anchor(ROOT))
+        out.append(f"Median ratio of .test_durations against the old anchor: {raw:.3f} over {n} files.")
+    raw, n = raw_basis(durations, files)
+    out.append(f"Median ratio of .test_durations against the new anchor: {raw:.3f} over {n} files.")
+    return "\n".join(out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

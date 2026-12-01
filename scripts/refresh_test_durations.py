@@ -19,8 +19,15 @@ merged with. A run of an open PR, or of an older head, tests code that main may
 never get. With no such run among the live artifacts, the refresh writes
 nothing, opens no PR and exits with the reason. The push batch of main is not a
 source: it skips the R8 suites, so its timings cut pr-check's shards wrong.
-The refresh also moves ``DURATIONS_BASIS`` by the slowdown of the run
-(``scanner_budget.run_slowdown``), so contention under xdist flags no scanner.
+The budget reads the slowdown of the merged file against the fixed anchor
+(``scanner_budget.durations_basis``), so contention under xdist flags no
+scanner. A slowdown outside ``scanner_budget.BASIS_BAND`` stops the refresh
+before it writes a file. A failed ``gh`` call stops it too, and names the call.
+
+The manual refresh is this script with no ``--pr``. Do not copy the artifact
+of any green run by hand: that run can be of an open PR. The comment in
+``.github/workflows/pr-check.yml`` that says so is old. A follow-up after PR
+3176 corrects it, because that PR edits the file.
 
 Fence: tests/unit/test_refresh_test_durations.py.
 """
@@ -44,8 +51,16 @@ import scanner_budget  # noqa: E402
 
 DURATIONS = ROOT / ".test_durations"
 ARTIFACT = "test-durations"
-#: The live artifacts that the refresh reads. They last 14 days.
+#: The refresh reads the live artifacts page by page. They last 14 days. On
+#: 2026-12-01 the 14 days held 266, and one page of 100 held only 2.2 days. So it
+#: reads up to ``MAX_PAGES`` pages, and it stops at the first page with no live
+#: artifact.
 ARTIFACT_PAGE = 100
+MAX_PAGES = 25
+
+
+class GhError(RuntimeError):
+    """A ``gh`` call failed. The refresh names the call and its error."""
 
 
 def merge(
@@ -85,21 +100,17 @@ def update_budget_list(
     new: dict[str, float],
     scanners: set[str],
     stamp: str,
-    run: dict[str, float] | None = None,
+    anchor: dict[str, float],
 ) -> tuple[str, str]:
     """The new text of the budget test file, and the block for the PR body.
 
-    ``new`` is the merged file. ``run`` is the timings of the run alone. The
-    slowdown reads ``run``, because a merged entry that did not run keeps its
-    old cost and would pull the ratio to 1."""
-    slowdown = scanner_budget.run_slowdown(old, new if run is None else run)
+    ``new`` is the merged file, the file that the fence then reads. So the
+    refresh and the fence compute one basis."""
     out, added, dropped, new_basis = scanner_budget.refresh_list(
-        text, old, new, scanners, stamp, slowdown
+        text, old, new, scanners, stamp, anchor
     )
-    block = scanner_budget.body_block(
-        added, dropped, slowdown, scanner_budget.basis(text), new_basis
-    )
-    return out, block
+    raw, _n = scanner_budget.raw_basis(new, anchor)
+    return out, scanner_budget.body_block(added, dropped, new_basis, raw)
 
 
 def merged_pr(pulls: list[dict], head_sha: str) -> int | None:
@@ -131,7 +142,10 @@ def pick_artifact(artifacts: list[dict], conclusion_of, merged_pr_of) -> dict | 
 
 
 def _gh(*args: str, binary: bool = False):
-    res = subprocess.run(["gh", *args], capture_output=True, check=True, cwd=ROOT)
+    res = subprocess.run(["gh", *args], capture_output=True, cwd=ROOT)
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", "replace").strip()
+        raise GhError(f"gh {' '.join(args)} failed ({res.returncode}): {err}")
     return res.stdout if binary else res.stdout.decode("utf-8")
 
 
@@ -140,21 +154,39 @@ def _conclusion(run_id: int) -> str:
 
 
 def _merged_pr_of(head_sha: str) -> int | None:
-    try:
-        raw = _gh("api", f"repos/{{owner}}/{{repo}}/commits/{head_sha}/pulls")
-    except subprocess.CalledProcessError:
-        return None
+    # A gh error raises GhError. It never reads as "no merged PR".
+    raw = _gh("api", f"repos/{{owner}}/{{repo}}/commits/{head_sha}/pulls")
     return merged_pr(json.loads(raw), head_sha)
 
 
+def live_artifacts(gh=None) -> list[dict]:
+    """Every live ``test-durations`` artifact, page by page, up to ``MAX_PAGES``."""
+    gh = gh or _gh
+    out: list[dict] = []
+    for page in range(1, MAX_PAGES + 1):
+        raw = gh(
+            "api",
+            f"repos/{{owner}}/{{repo}}/actions/artifacts?name={ARTIFACT}"
+            f"&per_page={ARTIFACT_PAGE}&page={page}",
+        )
+        live = [a for a in json.loads(raw)["artifacts"] if not a.get("expired")]
+        if not live:
+            break
+        out += live
+    return out
+
+
 def fetch_newest() -> tuple[dict, dict[str, float]]:
-    raw = _gh(
-        "api", f"repos/{{owner}}/{{repo}}/actions/artifacts?name={ARTIFACT}&per_page={ARTIFACT_PAGE}"
-    )
-    art = pick_artifact(json.loads(raw)["artifacts"], _conclusion, _merged_pr_of)
+    try:
+        arts = live_artifacts()
+        art = pick_artifact(arts, _conclusion, _merged_pr_of)
+    except GhError as exc:
+        raise SystemExit(
+            f"no refresh: the GitHub API failed: {exc}. No file changed, and no PR opened."
+        ) from exc
     if art is None:
         raise SystemExit(
-            f"no refresh: none of the newest {ARTIFACT_PAGE} live {ARTIFACT} artifacts is of a green "
+            f"no refresh: none of the {len(arts)} live {ARTIFACT} artifacts is of a green "
             "FULL run of a merged PR at its final head. A run of an open PR tests code that "
             "main may never get, so the refresh reads none. No file changed, and no PR opened."
         )
@@ -187,6 +219,13 @@ def main(argv: list[str] | None = None) -> int:
     old = json.loads(DURATIONS.read_text(encoding="utf-8")) if DURATIONS.exists() else {}
     art, new = fetch_newest()
     merged = merge(old, new, lambda f: (ROOT / f).is_file())
+    anchor = scanner_budget.load_anchor(ROOT)
+    try:
+        scanner_budget.durations_basis(merged, anchor)
+    except scanner_budget.BasisError as exc:
+        raise SystemExit(
+            f"no refresh: run {art['workflow_run']['id']}: {exc} No file changed, and no PR opened."
+        ) from exc
     added, removed = len(merged.keys() - old.keys()), len(old.keys() - merged.keys())
     note = (
         f"run {art['workflow_run']['id']} of merged PR #{art['merged_pr']} ({art['created_at']}): "
@@ -202,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     budget_file = ROOT / scanner_budget.TEST_FILE
     budget_text = budget_file.read_text(encoding="utf-8")
     new_budget_text, block = update_budget_list(
-        budget_text, old, merged, scanner_budget.scanner_files(ROOT), stamp, run=new
+        budget_text, old, merged, scanner_budget.scanner_files(ROOT), stamp, anchor
     )
     if new_budget_text != budget_text:
         budget_file.write_text(new_budget_text, encoding="utf-8")

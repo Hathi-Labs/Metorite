@@ -24,7 +24,7 @@ CIV-33e are BUILT.
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
 **CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
-The refresh reads only a run of a merged PR, and the scanner budget follows the run speed.
+The refresh reads only a run of a merged PR. The scanner budget follows the run speed, against a fixed anchor.
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
 The CIV-32 repair round now works across a merge of main.
 
@@ -616,51 +616,105 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   which is open and runs pytest-xdist with `-n 4`. Main did not hold that code.
 - The body of PR 3247 gave measured / recorded = 2.09. It named 13 scanners
   as new over budget. Contention between the xdist workers made both numbers.
-- The source. `refresh_test_durations.py` reads only a green FULL pr-check run
-  of a merged PR. The run head must be the head that the PR merged with.
+
+*The source.*
+
+- `refresh_test_durations.py` reads only a green FULL pr-check run of a merged
+  PR. The run head must be the head that the PR merged with.
   `GET /repos/{o}/{r}/commits/{sha}/pulls` gives that fact.
 - The refresh skips a run of an open PR. It also skips a run of an older head
   of a merged PR. Main never got the code of that head.
-- It reads the newest 100 live `test-durations` artifacts. With no such run,
-  it writes no file and opens no PR. It exits 1 with the reason.
+- It reads every live `test-durations` artifact, page by page. On 2026-12-01
+  the 14 days held 266 artifacts, and one page of 100 held only 2.2 days.
+- With no such run, it writes no file and opens no PR. It exits 1 with the
+  reason. A failed `gh` call stops it the same way, and the message names the
+  call and its error.
 - The push batch of main is not a source. It skips the R8 suites, so its total
   is 85 min against 206 min for a FULL pr-check run. Those timings cut the
   pr-check shards wrong.
-- The rule. `DURATIONS_BASIS` in `test_scanner_budget.py` holds the slowdown of
-  the timings in `.test_durations`. The start value is 1.0. Both rules multiply
-  their limit by it.
-- Each refresh multiplies the basis by `run_slowdown`. That is the median
-  ratio of run cost to recorded cost, over the files of 5 s or more. The
-  refresh writes the new basis into the test file.
-- The fence reads the same basis. So the full audit of each refresh PR uses
-  the limit that the refresh used.
-- The rule needs no worker count. The file holds mostly the newest run. So the
-  product of the ratios follows the speed of that run, and the noise of each
-  run does not add up.
-- The data. The audit read 19 serial FULL runs and the one xdist run,
-  from 2026-11-30 to 2026-12-01.
+
+*The rule.*
+
+- `scripts/scanner_budget_anchor.json` holds fixed file costs. Each cost is
+  the median of 5 serial FULL runs of merged PRs (3122, 3229, 3220, 3246 and
+  3241). It holds the 387 files of 5 s or more.
+- `scanner_budget.durations_basis` is the median of cost over anchor cost, for
+  the anchor files in `.test_durations`. The anchor cost selects each file,
+  never the new cost.
+- The fence and the refresh compute the basis live from `.test_durations`. No
+  file stores it. So the basis always matches the file that it judges.
+- Both rules multiply their limit by the basis. The basis is never under 1.0,
+  so the limit is never under 30 s. A run that is not slower keeps the rule of
+  CIV-4e-1.
+- A raw median under 0.6 or over 3.0 fails loud. The fence goes red, and the
+  refresh writes nothing.
+- The band starts at 0.6 and not at 0.8, because the `.test_durations` of
+  main gives 0.776 today. A band at 0.8 would turn every full audit red until
+  the first refresh lands.
+- The rule needs no worker count. A uniform slowdown flags no scanner. A file
+  that grew more than the run as a whole still crosses.
+
+*Why a fixed anchor (fix round).* The first build multiplied a stored basis by
+the slowdown of each run against the file before it. It picked the probe files
+by their old cost, so noisy files pulled the ratio low. The verifier measured
+a product of 0.934 to 0.991 for each pair of real runs. A chain of 16
+refreshes ended at 0.749. A hand edit of `.test_durations` also moved that
+basis for good. The anchored basis reads no earlier basis, so the noise and a
+hand edit cannot add up.
+
+*The data.* The audit read 19 serial FULL runs and the one xdist run, from
+2026-11-30 to 2026-12-01.
+
 - Under xdist, the files of 20 s to 60 s ran 1.32 times slower than in the
-  serial runs. The files of 1 s or less ran 1.59 times slower. So the probe
-  starts at 5 s.
-- Against the recorded file, the serial runs gave a slowdown of 1.13 to 1.41.
-  The xdist run gave 1.69.
-- With this rule, the xdist run flags 4 scanners and not 13. Each serial run
-  flags 2 to 6. A file must cost more than 30 s at the basis to cross.
+  serial runs. The files under 1 s ran 1.59 times slower. So the anchor holds
+  only files of 5 s or more.
+- Against the anchor, the serial runs give 0.97 to 1.12. The xdist run gives
+  1.35.
+- With this rule, the xdist run flags 6 scanners and not 13. The serial runs
+  flag 5 to 11, because their noise puts files near 30 s over the limit.
 - `test_aroh_sql_test_script.py` (42 s to 65 s serial) crosses in every run.
   So does `test_no_direct_ai_vendor_calls_web.py` (42 s to 91 s serial).
-- A real 60 s scanner crosses at each slowdown. The fence tests 1.0, 1.69
-  and 2.0.
-- A uniform 2x slowdown flags no scanner. The absolute rule flagged more than
-  100 scanners in the same fixture.
-- Each refresh PR now also edits `test_scanner_budget.py`. So it is a full
-  audit, and the refresh keeps that audit green.
 
-**Fences.** `tests/unit/test_refresh_test_durations.py`:
-`test_an_open_pr_run_is_never_read`,
-`test_a_merged_pr_run_is_read_only_at_the_head_that_merged` and
-`test_no_merged_pr_run_opens_no_pr`. `tests/unit/test_scanner_budget.py`:
-`test_a_uniform_xdist_slowdown_flags_no_scanner` and
-`test_a_real_60_s_scanner_is_still_flagged_under_xdist`.
+*Re-anchor.* Re-anchor when the runner class changes, or when the serial runs
+leave 0.9 to 1.1. Also re-anchor when fewer than 200 anchor files still run.
+
+1. Download the `test_durations.json` of at least 3 serial FULL runs of merged PRs.
+2. Run `python scripts/scanner_budget.py --anchor <files> --source "<runs and PRs>"`.
+3. Open a PR of its own. Put the printed lines in its body. They give the median
+   ratio of `.test_durations` against the old and the new anchor.
+4. The anchor is in `AUDIT_PATHS`, so the PR is a full audit.
+
+*The manual refresh.* `pr-check.yml` (lines 378 to 380) says: download the
+`test-durations` artifact of a green run and commit it. That text is now
+wrong. Do it this way:
+
+1. Pick a green FULL pr-check run of a merged PR, at the head that merged.
+2. Run `python scripts/refresh_test_durations.py`. It picks that run, writes
+   `.test_durations` and edits the list.
+
+PR 3176 edits `pr-check.yml`, so this slice leaves that comment alone. After
+PR 3176 merges, a follow-up changes the comment to name the script.
+
+**Fences.**
+
+- `tests/unit/test_refresh_test_durations.py`:
+  - `test_an_open_pr_run_is_never_read`,
+    `test_a_merged_pr_run_is_read_only_at_the_head_that_merged`,
+    `test_no_merged_pr_run_opens_no_pr`, `test_the_refresh_pages_to_an_older_merged_run`
+    and `test_an_api_error_is_named_and_writes_nothing`.
+  - `test_a_chain_of_refreshes_at_one_speed_keeps_its_basis` (40 noisy
+    refreshes stay within 10 %) and
+    `test_a_hand_edit_does_not_move_the_basis_of_the_next_refresh`.
+  - `test_a_run_outside_the_band_opens_no_pr` and
+    `test_a_re_anchor_names_the_median_ratio`.
+- `tests/unit/test_scanner_budget.py`:
+  - `test_a_uniform_xdist_slowdown_flags_no_scanner` and
+    `test_a_real_60_s_scanner_is_still_flagged_under_xdist`.
+  - `test_the_anchor_is_audited_and_names_its_source` and
+    `test_a_basis_outside_the_band_fails_loud`.
+- A mutation that puts back the stored cumulative basis fails the chain fence
+  and the hand-edit fence.
+
 **Verify:** the same command as CIV-4e-1.
 
 **CIV-4e-5 as built.**
