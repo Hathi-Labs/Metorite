@@ -11,6 +11,12 @@ checks (no second ``LABEL_MAX``, ``number_like`` or ``_has_literal``, and one
 module that names the table), ``made_by``, the flag reader, and the migration
 text.
 
+SEM-18 (§10.9): one ``test_row_13_*`` case for each new row of the
+``shape_only`` table. Drop the check of one row, and its case fails. Move
+the floor check before the value checks, and the ``fill`` of 1.5 of
+``test_row_13_distinct_with_no_sample_is_refused_by_the_floor`` gives
+``floor``, so it fails.
+
 Mutations, each red here: drop the ``_PARAM_NAME`` full match of
 ``_params_problem`` (``Acme Ltd`` gives ``params``, not ``param_value``).
 Drop both that match and the ``number_like`` call (``2024`` gives
@@ -582,6 +588,108 @@ def test_row_11_a_filter_option_of_another_field_is_refused() -> None:
     body = _filtered(["Open"])
     body["admin"]["measures"][0]["filters"][0]["field"] = "Status"
     assert shape_only(body) == "admin.measures:filter_option"
+
+
+# ── Row 13: the sample figures of SEM-18 (§10.9) ────────────────────────────
+#
+# ``_good()`` holds ``sample`` 50 on its entity. Each mutation drops the
+# check of one row, and its case fails.
+
+
+def _figured(**figures: Any) -> dict[str, Any]:
+    """The good body with *figures* on its field. A value of None drops the
+    key."""
+    body = _good()
+    field = body["code"]["fields"][0]
+    for key, value in figures.items():
+        if value is None:
+            field.pop(key, None)
+        else:
+            field[key] = value
+    return body
+
+
+def test_row_13_good_figures_pass() -> None:
+    body = _figured(distinct=50, len_min=1, len_max=4000,
+                    patterns=[{"word": "word", "share": 0.5}, {"word": "text", "share": 0.25},
+                              {"word": "number", "share": 0}])
+    assert shape_only(body) is None
+
+
+@pytest.mark.parametrize("sample", [-1, True, 2.5, "50", None])
+def test_row_13_sample_is_a_count(sample: Any) -> None:
+    assert shape_only(_with(("code", "entities", 0, "sample"), sample)) == (
+        "code.entities:sample")
+
+
+@pytest.mark.parametrize("distinct", [4, 0, 51, 5.0, True, "10"])
+def test_row_13_distinct_is_at_most_the_sample(distinct: Any) -> None:
+    assert shape_only(_figured(distinct=distinct)) == "code.fields:distinct"
+    assert shape_only(_figured(distinct=50)) is None
+
+
+@pytest.mark.parametrize("lengths", [
+    {"len_min": 3}, {"len_max": 3}, {"len_min": 0, "len_max": 3},
+    {"len_min": 2, "len_max": 1.5}, {"len_min": 9, "len_max": 3},
+    {"len_min": True, "len_max": 3},
+])
+def test_row_13_a_length_comes_as_a_pair_in_order(lengths: dict[str, Any]) -> None:
+    assert shape_only(_figured(distinct=20, **lengths)) == "code.fields:length"
+    assert shape_only(_figured(distinct=20, len_min=3, len_max=3)) is None
+
+
+@pytest.mark.parametrize("patterns", [
+    [], {"word": "word", "share": 1}, ["word"],
+    [{"word": "word", "share": 0.2}] * 2,
+    [{"word": w, "share": 0.1} for w in ("word", "text", "code", "date")],
+    [{"word": "rocket", "share": 0.5}], [{"word": "word", "share": 1.5}],
+    [{"word": "word", "share": "1"}], [{"word": "word"}],
+    [{"word": "word", "share": 0.5, "value": "Pune"}],
+])
+def test_row_13_a_pattern_word_is_from_the_closed_list(patterns: Any) -> None:
+    assert shape_only(_figured(patterns=patterns)) == "code.fields:patterns"
+
+
+@pytest.mark.parametrize("sample", [None, 4, 0])
+def test_row_13_a_figure_needs_its_entity_at_the_floor(sample: Any) -> None:
+    """``fill`` is a figure too, so ``_good()`` holds ``sample`` 50."""
+    for figures in ({}, {"patterns": [{"word": "word", "share": 1}]}):
+        body = _figured(**figures)
+        entity = body["code"]["entities"][0]
+        if sample is None:
+            del entity["sample"]
+        else:
+            entity["sample"] = sample
+        assert shape_only(body) == "code.fields:floor"
+
+
+def test_row_13_a_length_needs_five_distinct_values() -> None:
+    assert shape_only(_figured(len_min=3, len_max=9)) == "code.fields:floor"
+
+
+@pytest.mark.parametrize("key", ["api_token", "Password", "website_url", "hourly_rate"])
+def test_row_13_a_field_that_names_a_secret_holds_fill_only(key: str) -> None:
+    """The secret check runs before the floor: a ``patterns`` on a secret
+    field of an entity with no ``sample`` gives ``secret``."""
+    assert shape_only(_figured(key=key)) is None
+    for extra in ({"distinct": 10}, {"len_min": 3, "len_max": 4, "distinct": 10},
+                  {"patterns": [{"word": "text", "share": 1}]}):
+        assert shape_only(_figured(key=key, **extra)) == "code.fields:secret"
+    body = _figured(key=key, patterns=[{"word": "text", "share": 1}])
+    del body["code"]["entities"][0]["sample"]
+    assert shape_only(body) == "code.fields:secret"
+
+
+def test_row_13_distinct_with_no_sample_is_refused_by_the_floor() -> None:
+    """With no ``sample``, ``distinct`` has no upper bound, and the floor
+    row refuses it. The value checks run first: a ``fill`` of 1.5 still
+    gives ``fill``."""
+    body = _figured(distinct=500)
+    del body["code"]["entities"][0]["sample"]
+    assert shape_only(body) == "code.fields:floor"
+    body = _figured(fill=1.5)
+    del body["code"]["entities"][0]["sample"]
+    assert shape_only(body) == "code.fields:fill"
 
 
 # ── The source checks ───────────────────────────────────────────────────────

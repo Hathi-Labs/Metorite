@@ -1723,17 +1723,21 @@ def _query_value_problem(item: Mapping[str, Any]) -> str | None:
 
 
 def _connection_item_problem(part: str, item: Mapping[str, Any],
-                             options: Mapping[tuple[Any, Any], frozenset[Any]]) -> str | None:
+                             options: Mapping[tuple[Any, Any], frozenset[Any]],
+                             samples: Mapping[Any, int] | None = None) -> str | None:
     """The checks of a connection model that run after the item check: the
     value of each key, a field type, the parameter names and version of a
     query, and the options of each fixed filter of a measure. The CRM path
-    (SEM-7) does not run them."""
+    (SEM-7) does not run them. *samples* is given for a field of the
+    ``code`` section only: then the figures of SEM-18 run last (§10.9)."""
     for value in _key_values(part, item):
         found = connection_key_problem(value)
         if found is not None:
             return found
     if part == "fields" and "type" in item and _value_in_word(item["type"]):
         return "type"
+    if samples is not None:
+        return _figure_problem(item, samples)
     if part == "queries":
         return _query_value_problem(item)
     return _filter_option_problem(item, options) if part == "measures" else None
@@ -1765,14 +1769,10 @@ def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
         found = check(item)
         if found is not None:
             return found
-        found = _connection_item_problem(part, item, options)
+        found = _connection_item_problem(part, item, options,
+                                         samples if check is _code_field else None)
         if found is not None:
             return found
-        if check is _code_field:
-            # SEM-18: the figures, after the checks of the keys (§10.9).
-            found = _figure_problem(item, samples)
-            if found is not None:
-                return found
         if identity is not None:
             one = identity(item)
             if one in seen:
