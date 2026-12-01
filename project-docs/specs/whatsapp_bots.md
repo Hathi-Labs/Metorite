@@ -429,6 +429,8 @@ WB-1 reads the field names at build time. The Meta pages give them, and §17 mar
 - **One account, one org.** WB-1 takes a global advisory lock on the account id. Then it refuses a connect when another org holds that verified id.
 - **The resolver.** WB-1 adds one SECURITY DEFINER function by the account id, in the shape of migration 230. It reads only rows with `owner_kind` `org` and a verified id.
 - **One answer or none.** The webhook applies an event only when exactly one org comes back. Else it drops the event and writes a log line.
+- **Which id an event names.** Most events name the account in `entry.id`. A partner event names it in `value.waba_info.waba_id`, and its `entry.id` is then the partner's business id (§17). So an event with `waba_info` resolves by `waba_info.waba_id` only, and never by `entry.id`. A `waba_info` with no digit `waba_id` resolves to no org.
+- **Why a body value is safe there.** Meta signs the whole body, so `waba_info.waba_id` is as trusted as `entry.id`. Each id still reaches an org only through the resolver of verified rows, and only when one org comes back. An event that names the account of org A gives org B no state, also when its `entry.id` is a verified account of org B.
 - **The scope.** These rules cover org rows only. A member row and the shared bot number work as before. An account event of either one resolves to no org, and the webhook drops it.
 - The webhook applies the values before the 200, in the transaction of its `wa_event` row. It sets the columns on each org number or template of that account.
 - An event that names one display number changes only the row with that number, as Meta verified it, inside the resolved account.
@@ -633,8 +635,15 @@ The decisions of the WB-1a build:
 4. In one bound transaction, take `pg_advisory_xact_lock(hashtextextended('wa_waba_verify:' || waba_id, 0))`. The key holds no org, so the lock is global.
 5. Read the resolver. A verified row of another org gives 409 `waba_claimed`.
 6. Save the row through `persist_account` with `owner_kind` `org`, no `user_id` and `waba_verified_at` set.
+7. Read the resolver again in the same transaction. It must return the new row and only this org. Else answer 503 `resolver_blind` and roll back. So a resolver that cannot see through RLS never reads as "unclaimed".
 
 The connect never starts the history sync of a coexistence number, and it never calls `smb_app_data`. It does not subscribe the app to the account, so the owner subscribes the test number in the Meta dashboard. WB-3 adds Embedded Signup and the subscribe step.
+
+Step 3 reads each page of Meta's list, up to 10 pages. It follows a `paging.next` link only on `https://graph.facebook.com`, so the token never goes to another host.
+
+**No release yet.** An org row keeps `sync_status` `importing`, because the connect does not subscribe the app. No route releases an org number: the member delete filters on `user_id`, and the console answers 409 `org_number`. WB-3 adds the release and the subscribe step.
+
+**Template states.** A template event matches the name, and the language in one form: `en-US` and `en_US` are the same. `UNARCHIVED` sets no state, because Meta says only that the template gets its old state back, and the event does not name that state. The row stays `archived`, which sends nothing, until the template sync of WB-3 reads the state from Meta.
 
 **The resolver.** `wa_org_accounts_for_waba_id(text)` returns `(account_id, organization_id)`. It reads only rows with `owner_kind` `org`, `provider` `cloud_api` and `waba_verified_at` set. It is a lookup of `acb_definer`, in the steps of migration 550. The webhook applies an account event only when the rows name exactly one org.
 
@@ -847,6 +856,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | `message_template_status_update`: `entry.id` is the account id, `entry.time` is a Unix time. The value holds `event`, `message_template_id`, `message_template_name`, `message_template_language` and `reason` | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update |
 | `phone_number_quality_update`: `entry.id`, `entry.time`, and a value with `display_phone_number`, `event`, `current_limit` and `max_daily_conversations_per_business`. The events named are `ONBOARDING` and `THROUGHPUT_UPGRADE`. The page names no quality rating | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/phone_number_quality_update |
 | `account_update`: `entry.id`, `entry.time`, and a value with `event`, an optional `phone_number`, and `ban_info.waba_ban_state` (`DISABLE`, `REINSTATE`, `SCHEDULE_FOR_DISABLE`) for `DISABLED_UPDATE` | [V] 2026-11-30, page updated 2026-11-19 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update |
+| `account_update` partner events (`PARTNER_ADDED`, `PARTNER_REMOVED`, `PARTNER_APP_INSTALLED`, `PARTNER_APP_UNINSTALLED`, `AD_ACCOUNT_LINKED`, `MM_LITE_TERMS_SIGNED`): the account is `value.waba_info.waba_id`. In each example `entry.id` is `2949482758682047`, which `solution_partner_business_ids` also names, so it is the partner's business id | [V] 2026-12-01, page updated 2026-11-19 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update |
 | `messages`: `contacts[].user_id` and `messages[].from_user_id` carry the business-scoped user id. `from` and `wa_id` can be absent | [V] 2026-11-30 | https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids |
 | The `messages` statuses, `smb_message_echoes` and `group_participants_update` of §9.7 | [GAP] not read again in WB-1b. WB-1a and CH-TEAM-1 own them | none |
 | Meta's local storage of data in India | [GAP] read at registration | none |
@@ -862,5 +872,6 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
 - 2026-11-30: the verifier returned FAIL with 18 findings, and a second pass left two slips. This text repairs them.
 - 2026-11-30: the second spec audit returned NO-GO with two must-fix items on WB-45 and the account id. This text repairs them.
+- 2026-12-01: the verify of WB-1b found that a partner event names its account in `waba_info`. §9.7 and §17 now say which id each shape uses. §14.3 adds the fail-closed check, the paging, the one form of a language and the release gap.
 - 2026-11-30: WB-1b is built dark (task 4634, migration 564). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].
 - 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).

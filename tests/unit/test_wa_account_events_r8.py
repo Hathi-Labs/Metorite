@@ -395,8 +395,11 @@ async def test_an_unknown_shape_writes_no_state(granted, monkeypatch):
         _account_update(waba, _T0 + 1, event="ACCOUNT_VIOLATION", ban=None),
         {"id": waba, "changes": [{"field": "account_update",
                                   "value": {"event": "ACCOUNT_DELETED"}}]},
-        _account_update(waba, _T0 + 2, event="PARTNER_REMOVED", ban=None,
-                        waba_info={"waba_id": "1", "owner_business_id": "2"}),
+        # F4: a time that str.isdigit takes and int() refuses.
+        {"id": waba, "time": "\u00b2", "changes": [{
+            "field": "account_update", "value": {"event": "ACCOUNT_DELETED"}}]},
+        # F4: a NUL byte in a template name, which Postgres refuses.
+        _template(waba, _T0 + 3, "APPROVED", "bad\u0000name"),
     )
 
     resp = await _post(p.app_url, bad)
@@ -405,7 +408,127 @@ async def test_an_unknown_shape_writes_no_state(granted, monkeypatch):
     assert _state(p.admin_engine, acct).account_state is None
     codes = sorted(r.error_code for r in _ledger(p.admin_engine, p.org_a, "account")
                    if r.state == "ignored")
-    assert {"unknown_shape", "no_state", "no_event_time", "other_account"} <= set(codes)
+    assert {"unknown_shape", "no_state", "no_event_time"} <= set(codes)
+    assert codes.count("no_event_time") == 2, codes
+    tpl = [r for r in _ledger(p.admin_engine, p.org_a, "template")
+           if r.error_code == "unknown_shape"]
+    assert tpl, "the NUL template name did not end as an unknown shape"
+
+
+# ── A partner event names its account in waba_info (F1) ─────────────────────
+
+def _partner(entry_id: str, waba: str, at: int, event: str) -> dict:
+    """The shape of Meta's partner examples: entry.id is the partner's
+    business id, and waba_info.waba_id is the account (read 2026-12-01)."""
+    return {"id": entry_id, "time": at, "changes": [{
+        "field": "account_update",
+        "value": {"event": event, "waba_info": {
+            "waba_id": waba, "owner_business_id": "2329417887457253",
+            "partner_app_id": "869361281603019"}}}]}
+
+
+async def test_a_partner_event_reaches_the_org_of_its_waba_info_account(
+    granted, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+
+    raw = _body(_partner("2949482758682047", waba, _T0, "PARTNER_REMOVED"))
+    resp = await _post(p.app_url, raw)
+
+    assert resp.status_code == 200, resp.text
+    assert _state(p.admin_engine, acct).account_state == "disconnected"
+    last = _ledger(p.admin_engine, p.org_a, "account")[-1]
+    assert (last.state, last.error_code) == ("done", None)
+
+
+async def test_a_partner_event_never_reaches_the_org_of_its_entry_id(
+    granted, monkeypatch,
+):
+    """entry.id is a VERIFIED account of one org, and waba_info names the
+    account of the other org. The rule: a value with waba_info routes by
+    waba_info only. So the org of entry.id gets nothing, both ways round."""
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+    waba_a, waba_b = _digits(), _digits()
+    acct_a = _seed(p.admin_engine, org=p.org_a, waba=waba_a)
+    acct_b = _seed(p.admin_engine, org=p.org_b, waba=waba_b)
+    before_b = len(_ledger(p.admin_engine, p.org_b))
+
+    raw = _body(_partner(waba_b, waba_a, _T0, "PARTNER_APP_UNINSTALLED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    assert _state(p.admin_engine, acct_a).account_state == "disconnected"
+    assert _state(p.admin_engine, acct_b).account_state is None
+    assert len(_ledger(p.admin_engine, p.org_b)) == before_b
+    before_a = len(_ledger(p.admin_engine, p.org_a))
+
+    raw = _body(_partner(waba_a, waba_b, _T0 + 10, "PARTNER_APP_UNINSTALLED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    assert _state(p.admin_engine, acct_b).account_state == "disconnected"
+    assert int(_state(p.admin_engine, acct_a).account_state_at.timestamp()) == _T0
+    assert len(_ledger(p.admin_engine, p.org_a)) == before_a
+
+
+async def test_a_change_with_a_list_or_object_field_never_fails_the_batch(
+    granted, monkeypatch,
+):
+    """F3: a signed body that mixes a member message with a change whose
+    field is a list or an object answers 200, and the message lands."""
+    p = granted
+    _flag(monkeypatch, "*")
+    pnid, wamid = _digits(), f"wamid.{uuid.uuid4().hex[:12]}"
+    member = _seed(p.admin_engine, org=p.org_a, waba=_digits(), kind="member",
+                   user="mixed@wb1b-a.test")
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_accounts SET phone_number_id = :p "
+                       "WHERE id = CAST(:a AS uuid)"), {"p": pnid, "a": member})
+    message = {"field": "messages", "value": {
+        "metadata": {"display_phone_number": "91", "phone_number_id": pnid},
+        "contacts": [{"profile": {"name": "R"}, "wa_id": "919990000001"}],
+        "messages": [{"from": "919990000001", "id": wamid, "timestamp": "1790000000",
+                      "type": "text", "text": {"body": "hi"}}]}}
+    raw = _body({"id": _digits(), "time": _T0, "changes": [
+        message,
+        {"field": ["account_update"], "value": {"event": "ACCOUNT_DELETED"}},
+        {"field": {"x": 1}, "value": {"event": "ACCOUNT_DELETED"}},
+    ]})
+
+    resp = await _post(p.app_url, raw)
+
+    assert resp.status_code == 200, resp.text
+    assert _one(p.admin_engine, "SELECT 1 AS x FROM wa_messages WHERE wa_message_id = :w",
+                w=wamid) is not None
+
+
+async def test_a_template_language_matches_in_one_form(granted, monkeypatch):
+    """F2: Meta sends en-US, a row can hold en_US or en-US. Both match."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+    under = f"u_{uuid.uuid4().hex[:8]}"
+    dash = f"d_{uuid.uuid4().hex[:8]}"
+    t_under = _seed_template(p.admin_engine, org=p.org_a, account=acct, name=under)
+    t_dash = _seed_template(p.admin_engine, org=p.org_a, account=acct, name=dash)
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_templates SET language = 'en-US' "
+                       "WHERE id = CAST(:t AS uuid)"), {"t": t_dash})
+
+    def _tpl(name: str, language: str) -> dict:
+        body = _template(waba, _T0, "APPROVED", name)
+        body["changes"][0]["value"]["message_template_language"] = language
+        return body
+
+    resp = await _post(p.app_url, _body(_tpl(under, "en-US"), _tpl(dash, "en_US")))
+
+    assert resp.status_code == 200, resp.text
+    for tpl in (t_under, t_dash):
+        assert _one(p.admin_engine, "SELECT meta_status FROM wa_templates "
+                    "WHERE id = CAST(:t AS uuid)", t=tpl).meta_status == "approved"
 
 
 # ── wa-account-dark ─────────────────────────────────────────────────────────
@@ -563,6 +686,36 @@ async def test_the_connect_needs_the_org_connection_right():
         await checks[0](user=_admin("m@wb1b.test", org, perms=("feature:whatsapp",)))
     assert err.value.status_code == 403
     assert await checks[0](user=_admin("a@wb1b.test", org)) is not None
+
+
+async def test_the_connect_fails_closed_when_the_resolver_cannot_see(
+    granted, meta, monkeypatch,
+):
+    """F5: with the definer policy gone, the resolver answers no row for every
+    account, so the claim read would read "unclaimed". The check after the
+    insert sees no new row, answers 503 and rolls the insert back. Org A's
+    verified claim then still stands alone."""
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+    waba, pa, pb = _digits(), _digits(), _digits()
+    meta["numbers"][waba] = [pa, pb]
+    await _connect(p.app_url, p.org_a, waba, pa)
+
+    with p.admin_engine.begin() as c:
+        c.execute(text("DROP POLICY wa_accounts_definer_read ON public.wa_accounts"))
+    try:
+        with pytest.raises(HTTPException) as err:
+            await _connect(p.app_url, p.org_b, waba, pb)
+    finally:
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "CREATE POLICY wa_accounts_definer_read ON public.wa_accounts "
+                "AS PERMISSIVE FOR SELECT TO acb_definer USING (true)"))
+    assert err.value.status_code == 503
+    assert err.value.detail["code"] == "resolver_blind"
+    assert _all(p.admin_engine, "SELECT id FROM wa_accounts WHERE phone_number_id = :p",
+                p=pb) == []
+    assert _verified_orgs(p.admin_engine, waba) == 1
 
 
 async def _race(p, meta, monkeypatch, *, lock: bool):

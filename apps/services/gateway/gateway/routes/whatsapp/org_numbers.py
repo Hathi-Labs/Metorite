@@ -25,6 +25,8 @@ The order is the contract:
 5. Under the lock, the resolver names each org that holds a verified row of
    the account. Another org gives 409 ``waba_claimed``.
 6. ``persist_account`` saves the org row.
+7. The resolver must now return the new row and only this org. Else the
+   route answers 503 and the transaction rolls back (fail closed).
 
 Meta is called before the session opens, so no connection waits on Meta. The
 route never starts the history sync and never calls ``smb_app_data``. It does
@@ -53,6 +55,15 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
 #: The orgs that hold a verified org row of an account, across every tenant.
 _CLAIMS_SQL = """SELECT DISTINCT organization_id
                    FROM public.wa_org_accounts_for_waba_id(:waba)"""
+
+#: The rows that the resolver returns for an account, after the insert.
+_SEEN_SQL = """SELECT account_id, organization_id
+                 FROM public.wa_org_accounts_for_waba_id(:waba)"""
+
+#: The 503 when the resolver cannot see the row that the connect saved.
+RESOLVER_BLIND = {"code": "resolver_blind",
+                  "message": "The number could not be checked against other "
+                             "organizations. Nothing was saved. Try again later."}
 
 #: The 403 of an org that is not on the flag.
 BOTS_OFF = {"code": "whatsapp_bots_off",
@@ -129,7 +140,7 @@ async def claim_and_save(
     if owners - {organization_id}:
         _log.warning("whatsapp.org_connect.waba_claimed", waba_id=waba_id)
         raise HTTPException(status_code=409, detail=WABA_CLAIMED)
-    return await persist_account(
+    row = await persist_account(
         db, user_id=None, phone_number=phone_number,
         phone_number_id=phone_number_id, waba_id=waba_id,
         display_name=display_name,
@@ -137,6 +148,17 @@ async def claim_and_save(
                      "onboarding": "cloud"},
         webhook_verify_token=os.environ.get("WHATSAPP_VERIFY_TOKEN") or None,
         verified_profile=profile, owner_kind="org", waba_verified=True)
+    # Fail closed (WB-1b F5). The claim read above trusts "no row" to mean
+    # "no claim". A resolver that cannot see through RLS (the definer policy
+    # gone) also answers no row. So, in this locked transaction, the
+    # resolver must now see the new row, and only this org. Else the raise
+    # rolls the insert back.
+    seen = (await db.execute(text(_SEEN_SQL), {"waba": waba_id})).fetchall()
+    if str(row.id) not in {str(r.account_id) for r in seen} \
+            or {str(r.organization_id) for r in seen} != {organization_id}:
+        _log.error("whatsapp.org_connect.resolver_blind", waba_id=waba_id)
+        raise HTTPException(status_code=503, detail=RESOLVER_BLIND)
+    return row
 
 
 @router.post("/org/numbers", response_model=OrgNumberOut, status_code=201,

@@ -31,8 +31,9 @@ takes the path above, unchanged.
 
 WS-WB WB-1b (``whatsapp_bots.md`` §9.7). A change of an account field
 (``org_events.ACCOUNT_FIELDS``) names no phone number id. :func:`split_by_account`
-groups it by ``entry.id``, the account id, which is UNTRUSTED until it matches
-a verified org row. :func:`_resolve_waba` reads only through the SECURITY
+groups it by the account id that it names (``waba_info.waba_id`` of a partner
+event, else ``entry.id``). That id is UNTRUSTED until it matches a verified
+org row. :func:`_resolve_waba` reads only through the SECURITY
 DEFINER ``wa_org_accounts_for_waba_id``, and the route binds the org only
 when the rows name exactly one org. Else it drops the change and logs one
 line. A member row and the bot number never answer, so their account events
@@ -303,24 +304,22 @@ def split_by_number(payload: Any) -> tuple[dict[str, dict[str, Any]], int]:
 
 
 def split_by_account(payload: Any) -> dict[str, list[Any]]:
-    """The changes of an account field, grouped by ``entry.id`` (WB-1b).
+    """The changes of an account field, grouped by the account they name (WB-1b).
 
-    A change goes here only when it names no phone number id, its field is
-    one of ``org_events.ACCOUNT_FIELDS``, and ``entry.id`` is digits. Each
-    change keeps ``entry.time``. Total: a malformed body gives no group and
-    never raises. Pure.
+    A change goes here only when it names no phone number id and its field is
+    one of ``org_events.ACCOUNT_FIELDS``. ``org_events.target_account_id``
+    names the account: ``value.waba_info.waba_id`` when the value holds
+    ``waba_info`` (a partner event, whose ``entry.id`` is the partner's
+    business id), else ``entry.id``. A change that names no account in digits
+    goes to no group. Each change keeps ``entry.time``. Total: a malformed
+    body gives no group and never raises (WB-1b F3). Pure.
     """
-    from whatsapp_ingestion.providers.factory import is_phone_number_id
-
     out: dict[str, list[Any]] = {}
     if not isinstance(payload, dict) or not isinstance(payload.get("entry"), list):
         return out
     for entry in payload["entry"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("changes"), list):
             continue
-        waba_id = entry.get("id")
-        waba_id = str(waba_id) if isinstance(waba_id, str | int) \
-            and not isinstance(waba_id, bool) else ""
         for change in entry["changes"]:
             if not isinstance(change, dict):
                 continue
@@ -330,7 +329,11 @@ def split_by_account(payload: Any) -> dict[str, list[Any]]:
             pnid = meta.get("phone_number_id") if isinstance(meta, dict) else None
             if isinstance(pnid, str) and pnid:
                 continue
-            if field not in org_events.ACCOUNT_FIELDS or not is_phone_number_id(waba_id):
+            # A list or an object is not hashable, so test the type first.
+            if not isinstance(field, str) or field not in org_events.ACCOUNT_FIELDS:
+                continue
+            waba_id = org_events.target_account_id(entry.get("id"), value)
+            if waba_id is None:
                 continue
             out.setdefault(waba_id, []).append(org_events.AccountChange(
                 field=field, value=value, time=entry.get("time")))

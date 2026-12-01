@@ -233,22 +233,59 @@ _PHONE_NUMBER_FIELDS = f"{_BASE_PHONE_NUMBER_FIELDS},is_on_biz_app"
 _GRAPH_INVALID_PARAMETER = 100
 
 
+#: The most pages of a WABA's number list that one read follows (WB-1b F7).
+MAX_NUMBER_PAGES = 10
+
+
+def same_graph_host(url: Any) -> bool:
+    """True when *url* is an https URL on Graph's own host. Pure.
+
+    A ``paging.next`` link is a value of Meta's answer. The token goes only
+    to Graph, so a link to any other host, port or scheme is never followed.
+    """
+    from urllib.parse import urlsplit
+
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    base = urlsplit(_GRAPH_BASE)
+    return (parts.scheme == "https" and parts.hostname == base.hostname
+            and port in (None, 443) and not parts.username and not parts.password)
+
+
 async def _read_phone_numbers(
     waba_id: str, token: str, graph_version: str, fields: str,
 ) -> list[dict[str, Any]]:
+    """Every page of the list, up to :data:`MAX_NUMBER_PAGES`. A ``next`` link
+    that is not on Graph's host ends the read."""
+    out: list[dict[str, Any]] = []
+    url: str | None = f"{_GRAPH_BASE}/{graph_version}/{waba_id}/phone_numbers"
+    params: dict[str, str] | None = {"fields": fields}
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-        resp = await client.get(
-            f"{_GRAPH_BASE}/{graph_version}/{waba_id}/phone_numbers",
-            headers={"Authorization": f"Bearer {token}"},
-            params={"fields": fields},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    rows = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        raise MetaAnswerError(
-            "Meta returned no phone number list for this WABA.")
-    return [r for r in rows if isinstance(r, dict)]
+        for _ in range(MAX_NUMBER_PAGES):
+            resp = await client.get(
+                url, headers={"Authorization": f"Bearer {token}"}, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+            rows = data.get("data") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                raise MetaAnswerError(
+                    "Meta returned no phone number list for this WABA.")
+            out.extend(r for r in rows if isinstance(r, dict))
+            paging = data.get("paging")
+            nxt = paging.get("next") if isinstance(paging, dict) else None
+            if not nxt:
+                break
+            if not same_graph_host(nxt):
+                _log.warning("whatsapp.embedded.list_next_refused")
+                break
+            # The link carries its own query (the cursor and the fields).
+            url, params = nxt, None
+    return out
 
 
 async def list_waba_phone_numbers(

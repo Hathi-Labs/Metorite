@@ -25,7 +25,6 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi import HTTPException
-
 from gateway.routes.whatsapp import org_events
 from gateway.routes.whatsapp.org_events import AccountChange, plan_account_change
 
@@ -323,3 +322,157 @@ def test_the_flag_reader_stays_one() -> None:
     assert "org_events.bots_enabled(" in src
     assert "whatsapp_bots_orgs" not in src
     assert json.dumps(org_events.ACCOUNT_FIELDS)  # the field list is plain data
+
+
+# ── Verify round 1 (F1 to F7) ───────────────────────────────────────────────
+
+_PARTNER = "2949482758682047"
+
+
+def test_a_partner_event_routes_by_waba_info_and_never_by_entry_id() -> None:
+    """F1: Meta's partner examples (read 2026-12-01) put the partner's business
+    id in entry.id and the account in waba_info.waba_id."""
+    from gateway.routes.whatsapp.transport.webhook import split_by_account
+
+    removed = {"event": "PARTNER_REMOVED",
+               "waba_info": {"waba_id": "980198427658004",
+                             "owner_business_id": "2329417887457253"}}
+    numeric = {"event": "PARTNER_APP_UNINSTALLED",
+               "waba_info": {"waba_id": 184943124712545}}
+    broken = {"event": "PARTNER_REMOVED", "waba_info": {"waba_id": "x1"}}
+    no_info = {"event": "PARTNER_REMOVED", "waba_info": None}
+    payload = {"entry": [{"id": _PARTNER, "time": _T, "changes": [
+        {"field": "account_update", "value": v}
+        for v in (removed, numeric, broken, no_info)]}]}
+    out = split_by_account(payload)
+    assert sorted(out) == ["184943124712545", "980198427658004"]
+    assert _PARTNER not in out
+    plan = plan_account_change("980198427658004", out["980198427658004"][0])
+    assert (plan.params["state"], plan.error_code) == ("disconnected", None)
+    # A caller that routed by entry.id applies nothing.
+    assert plan_account_change(_PARTNER, out["980198427658004"][0]).error_code == \
+        "other_account"
+
+
+def test_a_list_or_object_field_never_raises() -> None:
+    """F3: a field that is not hashable goes to no group."""
+    from gateway.routes.whatsapp.transport.webhook import split_by_account, split_by_number
+
+    payload = {"entry": [{"id": _WABA, "time": _T, "changes": [
+        {"field": ["account_update"], "value": {"event": "ACCOUNT_DELETED"}},
+        {"field": {"a": 1}, "value": {"event": "ACCOUNT_DELETED"}},
+        {"field": "messages", "value": {"metadata": {"phone_number_id": "1"}}},
+        {"field": "account_update", "value": {"event": "ACCOUNT_DELETED"}},
+    ]}]}
+    assert list(split_by_account(payload)) == [_WABA]
+    assert len(split_by_account(payload)[_WABA]) == 1
+    groups, _ = split_by_number(payload)
+    assert list(groups) == ["1"]
+
+
+@pytest.mark.parametrize("raw", ["²", "١٢", " 12a", "", "1" * 30])
+def test_a_time_with_no_ascii_digits_is_no_time(raw: str) -> None:
+    """F4: "²" passes str.isdigit and fails int()."""
+    assert org_events.event_time(raw) is None
+    plan = plan_account_change(_WABA, _change("account_update",
+                                              {"event": "ACCOUNT_DELETED"}, raw))
+    assert plan.error_code == "no_event_time"
+
+
+@pytest.mark.parametrize("name", ["a\x00b", "a\nb", "", "x" * 600, 12])
+def test_a_template_name_that_postgres_refuses_is_an_unknown_shape(name) -> None:
+    plan = plan_account_change(_WABA, _change("message_template_status_update", {
+        "event": "APPROVED", "message_template_name": name,
+        "message_template_language": "en-US"}))
+    assert (plan.sql, plan.error_code) == (None, "unknown_shape")
+    plan = plan_account_change(_WABA, _change("message_template_status_update", {
+        "event": "APPROVED", "message_template_name": "ok",
+        "message_template_language": "en\x00US"}))
+    assert plan.error_code == "unknown_shape"
+
+
+def test_a_template_language_has_one_form() -> None:
+    """F2: the SQL compares lower(replace(language, '-', '_')) with this."""
+    assert {org_events.language_key(v) for v in ("en-US", "en_US", "EN_us ")} == {"en_us"}
+    plan = plan_account_change(_WABA, _change("message_template_status_update", {
+        "event": "APPROVED", "message_template_name": "a",
+        "message_template_language": "en-US"}))
+    assert plan.params["language"] == "en_us"
+    assert "lower(replace(btrim(t.language), '-', '_')) = :language" in plan.sql
+
+
+def test_unarchived_sets_no_status() -> None:
+    """F6: Meta does not say which status comes back, so none is set."""
+    plan = plan_account_change(_WABA, _change("message_template_status_update", {
+        "event": "UNARCHIVED", "message_template_name": "a",
+        "message_template_language": "en"}))
+    assert plan.error_code == "no_state"
+
+
+# ── F7: the paging of the number list ───────────────────────────────────────
+
+def _graph(monkeypatch, pages: dict[str, dict]) -> list[str]:
+    """A REAL httpx client over a mock transport. ``pages`` maps a path and
+    query to a body. Returns each URL that the client asked for, with the
+    Authorization header seen."""
+    import httpx
+    from gateway.routes.whatsapp.transport import connect
+
+    seen: list[str] = []
+    real = httpx.AsyncClient
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.url.host}{request.url.raw_path.decode()}"
+                    f"|{request.headers.get('authorization', '')}")
+        key = request.url.raw_path.decode()
+        body = pages.get(key)
+        return httpx.Response(200 if body is not None else 404, json=body or {})
+
+    def _client(*a, **kw):
+        kw["transport"] = httpx.MockTransport(_handler)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(connect.httpx, "AsyncClient", _client)
+    return seen
+
+
+async def test_the_number_list_follows_next_on_the_graph_host(monkeypatch) -> None:
+    from gateway.routes.whatsapp.transport import connect
+
+    first = "/v21.0/77/phone_numbers?fields=id"
+    second = "/v21.0/77/phone_numbers?fields=id&after=C1"
+    seen = _graph(monkeypatch, {
+        first: {"data": [{"id": "1"}],
+                "paging": {"next": f"https://graph.facebook.com{second}"}},
+        second: {"data": [{"id": "2"}], "paging": {}},
+    })
+    rows = await connect._read_phone_numbers("77", "tok", "v21.0", "id")
+    assert [r["id"] for r in rows] == ["1", "2"]
+    assert len(seen) == 2 and all(s.endswith("|Bearer tok") for s in seen)
+
+
+@pytest.mark.parametrize("nxt", [
+    "https://evil.example/v21.0/77/phone_numbers?after=C1",
+    "http://graph.facebook.com/v21.0/77/phone_numbers?after=C1",
+    "https://graph.facebook.com.evil.example/x",
+    "https://graph.facebook.com:8443/x",
+    "https://user@graph.facebook.com/x",
+])
+async def test_the_token_never_goes_to_another_host(monkeypatch, nxt: str) -> None:
+    from gateway.routes.whatsapp.transport import connect
+
+    seen = _graph(monkeypatch, {"/v21.0/77/phone_numbers?fields=id": {
+        "data": [{"id": "1"}], "paging": {"next": nxt}}})
+    rows = await connect._read_phone_numbers("77", "tok", "v21.0", "id")
+    assert [r["id"] for r in rows] == ["1"]
+    assert len(seen) == 1
+
+
+async def test_the_number_list_stops_at_its_page_cap(monkeypatch) -> None:
+    from gateway.routes.whatsapp.transport import connect
+
+    loop = "/v21.0/77/phone_numbers?fields=id"
+    seen = _graph(monkeypatch, {loop: {
+        "data": [{"id": "1"}], "paging": {"next": f"https://graph.facebook.com{loop}"}}})
+    rows = await connect._read_phone_numbers("77", "tok", "v21.0", "id")
+    assert len(seen) == connect.MAX_NUMBER_PAGES == len(rows)

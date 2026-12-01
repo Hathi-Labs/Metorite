@@ -320,7 +320,10 @@ ACCOUNT_FIELDS: dict[str, str] = {
 }
 
 #: Meta's template events, and the `wa_templates.meta_status` of each. Every
-#: other event, such as LOCKED or UNARCHIVED, sets no status.
+#: other event sets no status. LOCKED stops an edit, not a send. UNARCHIVED
+#: "restores the previous status", and the event does not say which one, so
+#: it sets none: the row stays `archived`, which sends nothing, until the
+#: template sync of WB-3 reads the status from Meta (WB-1b F6).
 TEMPLATE_STATUS: dict[str, str] = {
     "APPROVED": "approved", "REINSTATED": "approved",
     "PENDING": "pending", "IN_APPEAL": "pending",
@@ -379,13 +382,53 @@ def account_event_id(waba_id: str, change: AccountChange) -> str:
     return _bounded(f"{waba_id}:{change.field}:{digest}", waba_id)
 
 
+_ASCII_DIGITS = re.compile(r"[0-9]{1,20}")
+
+
+def _digit_id(value: Any) -> str | None:
+    """An id of ASCII digits, from a str or an int, or None. Pure."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        value = str(value)
+    if isinstance(value, str) and _ASCII_DIGITS.fullmatch(value):
+        return value
+    return None
+
+
+def target_account_id(entry_id: Any, value: Any) -> str | None:
+    """The WhatsApp Business Account that one account change names. Pure.
+
+    Meta's ``account_update`` page (read 2026-12-01) shows two shapes. Most
+    events name the account in ``entry.id``. A partner event
+    (``PARTNER_ADDED``, ``PARTNER_REMOVED``, ``PARTNER_APP_INSTALLED``,
+    ``PARTNER_APP_UNINSTALLED``, ``AD_ACCOUNT_LINKED``, ``MM_LITE_TERMS_SIGNED``)
+    names it in ``value.waba_info.waba_id``, and ``entry.id`` is then the
+    partner's business id. So a value with ``waba_info`` routes by its
+    ``waba_id`` only, and never by ``entry.id``. A ``waba_info`` with no digit
+    ``waba_id`` names no account, and the change goes nowhere.
+
+    Either id is a value of a body that Meta signed, so neither is more
+    trusted than the other. Each id still reaches an org only through the
+    resolver of VERIFIED org rows, and only when the rows name one org.
+    """
+    if isinstance(value, dict) and "waba_info" in value:
+        info = value.get("waba_info")
+        return _digit_id(info.get("waba_id")) if isinstance(info, dict) else None
+    return _digit_id(entry_id)
+
+
 def event_time(raw: Any) -> datetime | None:
     """``entry.time`` as a UTC time, or None for a value that is not a sane
-    Unix time in seconds. Pure."""
+    Unix time in seconds. Only ASCII digits count: ``"²"`` is a digit to
+    ``str.isdigit`` and not to ``int`` (WB-1b F4). Pure."""
     if isinstance(raw, bool):
         return None
-    if isinstance(raw, str) and raw.strip().isdigit():
-        raw = int(raw.strip())
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not _ASCII_DIGITS.fullmatch(raw):
+            return None
+        raw = int(raw)
     if not isinstance(raw, int) or not _MIN_EVENT_TS <= raw <= _MAX_EVENT_TS:
         return None
     return datetime.fromtimestamp(raw, tz=UTC)
@@ -396,11 +439,28 @@ def _word(value: Any) -> str | None:
 
 
 def _digits_of(value: Any) -> str | None:
-    """The digits of a display number, or None when the value names none."""
+    """The ASCII digits of a display number, or None when it names none."""
     if not isinstance(value, str):
         return None
-    digits = "".join(ch for ch in value if ch.isdigit())
-    return digits or None
+    digits = "".join(ch for ch in value if "0" <= ch <= "9")
+    return digits[:32] or None
+
+
+def _text(value: Any, limit: int) -> str | None:
+    """A short text that Postgres takes, or None: no NUL byte, no control
+    character, not empty, and not longer than *limit* (WB-1b F4). Pure."""
+    if not isinstance(value, str) or not value or len(value) > limit:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return None
+    return value
+
+
+def language_key(value: str) -> str:
+    """One form of a template language: ``en-US``, ``en_US`` and ``en_us``
+    give ``en_us`` (WB-1b F2). Pure. ``_TEMPLATE_SQL`` takes the same form of
+    the stored value."""
+    return value.strip().replace("-", "_").lower()
 
 
 # The rows of the resolved account in the bound org. RLS holds the org, and
@@ -425,7 +485,8 @@ _TEMPLATE_SQL = f"""UPDATE wa_templates t
    SET meta_status = :state, meta_status_at = :at, updated_at = now()
   FROM wa_accounts a
  WHERE t.account_id = a.id AND {_TARGET}
-   AND t.name = :name AND t.language = :language
+   AND t.name = :name
+   AND lower(replace(btrim(t.language), '-', '_')) = :language
    AND (t.meta_status_at IS NULL OR t.meta_status_at < :at)"""
 
 
@@ -450,16 +511,15 @@ def plan_account_change(waba_id: str, change: AccountChange) -> _Plan:
 
     if kind == "template":
         state = TEMPLATE_STATUS.get(event)
-        name = value.get("message_template_name")
-        language = value.get("message_template_language")
+        name = _text(value.get("message_template_name"), 512)
+        language = _text(value.get("message_template_language"), 32)
         if state is None:
             return _Plan(kind=kind, error_code="no_state")
-        if not (isinstance(name, str) and name and isinstance(language, str)
-                and language):
+        if name is None or language is None:
             return _Plan(kind=kind, error_code="unknown_shape")
         return _Plan(kind=kind, sql=_TEMPLATE_SQL, params={
-            "state": state, "at": at, "name": name[:512],
-            "language": language[:32]})
+            "state": state, "at": at, "name": name,
+            "language": language_key(language)})
 
     digits = _digits_of(value.get(
         "display_phone_number" if kind == "quality" else "phone_number"))
@@ -469,9 +529,10 @@ def plan_account_change(waba_id: str, change: AccountChange) -> _Plan:
 
     # account_update. A partner event names the account in `waba_info`. One
     # that names another account changes nothing here.
-    info = value.get("waba_info")
-    if isinstance(info, dict) and info.get("waba_id") is not None \
-            and str(info.get("waba_id")) != waba_id:
+    # The webhook routed the change by `target_account_id`, so a partner
+    # event reaches here under its `waba_info.waba_id`. Check it again: a
+    # caller that routed by `entry.id` must not apply it.
+    if "waba_info" in value and target_account_id(None, value) != waba_id:
         return _Plan(kind=kind, error_code="other_account")
     if event == "DISABLED_UPDATE":
         ban = value.get("ban_info")
