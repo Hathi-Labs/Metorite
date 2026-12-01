@@ -35,6 +35,11 @@ the step, and the run keeps the items of the requests that came back.
 **Sessions (R5).** The step opens no tenant session. It binds the tenant
 for ``mode_for`` only. *org* comes from the caller's job.
 
+**The mode read (SEM-13e-1, §10.10).** :func:`mode_of` gives the mode of
+the step for one org, with the tenant of that org bound. ``profiler`` reads
+it before an admin's "Read it again" of a shape with a saved row, so the
+profiler names no ``decide_features``.
+
 Fences: ``tests/unit/test_connection_profiler.py``,
 ``tests/unit/test_decide_seam.py`` and one case of
 ``tests/unit/test_connection_semantic_model_r8.py`` (R8).
@@ -63,6 +68,7 @@ __all__ = [
     "NAMESPACE",
     "Decided",
     "decide",
+    "mode_of",
     "part_question",
     "payer_of",
     "purpose_question",
@@ -307,6 +313,22 @@ async def _ask(member: str, requests: list[tuple[dict[str, Any], dict[str, Any]]
                                 "decide_requests": len(requests)},
             module_slug=MODULE_SLUG,
         )
+
+
+def mode_of(org: str) -> str:
+    """The mode of :data:`FEATURE` for *org*: ``off``, ``shadow`` or ``on``.
+
+    It binds the tenant of *org* for ``mode_for`` only, as :func:`decide`
+    does, and opens no session. ``mode_for`` reads the settings, so a reload
+    applies a change with no restart. *org* comes from the caller's job,
+    never from request input (R5)."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant(org)
+    try:
+        return df.mode_for(FEATURE)
+    finally:
+        release_tenant(token)
 
 
 async def decide(org: str, connected_by: Any, body: Mapping[str, Any], *,

@@ -23,6 +23,8 @@ CIV-33e are BUILT.
 
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
+**CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
+The refresh reads only a run of a merged PR. The scanner budget follows the run speed, against a fixed anchor.
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
 The CIV-32 repair round now works across a merge of main.
 
@@ -70,6 +72,12 @@ each file, so a module-level skip is no longer absent. CIV-5 and §8.8 hold it.
 **CIV-31g is BUILT on 2026-11-30** (task 3056, branch `civ31g-mt-7191b0bd`).
 HIGH tier. The probe runs in a private loopback with Python 3.12, as CI does.
 Before it, the bisect read a good commit as bad on the box. §8.8 holds it.
+
+**CIV-31h is BUILT on 2026-11-30** (task 3389, branch `arskip-mt-c91d937a`).
+HIGH tier, the fix round of an Opus verify (D218). The probe helper records
+the outcome of each test, so a skipped test is no longer a pass. The revert commit states
+only what the checks proved. A dry report shows a comment only when `on` posts
+one. §8.8 holds it.
 
 **CIV-RN is BUILT on 2026-11-26** (task 4055, branch `devx-migration-at-merge`).
 HIGH tier. lane-merge sets the migration number at merge with
@@ -514,6 +522,7 @@ test of the group must pass before the merge.
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
 
 **Status: CIV-4e-1 is BUILT (2026-11-30).** Branch `civ4e-mt-58dbaa7c`, task 4495.
+**CIV-4e-1c is BUILT (2026-12-01).** Branch `refreshsrc-mt-092a981e`, task 4671.
 **CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
 The other slices are open. HIGH tier, because the slices touch the merge gate.
 
@@ -600,6 +609,128 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 `tests/unit/test_refresh_test_durations.py`.
 **Verify:** `uv run pytest tests/unit/test_scanner_budget.py tests/unit/test_refresh_test_durations.py -q`,
 and `gitleaks detect` over the diff of the next refresh PR gives no finding.
+
+**CIV-4e-1c as built (task 4671).**
+
+- The fault. Refresh PR 3247 read run 46565190167. That run is of PR 3176,
+  which is open and runs pytest-xdist with `-n 4`. Main did not hold that code.
+- The body of PR 3247 gave measured / recorded = 2.09. It named 13 scanners
+  as new over budget. Contention between the xdist workers made both numbers.
+
+*The source.*
+
+- `refresh_test_durations.py` reads only a green FULL pr-check run of a merged
+  PR. The run head must be the head that the PR merged with.
+  `GET /repos/{o}/{r}/commits/{sha}/pulls` gives that fact.
+- The refresh skips a run of an open PR. It also skips a run of an older head
+  of a merged PR. Main never got the code of that head.
+- It reads every live `test-durations` artifact, page by page. On 2026-12-01
+  the 14 days held 266 artifacts, and one page of 100 held only 2.2 days.
+- With no such run, it writes no file and opens no PR. It exits 1 with the
+  reason. A failed `gh` call stops it the same way, and the message names the
+  call and its error.
+- The push batch of main is not a source. It skips the R8 suites, so its total
+  is 85 min against 206 min for a FULL pr-check run. Those timings cut the
+  pr-check shards wrong.
+
+*The rule.*
+
+- `scripts/scanner_budget_anchor.json` holds fixed file costs. Each cost is
+  the median of 5 serial FULL runs of merged PRs (3122, 3229, 3220, 3246 and
+  3241). It holds the 387 files of 5 s or more.
+- `scanner_budget.durations_basis` is the median of cost over anchor cost, for
+  the anchor files in `.test_durations`. The anchor cost selects each file,
+  never the new cost.
+- The fence and the refresh compute the basis live from `.test_durations`. No
+  file stores it. So the basis always matches the file that it judges.
+- Both rules multiply their limit by the basis. The basis is never under 1.0,
+  so the limit is never under 30 s. A run that is not slower keeps the rule of
+  CIV-4e-1.
+- A raw median under 0.6 or over 3.0 fails loud. The fence goes red, and the
+  refresh writes nothing.
+- The band starts at 0.6 and not at 0.8, because the `.test_durations` of
+  main gives 0.776 today. A band at 0.8 would turn every full audit red until
+  the first refresh lands.
+- The rule needs no worker count. A uniform slowdown flags no scanner. A file
+  that grew more than the run as a whole still crosses.
+
+*Why a fixed anchor (fix round).* The first build multiplied a stored basis by
+the slowdown of each run against the file before it. It picked the probe files
+by their old cost, so noisy files pulled the ratio low. The verifier measured
+a product of 0.934 to 0.991 for each pair of real runs. A chain of 16
+refreshes ended at 0.749.
+
+A hand edit of `.test_durations` also moved that basis for good. The anchored
+basis reads no earlier basis, so the noise and a hand edit cannot add up.
+
+*The data.* The audit read 19 serial FULL runs and the one xdist run, from
+2026-11-30 to 2026-12-01.
+
+- Under xdist, the files of 20 s to 60 s ran 1.32 times slower than in the
+  serial runs. The files under 1 s ran 1.59 times slower. So the anchor holds
+  only files of 5 s or more.
+- Against the anchor, the serial runs give 0.97 to 1.12. The xdist run gives
+  1.35.
+- With this rule, the xdist run flags 6 scanners and not 13. The serial runs
+  flag 5 to 11, because their noise puts files near 30 s over the limit.
+- `test_aroh_sql_test_script.py` (42 s to 65 s serial) crosses in every run.
+  So does `test_no_direct_ai_vendor_calls_web.py` (42 s to 91 s serial).
+
+*Re-anchor (ADVISORY).* No test fails when the anchor gets old. The refresh
+only prints a line. The basis follows the growth of the suite and the
+run speed. The verifier saw the runs outside the anchor go from 0.78 to 1.0 in
+two weeks.
+
+- The refresh PR body says `RE-ANCHOR DUE` when the raw basis leaves 0.9 to
+  1.1, or when fewer than 200 anchor files ran. The line gives the raw basis
+  and the count. `scanner_budget.reanchor_due` writes it.
+- Fence of the line:
+  `test_refresh_test_durations.py::test_the_body_says_re_anchor_due_when_the_anchor_is_old`.
+- Re-anchor from xdist runs of merged PRs once CIV-4e-2 (PR 3176) lands. Its
+  xdist runs read about 1.35 against this serial anchor. So after it lands,
+  the refresh body says `RE-ANCHOR DUE` every day until someone re-anchors.
+- Do not lower the top of `BASIS_BAND` to 1.5 for this. The xdist runs would
+  then come too near the band.
+
+1. Download the `test_durations.json` of at least 3 FULL runs of merged PRs.
+   Take the runs of the shard setup that pr-check uses now.
+2. Run `python scripts/scanner_budget.py --anchor <files> --source "<runs and PRs>"`.
+3. Open a PR of its own. Put the printed lines in its body. They give the median
+   ratio of `.test_durations` against the old and the new anchor.
+4. The anchor is in `AUDIT_PATHS`, so the PR is a full audit.
+
+*The manual refresh.* `pr-check.yml` (lines 378 to 380) says: download the
+`test-durations` artifact of a green run and commit it. That text is now
+wrong. Do it this way:
+
+1. Pick a green FULL pr-check run of a merged PR, at the head that merged.
+2. Run `python scripts/refresh_test_durations.py`. It picks that run, writes
+   `.test_durations` and edits the list.
+
+PR 3176 edits `pr-check.yml`, so this slice leaves that comment alone. After
+PR 3176 merges, a follow-up changes the comment to name the script.
+
+**Fences.**
+
+- `tests/unit/test_refresh_test_durations.py`:
+  - `test_an_open_pr_run_is_never_read`,
+    `test_a_merged_pr_run_is_read_only_at_the_head_that_merged`,
+    `test_no_merged_pr_run_opens_no_pr`, `test_the_refresh_pages_to_an_older_merged_run`
+    and `test_an_api_error_is_named_and_writes_nothing`.
+  - `test_a_chain_of_refreshes_at_one_speed_keeps_its_basis` (40 noisy
+    refreshes stay within 10 %) and
+    `test_a_hand_edit_does_not_move_the_basis_of_the_next_refresh`.
+  - `test_a_run_outside_the_band_opens_no_pr` and
+    `test_a_re_anchor_names_the_median_ratio`.
+- `tests/unit/test_scanner_budget.py`:
+  - `test_a_uniform_xdist_slowdown_flags_no_scanner` and
+    `test_a_real_60_s_scanner_is_still_flagged_under_xdist`.
+  - `test_the_anchor_is_audited_and_names_its_source` and
+    `test_a_basis_outside_the_band_fails_loud`.
+- A mutation that puts back the stored cumulative basis fails the chain fence
+  and the hand-edit fence.
+
+**Verify:** the same command as CIV-4e-1.
 
 **CIV-4e-5 as built.**
 
@@ -726,7 +857,9 @@ owner has not installed the timer.
   collection that exits with another code leaves nothing out. So while the
   file of an id is in the tree, a collection error never makes the commit
   good. An id whose file is not in the tree passes with no pytest run, also
-  when the conftest does not load. CIV-31f: the helper removes a trailing CR
+  when the conftest does not load. An id that the `-m` filter deselects is
+  absent when its file gives other node ids, because the collection applies
+  that filter. CIV-31f: the helper removes a trailing CR
   from each id first. On 2026-11-14, 5 of 7 red runs stopped with exit 3,
   because each failed test was new in the range.
 - **A known limit: a moved test** (CIV-31f). The bisect calls an absent test
@@ -739,6 +872,13 @@ owner has not installed the timer.
   after it, and `ALL_ABSENT:` when no id is left. `auto_revert.py` reads both.
   Each text lives in one place on each side. Fence:
   `test_civ31f_the_absent_notes_are_one_contract`.
+- **A skip is no pass** (CIV-31h). A pytest plugin of the helper records the
+  outcome of each node id of the run. When pytest exits 0, the helper reads
+  that record. A present id with a skip, an xfail or no run goes in a third
+  note, `NOT_PASSED:`, in the same form. `auto_revert.py` reads it as
+  `absent`. The helper still exits 0, so the bisect reads such a commit as
+  good. When the record is not there or does not parse, the helper exits 3.
+  The same fence holds the third note. §8.8 holds the rule.
 - **Stdout is the answer line** (CIV-31e). The output of each probe goes to
   stderr. Exits 3 and 5 print their reason as the one stdout line, so the
   poller result names the reason and not a line of pytest.
@@ -749,10 +889,11 @@ owner has not installed the timer.
   `~/.cache/metorite-bisect`. It never reruns or cancels a run.
 - `scripts/home_server/systemd/metorite-bisect-poll.{service,timer}` are unit
   files. Nobody installed them.
-- Fence: `tests/unit/test_bisect_main.py` (21 tests, a fixture repo and a
-  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (16 tests,
-  the absent rule, the rule for each file, the CR, the exact match, and one
-  bisect with the default probe).
+- Fence: `tests/unit/test_bisect_main.py` (22 tests, a fixture repo and a
+  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (40 tests).
+  The second file holds the absent rule, the rule for each file, the CR and
+  the exact match. It also holds one bisect with the default probe, the
+  private network, and the run result of CIV-31h.
 
 **By hand.** `bash scripts/bisect_main.sh <good> <bad> tests/unit/test_x.py::test_y`.
 The default probe is `bash <checkout>/scripts/probe_present_tests.sh "$@"`. It
@@ -1308,7 +1449,7 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 | CIV-37 | 3062 | 0 | LOW | Model routing by job |
 | CIV-38 | 3063 | 0 | LOW | The quality numbers and the rollback rule |
 | CIV-30 | 3055 | 1 | HIGH | The green pointer. A release ships green. CIV-30c BUILT 2026-11-14 (task 3121): the status `green/main` marks a batch when GitHub refuses the ref, and a slot run picks at its slot (§8.7) |
-| CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on`. CIV-31g (task 3056, 2026-11-30): the probe runs in a private loopback with Python 3.12, as CI does (§8.8) |
+| CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on`. CIV-31g (task 3056, 2026-11-30): the probe runs in a private loopback with Python 3.12, as CI does (§8.8). CIV-31h BUILT 2026-11-30 (task 3389): a pytest plugin of the helper records the outcome of each node id, so a skipped test is `absent`, not a pass. The revert commit states only what the checks proved (§8.8) |
 | CIV-32 | 3057 | 2 | STANDARD | **BUILT 2026-11-13.** A repair round tests what failed and what the fix reaches (`ci_unit_guard.py repair`). CIV-4e-5 BUILT 2026-11-30 (task 4501): across a merge of main, the round compares the two tested trees |
 | CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
 | CIV-34 | 3059 | 2 | STANDARD | Conflict rules in the merge bot, tested on the merged tree. CIV-34a BUILT 2026-11-14 (§8.9): the rules, the checks on the merged tree, and the trailer. The fix round of the PR 2266 review (same day) removed `rerere`, `rebuild` and the markdown `union`, and added the ref checks and the `ls-remote` check. CIV-34b (a model proposal) is open |
@@ -1464,11 +1605,14 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
   path in the box checkout. A failed test that is not in the probed tree does
   not run. When the file of a failed test is in the tree and pytest cannot
   collect it, the probe still gives `unknown`, and the pass stops.
-- **A probe that ran no test is not a pass** (CIV-31f). The helper exits 0
-  when it left out a failed test and no other test failed. Its stderr note
-  then makes the answer of `probe()` `absent`, not `pass`. Exit 1 stays `fail`,
-  also when the helper did not run some of the ids. Each check reads `absent`
-  by what it wants:
+- **A probe with no pass of a failed test is not a pass** (CIV-31f, CIV-31h).
+  The helper exits 0 when it left out a failed test and no other test failed.
+  CIV-31h: it also exits 0 when the run record shows a present test with a
+  skip, an xfail or no run. Its stderr note then
+  makes the answer of `probe()` `absent`, not `pass`. Exit 1 stays `fail`,
+  also when the helper did not run some of the ids. When pytest exits 0 and
+  the helper cannot read the run record, it exits 3, and the answer is
+  `unknown`. Each check reads `absent` by what it wants:
   - **A tip of `main`** (the first check, the recheck of an open revert PR,
     and the check of a new tip): `absent` counts as `unknown`, so a person
     acts. It is never a fix. When `main` moves or renames a failed test, the
@@ -1478,9 +1622,11 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     stops.
   - **The parent and the revert tree** (want pass): `absent` counts as a pass,
     and the case is **vacuous**. The `WOULD-REVERT` line and the report carry
-    `vacuous=yes`. The PR body says that the proof ran no test there, and it
-    names the absent ids. The revert commit makes no claim that the tests
-    pass. A vacuous revert PR gets no `VERIFY: PASS` line, and the pass does
+    `vacuous=yes`. The PR body says that the proof has no pass there, and it
+    names the absent ids. CIV-31h: the pass makes the revert commit before the
+    proof runs on it. So the commit message never says that the tests pass on
+    the revert tree. It names a parent with no pass, because that check ran
+    first. A vacuous revert PR gets no `VERIFY: PASS` line, and the pass does
     not hand it over. It takes the path of a revert that is not pure: the
     `REVERT` line, the state file, and one `PERSON` line with `vacuous=yes`.
     The merge bot never sees the PR, because only a hand-over puts a PR in
@@ -1488,8 +1634,60 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     A PR in the queue with no such line goes `BACK` before `revert_tested`.
     The vacuous cases: the culprit added the failed test, or it moved or
     renamed the test while an earlier PR broke the code. The bisect names the
-    move in the second case (CIV-5, a known limit).
-  - Fence: the `test_civ31f_*` tests of `tests/unit/test_auto_revert.py`.
+    move in the second case (CIV-5, a known limit). CIV-31h adds a third: an
+    earlier PR added the test with a skip marker, and the culprit removed the
+    marker while the code was broken. The parent and the revert tree skip it.
+  - **dry and the comment** (CIV-31h). `on` comments on the culprit's PR only
+    after the hand-over, and a vacuous case gets no hand-over. So the dry
+    report prints "The comment that `on` would post" only when the verify
+    line starts with `VERIFY: PASS` and the culprit has a PR. Else it says
+    that `on` posts no comment, and why.
+  - **The run record** (CIV-31h). The helper writes a small pytest plugin in
+    its temp dir, and the run loads it with `-p`. The temp dir belongs to the
+    real user, so the plugin loads in the private network. The module name
+    has the random suffix of the temp dir, so a file of the probed tree
+    cannot hide the plugin. The plugin records these by the exact node id:
+    - Each node id that the collection found. `pytest_itemcollected` reads
+      it before any `pytest_collection_modifyitems` hook can drop it.
+    - Each node id that a deselection named (`-m`, `-k`).
+    - The outcome of each phase (setup, call, teardown) of each node id.
+      With `--reruns`, a new setup starts the record again, so the last run
+      wins.
+  - **The rule** (CIV-31h). A node id is due when the collection found it and
+    no deselection named it. A present id passes only when all three are true:
+    - At least one due node id is the id, or starts with the id and `::`, or
+      starts with the id and `/`.
+    - Each such node id has the call outcome `passed`.
+    - No phase of such a node id failed, made an error, or skipped.
+    A skip, an xfail, a due node id with no report, or no due node id is no
+    pass. A test that a conftest drops with no deselection stays due, so it
+    has no report and is no pass. A test that a class takes from a base
+    class in another file has the node id of the class. So the id of the
+    file owns it.
+  - **The loaded mark** (CIV-31h). In `pytest_configure`, the plugin writes a
+    mark file beside its record. When the mark is not there after the run,
+    the plugin did not load. Then the helper exits 3 for each exit of pytest.
+    pytest exits 1 when it cannot import a `-p` module, and that 1 is not a
+    fail of a test. `python -E`, a wrapper that clears the env, and a temp
+    dir path with `:` are such cases. Before this mark, the helper passed the
+    1 on as `fail`. Then a recheck of an open revert PR could read "main is
+    still red" after a fix landed.
+  - **The limits that stay** (CIV-31h):
+    - An id whose file is not in the tree is `absent` with no pytest run,
+      also when the conftest does not load.
+    - An id that the `-m` filter deselects is `absent` when its file gives
+      other node ids, because the collection applies that filter. Under a
+      file id or a directory id, such a test is not due.
+    - An id of a class is `absent` when its file gives node ids, because
+      the match of the collection is exact.
+    - An xpass is a pass. The body of the test ran and held.
+    - The bisect reads exit 0 as good, with or without a note. So a commit
+      that skips the failed test is good for the bisect. The proof of the
+      pass then finds the skip on the parent: the case is vacuous.
+  - Fence: the `test_civ31f_*` and `test_civ31h_*` tests of
+    `tests/unit/test_auto_revert.py`, and the `test_civ31h_*` tests of
+    `tests/unit/test_probe_present_tests.py`. S2, a test function that a PR
+    renames in its file, has its own case (`variant="rename"`).
     They run the real helper, the real bisect, and the default probe of the
     pass.
 - **Main moves.** The probes can take hours, and `main` can move. Before the
@@ -1563,8 +1761,8 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
   those numbers. pr-check still gates the PR. Another revert, such as one with
   an edit on top, gets no `VERIFY: PASS` line. The pass does not hand it over,
   and it writes a `PERSON` line. A HIGH or migration culprit still stops first.
-  CIV-31f: a vacuous case takes the same path (see "A probe that ran no test
-  is not a pass").
+  CIV-31f: a vacuous case takes the same path (see "A probe with no pass of a
+  failed test is not a pass").
 - **The author of a revert** (CIV-31c, owner decision). The revert commit has
   the author and committer name `Metorite auto-revert`. The email is the
   `user.email` of the checkout that the pass runs in (`AUTO_REVERT_REPO_DIR`,

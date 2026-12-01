@@ -543,7 +543,7 @@ def test_r8_a_publish_with_no_change_makes_and_moves_no_row(world) -> None:
     pid, (status, got) = _run(world, go)
     assert status == 200 and got["version"]["version"] == 2
     assert got["sync"] == {"objects_created": [], "fields_added": [], "hot_changed": [],
-                           "rules_set": [], "access_set": []}
+                           "rules_set": [], "access_set": [], "options_set": []}
     assert _versions(world, pid) == [1, 2]
     assert len(_objects(world, pid)) == 1
 

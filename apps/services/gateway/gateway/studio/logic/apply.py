@@ -28,6 +28,11 @@ change history has no ``logic`` kind yet, and a migration is not in this slice.
 **The preview.** The batch runs in a SAVEPOINT that ALWAYS rolls back. No row
 stays, and the caller emits no event.
 
+**The writer (OPM-1a).** Each ``apply_writes`` call here passes
+``logic_module`` with the name of the module that ran. The store then lets the
+batch write an object whose ``writer`` is that module. This file is the ONLY
+caller that passes it (fence ``test_studio_append_only.py``).
+
 The module opens no session and holds no ``db``: ``db`` stays here.
 """
 
@@ -234,13 +239,15 @@ async def apply_proposed_writes(
             try:
                 async with db.begin_nested():
                     answers = await store.apply_writes(
-                        db, member, package_id=package_id, writes=batch, viewer=viewer)
+                        db, member, package_id=package_id, writes=batch, viewer=viewer,
+                        logic_module=module.name)
                     raise _Undo
             except _Undo:
                 pass
         else:
             answers = await store.apply_writes(
-                db, member, package_id=package_id, writes=batch, viewer=viewer)
+                db, member, package_id=package_id, writes=batch, viewer=viewer,
+                logic_module=module.name)
     except objects_store.BatchError as exc:
         # The SAVEPOINT of the batch rolled back, so the session is usable.
         raise LogicRefused(RECORD_REFUSED, exc.cause) from None

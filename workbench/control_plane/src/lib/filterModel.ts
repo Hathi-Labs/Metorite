@@ -89,7 +89,9 @@ export function setCustom<V extends { custom: Record<string, string[]> }>(
  *
  * ⚠️ Known limit: the URL (`cf.<key>=a,b`) and the wire
  * (`custom.<key>.in=a,b`) join the values with commas, and the gateway splits
- * on them. So a value with a comma is refused, and the view stays as it was.
+ * on them. So a new value with a comma is refused, and the view stays as it
+ * was. A comma value that the view already holds (an old saved view) can be
+ * removed, so the member can clear it (task 4638).
  *
  * `setCustom` stays the one-value setter, because AI Studio uses it.
  */
@@ -98,8 +100,8 @@ export function toggleCustom<V extends { custom: Record<string, string[]> }>(
   key: string,
   value: string,
 ): V {
-  if (!value || value.includes(",")) return view;
   const items = view.custom[key] ?? [];
+  if (!value || (value.includes(",") && !items.includes(value))) return view;
   const next = items.includes(value) ? items.filter((v) => v !== value) : [...items, value];
   const custom = { ...view.custom };
   if (next.length > 0) custom[key] = next;

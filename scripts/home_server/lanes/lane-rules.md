@@ -31,6 +31,13 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
      coordination run, and keeps that run open while one of its lanes runs.
      It names that run id in each hand-off. Before a quiet stretch it posts
      `waiting` on `agent`. It does not finish its run while a lane runs.
+   - Before the hand-off, an orchestrator calls `dispatch_task` for each task
+     that it gives out, with the lane's `agent_label` when it knows it. So the
+     link exists when a lane forgets `dispatched_by`. The claim of the lane
+     takes the link from that record when the label matches, or when the record
+     has no label and the lane sends no `dispatched_by`. The tool works only
+     where the organization turned on dispatch records. Where it is off, the
+     tool is not listed, and the lane still needs `dispatched_by`.
    - A lane that gets a run id in its hand-off sends it as `dispatched_by` on
      each claim and each start. It keeps the id in its note header.
 2. **Read the whole task.** After `claim_task`, call `get_task_context`. Read

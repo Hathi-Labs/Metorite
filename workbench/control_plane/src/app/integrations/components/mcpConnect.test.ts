@@ -18,7 +18,11 @@ import {
   connectDialogCopy,
   consentReturn,
   mcpConnect,
+  OWN_APP_NEEDED,
+  ownAppCopy,
+  ownClientBody,
   panelPlan,
+  parseMcpOAuthClient,
   prefilledMcpForm,
   startErrorMessage,
   withoutAddMcp,
@@ -27,6 +31,7 @@ import {
 import { row } from "../lib/testRows";
 import { McpFormFields } from "./AddMcpModal";
 import ConnectionList from "./ConnectionList";
+import { McpOwnAppFields } from "./McpOwnApp";
 import { SheetBody } from "./ConnectionSheet";
 
 const noop = () => undefined;
@@ -210,9 +215,15 @@ describe("the Connect dialog (§3.6.9)", () => {
 
 describe("the words around the consent", () => {
   it("names a refused start, and any other code still gets a sentence", () => {
+    // IN-8e (§3.6.12): a refusal of registration says that the server needs
+    // the company's own app.
     expect(startErrorMessage("no_registration")).toBe(
-      "This server does not let Metorite register as a client.",
+      "This server does not let Metorite register as a client. It needs your company's own app.",
     );
+    expect(startErrorMessage("registration_failed")).toContain("It needs your company's own app.");
+    for (const code of ["bad_client", "client_changed", "client_secret_required"]) {
+      expect(startErrorMessage(code), code).not.toBe("Metorite cannot start the sign-in.");
+    }
     expect(startErrorMessage("not_available")).toBe("MCP sign-in is not on for your organization.");
     expect(startErrorMessage("<b>x</b>")).toBe("Metorite cannot start the sign-in.");
     expect(startErrorMessage(undefined)).toBe("Metorite cannot start the sign-in.");
@@ -277,15 +288,94 @@ describe("the words around the consent", () => {
 });
 
 describe("the client call", () => {
-  it("posts to the BFF start with no body, and takes only an https URL", () => {
+  it("posts to the BFF start with a body only for the own client, and takes only an https URL", () => {
     const api = readFileSync(join(__dirname, "../lib/api.ts"), { encoding: "utf-8" });
     const fn = api.slice(api.indexOf("export async function startMcpOAuth"));
     // CRLF-safe: a Windows checkout has `\r\n` line ends.
     const body = fn.split(/\r?\n\}\r?\n/)[0];
     expect(body).toContain("/oauth/start`");
     expect(body).toContain('method: "POST"');
-    expect(body).not.toMatch(/body:/);
+    // IN-8e: the one body is the own client, and only when there is one.
+    expect(body.match(/body:/g)).toHaveLength(1);
+    expect(body).toContain("own ? {");
+    expect(body).toContain("body: JSON.stringify(own)");
     expect(body).toContain('startsWith("https://")');
+  });
+});
+
+// ── IN-8e: the company's own client (§3.6.12) ─────────────────────────────
+
+describe("use your own app", () => {
+  const FORM = {
+    redirectUri: "https://app.metorite.test/api/integrations/mcp/oauth/callback",
+    clientId: "",
+    hasSecret: false,
+    tokenHost: "login.salesforce.com",
+    error: "",
+  };
+
+  it("reads only an answer with an https redirect URI, and never a secret", () => {
+    expect(
+      parseMcpOAuthClient({
+        redirect_uri: FORM.redirectUri,
+        client_id: "3MVG9key",
+        has_secret: true,
+        token_host: "login.salesforce.com",
+        error: "",
+        client_secret: "SENTINEL",
+      }),
+    ).toEqual({ ...FORM, clientId: "3MVG9key", hasSecret: true });
+    expect(parseMcpOAuthClient({ redirect_uri: "http://x.test/cb" })).toBeNull();
+    expect(parseMcpOAuthClient(null)).toBeNull();
+    expect(JSON.stringify(parseMcpOAuthClient({ redirect_uri: FORM.redirectUri, client_secret: "S" }))).not.toContain(
+      '"S"',
+    );
+  });
+
+  it("sends a body only with a client ID, and names the host the form showed", () => {
+    expect(ownClientBody(FORM, { clientId: " ", secret: "s" })).toBeNull();
+    expect(ownClientBody(null, { clientId: "k", secret: "s" })).toBeNull();
+    // Review of #3216: a failed discovery sends no body, so no false client_changed.
+    expect(ownClientBody({ ...FORM, tokenHost: "", error: "discovery_failed" }, { clientId: "k", secret: "s" })).toBeNull();
+    expect(ownClientBody(FORM, { clientId: " 3MVG9key ", secret: " s " })).toEqual({
+      client_id: "3MVG9key",
+      client_secret: "s",
+      token_host: "login.salesforce.com",
+    });
+  });
+
+  it("names the host that gets the secret, and a stored secret", () => {
+    const copy = ownAppCopy(FORM);
+    expect(copy.label).toBe("Use your own app");
+    expect(copy.goesTo).toBe("The secret goes only to login.salesforce.com.");
+    expect(copy.secretPlaceholder).toBe("Client secret");
+    expect(ownAppCopy({ ...FORM, hasSecret: true }).secretPlaceholder).toBe("Stored. Leave empty to keep it.");
+    expect(ownAppCopy({ ...FORM, tokenHost: "", error: "discovery_failed" }).goesTo).toContain("does not send your app");
+  });
+
+  it("opens the section after a refusal of registration", () => {
+    expect([...OWN_APP_NEEDED].sort()).toEqual(["no_registration", "registration_failed"]);
+    const view = readFileSync(join(__dirname, "ConnectionsView.tsx"), { encoding: "utf-8" });
+    expect(view).toContain("OWN_APP_NEEDED.has(code)) setOwnOpen(true)");
+    expect(view).toContain("api.startMcpOAuth(name, ownClientBody(ownForm, ownInput))");
+  });
+
+  it("draws the redirect URI, the client ID and the secret field, with shared controls only", () => {
+    const html = renderToStaticMarkup(
+      createElement(McpOwnAppFields, {
+        form: { ...FORM, clientId: "3MVG9key", hasSecret: true },
+        value: { clientId: "3MVG9key", secret: "" },
+        onChange: noop,
+        open: true,
+        onOpenChange: noop,
+      }),
+    );
+    expect(html).toContain("Use your own app");
+    expect(html).toContain(FORM.redirectUri);
+    expect(html).toContain('value="3MVG9key"');
+    expect(html).toContain('type="password"');
+    expect(html).toContain("Stored. Leave empty to keep it.");
+    expect(html).toContain("The secret goes only to login.salesforce.com.");
   });
 });
 

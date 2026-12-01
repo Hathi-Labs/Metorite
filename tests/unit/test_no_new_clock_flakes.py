@@ -20,7 +20,11 @@ same two shapes keep coming back, so this file refuses a new one:
 **Scope, so the next reader knows what this does NOT cover.** It reads
 ``tests/unit`` only. Rule A matches an assignment at module level or in a
 class body whose value calls ``datetime.now``, ``datetime.utcnow``,
-``datetime.today`` or ``date.today``. Rule B matches ``assert NAME < N``
+``datetime.today`` or ``date.today``, outside a ``lambda``: a lambda body
+runs when a test calls it, not at import, so it is not a module instant.
+When the code under test reads SQL ``now()`` and has no ``_now()`` seam, a
+fixed instant cannot work: pin the instant in a fixture at run time
+(``_board_stats_r8.py``). Rule B matches ``assert NAME < N``
 (or ``<=``, or a chain that ends so) where ``N`` is a number and ``NAME``
 was bound in the same function from an expression that calls
 ``time.monotonic`` or ``time.perf_counter``. An inline
@@ -123,8 +127,25 @@ def _dotted(node: ast.expr) -> list[str]:
     return parts[::-1]
 
 
-def _calls(node: ast.AST, names: frozenset[str], roots: frozenset[str] | None) -> bool:
-    for sub in ast.walk(node):
+def _walk_now(node: ast.AST):
+    """``ast.walk``, but it does not go into the body of a ``lambda``: the
+    body runs at call time, so a clock read there is no instant fixed at
+    import. The default values of its arguments run at import, so they are
+    read."""
+    todo = [node]
+    while todo:
+        sub = todo.pop()
+        yield sub
+        if isinstance(sub, ast.Lambda):
+            todo.extend(sub.args.defaults)
+            todo.extend(d for d in sub.args.kw_defaults if d is not None)
+        else:
+            todo.extend(ast.iter_child_nodes(sub))
+
+
+def _calls(node: ast.AST, names: frozenset[str], roots: frozenset[str] | None,
+           *, into_lambdas: bool = True) -> bool:
+    for sub in (ast.walk(node) if into_lambdas else _walk_now(node)):
         if not isinstance(sub, ast.Call):
             continue
         parts = _dotted(sub.func)
@@ -161,7 +182,7 @@ def _module_instants(path: Path, tree: ast.Module) -> set[str]:
                 targets, value = [node.target], node.value
             else:
                 continue
-            if not _calls(value, _NOW_CALLS, _NOW_ROOTS):
+            if not _calls(value, _NOW_CALLS, _NOW_ROOTS, into_lambdas=False):
                 continue
             for target in targets:
                 for name in ast.walk(target):
@@ -252,6 +273,9 @@ def test_the_rules_find_the_shapes_they_name() -> None:
         "FIXED = datetime(2026, 10, 13, tzinfo=UTC)\n"
         "class T:\n"
         "    LATER = datetime.now(UTC)\n"
+        "ROWS = (lambda: {'at': datetime.now(UTC)},)\n"
+        "MIXED = (datetime.now(UTC), lambda: date.today())\n"
+        "DEFAULT = (lambda t=datetime.now(UTC): t)()\n"
         "def test_x():\n"
         "    started = time.monotonic()\n"
         "    took = time.monotonic() - started\n"
@@ -262,5 +286,6 @@ def test_the_rules_find_the_shapes_they_name() -> None:
     )
     path = _UNIT / "test_shape.py"
     assert _module_instants(path, bad) == {
-        "test_shape.py::NOW", "test_shape.py::TODAY", "test_shape.py::LATER"}
+        "test_shape.py::NOW", "test_shape.py::TODAY", "test_shape.py::LATER",
+        "test_shape.py::MIXED", "test_shape.py::DEFAULT"}
     assert _budgets(path, bad) == {"test_shape.py::test_x::took"}

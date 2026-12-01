@@ -290,6 +290,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
     "MCP_MAIL_PRECEDENCE_ORGS",
+    # IN-8e (integrations_console.md §3.6.12): the orgs whose admin may give
+    # the org's own OAuth client for an MCP server. It opens a path for a
+    # client secret, so only the owner writes it.
+    "MCP_OAUTH_OWN_CLIENT_ORGS",
     # WS-63 PZ-34: the orgs whose chat opens with the briefing block. It puts
     # the member's other chats into a run, so only the operator writes it. The
     # `ASSISTANT_PROFILE_` prefix below does not cover it.
@@ -539,6 +543,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # CIV-ORCH (task 4058): the lane keeper's cursor of orch-events.log, for
     # tests. A tenant must never save it.
     "KEEPER_ORCH_CURSOR",
+    # LANE-LIFE-1 (task 4629): the lane keeper's life mode (off, dry or on).
+    # It moves only by an enforcement-flip. A tenant must never save it.
+    "KEEPER_LIFE_MODE",
     # CIV-LIVE (task 4060): the stop log that the weekly review reads, and a
     # fixed time for its test (delivery_review.sh). A tenant must never save these.
     "LANE_STOPS", "LANE_STOPS_NOW",

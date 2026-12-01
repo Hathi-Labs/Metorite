@@ -206,6 +206,10 @@ _REFS = (
     "The chat reads it to link a task number in an answer. The typed tool "
     "search_tasks finds a task."
 )
+_VERDICTS = (
+    "The verdict read of the Triage rail (SF-4d), dark. SF-5b (task 4385) "
+    "builds its chat and MCP tool triage_verdict and moves it to class A."
+)
 _DELTA = "The sync feed of a client cache. An agent holds no cache."
 _IMPORT = (
     "§19.11: an import needs admin:access:manage, the right of an admin "
@@ -692,12 +696,15 @@ PROJECTS_DOOR = App(
         # ── intake.py · notifications.py ──
         Route("POST", "/projects/intake", "capture_intake", "B", off_door=LATER),
         Route("GET", "/projects/intake", "intake_queue", "A", off_door=LATER, sandbox=True),
+        Route("GET", "/projects/intake/verdicts", "", "X", reason=_VERDICTS),
         Route("POST", "/projects/intake/{task_id}/accept", "triage_intake", "B", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B", off_door=LATER),
+        Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B",
+              off_door=LATER),
         Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/notifications/read", "mark_notifications_read", "B",
               off_door=LATER),
