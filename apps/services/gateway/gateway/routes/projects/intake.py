@@ -6,6 +6,8 @@ the shape here is this package's own idiom, never a translation.
 
     POST /projects/intake                       → capture: task + wrapper, one transaction
     GET  /projects/intake                       → the queue (pending, and snoozes past due)
+    GET  /projects/intake/verdicts              → SF-4d: the stored triage verdicts of
+                                                  that queue (dark, TRIAGE_VERDICT_ORGS)
     POST /projects/intake/{task_id}/accept      → flip the task's status IN PLACE
     POST /projects/intake/{task_id}/decline     → archive; the wrapper stays as provenance
     POST /projects/intake/{task_id}/duplicate   → point at the original; archive
@@ -554,6 +556,63 @@ async def list_intake(
             }
             out.append(item)
         return {"rows": out, "total": int(total)}
+
+
+# ── SF-4d: the stored verdicts of the queue ─────────────────────────────────
+
+
+def _verdict_wire(found: Any) -> dict[str, Any]:
+    """One verdict on the wire. Ids, a closed word and a short reason only.
+    The ``visibility`` and the ``score`` of the row stay on the server."""
+    parts = {"project_id": found.suggested_project_id,
+             "epic_id": found.suggested_epic_id,
+             "rung": found.suggested_rung}
+    return {
+        "task_id": found.task_id,
+        "verdict": found.verdict,
+        "target_task_id": found.target_task_id,
+        "reason": found.reason,
+        "suggested": parts if any(v is not None for v in parts.values()) else None,
+    }
+
+
+@router.get("/intake/verdicts")
+async def list_intake_verdicts(
+    user: UserContext = Depends(get_current_user),
+    project_id: str | None = None,
+    page: Page = Depends(),
+) -> dict:
+    """The stored triage verdicts of the queue (WS-SF SF-4d, task 4649).
+
+    Spec: ``software_factory.md`` §3.4.1. Dark: with ``TRIAGE_VERDICT_ORGS``
+    off for the bound org, the answer is ``{"rows": []}``, with no session
+    and no SQL. The guard is the guard of :func:`list_intake`, so a hidden
+    ``project_id`` is a 404. The items are the page of the queue that
+    :func:`list_intake` serves, from the same SQL. The verdicts come from
+    ``align.triage.read_triage_findings``, so each read rule of §3.3b holds.
+    A request never asks for a ``shadow`` row, and a GET writes nothing.
+    """
+    from gateway.align.triage import read_triage_findings
+    from gateway.routes.projects.flags import triage_verdict_allowed
+
+    if not triage_verdict_allowed(current_tenant()):
+        return {"rows": []}
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        params: dict[str, Any] = dict(vis.params)
+        scope = ""
+        if project_id:
+            await load_visible_project(db, vis, project_id)
+            scope = _SUBTREE_SCOPE
+            params["pid"] = project_id
+        queue_sql = _QUEUE_SQL.format(visible=task_visibility_clause(vis),
+                                      project_scope=scope)
+        ids = [str(r[0]) for r in (await db.execute(
+            text(f"SELECT q.id::text FROM ({queue_sql}) q"),
+            {**params, "limit": page.limit, "offset": page.offset},
+        )).fetchall()]
+        found = await read_triage_findings(db, vis, ids)
+    return {"rows": [_verdict_wire(f) for f in found]}
 
 
 # ── The four rulings ────────────────────────────────────────────────────────

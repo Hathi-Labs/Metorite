@@ -31,6 +31,8 @@
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
+**AMR-18 (task 4301, one suggestion chip) is built, 2026-11-30, dark behind `AGENT_LENSES_ORGS`, on branch `mt-71929bb6-amr18`. It needs SF-12 (PR 3104) first. The map read gives `advice` to an admin, and the strip draws one chip. The visual review and the owner preview are open.**
+
 **AMR-7 (task 4208, the whole Agents map, §3.12.13) is built, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds, the scale group and the phone outline are in. The visual review and the owner preview are open.**
 
 **AMR-6 (task 4205, the downstream work, §3.12.14) is built, 2026-11-29, dark behind `AGENT_LENSES_ORGS`, on branch `amr6-mt-d6cabb83-downstream`. The tree read gives the job rows, and the map, the dock, the foot and the phone outline draw them. The fixes of metorite-78 and P2 are in: plain kind names, the release stages, queued apart from running, and a foot that does not clip. The verifier fixes F1 to F3 are in: a job that only `session=` holds reads "Open", never "Running". The owner preview is open.**
@@ -3158,6 +3160,22 @@ They keep their own gates.
 - **Fence.** `lib/agentProgram.test.ts`, and the AMR-10 block of `components/AgentLenses.test.ts`.
 - **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-9.
 
+#### AMR-18 · One suggestion chip
+
+- **Metorite task.** 4301. Epic 321.
+- **Scope.** The program strip of AMR-10 shows at most one suggestion of the capacity advisor (`software_factory.md` §6.2). The map read gives it, and the strip draws it as one chip.
+  - **(a) The data path.** No new route. The map read (`shape=map`) gains the field `advice`, only for `detail=summary` and `detail=tree`, and only with a `project_id`. `_map_shape` in `agent_summary.py` makes one call to `attach_capacity_advice` in the new module `gateway/routes/projects/capacity_advice_map.py`, as `work_stage.attach_map_stages` does. The attach reads only `runs[*].waiting_ref` and `viewer` of the answer. It sends no new statement, except the project name through `load_visible_project`, and only for an admin. It counts, for each member, the listed runs whose `waiting_ref.kind` is `member` and whose target is not null. That count is `person_waits`. It passes `person_waits` only when `viewer` is `admin` (D12, because `_wait_ref_out` hides a member address from every other viewer). For every other viewer, the answer holds `advice: null`. The machines, the ready count, the constraint and the first reviews are `None`, so only rule 3 (`route_approvals`) can fire. The org comes from the session (R5). The module never names the table of the machine record. `advice` is not in `MAP_KEYS`, so the plain map does not change. `MAP_ADVICE_KEYS` is `kind`, `subject_kind`, `subject`, `subject_label`, `reason`, `action`, `numbers` and `tone`.
+  - **(b) The tone.** `ADVICE_WARN_KINDS` in the new module holds `quota_blocked`. Those kinds read `warn`, and every other kind reads `neutral`. The client never decides a tone.
+  - **(c) The chip.** At most one chip, in `AgentProgramStrip`, after the groups, in the wrap row and in the `ScrollStrip`. It is not on a card. It is a text `Button` (`variant="text"`, `size="none"`). Its label is `advice.action`, cut to one line, and its `title` is `advice.reason`. The `warn` tone draws `text-warning`, and `neutral` draws `text-foreground`. On the phone (`AgentsPhone`), the chip is one row under the group list. No raw colour, no import from `lucide-react`, and no palette or bell of its own.
+  - **(d) The popover.** A click opens a panel on the `InfoTip` pattern: `AnchoredPanel`, `outsideClick.shouldDismiss` and `PREVENT_OUTSIDE_CLICK`. It holds the action, the reason, the numbers as label and value pairs, and one ghost Dismiss button. It holds no start, assign or dispatch control.
+  - **(e) The dismiss.** `lib/agentMapPrefs.ts` keeps it in `localStorage`, under `adviceDismissKey(email, projectId)`, which is `metorite.agents-map-advice:<email>:<projectId>`. The key holds the value `${kind}:${subject}` of the last dismiss. A new kind or a new subject draws again. A blocked store keeps the dismiss for the page only, and it does not throw.
+  - **The parser.** `lib/agentMap.ts` parses `advice`. A bad or absent `advice` parses to null.
+- **Non-goals.** No new route, store, migration or flag. No start, stop or assign action (D-PC-13, D237.5). Rules 1, 2, 4 and 5 wait for AMR-15, SW-77b and SF-10.
+- **Done when.** R8: five waits on one member give one advice to an admin, on the summary read and on the tree read. A member or a lead gets `advice: null`. Under the floor, `advice` is null. With no `project_id`, the answer has no `advice` key. The plain map keys do not change. Another tenant sees no advice. Vitest: one chip draws in the map line and on the phone, the reason is the title, the popover holds no start, assign or dispatch control, and only `warn` draws `text-warning`. A dismiss holds after a reload, a new kind or subject draws again, and a blocked store does not throw.
+- **Fence.** `tests/unit/test_capacity_advice_map_r8.py`, `components/AgentProgramStrip.test.ts`, `lib/agentMapPrefs.test.ts` and `lib/agentMap.test.ts`. These stay green: `src/lib/theme/conformance.test.ts`, `src/lib/nav.test.ts`, `src/lib/typeScale.test.ts`, `lib/agentProgram.test.ts`, the AMR-10 block of `components/AgentLenses.test.ts`, `components/agentMapRead.test.ts`, `tests/unit/test_agent_map_r8.py`, `tests/unit/test_agent_box_health_r8.py` and `tests/unit/test_capacity_advice.py`.
+- **Risk.** STANDARD (UI), with HIGH care on the shared map read. **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** SF-12 and AMR-10.
+- **Built, 2026-11-30.** Decisions (a) to (e) are built. Only rule 3 can fire, because the other sources are `None`.
+
 #### AMR-7 · The whole map
 
 - **Metorite task.** 4208. Epic 321.
@@ -3699,6 +3717,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-5b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | AMR-9 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-10 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-18 | `uv run pytest -q -p no:cacheprovider tests/unit/test_capacity_advice_map_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_capacity_advice.py` on a real database, `uv run ruff check` and `uv run mypy` on `capacity_advice_map.py`, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/theme/conformance.test.ts src/lib/nav.test.ts src/lib/typeScale.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-7 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-6 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-11 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_run_handoff_to_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
@@ -3917,6 +3936,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the orchestrator outside the project.** Task 4111, decision G8. It adds one bullet to §3.12.8 and one sentence to §3.12.9, points §3.12.7 rule 4 to them, and adds the row AMR-5b.
 - **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
+- **2026-11-29, one suggestion chip.** Task 4301. It adds the row AMR-18 and its verify row. The map read gives the advice of SF-12, and the strip draws one chip.
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.
 - **2026-11-29, the work path.** Task 4229. It adds §3.12.15, the row AMR-11 and its verify row. The slice is built and dark. `session=` gives the task of each handoff line.
