@@ -18,7 +18,7 @@ measured that no such route ever existed; the calendar was a *view* inside
 `/tasks`, which makes D54 an extraction rather than a rename.
 
 **BUILT 2026-08-24 on `claude/app-visibility-seat-management-jlvnhl`:**
-LS-1 · LS-2 · LS-3 · LS-4 · LS-5 · LS-6 · LS-7 · LS-8 · LS-9 · LS-10.
+LS-1 · LS-2 · LS-3 · LS-4 · LS-5 · LS-6 · LS-7 · LS-8 (withdrawn 2026-12-01) · LS-9 · LS-10.
 **Open:** LS-11 (OWNER-GATE), and the theme-switch check §10 cannot automate —
 CLAUDE.md §4 / `workbench/control_plane/AGENTS.md`: switch the org to Fluent,
 then Material, then Graphite, and look at Organisation → Seat assignments **and**
@@ -369,19 +369,15 @@ enabled Assign control. That is the directive's second bullet and the reason the
 seat tab reads the **gateway's** member roster (every member of the org) rather
 than only the Console's seat rows (only members who have ever held one).
 
-### 6.3 Invite assigns a seat
+### 6.3 Invite assigns no seat
 
-The invite dialog gains one checkbox, **"Assign a seat now"**, default **on**:
+**Changed 2026-12-01 (task 4255).** The invite dialog has no seat checkbox and
+sends no seat assign. Membership holds the Core seat, and the Console refuses an
+assign or a release of it with 400. The Console gives the Core seat at the first
+sign-in of the member. The Billing page also offers no assign and no release for
+the Core plan. It keeps both for each other plan.
 
-- Invite succeeds → attempt the seat assign → report both outcomes.
-- **The invite is never rolled back by a failed assign.** Two systems, two
-  transactions; a member who exists without a seat is exactly the *Unassigned*
-  state the surface is built to show, and unwinding a membership because billing
-  was briefly unreachable is the worse failure.
-- At the cap the assign returns 409 with `buy_more`; the dialog shows the
-  Console's own sentence (`buyMoreMessage`) and leaves the member Unassigned.
-- On an unwired deployment the assign returns 503 and the dialog says seat
-  management is not configured. The invite still stands.
+Fences: `inviteSeat.test.ts` and `billing/lib/coreSeatOffers.test.ts`.
 
 ### 6.4 The read that has to exist
 
@@ -539,13 +535,12 @@ the seat tab render Seated / Unassigned from it.
 []` and a seated one with `["core"]`, both from one roster call; `R8` — run
 against a real Postgres.
 
-### LS-8 · Invite assigns a seat — **AGENT-SAFE** · ✅ BUILT 2026-08-24
+### LS-8 · Invite assigns a seat — **WITHDRAWN 2026-12-01** (task 4255)
 
-§6.3, including the three failure paths (cap, unwired, invite-succeeded-
-assign-failed).
+Built 2026-08-24, then withdrawn. §6.3 now says that the invite assigns no seat.
 
-**Done when:** each of the three paths has a test asserting the member still
-exists and the dialog's message names the right cause.
+**Done when:** `inviteSeat.test.ts` shows that a good invite names the member
+and that a failed invite claims no member.
 
 ### LS-9 · Operator roster — **AGENT-SAFE** · ✅ BUILT 2026-08-24
 
