@@ -18,12 +18,15 @@
  * 4. **No title twice.** When the answer already wrote the task's title right
  *    after the number (`#171 Composer always steers`), the pill shows the
  *    number only, and the title stays in the text after it.
+ *
+ * The word form `task 171` has its own component, {@link TaskWordRef}, with a
+ * stricter rule. The four rules above are the rules of a `#171` only.
  */
 
 import type { ReactNode } from "react";
 
 import EntityPill from "@/components/ui/EntityPill";
-import { nameKey, type EntityIndex } from "@/lib/entityIndex";
+import { EMPTY_INDEX, nameKey, type EntityIndex, type TaskEntity } from "@/lib/entityIndex";
 import {
   TaskPill,
   TaskRefPill,
@@ -101,6 +104,74 @@ export default function ChatTaskRef({
       accept={accept}
       resolver={resolver}
     />
+  );
+}
+
+/** A task of the turn's own tool results, as the pill draws it. */
+function usedTask(t: TaskEntity, number: number): TaskRef {
+  return { id: t.id, number, title: t.title, status: t.status, category: t.category };
+}
+
+/**
+ * The `171` of `task 171` in a chat reply (task 1595, `taskRefs.ts` rule 8).
+ * Owner choice, 2026-11-30: "Link only a task that the reply really used."
+ * `task ` stays words before it. In order:
+ *
+ * 1. **While the answer streams: words.** No link and no lookup.
+ * 2. **The turn used the task** (`lib/turnTasks.ts`): exactly one of its tasks
+ *    has the number, and the written «title», if any, is its title. The pill,
+ *    with no request.
+ * 3. **Two tasks of the turn fit: words.** No lookup.
+ * 4. **No «title» after the number: words.** No lookup, ever. A count, an
+ *    amount and a heading end here. So does a «name» of a person, a status,
+ *    a tag or a project: the plugin gives it its own pill.
+ * 5. **A «title» follows:** the lookup, which links only when one visible task
+ *    has that number AND that title (the rule of `#5 «Title»`).
+ *
+ * It holds no hook and no state, so a test can call it and read what it asks.
+ */
+export function TaskWordRef({
+  number,
+  title,
+  after = "",
+  colon = false,
+  used,
+  scope = "",
+  live = true,
+  resolver = taskRefResolver,
+}: {
+  /** The digits as the answer wrote them. */
+  number: string;
+  /** The «title» written right after the number, with no marks. */
+  title?: string;
+  /** The words right after the number, when no «title» follows. */
+  after?: string;
+  /** A colon stood between the number and the «title». */
+  colon?: boolean;
+  /** The tasks the turn's own tool results hold (`turnTasks`). */
+  used: readonly TaskEntity[];
+  scope?: string;
+  live?: boolean;
+  resolver?: TaskRefResolver;
+}) {
+  // A written title can be long. The node sits in the pill's no-wrap group
+  // (`PILL_GROUP_CLASS`), so its plain words must be free to wrap.
+  const words = title === undefined
+    ? <>{number}</>
+    : <span className="whitespace-normal">{`${number}${colon ? ":" : ""} ${title}`}</span>;
+  if (!live) return words;
+  const n = Number(number);
+  const hits = indexTasksByNumber({ ...EMPTY_INDEX, tasks: [...used] }, `#${n}`)
+    .filter((t) => title === undefined || nameKey(t.title) === nameKey(title));
+  if (hits.length === 1) {
+    const task = usedTask(hits[0], n);
+    // The pill shows the written title. With none, it shows the task's title,
+    // unless the answer wrote that title right after the number.
+    return <TaskPill task={task} label={title ?? (echoesTitle(after, task.title) ? "" : task.title)} />;
+  }
+  if (title === undefined || hits.length > 1) return words;
+  return (
+    <TaskRefPill number={n} title={title} scope={scope} resolver={resolver} fallback={words} />
   );
 }
 

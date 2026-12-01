@@ -196,8 +196,10 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # Task 3955 (P-3e) then built the last three question rows.
     # Task 3952 built the Field studio and the lead conversion map (nine rows).
     # Task 3956 (P-3f) built the business rules, the saved views and the
-    # digests (nine rows).
-    "P-3": ("CRM", ("crm",), (3678, 3951, 3954, 3953, 3955, 3994, 3952, 3956)),
+    # digests (nine rows). Task 3957 (P-3g) built the delete of a record, the
+    # module timeline and edit, and the deal contacts, and exempted the CSV
+    # export (six UI actions).
+    "P-3": ("CRM", ("crm",), (3678, 3951, 3954, 3953, 3955, 3994, 3952, 3956, 3957)),
     "P-4": ("Notes and WhatsApp", ("notes", "whatsapp"), (3113,)),
     # P-5b (task 3114) splits into P-5b-1 (3114) and P-5b-2 to P-5b-6 (3943 to 3947).
     "P-5": ("People, Knowledge and Memory", ("people", "knowledge", "memory"),
@@ -267,13 +269,17 @@ TOOL_SOURCES: tuple[str, ...] = (
     # P-5b-1: the people pack sends the People routes and the two Reach reads.
     # P-5b-5: it sends the brief of Reach too.
     "packages/acb_skills/acb_skills/people_tools.py",
-    # Task 3963: the notes read tools send the Notes routes. They read only.
+    # Tasks 3963 and 4271: the notes read tools send the Notes routes. They read only.
     "packages/acb_skills/acb_skills/notes_read_tools.py",
     # Task 4117: the four writes of the notes pack, each after one card.
     "packages/acb_skills/acb_skills/notes_write_tools.py",
+    # Task 4345: the seven meeting writes of the notes pack, each after one card.
+    "packages/acb_skills/acb_skills/notes_meeting_write_tools.py",
     # Task 3970: the agent registry tools send the Agent Registry and office routes.
     "packages/acb_skills/acb_skills/agent_registry_tools.py",
     "packages/acb_skills/acb_skills/profile_tools.py",
+    # PAR-5 (task 3108): the tools of the settings pack.
+    "packages/acb_skills/acb_skills/settings_tools.py",
     "packages/acb_skills/acb_skills/studio_tools.py",
 )
 
@@ -449,6 +455,23 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "POST /api/notes/glossary": "notes_add_glossary_term",
     "PUT /api/notes/copilot/instructions": "notes_set_copilot_instructions",
     "PUT /api/notes/settings": "notes_update_settings",
+    # Task 4271: eight reads with no write. Each meeting route checks the owner, and each list is per member.
+    "GET /api/notes/bots/status": "notes_bot_status",
+    "GET /api/notes/live/sessions": "notes_live_sessions",
+    "GET /api/notes/meetings/{}/actions": "notes_meeting_actions",
+    "GET /api/notes/meetings/{}/agenda": "notes_meeting_agenda",
+    "GET /api/notes/meetings/{}/agenda/progress": "notes_agenda_progress",
+    "GET /api/notes/meetings/{}/bot/diagnostics": "notes_bot_diagnostics",
+    "GET /api/notes/meetings/{}/live/session": "notes_live_session",
+    "GET /api/notes/meetings/{}/note": "notes_meeting_note",
+    # Task 4345 (P-4e-2): seven writes of one meeting of the member, each after one card. Each route checks the owner and binds the tenant.
+    "PATCH /api/notes/meetings/{}": "notes_update_meeting",
+    "PUT /api/notes/meetings/{}/agenda": "notes_set_meeting_agenda",
+    "PUT /api/notes/meetings/{}/attendees": "notes_set_meeting_attendees",
+    "PUT /api/notes/meetings/{}/brief": "notes_set_meeting_brief",
+    "PUT /api/notes/meetings/{}/note": "notes_set_meeting_note",
+    "PUT /api/notes/meetings/{}/scratch": "notes_set_meeting_scratch",
+    "PUT /api/notes/meetings/{}/speakers": "notes_name_meeting_speakers",
     # P-4a (task 3960): the read tools of the WhatsApp settings, rules, calls and link.
     "GET /api/me/whatsapp-link": "whatsapp_link_status",
     "GET /api/whatsapp/calls": "list_whatsapp_calls",
@@ -588,6 +611,38 @@ COVERED: dict[str, str | tuple[str, str]] = {
         "POST /auth/me/assistant-profile/interview",
     ),
     "PUT /api/auth/me/assistant-profile": ("profile_set", "PUT /auth/me/assistant-profile"),
+    # PAR-5 (task 3108): the settings pack. Each tool sends the route as the
+    # member. A change to the member's own setting acts at once with an undo,
+    # and a change to an organization default or to the logo shows one card.
+    # The logo PUT sends the stored images back with a new dark-mode style
+    # only: a new image is an upload in Settings. The shell PUT stars or
+    # unstars one app. Fence: tests/unit/test_settings_tools.py.
+    "GET /api/auth/me/agent-access": "settings_read",
+    "GET /api/auth/me/appearance": "settings_read",
+    "GET /api/auth/me/assistant-profile": ("profile_read", "GET /auth/me/assistant-profile"),
+    "GET /api/auth/me/assistant-profile/address": (
+        "profile_read", "GET /auth/me/assistant-profile/address"),
+    "GET /api/auth/me/assistant-profile/block": (
+        "profile_read", "GET /auth/me/assistant-profile/block"),
+    "GET /api/auth/me/assistant-profile/export": (
+        "profile_read", "GET /auth/me/assistant-profile/export"),
+    "GET /api/auth/me/assistant-profile/summaries": (
+        "profile_read", "GET /auth/me/assistant-profile/summaries"),
+    "GET /api/auth/me/shell": "settings_read",
+    "GET /api/auth/me/zone": "settings_read",
+    "GET /api/settings/appearance": ("settings_read", "GET /settings/appearance"),
+    "GET /api/settings/branding": ("settings_read", "GET /settings/branding"),
+    "GET /api/settings/number-system": ("settings_read", "GET /settings/number-system"),
+    "PUT /api/auth/me/appearance": "settings_set_appearance",
+    "PUT /api/auth/me/shell": "settings_star_app",
+    "PUT /api/auth/me/zone": "settings_set_time_zone",
+    "PUT /api/settings/appearance": ("settings_set_org_appearance", "PUT /settings/appearance"),
+    "PUT /api/settings/branding": ("settings_set_logo_style", "PUT /settings/branding"),
+    "DELETE /api/settings/branding": ("settings_remove_logo", "DELETE /settings/branding"),
+    "PUT /api/settings/number-system": (
+        "settings_set_number_system", "PUT /settings/number-system"),
+    "PUT /api/settings/number-system/me": (
+        "settings_set_number_system", "PUT /settings/number-system/me"),
     # ── AI Studio (STU-F2d) ──
     "GET /api/studio/actions": "studio_list_actions",
     # STU-D2b: the READ side of a package page. The door POST of a package page is a list,
@@ -1242,23 +1297,18 @@ DEBT: dict[str, str] = {
     # the member attaches.
     "POST /api/email/signature/images": "P-2",
     # ── Notes ──
-    # Waits for task 3966 (owner check and side effects of meeting reads).
-    # Waits for task 3966 (the status check starts a browser on the bot profile).
+    # Task 4271 built the reads with no side effect. These five GET rows stay, each for its side effect.
+    # The status check calls the worker, which opens Chromium on the bot profile (meeting_bot.py:1145, google_login.py:163).
     "GET /api/notes/bot/identity": "P-4",
+    # Poll-on-read: _refresh_bot writes meeting_bot and meeting rows and can start an ingest (meeting_bot.py:931, 583-618).
     "GET /api/notes/bots/active": "P-4",
-    "GET /api/notes/bots/status": "P-4",
-    "GET /api/notes/live/sessions": "P-4",
-    "GET /api/notes/meetings/{}/actions": "P-4",
-    "GET /api/notes/meetings/{}/agenda": "P-4",
-    "GET /api/notes/meetings/{}/agenda/progress": "P-4",
+    # Poll-on-read: _refresh_bot of an active bot writes rows and can start an ingest (meeting_bot.py:964).
     "GET /api/notes/meetings/{}/bot": "P-4",
-    "GET /api/notes/meetings/{}/bot/diagnostics": "P-4",
+    # The read fills the context cache that the copilot then uses with no deep lookups (copilot_context.py:365, copilot.py:315).
     "GET /api/notes/meetings/{}/context": "P-4",
+    # The read makes a speaker registry that no path drops after the pipeline ran (live_speakers.py:294-295).
     "GET /api/notes/meetings/{}/live/roster": "P-4",
-    "GET /api/notes/meetings/{}/live/session": "P-4",
-    "GET /api/notes/meetings/{}/note": "P-4",
     "DELETE /api/notes/meetings/{}": "P-4",
-    "PATCH /api/notes/meetings/{}": "P-4",
     "POST /api/notes/actions/{}/approve": "P-4",
     "POST /api/notes/actions/{}/dispatch": "P-4",
     "POST /api/notes/actions/{}/reject": "P-4",
@@ -1279,12 +1329,6 @@ DEBT: dict[str, str] = {
     "POST /api/notes/meetings/{}/share/email/draft": "P-4",
     "POST /api/notes/meetings/{}/summarize": "P-4",
     "POST /api/notes/meetings/{}/upload": "P-4",
-    "PUT /api/notes/meetings/{}/agenda": "P-4",
-    "PUT /api/notes/meetings/{}/attendees": "P-4",
-    "PUT /api/notes/meetings/{}/brief": "P-4",
-    "PUT /api/notes/meetings/{}/note": "P-4",
-    "PUT /api/notes/meetings/{}/scratch": "P-4",
-    "PUT /api/notes/meetings/{}/speakers": "P-4",
     # ── WhatsApp ──
     "DELETE /api/whatsapp/accounts/{}": "P-4",
     "POST /api/me/whatsapp-link/code": "P-4",
@@ -1367,9 +1411,14 @@ DEBT: dict[str, str] = {
     "DELETE /api/push/subscriptions": "P-7",
     # ── Settings and the assistant profile ──
     # SW-31b: Settings, Agents, Guidance reads the versions of a scope and
-    # saves a new version. The chat tool is SW-31c (task 1531).
+    # saves a new version. The chat tool is SW-31c (task 1531), so PAR-5
+    # (task 3108) leaves both rows here.
     "GET /api/agent-guidance/history": "P-8",
     "POST /api/agent-guidance": "P-8",
+    # PAR-5 (task 3108) leaves Forget everything, the interview reset and the
+    # summary deletes here. personalization.md records each as a Settings act:
+    # the gateway answers a chat write (X-Profile-Via) with 422. A chat tool for
+    # them needs the owner's decision first.
     "DELETE /api/auth/me/assistant-profile": "P-8",
     "DELETE /api/auth/me/assistant-profile/interview": "P-8",
     "DELETE /api/auth/me/assistant-profile/interview/{}": "P-8",
@@ -1377,29 +1426,12 @@ DEBT: dict[str, str] = {
     # the interview reset above.
     "DELETE /api/auth/me/assistant-profile/summaries": "P-8",
     "DELETE /api/auth/me/assistant-profile/summaries/{}": "P-8",
-    "DELETE /api/settings/branding": "P-8",
     "GET /api/auth/me": "P-8",
-    "GET /api/auth/me/agent-access": "P-8",
-    "GET /api/auth/me/appearance": "P-8",
-    "GET /api/auth/me/assistant-profile": "P-8",
-    "GET /api/auth/me/assistant-profile/address": "P-8",
-    "GET /api/auth/me/assistant-profile/block": "P-8",
-    "GET /api/auth/me/assistant-profile/export": "P-8",
-    "GET /api/auth/me/assistant-profile/summaries": "P-8",
-    "GET /api/auth/me/shell": "P-8",
-    "GET /api/auth/me/zone": "P-8",
-    "GET /api/settings/appearance": "P-8",
-    "GET /api/settings/branding": "P-8",
     "GET /api/settings/llm": "P-8",
-    "GET /api/settings/number-system": "P-8",
+    # PAR-5 (task 3108) leaves the write of the agent switch here.
+    # external_agent_access.md EA-6h: only the member sets it, in Metorite, and
+    # never an agent. A chat tool for it needs the owner's decision first.
     "PUT /api/auth/me/agent-access": "P-8",
-    "PUT /api/auth/me/appearance": "P-8",
-    "PUT /api/auth/me/shell": "P-8",
-    "PUT /api/auth/me/zone": "P-8",
-    "PUT /api/settings/appearance": "P-8",
-    "PUT /api/settings/branding": "P-8",
-    "PUT /api/settings/number-system": "P-8",
-    "PUT /api/settings/number-system/me": "P-8",
     # ── Admin, members and billing ──
     "GET /api/billing/catalog": "P-8",
     "GET /api/billing/members": "P-8",
@@ -1466,8 +1498,8 @@ DEBT_CEILING: dict[str, int] = {
     "tasks": 1,  # P-1a (task 3112) paid enrich and suggest-title (9 to 7). P-1b (task 3922) paid the six capture rows of mail (7 to 1).
     "calendar": 1,  # CE-10c (task 66) added the list read, Sync now and Disconnect of the calendar connections, paid by P-1 (1 to 4). The switch of CE-10c follow-up (task 66) added the PATCH, paid by P-1 (5). P-1a (task 3112) paid the list read (5 to 4). P-1c (task 3923) paid Sync now and the switch (4 to 2). Disconnect waits for the owner's decision on C-04. Paid by task 3923. CAL-6a (task 1680) paid the day-state read with my_tasks_get_day_state (2 to 1).
     "email": 2,  # SG-1 (task 2177, 2026-11-07) added the signature image upload, paid by SG-6 (task 2182). Paid by task 3111. P-2c (task 3919) exempted drafts/save, reply-card/bcc and reply-card/discard as the chat's own cards, and paid rules/patterns/review (14 to 10). P-2a (task 3111) paid the search, the facets, the folders, the older-mail read and the org counts (10 to 5). P-2b (task 3918, owner answer 6e45d0eb) paid the delete of a mail, the load of older mail and the removal of older mail, each on one card (5 to 2).
-    "crm": 22,  # CRM-M2a: the manifest decides. The count is UI actions with no built tool. Field Studio GET /fields reaches crm_list_fields, so it left the debt (73 to 72). Task 3951 (CRM-M2e) paid the add, change and order reset of a stage and the add and change of a lost reason with crm_edit_status and crm_edit_lost_reason (72 to 67). The two DELETE rows and the PUT of the order stay debt: the agent sends no DELETE and no PUT (apps/AGENTS.md). Task 3954 (P-3) paid the suggestions of the field map (list, preview, approve, undo, dismiss) and the AI analysis (status, re-run) with five CRM agent tools (67 to 60). Task 3953 (CRM-M2f, CRM-M2i) paid the Field map read, a rule add and decide, and the five plan routes with six tools (eight rows, 60 to 52). Task 3955 (CRM-M2h) paid the read, the answer, the dismissal, the batch, my picks and the sum check of the setup questions with six tools (52 to 46). The DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue stay debt. Task 3994 (owner answer 47891971, "Allow DELETE and PUT on listed paths only") paid the two DELETE rows and the PUT of the order with crm_delete_status, crm_delete_lost_reason and crm_order_statuses, counted from the rows. (46 to 43). Task 3955 (P-3e, the same owner answer) paid the DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue with crm_undo_dismissal, crm_clear_my_question_pick and crm_change_setup_answer, counted from the rows (43 to 40). Task 3952 (CRM-M2f, CRM-M2i) paid the add, change and retire of a field, the add, rename and delete of a section, the PUT of the layout, and the read and PUT of the lead conversion map with seven CRM agent tools, counted from the rows (40 to 31). Task 3956 (P-3f) paid the read, add, change and delete of a business rule, the read, save, change and delete of a saved view, and the read of the digests with seven CRM agent tools, counted from the rows (31 to 22).
-    "notes": 41,  # Task 3963 paid the 6 GET rows of Notes that are owner-checked or per member with 6 read tools (51 to 45). Task 4117 paid the 4 writes of the member's own setup (45 to 41).
+    "crm": 16,  # CRM-M2a: the manifest decides. The count is UI actions with no built tool. Field Studio GET /fields reaches crm_list_fields, so it left the debt (73 to 72). Task 3951 (CRM-M2e) paid the add, change and order reset of a stage and the add and change of a lost reason with crm_edit_status and crm_edit_lost_reason (72 to 67). The two DELETE rows and the PUT of the order stay debt: the agent sends no DELETE and no PUT (apps/AGENTS.md). Task 3954 (P-3) paid the suggestions of the field map (list, preview, approve, undo, dismiss) and the AI analysis (status, re-run) with five CRM agent tools (67 to 60). Task 3953 (CRM-M2f, CRM-M2i) paid the Field map read, a rule add and decide, and the five plan routes with six tools (eight rows, 60 to 52). Task 3955 (CRM-M2h) paid the read, the answer, the dismissal, the batch, my picks and the sum check of the setup questions with six tools (52 to 46). The DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue stay debt. Task 3994 (owner answer 47891971, "Allow DELETE and PUT on listed paths only") paid the two DELETE rows and the PUT of the order with crm_delete_status, crm_delete_lost_reason and crm_order_statuses, counted from the rows. (46 to 43). Task 3955 (P-3e, the same owner answer) paid the DELETE of a dismissal, the DELETE of my pick and the PUT of the catalogue with crm_undo_dismissal, crm_clear_my_question_pick and crm_change_setup_answer, counted from the rows (43 to 40). Task 3952 (CRM-M2f, CRM-M2i) paid the add, change and retire of a field, the add, rename and delete of a section, the PUT of the layout, and the read and PUT of the lead conversion map with seven CRM agent tools, counted from the rows (40 to 31). Task 3956 (P-3f) paid the read, add, change and delete of a business rule, the read, save, change and delete of a saved view, and the read of the digests with seven CRM agent tools, counted from the rows (31 to 22). Task 3957 (P-3g) paid the delete of a record, the timeline and the edit of a module record, and the add and the removal of a deal contact with five CRM agent tools, and the CSV export became class X (download, DOC-6 makes the file), counted from the rows (22 to 16).
+    "notes": 26,  # Task 3963 paid the 6 GET rows of Notes that are owner-checked or per member with 6 read tools (51 to 45). Task 4117 paid the 4 writes of the member's own setup (45 to 41). Task 4271 paid the 8 GET rows with no side effect with 8 read tools (41 to 33). Five GET rows stay for their side effects. Task 4345 paid the PATCH and the six PUT rows of one meeting with 7 card tools, counted from the rows (33 to 26).
     "whatsapp": 6,  # P-4a (task 3960) paid the 12 read rows of WhatsApp with 12 read tools (25 to 13). P-4b (task 3961) paid the saved reply add and delete, the category change, the default categories, the snooze, the wake and the task capture with seven card tools (13 to 6). The link code of the phone (POST /api/me/whatsapp-link/code) stays: it is a credential. Paid by task 3961.
     "people": 5,  # P-5b-1 (task 3114) paid the directory, my row, my work, the work of a person, and the Reach status and preview (19 to 13). P-5b-6 (task 3947, owner answer OD3 A) deleted the dead client code that created a person, so POST /api/tasks/people left the UI (13 to 12). The gateway route stays. P-5b-2 (task 3943) paid the self writes: the profile PATCH, the skills and credentials PUTs, and the absence add and remove (12 to 7). P-5b-4 (task 3945) paid PUT /api/people/schedule (7 to 6). P-5b-5 (task 3946, OD7 A) paid POST /api/me/reach/brief with reach_send_brief, on one card each time (6 to 5).
     "knowledge": 4,  # PAR-3 (task 3105) built create_page, edit_page, create_space and edit_space, which pay POST and PATCH of a page and of a space (19 to 15). PAR-3b (task 3901) built move_page, revert_page and eight reads (15 to 4). Publish, archive, restore (chat_parity.md §7 item 7) and the search (AD-11) stay.
@@ -1477,7 +1509,7 @@ DEBT_CEILING: dict[str, int] = {
     "agents": 11,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read.
     "chat": 3,  # CO-11 (task 3510) added Pin and Unpin of a chat (25 to 27). CO-2b (task 3588) added the topic read, the topic create and the move of a chat (27 to 30). CO-11b (task 3563) paid both pin routes with pin_chat (30 to 28). PAR-11 part a, paid by task 4012: list_chats, edit_chat and delete_chat pay the list, the rename and archive, the delete and the three topic rows, and the pending asks, the suggestions and the model list are chat exemptions (28 to 19). PAR-11 part b, paid by task 4013: chat_room, share_directory, share_chat, change_chat_role, remove_from_chat, set_chat_history, add_chat_agent and remove_chat_agent pay the room read and write, the participant add, change and remove, the agent add and remove, and the directory (19 to 11). The vote of POST /api/feedback waits for an owner ruling. PAR-11 part c (task 4014) decided the ten rows of the chat files: five paid with the four tools of chat-files, and three exemptions. The two file uploads stay debt (11 to 3).
     "shell": 9,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row and the four push rows wait for an owner ruling on their kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860.
-    "settings": 30,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. Paid by task 3108.
+    "settings": 10,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108.
     "admin": 12,  # ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 4,  # MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932).
     "studio": 0,  # J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
