@@ -1233,7 +1233,11 @@ async def _prime_email_context(agent_name: str) -> None:
 def _email_context_block(agent_name: str) -> str:
     """The orchestrator's block of the member's mailboxes and of this chat's
     email working set, from the caches, or ``""``. It reads no gateway and
-    no Redis."""
+    no Redis.
+
+    RSA-2: in a run whose record of the packs retires the email assistant
+    (``tool_packs.PackRun.retired``), the two blocks name no agent. Any
+    other run keeps the text of before."""
     if agent_name != _EMAIL_CTX_AGENT:
         return ""
     member = _email_ctx_member()
@@ -1244,11 +1248,28 @@ def _email_context_block(agent_name: str) -> str:
         from acb_skills import email_chat_context as ecc
 
         boxes = ecc.cached_mailboxes(str(org), member)
-        parts = [ecc.mailboxes_block(boxes),
-                 ecc.orchestrator_block(ecc.cached_working_set(), boxes)]
+        if _email_retired():
+            parts = [ecc.mailboxes_block(boxes, retired=True),
+                     ecc.orchestrator_block(ecc.cached_working_set(), boxes, retired=True)]
+        else:
+            parts = [ecc.mailboxes_block(boxes),
+                     ecc.orchestrator_block(ecc.cached_working_set(), boxes)]
     except Exception:
         return ""
     return "\n\n".join(p for p in parts if p)
+
+
+def _email_retired() -> bool:
+    """True when the record of the packs of this run retires the email
+    assistant (RSA-2). It reads the run binding only. Never raises."""
+    try:
+        from acb_skills.tool_packs import PACKS_KEY
+        from acb_skills.write_artifact import artifact_context
+
+        run = artifact_context().get(PACKS_KEY)
+    except Exception:
+        return False
+    return "email-assistant" in (getattr(run, "retired", None) or ())
 
 
 # ── The member's corrections and limits in a chat (WS-67 OA-4) ─────────────
@@ -2603,14 +2624,19 @@ def _pack_left_block(agent_name: str) -> str:
     ``_apply_tool_packs`` built and the run bound after
     ``bind_artifact_context``. A delegated run drops the record, so it gets no
     line. The line is part of the context of the turn, after the cache break,
-    so the persona keeps its bytes. Never raises."""
+    so the persona keeps its bytes. Never raises.
+
+    RSA-2 (B4): beside it, ``tool_packs.retired_off_line`` names the packs of
+    a retired owner that an admin turned off. ``left_line`` gives "" when no
+    sticky pack left, so the off line is a second call, not a branch of it."""
     if agent_name != _PACK_AGENT:
         return ""
     try:
-        from acb_skills.tool_packs import PACKS_KEY, left_line
+        from acb_skills.tool_packs import PACKS_KEY, left_line, retired_off_line
         from acb_skills.write_artifact import artifact_context
 
-        return left_line(artifact_context().get(PACKS_KEY))
+        run = artifact_context().get(PACKS_KEY)
+        return " ".join(filter(None, (left_line(run), retired_off_line(run))))
     except Exception:
         return ""
 
@@ -10350,34 +10376,9 @@ async def run_agent_stream(
                         pass
 
                     try:
-                        if not inspect.iscoroutinefunction(original_fn):
-                            # Sync tools run inline and can't be interrupted by
-                            # wait_for — run them directly.
-                            result = original_fn(*args, **kwargs)
-                        elif tool_name in (
-                            "call_agent",
-                            "ask_questions",
-                            "ask_user",
-                            "request_confirmation",
-                            "emit_generative_ui",  # blocks when hitl:true
-                        ):
-                            # Long-running by design: sub-agent delegation has
-                            # its own watchdog, and the blocking HITL tools
-                            # park on a Future while the HUMAN answers (their
-                            # own budget is HITL_IDLE_TIMEOUT_SECONDS, default
-                            # 3600s). Bounding them by the 5-min per-tool
-                            # timeout cancelled the wait mid-question — the
-                            # question card vanished before the user replied.
-                            result = await original_fn(*args, **kwargs)
-                        else:
-                            # Per-tool timeout: bound async tool execution so a
-                            # hung tool (infinite loop, stuck await, network
-                            # partition) surfaces as an error instead of blocking
-                            # the whole stream until the HTTP-level abort.
-                            result = await asyncio.wait_for(
-                                original_fn(*args, **kwargs),
-                                timeout=_TOOL_EXECUTION_TIMEOUT,
-                            )
+                        result = await _shim_call(
+                            original_fn, tool_name, args, kwargs,
+                        )
                     except (ModuleNotFoundError, ImportError) as _imp_exc:
                         # Missing-dependency self-heal: an agent's requirements
                         # may have failed to install (network, apt-only lib) or a
@@ -12463,17 +12464,65 @@ def _member_words_for_run(parent: Any, event_payload: dict[str, Any]) -> str:
     return member_words(parent or {}, event_payload or {})
 
 
-def _is_hold_beat(event: Any) -> bool:
-    """True for the CRM number check's sign of life (CRM-Q29).
+#: The closed set of hold beats. ``answer_check.held`` is the CRM number
+#: check's sign of life (CRM-Q29). ``user_tool.held`` is the sign of life of
+#: a long ``build_tool`` or ``run_tool`` call (SBX-20a,
+#: ``acb_skills.progress_notice.hold_alive``). Fence:
+#: ``tests/unit/test_long_tool_liveness.py``.
+_HOLD_BEATS: frozenset[str] = frozenset({"answer_check.held", "user_tool.held"})
 
-    It says that the check holds an answer while the model writes it. It
-    resets the idle watchdog of the native loop, and it is not output, so
-    the loop shows nothing for it.
+
+def _is_hold_beat(event: Any) -> bool:
+    """True for a sign of life on the run queue (:data:`_HOLD_BEATS`).
+
+    The CRM number check sends one while it holds an answer (CRM-Q29). A
+    long user-tool call sends one each minute (SBX-20a). A beat resets the
+    idle watchdog of the native loop, and it is not output, so the loop
+    shows nothing for it.
     """
     return (
         isinstance(event, dict)
         and event.get("type") == "CUSTOM"
-        and event.get("name") == "answer_check.held"
+        and event.get("name") in _HOLD_BEATS
+    )
+
+
+#: The tools that the Tier 2 shim never cuts at ``_TOOL_EXECUTION_TIMEOUT``.
+#: Delegation has its own watchdog. The blocking HITL tools park on a Future
+#: while the HUMAN answers (their own budget is HITL_IDLE_TIMEOUT_SECONDS,
+#: default 3600s). Bounding them by the 5-min per-tool timeout cancelled the
+#: wait mid-question, and the question card vanished before the user
+#: replied. ``build_tool`` and ``run_tool`` (SBX-20a) have their own
+#: deadlines: 600 s for a build step and 900 s for a run step
+#: (``agent_sandbox.md`` §5.6). Fence: ``tests/unit/test_long_tool_liveness.py``.
+_SHIM_LONG_TOOLS: frozenset[str] = frozenset({
+    "call_agent",
+    "ask_questions",
+    "ask_user",
+    "request_confirmation",
+    "emit_generative_ui",  # blocks when hitl:true
+    "build_tool",
+    "run_tool",
+})
+
+
+async def _shim_call(original_fn: Any, tool_name: str, args: Any, kwargs: Any) -> Any:
+    """Run one tool call of the Tier 2 shim, with its time bound.
+
+    A sync tool runs inline, because ``wait_for`` cannot stop it. A tool of
+    :data:`_SHIM_LONG_TOOLS` runs with no bound of the shim. Every other
+    async tool is bound by ``_TOOL_EXECUTION_TIMEOUT``, so a hung tool
+    (infinite loop, stuck await, network partition) surfaces as an error
+    instead of blocking the whole stream until the HTTP-level abort.
+    """
+    import inspect
+
+    if not inspect.iscoroutinefunction(original_fn):
+        return original_fn(*args, **kwargs)
+    if tool_name in _SHIM_LONG_TOOLS:
+        return await original_fn(*args, **kwargs)
+    return await asyncio.wait_for(
+        original_fn(*args, **kwargs), timeout=_TOOL_EXECUTION_TIMEOUT,
     )
 
 

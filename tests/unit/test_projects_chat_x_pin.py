@@ -140,16 +140,15 @@ PENDING_TOOL: dict[str, str] = {
     "POST /projects/my/focus-sessions": "CC-10",
     "PATCH /projects/my/focus-sessions/{session_id}": "CC-10",
     "GET /projects/my/focus-sessions": "CC-10",
-    # WS-SF SF-4d (task 4649) ships the verdict read of the Triage rail, and
-    # SF-5b (task 4385) adds its tool (``software_factory.md`` §3.4.1).
-    "GET /projects/intake/verdicts": "SF-5b",
+    # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
+    # route is class A and its line left this dict.
 }
 
 #: The slices that may own a pending route. OP-6e (agent runs) owns no route.
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "SF-5b"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10"})
 
 
 def _class_x() -> dict[str, str]:
@@ -202,11 +201,13 @@ def test_the_counts_the_spec_states() -> None:
     41 in all. WS-SF SF-9 (task 4317) added the stage times read of the Agents
     map: 37 stay, and 42 in all. SW-108b-1 (task 4152) added the dispatch
     record of an agent: 38 stay, and 43 in all. SF-4d (task 4649) added the verdict read of the Triage rail, which
-    waits for the tool of SF-5b: 38 stay, and 44 in all."""
+    waited for the tool of SF-5b: 38 stay, and 44 in all. SF-5b (task 4385)
+    built that tool, triage_verdict, and the route left class X: 38 stay, and
+    43 in all."""
     assert len(STAYS_X) == 38
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 6
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 44
+    assert len(PENDING_TOOL) == 5
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 43
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:
