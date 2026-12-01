@@ -222,6 +222,73 @@ async def run_liveness(thread_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Which org a live run belongs to (task 4831)
+# ---------------------------------------------------------------------------
+
+#: The answers of :func:`run_control_verdict`.
+RUN_IDLE = "idle"
+RUN_OWN = "own"
+RUN_FOREIGN = "foreign"
+RUN_UNKNOWN = "unknown"
+
+
+async def run_control_verdict(thread_id: str, organization_id: str | None) -> str:
+    """May a caller of *organization_id* control the run on *thread_id*?
+
+    The run keys (``cc:active``, ``cc:runowner``, the stream) carry no
+    tenant. So the org of a live run comes from its run record, the
+    ``"org"`` that ``stream_relay.start_detached`` writes from the server's
+    tenant. The record sits in ``cc:instance-runs:{owner}``, and
+    ``cc:runowner:{tid}`` names the owner. ``cc:runowner`` is not refreshed,
+    so a run of more than an hour can lose it. A run with no record that
+    names an org is the caller's only when the caller's own live-run index
+    (``cc:<org>:liveruns``, refreshed while the run streams) lists it. This
+    adds no store.
+
+    * :data:`RUN_IDLE`: no run is marked active. The caller keeps its old rule.
+    * :data:`RUN_OWN`: the record names *organization_id*, or the record
+      names no org and the caller's live-run index lists the thread.
+    * :data:`RUN_FOREIGN`: a record of another org, a run that neither the
+      record nor the caller's index places in the caller's org, or a caller
+      with no org. Refuse it.
+    * :data:`RUN_UNKNOWN`: Redis did not answer. Refuse it too.
+
+    *organization_id* comes from the session (R5), never from the request.
+    Fences: ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    if not organization_id:
+        return RUN_FOREIGN if await _active_or_unknown(thread_id) else RUN_IDLE
+    try:
+        r = await _client()
+        if await r.get(stream_relay._active_key(thread_id)) != "1":
+            return RUN_IDLE
+        owner = await r.get(run_owner_key(thread_id))
+        raw = await r.hget(instance_runs_key(owner), thread_id) if owner else None
+        try:
+            record = json.loads(raw) if raw else {}
+        except (json.JSONDecodeError, TypeError):
+            record = {}
+        org = str(record.get("org") or "") if isinstance(record, dict) else ""
+        if org:
+            return RUN_OWN if org == str(organization_id) else RUN_FOREIGN
+        listed = await stream_relay.live_run_listed(str(organization_id), thread_id)
+    except Exception:
+        _log.warning("run_liveness.verdict_read_failed", thread_id=thread_id[:12])
+        return RUN_UNKNOWN
+    return RUN_OWN if listed else RUN_FOREIGN
+
+
+async def _active_or_unknown(thread_id: str) -> bool:
+    """True when a run is marked active on *thread_id*, or Redis did not say."""
+    try:
+        r = await _client()
+        return await r.get(stream_relay._active_key(thread_id)) == "1"
+    except Exception:
+        return True
+
+
+# ---------------------------------------------------------------------------
 # One recovery at a time
 # ---------------------------------------------------------------------------
 
