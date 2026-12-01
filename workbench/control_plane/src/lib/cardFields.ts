@@ -225,6 +225,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "recipient": { label: "Recipient" },
   "removed check N": { label: "Removed check", plural: "Removed checks" },
   "report": { label: "Report" },
+  // WS-SF SF-7a: the GitHub repository of a project, as owner/name.
+  "repository": { label: "Repository" },
   "required": { label: "Required", kind: "flag" },
   // SP-8a: the review depth of an epic, which the lead sets.
   "risk tier": { label: "Risk tier", kind: "words" },

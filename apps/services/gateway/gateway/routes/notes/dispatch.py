@@ -8,12 +8,13 @@ routes each one to the system that actually does that kind of work:
                  capture the approve endpoint makes. Its id goes in
                  ``dispatch_ref``. ``resulting_task_id`` FKs the legacy
                  ``task`` table and refuses a ``pm_tasks`` id.
-- ``email``    → the owner's default live email account. The commitment is
-                 drafted by an LLM grounded in the transcript, then SENT —
-                 but only when the recipient resolves to a known attendee
-                 address. An unresolvable recipient (or a failed draft)
-                 downgrades to a provider DRAFT in the mailbox: the system
-                 never guesses an address and never sends boilerplate.
+- ``email``    → the owner's default live email account. An LLM drafts the
+                 commitment from the transcript. A background run
+                 (``auto_dispatch``) only makes a provider DRAFT, for every
+                 mailbox. Only a member's click sends, and only when the
+                 recipient resolves. An unresolvable recipient or a failed
+                 LLM draft also makes a DRAFT. The system never sends
+                 boilerplate (task 4728).
 - ``document`` → a markdown draft in the note-taker agent's workspace
                  (``outputs/meetings/…``), durable in the blob store and
                  editable in the Artifacts side-panel editor.
@@ -269,17 +270,21 @@ async def _default_email_account(db, owner_email: str) -> str | None:
 async def _dispatch_email(
     action, meeting, owner_email: str, actor: str, *, background: bool = False,
 ) -> str:
-    """Send (recipient known) or draft (recipient unknown) the committed email.
+    """Send (a click, recipient known) or draft the committed email.
 
     Returns the dispatch ref: ``sent:<provider msg id>`` or
     ``draft:<provider draft id>``.
 
-    🔴 WS-17 EM-G11c2 (``email_app_master_plan.md`` §12.3.13.7, G1): a
-    ``background`` dispatch (``auto_dispatch``) through a GMAIL mailbox makes
-    a draft and never sends. The member sends the draft. The manual route
-    passes ``background=False``, because the click is the member's choice.
-    The Outlook and IMAP paths do not change (Q-GM-12 stays open). Fence:
-    ``tests/unit/test_email_background_writes.py``.
+    🔴 Task 4728 (owner decision 2026-12-01, Q-GM-12), which widens WS-17
+    EM-G11c2 G1: a ``background`` dispatch (``auto_dispatch``) makes a draft
+    and never sends, for EVERY mailbox. The rule does not read the provider
+    name, so a new provider is draft-only too. A provider that cannot make a
+    draft raises (``NotImplementedError`` from the base class), and
+    ``_dispatch`` then records ``dispatch_error`` and keeps the row a draft.
+    It never falls back to a send. The member sends the draft. The manual
+    routes pass ``background=False``, because the click is the member's
+    choice. Fences: ``tests/unit/test_email_background_writes.py`` and
+    ``tests/unit/test_notes_background_draft_only.py``.
 
     ``provider_session(db, owner_email, …)`` loads the account scoped to
     ``owner_email``, so this function will happily authenticate as whoever it
@@ -298,7 +303,6 @@ async def _dispatch_email(
     if refusal:
         raise DispatchError(refusal)
 
-    from gateway.routes.email.automation.rules import _account_provider
     from gateway.routes.email.core import _get_db as _email_db
     from gateway.routes.email.core import provider_session
     from gateway.routes.email.signature import build_signed_bodies, resolve_signature
@@ -308,9 +312,9 @@ async def _dispatch_email(
         account_id = await _default_email_account(db, owner_email)
         if not account_id:
             raise DispatchError("No email account connected for this user.")
-        # G1: no background send from a Gmail mailbox, only a draft.
-        draft_only = background and (
-            await _account_provider(db, account_id) == "gmail")
+        # Task 4728: no background send from any mailbox, only a draft. The
+        # rule reads no provider name on purpose.
+        draft_only = background
 
         excerpts = await _segment_texts(db, action.segment_ids)
         recipient = resolve_recipient(
@@ -337,7 +341,7 @@ async def _dispatch_email(
                 ref = f"sent:{msg_id}"
             else:
                 # No safe recipient (or the drafter failed), or a background
-                # dispatch from Gmail (G1): leave a provider draft in the
+                # dispatch (task 4728): leave a provider draft in the
                 # mailbox for the user to finish and send. Subject/body fall
                 # back to the commitment itself.
                 subject = (draft or {}).get(
@@ -515,8 +519,8 @@ async def _dispatch(
 ) -> tuple[str | None, str | None]:
     """Route one action item by kind. Returns (dispatch_ref, error).
 
-    ``background`` is True for ``auto_dispatch`` only. A Gmail email item
-    then becomes a draft (WS-17 EM-G11c2, G1).
+    ``background`` is True for ``auto_dispatch`` only. An email item then
+    becomes a draft, for every mailbox (task 4728).
 
     ``bound`` is True for the two member routes. The task write, the
     document read and the mark then run in the tenant of the request
@@ -631,7 +635,8 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
         if not allowed.get(kind, False):
             skipped += 1
             continue
-        # G1 (EM-G11c2): nobody clicked, so a Gmail email item drafts only.
+        # Task 4728: nobody clicked, so an email item drafts only, from
+        # every mailbox.
         ref, error = await _dispatch(
             action, meeting, triggered_by, background=True)
         if error is None and ref is not None:

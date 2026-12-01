@@ -461,6 +461,18 @@ def _sp8a_answers(call: dict) -> Any:
             "version": "2026-11-08T10:00:01+00:00"}
 
 
+def _sf7a_answers(call: dict) -> Any:
+    """SF-7a: the GitHub repository of a project. The project UUID has none,
+    and the project OTHER links to one."""
+    path, method = call["path"], call["method"]
+    if not path.endswith("/github-repo"):
+        return None
+    linked = method == "PUT" or (method == "GET" and path.split("/")[-2] == OTHER)
+    repo = {"repo_id": 880001, "full_name": "acme/widgets", "issues_enabled": False}
+    return {"project_id": path.split("/")[-2], "connected": True,
+            "repository": repo if linked else None}
+
+
 #: WS-ALN ALN-2a. One open decision that names the member, on the task LIVE.
 DECISION_ID = "d1f8fad5-d9cb-469f-a165-70867728950e"
 DECISION = {"id": DECISION_ID, "subject_kind": "task", "subject_id": LIVE,
@@ -743,7 +755,7 @@ def responder(call: dict) -> Any:
     # `_op6c_answers` before `_s2b_answers`: its task answers a `/my/tasks/` read that
     # `_s2b_answers` also claims. WS-66 RM-3: `_reminder_answers` claims only the
     # member's zone and `/projects/my/reminders`, so it may lead.
-    answered = _answered(call, _sf5b_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
+    answered = _answered(call, _sf5b_answers, _sf7a_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
                          _s2b_answers, _subtree_answers, _area_answers)
     if answered is not None:
         return answered
@@ -1052,6 +1064,11 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
             "appetite_credits": "40",
         }
     ],
+    # SF-7a — the GitHub repository of a project: a link, then an unlink.
+    "set_project_github_repo": [
+        {"project_id": UUID, "repository": "acme/widgets"},
+        {"project_id": OTHER},
+    ],
     # WS-PJP PJP-4 — several edits, a different change for each task, one card.
     "update_tasks": [
         {
@@ -1200,6 +1217,36 @@ def _an_open_run(request: pytest.FixtureRequest) -> Any:
     with artifact_context_scope():
         bind_artifact_context(agent_name="projects-assistant", no_egress=tool in ACT_AT_ONCE)
         yield
+
+
+@pytest.mark.parametrize(("project", "repository", "words"), [
+    (OTHER, "ACME/Widgets", "already links to"),
+    (OTHER, "acme/other", "Clear that link first"),
+    (UUID, "", "has no GitHub repository"),
+    (UUID, "not a name", "owner/name"),
+])
+async def test_set_project_github_repo_refuses_before_any_card(
+    project: str, repository: str, words: str, monkeypatch,
+) -> None:
+    """SF-7a: nothing to do, or a second link, shows no card and writes nothing."""
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    out = await skill_projects.set_project_github_repo(project, repository)
+    assert words in out, out
+    assert asked == [] and writes(calls) == []
+
+
+async def test_set_project_github_repo_sends_the_name_and_unlinks(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    linked = await skill_projects.set_project_github_repo(UUID, "acme/widgets")
+    cleared = await skill_projects.set_project_github_repo(OTHER)
+    sent = [(c["method"], c["path"], c["json"]) for c in writes(calls)]
+    assert sent[0] == ("PUT", f"/projects/nodes/{UUID}/github-repo",
+                       {"full_name": "acme/widgets"})
+    assert sent[1][:2] == ("DELETE", f"/projects/nodes/{OTHER}/github-repo")
+    assert "Its issues are off" in linked and cleared.startswith("Unlinked")
+    assert "acme/widgets" in asked[0]["context"] and "acme/widgets" in asked[1]["context"]
 
 
 @pytest.mark.parametrize("tool", sorted(_WRITES))

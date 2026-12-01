@@ -643,7 +643,8 @@ def test_no_write_function_takes_an_org_or_a_version_to_insert() -> None:
     of a new draft."""
     import inspect
 
-    for fn in (sm.save_draft, sm.accept_part, sm.approve, sm.read_approved, sm.read_shape):
+    for fn in (sm.save_draft, sm.accept_part, sm.approve, sm.read_approved, sm.read_shape,
+               sm.read_model_row):
         params = set(inspect.signature(fn).parameters)
         assert not params & {"org", "organization_id", "org_id", "tenant"}, fn.__name__
     assert "version" not in inspect.signature(sm.save_draft).parameters
@@ -706,6 +707,8 @@ async def test_with_the_flag_off_a_write_refuses_off_and_sends_no_table_sql(
     assert str(err.value) == "off"
     assert await sm.read_approved(db, "22222222-2222-2222-2222-222222222222") is None
     assert await sm.read_shape(db, "22222222-2222-2222-2222-222222222222", "ab" * 32) is None
+    assert await sm.read_model_row(db, "22222222-2222-2222-2222-222222222222") is None
+    assert await sm.read_model_row(db, "22222222-2222-2222-2222-222222222222", 1) is None
     assert not any("connection_semantic_models" in s or "integration_connections" in s
                    for s in db.sql)
 
@@ -719,17 +722,30 @@ async def test_read_shape_with_a_bad_id_or_hash_sends_no_table_sql(monkeypatch) 
     assert not any("connection_semantic_models" in s for s in db.sql)
 
 
+async def test_read_model_row_with_a_bad_id_or_version_sends_no_table_sql(monkeypatch) -> None:
+    """B3 (SEM-13e-2). Mutation: drop the check of the id or the version, and
+    a statement on the table goes out."""
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    db = _Fake("11111111-1111-1111-1111-111111111111")
+    assert await sm.read_model_row(db, "not-a-uuid") is None
+    assert await sm.read_model_row(db, "not-a-uuid", 1) is None
+    for bad in (0, -1, True, "1", 1.0):
+        assert await sm.read_model_row(db, "22222222-2222-2222-2222-222222222222", bad) is None
+    assert not any("connection_semantic_models" in s for s in db.sql)
+
+
 # ── SEM-13e-1: the reads (§10.10, B3 and B4) ───────────────────────────────
 
 #: The reads of the table, and the one module that may call each. SEM-13e-2
-#: adds ``read_row``. SEM-16 edits this map if it needs a read.
-_READ_CALLERS = {"read_shape": {"connections/profiler.py"}}
+#: adds ``read_model_row``. SEM-16 edits this map if it needs a read.
+_READ_CALLERS = {"read_shape": {"connections/profiler.py"},
+                 "read_model_row": {"connections/profiler.py"}}
 
 
 def test_only_the_profiler_calls_read_shape() -> None:
     """B4 (D-SEM-11): no read of a draft reaches the chat. Mutation: call
-    ``read_shape`` from another module under ``apps/`` or ``packages/``,
-    and this fails."""
+    ``read_shape`` or ``read_model_row`` from another module under
+    ``apps/`` or ``packages/``, and this fails."""
     for name, allowed in _READ_CALLERS.items():
         word = re.compile(rf"\b{name}\b")
         hits: set[str] = set()
@@ -747,8 +763,9 @@ def test_each_read_statement_names_the_bound_org() -> None:
     """B3. FORCE RLS keeps a read to the bound org, so the R8 case of
     another org stays green with no ``_BOUND_ORG`` filter. This case fences
     the filter. Mutation: drop it from ``_SHAPE_SQL`` or ``_READ_SQL``, and
-    this fails."""
-    reads = {"_READ_SQL": sm._READ_SQL, "_SHAPE_SQL": sm._SHAPE_SQL}
+    this fails. SEM-13e-2 adds ``_MODEL_ROW_SQL`` and ``_TOP_ROW_SQL``."""
+    reads = {"_READ_SQL": sm._READ_SQL, "_SHAPE_SQL": sm._SHAPE_SQL,
+             "_MODEL_ROW_SQL": sm._MODEL_ROW_SQL, "_TOP_ROW_SQL": sm._TOP_ROW_SQL}
     for name, sql in reads.items():
         assert f"WHERE organization_id = {sm._BOUND_ORG}" in sql, name
         assert "connection_id = CAST(:cid AS uuid)" in sql, name
@@ -766,6 +783,20 @@ def test_read_shape_reads_no_body_and_any_state() -> None:
     assert "body" not in sql and "state =" not in sql
     assert "shape_hash = :hash" in sql and "ORDER BY version DESC LIMIT 1" in sql
     assert set(sm.ShapeRow.__dataclass_fields__) == {"version", "state", "made_by"}
+
+
+def test_read_model_row_takes_no_lock_and_any_state() -> None:
+    """§10.10 D9: the read of a body takes no lock, and reads a row in any
+    state. ``_ROW_SQL`` of the writer takes ``FOR UPDATE``, so the read
+    does not use it."""
+    for sql in (sm._MODEL_ROW_SQL, sm._TOP_ROW_SQL):
+        assert not re.search(r"\bFOR\s+(UPDATE|NO KEY|SHARE|KEY SHARE)\b", sql)
+        assert "state =" not in sql
+        assert "body" in sql and "shape_hash" in sql
+    assert "version = :version" in sm._MODEL_ROW_SQL
+    assert "ORDER BY version DESC LIMIT 1" in sm._TOP_ROW_SQL
+    assert set(sm.ModelRow.__dataclass_fields__) == {
+        "version", "state", "made_by", "shape_hash", "body"}
 
 
 async def test_a_body_that_is_not_shape_only_is_refused_before_any_table_sql(

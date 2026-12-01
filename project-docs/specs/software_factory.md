@@ -17,6 +17,8 @@ no step reads all the rulings of the organization (§3.4).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
+SF-7a (task 4380) is BUILT, dark, in two pull requests: the backend with the
+chat, and the screens (§4.2.1). It is not on production yet.
 
 SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
 first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
@@ -495,8 +497,8 @@ no job.
    one root, so the verdict does not call it.
 9. `triage_verdict` takes `default_project_id`, None today. It serves only
    for `new`, when the model names no visible project, and only when the
-   member can see it. SF-7a (task 4380) passes the project that links to the
-   repository. SF-7a is not built here.
+   member can see it. SF-7a (task 4380) gives the read of the project that
+   links to the repository (§4.2.1). The job of SF-3b passes it.
 10. The finder is `similar.find_similar_tasks` (§3.2). `default_finder` and
     `default_query_vector` import it lazily. With no `similar.py`, the verdict
     gets no candidate and no vector.
@@ -1083,6 +1085,10 @@ R8 test needs it. It returns the open `triage_verdict` row of the task, or
 
 SF-4 and SF-5 call this read. They make no model call of their own.
 
+**The default project (§4.2.1).** Before it closes its session, the job calls
+`github_issues.default_project_for_task(db, org, task_id)`. It passes the
+answer to `triage_verdict` as `default_project_id` (`align/verdict.py`).
+
 **Choices of this spec.** The audit did not record these four, so this spec
 takes them. None of them changes who may see a row.
 - The read takes an `include_shadow` argument, and no change to who may see
@@ -1154,7 +1160,8 @@ credential.
 
 **Status: BUILT (task 4314), backend only, dark.** The record is below the
 verify command. The repo list screen, the project picker, the Issues filter and
-the link write are SF-7a (§4.2.1). No verdict code exists (SF-3, SF-3b).
+the link write are SF-7a (§4.2.1). SF-7 has no verdict code. SF-3b queues the
+verdict job on capture. A GitHub item has no payer until task 4585.
 
 **Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
 `GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
@@ -1287,8 +1294,8 @@ and `routes/projects/task_vectors.py`, all in
    that is on keeps them.
 10. The opt-in list gives the suggested projects for each repo. A project that
     the caller cannot open shows nowhere.
-11. The new routes have no chat parity row, because no screen sends them yet.
-    SF-7a adds the chat act.
+11. SF-7a pull request 2 gives the list and the opt-in their chat parity rows,
+    because its screens send them.
 
 #### 4.2.1 A project and its repository (SF-7a, task 4380)
 
@@ -1300,33 +1307,174 @@ Optionally, we can connect a particular project with the associated GitHub
 repository."
 ```
 
+**Status: BUILT (task 4380), dark, in two pull requests.** Pull request 1 holds
+the backend and the chat, and checks 1 to 8 have an R8 test. Pull request 2
+holds the screens, their parity rows and the captures. Pull request 1 is
+merged (#3199). The flag stays off until the owner approves the captures. The records are below the
+amendment.
+
+**Gate:** AGENT-SAFE to build. It is dark behind `GITHUB_APP_ENABLED` and
+`GITHUB_APP_ORGS`. With either one off, each route answers 404 and the screens
+show nothing new. No new flag and no new migration exist.
+
+**The link** (`pm_github_repos.linked_project_id`):
+
 - An admin with `integrations:manage` links a project that the admin can open to
-  one repo of the installation. A sub-project is a project too. A repo links to
-  one project at most, and a project to one repo at most.
-- The linked project is the DEFAULT place of the verdict (SF-3). A person still
-  accepts (D237.3). A repo with no intake project takes the linked one.
-- The project gets an **Issues** filter: the tasks of its repo. It is a filter
-  of the one task list, so a task in triage stays on the Triage rail.
-- A member who cannot open the project sees nothing of the link. A refusal for
-  a taken repo names no project.
-- An unlink and a project delete keep the tasks. They stop only the default.
-- With no installation, the picker shows the Connect GitHub button.
-- The chat can link a project, with a card.
+  one repo of the installation. A sub-project is a project too. The project must
+  hold tasks, and it cannot be personal, archived or sealed.
+- A repo links to one project at most, and a project to one repo at most. A
+  second link answers 409, and the refusal names no project and no repo.
+- A link does not turn on the issues of the repo. A link of a repo with no
+  intake project sets the intake project to the linked one, but only when the
+  issues of the repo are off.
+- With the issues on, only the opt-in picks the intake project. A repo whose
+  intake project was deleted makes no task until an admin picks one. So a link
+  never moves the issue text.
+- An unlink keeps each task and the intake project, so issues still arrive. It
+  stops only the default.
+- A delete of the linked project clears the link. Tasks in other projects stay.
+- Only `github_issues.py` writes the table.
 
-This slice also builds the repo list of the connection page for the opt-in of
-§4.2. The verdict default waits for SF-3 (task 4309) on `main`.
+**The routes:**
 
-**Done when** an R8 test shows these facts:
+- `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` read, set and
+  clear the link of one project. A member who can open the project reads it. Any
+  other member gets 404. The write needs `integrations:manage` too.
+- An unlink calls no GitHub route. A link of an old installation never blocks
+  it.
+- The repo list of the connection page (`GET /integrations/github/app/repos`)
+  says that a repo is linked. It names the project only to a caller who can open
+  it, also when the project is archived.
 
-- one repo for each project
-- a refusal for the project of another org
-- a hidden link for a member with no access
+**The default.** The linked project is the DEFAULT place of the verdict (SF-3).
+A person still accepts (D237.3). `github_issues.py` gives one read,
+`default_project_for_task`. The verdict job of SF-3b calls it for a GitHub item
+and passes the value as `default_project_id`. A GitHub item has no payer yet, so
+no verdict runs for it until task 4585.
 
-A screen capture shows the picker and the filter in dark, light and 390.
+**The Issues filter.** The task list of a project takes one more filter. It
+keeps the tasks that came from the linked repo of that project. It is a filter
+of the one task list, so the visibility and triage rules of that list stay. A
+project with no link shows no filter.
+
+**The screens:**
+
+- The connection page lists the repos of the installation, beside the GitHub
+  account badge. Each row turns the issues on or off, picks the intake project
+  and shows the link.
+- The Manage menu of a project holds **GitHub repository**, which opens a
+  dialog with the picker. With no installation, it shows the Connect GitHub
+  button of Integrations. It never says that a sign-in is needed.
+- A member with no `integrations:manage` sees the linked repo and no picker.
+- The filter shows only for a project with a link. It filters the list and the
+  board. The calendar and the export do not take it in this slice.
+
+**The chat** can list the repos, turn the issues of a repo on or off, and link
+or unlink a project. Each write shows a card.
+
+**Two pull requests.** The first holds the routes, the read of the default, the
+filter on the server, the chat tools and the R8 test. The second holds the
+screens, their parity rows and the captures.
+
+**Done when** an R8 test on a real database shows these facts:
+
+1. One repo links to one project and one project to one repo, also with two
+   writers at once.
+2. Another org cannot read or write the link, and the project of another org is
+   refused.
+3. The write needs `integrations:manage` and a project that the member can open.
+4. A member who cannot open the project gets 404 on its link, and no answer
+   names the project.
+5. An unlink keeps each task and the intake project. A delete of the linked
+   project clears the link and keeps the tasks of other projects.
+6. The filter returns only the tasks of the linked repo that the member can see.
+7. The default read gives the linked project of an issue task, and nothing for
+   any other task.
+8. With the flag off, each new route answers 404.
+
+A screen capture shows the repo list, the picker and the filter in dark, light,
+compact, a changed accent and 390. Fences: `tests/unit/test_github_repo_link_r8.py` (new),
+`tests/unit/test_chat_parity.py` and the vitest files of each screen.
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_github_repo_link_r8.py tests/unit/test_github_issues_r8.py -rs
+    uv run python scripts/affected_tests.py --run
 
 **Amended 2026-11-29 (owner, task 4380):** an admin may link a project to one
 repository. Its issues default to that project when triage has no better
 place. The project gets an Issues filter.
+
+**What pull request 1 built:**
+
+| Part | Where |
+|---|---|
+| The link, the unlink, the default read and the filter clause. The one writer stays | `gateway/github_issues.py` |
+| `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` | `gateway/routes/projects/github_repo.py` |
+| `linked` on each repo of the list | `gateway/routes/github/connect.py` |
+| The filter `from_issues=true` of `GET /projects/tasks`, with `project_id` | `gateway/routes/projects/tasks.py` |
+| `set_project_github_repo`, pack `projects-bulk` | `skill_projects/writes.py` |
+| `read_integrations` kind `github_repos`, and `set_github_repo_issues`, pack `org-admin` | `acb_skills/integrations_admin_tools.py` |
+| Fence | `tests/unit/test_github_repo_link_r8.py` (R8) |
+
+**The rules that the build added:**
+1. A link counts only while its row names the live installation of the org. The
+   list, the read, the filter and the default follow this rule. An unlink
+   clears the link of any installation.
+2. A link on a row of an older installation moves the row, and turns its issues
+   off. An opt-in under a new installation drops the old link.
+3. `PUT` takes `repo_id` or `full_name`, not both. The chat sends the name, so
+   its card shows what goes on the wire.
+4. An admin can unlink an archived project. It cannot take a new link.
+5. A sealed project opens for nobody (D63). So no person can unlink it, and its
+   repository keeps the link until a new installation. This gap is open.
+6. The filter with no `project_id` answers 422.
+7. The link tool is in `projects-bulk`, not in `projects-structure`. With one
+   more tool, `projects-structure` and `projects-plan` pass the 110 tools of one
+   request. So one of them steps aside.
+8. The link tool is a class B card write. So a held chat keeps it (D169). A
+   held chat holds off `set_github_repo_issues`, as each write of
+   `org-admin`.
+9. Pull request 2 adds the receipt label of the link tool in
+   `ProjectToolCards.tsx`, with the screens.
+
+**What pull request 2 built** (the screens, 2026-12-01):
+
+| Part | Where (`workbench/control_plane/src/`) |
+|---|---|
+| The BFF list and opt-in. The Projects proxy serves the project link | `app/api/integrations/github/app/repos/` |
+| The words and the decisions of the repo list | `lib/githubRepos.ts` |
+| The repo list below the GitHub card of the API keys view | `components/GitHubRepoList.tsx` |
+| The rules of the menu item, the dialog and the Issues filter, and their calls | `app/projects/lib/githubRepo.ts`, `githubRepoCalls.ts` |
+| The dialog | `app/projects/components/GitHubRepoDialog.tsx` |
+| The filter parameter, the chip and the toggle | `lib/paging.ts`, `lib/compactChrome.ts`, `FilterBar.tsx`, `FilterSheet.tsx` |
+| The parity rows | `manifest.UI_ACTIONS` and `chat_parity.COVERED` |
+| Fences | `githubRepos.test.ts`, `githubRepo.test.ts`, `GitHubRepoList.test.tsx`, `GitHubRepoDialog.test.tsx`, `repos/route.test.ts` |
+
+**The rules that pull request 2 added:**
+1. The page reads the link of the selected project. A 404 draws no menu item,
+   no command and no filter. A known cost: a dark org sends this read once
+   for each mount of the page. The first 404 stops it. The sprints and the
+   agent map probe the same way.
+2. The Issues filter is page state. It is on for one project, and another
+   selection clears it. The list and the board take it. The table, the
+   calendar, the timeline and the export do not. The lane counts come from
+   the same list read, so they agree with the filter. `GET
+   /projects/tasks/stats` takes no Issues filter, and no screen reads it.
+   While the filter is on, the Export menu says "The file does not apply the
+   Issues filter." (`ExportMenu` prop `note`).
+3. The picker of the repo list never chooses a project for the admin. It starts
+   with the stored intake project, or the linked one.
+4. With no installation, the dialog draws the GitHub card with no token field
+   and no Disconnect. Only a member with `integrations:manage` sees that card.
+5. The connection page reads the repo list only when the account read gives
+   `app_available`. So with the flag off, an open of the GitHub tile sends no
+   list read (`repoListReads`).
+6. A dropdown that runs off the window hangs from that window edge, 8px clear
+   (`AnchoredPanel`, task 4735). It is no wider than the window less 16px. So
+   at 390 px a long repository name gets cut, and the "Linked to a project"
+   hint stays on screen.
 
 ### 4.3 Write-back (SF-8, task 4315)
 
