@@ -188,7 +188,10 @@ writes and takes the ``apps`` row lock after the org lock. A missing anchor
 row refuses. One more statement for each target object reads the ids as the
 email of the viewer with NO roles, through the row rule of the target. A role
 belongs to the source package, and the owner shortcut of the source package
-does not apply. A missing, hidden, deleted, malformed or other-org id gives
+does not apply. With no roles, the scope is open or reads nothing. So a row
+rule of the target object does not bind row by row here, and the scoped read
+cannot run. Any ``access`` on the target refuses every writer until REL-R4
+(task 3385). A missing, hidden, deleted, malformed or other-org id gives
 one :class:`~acb_common.studio_fields.FieldError` text that never holds the
 id. A batch with no covered id runs no statement for it.
 

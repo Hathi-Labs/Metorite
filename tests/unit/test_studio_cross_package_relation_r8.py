@@ -20,7 +20,7 @@ b. A live product passes, and its upper-case id passes too.
 c. A product of another org refuses with the same text.
 d. A product that the row rule of the target object hides refuses with the
    same text. So does a deleted product, a malformed id and an org with no
-   catalog anchor.
+   catalog anchor. A role of the source package never reads the target.
 e. A relation inside one package, and to ``crm.company`` or ``crm.account``,
    behaves as before, and runs no statement of the check.
 f. An update that keeps a dangling id passes.
@@ -155,7 +155,8 @@ async def _add_product(org: str, email: str) -> str:
     return record.id
 
 
-async def _write(w: Any, *writes: Write, seen: list[str] | None = None) -> list[Any]:
+async def _write(w: Any, *writes: Write, seen: list[str] | None = None,
+                 viewer: Viewer = _VIEWER) -> list[Any]:
     """One batch of Ana in org A. *seen* collects each statement of the batch."""
     eng = get_engine().sync_engine
 
@@ -167,7 +168,7 @@ async def _write(w: Any, *writes: Write, seen: list[str] | None = None) -> list[
         event.listen(eng, "before_cursor_execute", _on)
         try:
             return await store.apply_writes(db, ANA, package_id=w.pid, writes=list(writes),
-                                            viewer=_VIEWER)
+                                            viewer=viewer)
         finally:
             event.remove(eng, "before_cursor_execute", _on)
 
@@ -176,9 +177,10 @@ def _create(w: Any, data: dict[str, Any]) -> Write:
     return Write("create", w.visit, data={"name": "Visit", **data})
 
 
-def _refused(w: Any, *writes: Write, seen: list[str] | None = None) -> BatchError:
+def _refused(w: Any, *writes: Write, seen: list[str] | None = None,
+             viewer: Viewer = _VIEWER) -> BatchError:
     with pytest.raises(BatchError) as caught:
-        _go(w, lambda: _write(w, *writes, seen=seen))
+        _go(w, lambda: _write(w, *writes, seen=seen, viewer=viewer))
     return caught.value
 
 
@@ -285,6 +287,29 @@ def test_r8_a_product_that_the_target_row_rule_hides_refuses(world) -> None:
     err = _refused(w, _create(w, {"product": {"id": w.p1}}), seen=seen)
     _assert_refused(err, "product", w.p1)
     # The rule refuses before the read: the resolve runs, the read does not.
+    assert _check_statements(seen) == (1, 0)
+    assert _visits(w) == 0
+
+
+def test_r8_a_role_of_the_source_package_never_reads_the_target(world) -> None:
+    """The check reads the target as `Viewer(email)` with NO roles. A role
+    belongs to the source package. So a viewer with the role `stock_clerk`
+    still reads no product, also when a grant of the product object names a
+    role with the same name. The resolve runs, and the read does not."""
+    w = world
+
+    async def close() -> None:
+        pkg, oid = await _product_object(w)
+        async with tenant_session(w.a) as db:
+            done = await store.set_access(db, oid, [{"role": "stock_clerk", "read": "all"}],
+                                          package_id=pkg)
+        assert done is not None
+
+    _go(w, close)
+    clerk = Viewer(ANA, roles=frozenset({"stock_clerk"}))
+    seen: list[str] = []
+    err = _refused(w, _create(w, {"product": {"id": w.p1}}), seen=seen, viewer=clerk)
+    _assert_refused(err, "product", w.p1)
     assert _check_statements(seen) == (1, 0)
     assert _visits(w) == 0
 
