@@ -3784,9 +3784,9 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 
 | Text | Where | Rung 0 (STL-1) | Later |
 |---|---|---|---|
-| `PACKS_LEFT`, `PACKS_LEFT_LOAD`, `PACKS_LEFT_OFF` | `tool_packs.py:4556-4563`, `executor._pack_left_block` (`:2591`) | `PACKS_LEFT_OFF` goes. Each pack that left is in the offer, so the line always says: load it before you call its tools | STL-6: no line. The unknown-name path loads the pack |
-| `LOAD_MADE_ROOM`, `_ASKED`, `_HAND_OFF`, `_TELL` | `:4529-4551` | `_TELL` goes. `_HAND_OFF` stays only for an owner that is not retired | STL-4: one line, with no hand-off |
-| `LOAD_PAST_CAP`, `LOAD_NO_PATH`, the rewrite in `_admit` | `:4504`, `:4576`, `:5131-5135` | A load that still does not fit keeps the hand-off or `spawn_subagents`, which do the work in this turn. The text loses "the tools that you hold". With neither path, step 5 of §11.5.6 applies | STL-4: the only case left is a call in flight. The note says: finish it, then load again |
+| `PACKS_LEFT`, `PACKS_LEFT_LOAD`, `PACKS_LEFT_OFF` | `tool_packs.py:4556-4563`, `executor._pack_left_block` (`:2591`) | `PACKS_LEFT_OFF` goes. Each pack that left is in the offer, so the line always says: load it before you call its tools | STL-6: no line. The unknown-name path loads the pack. Not STL-7 |
+| `LOAD_MADE_ROOM`, `_ASKED`, `_HAND_OFF`, `_TELL` | `:4529-4551` | `_TELL` goes. `_HAND_OFF` stays only for an owner that is not retired | STL-4: one line, with no hand-off. Not STL-7 |
+| `LOAD_PAST_CAP`, `LOAD_NO_PATH`, the rewrite in `_admit` | `:4504`, `:4576`, `:5131-5135` | A load that still does not fit keeps the hand-off or `spawn_subagents`, which do the work in this turn. The text loses "the tools that you hold". With neither path, step 5 of §11.5.6 applies | STL-4: the only case left is a call in flight. The note says: finish it, then load again. Not STL-7 |
 | `WROTE_HANDOFF_REFUSED`, its last sentence | `:4588-4596` | "Send it in a new message" goes. In its place: load the pack that does the rest | none |
 | `LOAD_UNAVAILABLE`, `FIND_NONE`, `FIND_PAST_*` | `:4518`, the texts of `FindTools` | No change. They say nothing about a later message | STL-7: point to the next step of §11.5.6 |
 | `LOAD_BESIDE_MCP`, `FIND_BESIDE_MCP` | `:4513`, the texts of `FindTools` | A real limit (L4). No change | STL-7: the plain sentence, with no owner name |
@@ -3797,7 +3797,8 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 | RSA-2 `LOAD_RETIRED_PLAIN`, the new texts of `RETIRED_RULES_SWAPS` | branch `rsa2-mt-be2f440a` | No "the next message can do it". The slice that merges second changes them and `plain_end` | none |
 | RSA-2 `RETIRED_OFF` | branch `rsa2-mt-be2f440a` | It names the work, not the tools (L1) | none |
 | "Switched to {label}" (WT-4) | `cp/lib/packSwitch.ts:26`, `executor.py:2432-2439` | No change | STL-7: the server sends no `chat_pack_switched` event for an org on the flag. D244 records the reversal of the WT-4 approval of 2026-11-27 |
-| The step rows of `load_skill_tools` and `find_tools` | the chat step list (`cp/lib/chatStream.ts`) | Not traced | STL-7 checks the label and hides both rows |
+| The step rows of `load_skill_tools` and `find_tools` | `TOOL_CALL_*` frames of `executor._translate_update`, drawn by `cp/lib/chatStream.ts` as "Used Load Skill Tools" (`toolSteps.ts` has no label for them) | No change | STL-7: the server drops both row frames for an org on the flag (`_quiet_pack_calls`). The frontend needs no flag |
+| `CARD_NOTE` of the Projects write card: "made through the Projects assistant" | `skill_projects/writes.py:125` | No change | STL-7: `card_note()` gives `CARD_NOTE_PLAIN` ("This change is recorded as yours.") for an org on the flag |
 | `BATCH_WRITE_REFUSED` | `:2559` | A real limit (L5). No change | No change |
 
 **Fences.** A unit test reads each note text of `tool_packs.py`. It fails on "next message", "new message", "ask again" or "send it again".
@@ -3931,7 +3932,18 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 
 **STL-6.** Files: `tool_packs.py` and `acb_skills/tool_guard.py`. Done when: a call to the name of an index pack loads its pack, and the next call runs. Fence: `test_unknown_name_load.py`.
 
-**STL-7.** Files: `tool_packs.py` (the later texts), `executor.py` (the switch event), `cp/lib/chatStream.ts` and `cp/lib/packSwitch.ts`. Done when: no switch line and no loader row show with the flag on. Fences: `test_seamless_tools.py::test_no_switch_event` and `packSwitch.test.ts`.
+**STL-7 (task 4687).** LOW. It stacks on STL-2 (PR 3306), the top of the code stack, because its texts stand on STL-1 to STL-5. It merges after STL-8 (PR 3299).
+- **The rule.** Each new text is a second constant, chosen at the call site by `seamless_on` of the bound org. With the flag off, each old constant and each stream frame keeps its bytes.
+- **Files.**
+  - `packages/acb_skills/acb_skills/tool_packs.py`: the STL-7 texts of §11.5.5 (`LOAD_UNAVAILABLE`, `FIND_NONE`, `FIND_PAST_*`, `LOAD_BESIDE_MCP`, `FIND_BESIDE_MCP`), as new constants and their call sites.
+  - `apps/services/orchestrator/orchestrator/executor.py`: `_pack_switch_event` gives no frame for an org on the flag. A new `_quiet_pack_calls` drops the `TOOL_CALL_*` frames of `load_skill_tools` and `find_tools` by call id, at the two loops that call `_translate_update`. The idle watchdog keeps its count on the frames before the filter.
+  - `apps/skills/skill-projects/skill_projects/writes.py`: `CARD_NOTE_PLAIN`, `card_note()`, `_fields_block` and `_fits_on_card`. `card_note()` reads the flag through `acb_common`, not through `acb_skills`.
+  - Tests: `tests/unit/test_seamless_tools.py` and `tests/unit/test_projects_agent_writes.py`.
+  - No frontend file. `packSwitch.ts` still draws the line for an org off the flag.
+- **Not in STL-7.** The texts that need STL-4 or STL-6, as the table above marks. After STL-8 merges, one more commit sets `KNOWN_CARD_TALK = {}` in `evals/one_assistant_measure/checks_stl.py`.
+- **Done when.** With the flag on, no `chat_pack_switched` frame, no frame of `load_skill_tools` or `find_tools`, and no `CARD_NOTE` phrase reaches the member. With the flag off, the stream and the card are the same bytes as today.
+- **Fences.** `test_seamless_tools.py::test_no_switch_event`, `::test_no_loader_rows_in_stream`, `::test_flag_off_stream_is_byte_identical` and `::test_later_texts_hold_no_tool_talk`. `test_projects_agent_writes.py::test_card_note_plain_under_flag` and `::test_card_note_off_is_the_old_constant`. After STL-8: `test_one_assistant_measure_stl.py::test_known_card_talk_is_empty`. `packSwitch.test.ts` and `test_card_stranger_warning.py` stay green.
+- **Verify.** `timeout 900 uv run pytest tests/unit/test_seamless_tools.py tests/unit/test_projects_agent_writes.py tests/unit/test_projects_create_tasks.py tests/unit/test_card_stranger_warning.py tests/unit/test_load_skill_tools.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-8L.** Files: none, a run only. Done when: the report gives the numbers of §4.3.3 for `pack` and `stl` on the same chats, and the state of stop results 1 to 14. It names the spend from `usage_event`.
 
