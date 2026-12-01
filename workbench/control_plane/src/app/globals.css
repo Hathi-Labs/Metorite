@@ -359,6 +359,8 @@ html[data-look="glass"] {
   --primary: #0a84ff;
   --primary-fill: #0975e3;
   --primary-foreground: #ffffff;
+  /* The ink on the raw tint, for a sandboxed frame (glassTokens.ts). */
+  --primary-tint-foreground: #000000;
 
   /* Fills are translucent, as Apple's are, so they read on any surface. */
   --secondary: rgb(118 118 128 / 0.24);
@@ -472,6 +474,7 @@ html[data-look="glass"].light {
   --primary: #0068d6;
   --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
+  --primary-tint-foreground: #ffffff;
 
   --secondary: rgb(120 120 128 / 0.12);
   --secondary-foreground: #1d1d1f;
@@ -1964,7 +1967,7 @@ textarea.kb-title::placeholder { color: var(--muted-foreground); opacity: 0.6; }
   background: var(--background);
   cursor: pointer;
 }
-.kb-editor ul[data-type="taskList"] input[type="checkbox"]:checked { border-color: var(--primary); background: var(--primary); }
+.kb-editor ul[data-type="taskList"] input[type="checkbox"]:checked { border-color: var(--primary); background: var(--primary-fill, var(--primary)); }
 .kb-editor ul[data-type="taskList"] input[type="checkbox"]:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .kb-editor ul[data-type="taskList"] input[type="checkbox"]:disabled { cursor: default; }
 .kb-editor ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--muted-foreground); text-decoration: line-through; }

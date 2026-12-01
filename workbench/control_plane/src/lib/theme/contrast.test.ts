@@ -365,6 +365,12 @@ describe("accentInk and accentFill (UI-INK, task 4788)", () => {
     expect(contrast("#ffffff", fill)!).toBeLessThan(4.75);
   });
 
+  it("darkens a filled primary button on hover, never lightens it", () => {
+    const button = readFileSync(join(__dirname, "../../components/ui/Button.tsx"), "utf-8");
+    expect(button).toContain("glass:not-disabled:hover:brightness-90");
+    expect(button).not.toContain("hover:brightness-110");
+  });
+
   it("matches the glass dark default of globals.css", () => {
     const css = readFileSync(join(__dirname, "../../app/globals.css"), "utf-8");
     const dark = css.slice(css.indexOf('html[data-look="glass"] {\n  /* SF Pro'));

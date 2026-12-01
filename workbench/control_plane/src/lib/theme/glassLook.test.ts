@@ -49,6 +49,8 @@ const GLASS_ONLY_TOKENS = [
   // UI-INK (task 4788): the surface under the accent ink. The `@theme inline`
   // bridge falls back to the accent, so classic draws as before.
   "--primary-fill",
+  // The ink on the raw tint, which only a sandboxed frame reads.
+  "--primary-tint-foreground",
   "--background-grouped",
   "--field",
   "--segment",
@@ -424,6 +426,7 @@ const PAIRS: Pair[] = [
   { fg: "--tooltip-foreground", bg: "--tooltip", min: AA },
   { fg: "--muted-foreground", bg: "--background", min: AA },
   { fg: "--muted-foreground", bg: "--card", min: AA },
+  { fg: "--primary-tint-foreground", bg: "--primary", min: AA },
   // UI-INK: a filled surface paints `--primary-fill`, so the ink is measured on it.
   { fg: "--primary-foreground", bg: "--primary-fill", min: AA },
   { fg: "--secondary-foreground", bg: "--secondary", under: SURFACES, min: AA },
