@@ -16,6 +16,11 @@ each app, for an act that has no chat tool yet. `None` marks an app with no
 live pane (notes, memory, agents, and whatsapp since 2026-11-30, QW-4). PAR-1c (task 3677, Done) gave the chat and
 the sidebar one admin right for the page: `admin:members:read`.
 
+**Task 4271 (the meeting and live reads of Notes) is BUILT, 2026-11-28, with no
+flag and no migration.** Eight read tools of the dark pack `notes` pay eight
+Notes GET rows (41 to 33). Five GET rows stay for their side effects. §6.2
+names them.
+
 **PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no
 flag and no migration.** Three tools that exist pay the four AI Studio rows, so the
 AI Studio ceiling goes from 4 to 0. `studio_delete_package` with `act` `keep`
@@ -30,6 +35,28 @@ on `studio:publish`, and each need sits in the untrusted frame. Fence:
 
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
+
+**PAR-5 (task 3108, wave P-8c) is BUILT, 2026-11-22, dark.** The new pack
+`settings` pays 20 Settings rows, and the settings ceiling goes from 30 to 10.
+Its owner is `settings-keeper`, a pack-only owner such as `studio-builder`. The
+pack is in no `FOLLOWS` entry, so it is on only where `TOOL_PACKS` names it.
+The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
+`acb_skills/profile_tools.py`.
+
+A change to the member's own look, time zone, starred apps or number system
+acts at once. Its answer names the old value for the undo (D-CF-5). A change
+to the default look, the number system of the organization or the logo shows
+one card. Ten Settings rows stay in the debt:
+
+- The guidance read and save stay with SW-31c (task 1531).
+- Forget everything, the interview reset and the summary deletes stay because
+  `personalization.md` makes each one a Settings act. The gateway refuses a
+  chat write of them with 422. The owner decides first.
+- The write of the agent switch stays because EA-6h says that only the member
+  sets it, in Metorite. The owner decides first.
+- `GET /auth/me` and `GET /settings/llm` were not in the slice.
+
+Fence: `tests/unit/test_settings_tools.py`.
 
 **P-4b (task 3961, the WhatsApp writes) is BUILT, 2026-11-26, in review, with
 no flag and no migration.** The WhatsApp agent gets seven tools, and each one
@@ -878,15 +905,15 @@ library over the route cap says "at least" and never says "last page". The
 pack is not in `FOLLOWS`. A run loads it where the owner lists `notes` in
 `TOOL_PACKS`, or where `TOOL_PACKS` is `*`.
 
-After task 4117, 28 Notes write rows stay debt. Thirteen read rows wait for task
-3966. Twelve
-gateway routes read a meeting by its id with no owner check, or they refresh a
-bot and write rows. They are `/note`, `/actions`, `/agenda`, `/agenda/progress`,
-`/context`, `/bot`, `/bot/diagnostics`, `/live/session`, `/live/roster`,
-`/bots/active`, `/bots/status` and `/live/sessions`.
+After task 4117, 28 Notes write rows stay debt. Thirteen read rows waited for
+task 3966. Twelve gateway routes read a meeting by its id with no owner check,
+or they refreshed a bot and wrote rows. They were `/note`, `/actions`, `/agenda`,
+`/agenda/progress`, `/context`, `/bot`, `/bot/diagnostics`, `/live/session`,
+`/live/roster`, `/bots/active`, `/bots/status` and `/live/sessions`.
 
 The thirteenth route is `/bot/identity`. Its status check starts a browser on
-the profile of the bot, and a bot join at the same time can fail.
+the profile of the bot, and a bot join at the same time can fail. Task 4271
+built eight of the thirteen.
 
 **Task 3966 is BUILT (2026-11-27).** Each meeting route of `/notes` now checks
 the owner with `core.load_owned_meeting`, the rule of the meetings list and
@@ -928,6 +955,48 @@ change in the Notes app. The other three writes do not need that change.
 
 Fences: `tests/unit/test_notes_write_tools.py` and
 `tests/unit/test_notes_write_tools_r8.py`.
+
+**Task 4271 is BUILT, 2026-11-28, with no flag, in the dark pack `notes`.**
+Eight read tools pay the eight Notes GET rows that have no side effect (41 to
+33). Each meeting route checks the owner with `core.load_owned_meeting`. Each
+list reads the meetings of the member only.
+
+| Tool | Gateway route |
+|---|---|
+| `notes_meeting_note` | `GET /notes/meetings/{}/note` |
+| `notes_meeting_actions` | `GET /notes/meetings/{}/actions` |
+| `notes_meeting_agenda` | `GET /notes/meetings/{}/agenda` |
+| `notes_agenda_progress` | `GET /notes/meetings/{}/agenda/progress` |
+| `notes_bot_diagnostics` | `GET /notes/meetings/{}/bot/diagnostics` |
+| `notes_live_session` | `GET /notes/meetings/{}/live/session` |
+| `notes_live_sessions` | `GET /notes/live/sessions` |
+| `notes_bot_status` | `GET /notes/bots/status` |
+
+Each tool shows only the fields that it names. A failed dispatch and a failed
+bot show a fixed text, and the tool never shows the error of a provider or of the
+worker. The diagnostics show the tag, the title and the controls of the page
+that the bot saw. They never show its URL or its body text.
+
+`/agenda/progress` updates the coverage latch in the memory of the gateway
+for a live meeting, as each poll of the Notes page does. No write path reads
+that latch, and the session end drops it. `/bot/diagnostics` sends one GET to
+the bot worker, and that GET changes nothing.
+
+Five GET rows stay debt, each for its side effect on current `main`:
+
+- `/bot/identity`. The status check opens Chromium on the bot profile
+  (`meeting_bot.py` line 1145, `google_login.py` line 163).
+- `/bots/active` and `/meetings/{}/bot`. Each GET refreshes a bot with
+  `_refresh_bot`. That writes `meeting_bot` and `meeting` rows and can start
+  an ingest (`meeting_bot.py` lines 931, 964 and 583 to 618).
+- `/meetings/{}/context`. The read fills the context cache, and the copilot
+  then uses that pack with no deep lookups (`copilot_context.py` line 365,
+  `copilot.py` line 315).
+- `/meetings/{}/live/roster`. The read makes a speaker registry that no path
+  drops after the pipeline ran (`live_speakers.py` lines 294 and 295).
+
+Fences: `tests/unit/test_notes_read_tools.py` and
+`tests/unit/test_notes_meeting_read_tools_r8.py`.
 
 **PAR-10 part a (task 3970) is BUILT, 2026-11-26, dark.** The new pack
 `agent-registry` holds seven tools. They pay 9 reads of the Agent Registry
@@ -996,13 +1065,13 @@ took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and t
 to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
-3963 took notes to 45, and task 4117 took it to 41. P-5b-5 took people to 5.
+3963 took notes to 45, task 4117 took it to 41, and task 4271 took it to 33. P-5b-5 took people to 5.
 PAR-11 part a took chat to 19, PAR-11 part b took it to 11, and PAR-11c
 took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 164, the sum of its
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 156, the sum of its
 rows on 2026-11-30. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952 and 3956.
@@ -1132,7 +1201,7 @@ task of each wave.
 | 1 | PAR-4a: groups, roles, overrides, member access, the removal preview, the org name (wave P-8b) | 3107 | HIGH | Built, dark |
 | 1b | PAR-4c: remove a member, and purge a member | 3935 | HIGH | Built, dark |
 | 1c | PAR-4d: the seats | 3936 | HIGH | Built, dark |
-| 2 | PAR-5: appearance, number system, branding, the assistant profile and its summaries, zone, shell (wave P-8c) | 3108 | STANDARD | To do |
+| 2 | PAR-5: appearance, number system, branding, the assistant profile and its summaries, zone, shell (wave P-8c) | 3108 | STANDARD | Built, dark (the `settings` pack) |
 | 3 | PAR-6a: list, test, disconnect, MCP servers, agent connections (wave P-8d) | 3109 | HIGH | Built, dark |
 | 4 | The demo of rung 3 | 3110 | none | To do |
 | 5 | PAR-4b: the billing reads and the two order writes | 3902 | HIGH | Waits for the owner (§7) |
@@ -2019,7 +2088,7 @@ he approves the merge.
 **Open for the owner.**
 
 1. **The `TOOL_PACKS` lines.** Add `org-admin` after PAR-2a merges and before
-   the demo of rung 1. Say which pack holds the tools of PAR-5. A new slug
+   the demo of rung 1. PAR-5 built the new slug `settings`. A new slug
    needs its own line before the demo of rung 3. PAR-6a uses `org-admin`.
    Add `studio-workflows` before the demo of rung 5 (task 3905). It holds the
    run of a workflow and the other tools of PAR-8a.

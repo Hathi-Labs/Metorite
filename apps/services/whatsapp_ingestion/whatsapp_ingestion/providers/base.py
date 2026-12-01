@@ -22,6 +22,9 @@ class WhatsAppContact:
     wa_id: str
     phone_number: str = ""
     name: str = ""
+    #: Meta's business-scoped user id (``contacts[].user_id``), or "". A
+    #: contact that shows no phone number carries only this (WS-WB WB-1b).
+    provider_user_id: str = ""
 
 
 @dataclass
