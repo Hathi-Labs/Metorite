@@ -417,7 +417,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # J2b-4b (task 3377) added the list, the approve and the reject of /studio/approvals,
     # paid by J2b-3 (task 3090) in P-9 (4 to 7).
     # PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
-    assert cp.DEBT_CEILING["studio"] == 0
+    # J6b-2 (task 1426) added the install POST of the consent screen, paid by P-9 (0 to 1).
+    assert cp.DEBT_CEILING["studio"] == 1
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
@@ -729,7 +730,8 @@ def test_four_ceilings_are_above_p0() -> None:
     # PAR-12 (task 4129) took AI Studio down to its baseline (4 to 0).
     # CAL-6a (task 1680) took the calendar to its baseline (2 to 1).
     # PAR-5 (task 3108) took settings below its baseline (30 to 10).
-    assert up == []
+    # J6b-2 (task 1426) put AI Studio one above its baseline of 0, with the install POST.
+    assert up == ["studio"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

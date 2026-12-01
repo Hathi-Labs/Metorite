@@ -3417,6 +3417,8 @@ _KIND_WORDS = {
     "store_refused": "The store refused this change.",
     # C8a: the grants of an object (`access`).
     "access_refused": "The store refused the access of this table.",
+    # OPM-1a: an append-only table turned back.
+    "option_changed": "The manifest turns off append_only on a table.",
 }
 _FIX_LINES = {
     "object_removed": ("Put it back: a published object cannot go yet. Or create a new "
@@ -3429,6 +3431,7 @@ _FIX_LINES = {
     "store_refused": ("A limit stopped it. Remove an object or a field, or ask an admin to "
                       "remove a package."),
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
+    "option_changed": "Keep append_only true. An append-only table stays append-only.",
 }
 _OTHER_WORDS = "The manifest does not fit the stored tables."
 _OTHER_FIX = "Change the manifest so that it fits the stored tables."

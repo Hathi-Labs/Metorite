@@ -576,6 +576,16 @@ so the flip is `enforcement-flip`.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
 
+`CRM_PRODUCTS_ORGS` turns on the catalog product of the CRM
+(`operations_apps.md` §5.1, OPM-1b). For each listed org, `GET /crm/products`
+and `POST /crm/products` read and add products. `*` lists every org, and the
+default is empty. Empty answers 404 on both routes, and makes no `apps` row of
+the system package `crm`.
+
+Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
+
 `CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
 §10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
 text field of the companies holds the tax id. The answer goes in the store of
@@ -854,6 +864,13 @@ SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its
 one reader is `acb_auth.sandbox_capabilities.door_orgs`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`SEAMLESS_TOOLS_ORGS` lets the chat of each listed org load tool packs with
+no count of packs and a guard of 128 tools (STL-1). It acts only where `TOOL_PACKS`
+gives a pack. `*` lists every org, and the default is empty. Its one reader is
+`acb_skills.tool_packs.seamless_on`. The apply of the tool packs asks it at
+the start of each run, so a reload applies to the next run. Any value other
+than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `SECRET_STARTUP_CHECK` sets what a service does at start when a secret that
 it needs is empty or public (task 574, `docs/secrets_drop.md` §6). `shadow`
