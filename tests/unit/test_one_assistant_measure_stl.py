@@ -102,6 +102,22 @@ def test_no_tool_talk_reads_the_product_notes(
     assert checks_stl._no_tool_talk(obs(clean, None, data), None) is True
 
 
+def test_known_card_talk_is_pinned(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
+    """STL-7 (task 4687) fixes ``CARD_NOTE`` in ``skill_projects/writes.py`` and empties the dict."""
+    from skill_projects.writes import CARD_NOTE
+
+    assert checks_stl.KNOWN_CARD_TALK == {"made through the Projects assistant": "STL-7"}
+    assert "made through the Projects assistant" in CARD_NOTE
+    note = {"title": "Done?", "context": CARD_NOTE}
+    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[note]), None) is True
+    other = {"title": "Done?", "context": CARD_NOTE + " Use the tool."}
+    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[other]), None) is False
+    rows, _ = scripted
+    row = _rows(rows, "stl_three_apps", "stl")[0]
+    assert row["known_talk"] == ["made through the Projects assistant"]
+    assert row["checks"]["no_tool_talk"] is True
+
+
 def test_one_turn_done_and_budget_kept_cases() -> None:
     ran = ("list_tasks", {}, "2 tasks")
     gone = ("send_email", {}, "Requested function `send_email` not found")

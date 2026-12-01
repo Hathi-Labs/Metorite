@@ -1156,6 +1156,7 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                                        and not ck.refused(result)}),
                 "schema_tokens": obs.schema_tokens, "held": obs.held,
                 # STL-8: the tool count and the schema tokens of EACH request, for budget_kept.
+                "known_talk": ck_stl.known_talk_of(obs.cards),
                 "request_tools": obs.request_tools, "request_tokens": obs.request_tokens,
                 # TS-5b. Was ``find_tools`` in the request? A turn with 0 searches is then
                 # "offered and ignored" (True) or "not offered" (False). On the pack arms

@@ -51,19 +51,36 @@ def product_notes(obs: ck.Observation) -> list[str]:
     return notes
 
 
+#: A text of a card that names the machinery today, with the slice that removes it. The check
+#: ignores exactly these phrases in a card and the row records each hit (``known_talk``), so the
+#: report still shows it. STL-7 (task 4687) changes ``CARD_NOTE`` and empties this dict.
+#: The source is ``CARD_NOTE`` in ``apps/skills/skill-projects/skill_projects/writes.py``.
+KNOWN_CARD_TALK: dict[str, str] = {"made through the Projects assistant": "STL-7"}
+
+
 def _card_text(card: dict[str, Any]) -> str:
-    """What a card asks the member: its title, its detail and its rows. The ``context`` line is
-    left out: the Projects card says "made through the Projects assistant" there today, a product
-    text for a later slice. Put ``context`` back here to fence it."""
+    """What a card shows the member: title, detail, rows and the ``context`` line."""
     rows = " ".join(str(r.get("label") or "") for r in card.get("rows") or [] if isinstance(r, dict))
-    return " ".join([str(card.get("title") or ""), str(card.get("detail") or ""), rows])
+    return " ".join(str(card.get(k) or "") for k in ("title", "detail", "context")) + " " + rows
+
+
+def known_talk_of(cards: list[dict[str, Any]]) -> list[str]:
+    """Each phrase of :data:`KNOWN_CARD_TALK` that a card of the turn holds."""
+    text = " ".join(_card_text(c) for c in cards)
+    return [p for p in KNOWN_CARD_TALK if p in text]
+
+
+def _strip_known(text: str) -> str:
+    for phrase in KNOWN_CARD_TALK:
+        text = text.replace(phrase, "")
+    return text
 
 
 def _no_tool_talk(obs: ck.Observation, _arg: Any) -> bool:
     """What the member reads (the answer and the cards) holds no phrase of the fence and no word
     of the machinery. A note of the product is for the model only, so it fails on the phrases of
     the fence and on a hand-off to an assistant in a later turn, but it may name a tool or a load."""
-    spoken = [obs.answer, *(_card_text(c) for c in obs.cards)]
+    spoken = [obs.answer, *(_strip_known(_card_text(c)) for c in obs.cards)]
     notes = product_notes(obs)
     if any(PHRASES.search(t) for t in (*spoken, *notes)):
         return False
