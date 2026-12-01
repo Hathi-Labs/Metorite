@@ -1,5 +1,5 @@
 -- ============================================================================
--- 564_wa_account_events.sql — the account events of an org WhatsApp number:
+-- 566_wa_account_events.sql — the account events of an org WhatsApp number:
 -- the state columns with their event times, the contact identity without a
 -- phone, and the resolver of an org number by its WhatsApp Business Account.
 --
