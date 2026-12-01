@@ -30,6 +30,7 @@
  * whole card is one button, so the keyboard opens the record too.
  */
 
+import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
@@ -43,6 +44,7 @@ import { useId, useState } from "react";
 import {
   MAX_COLUMNS,
   chosenDefs,
+  contactValue,
   columnGroups,
   effectiveColumns,
   fieldMatches,
@@ -90,6 +92,23 @@ function text(row: Row, key: string): string {
  * no edit here, and adding a formatted one fails visibly (raw value on screen)
  * rather than silently.
  */
+function contactLink(kind: "email" | "phone", raw: unknown): React.ReactNode {
+  const value = contactValue(kind, raw);
+  if (value.kind === "empty") return "—";
+  if (value.kind === "text") return value.text;
+  if (value.kind !== "mailto" && value.kind !== "tel") return String(raw);
+  // crm-link-external: a mailto or tel href leaves the app, so it skips pushView.
+  return (
+    <a
+      href={value.href}
+      onClick={(event) => event.stopPropagation()}
+      className="cc-link rounded-sm"
+    >
+      {value.text}
+    </a>
+  );
+}
+
 const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode> = {
   amount: (r) => money(r.amount as number | null, (r.currency as string) || "INR"),
   expected_close_date: (r) => shortDate(r.expected_close_date as string | null),
@@ -115,6 +134,11 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
       </span>
     );
   },
+  // CRM-UX-2: an email or a phone opens the mail or dial app, by the guards of
+  // `contactValue`. A value that fails a guard stays text. The click does not
+  // reach the row, so it does not open the record.
+  email: (r) => contactLink("email", r.email),
+  phone: (r) => contactLink("phone", r.phone),
   last_activity_at: (r) => relativeTime(r.last_activity_at as string | null) || "—",
   converted_deal_id: (r) =>
     r.converted_deal_id ? (
@@ -134,6 +158,7 @@ function cell(key: string, row: Row, ctx: CellContext): React.ReactNode {
  */
 function cellTitle(key: string, row: Row, node: React.ReactNode): string | undefined {
   if (typeof node === "string") return node && node !== "—" ? node : undefined;
+  if ((key === "email" || key === "phone") && row[key]) return String(row[key]);
   if (key === "status_name" && row.status_name) return String(row.status_name);
   return undefined;
 }
@@ -163,6 +188,9 @@ export default function RecordList({
   loadingMore = false,
   hasMore = true,
   emptyNote,
+  filtered = false,
+  onClearFilters,
+  onNew,
 }: {
   /** The collection, or a generic module (`module:Products`, CRM-Q6b). */
   entity: EntitySlug | `module:${string}`;
@@ -209,6 +237,12 @@ export default function RecordList({
    * reads it in place of "Nothing matches this view.", which is for a filter.
    */
   emptyNote?: string;
+  /** A filter is in force, so an empty list is the filter's doing. */
+  filtered?: boolean;
+  /** Clears every filter. Offered on a filtered empty list. */
+  onClearFilters?: () => void;
+  /** Opens a new record. Absent in Mirror mode, where a record is made in Zoho. */
+  onNew?: () => void;
 }) {
   // CRM-C2: the Stage dot reads the mode, so it agrees with the board.
   const mode = useCrmModeValue();
@@ -290,6 +324,13 @@ export default function RecordList({
                   <th
                     key={column.key}
                     className="whitespace-nowrap px-4 py-2 text-left font-medium text-muted-foreground"
+                    aria-sort={
+                      column.sort && sort === column.sort
+                        ? direction === "asc"
+                          ? "ascending"
+                          : "descending"
+                        : undefined
+                    }
                   >
                     {column.sort && sortable.has(column.sort) ? (
                       <button
@@ -382,9 +423,19 @@ export default function RecordList({
           </table>
         )}
         {!loading && rows.length === 0 && (
-          <p className="p-8 text-center text-xs text-muted-foreground">
-            {emptyNote ?? "Nothing matches this view."}
-          </p>
+          // CRM-UX-2: the shared empty state. A filtered list offers the way
+          // out, and an empty Native list offers "New".
+          <EmptyState
+            icon="Search"
+            message={emptyNote ?? "Nothing matches this view."}
+            action={
+              filtered && onClearFilters
+                ? { label: "Clear filters", onClick: onClearFilters }
+                : !filtered && onNew
+                  ? { label: "New", icon: "Plus", onClick: onNew }
+                  : undefined
+            }
+          />
         )}
         {!loading && onLoadMore && hasMore && rows.length > 0 && rows.length < total && (
           <div className="flex justify-center p-3">
@@ -435,7 +486,8 @@ export function PhoneSort({
         value={sort ?? ""}
         defaultValue=""
         onChange={(next) => {
-          if (next && next !== sort) onSort(next);
+          // "" is the default order: it clears the sort (CRM-UX-2).
+          if (next !== (sort ?? "")) onSort(next);
         }}
         options={[{ value: "", label: DEFAULT_ORDER }, ...options]}
       />
@@ -507,7 +559,13 @@ export function RecordCards({
                   <span>—</span>
                 ) : (
                   details.slice(0, CARD_DETAILS).map((d, i) => (
-                    <span key={d.key} className="inline-flex min-w-0 items-center gap-1.5 truncate" title={d.label}>
+                    // The status is one or two short words: it keeps its width,
+                    // and the longer details give way (CRM-UX-0 P1, task 4593).
+                    <span
+                      key={d.key}
+                      className={`inline-flex items-center gap-1.5 ${d.key === "status_name" ? "shrink-0" : "min-w-0 truncate"}`}
+                      title={d.label}
+                    >
                       {i > 0 ? <span aria-hidden="true">·</span> : null}
                       <span className="truncate">{d.node}</span>
                     </span>

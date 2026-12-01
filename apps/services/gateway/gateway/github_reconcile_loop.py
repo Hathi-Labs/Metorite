@@ -26,6 +26,11 @@ the write session, and its events go out after that commit.
 **A rate limit stops the org's tick** and logs
 ``github.reconcile.rate_limited``.
 
+**The issues pass (WS-SF SF-7).** After the references,
+``github_issues.reconcile_org`` reads the changed issues of each repo that the
+org turned on (``software_factory.md`` §4.2). With no such repo it calls GitHub
+never. A rate limit or a dead installation in the references skips it.
+
 **Dark.** ``GITHUB_APP_ENABLED`` gates the START inside
 :func:`start_github_reconcile_loop`, never as an ``if`` in ``main.py``
 (``main.py`` says why a loop's flag has one reader). ``_organization_ids`` is
@@ -49,7 +54,7 @@ from acb_common import get_logger, tenant_redis
 from acb_common.tenant_redis import key, organization_scope
 from sqlalchemy import text
 
-from gateway import github_sync
+from gateway import github_issues, github_sync
 from gateway.connections import github_app
 from gateway.db import get_db, tenant_session
 
@@ -120,6 +125,8 @@ class TickResult:
     checks_reads: int = 0
     merged: int = 0
     rate_limited: bool = False
+    #: The new tasks of the issues pass (SF-7).
+    issues_created: int = 0
 
 
 async def _claim(org: str, tick: str) -> bool:
@@ -225,6 +232,8 @@ async def run_org(org: str, tick: str) -> TickResult:
         return result
     result.claimed = True
     seen_heads: set[str] = set()
+    #: True when no other GitHub read of this tick can work.
+    stopped = False
     for row in await _due(org):
         try:
             if row.pr_due:
@@ -235,9 +244,11 @@ async def run_org(org: str, tick: str) -> TickResult:
         except github_sync.RateLimited:
             result.rate_limited = True
             _log.warning("github.reconcile.rate_limited")
+            stopped = True
             break
         except github_app.GitHubAppNotConfigured:
             _log.info("github.reconcile.not_configured")
+            stopped = True
             break
         except github_app.GitHubCallFailed as exc:
             _log.info("github.reconcile.read_failed", code=exc.code)
@@ -245,8 +256,27 @@ async def run_org(org: str, tick: str) -> TickResult:
                 # No token for this installation: every other read of the
                 # tick would ask for one again. The uninstall webhook or the
                 # admin fixes the row.
+                stopped = True
                 break
+    if not stopped:
+        await _reconcile_issues(org, installation, result)
     return result
+
+
+async def _reconcile_issues(org: str, installation: int, result: TickResult) -> None:
+    """The issues pass of one org's tick (SF-7). Like the references, it never
+    raises past a rate limit or a GitHub failure."""
+    try:
+        issues = await github_issues.reconcile_org(org, installation)
+    except github_sync.RateLimited:
+        result.rate_limited = True
+        _log.warning("github.reconcile.rate_limited")
+    except github_app.GitHubAppNotConfigured:
+        _log.info("github.reconcile.not_configured")
+    except github_app.GitHubCallFailed as exc:
+        _log.info("github.reconcile.read_failed", code=exc.code)
+    else:
+        result.issues_created = issues.created
 
 
 def _tick_id(now: float | None = None) -> str:

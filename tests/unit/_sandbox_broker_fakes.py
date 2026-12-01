@@ -56,12 +56,17 @@ class FakeDocker:
         self.block_ps: asyncio.Event | None = None
         self.block_sweep: asyncio.Event | None = None
         self.inspect_missing = False
+        # The answer to ``docker version``. A healthy probe needs a non-empty
+        # string. A test that wants an unhealthy Docker sets this to "".
+        self.version_answer = "27.0.0\n"
         self.started = 0
 
     async def run(self, args: Sequence[str], *, timeout: float) -> sb.DockerResult:
         argv = list(args)
         self.calls.append(argv)
         verb = argv[0]
+        if verb == "version":
+            return sb.DockerResult(0, self.version_answer, "")
         if verb == "run":
             if self.name_in_use_once:
                 self.name_in_use_once = False

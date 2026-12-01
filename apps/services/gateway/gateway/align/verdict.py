@@ -2,13 +2,21 @@
 
 Spec: ``project-docs/specs/software_factory.md`` §3.3. This module is the home
 of the SF-3 verdict. The verdict is a suggestion, and it changes nothing
-(D-PC-13, D237.3). No route, job, chat tool or table calls it yet, so it is
-dark. SF-3b stores it later.
+(D-PC-13, D237.3). The job ``align.triage`` (``align/triage.py``, SF-3b)
+calls it and stores the answer. That job is dark behind ``TRIAGE_VERDICT_ORGS``.
 
 **The flow** (:func:`triage_verdict`):
 
-0. With the feature not ``off``, it makes the vector of the item text with
-   ``similar.query_vector``, before any session. See **The vector** below.
+0. The probe (SF-3d, task 4583). With the feature not ``off``, and an item
+   with a source and a reference, one short session runs the SF-2 finder
+   with ``exact_only=True``. An exact hit returns at once. It reserves
+   nothing, embeds nothing and calls no model. An item with no reference
+   gets no probe.
+0a. The hook *reserve*, after a probe miss and before the embed. False ends
+   the run with None, with no embed and no model call. The caller knows
+   the reason from its own hook.
+0b. It makes the vector of the item text with ``similar.query_vector``,
+   before the main session. See **The vector** below.
 1. One session. It resolves the visibility of the ITEM's member
    (``core.resolve_visibility_for``), never of the payer. It runs the SF-2
    finder as that member. It keeps only the candidates that
@@ -57,8 +65,7 @@ So one person pays for the embed and for the model call, as
 ``task_vectors`` binds its payer. A payer that is not an address gets no embed
 call, so no call goes out with no member. An embed that fails, or that no door
 answers, gives no vector, and the exact and the lexical layers still run. An exact-key
-hit still costs that one embed call, because the vector comes before the one
-session. No caller of this module serves an outside agent (AD-11).
+hit costs no embed call, because the probe finds it first. No caller of this module serves an outside agent (AD-11).
 
 Fence: ``tests/unit/test_triage_verdict.py``. Eval: ``evals/triage_verdict/``.
 """
@@ -173,12 +180,14 @@ def _bad_row(keys: str) -> None:
 
 class SimilarFinder(Protocol):
     """The SF-2 read: ``find_similar_tasks(db, vis, *, text, task_id, source,
-    source_ref, limit, vector)``. It returns only tasks that ``vis`` can open."""
+    source_ref, limit, vector, exact_only)``. It returns only tasks that
+    ``vis`` can open. ``exact_only`` runs only the exact layer."""
 
     def __call__(self, db: Any, vis: Any, *, text: str | None = None,
                  task_id: str | None = None, source: str | None = None,
                  source_ref: str | None = None, limit: int = CANDIDATE_LIMIT,
-                 vector: Sequence[float] | None = None) -> Awaitable[Sequence[Any]]: ...
+                 vector: Sequence[float] | None = None,
+                 exact_only: bool = False) -> Awaitable[Sequence[Any]]: ...
 
 
 #: ``similar.query_vector(org, user, words)``: the vector of a text, or None.
@@ -637,8 +646,13 @@ async def triage_verdict(
     ask: AskFn | None = None, mode: Callable[[str], str] | None = None,
     default_project_id: str | None = None, limit: int = CANDIDATE_LIMIT,
     query_vector: QueryVectorFn | None = None,
+    reserve: Callable[[], Awaitable[bool]] | None = None,
 ) -> Verdict | None:
     """The verdict of *item*, or None. Never raises.
+
+    *reserve* runs once, after a probe miss and before the embed, with no
+    session open. False stops the run with no embed and no model call. An
+    exact probe hit and the mode ``off`` never call it.
 
     *member* is the member of the item, and the finder and each read run as
     that member. *payer* pays for the embed call and for the model call, the
@@ -656,17 +670,31 @@ async def triage_verdict(
     resolve = resolve or resolve_visibility_for
     ask = ask or df.ask
     mode = mode or df.mode_for
+    # The item's own task can be a hit, so ask for one row more.
+    rows = limit + 1 if item.task_id else limit
     try:
         asking = mode(FEATURE) != "off"
+        if asking and item.source and item.source_ref:
+            # The probe: the exact layer only, before any spend (SF-3d).
+            async with open_session() as db:
+                vis = await resolve(db, member)
+                found = await finder(db, vis, text=item.text, source=item.source,
+                                     source_ref=item.source_ref, limit=rows,
+                                     exact_only=True)
+                hit = decide_skip(await visible_candidates(
+                    db, vis, [c for c in (Candidate.of(r) for r in found) if c],
+                    item.task_id))
+            if hit is not None:
+                return hit
+        if asking and reserve is not None and not await reserve():
+            return None
         # No session is open here. The embed door is never called inside one.
         vector = (await _item_vector(query_vector, item.text, payer or member)
                   if asking else None)
         async with open_session() as db:
             vis = await resolve(db, member)
-            # The item's own task can be a hit, so ask for one row more.
             found = await finder(db, vis, text=item.text, source=item.source,
-                                 source_ref=item.source_ref, vector=vector,
-                                 limit=limit + 1 if item.task_id else limit)
+                                 source_ref=item.source_ref, vector=vector, limit=rows)
             cands = (await visible_candidates(
                 db, vis, [c for c in (Candidate.of(r) for r in found) if c],
                 item.task_id))[:limit]

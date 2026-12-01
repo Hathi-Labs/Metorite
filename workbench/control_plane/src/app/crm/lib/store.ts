@@ -107,6 +107,15 @@ function boardQuery(view: CrmView & { cardSort?: CardSort }) {
 }
 
 /**
+ * One page of one Leads lane. `listQuery` is the list's own builder, so the
+ * board and the export send the same `q`, owner, filters and Converted flag.
+ */
+function leadLaneQuery(view: CrmView, statusId: string, page: number) {
+  return { ...listQuery("leads", view, page, LEAD_LANE_PAGE), status_id: statusId };
+}
+const LEAD_LANE_PAGE = 50;
+
+/**
  * What makes two Deals board reads the same view: the owner, the pipeline,
  * the filters, the search and the card sort. A re-read of the same view that
  * fails keeps the lanes on screen (CRM-U15).
@@ -195,6 +204,8 @@ type CrmState = {
   /** `cardSort` orders the cards of each deal lane (CRM-X3). */
   loadBoard: (view: CrmView & { cardSort?: CardSort }) => Promise<void>;
   loadLeadBoard: (view: CrmView) => Promise<void>;
+  /** The next page of one Leads lane (CRM-UX-1). */
+  loadLeadLaneMore: (statusId: string) => Promise<void>;
   /** A lead dropped on a Lead Status lane. `move.dealId` holds the lead id. */
   moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
   /** WS-26g — the reports tab's read. All four blocks, in one pass. */
@@ -441,6 +452,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
 
   async loadLaneMore(statusId) {
     const { lastView: view, lanes, moreLane } = get();
+    if (view?.tab === "leads") return get().loadLeadLaneMore(statusId);
     const lane = lanes.find((l) => l.status.id === statusId);
     if (!view || !lane || moreLane || lane.rows.length >= lane.count) return;
     const asked = latestBoard;
@@ -465,6 +477,29 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
+  async loadLeadLaneMore(statusId) {
+    const { lastView: view, leadLanes, moreLane } = get();
+    const lane = leadLanes.find((l) => l.status.id === statusId);
+    if (!view || !lane || moreLane || lane.rows.length >= lane.count) return;
+    const asked = latestBoard;
+    set({ moreLane: statusId });
+    try {
+      const page = Math.floor(lane.rows.length / LEAD_LANE_PAGE) + 1;
+      const res = await api.listRecords<Lead>("leads", leadLaneQuery(view, statusId, page));
+      if (asked !== latestBoard || get().lastView !== view) return;
+      set({
+        leadLanes: get().leadLanes.map((l) =>
+          l.status.id === statusId ? appendLaneRows(l, res.rows) : l,
+        ),
+        error: null,
+      });
+    } catch (err) {
+      if (asked === latestBoard) set({ error: message(err) });
+    } finally {
+      set({ moreLane: null });
+    }
+  },
+
   async loadLeadBoard(view) {
     set({ loading: true, lastView: view });
     try {
@@ -475,12 +510,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         get().leadStatuses.length > 0 ? get().leadStatuses : await api.listStatuses("lead");
       const pages = await Promise.all(
         statuses.map((status) =>
-          api.listRecords<Lead>("leads", {
-            status_id: status.id,
-            page_size: 50,
-            ...(view.owner ? { owner: view.owner } : {}),
-            ...extraQuery("leads", view),
-          }),
+          api.listRecords<Lead>("leads", leadLaneQuery(view, status.id, 1)),
         ),
       );
       const byStatus: Record<string, { rows: Lead[]; total: number }> = {};
