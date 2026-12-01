@@ -4869,6 +4869,19 @@ on H-240.
 **Status, 2026-11-07:** this change closes H-240. A dispatched run acts for
 the member who assigned the task (§6.4). The flip now waits on this section and on H-444.
 
+**Owner decision, 2026-12-01 (H-444 gaps 4 and 3, task 4692, answer 88bdf55e).**
+The owner chose option (a) with Draft. This answers question 2 above for a dispatched run.
+
+- **Read reach (gap 4).** A dispatched run reads only the assigned task and the
+  project tree of that task. It reads no personal project of the assigner and no
+  task that an email grant alone shows. Spec §6.4 holds the code rule.
+- **Writes (gap 3).** A dispatched run writes nothing by itself. Each write
+  becomes an approval for the assigner on the Approvals surface. The write runs
+  only after the assigner approves it.
+- **Fences.** The R8 tests of task 4692 hold the read rule. The R8 tests of
+  task 4695 hold the write rule. The flag `PROJECTS_AGENT_DISPATCH` stays OFF
+  until both pass and the owner flips it.
+
 #### 9.12.11 The order, and why
 
 | Wave | Items | Why here |
