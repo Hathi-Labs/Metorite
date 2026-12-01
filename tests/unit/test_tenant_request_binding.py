@@ -202,12 +202,11 @@ def test_the_dependency_takes_no_host_derived_input_at_all(identity):
     """
     import inspect
 
-    # H-444 gap 5 (task 4696): `x_run_agent` is the header `X-Run-Agent` of a
-    # dispatched run. It names an agent, not a host or a tenant, and only
-    # branch 1a reads it, after the internal bearer checked.
+    # H-444 gap 5 (task 4696) added the parameter `x_run_agent`. Task 4842
+    # removed it again: branch 1a reads `X-Run-Agent` from the request, and
+    # the scan allows that one read (`_RUN_HEADERS`).
     params = set(inspect.signature(deps.get_current_user).parameters)
-    assert params == {"x_user_email", "x_user_role", "authorization", "request",
-                      "x_run_agent"}
+    assert params == {"x_user_email", "x_user_role", "authorization", "request"}
     for banned in ("host", "x_forwarded_host", "origin", "referer"):
         assert banned not in params
 
@@ -294,6 +293,14 @@ _SANDBOX_HEADERS = frozenset({
     "x-sandbox-ticket",
 })
 _SANDBOX_FUNCTIONS = frozenset({"_is_sandbox_request", "_sandbox_user"})
+#: H-444 gap 5 (task 4842): the headers of a dispatched run, by the name of
+#: the constant in ``acb_common.settings``, and the header each one spells.
+#: Only :data:`_RUN_HEADER_READER` may read one, only as
+#: ``request.headers.getlist(<CONSTANT>)``, and only in the body of a top-level
+#: ``if bearer_ok ...`` that comes after branch 0 (branch 1a, and 1b of gap 4).
+#: See :meth:`_InvertedScan.run_header`. Branch 0 cannot read one.
+_RUN_HEADERS: dict[str, str] = {"RUN_AGENT_HEADER": "x-run-agent"}
+_RUN_HEADER_READER = "get_current_user"
 #: EA-6a (EA3-28): the ONE function that may read the body, and only as
 #: ``await request.body()`` with no argument. It hashes the body of a write
 #: for the signature. The runtime tripwire refuses the read on a GET.
@@ -860,9 +867,41 @@ class _InvertedScan:
             if (self.name == "_one_header" and isinstance(given, ast.Name)
                     and given.id in set(_params(self.fn)) - {"request"}):
                 return  # `one_header_name` and `run` check this parameter
+            if self.run_header(call, key, given):
+                return
             self.literal(given, self.headers, "header")
         else:
             self.literal(given, _SCOPE_KEYS, "scope key")
+
+    def run_header(self, call, key, given) -> bool:
+        """H-444 (task 4842). True only for ``request.headers.getlist(<NAME>)``
+        in :data:`_RUN_HEADER_READER`, where ``<NAME>`` is a constant of
+        :data:`_RUN_HEADERS`, with one argument, in the BODY of a top-level
+        ``if bearer_ok`` or ``if bearer_ok and ...`` that comes after the
+        statement of branch 0 (the one that names ``_agent_user``)."""
+        import ast
+
+        if not (self.name == _RUN_HEADER_READER and key == ("headers", "getlist")
+                and isinstance(given, ast.Name) and given.id in _RUN_HEADERS
+                and call.args == [given] and not call.keywords):
+            return False
+        body = self.fn.body
+        branch_zero = [i for i, stmt in enumerate(body)
+                       if any(isinstance(n, ast.Name) and n.id == "_agent_user"
+                              for n in ast.walk(stmt))]
+        top = call
+        while top is not None and not any(top is stmt for stmt in body):
+            top = self.parents.get(top)
+        if top is None or not branch_zero or not isinstance(top, ast.If):
+            return False
+        index = next(i for i, stmt in enumerate(body) if stmt is top)
+        test = top.test
+        bearer = ((isinstance(test, ast.Name) and test.id == "bearer_ok")
+                  or (isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And)
+                      and isinstance(test.values[0], ast.Name)
+                      and test.values[0].id == "bearer_ok"))
+        in_body = any(n is call for stmt in top.body for n in ast.walk(stmt))
+        return bearer and in_body and index > max(branch_zero)
 
     def literal(self, node, allowed: frozenset[str], what: str) -> None:
         text = _fold(node)
@@ -908,6 +947,26 @@ def test_branch_zero_reads_no_host_derived_input():
     against deliberate code.
     """
     assert _scan(_sources()) == []
+
+
+def test_each_run_header_constant_spells_its_header():
+    """Task 4842. Each constant of :data:`_RUN_HEADERS` is a module global of
+    ``deps`` that spells its header. No run header names a host, starts with
+    ``X-Agent-`` (which sends a request to branch 0), or is a branch-0 header.
+    The real code reads each one exactly once, in a bearer branch."""
+    import ast
+
+    for name, header in _RUN_HEADERS.items():
+        value = vars(deps)[name]
+        assert isinstance(value, str) and value.lower() == header, name
+        assert header not in _HOST_NAMES | _HEADERS | _SANDBOX_HEADERS, name
+        assert not header.startswith("x-agent-"), name
+    tree = ast.parse(_sources()[_RUN_HEADER_READER])
+    reads = [n.args[0].id for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "getlist" and n.args
+             and isinstance(n.args[0], ast.Name) and n.args[0].id in _RUN_HEADERS]
+    assert sorted(reads) == sorted(_RUN_HEADERS)
 
 
 def test_both_modules_never_evaluate_annotations():
@@ -1390,8 +1449,20 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # before it were 3.12 ``6931b02b…a9a1e50b39f1b`` and 3.13
     # ``bbc8c616…bc682c54be7e4b0b1f``. CPython 3.12 and 3.13 gave the new pins
     # with this test's own function.
-    (3, 12): "4174edbff6cd8afa78859a9729c6e1aebd1cdbf75e871e55916844d1edfb4353",
-    (3, 13): "3753e501e254edf391479332af053d22475dfefc32502760c8f5fce3fabb3583",
+    # H-444 gap 5, build time (2026-12-01, task 4842): `get_current_user` has
+    # no `x_run_agent` parameter now. FastAPI analysed that parameter again in
+    # each route's dependency tree, and each fresh app build got slower.
+    # Branch 1a reads `request.headers.getlist(RUN_AGENT_HEADER)` after the
+    # bearer checked. The scan allows that one read only in a bearer branch
+    # after branch 0 (`_RUN_HEADERS`, B83 to B91). The tripwire takes the
+    # header only through `getlist`, and only outside branch 0, its trigger
+    # and the sandbox sibling (`RUN_HEADERS`). Branch 0 and the sandbox
+    # sibling do not change. The pins before it were 3.12
+    # ``4174edbf…1edfb4353`` and 3.13 ``3753e501…3fabb3583``. CPython 3.12.16
+    # and 3.13.18 gave the new pins with this test's own function. This pin
+    # needs the diff-reviewer review and the independent verification.
+    (3, 12): "1a76e7d4285ca0d00ba3aa395882e1941c1f1a8cebc4414e469872785d5aedd3",
+    (3, 13): "84bfb6d74d2cb30fbd5d91b34a54a621c17eace258fc18d9ee482a1a0573b967",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
@@ -1488,6 +1559,11 @@ _A_VERIFY = "    connection_header = _one_header(request, agent_signing.HEADER_C
 _A_DEF = "async def _agent_user(request: Request) -> UserContext:\n"
 _A_KEYS = "    settings = get_settings()\n    forbidden = _platform_secrets()\n"
 _PEER_CLIENT = "def _peer(request):\n    return request.client\n"
+_A_BRANCH0 = "    if request is not None and _is_agent_request(request):\n"
+_A_BEARER = "    bearer_ok = False\n"
+_A_1A = "        _bind_session_member(email or x_user_email)\n"
+_A_1B = "    if bearer_ok:\n"
+_RUN_READ = "_h = request.headers.getlist(RUN_AGENT_HEADER)"
 _BYPASSES: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
     "B01 request.headers['host']": ("_agent_user", _A_AGENT, ["_h = request.headers['host']"], {}),
     "B02 request.url.hostname": ("_agent_user", _A_AGENT, ["_h = request.url.hostname"], {}),
@@ -1663,6 +1739,26 @@ _BYPASSES: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
         "_agent_user", _A_AGENT, ["_h = 'authorization' in request.headers"], {}),
     "B82 branch 0 reads x-user-email": (
         "_agent_user", _A_AGENT, ["_h = request.headers.get('x-user-email')"], {}),
+    # ── task 4842: the run header stays a read of the bearer branch only ──
+    "B83 branch 0 reads X-Run-Agent": ("_agent_user", _A_AGENT, [_RUN_READ], {}),
+    "B84 X-Run-Agent before the bearer check": ("get_current_user", _A_BEARER, [_RUN_READ], {}),
+    "B85 an if bearer_ok before branch 0": (
+        "get_current_user", _A_BRANCH0, ["if bearer_ok and x_user_email:", "    " + _RUN_READ],
+        {}),
+    "B86 X-Run-Agent in the test of the if": (
+        "get_current_user", _A_1B,
+        ["if bearer_ok and request.headers.getlist(RUN_AGENT_HEADER):", "    pass"], {}),
+    "B87 X-Run-Agent in the else of the if": (
+        "get_current_user", _A_1B, ["if bearer_ok:", "    pass", "else:", "    " + _RUN_READ],
+        {}),
+    "B88 branch 1a reads X-Run-Agent with get": (
+        "get_current_user", _A_1A, ["_h = request.headers.get(RUN_AGENT_HEADER)"], {}),
+    "B89 branch 1a reads X-Run-Agent through _one_header": (
+        "get_current_user", _A_1A, ["_h = _one_header(request, RUN_AGENT_HEADER)"], {}),
+    "B90 branch 1a reads a host header": (
+        "get_current_user", _A_1A, ["_h = request.headers.getlist('host')"], {}),
+    "B91 branch 1a reads another constant": (
+        "get_current_user", _A_1A, ["_h = request.headers.getlist(RUN_AGENT_PATTERN)"], {}),
 }
 
 
@@ -1696,8 +1792,9 @@ def test_the_scan_turns_red_for_each_bypass(label):
 
 def test_the_bypass_list_has_the_count_the_spec_names():
     """79 until EA-6a, which added B76 to B80 for the body read. SBX-2 adds
-    B81 and B82: a header of the sandbox sibling read in branch 0."""
-    assert len(_BYPASSES) == 86
+    B81 and B82: a header of the sandbox sibling read in branch 0. Task 4842
+    adds B83 to B91: a read of a run header outside the bearer branch."""
+    assert len(_BYPASSES) == 95
 
 
 # ── The runtime tripwire ─────────────────────────────────────────────────────
@@ -1761,6 +1858,11 @@ _TRIPWIRE_MUTANTS: dict[str, tuple[str, str, list[str]]] = {
          "    _fr.APIRoute.matches(_Fake(), request.scope)",
          "except Exception:",
          "    pass"]),
+    # ── task 4842: the run header is a read of branch 1a, never of branch 0 ──
+    "branch 0 reads X-Run-Agent": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.getlist(RUN_AGENT_HEADER)"]),
+    "branch 0 reads X-Run-Agent with get": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.get(RUN_AGENT_HEADER)"]),
     # ── EA-6a: a GET never reads its body, even when the error is caught ──
     "a GET reads the body, error caught": (
         "_agent_user", _A_AGENT,

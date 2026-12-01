@@ -19,6 +19,8 @@ What a wrapped request answers, and nothing else:
   :data:`ALLOWED_HEADERS`. The name must be an exact ``str``: a ``str``
   subclass (which can change its own ``lower()``) is a violation. ``items``,
   ``keys``, ``values``, ``raw``, ``repr`` and ``str`` are violations.
+  ``getlist`` also takes :data:`RUN_HEADERS`, but only outside branch 0, its
+  trigger and the sandbox sibling (task 4842, branch 1a).
   ⚠️ ``iter(headers)`` yields the header NAMES, a deliberate exception: the
   trigger of §10.1 is "any header whose name starts with ``X-Agent-``".
 * ``scope.get`` and ``scope[key]`` for :data:`ALLOWED_SCOPE_KEYS`. Inside a
@@ -71,6 +73,13 @@ SANDBOX_HEADERS = frozenset({
     "x-sandbox-ticket",
 })
 
+#: Task 4842: the header of a dispatched run. Branch 1a of
+#: ``get_current_user`` reads it with ``getlist``, after the internal bearer
+#: checked. Allowed ONLY through ``getlist``, and ONLY outside branch 0, its
+#: trigger and the sandbox sibling (:data:`_IN_BRANCH_ZERO`, :data:`_IN_SANDBOX`).
+#: So a read of it in branch 0 trips.
+RUN_HEADERS = frozenset({"x-run-agent"})
+
 #: ``route`` and ``app`` find the matched template. ``path`` and
 #: ``query_string`` are the signed path and query. CIV-14b:
 #: ``acb.agent_signed_body`` is the copy of the body of a signed form that the
@@ -96,6 +105,10 @@ _IN_MATCHES: contextvars.ContextVar[bool] = contextvars.ContextVar(
 #: True while the sandbox sibling (``deps._sandbox_user``) runs.
 _IN_SANDBOX: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "branch_zero_tripwire_in_sandbox", default=False)
+
+#: True while branch 0, its trigger or the sandbox trigger runs (task 4842).
+_IN_BRANCH_ZERO: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "branch_zero_tripwire_in_branch_zero", default=False)
 
 #: The classes this module makes, so a wrapped request is never wrapped twice.
 _WRAPPER_CLASSES: set[type] = set()
@@ -166,8 +179,10 @@ MONITOR = _Monitor()
 
 
 def _headers(real: Any, log: list[str]) -> Any:
-    def _check(name: Any) -> None:
+    def _check(name: Any, run: bool = False) -> None:
         allowed = ALLOWED_HEADERS | SANDBOX_HEADERS if _IN_SANDBOX.get() else ALLOWED_HEADERS
+        if run and not _IN_BRANCH_ZERO.get() and not _IN_SANDBOX.get():
+            allowed = allowed | RUN_HEADERS  # task 4842: branch 1a, by getlist
         if type(name) is not str or name.lower() not in allowed:
             _violate(f"the header {name!r} (type {type(name).__name__})")
         log.append(name.lower())
@@ -180,7 +195,7 @@ def _headers(real: Any, log: list[str]) -> Any:
             return real.get(key, default)
 
         def getlist(self, key: Any) -> list[str]:
-            _check(key)
+            _check(key, run=True)
             return real.getlist(key)
 
         def __getitem__(self, key: Any) -> Any:
@@ -355,13 +370,25 @@ def arm(monkeypatch: Any, deps: Any, agent_user: Any = None) -> Armed:
     sandbox_user = deps._sandbox_user
 
     def _trigger(request: Any) -> bool:
-        return is_agent(armed.wrap(request))
+        token = _IN_BRANCH_ZERO.set(True)
+        try:
+            return is_agent(armed.wrap(request))
+        finally:
+            _IN_BRANCH_ZERO.reset(token)
 
     async def _branch_zero(request: Any) -> Any:
-        return await user(armed.wrap(request))
+        token = _IN_BRANCH_ZERO.set(True)
+        try:
+            return await user(armed.wrap(request))
+        finally:
+            _IN_BRANCH_ZERO.reset(token)
 
     def _sandbox_trigger(request: Any) -> bool:
-        return is_sandbox(armed.wrap(request))
+        token = _IN_BRANCH_ZERO.set(True)
+        try:
+            return is_sandbox(armed.wrap(request))
+        finally:
+            _IN_BRANCH_ZERO.reset(token)
 
     async def _sandbox_branch(request: Any) -> Any:
         token = _IN_SANDBOX.set(True)

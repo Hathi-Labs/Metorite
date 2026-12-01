@@ -1624,9 +1624,12 @@ def _with_run_agent(user: UserContext, values: list[str] | None) -> UserContext:
     exactly, with no change of case. Any other input leaves *user* unchanged.
     The header names the agent that acts and grants nothing.
 
-    The value comes in as a ``Header`` parameter of ``get_current_user``, not
-    from ``request``: the branch-0 scan refuses a new read of ``request`` there
-    (``test_tenant_request_binding.py``).
+    Branch 1a reads *values* from the request with ``request.headers.getlist``.
+    It is not a ``Header`` parameter of ``get_current_user``: FastAPI analyses
+    each such parameter again in every route's dependency tree, and that made
+    each build of an app slower (task 4842). The branch-0 scan of
+    ``test_tenant_request_binding.py`` allows this one read, by the named
+    constant, only in a branch that the internal bearer opened.
     """
     agent = run_agent_name(values[0]) if values and len(values) == 1 else ""
     if values and not agent:
@@ -1641,7 +1644,6 @@ async def get_current_user(
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     request: Request = None,  # type: ignore[assignment]
-    x_run_agent: Annotated[list[str] | None, Header(alias=RUN_AGENT_HEADER, include_in_schema=False)] = None,
 ) -> UserContext:
     """Resolve identity from SSO-injected headers or an internal Bearer token.
 
@@ -1712,13 +1714,16 @@ async def get_current_user(
             email = None
         _bind_session_member(email or x_user_email)
         # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
-        # this branch reads it, because only here did the bearer check.
+        # this branch reads it, because only here did the bearer check. It is
+        # a read of the request, not a parameter (task 4842).
+        run_agents = (request.headers.getlist(RUN_AGENT_HEADER)
+                      if request is not None else None)
         return _with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        ), x_run_agent)
+        ), run_agents)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode
