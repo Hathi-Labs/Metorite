@@ -2333,7 +2333,7 @@ Each wave ships dark and needs an admin to turn on each surface or channel.
 
 ## 21. Built-in skills (SKL)
 
-> **Status:** 📝 **PROPOSED (task 4730, SKL-0, owner ask 2026-12-01).** A plan only. Nothing is built, and no row has a task yet.
+> **Status:** 📝 **PROPOSED (task 4730, SKL-0, owner ask 2026-12-01).** A plan only. Nothing is built. Each row has a Backlog task, 4750 to 4770.
 
 **The question.** Which built-in Studio skills does the AI chat need for business and engineering work? This section answers it. It lists what we read, ranks a plan of skills, and names the gates.
 
