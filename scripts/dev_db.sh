@@ -82,6 +82,15 @@ fi
 EXPORT_ONLY=""
 [ "${1:-}" = "--export" ] && EXPORT_ONLY=1
 
+# LANE-LIFE-2 (task 4630): a slot set has a lease. Each start or --export
+# touches it, and lane_release.sh keeps a set whose lease is younger than 60
+# minutes. So a set shared between the runs of two lanes does not go between
+# them. The default set has no lease, because the release never removes it.
+if [ -n "$SLOT" ]; then
+    LEASE_DIR="${METORITE_SCRATCH_LEASE_DIR:-$HOME/.cache/metorite}"
+    mkdir -p "$LEASE_DIR" 2>/dev/null && touch "$LEASE_DIR/scratch-s$SLOT.lease" 2>/dev/null || true
+fi
+
 # The git top level of the CALLER (its cwd), not of this script. Empty
 # outside a git tree, and then no label.
 STARTER="$(git rev-parse --show-toplevel 2>/dev/null || true)"

@@ -89,6 +89,8 @@ class Box:
         self.environs: dict[int, dict[str, str]] = {}
         self.runs: list[dict] | None = []
         self.busy: set[str] = set()
+        self.self_pid = 1
+        self.docker_filter_fail = False
 
     def state(self, lane: str, state: str, session: str = "-") -> None:
         row = "\t".join([lane, state, "-", "-", "2026-12-01T00:00:00Z", session, "-", "-", "test"])
@@ -118,6 +120,8 @@ class Box:
             return 0, json.dumps(self.prs.get(branch, []))
         if argv[0] == "docker":
             if argv[1:3] == ["ps", "-a"] and "--filter" in argv:
+                if self.docker_filter_fail:
+                    return 1, ""
                 path = argv[argv.index("--filter") + 1].split("=", 2)[2]
                 return 0, self.dev_up_names.get(path, "")
             if argv[1:3] == ["ps", "-a"]:
@@ -134,11 +138,11 @@ class Box:
             wt_root=self.wt_root, mode=mode, machine="box", runner=self.runner,
             agents=lambda: self.agents, open_runs=lambda: self.runs,
             releaser=lambda rid, h: self.released.append((rid, h)) or True,
-            procs=lambda: self.procs, uid=UID, self_pid=1, start_of=self.starts.get,
+            procs=lambda: self.procs, uid=UID, self_pid=self.self_pid, start_of=self.starts.get,
             cwd_of=self.cwds.get, environ_of=lambda pid: self.environs.get(pid, {}),
             stop=lambda pid, start, log=print: self.signals.append((pid, start)) or "term",
             busy_paths=lambda: self.busy, merged_heads=lambda b: self.merged.get(b, set()),
-            out=lambda s: None,
+            out=lambda s: None, lease_dir=self.tmp / "lease",
         )
         args.update(kw)
         return lr.Release(**args)
@@ -416,6 +420,8 @@ def _self_box(box: Box, status: str = "busy") -> None:
     """The caller is session `me` (pid 100) of the lane. Its transcript is fresh."""
     box.agents = [{"name": LANE, "sessionId": "me", "id": "m1", "pid": 100, "status": status}]
     box.proc(100, 1, CLAUDE, cwd="/home/dev/Metorite")
+    box.proc(155, 100, "python3 lane_release.py lane-a", cwd="/home/dev/Metorite")
+    box.self_pid = 155
     (box.projects / "p").mkdir(exist_ok=True)
     (box.projects / "p" / "me.jsonl").write_text("{}\n", encoding="utf-8")  # written now: rule 2 would bind
 
@@ -459,14 +465,146 @@ def test_a_self_release_keeps_the_callers_chain_and_its_cwd_worktree(box):
     box.proc(150, 100, "bash -c 'lane_release.sh lane-a'", cwd=str(gone))  # the caller's shell
     box.proc(160, 150, "python3 lane_release.py lane-a", cwd=str(gone))  # the release itself
     box.proc(170, 100, "bash -c 'npm run dev'", cwd=str(here))  # in the caller's cwd worktree
-    box.proc(180, 100, "bash -c 'uvicorn app'", cwd=str(gone))  # a left process of the lane
+    box.proc(180, 100, "node mcp-server.js", cwd=str(gone))  # a child of the caller's session
+    box.proc(185, 1, "bash -c 'uvicorn app'", cwd=str(gone))  # a left orphan of the lane
     box.dev_up_names[str(here)] = "metorite-dev-here-pg"
     rc = box.release(self_session="me", self_pid=160, cwd=str(here / "sub")).run()
     assert rc == lr.EXIT_SOME_STAY
     assert here.is_dir() and box.mark("dev_up") == []
-    assert box.signals == [(180, 1800)]  # never 100, 150, 160 or 170
+    assert box.signals == [(185, 1850)]  # never 100, 150, 160, 170 or 180
     refused = _log(box)[-1][-1]
     assert f"{here}: it holds the cwd of the caller (a self-release)" in refused
+    assert "pid 180: a process of the caller's session" in refused
+    assert gone.is_dir()  # a refused process keeps its worktree
+
+
+def test_a_self_release_keeps_the_worktree_of_the_sessions_cwd(box):
+    w = box.tree("sessiontree")
+    _self_box(box)
+    box.cwds[100] = str(w)  # the session started in W, and the release runs elsewhere
+    box.proc(190, 1, "bash -c 'sleep 9'", cwd=str(w))
+    box.dev_up_names[str(w)] = "metorite-dev-w-pg"
+    assert box.release(self_session="me", cwd="/tmp").run() == lr.EXIT_SOME_STAY
+    assert w.is_dir() and box.mark("dev_up") == [] and box.signals == []
+    box.cwds[100] = "/home/dev/Metorite"
+    box.agents[0]["cwd"] = str(w)  # the recorded cwd of the session counts too
+    assert box.release(self_session="me", cwd="/tmp").run() == lr.EXIT_SOME_STAY
+    assert w.is_dir() and box.signals == []
+
+
+def test_a_matching_id_gives_no_exemption_when_the_caller_is_not_a_descendant(box):
+    path = box.tree("nodesc")
+    _self_box(box)
+    box.self_pid = 1  # the release does not run under session 100
+    assert box.release(self_session="me").run() == lr.EXIT_WORKING
+    box.self_pid = 155
+    del box.agents[0]["pid"]  # a row with no pid
+    assert box.release(self_session="me").run() == lr.EXIT_WORKING
+    assert path.is_dir()
+
+
+# -- the fix round ----------------------------------------------------------------
+
+
+def test_a_busy_fork_whose_header_names_the_lane_exits_4(box):
+    path = box.tree("fork")
+    box.agents = [{"name": "auto-name-7", "sessionId": "fk", "pid": 400, "status": "busy"}]
+    (box.projects / "p").mkdir()
+    (box.projects / "p" / "fk.jsonl").write_text(json.dumps({"type": "agent-name", "agentName": LANE}) + "\n",
+                                                 encoding="utf-8")
+    assert box.release().run() == lr.EXIT_WORKING
+    assert path.is_dir()
+
+
+def test_an_open_pr_or_unmerged_tree_keeps_its_stack_sets_and_processes(box):
+    a = box.tree("waits")
+    b = box.tree("notmerged", merged=False)
+    box.prs["waits"] = [{"number": 5, "state": "OPEN", "author": {"login": "bot"}}]
+    for t in (a, b):
+        box.dev_up_names[str(t)] = "metorite-dev-x-pg"
+    box.docker_ps = f"metorite-scratch-console-s6\t{a}\trunning\nmetorite-scratch-console-s8\t{b}\trunning"
+    box.proc(700, 1, "bash -c 'sleep 9'", cwd=str(a))
+    box.proc(710, 1, "bash -c 'sleep 9'", cwd=str(b))
+    assert box.release().run() == lr.EXIT_SOME_STAY
+    assert box.mark("dev_up") == [] and box.mark("dev_db") == [] and box.signals == []
+    assert a.is_dir() and b.is_dir()
+
+
+def test_a_refused_stack_keeps_its_worktree(box):
+    path = box.tree("stackfail")
+    box.docker_filter_fail = True
+    assert box.release().run() == lr.EXIT_SOME_STAY
+    assert path.is_dir()
+    assert not [c for c in box.calls if c[:1] == ["bash"] and "remove" in c]
+
+
+def test_a_hand_over_keeps_the_worktree_even_with_this_lanes_file(box):
+    t1 = box.tree("ho-mt-1234abcd")  # lane file names lane-a
+    t2 = box.tree("cwd-of-b")
+    t3 = box.tree("task-mt-5678abcd", lane=None)  # no file, mapped by task
+    box.runs = [
+        {"id": "r1", "task_id": "1234abcd", "agent_host": "box", "agent_label": "lane-b", "status": "in_progress"},
+        {"id": "r2", "task_id": "5678abcd", "agent_host": "box", "agent_label": LANE, "status": "in_progress"},
+        {"id": "r3", "task_id": "5678abcd", "agent_host": "box", "agent_label": "lane-c", "status": "awaiting"},
+    ]
+    box.agents = [{"name": "lane-b", "sessionId": "b", "pid": 300, "status": "idle"}]
+    box.proc(300, 1, CLAUDE, cwd=str(t2 / "src"))
+    assert box.release().run() == lr.EXIT_SOME_STAY
+    assert t1.is_dir() and t2.is_dir() and t3.is_dir()
+    refused = _log(box)[-1][-1]
+    assert f"{t1}: an open run of another lane maps to it" in refused
+    assert f"{t2}: session lane-b of another lane works in it" in refused
+    assert f"{t3}: an open run of another lane maps to it" in refused
+
+
+def test_no_read_of_the_runs_keeps_every_worktree(box):
+    path = box.tree("noruns")
+    box.runs = None
+    assert box.release().run() == lr.EXIT_SOME_STAY
+    assert path.is_dir()
+
+
+def test_a_young_lease_keeps_a_set(box):
+    young, old_tree = box.tree("leased"), box.tree("oldlease")
+    box.docker_ps = f"metorite-scratch-console-s3\t{young}\trunning\nmetorite-scratch-console-s4\t{old_tree}\trunning"
+    (box.tmp / "lease").mkdir()
+    for slot, age in ((3, 60), (4, 2 * 3600)):
+        f = box.tmp / "lease" / f"scratch-s{slot}.lease"
+        f.write_text("", encoding="utf-8")
+        os.utime(f, (time.time() - age, time.time() - age))
+    box.release().run()
+    assert box.mark("dev_db") == ["slot=4 --down"]
+    assert "set s3: its lease is 1 min old" in _log(box)[-1][-1]
+
+
+def test_a_set_started_by_a_refused_worktree_of_the_lane_stays(box):
+    path = box.tree("dirtyset")
+    (path / "x.txt").write_text("x", encoding="utf-8")
+    old = time.time() - 7200
+    os.utime(path / "x.txt", (old, old))
+    box.docker_ps = f"metorite-scratch-console-s9\t{path}\trunning"
+    box.release().run()
+    assert box.mark("dev_db") == []
+
+
+def test_a_pid_already_gone_is_not_counted_as_freed(box):
+    path = box.tree("gonepid")
+    box.proc(800, 1, "bash -c 'sleep 9'", cwd=str(path))
+    rel = box.release(stop=lambda pid, start, log=print: "gone")
+    assert rel.run() == lr.EXIT_FREED
+    assert _log(box)[-1][6] == "-"
+
+
+def test_dry_mode_through_main_creates_no_lanes_folder_and_no_lock(box, tmp_path):
+    path = box.tree("drymain")
+    lanes = tmp_path / "no-lanes-here"
+    kw = {k: v for k, v in box.release().__dict__.items() if k not in ("freed", "refused", "mode", "lane")}
+    kw["lanes_dir"] = lanes
+    (box.lanes / "state.tsv").rename(tmp_path / "state.tsv")
+    assert lr.main([LANE, "--dry-run"], env={"KEEPER_LIFE_MODE": "on", "HOME": str(tmp_path)}, **kw) == lr.EXIT_UNREAD
+    assert lr.main([LANE], env={"HOME": str(tmp_path)}, **kw) == lr.EXIT_UNREAD
+    assert not lanes.exists()
+    assert path.is_dir()
 
 
 def test_the_script_runs_the_module():

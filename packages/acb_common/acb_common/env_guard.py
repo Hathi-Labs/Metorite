@@ -565,6 +565,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",
+    # LANE-LIFE-2: the folder of the slot leases of dev_db.sh.
+    "METORITE_SCRATCH_LEASE_DIR",
     # CIV-LIVE (task 4060): the stop log that the weekly review reads, and a
     # fixed time for its test (delivery_review.sh). A tenant must never save these.
     "LANE_STOPS", "LANE_STOPS_NOW",

@@ -56,7 +56,7 @@ for _p in (str(HERE), str(HERE.parent)):
 import idle_work  # noqa: E402 - the path above first
 import landing_sweeper  # noqa: E402
 import reaper  # noqa: E402
-from lane_keeper import read_states  # noqa: E402
+from lane_keeper import busy_lanes, read_states  # noqa: E402
 
 EXIT_FREED, EXIT_SOME_STAY, EXIT_USAGE, EXIT_UNREAD, EXIT_WORKING = 0, 1, 2, 3, 4
 LANE_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -67,6 +67,8 @@ SET_DB = {"console": ("cc", "cc_platform"), "tenant": ("acb", "acb_tenant")}
 CLIENTS_SQL = ("SELECT count(*) FROM pg_stat_activity "
                "WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")
 LOCK_WAIT_S = 60.0
+#: dev_db.sh touches a lease file of a slot set at each start. A younger lease keeps the set.
+LEASE_S = 3600.0
 RUN_STATUSES = ("in_progress", "awaiting", "created")
 HANDOFF_LEFT = "The work of this run may not be finished. Its branch and its task comments hold what was done."
 HANDOFF_NEXT = "Claim the task again, read its comments and its branch, and go on from there."
@@ -136,7 +138,11 @@ class Release:
     stop: Callable[..., str] = reaper.stop_process
     busy_paths: Callable[[], set[str]] = lambda: set()
     merged_heads: Callable[[str], set[str]] | None = None
+    #: The folder of the slot leases of dev_db.sh (METORITE_SCRATCH_LEASE_DIR).
+    lease_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "metorite")
     out: Callable[[str], None] = print
+    #: The pid of the caller's session in a self-release, else None.
+    me_pid: int | None = None
 
     freed: dict[str, list[str]] = field(default_factory=lambda: {
         "worktrees": [], "stacks": [], "sets": [], "pids": [], "runs": []})
@@ -199,21 +205,28 @@ class Release:
                     if len(f) == 9 and f[0] == self.lane), "-")
         return 0, (row[0], sid), agents, procs
 
-    def gate(self, state: tuple[str, str], sessions: list[dict]) -> tuple[int, dict | None]:
+    def gate(self, state: tuple[str, str], agents: list[dict], procs: list[reaper.Proc]) -> tuple[int, dict | None]:
         """Step 1: (EXIT_WORKING or 0, the session of the caller or None).
 
-        A self-release: when the caller's session id equals the id of a session
-        of the lane, that ONE session does not refuse the release. Each other busy
-        session does. A `working` state refuses unless its session is the caller's.
-        A caller id that names no session of the lane gives no exemption."""
+        A self-release: the caller's session id equals the id of a session of
+        the lane, AND the pid of that session is in the ancestor chain of the
+        release. Only then that ONE session does not refuse the release. A row
+        with no pid, or a pid outside the chain, gives no exemption. Each other
+        busy session refuses, by ``lane_keeper.busy_lanes`` (it also counts a
+        busy fork whose transcript header names the lane). A `working` state
+        refuses unless its session is the caller's."""
+        sessions = [a for a in agents if isinstance(a, dict) and str(a.get("name") or "") == self.lane]
+        chain = self.protected(procs)
         me = next((a for a in sessions if self.self_session
-                   and str(a.get("sessionId") or "") == self.self_session), None)
+                   and str(a.get("sessionId") or "") == self.self_session
+                   and isinstance(a.get("pid"), int) and a["pid"] in chain), None)
         if state[0] == "working" and (me is None or state[1] != self.self_session):
             self.say("state.tsv says working: nothing changed")
             return EXIT_WORKING, me
-        busy = [a for a in sessions if a is not me and (a.get("status") == "busy" or a.get("state") == "working")]
-        if busy:
-            self.say(f"session {busy[0].get('id') or busy[0].get('sessionId')} is busy: nothing changed")
+        rest = [a for a in agents if isinstance(a, dict) and a is not me]
+        working = [a for a in sessions if a is not me and a.get("state") == "working"]
+        if busy_lanes(rest, {self.lane}, self.projects) or working:
+            self.say("a session of the lane is busy: nothing changed")
             return EXIT_WORKING, me
         if me is not None:
             self.say(f"a self-release by session {self.self_session}")
@@ -225,14 +238,11 @@ class Release:
             return rc
         # Step 1. Never during a turn of the lane.
         sessions = [a for a in agents if isinstance(a, dict) and str(a.get("name") or "") == self.lane]
-        rc, me = self.gate(state, sessions)
+        rc, me = self.gate(state, agents, procs)
         if rc:
             return rc
-        live: set[int] = set()
-        for a in sessions:
-            pid = a.get("pid")
-            if isinstance(pid, int) and self.start_of(pid) is not None:
-                live.add(pid)
+        self.me_pid = me["pid"] if me is not None else None
+        live = {a["pid"] for a in sessions if isinstance(a.get("pid"), int) and self.start_of(a["pid"]) is not None}
 
         finder = idle_work.Finder(now=self.now, machine=self.machine, person=False, repo=self.repo,
                                   runner=self.runner, projects=self.projects, keep_file=self.keep_file,
@@ -254,54 +264,112 @@ class Release:
             self.say("cannot read git worktree list: nothing changed")
             return EXIT_UNREAD
         runs = self.open_runs()
-        mine = None if runs is None else [
-            r for r in runs
-            if _plain(r.get("agent_host")) == self.machine and _plain(r.get("agent_label")) == self.lane
-            and r.get("status") in RUN_STATUSES]
-        ours = self.lane_trees(trees, mine or [])
+        mine = None if runs is None else [r for r in runs if self.run_here(r) and _plain(r.get("agent_label")) == self.lane]
+        others = None if runs is None else [r for r in runs if self.run_here(r) and _plain(r.get("agent_label")) != self.lane]
+        ours = self.lane_trees(trees, mine, others, self.other_cwds(agents))
 
         protect = self.protected(procs)
-        if me is not None and isinstance(me.get("pid"), int):
-            protect |= self.protected(procs, me["pid"])
+        mine_cwds = {self.cwd}
+        if self.me_pid is not None:
+            protect |= self.protected(procs, self.me_pid) | self.descendants(procs, self.me_pid)
+            mine_cwds |= {c for c in (self.cwd_of(self.me_pid), str(me.get("cwd") or "")) if c}
         if self.premerge_runs(procs, [t["path"] for t in ours], live, protect):
             self.say("premerge.sh runs in a worktree of the lane: nothing changed")
             return EXIT_WORKING
 
-        # Step 2. The refusals of each worktree.
+        # Step 2. The refusals of each worktree. Steps 3 to 5 apply only to a
+        # worktree that step 6 would remove too: merged at its HEAD, no open PR.
+        free = self.free_trees(finder, ours, mine_cwds if me is not None else set())
+        paths = [t["path"] for t in free]
+
+        kept = self.stop_stacks(paths)  # step 3: a refused stack keeps its worktree
+        paths = [x for x in paths if x not in kept]
+        self.remove_sets(paths, procs, protect)  # step 4
+        kept |= self.stop_processes(paths, live, protect, recent)  # step 5
+        self.remove_trees([t for t in free if t["path"] not in kept])  # step 6
+        self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
+        return self.finish()  # step 8
+
+    def run_here(self, r: dict) -> bool:
+        return _plain(r.get("agent_host")) == self.machine and r.get("status") in RUN_STATUSES
+
+    def other_cwds(self, agents: list[dict]) -> list[tuple[str, str]]:
+        """(name, cwd) of each live session that is not of this lane."""
+        out = []
+        for a in agents:
+            if not isinstance(a, dict) or str(a.get("name") or "") == self.lane:
+                continue
+            pid = a.get("pid")
+            if not isinstance(pid, int) or self.start_of(pid) is None:
+                continue
+            name = str(a.get("name") or a.get("sessionId") or pid)
+            out += [(name, c) for c in {self.cwd_of(pid), str(a.get("cwd") or "")} if c]
+        return out
+
+    def descendants(self, procs: list[reaper.Proc], pid: int) -> set[int]:
+        kids: dict[int, list[reaper.Proc]] = {}
+        for x in procs:
+            kids.setdefault(x.ppid, []).append(x)
+        return {d.pid for d in reaper._descendants(pid, kids, cap=100_000)}
+
+    def free_trees(self, finder: idle_work.Finder, ours: list[dict], mine_cwds: set[str]) -> list[dict]:
         sweeper = landing_sweeper.Sweeper({"LANDING_SWEEPER_LANES": str(self.lanes_dir),
                                            "LANDING_SWEEPER_MCP_DISABLE": "1"})
         free: list[dict] = []
         for t in ours:
             why = self.tree_refusal(finder, sweeper, t)
-            if not why and me is not None and _inside(t["path"], self.cwd):
+            if not why and any(_inside(t["path"], c) for c in mine_cwds):
                 why = "it holds the cwd of the caller (a self-release)"
+            if not why:
+                why = self.not_removable(t)
             if why:
                 self.refuse(t["path"], why)
             else:
                 free.append(t)
-        paths = [t["path"] for t in free]
+        return free
 
-        self.stop_stacks(paths)  # step 3
-        self.remove_sets(paths, procs, protect)  # step 4
-        self.stop_processes(paths, live, protect, recent)  # step 5
-        self.remove_trees(free)  # step 6
-        self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
-        return self.finish()  # step 8
+    def not_removable(self, t: dict) -> str:
+        """Why step 6 would keep this worktree (an open PR, or not merged at its HEAD), or ""."""
+        if t.get("open_prs"):
+            return f"open PR {t['open_prs'][0]}: CI or a review still needs it"
+        branch = t.get("branch") or ""
+        rc, head = self.git("rev-parse", "HEAD", cwd=Path(t["path"]))
+        heads = (self.merged_heads or (lambda b: reaper.merged_heads_of(b, self.repo)))(branch) if branch else set()
+        t["head"], t["heads"] = (head.strip() if rc == 0 else ""), heads
+        if not t["head"] or t["head"] not in heads:
+            return "its PR is not merged at its HEAD"
+        return ""
 
-    def lane_trees(self, trees: list[dict], mine: list[dict]) -> list[dict]:
+    def lane_trees(self, trees: list[dict], mine: list[dict] | None, others: list[dict] | None,
+                   other_cwds: list[tuple[str, str]]) -> list[dict]:
         """The worktrees of the lane (§3.11.2): its metorite-lane file names the
-        lane, or an open run of the lane maps to it and no file names another lane."""
-        by_run = {t["path"] for t in idle_work.trees_of_runs(trees, mine)}
+        lane, or an open run of the lane maps to it and no file names another lane.
+
+        The file does not follow a hand-over. So a worktree stays when an open
+        run of ANOTHER lane maps to it, or when a live session of another lane
+        has its cwd in it. With no read of the runs, no worktree goes."""
+        by_run = {t["path"] for t in idle_work.trees_of_runs(trees, mine or [])}
+        by_other = {t["path"] for t in idle_work.trees_of_runs(trees, others or [])}
         ours: list[dict] = []
         for t in trees:
             if t.get("primary"):
                 continue
-            owner = self.lane_file(t["path"])
+            path = t["path"]
+            owner = self.lane_file(path)
             if owner and owner != self.lane:
-                if t["path"] in by_run:
-                    self.refuse(t["path"], f"its metorite-lane file names {owner}")
+                if path in by_run:
+                    self.refuse(path, f"its metorite-lane file names {owner}")
                 continue
-            if owner or t["path"] in by_run:
+            if not (owner or path in by_run):
+                continue
+            if mine is None or others is None:
+                self.refuse(path, "the runs cannot be read, so a hand-over cannot be ruled out")
+            elif path in by_other:
+                self.refuse(path, "an open run of another lane maps to it (a hand-over)")
+            elif any(_inside(path, c) for _, c in other_cwds):
+                name = next(n for n, c in other_cwds if _inside(path, c))
+                self.refuse(path, f"session {name} of another lane works in it")
+            else:
                 ours.append(t)
         return ours
 
@@ -386,12 +454,15 @@ class Release:
 
     # -- step 3: dev stacks --------------------------------------------------
 
-    def stop_stacks(self, paths: list[str]) -> None:
+    def stop_stacks(self, paths: list[str]) -> set[str]:
+        """Step 3. Returns the worktrees whose stack stays: they keep all their resources."""
+        kept: set[str] = set()
         for path in paths:
             rc, out = self.runner(["docker", "ps", "-a", "--filter", f"label=metorite.dev_up={path}",
                                    "--format", "{{.Names}}"], None, timeout=60)
             if rc != 0:
                 self.refuse(f"stack of {path}", "docker ps failed")
+                kept.add(path)
                 continue
             names = [n for n in out.split() if n.startswith(reaper.STACK_PREFIX)]
             if not names:
@@ -399,6 +470,7 @@ class Release:
             script = Path(path) / "scripts" / "dev_up.sh"
             if not script.is_file():
                 self.refuse(f"stack of {path}", "the worktree has no scripts/dev_up.sh")
+                kept.add(path)
                 continue
             if not self.act(f"stop the dev stack of {path}: {' '.join(names)}"):
                 continue
@@ -407,6 +479,8 @@ class Release:
                 self.freed["stacks"].append(path)
             else:
                 self.refuse(f"stack of {path}", "dev_up.sh --down failed")
+                kept.add(path)
+        return kept
 
     # -- step 4: scratch sets ------------------------------------------------
 
@@ -437,6 +511,10 @@ class Release:
             if not all(any(_inside(p, s) for p in paths) for s in starters):
                 self.refuse(f"set s{slot}", "another worktree started a part of it")
                 continue
+            lease = self.lease_age(slot)
+            if lease is not None and lease < LEASE_S:
+                self.refuse(f"set s{slot}", f"its lease is {lease / 60:.0f} min old (dev_db.sh ran)")
+                continue
             users = self.set_users(slot, members, procs, protect)
             if users:
                 self.refuse(f"set s{slot}", f"it has a user: {users}")
@@ -449,6 +527,12 @@ class Release:
                 self.freed["sets"].append(f"s{slot}")
             else:
                 self.refuse(f"set s{slot}", "dev_db.sh --down failed")
+
+    def lease_age(self, slot: int) -> float | None:
+        try:
+            return self.now - (self.lease_dir / f"scratch-s{slot}.lease").stat().st_mtime
+        except OSError:
+            return None
 
     def set_users(self, slot: int, members: list[tuple[str, str, str, bool]],
                   procs: list[reaper.Proc], protect: set[int]) -> str:
@@ -482,16 +566,25 @@ class Release:
 
     # -- step 5: left processes ----------------------------------------------
 
-    def stop_processes(self, paths: list[str], live: set[int], protect: set[int], recent: bool) -> None:
+    def stop_processes(self, paths: list[str], live: set[int], protect: set[int], recent: bool) -> set[str]:
+        """Step 5. Returns the worktrees that keep a refused process."""
+        kept: set[str] = set()
         if not paths:
-            return
+            return kept
         procs = self.procs() or []
         plan = []
         for p in procs:
-            if p.uid != self.uid or p.pid in protect:
+            if p.uid != self.uid:
                 continue
             cwd = self.cwd_of(p.pid) or ""
             if not any(_inside(path, cwd) for path in paths):
+                continue
+            if p.pid in protect:
+                # The release, its chain, or the caller's session: it stays, and so does its worktree.
+                mine = self.me_pid is not None and self.me_pid in self.protected(procs, p.pid)
+                self.refuse(f"pid {p.pid}", "a process of the caller's session (a self-release)" if mine
+                            else "the release itself, or an ancestor of it")
+                kept |= {x for x in paths if _inside(x, cwd)}
                 continue
             start = self.start_of(p.pid)
             if start is None:
@@ -503,6 +596,7 @@ class Release:
                 plan.append((p.pid, start, reaper.command_label(p.cmd)))
             else:
                 self.refuse(f"pid {p.pid}", why)
+                kept |= {x for x in paths if _inside(x, cwd)}
         for pid, start, label in plan:
             ok, why = self.recheck(pid, start, live, paths, protect, None)
             if not ok:
@@ -510,12 +604,15 @@ class Release:
                 continue
             if not self.act(f"stop pid {pid} ({why}): {label}"):
                 continue
-            self.stop(pid, start, log=self.say)
-            self.freed["pids"].append(str(pid))
+            if self.stop(pid, start, log=self.say) != "gone":
+                self.freed["pids"].append(str(pid))
+        return kept
 
     def recheck(self, pid: int, start: int, live: set[int], paths: list[str], protect: set[int],
                 procs: list[reaper.Proc] | None) -> tuple[bool, str]:
         rows = procs if procs is not None else (self.procs() or [])
+        if self.me_pid is not None and self.me_pid in self.protected(rows, pid):
+            return False, "a process of the caller's session (a self-release)"
         return reaper.recheck_lane_process(pid, start, live, paths, procs=rows, protect=protect, uid=self.uid,
                                            start_of=self.start_of, cwd_of=self.cwd_of,
                                            environ_of=self.environ_of)
@@ -531,11 +628,10 @@ class Release:
             if t.get("open_prs"):
                 self.refuse(path, f"open PR {t['open_prs'][0]}: CI or a review still needs it")
                 continue
-            rc, head = self.git("rev-parse", "HEAD", cwd=Path(path))
-            heads = (self.merged_heads or (lambda b: reaper.merged_heads_of(b, self.repo)))(branch) if branch else set()
-            env = reaper.Env(now=self.now, busy_paths=busy, merged_heads={branch: heads},
-                             worktrees=[reaper.Worktree(Path(path), branch, head.strip() if rc == 0 else "",
-                                                        False, None, 0.0)])
+            if "head" not in t and self.not_removable(t):
+                continue
+            env = reaper.Env(now=self.now, busy_paths=busy, merged_heads={branch: t["heads"]},
+                             worktrees=[reaper.Worktree(Path(path), branch, t["head"], False, None, 0.0)])
             if not [a for a in reaper.plan(env) if a["act"] == "remove-worktree"]:
                 busy_here = any(_inside(path, b) for b in busy)
                 self.refuse(path, "a process works in it" if busy_here else "its PR is not merged at its HEAD")
@@ -604,7 +700,7 @@ def lane_lock(lanes_dir: Path, lane: str, wait_s: float = LOCK_WAIT_S):
     """Hold ``~/lanes/release-<lane>.lock``. Yields False when another release holds it."""
     import fcntl  # Linux only, as the release is
 
-    lanes_dir.mkdir(parents=True, exist_ok=True)
+    lanes_dir.mkdir(parents=True, exist_ok=True)  # mode on only: dry takes no lock
     with (lanes_dir / f"release-{lane}.lock").open("a", encoding="utf-8") as fh:
         deadline = time.monotonic() + wait_s
         while True:
@@ -667,8 +763,11 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, **
         "self_session": (env.get("CLAUDE_CODE_SESSION_ID") or "").strip(),
     }
     kw.update(fakes)
+    kw.setdefault("lease_dir", Path(env.get("METORITE_SCRATCH_LEASE_DIR") or home / ".cache" / "metorite"))
     rel = Release(**kw)
-    with lane_lock(rel.lanes_dir, rel.lane) as got:
+    # Dry writes no file: no ~/lanes folder and no lock file.
+    lock = lane_lock(rel.lanes_dir, rel.lane) if rel.mode == "on" else contextlib.nullcontext(True)
+    with lock as got:
         if not got:
             rel.say("another release of this lane holds the lock: nothing changed")
             return EXIT_WORKING

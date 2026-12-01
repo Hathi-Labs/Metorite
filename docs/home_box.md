@@ -550,8 +550,9 @@ PROPOSED.** LANE-LIFE-2 (task 4630) adds `lane_release.sh`, the
 `metorite-lane` file of `worktree.sh new`, the `scratch_starter` label of
 `dev_db.sh` and `recheck_lane_process` of `reaper.py`. The release acts
 only when `KEEPER_LIFE_MODE` is `on`, and that flip is an `enforcement-flip`
-(§3.11.9). An unset mode runs `dry`, and `off` refuses with exit 2. The owner
-asked for this design on 2026-11-30. A lane that ends its work gives back its resources, so
+(§3.11.9). An unset mode runs `dry`, and `off` refuses with exit 2.
+
+The owner asked for this design on 2026-11-30. A lane that ends its work gives back its resources, so
 other work can use them or start on the same lane. A lane that is stuck
 or waits starts again, so its work merges. No lane stays stuck.
 
@@ -663,7 +664,12 @@ so two runs for one lane never overlap. It does these steps in order:
    - An id that names no session of the lane gives no exemption.
 2. List the worktrees of the lane (§3.11.2). Check each one against the
    refusals below. A refused worktree stays, with all its resources.
+   Steps 3 to 5 apply only to a worktree that step 6 also removes. That
+   worktree is merged at its HEAD and has no open PR. So a preview stack stays while a lane waits.
 3. Stop the dev stack: `bash scripts/dev_up.sh --down` in the worktree.
+   `stop_one` of `dev_up.sh` signals a pid or a port listener only when its
+   cwd is in that worktree. Else it writes "not ours, left". A refused stack
+   keeps its worktree.
 4. Remove a slot set only when it has no user. The command is
    `METORITE_SCRATCH_SLOT=<n> bash scripts/dev_db.sh --down`.
    - A live process with `METORITE_SCRATCH_SLOT=<n>` or a port of the set in
@@ -671,6 +677,9 @@ so two runs for one lane never overlap. It does these steps in order:
    - A client in `pg_stat_activity` of either container is a user.
    - Only a set whose `scratch_starter` label is a worktree of this lane can
      go. The default set never goes.
+   - Each start of a slot set touches `~/.cache/metorite/scratch-s<n>.lease`
+     (`METORITE_SCRATCH_LEASE_DIR`). A set with a lease younger than 60
+     minutes stays.
    - When a worktree needs the set again, it runs `dev_db.sh`, and the set
      comes back.
 5. Stop the left processes of the lane with `reaper.stop_process`. It
@@ -699,9 +708,9 @@ so two runs for one lane never overlap. It does these steps in order:
 |---|---|
 | 0 | The script freed all items |
 | 1 | Some items stay, and the log names each one with its reason |
-| 2 | A usage error |
-| 3 | The script cannot read `state.tsv`, `claude agents` or `/proc`. It changed nothing |
-| 4 | The lane is `working`, or a session of the lane is `busy`. It changed nothing |
+| 2 | A usage error, or `KEEPER_LIFE_MODE` is `off` |
+| 3 | The script cannot read `state.tsv`, `claude agents`, `/proc` or `git worktree list`. It changed nothing |
+| 4 | The lane is `working`, or a session of the lane is `busy`. Or `premerge.sh` runs in a worktree of the lane. Or another release holds the lock for 60 seconds (mode `on` only). It changed nothing |
 
 **The refusals.** Each one is a hard rule, and each one has a test.
 
@@ -709,6 +718,9 @@ so two runs for one lane never overlap. It does these steps in order:
   remote holds. `worktree.sh remove` refuses the first one too.
 - A worktree whose `metorite-lane` file names another lane, or a worktree
   that no file and no run maps to this lane.
+- A worktree that an open run of another lane maps to, or that holds the cwd
+  of a live session of another lane. The file does not follow a hand-over.
+  When the script cannot read the runs, each worktree stays.
 - A worktree of a person: a branch that matches `PERSON_HEAD_RE` of
   `idle_work.py` (`ishaan-`, `auto-revert/`), or a PR by `ishaanpilar`.
 - A worktree with a file change in the last hour (IDLE-0 rule 2).

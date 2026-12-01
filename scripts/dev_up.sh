@@ -563,22 +563,48 @@ launch() {
   printf '%s %s\n' "$pid" "$winpid" > "$STATE_DIR/$name.pid"
 }
 
+# ours_pid <pid>: true when the cwd of <pid> is inside this worktree ($REPO).
+# LANE-LIFE-2 (task 4630): a pid file can be stale, and the pid can now name a
+# process of another worktree. A port can have a listener of another tree too.
+# lane_release.sh runs --down with no person watching, so a pid or a listener
+# whose cwd is elsewhere, or cannot be read, is "not ours" and stays. Windows
+# has no /proc cwd, so the check passes there, as before.
+ours_pid() {
+  local cwd
+  [ "$WIN" = 1 ] && return 0
+  cwd="$(readlink "${DEV_UP_PROC:-/proc}/$1/cwd" 2>/dev/null)" || return 1
+  local root
+  for root in "$REPO" "$(cd "$REPO" 2>/dev/null && pwd -P)"; do
+    [ -n "$root" ] || continue
+    if [ "$cwd" = "$root" ] || [ "${cwd#"$root"/}" != "$cwd" ]; then return 0; fi
+  done
+  return 1
+}
+
 # stop_one <name> <port>: end the process tree, then whatever still listens on
 # the port. uvicorn --reload runs a parent and a worker, and a kill of the
-# wrapper does not always reach both, so the port is the final test.
+# wrapper does not always reach both, so the port is the final test. Each
+# signal goes only to a process of this worktree (ours_pid).
 stop_one() {
   local name="$1" port="$2" pid="" winpid="" lp i
   if [ -f "$STATE_DIR/$name.pid" ]; then
     read -r pid winpid < "$STATE_DIR/$name.pid" || true
     if [ "$WIN" = 1 ]; then
       [ -n "$winpid" ] && taskkill //F //T //PID "$winpid" >/dev/null 2>&1 || true
-    else
-      [ -n "$pid" ] && { kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; }
+    elif [ -n "$pid" ] && ours_pid "$pid"; then
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    elif [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      say "  $name: pid $pid is not ours, left"
     fi
   fi
   for i in 1 2 3 4 5 6 7 8 9 10; do
     lp="$(listener_pid "$port")"
     [ -z "$lp" ] && break
+    if ! ours_pid "$lp"; then
+      say "  $name: the listener $lp on port $port is not ours, left"
+      rm -f "$STATE_DIR/$name.pid"
+      return 0
+    fi
     if [ "$WIN" = 1 ]; then taskkill //F //T //PID "$lp" >/dev/null 2>&1 || true
     else kill -TERM "$lp" 2>/dev/null || true
     fi
