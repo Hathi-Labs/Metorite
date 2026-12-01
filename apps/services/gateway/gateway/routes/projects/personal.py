@@ -80,6 +80,7 @@ from gateway.routes.projects.core import (
     router,
     row_to_dict,
     run_reach,
+    run_visibility,
     status_order_sql,
     status_owner_id,
     task_visibility_clause,
@@ -2419,22 +2420,34 @@ async def my_led_projects(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        rows = await led_projects_for(db, email)
+        # H-444 gap 4: a dispatched run sees only the projects and the rows
+        # of its own reach.
+        rows = await led_projects_for(db, email, vis=await run_visibility(db, user))
     return {"rows": rows, "total": len(rows)}
 
 
 async def led_projects_for(
-    db: Any, email: str, org: Any | None = None,
+    db: Any, email: str, org: Any | None = None, *,
+    vis: Visibility | None = None,
 ) -> list[dict[str, Any]]:
     """The route's body, on a session — so the live check (R8) can ask the
     question from another tenant's side by overriding ``org``, the way
-    ``live_ws39_s6a.py`` overrides ``vis_org``."""
+    ``live_ws39_s6a.py`` overrides ``vis_org``.
+
+    *vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
+    dispatched run, each project and each task row must be in the run's
+    reach. ``None`` changes nothing."""
     who = (email or "").strip().lower()
     org = org if org is not None else await resolve_organization_id(db, who)
     # A member the directory does not know has no tenant. Bound through as
     # NULL, the way `my_tasks_binds` binds it: `= CAST(NULL AS uuid)` matches
     # nothing and the answer is an empty list, not a 500 on `CAST('None')`.
     org_bind = str(org) if org is not None else None
+    reach_project, reach_task, reach_binds = "", "", {}
+    if vis is not None:
+        reach_project = f"   AND {vis.project_clause('id')} "
+        reach_task = f" AND {task_visibility_clause(vis)}"
+        reach_binds = {**vis.params, "vis_org": org_bind}
     rows = (await db.execute(
         text(
             "SELECT * FROM pm_projects "
@@ -2442,9 +2455,10 @@ async def led_projects_for(
             "   AND lower(lead) = :who "
             "   AND personal_owner IS NULL "
             "   AND archived_at IS NULL "
+            + reach_project +
             " ORDER BY lower(name)"
         ),
-        {"vis_org": org_bind, "who": who},
+        {**reach_binds, "vis_org": org_bind, "who": who},
     )).fetchall()
     if not rows:
         return []
@@ -2458,10 +2472,12 @@ async def led_projects_for(
     # My own open work on those projects, in the inbox's shape. One query
     # over the one fragment, narrowed to the led ids so Postgres does the
     # narrowing rather than the loop below.
-    sql = _MY_TASKS_SQL + " AND t.project_id = ANY(CAST(:led_ids AS uuid[]))"
+    sql = (_MY_TASKS_SQL + " AND t.project_id = ANY(CAST(:led_ids AS uuid[]))"
+           + reach_task)
     mine: list[dict[str, Any]] = []
     params = {
         **await my_tasks_binds(db, who, archived=False, led_ids=list(led)),
+        **reach_binds,
         "vis_org": org_bind,
     }
     for task_row in (await db.execute(text(sql), params)).fetchall():
@@ -2811,7 +2827,10 @@ async def my_calendar(
         await attach_my_parents(db, params, items)
         # CE-4: the entries, in the same session. The flag is read first, so
         # with it off nothing else here runs.
-        if with_entries and events_enabled() and _may_read_entries(user):
+        # H-444 gap 4: a dispatched run reads no calendar entry. The entries
+        # are the member's own, and no entry is in the reach of a task.
+        if (with_entries and events_enabled() and _may_read_entries(user)
+                and not getattr(user, "run_agent", None)):
             entries = await read_my_entries(db, email, window["start"], window["end"])
 
     items.sort(key=calendar_key)
@@ -2832,7 +2851,8 @@ async def my_contexts(user: UserContext = Depends(get_current_user)) -> dict:
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        rows = await member_contexts(db, email)
+        # H-444 gap 4: a dispatched run counts only the rows of its reach.
+        rows = await member_contexts(db, email, reach=await run_reach(db, user))
         return {
             "rows": [
                 {"context": r.context, "total": int(r.total)} for r in rows
@@ -2841,12 +2861,17 @@ async def my_contexts(user: UserContext = Depends(get_current_user)) -> dict:
         }
 
 
-async def member_contexts(db: Any, email: str) -> list[Any]:
+async def member_contexts(
+    db: Any, email: str, reach: tuple[str, dict[str, Any]] = ("", {}),
+) -> list[Any]:
     """The contexts one member uses, from their overlay rows, with counts.
 
     Shared by `GET /projects/my/contexts` and the AI seam's pm arm
     (`routes/projects/item_lens.py`). One query, so the prompts and the
     picker agree about which contexts exist.
+
+    *reach* is ``core.run_reach`` of the caller (H-444 gap 4). It is empty
+    for anyone but a dispatched run.
     """
     return (await db.execute(
         text(
@@ -2855,9 +2880,10 @@ async def member_contexts(db: Any, email: str) -> list[Any]:
             "JOIN pm_tasks t ON t.id = p.task_id "
             "WHERE lower(p.member_email) = :who AND p.context IS NOT NULL "
             "  AND t.archived_at IS NULL "
-            "GROUP BY p.context ORDER BY count(*) DESC, p.context"
+            + (f"{reach[0]} " if reach[0] else "")
+            + "GROUP BY p.context ORDER BY count(*) DESC, p.context"
         ),
-        {"who": email},
+        {**reach[1], "who": email},
     )).fetchall()
 
 

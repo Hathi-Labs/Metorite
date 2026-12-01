@@ -170,7 +170,8 @@ def _task(p: Any, org: str, project: str, root: str, status: str, title: str,
 def world(promoted):  # noqa: F811
     """The members and the three trees of the module docstring."""
     p, org = promoted, promoted.org_b
-    _member(p, org, ASSIGNER, "gap4-assigner", ("feature:projects", "agents:run:*"))
+    _member(p, org, ASSIGNER, "gap4-assigner",
+            ("feature:projects", "feature:tasks", "agents:run:*"))
     _member(p, org, DENIED, "gap4-denied", ("feature:projects",))
     _member(p, org, ADMIN, "gap4-admin",
             ("feature:projects", "agents:run:*", "data:org:read"))
@@ -214,6 +215,22 @@ def world(promoted):  # noqa: F811
         qa=_task(p, org, pa, pa, s5, "Admin's personal sibling"),
     )
     t.all = {t.x, t.y, t.z, t.v, t.w, t.x2, t.q, t.h}
+    t.p1, t.r2 = p1, r2
+
+    # Fix round 1: the reads outside the seam. The assigner leads P1 (in the
+    # run's tree) and R2 (another tree). The overlay holds a context and one
+    # timed block on X (in reach) and on W (out of reach).
+    for project in (p1, r2):
+        _one(p, org, "UPDATE pm_projects SET lead = :e WHERE id = CAST(:p AS uuid) "
+             "RETURNING id", e=ASSIGNER, p=project)
+    for task, context in ((t.x, "@in-reach"), (t.w, "@other-tree")):
+        _one(p, org, "INSERT INTO pm_task_personal (task_id, member_email, "
+             "organization_id, context, scheduled_start, scheduled_end, "
+             "actual_start, actual_end) VALUES (CAST(:t AS uuid), :e, "
+             "CAST(:o AS uuid), :c, now() - interval '3 hours', "
+             "now() - interval '2 hours', now() - interval '3 hours', "
+             "now() - interval '1 hour') RETURNING task_id",
+             t=task, e=ASSIGNER, o=org, c=context)
     return t
 
 
@@ -497,3 +514,81 @@ def test_the_task_header_counts_only_with_the_bearer_and_a_valid_agent(
     wrong = {**_run(w.x), "Authorization": "Bearer not-the-token"}
     assert _reads(armed, wrong, w.all) == wide
     assert _listed(armed, wrong) == wide
+
+
+# ── Fix round 1: the reads outside the seam ─────────────────────────────────
+#
+# Each route below reads pm_tasks or pm_projects without `Visibility`. Each
+# test is red when the route does not AND the run's reach (R7).
+
+
+def test_assigned_to_me_of_a_run_holds_only_its_reach(armed, app_engine) -> None:  # noqa: F811
+    """``GET /projects/assigned-to-me``: the assigner gets each task assigned
+    to them. The run gets only those in its reach."""
+    w = armed.w
+
+    def ids(headers: Any) -> set[str]:
+        r = _get(armed, "/projects/assigned-to-me", headers, {"page_size": 100})
+        assert r.status_code == 200, r.text
+        return {str(row["id"]) for row in r.json()["rows"]} & w.all
+
+    assert ids(_member_headers()) == {w.x, w.y, w.v, w.w}
+    assert ids(_run(w.x)) == {w.x, w.y}
+    assert ids(_run(None)) == set()
+
+
+def test_my_led_of_a_run_holds_only_its_reach(armed, app_engine) -> None:  # noqa: F811
+    """``GET /projects/my/led``: the assigner leads P1 and R2. The run sees
+    P1 only, with its own tasks there."""
+    w = armed.w
+
+    def led(headers: Any) -> dict[str, set[str]]:
+        r = _get(armed, "/projects/my/led", headers)
+        assert r.status_code == 200, r.text
+        return {row["id"]: {t["id"] for t in row["my_tasks"]} for row in r.json()["rows"]}
+
+    assert set(led(_member_headers())) == {w.p1, w.r2}
+    assert led(_run(w.x)) == {w.p1: {w.x, w.y}}
+    assert led(_run(None)) == {}
+
+
+def test_my_contexts_of_a_run_count_only_its_reach(armed, app_engine) -> None:  # noqa: F811
+    """``GET /projects/my/contexts``: the context of W is out of the reach of
+    a run of X."""
+
+    def contexts(headers: Any) -> set[str]:
+        r = _get(armed, "/projects/my/contexts", headers)
+        assert r.status_code == 200, r.text
+        return {row["context"] for row in r.json()["rows"]}
+
+    assert {"@in-reach", "@other-tree"} <= contexts(_member_headers())
+    assert contexts(_run(armed.w.x)) == {"@in-reach"}
+
+
+def test_the_calendar_of_a_run_holds_no_entries(armed, monkeypatch, app_engine) -> None:  # noqa: F811
+    """``GET /projects/my/calendar``: with ``CALENDAR_EVENTS`` on, the
+    assigner gets the ``entries`` key. A run reads no calendar entry."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "calendar_events", True)
+    window = {"start": "2030-01-06T00:00:00+00:00", "end": "2030-01-13T00:00:00+00:00"}
+    member = _get(armed, "/projects/my/calendar", _member_headers(), window)
+    assert member.status_code == 200 and "entries" in member.json(), member.text
+    run = _get(armed, "/projects/my/calendar", _run(armed.w.x), window)
+    assert run.status_code == 200 and "entries" not in run.json(), run.text
+
+
+def test_the_planner_of_a_run_reads_only_its_reach(armed, app_engine) -> None:  # noqa: F811
+    """``GET /projects/my/calendar/estimate-stats`` (the planner's lens
+    source): the assigner has a timed block on X and on W. The run counts
+    the one on X."""
+
+    def samples(headers: Any) -> int:
+        r = _get(armed, "/projects/my/calendar/estimate-stats", headers)
+        assert r.status_code == 200, r.text
+        return int(r.json()["samples"])
+
+    assert samples(_member_headers()) == 2
+    assert samples(_run(armed.w.x)) == 1
+    assert samples(_run(None)) == 0
+

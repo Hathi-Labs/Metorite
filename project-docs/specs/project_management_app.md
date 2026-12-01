@@ -1105,9 +1105,16 @@ guarantee.
 > the agent gets no run and a `refused` row. A chat run, and a request with
 > `X-Run-Task` and no valid bearer, read as before.
 >
-> **Open after gap 4.** Reads outside the visibility seam still answer as
-> the member, for example `/projects/assigned-to-me`, `/projects/my/led` and
-> the calendar entries of `/my/calendar`. Another task must narrow them.
+> **Reads outside the seam (fix round 1).** Some reads do not use
+> `Visibility`. Each one narrows a run with `core.run_reach` or
+> `core.run_visibility`:
+>
+> - `/projects/assigned-to-me` and `/projects/my/contexts` AND the run's
+>   task clause.
+> - `/projects/my/led` keeps each led project and each task in the reach.
+> - The planner's lens source (`/my/calendar/plan`, `replan`, `rollover` and
+>   `estimate-stats`) takes the run's `Visibility`.
+> - `/my/calendar` gives a run no calendar entry.
 >
 > **Fence:** `tests/unit/test_projects_agent_dispatch_reach_r8.py` (R8, the
 > real `get_current_user` and the real sink). Verify with

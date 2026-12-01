@@ -1954,10 +1954,24 @@ async def run_reach(
     shares with ``mine_binds`` (``vis_email``, ``vis_org``, ``vis_groups``)
     hold the same values.
     """
-    if not getattr(user, "run_agent", None):
+    vis = await run_visibility(db, user)
+    if vis is None:
         return "", {}
-    vis = await resolve_visibility(db, user)
     return f" AND {task_visibility_clause(vis, alias)}", vis.params
+
+
+async def run_visibility(db: Any, user: Any) -> Visibility | None:
+    """The :class:`Visibility` of a call of a dispatched run, or ``None``.
+
+    H-444 gap 4. A read outside the seam that must narrow a run uses this:
+    ``task_visibility_clause`` for a task row, ``project_clause`` for a
+    project row. Any other caller gets ``None``, and the read does not
+    change. It is :func:`resolve_visibility`, so the run's scope is
+    :func:`run_scope` and nothing else.
+    """
+    if not getattr(user, "run_agent", None):
+        return None
+    return await resolve_visibility(db, user)
 
 
 #: One member's effective permissions, assembled the way `/auth/me` assembles

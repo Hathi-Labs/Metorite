@@ -30,6 +30,7 @@ from gateway.routes.projects.core import (
     resolve_organization_id,
     router,
     row_to_dict,
+    run_reach,
 )
 from sqlalchemy import text
 
@@ -89,6 +90,10 @@ async def assigned_to_me(
         # A caller the directory does not know binds NULL and matches nothing,
         # which is the same fail-closed shape every other read here has.
         scope = {"who": email, "vis_org": await resolve_organization_id(db, email)}
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        reach, reach_binds = await run_reach(db, user)
+        where += reach
+        scope = {**scope, **reach_binds}
         total = (await db.execute(
             text(f"SELECT count(*) FROM pm_tasks t{where}"), scope,
         )).scalar() or 0
