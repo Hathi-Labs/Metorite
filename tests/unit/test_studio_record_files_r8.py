@@ -58,6 +58,13 @@ and M3 is the one that stays green:
   Hermetic: the same test as M1.
 * M7 (I1a). ``files._read``: drop the ``_needs_connection`` call. R8:
   ``test_r8_the_connection_gate_hides_the_file_and_gate_off_serves``.
+
+**D13c-3, slice 4771b.** A viewer reads a file only when its row holds the
+live version (``app_version``), so ``_make`` puts each file at the live
+version, as a render does. The migration that adds the column runs a second
+time with no change, and the INSERT of the store before the slice, with no
+``app_version``, still works and writes NULL (R6):
+``test_r8_the_version_migration_runs_twice_and_an_old_insert_still_works``.
 """
 
 from __future__ import annotations

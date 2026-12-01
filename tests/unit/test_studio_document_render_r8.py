@@ -42,6 +42,10 @@ e. Round 2 (P0). An employee viewer opens the PDF of the owner's render, and
    serve route. Before round 2 the first three of these were red (run
    2026-12-01 with the round 2 code stashed: MARKNAME, MARKBANK and MARKDEPT
    in the text, and two 200 answers where 404 is due).
+f. D13c-3, slice 4771b. The file row holds the live version of the render.
+   A file of version N stays 404 for a viewer when N+1 is live, also when
+   its ``created_at`` is later than the publish of N+1 (the race of a late
+   commit). A row with no version is 404 for a viewer and 200 for the owner.
 
 Run (a PRIVATE ladder database, one R8 suite at a time)::
 
@@ -65,7 +69,8 @@ not a pass.
 * Mm2. ``invoke._render_read``: read the relation titles as the owner. Red:
   ``test_r8_an_employee_viewer_reads_no_hidden_value_of_the_pdf``.
 * Mm3. ``files._read``: drop the check of the file time. Red:
-  ``test_r8_a_later_publish_that_adds_a_hide_closes_an_older_file``.
+  ``test_r8_a_later_publish_that_adds_a_hide_closes_an_older_file``. Slice
+  4771b replaced that check with the check of the version.
 * Mm4. ``files._read``: drop the check of the live version. Red:
   ``test_r8_a_viewer_of_an_older_version_reads_no_file``.
 * D13c-3, run 2026-12-01. Drop the call of ``drop_replaced``, or the field
@@ -77,6 +82,13 @@ not a pass.
   ``test_studio_record_files.py::test_the_drop_sql_names_the_bound_org_and_the_field``
   is red. Give ``object_missing`` again for each of the two ``not_published``
   cases: red the R8 test of that case.
+* D13c-3 slice 4771b, run 2026-12-01. Put the time compare
+  ``found.created_at < live.published_at`` back in ``files._read``: red
+  ``test_r8_a_file_of_an_older_version_stays_closed_after_a_late_publish`` and
+  ``test_r8_a_file_with_no_version_is_closed_to_a_viewer``. Let a NULL version
+  through: red the second. Pass ``app_version=None`` from
+  ``_render_store``: red five tests, the two above and the three viewer tests
+  of round 2. The hermetic twins go red too.
 """
 
 from __future__ import annotations
