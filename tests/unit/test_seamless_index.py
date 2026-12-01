@@ -195,3 +195,80 @@ def test_loader_stays_with_every_pack_held(seamless) -> None:
     assert loader is not None and loader.offered == ()
     assert str(loader.tool.description) == _description(_plan(HELD_A))
     assert ex._pack_loader_offer(agents[0]) == ()
+
+
+async def test_apply_keeps_the_loader_with_an_empty_offer(seamless, monkeypatch) -> None:
+    """``_apply_tool_packs`` with the flag on, no build, no skill, no search,
+    an empty ``offered`` and a non-empty ``index``. The apply does not exit,
+    it counts the loader in the planned tools, and the loader goes on the
+    run. Mutation: test ``plan.offered`` again in the exit of
+    ``_apply_tool_packs`` -> the apply gives None -> red."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    seamless(True)
+    plan = tp.LoaderPlan(offered=(), index=("crm-records",))
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    class _Log:
+        def info(self, event: str, **kw: Any) -> None:
+            events.append((event, kw))
+
+        warning = error = debug = info
+
+    async def _same(turn: Any, *_a: Any, **_k: Any) -> Any:
+        return turn
+
+    async def _plan_stub(*_a: Any, **_k: Any) -> Any:
+        return plan
+
+    monkeypatch.setattr(ti, "_log", _Log())
+    monkeypatch.setattr(ti, "_turn_with_skills", _same)
+    monkeypatch.setattr(ti, "_with_server_words", _same)
+    monkeypatch.setattr(ti, "_plan_pack_loader", _plan_stub)
+    monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _name: frozenset())
+    monkeypatch.setattr(ti, "_pack_base_count", lambda *_a, **_k: 40)
+    monkeypatch.setattr(ti, "_pack_base_names", lambda *_a, **_k: set())
+    agents = [Agent(client=_Recorder(), name="orchestrator", tools=_own_tools(2))]
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True)
+    token = bind_tenant(ORG)
+    try:
+        applied = await ti._apply_tool_packs(
+            agents, turn, {"session_id": SESSION}, allowed=frozenset({"crm-records"}),
+            agent_name="orchestrator", tool_scope=None, agent_config=None, bullets={},
+            offer_loader=True)
+    finally:
+        release_tenant(token)
+    assert applied is not None and applied.builds == ()
+    planned = [kw["planned_tools"] for event, kw in events if event == "executor.pack_plan"]
+    assert planned == [41], planned
+    loader = ex._pack_loader(agents[0])
+    assert loader is not None and loader.offered == () and loader.index == ("crm-records",)
+
+
+async def test_admission_reads_offered_not_index(seamless, monkeypatch) -> None:
+    """With the flag on, a pack in the index and not in ``offered`` (here the
+    held ``email``, and ``studio``, whose owner ``available`` refuses) gets
+    the model-only refusal :data:`LOAD_UNKNOWN`, and nothing builds or
+    joins the run. Mutation: gate the admission on ``self.index`` -> the
+    load goes on to the build -> red."""
+    from tests.unit.test_load_skill_tools import _call, _dummies, _in_run
+
+    seamless(True)
+    plan = _plan(HELD_A, available=lambda owner: owner != "studio-builder")
+    assert "email" not in plan.offered and "email" in tp.loadable(EVERY)
+    built: list[str] = []
+
+    async def build(slug: str, ctx: Any, holds: frozenset[str]) -> Any:
+        built.append(slug)
+        return ti.PackBuild(slug=slug, owner="x", held=False, tools=tuple(_dummies(1, slug)))
+
+    loader = tp.LoadSkillTools(offered=plan.offered, index=(*plan.index, "email", "studio"),
+                               run_key="key-stl3-admit", record=_record(), build=build)
+    live = _dummies(3)
+    for slug in ("email", "studio"):
+        with _in_run(loader):
+            answer, passed = await _call(loader, slug, live)
+        assert answer.startswith("Not loaded."), answer
+        assert f'"{slug}" is not a pack that you can load' in answer, answer
+        assert not passed
+    assert built == [] and len(live) == 3
