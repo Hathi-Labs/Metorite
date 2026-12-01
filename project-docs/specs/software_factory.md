@@ -740,8 +740,8 @@ answers no rows until the owner adds an org to `TRIAGE_VERDICT_ORGS`.
 
 A member pastes a report or forwards an email and asks "is this a known bug?"
 The assistant captures it, reads the verdict and draws a card for the ruling.
-Approve calls the same act as the rail. A read of the verdict over the MCP
-waits for an owner ruling (SF-5c below).
+Approve calls the same act as the rail. No MCP tool reads the verdict. The
+owner kept D11 on 2026-12-01 (SF-5c below).
 
 The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
 name only a route that is on main. `test_projects_chat_coverage.py` and
@@ -788,8 +788,8 @@ first text of this slice, because that text could not be built.
   verdict. Each is in `/chat` and in the Projects rail chat, in dark and light,
   at 1440 and 390 px.
 
-**Status: BUILT (2026-12-01). It waits for the owner preview before the
-merge.** The route reads the flag first, so with `TRIAGE_VERDICT_ORGS` off
+**Status: BUILT (2026-12-01). The owner approved the preview on
+2026-12-01.** The route reads the flag first, so with `TRIAGE_VERDICT_ORGS` off
 the tool says "No verdict is available yet." The build made three choices
 that this text did not record:
 
@@ -809,12 +809,14 @@ that this text did not record:
 the pack `projects-authority`, `chatPlacement.ts`, `ProjectToolCards.tsx` and
 `evals/projects_ops/`.
 
-**SF-5c: the MCP read (task 4660). HIGH. It waits for an owner ruling.** D11
-says that a connected agent sees no task that waits in triage (§3.2 rule 7).
-Each subject of a verdict waits in triage.
+**SF-5c: the MCP read (task 4660). CLOSED: not built.** D11 says that a
+connected agent sees no task that waits in triage (§3.2 rule 7). Each subject
+of a verdict waits in triage. So an MCP tool `triage_verdict` needs D11 relaxed
+for verdicts.
 
-So the tool `triage_verdict` over the MCP needs the owner to relax D11 for verdicts. The question is on task
-4660.
+The owner ruled on task 4660 on 2026-12-01: keep D11, and build no MCP verdict
+tool. A person reads the verdict in chat (SF-5b) or in the Triage rail (SF-4).
+A new MCP verdict read needs a new owner ruling first.
 
 **Fences.** Run them for SF-5b:
 
@@ -848,8 +850,10 @@ its enqueue, its gate, the shared daily cap and the read
 `read_triage_finding`.
 
 **Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 adds the
-UI, SF-4d (task 4649) adds the route, SF-5b adds the chat tools, and SF-5c
-holds the MCP read. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+UI, SF-4d (task 4649) adds the route, and SF-5b adds the chat tools. SF-5c
+(no MCP read) closed by the owner's D11 ruling.
+
+No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
 index. No change to `align.check` or to its dedupe key. No change to
 `verdict.py`.
 
@@ -2135,8 +2139,8 @@ the gaps as "not found", not "does not exist".
 | SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
 | SF-4c | F1 | An index on the ruling pointer, so each step of the report count is an index lookup and reads no set of the organization (BUILT) | HIGH | 4606 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
-| SF-5b | F1 | The verdict card in chat (BUILT, waits for the owner preview before the merge) | STANDARD | 4385 |
-| SF-5c | F1 | `triage_verdict` over the MCP (waits for an owner ruling on D11) | HIGH | 4660 |
+| SF-5b | F1 | The verdict card in chat (BUILT, the owner approved the preview on 2026-12-01) | STANDARD | 4385 |
+| SF-5c | F1 | `triage_verdict` over the MCP (CLOSED, not built: the owner kept D11 on 2026-12-01) | HIGH | 4660 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
