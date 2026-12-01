@@ -54,7 +54,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import bind_tenant, release_tenant
-from gateway.routes.workflows import broker_handlers, scheduler, service
+from gateway.routes.workflows import broker_handlers, runs, scheduler, service
 from gateway.routes.workflows.engine.graph import compile_graph
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -96,8 +96,11 @@ def _flip(target: str) -> dict:
 
 
 def _graph(nodes: list[dict], pairs: list[tuple[str, str]]) -> dict:
+    """The run-model. The edit-model rides along under ``_edit`` for the
+    ``workflows.graph`` column, which the draft door compiles."""
     edges = [{"id": f"{a}->{b}", "source": a, "target": b} for a, b in pairs]
-    return compile_graph({"nodes": nodes, "edges": edges})
+    edit = {"nodes": nodes, "edges": edges}
+    return {**compile_graph(edit), "_edit": edit}
 
 
 def _set(nid: str) -> dict:
@@ -185,12 +188,13 @@ def promoted():
                 "INSERT INTO organization (id, slug, display_name) "
                 "VALUES (:id, :slug, :slug)"), {"id": oid, "slug": f"wfstop-{tag.lower()}"})
         for name, (tag, serialized) in flows.items():
+            edit = serialized.pop("_edit")
             conn.execute(text(
                 "INSERT INTO workflows (id, name, description, owner_email, status, "
-                "latest_version, organization_id) VALUES (:id, :n, '', :o, "
-                "'published', 1, :org)"),
+                "latest_version, organization_id, graph) VALUES (:id, :n, '', :o, "
+                "'published', 1, :org, CAST(:g AS jsonb))"),
                 {"id": ids[name], "n": name, "o": f"owner@{tag.lower()}.wfstop.test",
-                 "org": orgs[tag]})
+                 "org": orgs[tag], "g": json.dumps(edit)})
             conn.execute(text(
                 "INSERT INTO workflow_versions (workflow_id, version, serialized, "
                 "published_by, organization_id) VALUES (:w, 1, CAST(:s AS jsonb), "
@@ -355,7 +359,7 @@ def test_a_stop_in_a_fan_out_starts_no_node_after_it(promoted):
     row = _run_row(promoted, run_id)
     _assert_stopped(row)
     assert row.results["flip"]["status"] == "ok"
-    # The sibling may finish. No node starts after the stop.
+    # MAF can cancel the sibling. No node starts after the stop.
     assert row.results["side"]["status"] in {"ok", "skipped"}
     for nid in ("after_flip", "after_side"):
         assert row.results[nid]["status"] == "skipped", row.results
@@ -534,8 +538,8 @@ def test_an_org_off_the_flag_runs_as_before(promoted, monkeypatch):
     asked: list[Any] = []
     real = service._workflow_stop_reader
 
-    def _spy(wid: str, org: Any) -> Any:
-        found = real(wid, org)
+    def _spy(wid: str, org: Any, **kw: Any) -> Any:
+        found = real(wid, org, **kw)
         if found is None:
             return None
 
@@ -567,7 +571,34 @@ def test_a_disable_in_org_b_never_stops_a_run_of_org_a(promoted):
     assert _on_app_role(promoted, None, body) is False
 
 
-# ── 7. CI must run this suite ────────────────────────────────────────────────
+# ── 7. A Test of the draft is never stopped ──────────────────────────────────
+
+
+def test_a_draft_test_run_of_a_disabled_workflow_runs_its_nodes(promoted):
+    """The author's Test (``runs.run_workflow`` with ``draft``) of a disabled
+    workflow runs to the end. A run that is not a Test is still cancelled."""
+    from acb_auth import UserContext, UserRole
+
+    name = "Flip in A"
+    _disable(promoted, promoted.ids[name])
+    user = UserContext(email="owner@a.wfstop.test", role=UserRole.EMPLOYEE,
+                       organization_id=promoted.orgs["A"])
+
+    async def test_run():
+        return await runs.run_workflow(
+            promoted.ids[name], runs.RunRequest(draft=True), user=user)
+
+    started = _on_app_role(promoted, promoted.orgs["A"], test_run)
+    row = _run_row(promoted, started["run_id"])
+    assert (row.status, row.error) == ("succeeded", None), row
+    assert row.results["step"]["status"] == "ok"
+
+    other = _run_row(promoted, _start(promoted, name))
+    _assert_stopped(other)
+    assert other.results["start"] == {"status": "skipped", "stopped": True}
+
+
+# ── 8. CI must run this suite ────────────────────────────────────────────────
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard():

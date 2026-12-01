@@ -16,9 +16,9 @@ Verified against `origin/main` `612425002` on 2026-12-01 (audit, task 4845). **P
 
 **Built by J3c-1 (dark):** (a) the runner asks `NodeServices.is_stopped()` before each node that it does not replay. (b) `service.resume_run` reads `workflows.status` and refuses a disabled workflow. With the flag empty, both behave as before.
 
-**Open points of J3c-1 (decide before the flip).** (1) The draft door (`runs.run_workflow` with `draft: true`) accepts a disabled workflow. With the flag on, the check cancels that test run at its first node. So an author cannot test a fix of an auto-disabled workflow before the enable.
+**Open points of J3c-1 (decide before the flip).** (1) A stop read that fails logs `workflows.stop_check_failed` and answers "not stopped". So the run goes on as with the flag off. (2) The flag is read once, when a run starts or resumes. A run that started before a flip keeps the old behaviour.
 
-(2) A stop read that fails logs `workflows.stop_check_failed` and answers "not stopped", so the run goes on as with the flag off. (3) The flag is read once, when a run starts or resumes. A run that started before a flip keeps the old behaviour.
+(3) A Test of the draft (`runs.run_workflow` with `draft: true`) never gets the check, so an author can test a fix before the enable. The run row does not record the draft. So when that Test pauses at a gate, `resume_run` refuses it on a disabled workflow. (4) A gate that paused in an earlier pass keeps `waiting` in `node_results` when a later pass stops the run.
 
 **Not built:** (c) No admin path exists: a holder of `studio:publish` cannot stop the workflow or skill of another member. (d) A stop writes no `app_audit` row.
 
@@ -28,7 +28,7 @@ Verified against `origin/main` `612425002` on 2026-12-01 (audit, task 4845). **P
 
 **Decisions (dispatcher, 2026-12-01).**
 
-1. **The engine check.** The engine calls one injected `NodeServices` callable, `is_stopped()`, at the top of each node run. The call comes after the replay branch and before the gate. It reads `workflows.status` for the org of the run, fresh for each node, and writes nothing. On a stop, the engine raises a stop. The service, not the engine, closes the run as `cancelled` with the reason `workflow_stopped`. A node that already runs finishes (its limit is `NODE_TIMEOUTS`). "No new step" means that no new node starts.
+1. **The engine check.** The engine calls one injected `NodeServices` callable, `is_stopped()`, at the top of each node run. The call comes after the replay branch and before the gate. It reads `workflows.status` for the org of the run, fresh for each node, and writes nothing. On a stop, the engine raises a stop. The service, not the engine, closes the run as `cancelled` with the reason `workflow_stopped`. "No new step" means that no new node starts. In a fan-out, MAF cancels a sibling node of the same superstep that already runs, and that node reads `skipped`.
 2. **The resume.** `resume_run` refuses a run whose workflow is disabled. It closes the run as `cancelled` and its pause as `rejected`, and it starts no executor. The refusal settles the pause, so the wait scan and the decided scan do not try it again.
 3. **A stop is not a failure.** A `cancelled` run does not count toward auto-disable.
 4. **The flag.** `WORKFLOW_STOP_ORGS` (a `*_ORGS` flag, empty at ship) gates the engine check and the resume refusal. Today a disable leaves a running run alone, so this changes behaviour.

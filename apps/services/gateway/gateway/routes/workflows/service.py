@@ -699,11 +699,16 @@ def _studio_writer(
 _SQL_WORKFLOW_STATUS = "SELECT status FROM workflows WHERE id = :wid"
 
 
-def _workflow_stop_reader(workflow_id: str, organization_id: str | None) -> Any:
+def _workflow_stop_reader(
+    workflow_id: str, organization_id: str | None, *, test_run: bool = False,
+) -> Any:
     """The ``is_stopped`` seam of one run (STU-J3c-1), or ``None``.
 
-    ``None`` when the run has no org, or when its org is off
-    ``WORKFLOW_STOP_ORGS`` (:func:`stop_flag.stop_on`). Then the engine reads
+    ``None`` when the run has no org, when its org is off
+    ``WORKFLOW_STOP_ORGS`` (:func:`stop_flag.stop_on`), or when the run is a
+    Test of the draft (*test_run*, ``runs.run_workflow`` with ``draft``). An
+    author tests a fix of a disabled workflow before the enable, so a disable
+    never stops that run. Then the engine reads
     nothing, and a disable leaves the run alone, as before J3c. The flag is
     read once, when the run starts or resumes.
 
@@ -712,7 +717,7 @@ def _workflow_stop_reader(workflow_id: str, organization_id: str | None) -> Any:
     writes nothing. A read that fails logs and answers False, so the run goes
     on as it does with the flag off.
     """
-    if not organization_id or not stop_flag.stop_on(organization_id):
+    if test_run or not organization_id or not stop_flag.stop_on(organization_id):
         return None
 
     async def _is_stopped() -> bool:
@@ -742,6 +747,7 @@ def build_node_services(
     trigger_kind: str = "",
     serialized: dict[str, Any] | None = None,
     parked: ParkedApproval | None = None,
+    test_run: bool = False,
 ) -> NodeServices:
     """The node seams of one run, bound to the run's organization.
 
@@ -759,8 +765,9 @@ def build_node_services(
     defaults refuse each write: no kind is ``schedule``, and no decision is
     parked.
 
-    ``is_stopped`` is set only for an org on ``WORKFLOW_STOP_ORGS``
-    (:func:`_workflow_stop_reader`, STU-J3c-1).
+    ``is_stopped`` is set only for an org on ``WORKFLOW_STOP_ORGS``, and
+    never for a Test of the draft (*test_run*) (:func:`_workflow_stop_reader`,
+    STU-J3c-1).
     """
     return NodeServices(
         run_agent=_agent_runner(workflow_id),
@@ -774,7 +781,7 @@ def build_node_services(
             trigger_kind=trigger_kind, serialized=serialized, parked=parked,
         ),
         organization_id=organization_id,
-        is_stopped=_workflow_stop_reader(workflow_id, organization_id),
+        is_stopped=_workflow_stop_reader(workflow_id, organization_id, test_run=test_run),
     )
 
 
@@ -916,6 +923,7 @@ async def start_run(
     started_by: str = "",
     organization_id: str | None = None,
     delivery_key: str | None = None,
+    test_run: bool = False,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -935,6 +943,9 @@ async def start_run(
     workflow writes no row and starts no task. It raises
     :class:`DuplicateDelivery` with the id of the first run.
     ``None`` means no key, so the run is never a duplicate.
+
+    *test_run* is True only for a Test of the draft (``runs.run_workflow``).
+    A disable never stops that run (STU-J3c-1).
     """
     global _ACTIVE_TOTAL
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
@@ -997,6 +1008,7 @@ async def start_run(
             started_by=started_by,
             trigger_kind=trigger_kind,
             organization_id=organization_id,
+            test_run=test_run,
         ),
         name=f"workflow-run:{run_id}",
     )
@@ -1115,6 +1127,7 @@ async def _execute_run(
     organization_id: str | None = None,
     parked: ParkedApproval | None = None,
     done_human_steps: dict[str, str] | None = None,
+    test_run: bool = False,
 ) -> None:
     global _ACTIVE_TOTAL
     actor = f"workflow:{workflow_name or workflow_id}"
@@ -1171,6 +1184,7 @@ async def _execute_run(
             build_node_services(
                 actor, workflow_id, organization_id, run_id=run_id,
                 trigger_kind=trigger_kind, serialized=serialized, parked=parked,
+                test_run=test_run,
             ),
             variables=variables,
             emit=emit,
@@ -1236,6 +1250,8 @@ async def _execute_run(
             run_id=run_id,
             status=status,
             organization_id=organization_id,
+            # STU-J3c-1: a stop names its reason, as the resume refusal does.
+            **({"reason": WORKFLOW_STOPPED} if error == WORKFLOW_STOPPED else {}),
         )
         try:
             await evaluate_automation_health(

@@ -114,8 +114,11 @@ async def execute_workflow(
     **The stop (STU-J3c-1).** When ``services.is_stopped`` is set, each node
     that is not replayed asks it first, before its gate. On True the node does
     not start, and the outcome is ``cancelled`` with ``WORKFLOW_STOPPED``. A
-    stop wins over ``paused``. A sibling node that already runs may finish,
-    and each node that did not run reads ``skipped``.
+    stop wins over ``paused``. A node that did not run reads ``skipped``.
+    ⚠️ In a fan-out, MAF cancels the sibling executors of the same superstep
+    when one raises (as it does for a ``_NodeFailure``). So a sibling node
+    that already runs can be cancelled before it ends, and then it reads
+    ``skipped``. A side effect that it started can be half done.
     """
     emit = emit or _noop_emit
     precomputed = precomputed or {}

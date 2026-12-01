@@ -467,8 +467,8 @@ def test_a_replayed_node_never_asks_the_stop() -> None:
 @pytest.mark.parametrize("stop_after", [1, 2, 3, 4])
 def test_a_stop_in_a_fan_out_leaves_no_node_pending(stop_after: int) -> None:
     """start -> left -> left_done and start -> right -> right_done. The stop
-    lands at each point of the walk. A sibling that already runs may finish,
-    no node starts after the stop, and no node stays ``pending``."""
+    lands at each point of the walk. MAF can cancel a sibling that already
+    runs. No node starts after the stop, and no node stays ``pending``."""
     graph = {
         "nodes": [
             _node("start", "trigger"),
@@ -514,6 +514,8 @@ def test_the_stop_seam_is_set_only_for_a_listed_org(monkeypatch) -> None:
     assert service.build_node_services("a", "w1", "org-a").is_stopped is not None
     assert service.build_node_services("a", "w1", "org-b").is_stopped is None
     assert service.build_node_services("a", "w1", None).is_stopped is None
+    # A Test of the draft is never stopped, so an author can test a fix.
+    assert service.build_node_services("a", "w1", "org-a", test_run=True).is_stopped is None
     monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "*", raising=False)
     assert service.build_node_services("a", "w1", "org-a").is_stopped is None
 
@@ -622,7 +624,7 @@ def test_execute_run_carries_cancelled_to_the_row_the_hub_and_the_feed(monkeypat
     monkeypatch.setattr(service, "_hub_emit", lambda _r, ev: seen["hub"].append(ev))
     monkeypatch.setattr(
         service, "publish_workflow_activity",
-        lambda *a, **k: seen["feed"].append((k.get("phase"), k.get("status"))),
+        lambda *a, **k: seen["feed"].append((k.get("phase"), k.get("status"), k.get("reason"))),
     )
     asyncio.run(service._execute_run(
         run_id="r1", workflow_id="w1", workflow_name="Lead intake", serialized={},
@@ -632,5 +634,5 @@ def test_execute_run_carries_cancelled_to_the_row_the_hub_and_the_feed(monkeypat
     assert seen["finish"] == [("cancelled", "workflow_stopped")]
     assert seen["hold"] == []
     assert seen["hub"][-1] == {"event": "run", "status": "cancelled", "error": "workflow_stopped"}
-    assert seen["feed"][-1] == ("end", "cancelled")
+    assert seen["feed"][-1] == ("end", "cancelled", "workflow_stopped")
     assert seen["health"] == ["cancelled"]
