@@ -1,5 +1,5 @@
 -- ============================================================================
--- 573_agent_box_health_limits.sql — the Claude limit of a machine (LIMIT-1b,
+-- 580_agent_box_health_limits.sql — the Claude limit of a machine (LIMIT-1b,
 -- Metorite task 4703, agent_coordination.md §3.12.20).
 --
 -- What: three nullable columns on the machine record of SW-77a (migration
@@ -29,7 +29,7 @@
 --
 -- The number (R1): 568 was booked first, and main then took 568 for
 -- 568_studio_append_only.sql. The box ledger booked 571 for this slice on
--- 2026-12-01, and then 573, because MCAP-1 took 572. Re-check it at merge. Pinned by
+-- 2026-12-01, then 573, because MCAP-1 took 572, and then 580, because main passed 573 with 575. Re-check it at merge. Pinned by
 -- tests/unit/test_agent_limit_alerts_r8.py, which finds this file by CONTENT,
 -- never by number.
 -- ============================================================================
