@@ -1,7 +1,7 @@
 """The profiler of a connection (WS-SEM SEM-13a, task 3835, and SEM-13b,
 task 3836).
 
-Spec: ``project-docs/specs/semantic_model.md`` §4.2, §10.5, §10.7 and
+Spec: ``project-docs/specs/semantic_model.md`` §4.2, §10.5, §10.7, §10.9 and
 §10.10. Dark behind ``CONNECTION_MODEL_ORGS``. No caller exists yet.
 
 :func:`profile` does steps 1 to 4 of §4.2 for ONE MCP connection of an org.
@@ -47,6 +47,15 @@ then the ``ai`` section of the draft is empty.
    grammar of §10.4 (:func:`normalise_key`, :func:`normalise_type`).
    ``semantic_model.save_draft`` writes it with ``untrusted_origin=False``.
 
+**The sample figures (SEM-18, task 4184, §10.9).** ``_Shape`` counts the
+distinct records of each entity from the results that ``_Reads.one``
+passes, so each cap holds. Each field gets ``fill``, ``distinct``, a length
+range and the shares of the closed pattern words (:func:`pattern_word`),
+only at ``catalogue.SAMPLE_FLOOR`` records. A field that names a secret gets
+``fill`` only. The figures never hold a value, never go to a model and stay
+out of ``shape_hash``. ``_write`` drops them first, then the new ``ai``
+items, then the copied items.
+
 **No member (§10.5 "The decision on approval").** The run reads with no
 member, so it never takes a grant and never counts a member. It still obeys
 what the admin approved, and a failed read of the approvals gives no call.
@@ -60,7 +69,8 @@ a local link.
 input. Each database read and write runs in ``tenant_session(org)``, and no
 session stays open over a network step.
 
-Fences: ``tests/unit/test_connection_profiler.py`` and one case of
+Fences: ``tests/unit/test_connection_profiler.py``,
+``tests/unit/test_connection_value_profile.py`` and cases of
 ``tests/unit/test_connection_semantic_model_r8.py`` (R8).
 """
 

@@ -15,7 +15,8 @@ SEM-18 (§10.9): one ``test_row_13_*`` case for each new row of the
 ``shape_only`` table. Drop the check of one row, and its case fails. Move
 the floor check before the value checks, and the ``fill`` of 1.5 of
 ``test_row_13_distinct_with_no_sample_is_refused_by_the_floor`` gives
-``floor``, so it fails.
+``floor``, so it fails. So do a ``distinct`` of 3, an empty ``patterns``
+and a ``len_min`` alone on an entity with no ``sample``.
 
 Mutations, each red here: drop the ``_PARAM_NAME`` full match of
 ``_params_problem`` (``Acme Ltd`` gives ``params``, not ``param_value``).
@@ -690,6 +691,11 @@ def test_row_13_distinct_with_no_sample_is_refused_by_the_floor() -> None:
     body = _figured(fill=1.5)
     del body["code"]["entities"][0]["sample"]
     assert shape_only(body) == "code.fields:fill"
+    for figures, code in (({"distinct": 3}, "distinct"), ({"patterns": []}, "patterns"),
+                          ({"len_min": 4}, "length")):
+        body = _figured(**figures)
+        del body["code"]["entities"][0]["sample"]
+        assert shape_only(body) == f"code.fields:{code}"
 
 
 # ── The source checks ───────────────────────────────────────────────────────
