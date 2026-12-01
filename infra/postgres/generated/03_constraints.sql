@@ -1971,6 +1971,18 @@ ALTER TABLE wa_contacts ADD CONSTRAINT wa_contacts_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS wa_contacts_org_idx ON wa_contacts (organization_id);
 
+-- wa_event
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM wa_event WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: wa_event still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE wa_event ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE wa_event ADD CONSTRAINT wa_event_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS wa_event_org_idx ON wa_event (organization_id);
+
 -- wa_group_summaries
 DO $$
 BEGIN
@@ -3229,3 +3241,15 @@ ALTER TABLE pm_alignment_findings ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE pm_alignment_findings ADD CONSTRAINT pm_alignment_findings_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_alignment_findings_org_idx ON pm_alignment_findings (organization_id);
+
+-- pm_agent_dispatches
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_dispatches WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_dispatches still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_dispatches ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_dispatches ADD CONSTRAINT pm_agent_dispatches_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_dispatches_org_idx ON pm_agent_dispatches (organization_id);

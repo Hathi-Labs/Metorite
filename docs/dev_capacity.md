@@ -154,6 +154,28 @@ The machine needs Ubuntu 24.04 LTS, the release that production runs.
    Check with `claude mcp list`. Allow the project MCP servers in
    `~/.claude/settings.json`, as on the box (`docs/home_box.md` §8).
 6. Add an SSH alias for the machine to `~/.ssh/config` on the owner's PC.
+7. **Declare the machine to Metorite** (task 4594). Each user that runs agent
+   sessions writes `~/.config/metorite/machine.env`:
+
+       METORITE_HOST=metorite-vps1
+       METORITE_HOST_KIND=server
+
+   The kind is `computer` for a PC or a laptop, `server` for a VPS or a box,
+   and `cloud` for a hosted agent sandbox. Use one name for one
+   machine, for each user on it. The SessionStart hook
+   `.claude/hooks/machine-notice.mjs` reads the file and tells each session
+   its machine. The session then sends `host` and `host_kind` on each
+   `claim_task`, `start_agent_run` and `ask_on_task`, and the Agents map
+   names the machine. With no file, the hook uses the hostname. Check it: a
+   new session shows "Your machine is metorite-vps1 (kind server)".
+
+The declared machines today:
+
+| Machine | Kind | Users |
+|---|---|---|
+| `Ingenuity` | computer | the owner's PC |
+| `metorite-home` | server | `dev` (the lanes), `acb` |
+| `aroh-dev-1` | server | `vj` (the owner's lanes), `dev` (a second member) |
 
 ### 5.2 Give it work
 

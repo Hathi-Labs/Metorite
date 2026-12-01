@@ -78,7 +78,7 @@ describe("the search box of the deals board", () => {
 
   it("is drawn by the page for the deals board, and is the one SearchBox", () => {
     const page = read("../page.tsx");
-    expect(page).toContain('search={!boardOn || view.tab === "deals"}');
+    expect(page).toContain('search={!boardOn || view.tab === "deals" || view.tab === "leads"}');
     // No second search box: the board uses FilterBar's.
     expect(read("./KanbanBoard.tsx")).not.toContain("SearchBox");
   });
@@ -139,9 +139,9 @@ describe("Show more in a lane", () => {
     expect(read("./KanbanBoard.tsx")).not.toMatch(/<button[^>]*Show more/);
   });
 
-  it("wires the deals board to the store, and the leads board to nothing", () => {
+  it("wires both boards to the store (CRM-UX-1)", () => {
     expect(read("../page.tsx")).toContain(
-      'onMore={view.tab === "deals" ? (id) => void store.loadLaneMore(id) : undefined}',
+      "onMore={(id) => void store.loadLaneMore(id)}",
     );
   });
 });

@@ -25,9 +25,11 @@ credential. :func:`validate` is a pure function. It raises
 * ``text``: a label, a summary or a title is empty or too long.
 * ``secret_in_field``: a stored text field holds a URL, a host, a header or
   a value that looks like a secret.
-* ``http_host``: a host is not a bare ``https://`` origin on port 443.
+* ``http_host``: a host is not a bare ``https://`` origin on port 443, or a
+  template names both ``hosts`` and ``host_suffix``, or neither.
 * ``foreign_host``: a host is not on the host list of the client that the
-  template names, or the client is not one that Metorite holds.
+  template names, or the client is not one that Metorite holds, or a host
+  suffix is not one of :data:`HOST_SUFFIXES` (API-11).
 * ``sign_in``: the sign-in is not of the closed list, or its fields do not fit
   its kind.
 * ``context``: a context key is not a key, or it is named twice.
@@ -36,8 +38,9 @@ credential. :func:`validate` is a pure function. It raises
   that is not a GET.
 * ``op_name``: an op name does not match the op pattern.
 * ``duplicate_op``: two ops have one name.
-* ``free_path``: the path is not a list of plain segments and whole
-  placeholders, or a placeholder has no shape.
+* ``free_path``: the path is not a list of plain segments, whole
+  placeholders and API versions (``v62.0``), or a placeholder has no shape.
+  A dot stays refused in each other segment (API-11).
 * ``open_path_shape``: a path shape can match ``/``, ``?``, ``#``, ``%``,
   ``..``, an empty value, or a character outside the closed shape grammar.
 * ``query_no_shape``: a query key has no shape, or a key is named twice.
@@ -51,7 +54,8 @@ credential. :func:`validate` is a pure function. It raises
 * ``over_cap``: an answer cap, a page size, a page count or a limit is not in
   its range.
 * ``page``: the paging of an op does not name query keys of the op, or the
-  shape of the size key allows a number above the page size.
+  shape of the size key allows a number above the page size. The same for a
+  bound of an op (``bounds``, API-11).
 * ``total``: a total mark is on an op that is not a paged class A read.
 * ``shape_read``: a shape read is not a class A read with no required
   argument.
@@ -90,8 +94,21 @@ TEMPLATE_ID_PATTERN = r"[a-z][a-z0-9_]{0,31}"
 OP_CLASSES: tuple[str, ...] = ("A", "B", "C")
 
 #: The closed list of sign-in kinds (§2.1): OAuth with a code grant, an API
-#: key in a header, an API key in the query, or basic.
-SIGN_INS: tuple[str, ...] = ("oauth_code", "key_header", "key_query", "basic")
+#: key in a header, an API key in the query, basic, or OAuth client
+#: credentials with the customer's own app (API-11, §2.13).
+SIGN_INS: tuple[str, ...] = (
+    "oauth_code", "key_header", "key_query", "basic", "client_credentials")
+
+#: The host suffixes that the code allows (API-11, §2.13). A template that
+#: names ``host_suffix`` takes one of these, and a template cannot add one.
+#: Each host under it is a DNS name of Salesforce, so the secret of a customer
+#: reaches only Salesforce servers.
+HOST_SUFFIXES: tuple[str, ...] = (".my.salesforce.com",)
+
+#: The partition labels that may stand between a My Domain label and the
+#: suffix, such as ``acme-dev-ed.develop.my.salesforce.com`` (§2.13).
+HOST_PARTITIONS: tuple[str, ...] = (
+    "develop", "sandbox", "scratch", "trailblaze", "demo", "patch")
 
 #: The largest answer cap of an op. It is the cap of
 #: ``outbound_guard.MAX_ANSWER_BYTES``. ``test_api_templates.py`` checks that
@@ -123,8 +140,15 @@ _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,31}")
 _HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
-#: A path is plain segments and whole placeholders, and nothing else.
-_SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,64}|\{[a-z_][a-z0-9_]{0,63}\}")
+#: A path is plain segments, whole placeholders and API versions, such as
+#: ``v62.0`` (API-11), and nothing else. A dot is refused everywhere else.
+_SEGMENT = re.compile(
+    r"[A-Za-z0-9_-]{1,64}|\{[a-z_][a-z0-9_]{0,63}\}|v[0-9]{1,3}\.[0-9]")
+
+#: The one rule of a customer host (§2.13): a My Domain label, at most one
+#: partition label of :data:`HOST_PARTITIONS`, then the suffix. Lower case
+#: ASCII only. :func:`suffix_host` also refuses a label that starts ``xn--``.
+_MY_DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 
 #: The rate limit of an API is at most this many calls a minute. No public API
 #: that a T1 template names allows more for one org. A larger number is a
@@ -181,6 +205,9 @@ class SignIn:
     #: A client that Metorite holds, such as ``zoho``. Its hosts are the
     #: template's hosts.
     client: str = ""
+    #: The token path of ``client_credentials`` on the checked host, such as
+    #: ``/services/oauth2/token`` (API-11). Empty for each other kind.
+    token_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -239,6 +266,10 @@ class Operation:
     always_confirm: bool = False
     #: The answer fields that the gateway removes (§2.3, step 8).
     secret_fields: tuple[str, ...] = ()
+    #: A query key that takes a count, with its largest value (API-11). The
+    #: builder refuses a count outside 1 to that value, as it refuses a page
+    #: size of 0. The shape of the key must not allow a larger number.
+    bounds: tuple[tuple[str, int], ...] = ()
 
     @functools.cached_property
     def route(self) -> Route:
@@ -259,7 +290,8 @@ class Template:
     label: str
     #: One line that says what the API holds.
     summary: str
-    #: Each region, with the https origin of the API there.
+    #: Each region, with the https origin of the API there. Empty for a
+    #: template with a ``host_suffix``.
     hosts: tuple[tuple[str, str], ...]
     sign_in: SignIn
     #: The keys that the connect step finds, and the gateway sets on each call.
@@ -267,6 +299,10 @@ class Template:
     operations: tuple[Operation, ...]
     limits: Limits
     version: int = 1
+    #: The suffix of a host for each customer, one of :data:`HOST_SUFFIXES`,
+    #: or empty (API-11, §2.13). A template names ``hosts`` or this, never
+    #: both. The admin gives the host, and :func:`suffix_host` checks it.
+    host_suffix: str = ""
 
     @property
     def provider(self) -> str:
@@ -370,10 +406,60 @@ def _check_sign_in(where: str, sign_in: SignIn, client_hosts: ClientHosts) -> No
             raise TemplateError("foreign_host", where, branded("the client is not one that Metorite holds"))
         if kind != "oauth_code":
             raise TemplateError("sign_in", where, "a client signs in with oauth_code")
+    _check_token_path(where, sign_in)
+
+
+def _check_token_path(where: str, sign_in: SignIn) -> None:
+    """``client_credentials`` names its header and a plain token path, and no
+    other kind names a token path (API-11)."""
+    if sign_in.kind == "client_credentials":
+        if not sign_in.header or not sign_in.token_path:
+            raise TemplateError("sign_in", where, "client_credentials names its header and token path")
+        if not _plain_path(sign_in.token_path):
+            raise TemplateError("sign_in", where, "the token path is plain segments")
+    elif sign_in.token_path:
+        raise TemplateError("sign_in", where, "only client_credentials names a token path")
+
+
+def _plain_path(path: object) -> bool:
+    """True for a path of plain segments and versions, with no placeholder."""
+    return (isinstance(path, str) and path.startswith("/") and not path.endswith("/")
+            and all(_SEGMENT.fullmatch(s) and not s.startswith("{") for s in path[1:].split("/")))
+
+
+def suffix_host(host: object, suffix: str) -> str | None:
+    """*host* when it is a customer host under *suffix*, else ``None``.
+
+    The rule of §2.13: *suffix* must be one of :data:`HOST_SUFFIXES`. *host*
+    is a bare host in lower case ASCII: a My Domain label, at most one
+    partition label of :data:`HOST_PARTITIONS`, then the suffix. ONE
+    ``fullmatch`` decides, so an upper case letter, a trailing dot, a port, a
+    path, userinfo, a backslash, an encoded or look-alike dot, a space and an
+    IP never match. A label that starts ``xn--`` is refused. This function
+    never parses the text as a URL.
+    """
+    if suffix not in HOST_SUFFIXES or not isinstance(host, str) or not host.isascii():
+        return None
+    partitions = "|".join(re.escape(p) for p in HOST_PARTITIONS)
+    pattern = rf"({_MY_DOMAIN_LABEL})(?:\.(?:{partitions}))?{re.escape(suffix)}"
+    found = re.fullmatch(pattern, host, re.ASCII)
+    if found is None or found.group(1).startswith("xn--"):
+        return None
+    return host
 
 
 def _check_hosts(template: Template, client_hosts: ClientHosts) -> None:
     where = f"{template.id}.hosts"
+    if template.host_suffix:
+        if template.hosts:
+            raise TemplateError("http_host", where, "a template names hosts or a host suffix, not both")
+        if template.host_suffix not in HOST_SUFFIXES:
+            raise TemplateError("foreign_host", where, "the host suffix is not one that the code allows")
+        if template.sign_in.client:
+            raise TemplateError("foreign_host", where, "a client token goes only to the client's own hosts")
+        return
+    if template.sign_in.kind == "client_credentials":
+        raise TemplateError("sign_in", where, "client_credentials signs in at a host suffix")
     if not template.hosts:
         raise TemplateError("http_host", where, "a template names at least one host")
     regions = [r for r, _ in template.hosts]
@@ -473,6 +559,7 @@ def _check_op(template: Template, op: Operation) -> None:
     if not _positive(op.answer_cap) or op.answer_cap > MAX_ANSWER_CAP:
         raise TemplateError("over_cap", where, f"the answer cap is 1 to {MAX_ANSWER_CAP} bytes")
     _check_paging_and_total(where, op)
+    _check_bounds(where, op)
     if op.shape_read and (op.cls != "A" or path_params(op.path)):
         raise TemplateError("shape_read", where, "a shape read is a class A read with no required argument")
     for field in op.secret_fields:
@@ -496,6 +583,22 @@ def _size_shape_exceeds(pattern: str, size: int) -> bool:
     probes += ["0" * pad + str(size + 1) for pad in range(1, 6)]
     probes += ["9" * width for width in range(1, 25)]
     return any(compiled.fullmatch(p) and int(p) > size for p in probes)
+
+
+def _check_bounds(where: str, op: Operation) -> None:
+    """Each bound names a query key once, with 1 to :data:`MAX_PAGE_SIZE`, and
+    the shape of the key allows no larger number (API-11)."""
+    shapes = dict(op.query)
+    keys = [k for k, _ in op.bounds]
+    if len(keys) != len(set(keys)):
+        raise TemplateError("page", where, "a bound is named twice")
+    for key, most in op.bounds:
+        if key not in shapes:
+            raise TemplateError("page", where, f"the bound {key!r} is not a query key")
+        if not _positive(most) or most > MAX_PAGE_SIZE:
+            raise TemplateError("over_cap", where, f"a bound is 1 to {MAX_PAGE_SIZE}")
+        if _size_shape_exceeds(shapes[key], most):
+            raise TemplateError("page", where, f"the shape of {key!r} allows a number above {most}")
 
 
 def _check_paging_and_total(where: str, op: Operation) -> None:
@@ -575,23 +678,28 @@ def build(template: Template, op_name: str, args: Mapping[str, Any]) -> Call:
 
 
 def _check_size(op: Operation, args: Mapping[str, Any]) -> None:
-    """Refuse a page size outside 1 to the op's page size, as ``size``.
+    """Refuse a page size outside 1 to the op's page size, as ``size``. The
+    same for each bound of the op (API-11).
 
     The validator already refuses a size shape that allows a larger number.
     This check holds the cap again at each call. The closed shape grammar has
     no alternation, so a size shape can take ``0``. This check refuses it.
     """
-    if op.paging is None:
-        return
-    value = args.get(op.paging.size_key)
-    if isinstance(value, bool) or value is None:
-        return
-    text = str(value) if isinstance(value, int) else value
-    if isinstance(text, str) and text.isascii() and text.isdigit() and not 1 <= int(text) <= op.paging.size:
-        raise BadCall(op.paging.size_key, "size")
+    limits = list(op.bounds)
+    if op.paging is not None:
+        limits.append((op.paging.size_key, op.paging.size))
+    for key, most in limits:
+        value = args.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        text = str(value) if isinstance(value, int) else value
+        if isinstance(text, str) and text.isascii() and text.isdigit() and not 1 <= int(text) <= most:
+            raise BadCall(key, "size")
 
 
 __all__ = [
+    "HOST_PARTITIONS",
+    "HOST_SUFFIXES",
     "MAX_ANSWER_CAP",
     "MAX_PAGE_SIZE",
     "MAX_TOTAL_PAGES",
@@ -609,5 +717,6 @@ __all__ = [
     "Total",
     "build",
     "path_shape_is_closed",
+    "suffix_host",
     "validate",
 ]
