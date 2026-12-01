@@ -204,7 +204,8 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
     } catch (err) {
       setConfirming(false);
       // The row stays: nothing here removes it from the list.
-      const fail = disconnectFailure(err instanceof Error ? (err as api.IntegrationsError) : null, open);
+      const refusal = err instanceof Error ? (err as api.IntegrationsError) : null;
+      const fail = disconnectFailure(refusal, open, access.email);
       const href = fail.href;
       toast.show({
         key: "integrations-disconnect",
@@ -473,6 +474,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         <ConnectionSheet
           row={open}
           canManage={canManage}
+          viewer={access.email}
           busy={busy}
           testing={testing}
           onClose={() => {
