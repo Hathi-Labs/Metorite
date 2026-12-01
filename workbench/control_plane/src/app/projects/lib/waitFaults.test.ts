@@ -7,12 +7,23 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { type Focusable, focusAfterClose, openerOf } from "./askPerson";
+import { pickerTakesEscape } from "./assignees";
+import {
+  type Focusable,
+  focusAfterClose,
+  keepOpener,
+  nextWaitRequest,
+  openerOf,
+  openerReachable,
+  takenWait,
+} from "./askPerson";
 import {
   DECISION_COPY,
   answerBox,
   answerFailure,
   answerProblem,
+  answerSlot,
+  answerText,
   askedLine,
   closesText,
   readTaskDecisions,
@@ -80,8 +91,41 @@ describe("P1-1: an empty Reply is not a dead end", () => {
     expect(panel).toContain("answerProblem(row, picked, reason)");
     expect(panel).toMatch(/disabled=\{busy \|\| problem !== null\}/);
     expect(panel).toContain("if (!picked || problem) return;");
-    // Projects and My Tasks both draw `TaskBody`, which draws the panel.
+    // `TaskBody` draws the panel. Projects draws `TaskBody` in `TaskPanel`,
+    // and My Tasks draws it in `ItemDetail`. My Day opens `TaskPanel`.
     expect(source("components", "TaskBody.tsx")).toContain("<DecisionPanel");
+    expect(source("components", "TaskPanel.tsx")).toContain("<TaskBody");
+    expect(readFileSync(join(here, "..", "tasks", "components", "ItemDetail.tsx"), "utf8")).toContain("<TaskBody");
+  });
+
+  // Mutation caught (F1): `answerBox(row, null)`, so the box never reads
+  // "Your reply".
+  it("labels the box from the pick", () => {
+    expect(source("components", "DecisionPanel.tsx")).toContain("const box = answerBox(row, picked);");
+  });
+
+  // Mutation caught (F1): `answerFailure(status, undefined)`, so a 422 lost
+  // the server's text.
+  it("passes the server's text to the failure copy", () => {
+    const panel = source("components", "DecisionPanel.tsx");
+    expect(panel).toContain("const message = err instanceof Error ? err.message : undefined;");
+    expect(panel).toContain("const failed = answerFailure(status, message);");
+  });
+
+  // Mutation caught (repair 3): one text for both slots, so a reply typed
+  // before a switch to Not me went out as the reason.
+  it("keeps the reply apart from the reason", () => {
+    const texts = { reply: "Yes, 4 lakh", reason: "" };
+    expect(answerSlot(row, "reply")).toBe("reply");
+    expect(answerSlot(row, "not_me")).toBe("reason");
+    expect(answerText(row, "reply", texts)).toBe("Yes, 4 lakh");
+    expect(answerText(row, "not_me", texts)).toBe("");
+    expect(answerText(row, "not_me", { reply: "Yes", reason: "Try Raj" })).toBe("Try Raj");
+    const panel = source("components", "DecisionPanel.tsx");
+    expect(panel).toContain("const reason = answerText(row, picked, texts);");
+    expect(panel).toContain("setTexts((t) => ({ ...t, [slot]: next }));");
+    expect(panel).toContain("decisionsApi.answer(row.id, picked, reason)");
+    expect(panel).not.toContain("setReason(");
   });
 });
 
@@ -129,6 +173,72 @@ describe("P1-4: the focus goes into the form and comes back", () => {
     expect(openerOf(card)).toBe(card);
   });
 
+  // Mutation caught (repair 2): the reach test ignored, so at 390 px the
+  // focus went to the list row behind the full-screen panel.
+  it("gives the button the focus when the panel covers the opener", () => {
+    const card = fake();
+    const button = fake();
+    expect(focusAfterClose(card, button, () => false)).toBe(button);
+    expect(card.focused).toBe(0);
+    const placed = (hit: unknown, w = 100) => {
+      const el = {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: w, height: 20 }),
+        contains: (o: unknown) => o === inner,
+      };
+      const inner = {};
+      return { el, at: (x: number, y: number) => (x === 50 && y === 10 ? (hit === "self" ? el : hit === "inner" ? inner : hit) : null) };
+    };
+    let p = placed("self");
+    expect(openerReachable(p.el, p.at)).toBe(true);
+    p = placed("inner");
+    expect(openerReachable(p.el, p.at)).toBe(true);
+    p = placed({ panel: true });
+    expect(openerReachable(p.el, p.at)).toBe(false);
+    p = placed("self", 0);
+    expect(openerReachable(p.el, p.at)).toBe(false);
+  });
+
+  // Mutation caught (F2): a second W replaced the first opener.
+  it("keeps the first opener while the form is open", () => {
+    const card = fake({ tagName: "DIV" });
+    const field = fake({ tagName: "INPUT" });
+    expect(keepOpener(true, card, field)).toBe(card);
+    expect(keepOpener(false, card, field)).toBe(field);
+    expect(keepOpener(true, null, field)).toBe(field);
+  });
+
+  // Mutation caught (repair 1): Escape with the list open went on to the
+  // panel, and closed the panel and the form.
+  it("lets Escape close the open list only", () => {
+    expect(pickerTakesEscape({ key: "Escape" }, true)).toBe(true);
+    expect(pickerTakesEscape({ key: "Escape" }, false)).toBe(false);
+    expect(pickerTakesEscape({ key: "Escape", metaKey: true }, true)).toBe(false);
+    expect(pickerTakesEscape({ key: "Enter" }, true)).toBe(false);
+    const picker = source("components", "AssigneePicker.tsx");
+    expect(picker).toMatch(
+      /if \(pickerTakesEscape\(e, open\)\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*setOpen\(false\);/,
+    );
+  });
+
+  // Mutation caught (F4): the page kept the request, so a new card for the
+  // same task (side to full) opened a cancelled form again.
+  it("takes a request once", () => {
+    const seq = { current: 0 };
+    const a = nextWaitRequest(seq, "t1");
+    expect(a).toEqual({ taskId: "t1", n: 1 });
+    expect(takenWait(a, 1)).toBeNull();
+    const b = nextWaitRequest(seq, "t1");
+    expect(b.n).toBe(2);
+    expect(takenWait(b, 1)).toBe(b);
+    const page = readFileSync(join(here, "page.tsx"), "utf8");
+    expect(page).toContain("onWaitTaken={takeWait}");
+    expect(page).toContain("setWaitFor((cur) => takenWait(cur, n))");
+    expect(page).not.toMatch(/n: \(cur\?\.n \?\? 0\) \+ 1/);
+    expect(source("components", "TaskPanel.tsx")).toContain("onWaitTaken={onWaitTaken}");
+    expect(source("components", "TaskBody.tsx")).toContain("onWaitTaken={onWaitTaken}");
+    expect(source("components", "DecisionPanel.tsx")).toContain("onWaitTaken?.(waitRequest ?? 0);");
+  });
+
   // Mutation caught: no focus call after Cancel or Send.
   it("gives the focus back to the opener, or to the button when the opener is gone", () => {
     const card = fake();
@@ -142,17 +252,28 @@ describe("P1-4: the focus goes into the form and comes back", () => {
   });
 
   // Mutation caught: Cancel or Send set `asking` false without `closeForm`,
-  // or the form opened without the focus in "Who".
+  // or the form opened without the focus in "Who". F1: the give-back call
+  // removed, or the button box with no ref, so the fallback is never there.
   it("wires the rules into the panel and the form, through the shell's command seam", () => {
     const panel = source("components", "DecisionPanel.tsx");
+    expect(panel).toMatch(
+      /if \(giveBack === 0\) return;[\s\S]{0,200}focusAfterClose\(opener\.current, waitBox\.current\?\.querySelector\("button"\) \?\? null, \(el\) =>\s*openerReachable\(el as unknown as Placed, \(x, y\) => document\.elementFromPoint\(x, y\)\)/,
+    );
+    expect(panel).toContain("<div ref={waitBox}>");
+    // F2: each open, and each W while open, focuses "Who"; the opener stays.
+    expect(panel).toContain("opener.current = keepOpener(formOpen.current, opener.current, from);");
+    expect(panel).toContain("setWhoFocus((n) => n + 1);");
+    expect(panel).toContain("focusRequest={whoFocus}");
     expect(panel).toContain("onCancel={closeForm}");
     expect(panel).toMatch(/onSent=\{\(\) => \{\s*closeForm\(\);/);
     expect(panel).toContain("openForm(e.currentTarget)");
     expect(panel).toContain("openForm(typeof document === \"undefined\" ? null : document.activeElement)");
     expect(panel).not.toMatch(/setAsking\(false\)\}/);
-    expect(source("components", "WaitOnSomeone.tsx")).toMatch(/peopleOnly\s+focusOnMount/);
+    expect(source("components", "WaitOnSomeone.tsx")).toMatch(/peopleOnly\s+focusRequest=\{focusRequest\}/);
     const picker = source("components", "AssigneePicker.tsx");
-    expect(picker).toMatch(/if \(!focusOnMount \|\| !field \|\| focused\.current\) return;[\s\S]{0,80}field\.focus\(\);/);
+    expect(picker).toMatch(
+      /if \(focusRequest <= focused\.current \|\| !field\) return;\s*focused\.current = focusRequest;\s*field\.focus\(\);/,
+    );
     // D89: the key W stays a command of the shell. No new key listener.
     for (const f of ["DecisionPanel.tsx", "WaitOnSomeone.tsx", "AssigneePicker.tsx"]) {
       expect(source("components", f)).not.toMatch(/addEventListener\(\s*["']key/);

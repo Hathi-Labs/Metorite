@@ -34,8 +34,11 @@ import {
   REASON_MAX,
   type DecisionRow,
   type TaskDecisions,
+  type AnswerSlot,
   answerBox,
   answerFailure,
+  answerSlot,
+  answerText,
   answerProblem,
   askedLine,
   closesText,
@@ -52,8 +55,10 @@ import {
   ASK_COPY,
   type Focusable,
   canOfferAsk,
+  type Placed,
   focusAfterClose,
-  openerOf,
+  keepOpener,
+  openerReachable,
   withdrawConfirm,
   withdrawFailure,
 } from "../lib/askPerson";
@@ -78,6 +83,11 @@ interface Props {
    * "Wait on someone" raise it. Zero or absent does nothing.
    */
   waitRequest?: number;
+  /**
+   * AP-9c repair (F4): the panel took request `n`. The host drops it, so a
+   * new panel for the same task (side to full) does not open the form again.
+   */
+  onWaitTaken?: (n: number) => void;
 }
 
 export function DecisionPanel({
@@ -87,6 +97,7 @@ export function DecisionPanel({
   personalTask = false,
   onMoveToProject,
   waitRequest,
+  onWaitTaken,
 }: Props) {
   /** `null` until the first read, and when the routes are off. */
   const [data, setData] = useState<TaskDecisions | null>(null);
@@ -105,12 +116,15 @@ export function DecisionPanel({
     }
   }, [task.id]);
 
+  /** True while the form is open. A ref, so `openForm` reads it now. */
+  const formOpen = useRef(false);
   useEffect(() => {
     // Reset FIRST, so the next task never shows the last task's decision.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setData(null);
     setError(null);
     setAsking(false);
+    formOpen.current = false;
     void read();
   }, [read]);
 
@@ -121,16 +135,26 @@ export function DecisionPanel({
   /** The box of the "Wait on someone" button. `Button` takes no ref. */
   const waitBox = useRef<HTMLDivElement | null>(null);
   const [giveBack, setGiveBack] = useState(0);
+  /** Each open, and each `W` while open, puts the focus in "Who" (F2). */
+  const [whoFocus, setWhoFocus] = useState(0);
   const openForm = useCallback((from: Element | null) => {
-    opener.current = openerOf(from);
+    opener.current = keepOpener(formOpen.current, opener.current, from);
+    formOpen.current = true;
     setAsking(true);
+    setWhoFocus((n) => n + 1);
   }, []);
   const closeForm = useCallback(() => {
+    formOpen.current = false;
     setAsking(false);
     setGiveBack((n) => n + 1);
   }, []);
   useEffect(() => {
-    if (giveBack > 0) focusAfterClose(opener.current, waitBox.current?.querySelector("button") ?? null);
+    if (giveBack === 0) return;
+    // At 390 px and in the full card the panel covers the opener. Then the
+    // button of this panel gets the focus, never an element behind it.
+    focusAfterClose(opener.current, waitBox.current?.querySelector("button") ?? null, (el) =>
+      openerReachable(el as unknown as Placed, (x, y) => document.elementFromPoint(x, y)),
+    );
   }, [giveBack]);
 
   // `W` and the menu entry raise `waitRequest`. The form opens once the read
@@ -143,8 +167,9 @@ export function DecisionPanel({
       // eslint-disable-next-line react-hooks/set-state-in-effect
       openForm(typeof document === "undefined" ? null : document.activeElement);
       setHandled(waitRequest ?? 0);
+      onWaitTaken?.(waitRequest ?? 0);
     }
-  }, [waitRequest, handled, askOn, openForm]);
+  }, [waitRequest, handled, askOn, openForm, onWaitTaken]);
 
   // The read is a fresh clock for each render of a new `data`.
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -276,6 +301,7 @@ export function DecisionPanel({
       {canAsk && asking && !personalTask ? (
         <WaitOnSomeone
           taskId={task.id}
+          focusRequest={whoFocus}
           onCancel={closeForm}
           onSent={() => {
             closeForm();
@@ -329,7 +355,10 @@ function DecisionRowView({
   onFailed: (text: string, reload: boolean) => void;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
-  const [reason, setReason] = useState("");
+  // AP-9c repair: the reply and the reason are two texts (`answerSlot`).
+  const [texts, setTexts] = useState<Record<AnswerSlot, string>>({ reply: "", reason: "" });
+  const slot = answerSlot(row, picked);
+  const reason = answerText(row, picked, texts);
   const [busy, setBusy] = useState(false);
 
   const box = answerBox(row, picked);
@@ -430,7 +459,10 @@ function DecisionRowView({
             aria-describedby={problem ? `decision-problem-${row.id}` : undefined}
             placeholder={box.placeholder}
             data-decision-words={box.required ? "required" : "optional"}
-            onChange={(e) => setReason(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setTexts((t) => ({ ...t, [slot]: next }));
+            }}
           />
           {problem ? (
             <p id={`decision-problem-${row.id}`} className="text-xs text-muted-foreground" data-decision-problem="">

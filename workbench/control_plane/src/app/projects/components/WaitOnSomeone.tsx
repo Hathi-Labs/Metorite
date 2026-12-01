@@ -39,9 +39,11 @@ interface Props {
   /** The ask went out. The host reads the task again. */
   onSent: () => void;
   onCancel: () => void;
+  /** AP-9c: each new value puts the focus in "Who" (open, and `W` again). */
+  focusRequest?: number;
 }
 
-export function WaitOnSomeone({ taskId, onSent, onCancel }: Props) {
+export function WaitOnSomeone({ taskId, onSent, onCancel, focusRequest = 1 }: Props) {
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   /** The text in the person box. It holds the address once a row is picked. */
   const [typed, setTyped] = useState("");
@@ -87,7 +89,7 @@ export function WaitOnSomeone({ taskId, onSent, onCancel }: Props) {
         {ASK_COPY.who}
         <AssigneePicker
           peopleOnly
-          focusOnMount
+          focusRequest={focusRequest}
           value={typed}
           disabled={busy}
           ariaLabel="Who to ask"

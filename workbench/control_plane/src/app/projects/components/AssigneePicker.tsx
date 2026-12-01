@@ -25,6 +25,7 @@ import {
   type PickerResponse,
   describePickerRow,
   pickerGroups,
+  pickerTakesEscape,
 } from "../lib/assignees";
 import {
   type CandidatesResponse,
@@ -87,10 +88,11 @@ interface Props {
    */
   peopleOnly?: boolean;
   /**
-   * AP-9c (P1-4): take the focus when the field mounts. "Wait on someone"
-   * sets it, so the key `W` and the button both put the caret in "Who".
+   * AP-9c (P1-4): a counter. Each new value above zero puts the focus in
+   * the field, on mount too. "Wait on someone" raises it for the key `W`,
+   * the menu and the button, so each one puts the caret in "Who".
    */
-  focusOnMount?: boolean;
+  focusRequest?: number;
 }
 
 export function AssigneePicker({
@@ -107,7 +109,7 @@ export function AssigneePicker({
   taskId,
   assigned,
   peopleOnly = false,
-  focusOnMount = false,
+  focusRequest = 0,
 }: Props) {
   const [open, setOpen] = useState(false);
   /** The field the portalled list measures from. State, not a ref, so the
@@ -132,13 +134,13 @@ export function AssigneePicker({
   const [failed, setFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // AP-9c (P1-4): once, when the input first mounts.
-  const focused = useRef(false);
+  // AP-9c (P1-4): once for each new request, when the input is there.
+  const focused = useRef(0);
   useEffect(() => {
-    if (!focusOnMount || !field || focused.current) return;
-    focused.current = true;
+    if (focusRequest <= focused.current || !field) return;
+    focused.current = focusRequest;
     field.focus();
-  }, [focusOnMount, field]);
+  }, [focusRequest, field]);
 
   useEffect(() => {
     if (!open) return;
@@ -215,7 +217,13 @@ export function AssigneePicker({
             setOpen(false);
             onCommitText();
           }
-          if (e.key === "Escape") setOpen(false);
+          // AP-9c: the first Escape closes the open list and nothing else.
+          // The key stops here, so the panel or the dialog stays open.
+          if (pickerTakesEscape(e, open)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+          }
         }}
         onBlur={() => {
           // Delay so a click on a suggestion lands before the list closes.

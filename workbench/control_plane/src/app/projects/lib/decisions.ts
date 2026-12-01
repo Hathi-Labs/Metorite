@@ -116,6 +116,26 @@ export function answerBox(
     : { label: DECISION_COPY.reasonLabel, placeholder: DECISION_COPY.reasonPlaceholder, required: false };
 }
 
+/**
+ * AP-9c repair: the reply and the reason are two texts. A switch from Reply
+ * to Not me or a choice keeps the reply apart, so it never goes out as the
+ * reason. `slot` names the text that the box under the pick shows.
+ */
+export type AnswerSlot = "reply" | "reason";
+
+export function answerSlot(row: Pick<DecisionRow, "source">, key: string | null): AnswerSlot {
+  return needsWords(row, key) ? "reply" : "reason";
+}
+
+/** The text that goes with the picked key: the one of its slot only. */
+export function answerText(
+  row: Pick<DecisionRow, "source">,
+  key: string | null,
+  texts: Readonly<Record<AnswerSlot, string>>,
+): string {
+  return texts[answerSlot(row, key)];
+}
+
 /** Why the answer cannot send yet, or `null` when it can. */
 export function answerProblem(
   row: Pick<DecisionRow, "source">,
