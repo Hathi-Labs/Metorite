@@ -64,6 +64,13 @@ one look, they do not replace it:
 An admin sets org-wide defaults for the same three and can lock personal
 overrides off.
 
+**A brand build sets a default accent** (AROH-3d, task 4568). A build with
+`BRAND=aroh` puts `data-brand` on `<html>`, and the brand block of
+`globals.css` sets the five accent tokens. A Metorite build has no such
+attribute. A member's accent still wins. A brand colour appears only between
+the `BRAND-LAYER` markers. The fence is `src/lib/brandLayer.test.ts`, and
+`brand/README.md` lists the slots.
+
 The browser keeps the mode, density and accent of a member for each signed-in
 account (`src/lib/theme/scope.ts`). An account switch does not carry them across.
 

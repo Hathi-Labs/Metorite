@@ -80,6 +80,21 @@ Run one command in a capped lane container, in the foreground:
 bash scripts/lane_container/lane.sh run <lane> <worktree> -- uv run pytest tests/unit/test_x.py -q
 ```
 
+`run --keep` keeps the container after the command ends, so `status` can
+show its exit code and whether the cap killed it. Remove it with `stop`.
+
+Read the state of each lane container of your user:
+
+```bash
+bash scripts/lane_container/lane.sh status [<lane>]
+```
+
+`status` shows one row for each container. A row holds the lane, the id, the
+state, the start time and the restarts. It also holds `OOM`, the exit code,
+the memory against its cap, and the CPU cap. `OOM true` with exit code 137 means that the kernel stopped
+the lane at its memory cap. Give the lane a larger `--memory`, or split the
+work.
+
 Start a lane from its start note `~/lanes/<lane>.txt`:
 
 ```bash
@@ -131,6 +146,39 @@ The pilot ran on `aroh-dev-1` (32 vCPU, 62 GB), task 4607. It used
 A check of the image found no credential file:
 `docker run --rm --network none metorite-lane-dev:local find / -xdev -name '.credentials*' -o -name '*.env'`.
 
+### 6.1 A lane over its cap stops alone (2026-12-01, task 4644)
+
+Two containers ran at once. The neighbour had a 1 GiB cap and ran `sleep`.
+The victim had a 256 MiB cap and tried to allocate 1 GiB.
+
+| Container | State | OOM | Exit | Memory |
+|---|---|---|---|---|
+| `oom-victim` | exited | true | 137 | — of 256 MiB |
+| `oom-neighbour` | running | false | 0 | 3 MiB of 1 GiB |
+
+The kernel stopped the victim only. The neighbour and the host did not notice.
+
+### 6.2 R8 databases: shared slots, not a pair for each lane (task 4557 item 5)
+
+One R8 file ran through `r8run` from a lane container, on slot 1, on
+2026-12-01. It gave 43 passed and 0 skipped. `docker stats` sampled every
+database container each 3 seconds.
+
+| Measure | Value |
+|---|---|
+| One slot pair during the run (tenant and console, highest) | 294 MiB and 79 MiB, about 0.4 GB |
+| One idle slot pair on the box (8 pairs) | 0.37 to 0.56 GB |
+| The lane container during the same run (highest) | 2.6 GiB |
+| Four shared slots, for any number of lanes | about 1.6 GB |
+| One pair for each lane, 14 lanes | about 5.6 GB, held all day |
+
+**Decision: keep the four shared `r8run` slots.** A pair for each lane holds
+memory all day for a database that a lane uses for minutes. Each pair would
+also apply the whole migration ladder again. A shared slot waits only when
+four R8 runs go at once, and `r8run` then exits 75 and the lane tries again.
+A database inside the lane cap needs a second Postgres design, because
+`dev_db.sh` builds its databases as containers on the host Docker.
+
 ## 7. Traps
 
 - **A PID in a shared log is a container PID.** `~/lanes/r8run.log` wrote
@@ -138,8 +186,8 @@ A check of the image found no credential file:
   by its id.
 - **Each container that a lane starts sits outside the lane cap.** That
   covers the R8 slot databases of `r8run`, `dev_db.sh` and the whole
-  `dev_up.sh` stack. They run on the host Docker. Slice 2 measures one
-  Postgres on tmpfs inside each lane's cap.
+  `dev_up.sh` stack. They run on the host Docker. §6.2 shows why the R8
+  databases stay shared.
 - **A reused lane name keeps its old `claude.json` copy.** Delete
   `~/lanes/.lane-state/<lane>` to take a fresh copy.
 - **The host network removes the private `localhost`.** A test that falls
@@ -151,4 +199,4 @@ A check of the image found no credential file:
 1. Ishaan or the owner allows `lane.sh start` for one real lane.
 2. Two real lanes each land one PR from a container.
 3. The keeper starts and restarts container lanes.
-4. A measurement of one Postgres per lane against the shared R8 slots.
+4. The keeper reads `lane.sh status` and restarts a lane that the cap stopped.

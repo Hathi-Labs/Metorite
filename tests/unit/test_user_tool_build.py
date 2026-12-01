@@ -686,44 +686,65 @@ async def test_a_fault_in_a_round_still_writes_its_row(
     assert engine.broker.hosts is None and engine.stores.live == set()
 
 
+#: A hang guard only. The tests that use it assert an event or an order, and
+#: this bound only stops a hang.
+HANG_GUARD_S = 30.0
+
+
 @pytest.mark.parametrize("slow", ["install", "check"])
 async def test_a_round_ends_by_the_build_deadline(
     engine: Any, slow: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Review P3-2 (decision 8). With 0.3 s of the build left, a slow install
     or a slow package check stops at the deadline. The round reads
-    ``timeout`` and no grant stays. Mutation: give the install its own 30 s
-    past the budget, or leave the clean and the check with no deadline ->
-    red."""
+    ``timeout`` and no grant stays. An order, not a budget: the slow step is
+    held until the round has returned, so the round did not wait for it.
+    Mutation: leave the round with no deadline, and the install ends on its
+    own timeout or the check runs to the hang guard -> red."""
+    import threading
     import time as _time
 
     ute = engine.ute
     passing(engine.broker)
     plain = engine.broker.on_exec
+    ends: list[str] = []
 
     async def run(command: str, env_file: Any) -> Any:
         if "pip install" in command and slow == "install":
-            await asyncio.sleep(3)
+            try:
+                await asyncio.sleep(HANG_GUARD_S)
+            except asyncio.CancelledError:
+                ends.append("cancelled")
+                raise
+            ends.append("finished")
         return plain(command, env_file)
 
     engine.broker.on_exec = run
+    began, release, done = threading.Event(), threading.Event(), threading.Event()
     if slow == "check":
         # The round checks and copies in one read (SBX-5b3, decision 16).
         real_check = ute.check_and_copy
 
         def slow_check(*a: Any, **k: Any) -> Any:
-            _time.sleep(2)
-            return real_check(*a, **k)
+            began.set()
+            try:
+                release.wait(HANG_GUARD_S)
+                return real_check(*a, **k)
+            finally:
+                done.set()
 
         monkeypatch.setattr(ute, "check_and_copy", slow_check)
     async with ute.start_build({"crm:read"}) as build:
         write_package(engine.tool_data / "pkg", package_files())
         build.deadline = _time.monotonic() + 0.3
-        began = _time.monotonic()
         result = await build.run_smoke()
-        took = _time.monotonic() - began
+        check_ended = done.is_set()
+        release.set()
+        if began.is_set():  # the thread of the check ends before the teardown
+            await asyncio.to_thread(done.wait, HANG_GUARD_S)
     assert (result.outcome, result.error_class) == ("timeout", ute.BUILD_BUDGET)
-    assert took < 1.5, f"the round ran {took:.1f} s past a budget of 0.3 s"
+    assert "finished" not in ends, "the round waited for the slow install"
+    assert not check_ended, "the round waited for the slow check"
     assert engine.broker.hosts is None and engine.stores.mints == []
     assert engine.stores.rows[-1]["phase"] == "build"
     assert engine.stores.rows[-1]["outcome"] == "timeout"
@@ -732,16 +753,24 @@ async def test_a_round_ends_by_the_build_deadline(
 async def test_the_install_alone_ends_by_the_build_deadline(engine: Any) -> None:
     """Review P3-2, the install step on its own: its timeout is the smaller
     of 180 s plus the grace and the time left, so it ends by the deadline
-    even with no outer bound. Mutation: give it 30 s past the budget -> red."""
+    even with no outer bound. An event, not a budget: the deadline cancels
+    the install. Mutation: give it 30 s past the budget, and the install runs
+    to the hang guard and passes -> red."""
     import time as _time
 
     ute = engine.ute
     passing(engine.broker)
     plain = engine.broker.on_exec
+    ends: list[str] = []
 
     async def run(command: str, env_file: Any) -> Any:
         if "pip install" in command:
-            await asyncio.sleep(3)
+            try:
+                await asyncio.sleep(HANG_GUARD_S)
+            except asyncio.CancelledError:
+                ends.append("cancelled")
+                raise
+            ends.append("finished")
         return plain(command, env_file)
 
     engine.broker.on_exec = run
@@ -749,13 +778,13 @@ async def test_the_install_alone_ends_by_the_build_deadline(engine: Any) -> None
         write_package(engine.tool_data / "pkg", package_files())
         package = ute.check_package(engine.tool_data / "pkg", {"crm:read"})
         build.deadline = _time.monotonic() + 0.3
-        began = _time.monotonic()
         failed = await build._install(package)
-        took = _time.monotonic() - began
         await build._revoke(False)
     assert failed is not None and (failed.outcome, failed.error_class) == (
         "timeout", ute.INSTALL_TIMEOUT)
-    assert took < 1.5, f"the install ran {took:.1f} s past a budget of 0.3 s"
+    assert ends == ["cancelled"]
+    (install,) = engine.broker.execs()
+    assert install[4] <= 0.3, "the install got more than the time left"
 
 
 async def test_a_cancel_mid_round_revokes_and_writes_cancelled_rows(engine: Any) -> None:

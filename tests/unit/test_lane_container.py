@@ -145,3 +145,18 @@ def test_stop_by_id_never_by_pattern() -> None:
     # serves several users on a box.
     assert '--filter "label=metorite.lane=$1" --filter "label=metorite.lane.user=$ME"' in code
     assert '--label "metorite.lane.user=$ME"' in code
+
+
+def test_every_listing_is_this_users() -> None:
+    # One daemon serves every user of a box. A `docker ps` with no user filter
+    # would show, and let status or stop act on, another user's lanes.
+    code = "\n".join(_code_lines(_read(LANE_SH)))
+    listings = [ln for ln in code.splitlines() if re.search(r"\bdocker ps\b", ln)]
+    assert listings, "lane.sh must list its containers"
+    for ln in listings:
+        assert '--filter "label=metorite.lane.user=$ME"' in ln, f"a docker ps without the user filter: {ln.strip()}"
+
+
+def test_run_keep_still_takes_the_caps() -> None:
+    code = "\n".join(_code_lines(_read(LANE_SH)))
+    assert 'docker run "${rm[@]}" "${ARGS[@]}"' in code
