@@ -12,7 +12,10 @@
 > only task store, and `routes/projects/personal.py` is the lens Tasks renders.
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
-> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-11-29**
+> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
+> 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
+> It holds across gateway workers, because it counts rows in `pm_activities`. No table, no migration and no flag.
+> `PROJECTS_AGENT_DISPATCH` stays OFF. The owner confirms the three defaults (task 4693). Gaps 2 to 5 stay open.
 > 🟢 **WS-39 WM-5 BUILT 2026-11-11, not merged** (§13.6a, migration 516, task 984). The Goal type
 > (`pm_task_types.is_goal`) and the Goal of an epic (`pm_tasks.goal_task_id`). `GET /projects/tasks/{id}` rolls a Goal
 > up over its linked epics. Dark behind `PROJECTS_GOALS_ORGS`. No UI. The chat and MCP tool fields are gap G27.
@@ -969,7 +972,7 @@ guarantee.
 >
 > The flag stays OFF. H-444 holds five gaps for the flip:
 >
-> 1. No cap limits the live runs.
+> 1. No cap limits the live runs. Built 2026-12-01 (task 4693), see below.
 > 2. A workflow node does not wait for the run.
 > 3. A `skill-projects` card denies in a run with no chat. The `skill-my-tasks`
 >    writes (`my_tasks_delegate`, `my_tasks_update`, `my_tasks_move`) send no card.
@@ -981,6 +984,39 @@ guarantee.
 >
 > Fences: `tests/unit/test_projects_agent_dispatch_run.py` (the real sink and
 > the real executor, on the R8 database) and `tests/unit/test_projects_automation.py`.
+>
+> **Status, 2026-12-01 (H-444 gap 1, task 4693): a cap on live runs.**
+> `_RUNS` and `_LIVE` live in one process, so they cannot cap two workers.
+> `agent_dispatch._admit` runs in the transaction that writes the "started" row.
+> It takes `pg_advisory_xact_lock` on the org and the member. Then it counts the
+> open "started" rows of that member in `pm_activities`. A row is open when no
+> closing row has the same `meta.run_id`, and it is younger than 660 seconds.
+> That is the run timeout plus 60 seconds. The start row and the close row carry `run_id` and
+> `assigned_by`. A refused agent gets one `capped` row that tells the member to
+> assign the task again later. The sink logs `projects.agent_dispatch_capped`
+> and starts no run. A database error in the cap starts no run.
+>
+> The three defaults are in `agent_dispatch.dispatch_cap`. **Owner confirms (task 4693):**
+>
+> 1. The limit is `CHAT_MAX_RUNS_PER_MEMBER` (D-3, 5 for each member), read
+>    through `run_cap_limit`. No cap applies to the org as a whole.
+> 2. An event with no member starts no run.
+> 3. A limit of 0 starts no run. Chat reads 0 as "no cap".
+>
+> Acceptance, each a test in `tests/unit/test_projects_agent_dispatch_cap_r8.py`:
+>
+> 1. With limit N and N live runs, assignment N+1 starts no run and writes a
+>    `capped` row.
+> 2. The cap refuses a second worker that holds none of the runs.
+> 3. Two assignments at once on two connections start exactly N runs.
+> 4. A "started" row older than the window holds no slot. A run that ended
+>    holds no slot.
+> 5. An event with no member starts no run. A limit of 0 starts no run.
+> 6. With the flag OFF, the `disabled` row does not change.
+>
+> Verify:
+> `uv run pytest tests/unit/test_projects_agent_dispatch_cap_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_automation.py -q -rs`
+> with the R8 database up. Expect 0 skipped.
 
 ### 6.5 Email / WhatsApp / Notes
 Bind at the activity spine: email-to-task capture (`capture_email.py`) gains a `pm_tasks`

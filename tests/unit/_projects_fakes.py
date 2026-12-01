@@ -704,6 +704,26 @@ class FakeProjectsDB:
             return None
         return self.organization_id
 
+    def _open_dispatch_runs(self, args: dict[str, Any]) -> int:
+        """The count of `agent_dispatch._OPEN_RUNS_SQL`, with no time window.
+
+        A run id of None closes nothing, as ``NULL = NULL`` matches nothing.
+        """
+        metas = [
+            a["meta"] or {} for a in self.activities("agent_run")
+            if str(a.get("organization_id")) == str(args.get("org"))
+        ]
+        closed = {
+            m.get("run_id") for m in metas
+            if m.get("state") in ("finished", "failed") and m.get("run_id")
+        }
+        return sum(
+            1 for m in metas
+            if m.get("state") == "started"
+            and str(m.get("assigned_by") or "").lower() == args.get("member")
+            and m.get("run_id") not in closed
+        )
+
     def statements_touching(self, needle: str) -> list[str]:
         return [s for s in self.statements if needle in s]
 
@@ -824,6 +844,13 @@ class FakeProjectsDB:
         # A lock returns nothing that a route reads, and one process holds it.
         if "pg_advisory_xact_lock" in statement:
             return _Result([])
+        # H-444 gap 1: the open dispatched runs of one member
+        # (`agent_dispatch._OPEN_RUNS_SQL`). A NOT EXISTS over JSON keys,
+        # which the generic WHERE reader cannot parse. The fake skips the
+        # time window. `test_projects_agent_dispatch_cap_r8.py` runs the real
+        # query on Postgres (R8).
+        if "AS open_dispatch_runs" in statement:
+            return _Result([], scalar=self._open_dispatch_runs(args))
         # WS-39 SP-1: the cycle rows that a move can break
         # (`cycles.detach_moved_tasks`). A JOIN over three tables, and the
         # node form adds two walks. The fake holds no cycle, so no row. The

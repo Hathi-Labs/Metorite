@@ -70,13 +70,28 @@ server limits each write to what the member may do. An event with no member
 before, with no acting user, and its gateway calls refuse. Fences:
 `tests/unit/test_projects_agent_dispatch_run.py` (R8) and
 `tests/unit/test_projects_automation.py`.
+
+**A cap on live runs that holds across workers (H-444 gap 1, task 4693).**
+`_RUNS` and `_LIVE` live in one process, so they cannot cap a gateway with
+two workers. The cap reads `pm_activities`, which every worker shares. Each
+run writes a "started" row with a new ``meta.run_id`` and its member in
+``meta.assigned_by``, and its closing row carries the same two keys. In the
+transaction that writes the "started" row, :func:`_admit` takes an advisory
+lock on the org and the member, then counts that member's open runs. A run
+is open when its "started" row has no closing row with the same run id and
+is younger than :data:`CAP_WINDOW_SECONDS`. A refused agent gets one
+``capped`` row and no run. A database error in the cap starts no run. The
+three defaults are in :func:`dispatch_cap`. Fence:
+`tests/unit/test_projects_agent_dispatch_cap_r8.py` (R8).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import uuid
 from collections.abc import Coroutine
+from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
@@ -154,6 +169,72 @@ _LIVE: set[tuple[str, str]] = set()
 #: (:func:`assigning_member`). `tests/unit/test_projects_automation.py` fences
 #: that no other code can publish a ``projects`` event.
 MEMBER_KEY = "assigned_by"
+
+#: How long a "started" row holds a slot of the cap when nothing closes it
+#: (H-444 gap 1). A run ends by its timeout at the latest, and the margin
+#: covers the closing write. A run whose closing write failed frees its slot
+#: when this window ends.
+CAP_WINDOW_SECONDS = AGENT_RUN_TIMEOUT_SECONDS + 60.0
+
+#: The prefix of the advisory lock key of the cap. The key adds the org and
+#: the member, so two members never wait for each other.
+CAP_LOCK_PREFIX = "pm_agent_dispatch_cap:"
+
+#: The row a member reads when the cap refuses a run.
+CAPPED_BODY = (
+    "No run started. You have {live} AI agent runs live, and the limit is "
+    "{limit}. Assign the task again later, when a run ends."
+)
+
+#: The row a member reads when the event names no member.
+NO_MEMBER_BODY = (
+    "No run started. An AI agent run needs the member who assigned the "
+    "task, and this assignment named nobody."
+)
+
+#: The open "started" rows of one member in one org (H-444 gap 1). A row is
+#: open when no closing row carries its run id. The alias is the fingerprint
+#: that `tests/unit/_projects_fakes.py` answers.
+_OPEN_RUNS_SQL = """
+    SELECT count(*) AS open_dispatch_runs
+      FROM pm_activities s
+     WHERE s.organization_id = CAST(:org AS uuid)
+       AND s.type = 'agent_run'
+       AND s.meta->>'state' = 'started'
+       AND lower(coalesce(s.meta->>'assigned_by', '')) = :member
+       AND s.created_at > now() - make_interval(secs => :window)
+       AND NOT EXISTS (
+           SELECT 1 FROM pm_activities c
+            WHERE c.organization_id = s.organization_id
+              AND c.type = 'agent_run'
+              AND c.meta->>'state' IN ('finished', 'failed')
+              AND c.meta->>'run_id' = s.meta->>'run_id')
+"""
+
+
+@dataclass(frozen=True)
+class DispatchCap:
+    """The rule of the cap on live dispatched runs (H-444 gap 1)."""
+
+    #: How many dispatched runs one member may have live in one org.
+    limit: int
+    #: An event that names no member starts no run.
+    refuse_no_member: bool
+    #: A limit of 0 starts no run. False reads 0 as "no cap", as chat does.
+    zero_dispatches_none: bool
+
+
+def dispatch_cap() -> DispatchCap:
+    """The cap's three defaults, in one place. The owner confirms them (task 4693).
+
+    The limit is the chat cap of a member (``CHAT_MAX_RUNS_PER_MEMBER``, D-3),
+    read through its one reader. No cap applies to the org as a whole.
+    """
+    from orchestrator.run_cap import run_cap_limit
+
+    return DispatchCap(
+        limit=run_cap_limit(), refuse_no_member=True, zero_dispatches_none=True,
+    )
 
 
 def agent_targets(assignees: Any) -> list[str]:
@@ -379,6 +460,8 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
         )
         return
 
+    # H-240: the member the gateway's emitter wrote, or "" (no acting user).
+    member = event_member(payload)
     # H-240: the pairs this event holds in `_LIVE`. A failure before the
     # runs start, the commit included, gives them back.
     held: list[tuple[str, str]] = []
@@ -448,8 +531,20 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
             held = [(task_id, name) for name in agents]
             _LIVE.update(held)
 
+            # H-444 gap 1: the cap that holds across workers. Same
+            # transaction as the "started" rows, so the lock holds until
+            # they commit. A refused agent gives its pair back.
+            admitted = await _admit(db, organization_id, task_id, agents, member)
+            _LIVE.difference_update(
+                (task_id, name) for name in agents if name not in admitted
+            )
+            held = [(task_id, name) for name in admitted]
+            agents = admitted
+
             message = build_message(task)
+            run_ids: dict[str, str] = {}
             for name in agents:
+                run_ids[name] = str(uuid.uuid4())
                 # The timeline entry is written and COMMITTED before the run
                 # starts — the `_tenant_session` block commits on exit, which is
                 # BEFORE the dispatch loop below — so the handoff is visible
@@ -457,27 +552,80 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
                 await record_activity(
                     db, activity_type="agent_run", created_by=f"{AGENT_PREFIX}{name}",
                     task_id=task_id, body=f"Assigned to {name}; starting a run.",
-                    meta={"agent": name, "state": "started"},
+                    meta={"agent": name, "state": "started",
+                          "run_id": run_ids[name], MEMBER_KEY: member},
                 )
     except BaseException:
         _LIVE.difference_update(held)
         raise
 
-    # H-240: the member the gateway's emitter wrote, or "" (no acting user).
-    member = event_member(payload)
     # Started, never awaited: `set_assignees` awaits this sink, so awaiting the
     # run here held the member's request open until the agent finished. One
     # task per agent, so a second agent does not wait for the first.
     for name in agents:
         _start(
-            _run_and_record(name, message, task_id, organization_id, member),
+            _run_and_record(
+                name, message, task_id, organization_id, member, run_ids[name],
+            ),
             key=(task_id, name),
         )
 
 
+async def _admit(
+    db: Any, organization_id: str, task_id: str, agents: list[str], member: str,
+) -> list[str]:
+    """The agents of one event that may start a run, in order (H-444 gap 1).
+
+    Each other agent gets one ``capped`` row, and a WARNING names them. The
+    lock is ``pg_advisory_xact_lock`` on the org and the member, so a second
+    worker waits here until this transaction commits its "started" rows.
+    Then its count sees them. A database error raises, and no run starts.
+    """
+    cap = dispatch_cap()
+    live = 0
+    if cap.refuse_no_member and not member:
+        admitted: list[str] = []
+        reason, body = "no_member", NO_MEMBER_BODY
+    elif cap.limit <= 0 and not cap.zero_dispatches_none:
+        return list(agents)
+    else:
+        who = member.lower()
+        try:
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
+                {"scope": f"{CAP_LOCK_PREFIX}{organization_id}:{who}"},
+            )
+            live = int((await db.execute(text(_OPEN_RUNS_SQL), {
+                "org": organization_id, "member": who,
+                "window": CAP_WINDOW_SECONDS,
+            })).scalar() or 0)
+        except Exception as exc:
+            _log.warning(
+                "projects.agent_dispatch_cap_failed", task_id=task_id,
+                agents=agents, error=(str(exc) or type(exc).__name__)[:300],
+            )
+            raise
+        admitted = list(agents[:max(0, cap.limit - live)])
+        reason, body = "limit", CAPPED_BODY.format(live=live, limit=cap.limit)
+    refused = [name for name in agents if name not in admitted]
+    for name in refused:
+        await record_activity(
+            db, activity_type="agent_run", created_by=f"{AGENT_PREFIX}{name}",
+            task_id=task_id, body=body,
+            meta={"agent": name, "state": "capped", "reason": reason,
+                  "limit": cap.limit, MEMBER_KEY: member},
+        )
+    if refused:
+        _log.warning(
+            "projects.agent_dispatch_capped", task_id=task_id, agents=refused,
+            reason=reason, limit=cap.limit, live=live,
+        )
+    return admitted
+
+
 async def _run_and_record(
     agent: str, message: str, task_id: str, organization_id: str,
-    member: str = "",
+    member: str = "", run_id: str = "",
 ) -> None:
     """Run one agent and close its timeline entry either way.
 
@@ -494,6 +642,9 @@ async def _run_and_record(
     ``member`` (H-240) is the verified assigner from the event, or ``""``.
     It goes to `run_agent` as ``session_user``, never as a bare payload key
     that a caller could write.
+
+    ``run_id`` (H-444 gap 1) is the id on the "started" row. The closing row
+    carries it and the member, so the cap sees the run end.
     """
     try:
         from orchestrator.executor import run_agent
@@ -501,6 +652,7 @@ async def _run_and_record(
         await _record_outcome(
             task_id, agent, organization_id,
             ok=False, detail="orchestrator unavailable",
+            run_id=run_id, member=member,
         )
         _log.warning("projects.agent_dispatch_unavailable", error=str(exc))
         return
@@ -537,6 +689,7 @@ async def _run_and_record(
                 asyncio.shield(_record_outcome(
                     task_id, agent, organization_id,
                     ok=False, detail=INTERRUPTED_DETAIL,
+                    run_id=run_id, member=member,
                 )),
                 timeout=INTERRUPTED_WRITE_SECONDS,
             )
@@ -548,6 +701,7 @@ async def _run_and_record(
         )
         await _record_outcome(
             task_id, agent, organization_id, ok=False, detail="timed out",
+            run_id=run_id, member=member,
         )
         return
     except Exception as exc:
@@ -560,22 +714,31 @@ async def _run_and_record(
         await _record_outcome(
             task_id, agent, organization_id, ok=False, detail="",
             body=f"Agent run failed ({kind}). {FAILED_HINT}",
+            run_id=run_id, member=member,
         )
         return
     reply = reply_text(result).strip()
     await _record_outcome(
         task_id, agent, organization_id,
         ok=True, detail=reply[:REPLY_LIMIT] or "Finished with no reply.",
+        run_id=run_id, member=member,
     )
 
 
 async def _record_outcome(
     task_id: str, agent: str, organization_id: str, *, ok: bool, detail: str,
-    body: str | None = None,
+    body: str | None = None, run_id: str = "", member: str = "",
 ) -> None:
-    """Write the closing row. ``body`` replaces the text built from ``detail``."""
+    """Write the closing row. ``body`` replaces the text built from ``detail``.
+
+    ``run_id`` and ``member`` (H-444 gap 1) match the "started" row, so the
+    cap counts the run as ended.
+    """
     if body is None:
         body = detail if ok else f"Agent run failed: {detail}"
+    meta: dict[str, Any] = {"agent": agent, "state": "finished" if ok else "failed"}
+    if run_id:
+        meta.update({"run_id": run_id, MEMBER_KEY: member})
     try:
         async with _tenant_session(organization_id) as db:
             await record_activity(
@@ -583,7 +746,7 @@ async def _record_outcome(
                 created_by=f"{AGENT_PREFIX}{agent}",
                 task_id=task_id,
                 body=body,
-                meta={"agent": agent, "state": "finished" if ok else "failed"},
+                meta=meta,
             )
     except Exception as exc:  # pragma: no cover — the outcome write is best-effort
         _log.warning("projects.agent_dispatch_record_failed", error=str(exc))
