@@ -91,7 +91,6 @@ RUN_PASSED: dict[str, str] = {
     "answer": "answer",
     "needs_agent": "needs_agent",
     "holder_free": "holder_free",
-    "can_answer": "can_answer",
 }
 
 #: A gateway run key that the edge leaves out on purpose, and why.
@@ -110,6 +109,8 @@ RUN_DROPPED: dict[str, str] = {
     "stopped_by": "A member email of the Stop. status says it.",
     "last_agent_activity_at": "last_activity_at is the clock of the lease.",
     "error_metadata": "Server diagnostics of a failed run.",
+    "can_answer": "Only on a person's read (EA-18b). _agent_via refuses a call with no"
+                  " agent stamp, so an MCP read never gets it.",
 }
 
 #: A gateway activity key -> the edge key that carries it.
@@ -196,7 +197,10 @@ async def _gateway_run_keys(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     (out,) = await agent_runs._runs_out(_Db(), [row])
     # A route may add a key to the run of its read, as get_agent_run adds
     # can_answer (EA-18b).
-    added = set(re.findall(r'out_run\[\s*"(\w+)"\s*\]\s*=', _source()))
+    src = _source()
+    added = set(re.findall(r'out_run\[\s*"(\w+)"\s*\]\s*=', src))
+    for literal in re.findall(r'out_run\.update\(\s*\{([^}]*)\}', src):
+        added |= set(re.findall(r'"(\w+)"\s*:', literal))
     return set(out) | added
 
 
@@ -212,6 +216,12 @@ def _gateway_content_keys() -> set[str]:
     src = _source()
     keys = set(re.findall(r'content\[\s*"(\w+)"\s*\]\s*=', src))
     keys |= set(re.findall(r'extra=\{\s*"(\w+)"\s*:', src))
+    keys |= set(re.findall(r'extra=dict\(\s*(\w+)\s*=', src))
+    for literal in re.findall(r'content\.update\(\s*\{([^}]*)\}', src):
+        keys |= set(re.findall(r'"(\w+)"\s*:', literal))
+    # The images of a prompt (``_task_images``) and their urls
+    # (``with_image_urls``).
+    keys |= set(re.findall(r'return \{\s*"(attachments)"\s*:', src))
     for literal in re.findall(r'content: dict\[str, Any\] = \{(.*)\}\n', src):
         keys |= set(re.findall(r'"(\w+)"\s*:', literal))
     keys.add(agent_runs.ASK_FOR_KEY)
@@ -224,7 +234,8 @@ class TestTheKeys:
         unknown = keys - set(RUN_PASSED) - set(RUN_DROPPED)
         assert not unknown, f"Pass these run keys at the edge, or drop them with a reason: {unknown}"
         assert not set(RUN_PASSED) & set(RUN_DROPPED)
-        assert set(RUN_PASSED) - keys == set(), "A PASSED key that the gateway no longer sends"
+        stale = (set(RUN_PASSED) | set(RUN_DROPPED)) - keys
+        assert not stale, f"Keys that the gateway no longer sends: {stale}"
 
     def test_each_passed_run_key_is_an_edge_key(self):
         edge = set(tools._RUN_SCHEMA["properties"])
@@ -239,8 +250,14 @@ class TestTheKeys:
 
     def test_each_content_key_is_passed_or_dropped(self):
         keys = _gateway_content_keys()
-        assert {"system", agent_runs.ASK_FOR_KEY, "action"} <= keys  # the scan works
+        assert {"system", agent_runs.ASK_FOR_KEY, "action", "attachments"} <= keys
         unknown = keys - set(CONTENT_PASSED) - set(CONTENT_DROPPED)
+        # body, resume and archived come from the writer's literal and from
+        # callers. Each listed key must still be named in the gateway.
+        src = _source()
+        stale = {k for k in set(CONTENT_PASSED) | set(CONTENT_DROPPED)
+                 if k != agent_runs.ASK_FOR_KEY and f'"{k}"' not in src}
+        assert not stale, f"Content keys that the gateway no longer names: {stale}"
         assert not unknown, f"Pass these content keys, or drop them with a reason: {unknown}"
         assert set(CONTENT_PASSED.values()) <= set(tools.RUN_ACTIVITY_KEYS)
 
@@ -291,10 +308,12 @@ class TestTheValues:
         out = tools.agent_run(run)
         assert (out["needs_agent"], out["holder_free"]) == (None, None)
 
-    def test_can_answer_rides_only_when_the_gateway_sends_it(self):
-        assert "can_answer" not in tools.agent_run(_gateway_run())
-        assert tools.agent_run(_gateway_run(can_answer=True))["can_answer"] is True
-        assert tools.agent_run(_gateway_run(can_answer=False))["can_answer"] is False
+    def test_can_answer_never_reaches_an_agent(self):
+        # The gateway adds it only on a person's read, so the edge drops it.
+        assert "can_answer" not in tools.agent_run(_gateway_run(can_answer=True))
+        assert "can_answer" not in tools._RUN_SCHEMA["properties"]
+        assert 'out_run["can_answer"]' in _source()
+        assert "_agent_via(user) is None" in _source()
 
     def test_the_open_question_carries_for(self):
         question = _gateway_activity(type="elicitation", content={

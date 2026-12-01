@@ -3508,10 +3508,6 @@ _RUN_SCHEMA = _object({
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "changeable": {"type": "boolean"},
 }), {"type": "null"}]}
-#: SW-123. Whether the reader may answer the open question (EA-18b). It is
-#: OPTIONAL: the gateway sends it only on a person's read with the questions
-#: flag on, so it is not in ``required`` and not in ``RUN_KEYS``.
-_RUN_SCHEMA["properties"]["can_answer"] = {"type": "boolean"}
 _RUN_ACTIVITY_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "type": {"type": "string"},
     "author": {"type": "string", "enum": [AUTHOR_AGENT, AUTHOR_PERSON, AUTHOR_SYSTEM]},
@@ -3719,8 +3715,6 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "answer" in row:  # only a gateway with SW-43 on sends it
         out["answer"] = _answer(row.get("answer"))
-    if isinstance(row.get("can_answer"), bool):  # only a person's read (EA-18b)
-        out["can_answer"] = row["can_answer"]
     return out
 
 
