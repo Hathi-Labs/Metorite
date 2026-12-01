@@ -2756,9 +2756,12 @@ MAX_PACKS = 3
 #: The most tools in one request. OA-5 measured 110 tools at 51 of 54 turns.
 MAX_REQUEST_TOOLS = 110
 #: STL-1 (D244). The tool guard of a request with :func:`seamless_on`. It
-#: guards accuracy, not cost: the four largest packs that a turn may need
-#: and the base make 157 tools (``one_assistant_context.md`` §11.4).
-SEAMLESS_REQUEST_TOOLS = 160
+#: guards accuracy, not cost. §11.4 of ``one_assistant_context.md`` proposed
+#: 160, but the OpenAI and DeepSeek APIs refuse a request with more than 128
+#: functions, and each chat chain can fail over to a DeepSeek step. So the
+#: guard is the vendor limit (review of STL-1). The failing turn of §11.2
+#: needs 111.
+SEAMLESS_REQUEST_TOOLS = 128
 #: STL-1. The pack cap with :func:`seamless_on`: no count of packs binds.
 NO_PACK_CAP = sys.maxsize
 
@@ -4714,6 +4717,12 @@ LOAD_MADE_ROOM_HAND_OFF = (
 #: text of an org off ``SEAMLESS_TOOLS_ORGS`` only. With the flag on no text
 #: follows, because the loader offers the pack again. It goes when the flag
 #: retires (§11.5.5).
+#: STL-1. The next act after a word pack left and no hand-off is open, with
+#: seamless tools on. It names the work only, never a later message.
+LOAD_MADE_ROOM_TELL = (
+    " Do not call those tools in this turn. Tell the member which part of the "
+    "work did not run."
+)
 LEGACY_LOAD_MADE_ROOM_TELL = (
     " Do not call those tools in this turn. Tell the member which part of the "
     "work did not run, and that the next message can do it."
@@ -5087,10 +5096,11 @@ def made_room_line(run: PackRun, leaving: Sequence[str]) -> str:
                 line += LOAD_MADE_ROOM_HAND_OFF.format(owner=owner)
             else:
                 shut = True
-        # STL-1: with seamless tools on, the loader offers the pack again, so
-        # no text sends the model to a later message (§11.5.5).
-        if (shut or not owners) and not seamless_on(run.org):
-            line += LEGACY_LOAD_MADE_ROOM_TELL
+        # STL-1 (§11.5.5): a pack that left is not offered again in this run
+        # (``loadable`` leaves out a held pack), so the model still needs a
+        # next act. With seamless tools on, the act names no later message.
+        if shut or not owners:
+            line += LOAD_MADE_ROOM_TELL if seamless_on(run.org) else LEGACY_LOAD_MADE_ROOM_TELL
         parts.append(line)
     return "\n\n".join(parts)
 
@@ -5102,8 +5112,9 @@ def left_line(run: Any) -> str:
     It names the packs, as :data:`LOAD_MADE_ROOM` does after a load. For each
     pack that ``load_skill_tools`` offers, it tells the model to load the
     pack before it calls a tool of it. For each other pack, it tells the
-    model not to call its tools in this turn, but not with seamless tools on
-    (STL-1, :data:`PACKS_LEFT_OFF` goes). *run* is the record of the run
+    model not to call its tools in this turn (:data:`PACKS_LEFT_OFF`), else
+    a call from the history gets "Function not found" (task 1747). *run* is
+    the record of the run
     (:data:`PACKS_KEY`). A delegated run holds no record, so it gets no line.
     """
     if not isinstance(run, PackRun) or not run.gone:
@@ -5113,9 +5124,10 @@ def left_line(run: Any) -> str:
     off = [slug for slug in run.gone if slug not in run.gone_offered]
     if load:
         line += PACKS_LEFT_LOAD.format(slugs=", ".join(load))
-    # STL-1 (§11.5.5): with seamless tools on, the loader offers each allowed
-    # pack, so no line tells the model to keep off a pack in this turn.
-    if off and not seamless_on(run.org):
+    # STL-1: with seamless tools on, the loader offers each allowed pack, so
+    # *off* holds only a pack that cannot load (an owner that is not
+    # available). The line stays true for it.
+    if off:
         line += PACKS_LEFT_OFF.format(labels=", ".join(_label(slug) for slug in off))
     return line
 

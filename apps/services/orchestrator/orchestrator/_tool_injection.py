@@ -5160,7 +5160,7 @@ async def _apply_tool_packs(
                                     read_only=read_only)
     base = _pack_base_count(agent, agent_name=agent_name, tool_scope=tool_scope,
                             agent_config=agent_config, disabled=disabled)
-    # STL-1: the tool guard of the bound tenant (R5), 160 with seamless tools on.
+    # STL-1: the tool guard of the bound tenant (R5), 128 with seamless tools on.
     seamless = tool_packs.seamless_on(org)
     _COMPUTE_ROOM.set(base + 1 <= tool_packs.tool_cap(seamless))  # a no-pack exit keeps it
     _BUILD_ROOM.set(False)  # only the end of this apply gives the two tools a place

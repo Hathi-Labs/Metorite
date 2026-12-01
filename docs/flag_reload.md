@@ -856,7 +856,7 @@ one reader is `acb_auth.sandbox_capabilities.door_orgs`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `SEAMLESS_TOOLS_ORGS` lets the chat of each listed org load tool packs with
-no count of packs and a guard of 160 tools (STL-1). It acts only where `TOOL_PACKS`
+no count of packs and a guard of 128 tools (STL-1). It acts only where `TOOL_PACKS`
 gives a pack. `*` lists every org, and the default is empty. Its one reader is
 `acb_skills.tool_packs.seamless_on`. The apply of the tool packs asks it at
 the start of each run, so a reload applies to the next run. Any value other

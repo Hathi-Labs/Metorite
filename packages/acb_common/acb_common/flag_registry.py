@@ -1489,7 +1489,7 @@ class FlagRegistry(BaseSettings):
     # ── Seamless tools of the one assistant (STL-1, task 4679, D244) ────────
     #
     # `seamless_tools_orgs` lists the organization ids whose chat chooses and
-    # loads tool packs with no count of packs and a guard of 160 tools
+    # loads tool packs with no count of packs and a guard of 128 tools
     # (`one_assistant_context.md` §11), or `*` for each one. Empty means off,
     # and each run counts as before: at most 3 packs and 110 tools. The one
     # reader is `acb_skills.tool_packs.seamless_on`, and it fails closed. It

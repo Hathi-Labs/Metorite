@@ -1,7 +1,7 @@
 """STL-1 (task 4679): seamless tools, rung 0. ``one_assistant_context.md`` §11.
 
 With ``SEAMLESS_TOOLS_ORGS`` naming the org, the count of packs never binds,
-the tool guard is 160, the room rule acts without ``HELD_CARD_WRITES_ORGS``,
+the tool guard is 128, the room rule acts without ``HELD_CARD_WRITES_ORGS``,
 the cap loop of ``choose`` keeps the order G1, the loader offers each allowed
 pack, and no note text sends the model to a later message (§11.5.5). With the
 flag off, each path counts as before. Each case names, in its docstring, the
@@ -224,7 +224,11 @@ def _calls_without_seamless() -> list[tuple[str, int, str]]:
                 continue
             func = node.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name in _TAKES_SEAMLESS and "seamless" not in {k.arg for k in node.keywords}:
+            given = {k.arg: k.value for k in node.keywords}
+            # A literal False passes no flag of the org (review P2).
+            if name in _TAKES_SEAMLESS and (
+                    "seamless" not in given or (isinstance(given["seamless"], ast.Constant)
+                                                and given["seamless"].value is False)):
                 out.append((rel, node.lineno, name))
     return out
 
@@ -254,7 +258,7 @@ def test_no_max_packs_site_binds_when_on(seamless) -> None:
     held = ("email", "projects", "crm-records")
     assert tp.plan_loader(EVERY, held, current=60, seamless=tp.seamless_on(ORG)).offered
     assert tp._room_for(_run(held), [object()] * 60, 5, ()) == ()
-    assert tp._room_for(_run(held), [object()] * 156, 5, ()) is None
+    assert tp._room_for(_run(held), [object()] * (tp.SEAMLESS_REQUEST_TOOLS - 4), 5, ()) is None
 
 
 # ── 3. The offer ────────────────────────────────────────────────────────────
@@ -339,10 +343,13 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
     run = _run(("email", "studio"), gone=("projects",), gone_offered=frozenset(),
                words=("studio",))
     left = tp.left_line(run)
-    assert left == tp.PACKS_LEFT.format(labels=tp._label("projects")), left
+    assert left == tp.PACKS_LEFT.format(labels=tp._label("projects")) + tp.PACKS_LEFT_OFF.format(
+        labels=tp._label("projects")), left
     run.leaves("studio")
     room = tp.made_room_line(run, ("studio",))
-    assert room == tp.LOAD_MADE_ROOM_ASKED.format(labels=tp._label("studio")), room
+    # A word pack that left with no hand-off still gets a next act (review P1).
+    assert room == tp.LOAD_MADE_ROOM_ASKED.format(
+        labels=tp._label("studio")) + tp.LOAD_MADE_ROOM_TELL, room
     run.wrote["email-assistant"] = "send_email"
     wrote = run.wrote_refusal("email-assistant") or ""
     assert wrote == tp.WROTE_HANDOFF_REFUSED.format(tool="send_email"), wrote
