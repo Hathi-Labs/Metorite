@@ -1680,13 +1680,29 @@ async def _existing_activity(db: Any, run_id: str, key: str | None) -> Any | Non
 
 
 async def _newest_open_question(db: Any, run_id: str) -> Any | None:
-    """The newest elicitation of the run that no prompt answers (EA12-7)."""
+    """The newest elicitation of the run that no prompt answers (EA12-7).
+
+    SW-127 (``agent_coordination.md`` §5.13, FM 14). A finish ends the
+    questions of the run. So a question from before the end of a finished
+    run is not open, and the prompt that reopens the run answers nothing.
+    After the reopen, a question from before the newest ``reopens`` marker
+    (RA-4b) is not open either, until the agent asks again. A task reopen
+    (:func:`reopen_run_of_reopened_task`) writes no marker, so the question
+    of a run that it puts back stays open. Fence:
+    ``tests/unit/test_agent_run_reopen_question_r8.py``.
+    """
     return (await db.execute(
         text(
             "SELECT a.* FROM pm_agent_run_activities a "
             " WHERE a.run_id = CAST(:rid AS uuid) AND a.type = 'elicitation' "
             "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p "
             "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id) "
+            "   AND NOT EXISTS (SELECT 1 FROM pm_agent_runs e "
+            "                    WHERE e.id = a.run_id AND e.ended_at IS NOT NULL "
+            "                      AND a.created_at <= e.ended_at) "
+            "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities m "
+            "                    WHERE m.run_id = a.run_id AND m.type = 'prompt' "
+            "                      AND m.content ? 'reopens' AND m.seq > a.seq) "
             " ORDER BY a.seq DESC LIMIT 1"
         ),
         {"rid": run_id},
