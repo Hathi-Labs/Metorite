@@ -216,8 +216,10 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # PAR-11 part b (task 4013): who is in a chat, in the same pack.
     # PAR-11 part c (task 4014): the files of this chat, in the pack chat-files.
     "P-7": ("Chat threads and the shell", ("chat", "shell"), (3115, 3903, 4012, 4013, 4014)),
+    # Task 4662: the read of the member's own access and of the AI tiers, in the
+    # pack settings.
     "P-8": ("Settings, Admin and Integrations", ("settings", "admin", "integrations"),
-            (3102, 3925, 3107, 3935, 3936, 3108, 3109, 3932, 3990)),
+            (3102, 3925, 3107, 3935, 3936, 3108, 3109, 3932, 3990, 4662)),
     # PAR-12 (task 4129): Keep, Restore, the version read and the tool gaps.
     "P-9": ("AI Studio", ("studio",), (3115, 4129)),
 }
@@ -644,6 +646,12 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/settings/appearance": ("settings_read", "GET /settings/appearance"),
     "GET /api/settings/branding": ("settings_read", "GET /settings/branding"),
     "GET /api/settings/number-system": ("settings_read", "GET /settings/number-system"),
+    # Task 4662 (wave P-8): two more parts of settings_read. access reads the
+    # member's own access (the sidebar read), and models reads the AI tiers (the
+    # My Tasks settings). Neither route answers a secret. The tool keeps an
+    # allow-list of fields, and adds no rule of its own.
+    "GET /api/auth/me": "settings_read",
+    "GET /api/settings/llm": "settings_read",
     "PUT /api/auth/me/appearance": "settings_set_appearance",
     "PUT /api/auth/me/shell": "settings_star_app",
     "PUT /api/auth/me/zone": "settings_set_time_zone",
@@ -1450,8 +1458,6 @@ DEBT: dict[str, str] = {
     # the interview reset above.
     "DELETE /api/auth/me/assistant-profile/summaries": "P-8",
     "DELETE /api/auth/me/assistant-profile/summaries/{}": "P-8",
-    "GET /api/auth/me": "P-8",
-    "GET /api/settings/llm": "P-8",
     # PAR-5 (task 3108) leaves the write of the agent switch here.
     # external_agent_access.md EA-6h: only the member sets it, in Metorite, and
     # never an agent. A chat tool for it needs the owner's decision first.
@@ -1533,7 +1539,7 @@ DEBT_CEILING: dict[str, int] = {
     "agents": 11,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read.
     "chat": 3,  # CO-11 (task 3510) added Pin and Unpin of a chat (25 to 27). CO-2b (task 3588) added the topic read, the topic create and the move of a chat (27 to 30). CO-11b (task 3563) paid both pin routes with pin_chat (30 to 28). PAR-11 part a, paid by task 4012: list_chats, edit_chat and delete_chat pay the list, the rename and archive, the delete and the three topic rows, and the pending asks, the suggestions and the model list are chat exemptions (28 to 19). PAR-11 part b, paid by task 4013: chat_room, share_directory, share_chat, change_chat_role, remove_from_chat, set_chat_history, add_chat_agent and remove_chat_agent pay the room read and write, the participant add, change and remove, the agent add and remove, and the directory (19 to 11). The vote of POST /api/feedback waits for an owner ruling. PAR-11 part c (task 4014) decided the ten rows of the chat files: five paid with the four tools of chat-files, and three exemptions. The two file uploads stay debt (11 to 3).
     "shell": 9,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row and the four push rows wait for an owner ruling on their kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860.
-    "settings": 10,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108.
+    "settings": 8,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8).
     "admin": 12,  # ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 4,  # MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932).
     "studio": 1,  # J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).

@@ -1438,6 +1438,9 @@ _STUDIO_DELEGATION_REFUSED = (
 _SETTINGS_RULES = """SETTINGS TOOLS. You hold the tools of the member's settings. Use them yourself.
 - settings_read reads one part: appearance, org_appearance, number_system, logo,
   time_zone, sidebar or agent_access. profile_read reads the assistant profile.
+- settings_read part access reads the member's own roles, the apps that the
+  member may open and why not, and the rights. Part models reads the AI model
+  of each tier, and which providers have a key. It never shows a key.
 - Read before a change. Pass only the values that the member named.
 - A change to the member's own look, time zone, starred apps or number system
   acts at once. Tell the member what the result says, with its undo. When the
@@ -1460,6 +1463,15 @@ _SETTINGS_WORDS = (
     "default theme", "our logo", "the logo", "remove the logo", "logo in dark mode",
     "my assistant profile", "what do you know about me", "my chat summaries",
     "agent switch", "let my ai agents delete",
+    # Task 4662: the member's own access and the AI tiers. Each is a whole
+    # question that only means "read my settings". A bare "my access", "my
+    # roles" or "model tier" loads the pack in a mail, CRM or Studio turn
+    # (test_pack_requests.py, SETTINGS_NOT_ASKED).
+    "what are my roles", "what roles do i have", "what are my rights",
+    "what rights do i have", "what are my permissions", "what permissions do i have",
+    "what access do i have", "which apps can i open", "which apps can i use",
+    "which model tiers", "which ai tiers", "what are the ai tiers",
+    "what are the model tiers", "which model does each tier use",
 )
 
 # ── The org-admin pack (PAR-2a, chat_parity.md section 6.3, rung 1) ──────────
@@ -2103,7 +2115,7 @@ PACKS: dict[str, Pack] = {
     "settings": Pack(
         slug="settings",
         when=("Load to read or change your look, time zone, starred apps, number system, "
-              "profile or logo."),
+              "profile or logo, or to read your access or the AI tiers."),
         rules=_SETTINGS_RULES,
         words=_SETTINGS_WORDS,
     ),

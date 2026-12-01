@@ -55,7 +55,7 @@ The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
 A change to the member's own look, time zone, starred apps or number system
 acts at once. Its answer names the old value for the undo (D-CF-5). A change
 to the default look, the number system of the organization or the logo shows
-one card. Ten Settings rows stay in the debt:
+one card. Ten Settings rows stayed in the debt:
 
 - The guidance read and save stay with SW-31c (task 1531).
 - Forget everything, the interview reset and the summary deletes stay because
@@ -63,9 +63,40 @@ one card. Ten Settings rows stay in the debt:
   chat write of them with 422. The owner decides first.
 - The write of the agent switch stays because EA-6h says that only the member
   sets it, in Metorite. The owner decides first.
-- `GET /auth/me` and `GET /settings/llm` were not in the slice.
+- `GET /auth/me` and `GET /settings/llm` were not in the slice. Task 4662
+  paid them.
 
 Fence: `tests/unit/test_settings_tools.py`.
+
+**Task 4662 (wave P-8) is BUILT, 2026-12-01, dark, with no flag and no
+migration.** Two new parts of `settings_read` in the pack `settings` pay the
+last two Settings reads, so the settings ceiling goes from 10 to 8. The part
+`access` reads `GET /auth/me`: the roles, the apps that the member may open
+and why not, the agents and the rights. The part `models` reads
+`GET /settings/llm`: the model of each AI tier, and which providers have a key.
+
+Neither route answers a secret, so the parity table puts both rows in
+COVERED, and neither is a `secret` exemption. The two parts keep an allow-list of fields. They drop
+`user_id`, the id of the organization, the env var name of each key and the
+proxy URL. The tool keeps out each new field of a route. Each route needs only a
+signed-in member, and the tool adds no rule. So a member whom the route
+refuses gets the same status from the chat and from the page.
+
+The part `access` shows nothing when `/auth/me` names another identity. The
+name of the organization goes in one untrusted frame.
+
+`offset` and `limit` page each list of `access` through `acb_common.paging.paged`. Each list is at
+the top of the answer, so its hint reaches the rest of that list. The part
+`models` pages one list: a flat list of model rows, and each row names its
+provider. The tiers and the providers are not paged, because the route builds
+them from fixed tables in code. A test follows each hint to the end at several
+limits, and it reads every row.
+
+The two parts use the HTTP call and the run member of the other parts. So the
+pack has one path to Settings. The pack words for the two parts are whole
+questions, such as "what are my roles" and "which model tiers". A bare "my
+access" or "model tier" loads the pack in a mail turn, so it is not a word.
+Fence: `tests/unit/test_settings_access_read.py`.
 
 **P-4b (task 3961, the WhatsApp writes) is BUILT, 2026-11-26, in review, with
 no flag and no migration.** The WhatsApp agent gets seven tools, and each one
@@ -895,7 +926,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 28 | P-7 | 3115 |
 | shell | 15 | 9 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them |
-| settings | 21 | 30 | P-8 | 3108 |
+| settings | 21 | 30 | P-8 | 3108, 4662 |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |
