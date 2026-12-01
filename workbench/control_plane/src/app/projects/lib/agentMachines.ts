@@ -10,8 +10,8 @@
  * server (MCAP-4). While they are absent, the row says "Not reported".
  *
  * LIMIT-1c (task 4704, §3.12.20): `limits` holds the Claude capacity that the
- * machine ran out of. The server sends it only while the flag holds the
- * organization and the report is fresh. No field means no badge.
+ * machine ran out of. The server sends the key only while the flag holds the
+ * organization, as a list or as `null`. No key and `null` both draw no badge.
  */
 import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
 
@@ -70,7 +70,7 @@ export interface AgentMachine {
   // MCAP-4.
   room_for?: number | null;
   room_limit?: RoomLimit | null;
-  // LIMIT-1b. `null`: the server sends none. An empty list: no limit.
+  // LIMIT-1b. Absent: the flag is off. `null`: none to show. An empty list: no limit.
   limits?: MachineLimit[] | null;
 }
 
@@ -152,7 +152,8 @@ function parseMachine(raw: unknown): AgentMachine | null {
     reporter_version: str(r.reporter_version),
     room_for: num(r.room_for),
     room_limit: limit && ROOM_LIMITS.includes(limit) ? (limit as RoomLimit) : null,
-    limits: parseLimits(r.limits),
+    // The key stays distinct: the reread of the hook starts only when it is there.
+    ...("limits" in r ? { limits: parseLimits(r.limits) } : {}),
   };
 }
 

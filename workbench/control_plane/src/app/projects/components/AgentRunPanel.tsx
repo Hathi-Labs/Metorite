@@ -58,6 +58,7 @@ import {
   cardQuestion,
   type AgentActivity,
   type AgentRun,
+  mergeRun,
   pausedLimitOf,
   type AgentStartResult,
   type AgentState,
@@ -191,7 +192,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   const refresh = useCallback(async (runId: string) => {
     const detail = await agentRunsApi.get(runId, lastSeq(activitiesRef.current));
     if (runRef.current?.id !== runId) return;
-    setRun((current) => ({ ...(current ?? detail.run), ...detail.run }));
+    setRun((current) => mergeRun(current ?? detail.run, detail.run));
     setActivities((held) => mergeActivities(held, detail.activities));
     setOptimistic(null);
   }, []);
@@ -239,7 +240,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         setRun(shown);
         const detail = await agentRunsApi.get(shown.id);
         if (!live) return;
-        setRun({ ...shown, ...detail.run });
+        setRun(mergeRun(shown, detail.run));
         setActivities(mergeActivities([], detail.activities));
       } catch {
         // A failed read must not blank the task. The panel stays away.

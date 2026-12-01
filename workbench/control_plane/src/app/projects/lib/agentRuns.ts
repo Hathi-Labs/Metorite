@@ -413,6 +413,16 @@ export function pausedLimitOf(value: unknown): PausedLimit | null {
   return value === "usage_limit" || value === "credits_out" ? value : null;
 }
 
+/**
+ * The run after a fresh detail. A fresh run with no `paused_limit` key drops
+ * the held one, so an old chip does not stay.
+ */
+export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
+  const next = { ...held, ...fresh };
+  if (!("paused_limit" in fresh)) delete next.paused_limit;
+  return next;
+}
+
 /** The tip of the chip: which of the two limits holds the run. */
 export function pausedLimitTitle(limit: PausedLimit): string {
   return PAUSED_LIMIT_TITLES[limit];

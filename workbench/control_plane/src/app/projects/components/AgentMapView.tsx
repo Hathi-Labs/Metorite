@@ -17,7 +17,8 @@
  * LIMIT-1c (task 4704): a session that waits on the Claude limit of its
  * machine says "Paused: limit". With "Group by machine", a machine node reads
  * the machine record and shows the red badge of its limit. No field from the
- * server draws neither.
+ * server draws neither. The record reads only when a session of the map has the
+ * `paused_limit` key, so a dark organization gets no extra request.
  *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click on a node opens
  * a side sheet with its facts. The sheet opens a task, and nothing else acts.
@@ -801,8 +802,9 @@ export function AgentMapView({
   }, []);
   const map = read.kind === "ready" ? read.map : null;
   // LIMIT-1c: only a machine node shows a limit, so the record reads only while
-  // the canvas groups by machine.
-  const own = useAgentMachines(machinesRead === undefined && byMachine && !phone && map !== null);
+  // the canvas groups by machine. With the flag off, no session has the key.
+  const limitsOn = map?.sessions.some((s) => "paused_limit" in s) ?? false;
+  const own = useAgentMachines(machinesRead === undefined && byMachine && !phone && limitsOn);
   const machines = machinesRead ?? own.read;
   const records = machines.kind === "ready" ? machines.data.machines : null;
   const limitsOf = useMemo<LimitsOf | undefined>(

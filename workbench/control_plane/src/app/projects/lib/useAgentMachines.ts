@@ -9,7 +9,10 @@
  * is "error", and the map shows its calm failure line.
  *
  * LIMIT-1c (task 4704): the read repeats while the tab shows, so a limit badge
- * appears and clears with no reload. An "off" read never repeats.
+ * appears and clears with no reload. It repeats only while a row has the
+ * `limits` key. The server leaves that key out while `AGENT_LIMIT_ALERTS_ORGS`
+ * is off, so a dark organization gets no extra request. A disabled read keeps
+ * no record, so no old limit comes back.
  */
 import { useCallback, useEffect, useState } from "react";
 
@@ -34,7 +37,13 @@ export const MACHINES_REREAD_MS = 60_000;
  */
 export function afterRead(prev: MachinesRead, next: MachinesRead): MachinesRead {
   if (next.kind !== "error" || prev.kind !== "ready") return next;
-  return { kind: "ready", data: { ...prev.data, machines: prev.data.machines.map((m) => ({ ...m, limits: null })) } };
+  const machines = prev.data.machines.map((m) => ("limits" in m ? { ...m, limits: null } : m));
+  return { kind: "ready", data: { ...prev.data, machines } };
+}
+
+/** True when the server speaks of limits: a good read with a `limits` key on a row. */
+export function readsAgain(read: MachinesRead): boolean {
+  return read.kind === "ready" && read.data.machines.some((m) => "limits" in m);
 }
 
 /** Reads once. A 404 is "off". A failure, an odd answer or a thrown fetch is "error". */
@@ -52,11 +61,14 @@ export async function readAgentMachines(fetcher: typeof fetch = fetch): Promise<
 
 /**
  * The machine read, and `reload` to read it again. Off by default with
- * `enabled` false. It reads again each `MACHINES_REREAD_MS`.
+ * `enabled` false. While `readsAgain` holds, it reads again each
+ * `MACHINES_REREAD_MS`.
  */
 export function useAgentMachines(enabled = true): { read: MachinesRead; reload: () => void } {
   const [read, setRead] = useState<MachinesRead>({ kind: "loading" });
   const [tick, setTick] = useState(0);
+  // A disabled read drops its answer at once. The next enable starts from "loading".
+  if (!enabled && read.kind !== "loading") setRead({ kind: "loading" });
   useEffect(() => {
     if (!enabled) return undefined;
     let live = true;
@@ -68,7 +80,7 @@ export function useAgentMachines(enabled = true): { read: MachinesRead; reload: 
     };
   }, [enabled, tick]);
   const reload = useCallback(() => setTick((n) => n + 1), []);
-  const repeats = enabled && (read.kind === "ready" || read.kind === "error");
+  const repeats = enabled && readsAgain(read);
   useEffect(() => {
     if (!repeats) return undefined;
     const timer = window.setInterval(() => {

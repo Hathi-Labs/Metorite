@@ -1604,7 +1604,9 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 - `MachineLimit.tsx` draws the badge for the panel and for both maps. On a node card the words wrap, so the reset time is never cut.
 - The chip also shows in the outline, the phone cards, the details, the node sheet and the run panel. A card with the chip shows no role chip, so its foot fits.
 - A machine node takes the limits of the records that match a session on its own host (`sessionsOfMachine`). With "Group by machine" on the whole map, a lane on another host hangs under its orchestrator. The limit of that host then shows in the Machines panel and on the paused lane only.
-- The machine read repeats each 60 seconds while the tab shows. A failed read drops each limit.
+- The machine read repeats each 60 seconds while the tab shows, only after a read with a `limits` key on a row. A failed read drops each limit.
+- The SW-103 map reads the machines only when a session has the `paused_limit` key. With the flag off, the page sends no extra request.
+- **Accepted.** Two members with one host label share one node of the SW-103 map, and its badge can name both accounts.
 - **Gap, a backend follow-up.** `_agent_map_summary` and `_agent_map_session` of `agent_summary.py` send no `paused_limit`. With `AGENT_LENSES_ORGS` on, the lens map therefore shows no "Paused: limit" chip. The machine badge and the run panel do show.
 
 **Done when.** On a local stack on aroh-dev-1, a test lane with a fixture usage error shows the badge and the "Paused: limit" run within 10 minutes. The owner gets exactly one notification. A recovery clears the badge and the chip, and sends one "back".

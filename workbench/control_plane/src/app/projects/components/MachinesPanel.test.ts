@@ -266,7 +266,7 @@ describe("the limit fields as untrusted data (LIMIT-1c)", () => {
   it("reads a bad value as unknown", () => {
     expect(limitsOf("nope")).toBeNull();
     expect(limitsOf({})).toBeNull();
-    expect(parseAgentMachines({ machines: [row("a")] })!.machines[0].limits).toBeNull();
+    expect(parseAgentMachines({ machines: [row("a")] })!.machines[0].limits).toBeUndefined();
     const [one] = limitsOf([limit("subscription", { resets_at: "soon", account_masked: 3, lanes: ["a", 4, ""], since: 1 })])!;
     expect(one).toEqual({ kind: "subscription", since: null, resets_at: null, account_masked: null, lanes: ["a"] });
   });
