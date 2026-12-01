@@ -88,6 +88,7 @@ class FakeMcp:
             {"number": 3402, "url": "https://x/3402", "headRefName": "devx-mt-99999999"},
         ]
         self.kill_on: str | None = None
+        self.fail_release = False
 
     def open_runs(self):
         self.calls.append(("read",))
@@ -100,7 +101,7 @@ class FakeMcp:
         if self.kill_on == "release":
             raise KeyboardInterrupt("the unit stops the pass")  # a kill, not an Exception
         self.calls.append(("release", run_id, handoff))
-        return True
+        return not self.fail_release
 
     def comment(self, task_id, body):
         self.calls.append(("comment", task_id, body))
@@ -286,17 +287,94 @@ def test_a_killed_pass_mid_recovery_never_repeats_the_release(env):
     assert _book(home)["lane-a"]["recovery"] == "unfinished"
     notes = _note_lines(home)
     assert len(notes) == 1 and "did not finish" in notes[0]
+    assert "run-1 (task 4632)" in notes[0]  # the NOTE names each run that it read
     assert _queue(home) == [] and releases == []
     lk.run_pass(json.dumps([_agent()]), now=NOW + 1200)
     assert len(_note_lines(home)) == 1 and fake.writes() == []
 
 
-def test_a_fresh_transcript_waits_for_idle0_rule_2(env):
+def test_a_session_with_no_process_needs_no_rule_2_wait(env):
     lk, _, fake, releases, home = env
-    _write(home, "s-a", [PROMPT, TOOL], 1200)
+    _write(home, "s-a", [PROMPT, TOOL], 1200)  # a record 20 minutes old
     lk.run_pass(json.dumps([_agent()]), now=NOW)
-    assert fake.calls == [] and releases == [] and _note_lines(home) == []
-    assert "waits for IDLE-0 rule 2" in _log(home)
+    assert len([c for c in fake.calls if c[0] == "release"]) == 1 and releases == ["lane-a"]
+    assert "rule 2" not in _log(home)
+
+
+def test_a_live_fork_that_carries_the_lane_keeps_the_runs_held(env):
+    lk, _, fake, releases, home = env
+    # A person resumed lane-a with no -n: the fork has another name, a live
+    # process and the header of lane-a. It is not busy between turns.
+    fork = {**_agent(name="fix-the-thing", sid="s-fork", pid=os.getpid(), short="sf1"), "state": "done"}
+    _write(home, "s-fork", [{"type": "custom-title", "customTitle": "lane-a"}, PROMPT, TOOL], 7200)
+    agents = json.dumps([_agent(), fork])
+    lk.run_pass(agents, now=NOW)
+    lk.run_pass(agents, now=NOW + 600)
+    assert fake.calls == [] and releases == [] and _queue(home) == [] and _note_lines(home) == []
+    assert _log(home).count("the live session s-fork carries the lane") == 1
+    assert "recovery" not in _book(home)["lane-a"]
+    # The fork ends: the recovery runs.
+    lk.run_pass(json.dumps([_agent(), {**fork, "pid": None}]), now=NOW + 1200)
+    assert len([c for c in fake.calls if c[0] == "release"]) == 1
+
+
+def test_two_failed_wakes_stop_the_plain_wake_so_the_recovery_runs(env, monkeypatch):
+    lk, _, fake, releases, home = env
+    (home / "lanes" / "keeper-state.json").write_text("{}", encoding="utf-8")
+    wakes: list[str] = []
+
+    def wake(name, sid, agent, note=None):
+        wakes.append(name)
+        return 1, " resume failed"
+
+    monkeypatch.setattr(lk, "_wake", wake)
+    agents = json.dumps([_agent()])
+    for i in range(3):
+        lk.run_pass(agents, now=NOW + 600 * i)
+    assert wakes == ["lane-a", "lane-a"]  # no third wake
+    assert len([c for c in fake.calls if c[0] == "release"]) == 1 and releases == ["lane-a"]
+    lk.run_pass(agents, now=NOW + 1800)
+    assert wakes == ["lane-a", "lane-a"]
+
+
+def test_failed_wakes_are_not_counted_in_mode_off(env, monkeypatch):
+    lk, _, _, _, home = env
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "off")
+    (home / "lanes" / "keeper-state.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(lk, "_wake", lambda *a, **k: (1, " x"))
+    lk.run_pass(json.dumps([_agent()]), now=NOW)
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    assert "_wake_fails" not in state
+
+
+def test_a_row_waits_for_time_left_and_the_next_pass_writes_it_once(env, monkeypatch):
+    lk, _, _, _, home = env
+    rec = {"since": "x", "recovery": "done", "released": ["run-1"], "rowed": [],
+           "runs": [{"run": "run-1", "task": 4632, "task_id": TASK_ID, "model": "opus"}]}
+    state = {"_life_on": {"dead": {"lane-a": rec}}}
+    monkeypatch.setattr(lk, "_left", lambda t0: 60.0)  # under the lock wait and the margin
+    assert lk._dead_rows("lane-a", rec, state, NOW, 0.0) == []
+    assert _queue(home) == [] and "gets its row next pass" in _log(home)
+    monkeypatch.setattr(lk, "_left", lambda t0: 500.0)
+    assert len(lk._dead_rows("lane-a", rec, state, NOW, 0.0)) == 1
+    assert lk._dead_rows("lane-a", rec, state, NOW, 0.0) == []
+    assert [r[1] for r in _queue(home)] == ["4632"]
+
+
+def test_a_run_that_lane_release_frees_later_gets_its_row_once(env):
+    lk, _, fake, _, home = env
+    fake.fail_release = True
+    agents = json.dumps([_agent()])
+    lk.run_pass(agents, now=NOW)
+    notes = _note_lines(home)
+    assert len(notes) == 1 and "Runs still held: run-1" in notes[0] and _queue(home) == []
+    # lane_release.sh step 7 releases run-1 later, and writes release.log.
+    line = "\t".join(("2026-12-01T00:00:00Z", "lane-a", "FREED", "-", "-", "-", "-", "run-1", "-"))
+    (home / "lanes" / "release.log").write_text(line + "\n", encoding="utf-8")
+    lk.run_pass(agents, now=NOW + 600)
+    assert [r[1] for r in _queue(home)] == ["4632"]
+    lk.run_pass(agents, now=NOW + 1200)
+    assert len(_queue(home)) == 1 and len(_note_lines(home)) == 1
 
 
 def test_too_little_time_in_the_pass_waits(env, monkeypatch):
@@ -407,12 +485,62 @@ def test_orch_watch_writes_a_new_event_only_for_a_new_dead_spell(env, monkeypatc
         st = lk.LaneState("lane-b", "dead", evidence="stop_cause memory")
         path.write_text(f"# machine={HOST} updated=x\n" + lk.state_line(st, since) + "\n", encoding="utf-8")
 
+    def recovery(since, value):
+        book = {"_life_on": {"dead": {"lane-b": {"since": since, "recovery": value}}}}
+        (home / "lanes" / "keeper-state.json").write_text(json.dumps(book), encoding="utf-8")
+
     ow = _load("orch_watch")
     monkeypatch.setattr(ow, "read_agents", lambda: None)
     put("2026-12-01T00:00:00Z")
     assert [e[:2] for e in ow.run_pass(agents=[], now=NOW)] == [("dead", "lane-b")]
     assert ow.run_pass(agents=None, now=NOW + 60) == []  # no sessions read: still no repeat
+    recovery("2026-12-01T00:00:00Z", "started")
+    assert ow.run_pass(agents=[], now=NOW + 90) == []
+    recovery("2026-12-01T00:00:00Z", "done")  # the keeper wrote its NOTE
+    second = ow.run_pass(agents=[], now=NOW + 100)
+    assert [e[:2] for e in second] == [("dead", "lane-b")] and "recovery done" in second[0][2]
+    assert ow.run_pass(agents=[], now=NOW + 110) == []  # two events in the spell, no more
     put("2026-12-01T02:00:00Z")
     assert [e[:2] for e in ow.run_pass(agents=[], now=NOW + 120)] == [("dead", "lane-b")]
     path.write_text(f"# machine={HOST} updated=x\n", encoding="utf-8")
     assert ow.run_pass(agents=[], now=NOW + 180) == []
+
+
+@pytest.mark.parametrize("mode", ["off", "dry", None])
+def test_orch_watch_writes_no_dead_event_unless_the_mode_is_on(env, monkeypatch, mode):
+    lk, _, _, _, home = env
+    st = lk.LaneState("lane-b", "dead", evidence="stop_cause memory")
+    (home / "lanes" / "state.tsv").write_text(  # a stale file after a switch from on
+        f"# machine={HOST} updated=x\n" + lk.state_line(st, "2026-12-01T00:00:00Z") + "\n",
+        encoding="utf-8")
+    if mode is None:
+        monkeypatch.delenv("KEEPER_LIFE_MODE")  # no env and no keeper env file: off
+    else:
+        monkeypatch.setenv("KEEPER_LIFE_MODE", mode)
+    ow = _load("orch_watch")
+    assert ow.run_pass(agents=[], now=NOW) == []
+
+
+def test_orch_watch_reads_the_mode_from_the_keeper_env_file(env, monkeypatch):
+    _, _, _, _, home = env
+    monkeypatch.delenv("KEEPER_LIFE_MODE")
+    (home / ".config").mkdir()
+    (home / ".config" / "metorite-lane-keeper.env").write_text(
+        "KEEPER_SKIP_LANES=lane-chat\nKEEPER_LIFE_MODE='on'\n", encoding="utf-8")
+    ow = _load("orch_watch")
+    assert ow.keeper_mode() == "on"
+
+
+@pytest.mark.parametrize(("mode", "idle"), [("on", False), ("dry", True)])
+def test_orch_watch_writes_no_idle_event_for_a_dead_lane_in_mode_on(env, monkeypatch, mode, idle):
+    lk, _, _, _, home = env
+    monkeypatch.setenv("KEEPER_LIFE_MODE", mode)
+    _write(home, "s-b", [PROMPT, {"type": "system", "subtype": "turn_duration"}], 7200)
+    st = lk.LaneState("lane-b", "dead", evidence="2 wakes in a row changed nothing")
+    (home / "lanes" / "state.tsv").write_text(
+        f"# machine={HOST} updated=x\n" + lk.state_line(st, "2026-12-01T00:00:00Z") + "\n",
+        encoding="utf-8")
+    ow = _load("orch_watch")
+    agents = [{"name": "lane-b", "sessionId": "s-b", "state": "done", "startedAt": 1, "status": "idle"}]
+    kinds = [e[0] for e in ow.run_pass(agents=agents, now=NOW, child=lambda pid: False)]
+    assert ("idle" in kinds) is idle

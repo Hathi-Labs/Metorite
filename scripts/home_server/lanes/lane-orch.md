@@ -50,7 +50,8 @@ your cursor. Only events wake you.
      has the task URL. Find the lane that owns the task. Wake that lane, or
      send it a message (`docs/home_box.md` §3.5). Then write one NOTE line
      with the event and your act.
-   - **`idle`.** Read the last turn of the lane. When it has work, resume it
+   - **`idle`.** Do not resume a lane that state.tsv marks dead. The keeper
+     recovers it. Read the last turn of the lane. When it has work, resume it
      (§3.5). When it rests on purpose, add its name and the reason to
      `~/lanes/orch_resting.txt`. Then the watch leaves it alone.
    - **`answered`.** Resume the lane of the subject (§3.5) with this message:
@@ -68,8 +69,9 @@ your cursor. Only events wake you.
      row for each released task. Then it writes one NOTE line. You re-queue
      only what the keeper did not:
      1. Find the NOTE of the keeper for the lane in `~/lanes/merge-queue.log`.
-        No NOTE yet means the recovery waits. Do nothing, and the next event
-        or wake comes back to it.
+        No NOTE yet means the recovery waits. Do nothing. The watch writes a
+        second `dead` event after the NOTE, with `recovery done`,
+        `recovery unfinished` or `recovery refused` in the detail.
      2. When the NOTE says the gated stop refused, do nothing. A person
         decides. Its runs stay held, so no other lane gets a 409.
      3. Find each task in the NOTE with no queue row. Check that the run

@@ -140,8 +140,15 @@ no PC and no person. One pass:
     :func:`_recover_dead` recovers each ``dead`` lane once. ``dry`` logs it once.
     ``off`` runs none of it. A ``signout`` lane is never dead, so never recovered.
 
-    - A live session gets the ONE gated stop first. A refusal writes one NOTE
-      and keeps the runs held. A transcript record in the last hour waits.
+    - While ANY live session carries the lane (its name, or a fork whose
+      transcript header names it), the recovery waits and the runs stay held.
+    - A live session of the lane gets the ONE gated stop first. A refusal
+      writes one NOTE and keeps the runs held.
+    - A dead lane keeps its plain wake until two wakes in a row fail
+      (``_wake_fails``, mode ``on`` only). Then the wake stops.
+    - Each release is saved at once. Each read run that the keeper or
+      ``lane_release.sh`` (``release.log``) released gets one queue row, once,
+      when the pass has time left. A row that waits goes in the next pass.
     - ``lane_mcp.py`` (in the checkout ``~/Metorite``, a child process with a
       timeout) reads the open runs of the lane on this machine, and releases
       and comments through the box-token wrappers of ``idle_work.py``. The
@@ -733,20 +740,25 @@ def _header_names(path: Path, lines: int = 20) -> set[str]:
     return names
 
 
+def _carries(a: dict, lanes: set[str], projects: Path) -> set[str]:
+    """The lanes that one session carries: its name, or a name in its transcript
+    header (a fork with an automatic name). The ONE test, for :func:`busy_lanes`
+    and for the forks of the dead-lane recovery."""
+    out = {a["name"]} & lanes if isinstance(a.get("name"), str) else set()
+    sid = a.get("sessionId")
+    if sid:
+        for f in projects.glob(f"*/{sid}.jsonl"):
+            out |= _header_names(f) & lanes
+    return out
+
+
 def busy_lanes(agents: list[dict], lanes: set[str], projects: Path) -> set[str]:
     """Lanes that have a busy session: one with the lane's name, or a busy session
     of any name whose transcript header names the lane (a fork with an automatic name)."""
     out: set[str] = set()
     for a in agents:
-        if a.get("status") != "busy":
-            continue
-        if a.get("name") in lanes:
-            out.add(a["name"])
-        sid = a.get("sessionId")
-        if not sid:
-            continue
-        for f in projects.glob(f"*/{sid}.jsonl"):
-            out |= _header_names(f) & lanes
+        if a.get("status") == "busy":
+            out |= _carries(a, lanes, projects)
     return out
 
 
@@ -1289,16 +1301,23 @@ def _wake_all(
     """Run the wakes of :func:`plan`. True when a wake of an account change failed."""
     failed_forced = False
     by_sid = {a["sessionId"]: a for a in agents if a.get("sessionId")}
+    fails = state.get("_wake_fails") if isinstance(state.get("_wake_fails"), dict) else {}
+    track = life_mode() == "on"  # mode off and dry write nothing new to keeper-state.json
     for name, sid, reason in wakes:
         cause = causes.get(name, Stop("normal")).cause
         rc, why = _wake(name, sid, by_sid.get(sid, {}))
         log(f"wake {name} session={sid[:8]} reason={reason} cause={cause} exit={rc}{why}")
+        # LANE-LIFE-4: failed wakes in a row. A dead lane stops its plain wake at 2.
+        if track:
+            fails[name] = 0 if rc == 0 else int(fails.get(name, 0)) + 1
         if rc == 0:
             state[name] = now
             if cause == "network":
                 net[name] = int(net.get(name, 0)) + 1  # the next network stop waits longer
         elif reason == "account change":
             failed_forced = True
+    if track:
+        state["_wake_fails"] = {k: v for k, v in fails.items() if v}
     return failed_forced
 
 
@@ -1535,12 +1554,13 @@ def classify(f: LaneFacts, now: float) -> LaneState:
     return LaneState(**base, state="free", evidence=f"turn ended normal, no waiting post, {runs_ev}")
 
 
-def life_mode() -> str:
+def life_mode(value: str | None = None) -> str:
     """``KEEPER_LIFE_MODE``: ``off`` (the default), ``dry`` or ``on``.
 
     ``dry`` writes ``state.tsv`` and logs each act that it would do. ``on``
-    acts too (LANE-LIFE-3). Any other value is ``off``."""
-    v = os.environ.get("KEEPER_LIFE_MODE", "off").strip().lower()
+    acts too (LANE-LIFE-3). Any other value is ``off``. ``value`` replaces the
+    env (``orch_watch.py`` reads the keeper env file)."""
+    v = (os.environ.get("KEEPER_LIFE_MODE", "off") if value is None else value).strip().lower()
     return v if v in ("dry", "on") else "off"
 
 
@@ -2242,6 +2262,10 @@ def life_plan(
         # A lane whose gated stop refused keeps its runs, so it keeps its wake.
         out |= {lane for lane, _, rec, _ in dead
                 if rec.get("recovery") in ("started", "done", "unfinished")}
+        # Two failed wakes in a row changed nothing (§3.11.3), so a dead lane
+        # gets no third one, and its recovery can run.
+        fails = state.get("_wake_fails") if isinstance(state.get("_wake_fails"), dict) else {}
+        out |= {lane for lane, _, _, _ in dead if int(fails.get(lane, 0)) >= EMPTY_WAKES_DEAD}
     return LifePlan(mode, book, free, fresh, cands, out, tuple(dead))
 
 
@@ -2364,9 +2388,10 @@ def _pr_names(prs: list[dict]) -> str:
 
 def _dead_row(r: dict, lane: str, now: float) -> QueueRow | None:
     """The queue row of a released run, or None when the task has no number."""
-    if r["task"] is None:
+    if not isinstance(r.get("task"), int):
         return None
-    model = r["model"] if MODEL_RE.fullmatch(r["model"]) else DEAD_MODEL
+    model = str(r.get("model") or "")
+    model = model if MODEL_RE.fullmatch(model) else DEAD_MODEL
     row = QueueRow(
         row_id=new_row_id(dt.datetime.fromtimestamp(now, dt.UTC)),
         task=str(r["task"]),
@@ -2385,16 +2410,38 @@ def _dead_note(lane: str, cause: str, what: str, now: float) -> None:
     write_note(DEAD_NOTE.format(hhmm=_hhmm(now), lane=lane, cause=_field(cause)[:200], what=_field(what)))
 
 
+def live_carriers(agents: list[dict], lane: str, projects: Path, skip_sid: str = "") -> list[str]:
+    """The session ids with a live process that carry ``lane``, in any status:
+    the name is the lane, or the transcript header names it (a fork that a
+    person resumed with no ``-n``). The same test as :func:`busy_lanes`."""
+    return [
+        str(a.get("sessionId") or "")
+        for a in agents
+        if str(a.get("sessionId") or "") != skip_sid
+        and pid_alive(a.get("pid"))
+        and lane in _carries(a, {lane}, projects)
+    ]
+
+
 def _dead_gate(
     lane: str, a: dict | None, rec: dict, evidence: str,
     agents: list[dict], busy: set[str], projects: Path, state: dict, now: float, t0: float,
 ) -> bool:
-    """Step 1 of §3.11.7 and IDLE-0 rule 2. True when the recovery may go on.
+    """Step 1 of §3.11.7. True when the recovery may go on.
 
-    A live session gets the ONE gated stop. A refusal writes the NOTE once,
-    and keeps the runs held. ``refused`` waits for a person. Each other
-    refusal, and a transcript record in the last hour, asks again next pass."""
+    Another live session that carries the lane (a fork) can hold its run, so
+    the recovery waits while one lives, and the runs stay held. A live session
+    of the lane gets the ONE gated stop. A refusal writes the NOTE once, and
+    keeps the runs held. ``refused`` waits for a person. Each other refusal
+    (IDLE-0 rule 2 among them) asks again at the next pass."""
     sid = str((a or {}).get("sessionId") or "")
+    forks = live_carriers(agents, lane, projects, skip_sid=sid)
+    if forks:
+        if rec.get("wait") != "fork":
+            rec["wait"] = "fork"
+            log(f"life-act dead {lane}: the live session {forks[0][:8]} carries the lane, "
+                "so the recovery waits and its runs stay held")
+        return False
     if a is not None and pid_alive(a.get("pid")):
         if _left(t0) < STOP_NEEDS_S:
             log(f"life-act dead {lane}: too little time left for the gated stop, so it waits")
@@ -2410,15 +2457,11 @@ def _dead_gate(
                 rec["recovery"] = "refused"
             _save_state(state)
             return False
-        return True
-    age = transcript_age(sid, now, projects) if sid else None
-    if age is not None and age < RULE2_S:
-        if rec.get("wait") != "rule2":
-            rec["wait"] = "rule2"
-            log(f"life-act dead {lane}: a transcript record {_min(age)} min old, "
-                "so the recovery waits for IDLE-0 rule 2")
-        return False
     return True
+
+
+def _run_names(runs: list[dict]) -> str:
+    return ", ".join(f"{r['run']} (task {r['task'] or r['task_id'] or '?'})" for r in runs) or "none"
 
 
 def _recover_dead(
@@ -2437,24 +2480,32 @@ def _recover_dead(
 ) -> bool:
     """The recovery of ONE dead lane (§3.11.7). True when it ran ``lane_release.sh``.
 
-    1. The gated stop of a live session, and IDLE-0 rule 2 (:func:`_dead_gate`).
+    1. Wait while a fork lives, and the gated stop of a live session (:func:`_dead_gate`).
     2. Read the open runs of the lane on this machine (``lane_mcp.py read``).
-    3. Save ``recovery: started``. Then release each run with a handoff, comment
-       the open PRs of each task on the task (a PR that the merge bot holds
-       stays), and add one queue row for each released task with a number,
-       through :func:`append_queue_row`. Then write ONE NOTE.
+    3. Save ``recovery: started`` and each run that it read. Then release each
+       run with a handoff (each release is saved at once), comment the open
+       PRs of each task on the task (a PR that the merge bot holds stays), and
+       write ONE NOTE.
     4. ``lane_release.sh`` frees the resources, once, when no release ran in
-       this pass. Mode ``dry`` logs the recovery once and runs nothing."""
+       this pass.
+    5. At each pass, :func:`_dead_rows` adds one queue row for each task of a
+       read run that is released, by the keeper or by ``lane_release.sh``.
+    Mode ``dry`` logs the recovery once and runs nothing."""
     rv = rec.get("recovery")
     if rv == "started":
         rec["recovery"] = "unfinished"
         _save_state(state)
         log(f"life-act dead {lane}: an earlier pass did not finish the recovery, so no repeat")
+        runs = [r for r in rec.get("runs") or [] if isinstance(r, dict)]
         _dead_note(lane, evidence, "An earlier pass of the keeper did not finish its recovery, "
-                   "so the keeper does not repeat it. Check its runs and the queue by hand.", now)
+                   f"so the keeper does not repeat it. Runs read: {_run_names(runs)}. Released: "
+                   f"{', '.join(rec.get('released') or []) or 'none'}. Check the other runs and "
+                   "the queue by hand.", now)
+        _dead_rows(lane, rec, state, now, t0)
         return False
-    if rv == "done":
-        return _dead_release(lane, rec, plan, state, t0, released)
+    if rv in ("done", "unfinished"):
+        _dead_rows(lane, rec, state, now, t0)
+        return _dead_release(lane, rec, plan, state, t0, released) if rv == "done" else False
     if rv in DEAD_ENDED:
         return False
     if plan.mode != "on":
@@ -2482,20 +2533,21 @@ def _recover_dead(
         return False
     rec.pop("wait", None)
     rec["recovery"] = "started"
-    rec["runs"] = [r["run"] for r in runs]
+    rec["runs"] = [{k: r[k] for k in ("run", "task", "task_id", "model")} for r in runs]
+    rec["released"] = []
+    rec["rowed"] = []
     _save_state(state)  # BEFORE the first write to Metorite
-    rows = _dead_acts(lane, runs, evidence, now, t0)
+    _dead_acts(lane, runs, rec, state, evidence, now, t0)
     rec["recovery"] = "done"
-    rec["rows"] = rows
     _save_state(state)
     return _dead_release(lane, rec, plan, state, t0, released)
 
 
-def _dead_acts(lane: str, runs: list[dict], evidence: str, now: float, t0: float) -> list[str]:
+def _dead_acts(lane: str, runs: list[dict], rec: dict, state: dict, evidence: str,
+               now: float, t0: float) -> None:
     """Step 3 of :func:`_recover_dead`: the releases, the comments, the queue
-    rows and the ONE NOTE. Returns the queue rows that it added."""
+    rows of :func:`_dead_rows` and the ONE NOTE."""
     host = socket.gethostname()
-    freed: list[dict] = []
     kept: list[str] = []
     for r in runs:
         if _left(t0) < DEAD_ACT_S:
@@ -2512,7 +2564,8 @@ def _dead_acts(lane: str, runs: list[dict], evidence: str, now: float, t0: float
         code, _ = lane_mcp(["release", "--run", r["run"]], json.dumps(handoff), DEAD_ACT_S)
         log(f"life-act dead {lane}: release run {r['run']} exit={code}")
         if code == 0:
-            freed.append(r)
+            rec["released"].append(r["run"])
+            _save_state(state)  # a killed pass still knows each release that it did
         else:
             kept.append(r["run"])
     comments = 0
@@ -2524,36 +2577,77 @@ def _dead_acts(lane: str, runs: list[dict], evidence: str, now: float, t0: float
         code, _ = lane_mcp(["comment", "--task", r["task_id"]], body, DEAD_ACT_S)
         log(f"life-act dead {lane}: comment on task {r['task'] or r['task_id']} exit={code}")
         comments += code == 0
-    rows = _dead_rows(lane, freed, now)
+    rows = _dead_rows(lane, rec, state, now, t0)
+    pending = _dead_pending(lane, rec)
     tasks = sorted({str(r["task"] or r["task_id"]) for r in runs})
     prs = [p for r in runs for p in r["prs"]]
     held = sorted({h for r in runs for h in r["held"]})
-    what = (f"Released runs: {', '.join(r['run'] for r in freed) or 'none'}. "
+    what = (f"Released runs: {', '.join(rec['released']) or 'none'}. "
             f"Tasks: {', '.join(tasks) or 'none'}. PRs: {_pr_names(prs) or 'none'}"
             + (f", held by the merge bot: {', '.join(f'#{h}' for h in held)}" if held else "")
             + f". Comments: {comments}. Queue rows: {', '.join(rows) or 'none'}.")
+    if pending:
+        what += f" Rows that the next pass writes: {len(pending)}."
     if kept:
-        what += f" Runs still held: {', '.join(kept)}. Check them by hand."
+        what += (f" Runs still held: {', '.join(kept)}. When lane_release.sh releases one, "
+                 "the keeper adds its row.")
     _dead_note(lane, evidence, what, now)
-    log(f"life-act dead {lane}: recovered, {len(freed)} runs released, {len(rows)} queue rows")
-    return rows
+    log(f"life-act dead {lane}: recovered, {len(rec['released'])} runs released, {len(rows)} queue rows")
 
 
-def _dead_rows(lane: str, freed: list[dict], now: float) -> list[str]:
-    """One queue row for each released task with a number, through the ONE
-    writer. A task with an open row already gets none."""
+def release_log_runs(lane: str) -> set[str]:
+    """The run ids that ``release.log`` names as released for ``lane``. A line is
+    ``<UTC> <lane> FREED <worktrees> <stacks> <sets> <pids> <runs> <refused>``."""
+    try:
+        text = (LANES_DIR / "release.log").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    out: set[str] = set()
+    for ln in text.splitlines():
+        f = ln.split("\t")
+        if len(f) == 9 and f[1] == lane and f[2] == "FREED":
+            out |= set(f[7].split(",")) - {"-", ""}
+    return out
+
+
+def _dead_pending(lane: str, rec: dict) -> list[dict]:
+    """The read runs that are released, by the keeper or by ``lane_release.sh``,
+    and that have no queue row yet."""
+    done = set(rec.get("rowed") or [])
+    freed = set(rec.get("released") or []) | release_log_runs(lane)
+    return [r for r in rec.get("runs") or []
+            if isinstance(r, dict) and r.get("run") in freed and r.get("run") not in done]
+
+
+def _dead_rows(lane: str, rec: dict, state: dict, now: float, t0: float) -> list[str]:
+    """One queue row for each pending run (:func:`_dead_pending`), through the
+    ONE writer. A task with no number, or with an open row already, gets none.
+    Each append checks the pass budget first. A row that waits stays pending,
+    and the next pass writes it. Each row is saved in ``rowed``, so once."""
+    pending = _dead_pending(lane, rec)
+    if not pending:
+        return []
     taken = taken_ids(LANES_DIR / "queue-taken.tsv")
     waiting = {q.task for q in read_queue(LANES_DIR / "queue.tsv") if q.row_id not in taken}
+    rowed = rec.setdefault("rowed", [])
     rows: list[str] = []
-    for r in freed:
+    for r in pending:
         row = _dead_row(r, lane, now)
         if row is None or row.task in waiting:
+            rowed.append(r["run"])
             continue
+        if _left(t0) < QUEUE_LOCK_WAIT_S + PASS_MARGIN_S:
+            log(f"life-act dead {lane}: too little time left, task {row.task} gets its row next pass")
+            break
         if append_queue_row(row):
             rows.append(f"{row.row_id} (task {row.task})")
             waiting.add(row.task)
+            rowed.append(r["run"])
+            _save_state(state)
         else:
-            log(f"life-act dead {lane}: queue.lock did not come, task {row.task} gets no row")
+            log(f"life-act dead {lane}: queue.lock did not come, task {row.task} gets its row next pass")
+            break
+    _save_state(state)
     return rows
 
 

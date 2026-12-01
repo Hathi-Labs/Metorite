@@ -764,9 +764,9 @@ the next row with no message from a person.
 
 - The brief is one line. A long brief goes to `~/lanes/briefs/<row id>.txt`,
   and the column holds that path.
-- **One writer for each file.** Only `queue.sh add` writes `queue.tsv`. The
-  dead-lane recovery of §3.11.7 calls the same writer function,
-  `lane_keeper.append_queue_row`, under the same lock.
+- **One writer for each file.** One writer function writes `queue.tsv`:
+  `lane_keeper.append_queue_row`, under `queue.lock`. `queue.sh add` calls
+  it, and the dead-lane recovery of §3.11.7 calls it.
   lane-orch and metorite-78 call it, on the box or over `ssh`. Nobody edits
   the file by hand. The command is
   `bash scripts/home_server/queue.sh add --task <n> --tier <tier> --model <model> [--lane <lane>] [--dispatched-by <run id>] --brief <text>`.
@@ -854,9 +854,21 @@ The keeper reads and writes Metorite through
 `scripts/home_server/lane_mcp.py`. It runs that file from `~/Metorite` as a
 child process with a timeout, as it runs `lane_release.sh`. The file calls the
 box-token wrappers of `idle_work.py`. The installed keeper has no copy of
-`idle_work.py`, and a copy could not load `secret_shapes.py`. The recovery
-also waits for IDLE-0 rule 2 when the session has no process. Fence:
+`idle_work.py`, and a copy could not load `secret_shapes.py`. Fence:
 `tests/unit/test_lane_dead.py`.
+
+The guards of the recovery (LANE-LIFE-4):
+
+- A fork can hold the run of the lane. So the recovery waits while any live
+  session carries the lane, by its name or by its transcript header.
+- A dead lane keeps its plain wake until two wakes in a row fail. Then the
+  wake stops, and the recovery runs.
+- The keeper saves each release at once. When the keeper or `lane_release.sh`
+  step 7 releases a run, the keeper adds the row of its task once.
+- Each row needs time left in the pass. A row that waits goes in the next pass.
+- In mode `on`, `orch_watch.py` writes no `idle` event for a dead lane. It
+  writes a `dead` event at the start of the spell, and a second one after the
+  NOTE of the keeper. In mode `off` or `dry`, it writes no `dead` event.
 
 Only the rule-2 retry of step 1 repeats while the lane stays `dead`. Each other refusal waits for a person. A new session clears it.
 
@@ -913,7 +925,8 @@ in its row. The open decisions are for the owner and metorite-78:
 5. **A cap of live lanes on each machine** for the take, beside the memory
    floor of 5000 MB.
 6. **Who calls `queue.sh add`** on each machine: lane-orch, metorite-78 or
-   both. The script stays the only writer of the file.
+   both. One writer function, `append_queue_row`, stays the only writer of
+   the file. `queue.sh add` and the dead-lane recovery of the keeper call it.
 7. **The queue of `aroh-dev-1`:** its own queue (the proposal), or rows from
    the box queue.
 

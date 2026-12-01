@@ -28,8 +28,12 @@ minutes on the box, so it has no loop and no sleep.
   second field starts with ``lane-merge`` (``lane-merge``, ``lane-merge-1126``).
 - (d) ``dead``: a lane has the state ``dead`` in ``~/lanes/state.tsv``
   (LANE-LIFE-4, task 4632, ``docs/home_box.md`` §3.11.7). Only the keeper
-  writes that file. The signature is the ``since`` of the row, so one dead
-  spell makes one event.
+  writes that file. Only in ``KEEPER_LIFE_MODE`` ``on`` (:func:`keeper_mode`).
+  The signature is the ``since`` of the row plus the end of the recovery in
+  ``keeper-state.json`` (``done``, ``unfinished`` or ``refused``). So a dead
+  spell makes two events at most: one at the start, and one after the NOTE
+  of the keeper. In mode ``on``, rule (a) leaves out a dead lane, because the
+  keeper recovers it.
 
 **The output.** One line for each new event goes to ``~/lanes/orch-events.log``::
 
@@ -79,6 +83,7 @@ from lane_keeper import (
     has_shell_child,
     idle_state,
     last_kind,
+    life_mode,
     newest_per_lane,
     read_states,
     read_tail,
@@ -213,12 +218,14 @@ def idle_conditions(
     rest: set[str],
     now: float,
     child: Callable[[int | None], bool] = has_shell_child,
+    dead: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> dict[str, tuple[str, str, str]]:
-    """Rule (a). key -> (signature, subject, detail)."""
+    """Rule (a). key -> (signature, subject, detail). A lane in ``dead`` makes
+    no ``idle`` event: in mode ``on`` the keeper recovers it (LANE-LIFE-4)."""
     out: dict[str, tuple[str, str, str]] = {}
     for name, a in sorted(newest_per_lane(agents).items()):
         sid = a.get("sessionId") or ""
-        if name not in lanes or name == ORCH_LANE or not sid or rests(name, sid, rest):
+        if name not in lanes or name == ORCH_LANE or not sid or rests(name, sid, rest) or name in dead:
             continue
         path = transcript(sid)
         if path is None:
@@ -239,7 +246,13 @@ def idle_conditions(
 
 def dead_conditions() -> dict[str, tuple[str, str, str]]:
     """Rule (d). key -> (signature, subject, detail), from the full rows of
-    ``state.tsv``. No file means no condition."""
+    ``state.tsv`` and the recovery records of ``keeper-state.json``. No file,
+    or a mode that is not ``on``, means no condition."""
+    if keeper_mode() != "on":
+        return {}
+    keeper = _load_json(LANES_DIR / "keeper-state.json") or {}
+    book = keeper.get("_life_on") if isinstance(keeper.get("_life_on"), dict) else {}
+    recs = book.get("dead") if isinstance(book.get("dead"), dict) else {}
     try:
         text = (LANES_DIR / "state.tsv").read_text(encoding="utf-8")
     except OSError:
@@ -250,9 +263,44 @@ def dead_conditions() -> dict[str, tuple[str, str, str]]:
             continue
         row = next((ln.split("\t") for ln in text.splitlines() if ln.startswith(lane + "\t")), [])
         tasks, prs, evidence = (row[6], row[7], row[8]) if len(row) == 9 else ("-", "-", "-")
+        rec = recs.get(lane) if isinstance(recs.get(lane), dict) else {}
+        end = rec.get("recovery") if rec.get("since") == since and rec.get("recovery") in DEAD_ENDS else ""
         detail = f"since {since}, tasks {tasks}, PRs {prs}: {evidence}"
-        out[f"dead:{lane}"] = (since, lane, detail)
+        if end:
+            detail = f"recovery {end}, see the NOTE of lane-keeper. {detail}"
+        out[f"dead:{lane}"] = (f"{since}|{end}", lane, detail)
     return out
+
+
+KEEPER_ENV = HOME / ".config" / "metorite-lane-keeper.env"
+DEAD_ENDS = ("done", "unfinished", "refused")
+
+
+def keeper_mode() -> str:
+    """The ``KEEPER_LIFE_MODE`` of the keeper. The env wins. Else the line
+    ``KEEPER_LIFE_MODE=`` of ``~/.config/metorite-lane-keeper.env``, the file of
+    the keeper unit. It reads only that one line. :func:`lane_keeper.life_mode`
+    gives the value: ``off``, ``dry`` or ``on``."""
+    v = os.environ.get("KEEPER_LIFE_MODE")
+    if v is None:
+        try:
+            lines = KEEPER_ENV.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for ln in lines:
+            k, sep, val = ln.strip().partition("=")
+            if sep and k.strip() == "KEEPER_LIFE_MODE":
+                v = val.strip().strip("'\"")
+    return life_mode("off" if v is None else v)
+
+
+def dead_lanes() -> set[str]:
+    """The lanes with the state ``dead`` in ``state.tsv``."""
+    try:
+        text = (LANES_DIR / "state.tsv").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {lane for lane, (state, _, _) in read_states(text).items() if state == "dead"}
 
 
 def _mark(f, offset: int) -> str:
@@ -388,7 +436,8 @@ def run_pass(
         if merger_note(lines):
             state["merge_seen"] = now
     else:
-        conds = idle_conditions(agents, listed_lanes(), resting(), now, child)
+        dead_now = dead_lanes() if keeper_mode() == "on" else set()
+        conds = idle_conditions(agents, listed_lanes(), resting(), now, child, dead_now)
         conds |= merger_condition(agents, state, now, merger_note(lines))
         new_keys = {k for k, (sig, _, _) in conds.items() if active.get(k) != sig}
     # Rule (d) reads state.tsv, not the list of sessions, so it runs in each case.
