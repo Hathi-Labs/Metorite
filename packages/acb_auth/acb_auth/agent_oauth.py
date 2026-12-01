@@ -71,6 +71,7 @@ import functools
 import hashlib
 import hmac
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
@@ -875,6 +876,47 @@ BOX_NOTE_CONTROL = r"[\x00-\x1f\x7f-\x9f]"
 BOX_LEASE_KINDS_MAX = 16
 BOX_LEASE_KIND_PATTERN = r"[a-z][a-z0-9_]{0,31}"
 BOX_COUNT_MAX = 1_000_000
+#: MCAP-1 (``agent_coordination.md`` §3.12.19). The capacity fields. Memory
+#: and disk totals share :data:`BOX_MB_MAX`. Each field may be null, because a
+#: box sends null for a value that its OS cannot give.
+BOX_CPU_COUNT_MIN = 1
+BOX_CPU_COUNT_MAX = 1024
+#: ``cpu_pct``, ``cpu_pct_peak_15m`` and ``disk_busy_pct``, from 0 to this.
+BOX_PCT_MAX = 100
+#: The closed list of ``os``.
+BOX_OS_WORDS: tuple[str, ...] = ("linux", "windows", "macos")
+#: ``host_label`` and ``reporter_version``: 1 to this many characters, and no
+#: character of :data:`BOX_TEXT_REFUSED_CATEGORIES` (:func:`box_text_refused`).
+BOX_HOST_LABEL_MAX = 60
+BOX_REPORTER_VERSION_MAX = 20
+#: The Unicode categories that the label and the version refuse: a control
+#: character (Cc) and a format character (Cf). A format character, such as the
+#: bidi override U+202E or the zero-width space U+200B, can make a label look
+#: like another label on the map.
+BOX_TEXT_REFUSED_CATEGORIES: tuple[str, ...] = ("Cc", "Cf")
+#: The same rule as a character class of the Basic Multilingual Plane, for
+#: the JSON-Schema pattern of the edge. A ``\u`` escape reads the same in a
+#: Python and an ECMAScript pattern. The few Cf characters above U+FFFF stay
+#: out of the class, and :func:`box_text_refused` refuses them. Fence:
+#: ``tests/unit/test_agent_box_health_r8.py`` pins this class to the
+#: categories of ``unicodedata``.
+BOX_TEXT_REFUSED_BMP = (
+    r"\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f"
+    r"\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064"
+    r"\u2066-\u206f\ufeff\ufff9-\ufffb")
+
+
+def box_text_refused(value: str) -> bool:
+    """True when *value* holds a character of
+    :data:`BOX_TEXT_REFUSED_CATEGORIES`. The one rule of ``host_label`` and
+    ``reporter_version``, for the route and the edge."""
+    return any(unicodedata.category(c) in BOX_TEXT_REFUSED_CATEGORIES for c in value)
+
+
+#: The keys that MCAP-1 adds to the body and to the read.
+BOX_CAPACITY_KEYS: tuple[str, ...] = (
+    "mem_total_mb", "mem_free_min_15m_mb", "cpu_count", "cpu_pct", "cpu_pct_peak_15m",
+    "disk_total_mb", "disk_busy_pct", "os", "host_label", "reporter_version")
 
 #: SW-77b. The read of the machine record, for ``list_agent_machines``. A
 #: pair of :data:`MCP_ROUTES`, never of :data:`BOX_WRITE_ROUTES`, so a

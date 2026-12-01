@@ -901,7 +901,11 @@ def test_the_admin_statements_bind_the_org_and_the_active_status() -> None:
     bound = f"organization_id = {store._BOUND_ORG}"
     assert store._ADMIN_GET_SQL.count(bound) == 1
     assert "format = 'manifest'" in store._ADMIN_GET_SQL
-    assert "owner_email" not in store._ADMIN_GET_SQL.split("WHERE", 1)[1]
+    # No member filter: the one owner term is guard 1 of OPM-1b, which leaves
+    # out the anchor row of a system package.
+    where = store._ADMIN_GET_SQL.split("WHERE", 1)[1]
+    assert where.replace(store.SYSTEM_OWNER_FILTER, "").count("owner_email") == 0
+    assert where.count(store.SYSTEM_OWNER_FILTER) == 1
     assert store._OWNER_ACTIVE_SQL.count(bound) == 1
     assert "FROM app_user" in store._OWNER_ACTIVE_SQL
     assert "status = 'active'" in store._OWNER_ACTIVE_SQL

@@ -6,6 +6,10 @@
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
+> 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
+> 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
+> one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
+> screen reads it in this change. Fence: `tests/unit/test_auth_me_shell.py`.
 >
 > IN-3, IN-5 and IN-6 are a 📝 PLAN, verified against code and
 > production on 2026-10-11 at `origin/main` `ba6bbb7b6`. The MAF MCP client

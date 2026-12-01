@@ -187,7 +187,8 @@ class TestSlots:
         assert proc.stdout.splitlines() == [_DSN.format(5433), _TDSN.format(5434)]
 
     @pytest.mark.parametrize("slot,cc,tenant", [(1, 5443, 5444), (2, 5453, 5454),
-                                                (4, 5473, 5474)])
+                                                (4, 5473, 5474), (10, 5533, 5534),
+                                                (19, 5623, 5624)])
     def test_a_slot_has_its_own_names_ports_dsns_and_log(self, tmp_path, slot, cc, tenant):
         proc, calls, logs = _run(tmp_path, "--export", METORITE_SCRATCH_SLOT=str(slot))
         assert proc.returncode == 0, proc.stderr
@@ -227,7 +228,7 @@ class TestSlots:
             ("metorite-scratch-tenant-s2", "127.0.0.1:6002:5432"),
         ]
 
-    @pytest.mark.parametrize("bad", ["0", "10", "01", "a", "1 2", "-1"])
+    @pytest.mark.parametrize("bad", ["0", "20", "01", "010", "100", "a", "1 2", "-1"])
     @pytest.mark.parametrize("arg", ["--export", "--down"])
     def test_a_bad_slot_stops_before_any_docker_call(self, tmp_path, bad, arg):
         proc, calls, _ = _run(tmp_path, arg, METORITE_SCRATCH_SLOT=bad)
