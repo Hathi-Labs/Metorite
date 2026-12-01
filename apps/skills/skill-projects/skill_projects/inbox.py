@@ -82,7 +82,7 @@ VIEW_FILTERS = {
     "tags": "tags",
 }
 _VIEW_FLAGS = ("unassigned", "overdue", "watching", "archived")
-INTAKE_ACTIONS = ("accept", "decline", "duplicate", "snooze")
+INTAKE_ACTIONS = ("accept", "decline", "duplicate", "snooze", "undo_duplicate")
 
 
 # ── Reads ────────────────────────────────────────────────────────────────────
@@ -806,9 +806,9 @@ async def triage_intake(
 ) -> str:
     """Decide one intake task. action is accept (onto the board, in status
     by NAME or the default lane), decline (archives it; unarchive_task
-    restores), duplicate (of duplicate_of, another task id; this archives
-    it too), or snooze (until YYYY-MM-DD). The card names the task and the
-    decision."""
+    restores), duplicate (of duplicate_of; archives it), undo_duplicate
+    (task_id from its receipt or the member), or snooze (until
+    YYYY-MM-DD)."""
     verb = str(action or "").strip().lower()
     if verb not in INTAKE_ACTIONS:
         return f"action is one of {', '.join(INTAKE_ACTIONS)}."
@@ -830,13 +830,18 @@ async def triage_intake(
         oid, other = await _task(duplicate_of)
         body["duplicate_of_task_id"] = oid
         card["duplicate of"] = f"#{other.get('task_number')} {data(other.get('title'))}"
-        card["note"] = "marking a duplicate archives this task. Restore it from the archive to undo"
+        card["note"] = "marking a duplicate archives this task. undo_duplicate puts it back in the queue"
     elif verb == "snooze":
         when = str(until or "").strip()[:10]
         if len(when) != 10:
             return "snooze needs until, a date YYYY-MM-DD."
         body["until"] = when
         card["until"] = when
+    elif verb == "undo_duplicate":
+        card["note"] = (
+            "the task returns to the queue. A duplicate link goes only when an "
+            "attach wrote it. Any other link stays"
+        )
     else:
         card["note"] = "declining archives the task. Restore it from the archive to undo"
     titles = {
@@ -844,6 +849,7 @@ async def triage_intake(
         "decline": "Decline this task?",
         "duplicate": "Mark this task a duplicate?",
         "snooze": "Snooze this task?",
+        "undo_duplicate": "Undo the duplicate ruling?",
     }
     if not await _confirm(title=titles[verb], detail=card["task"], context=_fields_block(card)):
         return _not_confirmed()
@@ -854,10 +860,24 @@ async def triage_intake(
         "decline": f"/projects/intake/{tid}/decline",
         "duplicate": f"/projects/intake/{tid}/duplicate",
         "snooze": f"/projects/intake/{tid}/snooze",
+        "undo_duplicate": f"/projects/intake/{tid}/undo-duplicate",
     }
     row = (await post(paths[verb], body)) or {}
     merged = {**task, **(row.get("task") if isinstance(row.get("task"), dict) else row or {})}
-    return "\n".join([f"Intake: {verb}.", *_task_line(merged)])
+    head = [f"Intake: {verb}."]
+    if verb == "undo_duplicate":
+        head.append(_undo_link_line(row))
+    return "\n".join([*head, *_task_line(merged)])
+
+
+def _undo_link_line(row: dict[str, Any]) -> str:
+    """What the undo did to the link. The route says it, so the receipt does too."""
+    if row.get("link_removed"):
+        return "The duplicate link that the attach wrote is removed."
+    if row.get("link_kept"):
+        return ("A duplicate link from before the attach stays. It still counts as a report "
+                "for each reader who can open this task.")
+    return "No link was removed. A duplicate link between the two tasks, if there is one, stays."
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)

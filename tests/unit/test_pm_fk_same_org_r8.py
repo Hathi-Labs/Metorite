@@ -155,6 +155,7 @@ def _message(table: str, column: str, parent: str) -> str:
 
 _P, _S, _T, _T2 = "{P}", "{S}", "{T}", "{T2}"
 _TY, _RC, _A, _CONN, _RUN, _RA = "{TY}", "{RC}", "{A}", "{CONN}", "{RUN}", "{RA}"
+_RUN2 = "{RUN2}"
 
 
 def _task(number: int, **extra: Any) -> dict[str, Any]:
@@ -177,6 +178,13 @@ def _run_act(**extra: Any) -> dict[str, Any]:
     return {"run_id": _RUN, "task_id": _T, "type": "thought", "actor": _ME, **extra}
 
 
+def _dispatch(**extra: Any) -> dict[str, Any]:
+    """SW-108b (559): one dispatch record. ``used_by_run_id`` must differ
+    from ``dispatcher_run_id`` (the CHECK ``pm_agent_dispatches_not_self``),
+    so its probe names the second run of the seed."""
+    return {"task_id": _T, "dispatcher_run_id": _RUN, "created_by": _ME, **extra}
+
+
 PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_activities", "parent_id"): ("pm_activities", {
         "type": "comment", "created_by": _ME, "task_id": _T, "parent_id": _A}),
@@ -191,6 +199,10 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
                                                     _run_act(pm_activity_id=_A)),
     ("pm_agent_run_activities", "run_id"): ("pm_agent_runs", _run_act()),
     ("pm_agent_run_activities", "task_id"): ("pm_tasks", _run_act()),
+    ("pm_agent_dispatches", "dispatcher_run_id"): ("pm_agent_runs", _dispatch()),
+    ("pm_agent_dispatches", "task_id"): ("pm_tasks", _dispatch()),
+    ("pm_agent_dispatches", "used_by_run_id"): ("pm_agent_runs",
+                                                _dispatch(used_by_run_id=_RUN2)),
     ("pm_agent_run_strands", "run_id"): ("pm_agent_runs", {
         "run_id": _RUN, "task_id": _T, "member_email": _ME, "reason": "agent_quiet",
         "seen_activity_at": _NOW}),
@@ -226,6 +238,11 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
 #: The 491 file holds one block for each other probe.
 LATER_ATTACHMENTS = frozenset({
     ("pm_tasks", "goal_task_id"),   # WM-5, the file that adds the key
+    # SW-108b (559, task 4152): the file that adds the table attaches its
+    # three keys.
+    ("pm_agent_dispatches", "dispatcher_run_id"),
+    ("pm_agent_dispatches", "task_id"),
+    ("pm_agent_dispatches", "used_by_run_id"),
 })
 
 # A NULL key makes a valid row here. `status_id` is NOT NULL. A run or a run
@@ -237,6 +254,7 @@ LATER_ATTACHMENTS = frozenset({
 # NOT NULL.
 NULLABLE = sorted([
     ("pm_activities", "parent_id"),
+    ("pm_agent_dispatches", "used_by_run_id"),
     ("pm_agent_guidance", "project_id"),
     ("pm_agent_run_activities", "in_reply_to"),
     ("pm_agent_run_activities", "pm_activity_id"),
@@ -268,6 +286,11 @@ NAMED_GUARDS: dict[tuple[str, str], str] = {
     ("pm_templates", "source_project_id"): "pm_templates_same_org",
     # SF-1 (task 4307). The key of the table is its primary key, so no probe row fits.
     ("pm_task_vectors", "task_id"): "pm_task_vectors_same_org",
+    # SF-7 (task 4314). A natural key, so no probe row fits. Their suite,
+    # `test_github_issues_r8.py`, proves the refusal of each key.
+    ("pm_github_repos", "intake_project_id"): "pm_github_repos_same_org",
+    ("pm_github_repos", "linked_project_id"): "pm_github_repos_same_org",
+    ("pm_github_issues", "task_id"): "pm_github_issues_same_org",
     # SF-3b (task 4384). One named trigger guards each key of the findings store.
     ("pm_alignment_findings", "project_id"): "pm_alignment_findings_same_org",
     ("pm_alignment_findings", "rule_id"): "pm_alignment_findings_same_org",
@@ -312,6 +335,12 @@ def _seed_org(conn, org: str) -> dict[str, uuid.UUID]:
         "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via, "
         "status, started_by) VALUES (CAST(:org AS uuid), :t, :me, 'mcp:probe', "
         "'completed', :me) RETURNING id", t=r[_T])
+    # SW-108b: a second run, on the second task, for the probe of
+    # `pm_agent_dispatches.used_by_run_id`.
+    r[_RUN2] = one(
+        "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via, "
+        "status, started_by) VALUES (CAST(:org AS uuid), :t, :me, 'mcp:probe', "
+        "'completed', :me) RETURNING id", t=r[_T2])
     r[_RA] = one(
         "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type, "
         "actor) VALUES (CAST(:org AS uuid), :run, :t, 'thought', :me) RETURNING id",

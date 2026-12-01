@@ -274,25 +274,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_tools_warm_skipped", error=str(exc)[:200])
 
-    # Seed the encrypted store from the env on first boot, and load the
-    # built-in integration credentials.
+    # Load the built-in integration credentials.
     #
-    # H4: lifespan startup — there is no request, no session and no bound
-    # tenant. D58.2 (task 625): NO provider key goes into a process global
-    # here. Each direct model call takes its own organization's key per call
-    # (`acb_llm.client.call_credentials`). `configure_integrations` still
-    # writes `os.environ` for integration credentials; that is task 3176
-    # (IN-3), not this site. MT-1j slice 5 records this site rather than
-    # threading a guessed tenant through it (`saas_multitenancy.md` §11).
+    # Lifespan startup: there is no request, no session and no bound tenant.
+    # D58.2 (task 625): NO provider key goes into a process global here. Each
+    # direct model call takes its own organization's key per call
+    # (`acb_llm.client.call_credentials`). Task 4382 (H-43b) removed the
+    # first-boot seed that copied the env provider keys into the store of the
+    # sole organization: a platform key lives in the env only, so a rotated
+    # key reaches every call, and no organization looks as if it brought a
+    # key it did not. `configure_integrations` still writes `os.environ` for
+    # integration credentials. That is task 3176 (IN-3), not this site.
     try:
-        from acb_llm.key_store import PROVIDER_ENV_VARS, get_key_store
+        from acb_llm.key_store import get_key_store
         store = get_key_store()
-        existing = await store.get_all()
-        if not existing:
-            for provider, env_var in PROVIDER_ENV_VARS.items():
-                val = os.environ.get(env_var, "")
-                if val and val.strip():
-                    await store.put(provider, val.strip())
         await store.configure_integrations()
         _log.info("gateway.keys_loaded_from_store")
     except Exception as exc:
@@ -364,6 +359,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await start_whatsapp_bot_sweep()
     except Exception as exc:
         _log.warning("gateway.whatsapp_bot_sweep_skipped", error=str(exc))
+
+    # WS-WB WB-1a: the retention sweep of `wa_event`, the ledger of the org
+    # numbers (whatsapp_bots.md §6.4). It binds each org in turn and deletes
+    # rows older than 14 days. An empty ledger costs one DELETE for each org
+    # an hour.
+    try:
+        from gateway.routes.whatsapp.org_events import (
+            start_sweep as start_wa_event_sweep,
+        )
+        await start_wa_event_sweep()
+    except Exception as exc:
+        _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
@@ -753,6 +760,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_sweep as stop_whatsapp_bot_sweep,
         )
         await stop_whatsapp_bot_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.whatsapp.org_events import (
+            stop_sweep as stop_wa_event_sweep,
+        )
+        await stop_wa_event_sweep()
     except Exception:
         pass
 

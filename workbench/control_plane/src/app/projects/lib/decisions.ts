@@ -36,6 +36,16 @@ export interface DecisionRow {
   answer_key: string | null;
   answer_reason: string | null;
   answered_at: string | null;
+  /**
+   * AP-9c: `person` for a person ask (AP-8a). The server sends it on each row
+   * of the decider. `null` on an older gateway.
+   */
+  source: string | null;
+  /**
+   * AP-9c: the date that the asker set on a person ask (§6.2 "By when"). The
+   * decider is a party to the ask, so the decider reads it (§7.1, AP-Q5).
+   */
+  due_at: string | null;
 }
 
 export interface DecisionWaiting {
@@ -79,7 +89,62 @@ export const DECISION_COPY = {
   reasonPlaceholder: "Why this answer?",
   /** The answer is final, so the screen says it before the member sends. */
   finalHint: "Your answer is final and goes on the task as a comment.",
+  /** AP-9c: a reply to a person ask IS the words, so the box is required. */
+  replyLabel: "Your reply",
+  replyPlaceholder: "Write your reply.",
+  replyMissing: "Write your reply, then send it.",
 } as const;
+
+/** The key of a reply in words to a person ask (the server's `REPLY_KEY`). */
+export const REPLY_KEY = "reply";
+
+/**
+ * AP-9c: true when the picked key needs words. A `reply` to a person ask is
+ * its words, and the server refuses it with no words (`answer_decision`).
+ */
+export function needsWords(row: Pick<DecisionRow, "source">, key: string | null): boolean {
+  return row.source === "person" && key === REPLY_KEY;
+}
+
+/** The label, the hint text and the rule of the box under a picked option. */
+export function answerBox(
+  row: Pick<DecisionRow, "source">,
+  key: string | null,
+): { label: string; placeholder: string; required: boolean } {
+  return needsWords(row, key)
+    ? { label: DECISION_COPY.replyLabel, placeholder: DECISION_COPY.replyPlaceholder, required: true }
+    : { label: DECISION_COPY.reasonLabel, placeholder: DECISION_COPY.reasonPlaceholder, required: false };
+}
+
+/**
+ * AP-9c repair: the reply and the reason are two texts. A switch from Reply
+ * to Not me or a choice keeps the reply apart, so it never goes out as the
+ * reason. `slot` names the text that the box under the pick shows.
+ */
+export type AnswerSlot = "reply" | "reason";
+
+export function answerSlot(row: Pick<DecisionRow, "source">, key: string | null): AnswerSlot {
+  return needsWords(row, key) ? "reply" : "reason";
+}
+
+/** The text that goes with the picked key: the one of its slot only. */
+export function answerText(
+  row: Pick<DecisionRow, "source">,
+  key: string | null,
+  texts: Readonly<Record<AnswerSlot, string>>,
+): string {
+  return texts[answerSlot(row, key)];
+}
+
+/** Why the answer cannot send yet, or `null` when it can. */
+export function answerProblem(
+  row: Pick<DecisionRow, "source">,
+  key: string | null,
+  reason: string,
+): string | null {
+  if (!key) return null;
+  return needsWords(row, key) && !reason.trim() ? DECISION_COPY.replyMissing : null;
+}
 
 function readOptions(raw: unknown): DecisionOption[] {
   if (!Array.isArray(raw)) return [];
@@ -117,6 +182,8 @@ export function readTaskDecisions(raw: unknown): TaskDecisions {
       answer_key: text(row.answer_key),
       answer_reason: text(row.answer_reason),
       answered_at: text(row.answered_at),
+      source: text(row.source),
+      due_at: text(row.due_at),
     });
   }
   const waiting_on: DecisionWaiting[] = [];
@@ -189,6 +256,17 @@ export function waitingLine(w: DecisionWaiting, nameOf: (email: string) => strin
   return `A decision waits on ${nameOf(w.decider)}.${end ? ` ${end}.` : ""}`;
 }
 
+/**
+ * The line under an open decision for its decider. AP-9c: a person ask with a
+ * date says "By <day>", through the same `closesText` that the asker reads.
+ */
+export function askedLine(row: DecisionRow, nameOf: (email: string) => string): string {
+  const who = row.asked_by ? `${nameOf(row.asked_by)} asks you to decide. ` : "";
+  const by = row.due_at ? closesText(row.due_at, "By") : "";
+  const closes = closesText(row.expires_at);
+  return `${who}${by ? `${by}. ` : ""}${closes ? `${closes}.` : ""}`.trim();
+}
+
 /** The line for an expired decision: what happened, then the next step. */
 export function expiredLine(row: DecisionRow, nameOf: (email: string) => string): string {
   const who = row.asked_by ? nameOf(row.asked_by) : "the person who asked";
@@ -215,6 +293,9 @@ export function answerFailure(
       reload: true,
     };
   }
+  // AP-9c: a 422 names what is wrong with the answer ("A reply needs the
+  // words of the reply."), so the member reads the server's own text.
+  if (status === 422 && message) return { text: message, reload: false };
   if (status === 403) {
     return {
       text: `A person answers a decision, not an agent connection. Answer it in ${productName()}.`,

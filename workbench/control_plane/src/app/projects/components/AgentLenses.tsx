@@ -1065,6 +1065,8 @@ export function AgentLenses({
           onAnswered={onRefresh}
           find={find}
           onFind={setFind}
+          advice={map?.advice ?? null}
+          adviceOwner={projectId ? { email: mine, projectId } : null}
         />
         {truncated}
         {sheet}
@@ -1233,6 +1235,8 @@ export function AgentLenses({
           onScale={onScale}
           workingOn={workingOnly}
           topologyOn={topologyOnly}
+          advice={map?.advice ?? null}
+          adviceOwner={projectId ? { email: mine, projectId } : null}
         />
         {emptyWords ? (
           <p data-agent-lens-empty="" className="p-4 text-sm text-muted-foreground">

@@ -70,6 +70,15 @@ no PC and no person. One pass:
     when the lane leaves the list. A closed row older than 30 days goes. The
     weekly review reads it (``delivery_review.sh``, ``--time-lost``).
 
+11. LANE-LIFE-1 (task 4629, ``docs/home_box.md`` §3.11.3). :func:`classify`
+    puts each lane of ``keeper-lanes.txt`` in one state: ``working``,
+    ``waiting`` (with an ``on`` value and a deadline), ``free`` or ``dead``.
+    ``KEEPER_LIFE_MODE`` sets what happens. ``off`` (the default) does nothing
+    new. ``dry`` writes ``~/lanes/state.tsv`` and one ``keeper.log`` line for
+    each change of state, and it acts on nothing. This slice has no act, so
+    ``on`` is the same as ``dry``. :func:`idle_state` is the ONE copy of the
+    ``bash -c`` child rule, and ``orch_watch.py`` calls it.
+
 Every wake and every skip with a reason goes to ``~/lanes/keeper.log``, with
 the cause, one line for each decision.
 The keeper stops only the ended session of a lane that it is about to resume.
@@ -86,9 +95,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -331,6 +342,53 @@ def stop_cause(tail: str, *, alive: bool | None = None) -> Stop:
     if last is not None and not ended and alive is False:
         return Stop("memory")
     return Stop("normal")
+
+
+def last_kind(tail: str) -> str:
+    """The subtype or type of the last meaningful record of a transcript tail.
+
+    It walks back past bookkeeping records, whose type is not user, assistant or
+    system. A real tail ends ``turn_duration, tools-used, tools-used``. Empty when
+    no meaningful record is in the tail. Pure."""
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue  # a blank line, or the cut first line of the tail
+        if isinstance(rec, dict) and rec.get("type") in MEANINGFUL_TYPES:
+            return str(rec.get("subtype") or rec.get("type"))
+    return ""
+
+
+def has_shell_child(pid: int | None) -> bool:
+    """True when a ``bash -c`` process is a child of ``pid``. Reads /proc."""
+    if not pid:
+        return False
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            stat = (d / "stat").read_text(encoding="utf-8", errors="replace")
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            if ppid != int(pid):
+                continue
+            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except (OSError, ValueError, IndexError):
+            continue
+        if "bash -c" in cmd:
+            return True
+    return False
+
+
+def idle_state(last: str, child: Callable[[], bool]) -> str:
+    """The idle rule of a session. The ONE copy (LANE-LIFE-1, task 4629).
+
+    ``last`` is the :func:`last_kind` of its tail. ``child`` says if a ``bash -c``
+    child of the session runs. It is called only when the turn ended. Returns
+    ``waiting`` (the turn ended, and a shell child wakes it), ``idle`` (the turn
+    ended, and no child runs) or ``active`` (no end record). ``orch_watch.py``
+    and :func:`classify` both call it."""
+    if last in END_SUBTYPES:
+        return "waiting" if child() else "idle"
+    return "active"
 
 
 def read_tail(path: Path, size: int = TAIL_BYTES) -> str:
@@ -884,6 +942,353 @@ def _stop_log(
                 f.write(SIGNOUT_NOTE[kind].format(hhmm=_hhmm(now), lane=lane))
 
 
+# --- LANE-LIFE-1 (task 4629): the state of each lane, docs/home_box.md §3.11.3 ---
+
+LIFE_STATES = ("working", "waiting", "free", "dead")
+# A `ci` wait: HAND_OVER_WAIT of scripts/hand_over.sh, then 30 minutes at most twice.
+CI_WAIT_S = 7200
+CI_EXTEND_S = 1800
+CI_EXTENDS = 2
+# `agent`, `review` and `deploy` park with until_minutes (stop-disposition.mjs
+# BOUNDED_PARKS and PARK_MAX_MINUTES). The deadline is that plus 10 minutes.
+BOUNDED_PARKS = ("agent", "review", "deploy")
+PARK_MAX_MINUTES = 120
+PARK_GRACE_S = 600
+# After this, a `member` wait is due for the release of §3.11.4 (a later slice).
+MEMBER_RELEASE_S = 1800
+# A `bash -c` child counts as work while the transcript changed this recently.
+CHILD_FRESH_S = 1800
+EMPTY_WAKES_DEAD = 2
+STATE_HEADER_RE = re.compile(r"^# machine=")
+
+
+class WaitPost(NamedTuple):
+    """The last ``waiting`` post of the last turn. ``at`` is its epoch time."""
+
+    on: str
+    until_minutes: int | None
+    at: float | None
+
+
+class Runs(NamedTuple):
+    """What a runs reader says of one lane: its open runs on this machine."""
+
+    tasks: tuple[str, ...] = ()
+    prs: tuple[str, ...] = ()
+    questions: int = 0
+
+
+class LaneFacts(NamedTuple):
+    """The inputs of :func:`classify` for one lane. The caller reads them.
+
+    ``runs`` None and ``ci`` None mean "not read". ``child`` says if a
+    ``bash -c`` child of the session runs. ``net_step`` is the network backoff
+    step. ``empty_wakes`` counts wakes in a row that changed nothing."""
+
+    lane: str
+    session: dict | None = None
+    tail: str = ""
+    age: float | None = None
+    alive: bool | None = None
+    child: bool = False
+    busy: bool = False
+    net_step: int = 0
+    empty_wakes: int = 0
+    runs: Runs | None = None
+    ci: str | None = None
+
+
+class LaneState(NamedTuple):
+    lane: str
+    state: str
+    on: str = ""
+    until: float | None = None
+    session: str = ""
+    tasks: tuple[str, ...] = ()
+    prs: tuple[str, ...] = ()
+    evidence: str = ""
+
+
+def last_wait_post(tail: str) -> WaitPost | None:
+    """The last ``waiting`` post of the last turn of a tail, or None. Pure.
+
+    A ``post_agent_activity`` call with ``waiting.on`` is a post. An
+    ``ask_on_task`` call is a wait on ``member``. The walk stops at the prompt
+    that started the last turn."""
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
+            continue
+        if rec.get("type") == "assistant":
+            for x in reversed(_parts(rec)):
+                if x.get("type") != "tool_use":
+                    continue
+                name = str(x.get("name", ""))
+                inp = x.get("input") if isinstance(x.get("input"), dict) else {}
+                at = _epoch(rec.get("timestamp"))
+                if name.endswith("ask_on_task"):
+                    return WaitPost("member", None, at)
+                w = inp.get("waiting")
+                if name.endswith("post_agent_activity") and isinstance(w, dict):
+                    on = w.get("on")
+                    if isinstance(on, str) and on:
+                        m = w.get("until_minutes")
+                        return WaitPost(on, m if isinstance(m, int) else None, at)
+        if _is_prompt(rec):
+            return None
+    return None
+
+
+def _min(s: float) -> int:
+    return int(s // 60)
+
+
+def _wait_state(f: LaneFacts, w: WaitPost, now: float, base: dict) -> LaneState:
+    """The state of a lane whose last turn ended with a ``waiting`` post."""
+    at = w.at if w.at is not None else now - (f.age or 0.0)
+    if w.on == "ci":
+        until = at + CI_WAIT_S
+        verdict = f.ci or "not read"
+        if now >= until and f.ci in ("green", "red"):
+            return LaneState(**base, state="waiting", on="ci", until=until,
+                             evidence=f"ci wait past deadline, checks {f.ci}, wake due")
+        if now >= until and f.ci is None:
+            # §3.11.3 extends only while checks are pending. Unknown checks
+            # are not pending, so a lane is never dead on checks not read.
+            return LaneState(**base, state="waiting", on="ci", until=until,
+                             evidence="ci wait past deadline, checks not read, wake due")
+        n = 0
+        while now >= until and n < CI_EXTENDS:
+            until += CI_EXTEND_S
+            n += 1
+        if now >= until:
+            return LaneState(**base, state="dead", on="ci", until=until,
+                             evidence=f"ci wait past deadline and {CI_EXTENDS} extensions, checks {verdict}")
+        ext = f", extended {n} times" if n else ""
+        return LaneState(**base, state="waiting", on="ci", until=until,
+                         evidence=f"waiting post on ci{ext}, checks {verdict}")
+    if w.on in BOUNDED_PARKS:
+        m = w.until_minutes if w.until_minutes and 1 <= w.until_minutes <= PARK_MAX_MINUTES else PARK_MAX_MINUTES
+        until = at + m * 60 + PARK_GRACE_S
+        if now < until:
+            return LaneState(**base, state="waiting", on=w.on, until=until,
+                             evidence=f"waiting post on {w.on}, until_minutes {m}")
+        if f.empty_wakes >= 1:
+            return LaneState(**base, state="dead", on=w.on, until=until,
+                             evidence=f"{w.on} wait past deadline, a wake changed nothing")
+        return LaneState(**base, state="waiting", on=w.on, until=until,
+                         evidence=f"{w.on} wait past deadline, wake due")
+    if w.on == "member":
+        q = "questions: not read" if f.runs is None else f"open questions {f.runs.questions}"
+        due = ", release due" if now - at >= MEMBER_RELEASE_S else ""
+        return LaneState(**base, state="waiting", on="member",
+                         evidence=f"waiting on member {_min(now - at)} min, {q}{due}")
+    return LaneState(**base, state="waiting", on=w.on, evidence=f"waiting post on {w.on}")
+
+
+def classify(f: LaneFacts, now: float) -> LaneState:
+    """The state of one lane (``docs/home_box.md`` §3.11.3). Pure.
+
+    It reads only ``f``: no file, no process, no network. The order: no
+    session, a busy session, a fault of :func:`stop_cause`, no end record, a
+    ``bash -c`` child (:func:`idle_state`), empty wakes, the last ``waiting``
+    post, and then free. A ``signout`` lane is always ``waiting``, never ``dead``."""
+    a = f.session
+    if a is None:
+        return LaneState(f.lane, "free", evidence="no session of the lane")
+    base = {
+        "lane": f.lane,
+        "session": str(a.get("sessionId") or ""),
+        "tasks": f.runs.tasks if f.runs else (),
+        "prs": f.runs.prs if f.runs else (),
+    }
+    runs_ev = "runs: not read" if f.runs is None else f"open runs {len(f.runs.tasks)}"
+    if f.busy:
+        return LaneState(**base, state="working", evidence="session busy")
+    age = f.age
+    stop = stop_cause(f.tail, alive=f.alive)
+    if stop.cause == "signout":
+        kind = f" ({stop.kind})" if stop.kind else ""
+        return LaneState(**base, state="waiting", on="signout",
+                         evidence=f"stop_cause signout{kind}, a person must sign in")
+    if stop.cause == "usage":
+        until = usage_until(stop, now, age or 0.0)
+        return LaneState(**base, state="waiting", on="usage", until=until, evidence="stop_cause usage")
+    if stop.cause == "network":
+        wait = NETWORK_BACKOFF_S[min(max(f.net_step, 0), len(NETWORK_BACKOFF_S) - 1)]
+        return LaneState(**base, state="waiting", on="network", until=now - (age or 0.0) + wait,
+                         evidence=f"stop_cause network, backoff {wait // 60} min")
+    if stop.cause == "memory":
+        return LaneState(**base, state="dead", evidence="stop_cause memory: no end record and no process")
+    last = last_kind(f.tail)
+    shell = idle_state(last, lambda: f.child)
+    if shell == "active":
+        if f.alive is False:
+            return LaneState(**base, state="dead", evidence="no transcript record and no process")
+        alive = "process lives" if f.alive else "process not known"
+        return LaneState(**base, state="working", evidence=f"no end record, {alive}")
+    if shell == "waiting" and age is not None and age < CHILD_FRESH_S:
+        return LaneState(**base, state="working",
+                         evidence=f"bash -c child, transcript {_min(age)} min old")
+    if f.empty_wakes >= EMPTY_WAKES_DEAD:
+        return LaneState(**base, state="dead", evidence=f"{f.empty_wakes} wakes in a row changed nothing")
+    w = last_wait_post(f.tail)
+    if w is not None:
+        st = _wait_state(f, w, now, base)
+        return st._replace(evidence=f"{st.evidence}, {runs_ev}")
+    if f.runs is not None and (f.runs.tasks or f.runs.questions):
+        # Not free, and no post names a wait. The plain wake of the keeper
+        # resumes such a lane, so it is not dead. §3.11.3 has no row for it.
+        return LaneState(**base, state="waiting", on="",
+                         evidence=f"turn ended with an open run and no waiting post, {runs_ev}")
+    return LaneState(**base, state="free", evidence=f"turn ended normal, no waiting post, {runs_ev}")
+
+
+def life_mode() -> str:
+    """``KEEPER_LIFE_MODE``: ``off`` (the default) or ``dry``.
+
+    This slice has no act, so ``on`` runs as ``dry``. LANE-LIFE-2 and later
+    slices add the acts of ``on``. Any other value is ``off``."""
+    v = os.environ.get("KEEPER_LIFE_MODE", "off").strip().lower()
+    if v in ("dry", "on"):
+        return "dry"
+    return "off"
+
+
+def _field(s: str) -> str:
+    return re.sub(r"[\t\r\n]+", " ", s).strip() or "-"
+
+
+def state_line(st: LaneState, since: str) -> str:
+    """One row of ``state.tsv``, with tabs between the nine fields."""
+    return "\t".join(
+        (
+            st.lane,
+            st.state,
+            _field(st.on),
+            _iso(st.until) if st.until is not None else "-",
+            since,
+            _field(st.session),
+            _field(",".join(st.tasks)),
+            _field(",".join(st.prs)),
+            _field(st.evidence),
+        )
+    )
+
+
+def read_states(text: str) -> dict[str, tuple[str, str, str]]:
+    """lane -> (state, on, since) from the text of a ``state.tsv``."""
+    out: dict[str, tuple[str, str, str]] = {}
+    for ln in text.splitlines():
+        if STATE_HEADER_RE.match(ln):
+            continue
+        f = ln.split("\t")
+        if len(f) == 9:
+            out[f[0]] = (f[1], f[2], f[4])
+    return out
+
+
+def render_states(
+    states: list[LaneState], prev: dict[str, tuple[str, str, str]], now: float, host: str
+) -> tuple[str, list[str]]:
+    """The text of ``state.tsv`` and one log line for each change. Pure.
+
+    A lane keeps the ``since`` of its last row while its state and ``on`` stay."""
+    rows = [f"# machine={host} updated={_iso(now)}"]
+    changes = []
+    for st in sorted(states, key=lambda s: s.lane):
+        on = _field(st.on)
+        old = prev.get(st.lane)
+        if old and old[0] == st.state and old[1] == on:
+            since = old[2]
+        else:
+            since = _iso(now)
+            was = f"{old[0]}/{old[1]}" if old else "-"
+            changes.append(f"life {st.lane} {was} -> {st.state}/{on} ({_field(st.evidence)})")
+        rows.append(state_line(st, since))
+    return "".join(r + "\n" for r in rows), changes
+
+
+def life_pass(
+    agents: list[dict],
+    lanes: set[str],
+    busy: set[str],
+    ages: dict[str, float | None],
+    projects: Path,
+    net: dict,
+    now: float,
+    *,
+    runs_reader: Callable[[str, dict], Runs | None] = lambda lane, a: None,
+    ci_reader: Callable[[str, tuple[str, ...]], str | None] = lambda lane, prs: None,
+    child: Callable[[int | None], bool] | None = None,
+) -> list[LaneState]:
+    """Mode ``dry``: classify each listed lane, write ``state.tsv``, and log
+    each change. It acts on nothing. The readers of open runs and CI checks
+    answer None ("not read") in this slice."""
+    child = has_shell_child if child is None else child
+    newest = newest_per_lane(agents)
+    states = []
+    for lane in sorted(lanes):
+        a = newest.get(lane)
+        sid = a.get("sessionId") if a else None
+        path = next(iter(projects.glob(f"*/{sid}.jsonl")), None) if sid else None
+        pid = a.get("pid") if a else None
+        alive = pid_alive(pid)
+        runs = runs_reader(lane, a) if a else None
+        facts = LaneFacts(
+            lane=lane,
+            session=a,
+            tail=read_tail(path) if path else "",
+            age=ages.get(sid) if sid else None,
+            alive=alive,
+            child=bool(alive and child(pid)),
+            busy=lane in busy,
+            net_step=int(net.get(lane, 0)),
+            runs=runs,
+            ci=ci_reader(lane, runs.prs) if runs else None,
+        )
+        try:
+            states.append(classify(facts, now))
+        except Exception as exc:  # one bad lane must not stop the others
+            states.append(LaneState(lane, "working", session=sid or "",
+                                    evidence=f"classify failed ({type(exc).__name__})"))
+    path = LANES_DIR / "state.tsv"
+    try:
+        prev = read_states(path.read_text(encoding="utf-8"))
+    except OSError:
+        prev = {}
+    text, changes = render_states(states, prev, now, socket.gethostname())
+    LANES_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)  # a reader never sees half a file
+    for line in changes:
+        log(line)
+    return states
+
+
+def _life(
+    agents: list[dict],
+    lanes: set[str],
+    busy: set[str],
+    ages: dict[str, float | None],
+    projects: Path,
+    net: dict,
+    now: float,
+) -> None:
+    """LANE-LIFE-1: mode off (the default) does nothing here. The classifier
+    reads the list of sessions of the start of the pass."""
+    if life_mode() == "off":
+        return
+    try:
+        life_pass(agents, lanes, busy, ages, projects, net, now)
+    except Exception as exc:  # the state file must never stop the keeper
+        log(f"life error: {exc!r}")
+
+
 def run_pass(
     agents_json: str | None = None, now: float | None = None
 ) -> list[tuple[str, str, str]]:
@@ -974,6 +1379,7 @@ def run_pass(
         state["_account"] = email
     LANES_DIR.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state), encoding="utf-8")
+    _life(agents, lanes, busy, ages, projects, net, now)
     return wakes
 
 

@@ -3,7 +3,7 @@
 // Pure, so the vitest setup (no DOM) tests every rule. `components/FilterBar.tsx`
 // draws what this file decides.
 
-import { ANY, setCustom, setRange } from "@/lib/filterModel";
+import { ANY, setCustom, setRange, toggleCustom } from "@/lib/filterModel";
 
 import { isDateValue, toWire } from "./fieldLayout";
 import type { FieldDef } from "./fields";
@@ -23,6 +23,7 @@ export {
   searchCommitter,
   setCustom,
   setRange,
+  toggleCustom,
 } from "@/lib/filterModel";
 export type { SearchBoxState } from "@/lib/filterModel";
 
@@ -51,6 +52,88 @@ export function dateFilters(entity: EntitySlug | null, mirror = false): DateFilt
   ];
   if (entity === "deals") out.push({ label: "Closing", from: "close_from", to: "close_to" });
   return out;
+}
+
+// ── The order of the values of a picklist filter (task 4638) ───────────────
+//
+// `toggleCustom` puts a new value at the end. A saved view compares its
+// arrays in order, so an untick and a tick again made the view read
+// "changed". The CRM editor keeps the values in option order instead.
+// `toggleCustom` and `stableJson` stay as they are, because AI Studio shares
+// them.
+
+/**
+ * Tick or untick one option, then put the values in the order of `options`.
+ * A value that the field no longer lists goes last, in its old order.
+ */
+export function pickInOptionOrder(
+  view: CrmView,
+  key: string,
+  value: string,
+  options: readonly string[],
+): CrmView {
+  const next = toggleCustom(view, key, value);
+  const items = next.custom[key];
+  if (next === view || !items) return next;
+  const listed = options.filter((o) => items.includes(o));
+  const unlisted = items.filter((v) => !options.includes(v));
+  return { ...next, custom: { ...next.custom, [key]: [...listed, ...unlisted] } };
+}
+
+// ── The date presets of a range filter (CRM-UI-1a) ─────────────────────────
+//
+// A preset fills From and To with fixed days. A saved view keeps those days,
+// so no name may say that the range moves with the clock. The days are the
+// member's local date, and the week starts on Monday, as `startOfWeek` of the
+// Calendar app does.
+
+export type DatePresetId = "today" | "week" | "month" | "last30";
+
+/** The presets of the date editor, in the order of the buttons. */
+export const DATE_PRESETS: ReadonlyArray<{ id: DatePresetId; label: string }> = [
+  { id: "today", label: "Today" },
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+  { id: "last30", label: "Last 30 days" },
+];
+
+/** A local date as `YYYY-MM-DD`. `toISOString` would give the UTC day. */
+function localDayText(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+/** The first and the last day of a preset, on the member's local calendar. */
+export function datePresetRange(id: DatePresetId, now: Date = new Date()): { from: string; to: string } {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const d = now.getDate();
+  const today = new Date(y, m, d);
+  if (id === "week") {
+    const sinceMonday = (today.getDay() + 6) % 7;
+    return {
+      from: localDayText(new Date(y, m, d - sinceMonday)),
+      to: localDayText(new Date(y, m, d - sinceMonday + 6)),
+    };
+  }
+  if (id === "month") {
+    return { from: localDayText(new Date(y, m, 1)), to: localDayText(new Date(y, m + 1, 0)) };
+  }
+  if (id === "last30") return { from: localDayText(new Date(y, m, d - 29)), to: localDayText(today) };
+  return { from: localDayText(today), to: localDayText(today) };
+}
+
+/** The view with both ends of one range set by a preset. */
+export function applyDatePreset(
+  view: CrmView,
+  from: RangeKey,
+  to: RangeKey,
+  id: DatePresetId,
+  now: Date = new Date(),
+): CrmView {
+  const range = datePresetRange(id, now);
+  return setRange(setRange(view, from, range.from), to, range.to);
 }
 
 /** One owner that `GET /crm/owners` names (CRM-X1). */
@@ -113,7 +196,8 @@ export function picklistDefs(defs: FieldDef[] | null | undefined): FieldDef[] {
 // matches it the same way as `custom.<key>=` (`core.py`, the custom filter):
 // the text of the stored value, or an item of a stored array. So each filter
 // is equality only. A range needs a new gateway operator, and it is a
-// follow-up.
+// follow-up. Since CRM-UI-1a a picklist filter can hold several options
+// (`toggleCustom`), and the gateway matches any one of them.
 
 /** How the bar draws the filter of one custom field. */
 export type CustomFilterKind = "options" | "boolean" | "number" | "date";
