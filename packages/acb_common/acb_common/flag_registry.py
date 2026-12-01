@@ -234,6 +234,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_align_trigger.py.
     align_jobs_orgs: str = ""
 
+    # `api_chat_orgs` (WS-API API-4, task 3790, 2026-12-01) lists the
+    # organization ids whose chat holds the shared API tools
+    # (`api_connections.md` §2.4, §4.2), in the grammar of `crm_orgs`. The
+    # attach needs this flag AND `api_connections_orgs`, because production
+    # holds `api_connections_orgs=*`. Default empty means NO organization.
+    # The one reader is `acb_common.api_connections_flag.api_chat_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The flip is gate `enforcement-flip`. Fences:
+    # tests/unit/test_api_chat_tools.py, tests/unit/test_flag_reload.py.
+    api_chat_orgs: str = ""
+
     # `api_connections_orgs` (WS-API API-1, task 3787, D228, 2026-11-19)
     # lists the organization ids that may use an API connection in the chat
     # (`api_connections.md` §4, D-API-8), in the grammar of `crm_orgs`.
@@ -1234,6 +1245,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     integration_access_orgs: str = ""
 
+    # `integrations_catalog_orgs` (task 4701, 2026-12-01) lists the
+    # organization ids whose console draws the new integrations catalog, in the
+    # grammar of `crm_orgs`, or `*`. Default empty means NO organization. It
+    # opens no data and no route: each integrations route keeps its own gate.
+    # The one reader is
+    # `gateway.integrations_catalog_flag.integrations_catalog_allowed`, and
+    # `GET /auth/me/shell` serves the answer as `integrations_catalog`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # flip is owner-only until the owner approves the captures of the catalog
+    # (D145, `work_plan.md` §6.0 D4). Fences:
+    # tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py,
+    # tests/unit/test_flag_flip.py.
+    integrations_catalog_orgs: str = ""
+
     knowledge_orgs: str = ""
 
     # ── MCP servers on native MAF agents (WS-8c, agent_architecture.md §12.2) ─
@@ -1882,6 +1907,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     home_tools_orgs
     image_analysis_orgs
     integration_access_orgs
+    integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
     module_run_orgs
