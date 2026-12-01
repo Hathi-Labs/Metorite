@@ -1550,7 +1550,11 @@ CARD_WRITE_KEY = "card_write"
 #: with its activities, and it can queue a Zoho delete for a later engine.
 #: ``crm_remove_deal_contact`` is a DELETE. No owner decision keeps
 #: ``crm_update_module_record`` or ``crm_add_deal_contact``. So a held chat
-#: drops all four. ``nudge_task`` tells another
+#: drops all four. Task 3958 (P-3h): ``crm_sync_now`` starts a Zoho run that
+#: spends the Zoho API credits of the org, and no owner decision keeps
+#: ``crm_set_module_sync``. So a held chat drops both. Task 3959 (P-3i): no
+#: owner decision keeps ``crm_rename_records``, so a held chat drops it.
+#: ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write
@@ -1674,6 +1678,10 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     "set_epic_contract": _pin(
         "task_id acceptance outcome out_of_scope risk_tier appetite_credits "
         "appetite_review_hours workstream spec_link"),
+    # WS-SF SF-5b (task 4385): the verdict card of one intake item. Its card
+    # says what Approve does. In a held chat, it also carries the mailbox line
+    # and who sees the project of the item, as capture_intake does.
+    "check_known_bug": _pin("task_id"),
     # The CRM record writes.
     "create_lead": _pin("lead_name email phone organization_name description"),
     "update_deal_status": _pin("deal_id stage lost_reason"),
@@ -1719,14 +1727,6 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
         "entity action label new_label field_type options required hidden "
         "help_text section lookup_target"),
     "crm_edit_field_section": _pin("entity action label new_label"),
-    # PAR-10b-1 (task 4018): two writes of the pack agent-registry of org-admin.
-    # Each ALWAYS shows ONE card with the plan that the server read in the same
-    # call, reads again after the approve, and writes nothing when the state
-    # changed. The skills card shows each family that goes off or comes back on,
-    # and the off list after the save. The rename sends display_name only. A
-    # held chat keeps both behind that card (D169), as the lane decided.
-    "agent_registry_set_skills": _pin("agent turn_off turn_on reason"),
-    "agent_registry_rename": _pin("agent display_name"),
 }
 
 #: The class C writes that a held chat keeps, each with its whole parameter
@@ -1779,11 +1779,6 @@ HELD_CLASS_C_TOOLS: Mapping[str, frozenset[str]] = {
 #: ``discover_api_setup`` say ``open_world=True``, so :func:`is_egress_tool`
 #: holds them off, as it holds off ``web_search``. The two reads stay. Fence:
 #: ``tests/unit/test_integrations_admin_tools.py``.
-#:
-#: PAR-10b-1 (task 4018): the two writes of the pack ``agent-registry``,
-#: ``agent_registry_set_skills`` and ``agent_registry_rename``, are on
-#: :data:`HELD_CARD_WRITE_TOOLS`. So a held chat keeps them behind their one
-#: card. Fence: ``tests/unit/test_agent_registry_write_tools.py``.
 HELD_WRITE_OWNERS: frozenset[str] = frozenset(
     {"projects-assistant", "crm-assistant", "org-admin"})
 #: The tools of an owner's own agent that stay though no pack family names them:

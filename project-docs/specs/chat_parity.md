@@ -55,7 +55,7 @@ The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
 A change to the member's own look, time zone, starred apps or number system
 acts at once. Its answer names the old value for the undo (D-CF-5). A change
 to the default look, the number system of the organization or the logo shows
-one card. Ten Settings rows stay in the debt:
+one card. Ten Settings rows stayed in the debt:
 
 - The guidance read and save stay with SW-31c (task 1531).
 - Forget everything, the interview reset and the summary deletes stay because
@@ -63,9 +63,40 @@ one card. Ten Settings rows stay in the debt:
   chat write of them with 422. The owner decides first.
 - The write of the agent switch stays because EA-6h says that only the member
   sets it, in Metorite. The owner decides first.
-- `GET /auth/me` and `GET /settings/llm` were not in the slice.
+- `GET /auth/me` and `GET /settings/llm` were not in the slice. Task 4662
+  paid them.
 
 Fence: `tests/unit/test_settings_tools.py`.
+
+**Task 4662 (wave P-8) is BUILT, 2026-12-01, dark, with no flag and no
+migration.** Two new parts of `settings_read` in the pack `settings` pay the
+last two Settings reads, so the settings ceiling goes from 10 to 8. The part
+`access` reads `GET /auth/me`: the roles, the apps that the member may open
+and why not, the agents and the rights. The part `models` reads
+`GET /settings/llm`: the model of each AI tier, and which providers have a key.
+
+Neither route answers a secret, so the parity table puts both rows in
+COVERED, and neither is a `secret` exemption. The two parts keep an allow-list of fields. They drop
+`user_id`, the id of the organization, the env var name of each key and the
+proxy URL. The tool keeps out each new field of a route. Each route needs only a
+signed-in member, and the tool adds no rule. So a member whom the route
+refuses gets the same status from the chat and from the page.
+
+The part `access` shows nothing when `/auth/me` names another identity. The
+name of the organization goes in one untrusted frame.
+
+`offset` and `limit` page each list of `access` through `acb_common.paging.paged`. Each list is at
+the top of the answer, so its hint reaches the rest of that list. The part
+`models` pages one list: a flat list of model rows, and each row names its
+provider. The tiers and the providers are not paged, because the route builds
+them from fixed tables in code. A test follows each hint to the end at several
+limits, and it reads every row.
+
+The two parts use the HTTP call and the run member of the other parts. So the
+pack has one path to Settings. The pack words for the two parts are whole
+questions, such as "what are my roles" and "which model tiers". A bare "my
+access" or "model tier" loads the pack in a mail turn, so it is not a word.
+Fence: `tests/unit/test_settings_access_read.py`.
 
 **P-4b (task 3961, the WhatsApp writes) is BUILT, 2026-11-26, in review, with
 no flag and no migration.** The WhatsApp agent gets seven tools, and each one
@@ -155,6 +186,80 @@ through the model. The tools pay six CRM UI actions, so the CRM ceiling goes
 from 22 to 16. These routes log no Change history row. A held chat drops the
 four writes (D169). Fences: `tests/unit/test_crm_record_tools.py` and
 `tests/unit/test_crm_record_tools_r8.py`.
+
+**P-3h, task 3958 (the Zoho connection and the sync) is BUILT, 2026-12-01, in
+review, with no flag and no migration.** The CRM agent gets five tools.
+`crm_zoho_connection` reads the connection, and `crm_sync_status` reads the
+latest run. `crm_sync_health` reads the credits, the counts and the holds.
+`crm_sync_now` starts a run, and `crm_set_module_sync` holds or releases one
+module.
+
+Each write reads `GET /crm/sync/health` first. A member who is no admin gets
+words there, and no card. The Sync now card names the Zoho credits used against
+the 24-hour budget, because the run spends them. The hold is a new entry of
+`_LISTED_WRITES`. Its key is a fixed count key, or `module:` and a Zoho API
+name. A test proves on the real CRM router that the entry matches the hold
+route only.
+
+Each write reads the health again after the click, and writes nothing when it
+differs from the card. No read prints a token, a refresh token or a client
+secret. A held chat drops both writes (D169). A Mirror run keeps all five,
+because the routes serve Mirror mode only.
+
+The owner answered the other two rows on task 3958 (answer e060acd8,
+2026-12-01, option `map_x`). `POST /crm/connection/disconnect` gets no new
+tool. The org-admin tool `disconnect_integration` (PAR-6a, task 3109) pays it.
+Its route `POST /integrations/connections/{id}/disconnect` calls the same
+`disconnect_zoho` for the Zoho row. The CRM fence takes that row through one
+closed map, `SHARED_LOGIC` of `tests/unit/test_crm_ui_actions.py`. A test
+proves that both handlers call the one function.
+
+`POST /crm/import/zoho/stages` is class X. It reads Zoho with the global env
+credential (`ZOHO_REFRESH_TOKEN`), not with the token of the tenant. Its
+`?apply=true` is an owner gate (`work_plan.md` §6 (d)).
+
+So the slice pays seven CRM UI actions, and the CRM ceiling goes from 16 to 9.
+Fences: `tests/unit/test_crm_sync_tools.py`,
+`tests/unit/test_crm_sync_tools_r8.py` and `tests/unit/test_crm_ui_actions.py`.
+
+**P-3i, task 3959 (the cutover, the settings and the record names) is BUILT,
+2026-12-01, in review, with no flag and no migration.** The CRM agent gets
+five tools. `crm_cutover_preview` reads what moves when a CRM in Mirror mode
+leaves Zoho, and `crm_cutover_status` reads the final sync and the switch.
+`crm_settings` reads the mode and the access rule. `crm_record_counts` reads
+the count of each record type. `crm_rename_records` renames one record type of
+a Native CRM on one card.
+
+Each route needs `admin:access:manage`, so a member who is no admin gets words
+and no card. The preview says so in words when Mirror is off (404) or when the
+CRM is not in Mirror mode (409 `not_mirror`). The status says so when the
+cutover is not on for the org (404). A label, an owner name, a group and a
+member email reach the model in a « » fence. No read prints a consent URL, a
+token or a secret, and a test feeds each of them into each read.
+
+The rename reads `GET /crm/settings` first, and refuses Mirror mode and a CRM
+with no mode before the card. The PUT is a new entry of `_LISTED_WRITES`, with
+the body key `labels` only. The body is the whole map: the stored names, with
+the one type changed. A new name must be in the member's own words
+(`member_said`, the CRM-Q33 guard). The rename reads again after the click, and
+writes nothing when a name or the mode moved. The route writes one Change
+history row. The row says `chat`, and an admin can undo it there.
+
+A held chat drops the rename (D169), because no owner decision keeps it. A
+Mirror run keeps it, because `MIRROR_RECORD_WRITES` holds record writes only.
+The tool refuses Mirror mode before its card. An R8 test proves that the names
+on the card are the names that the route writes, in org A only.
+
+Four rows are class X, by the recommended option of question 61a5bd20 on task
+3959. They are `POST /crm/cutover/start`, `POST /crm/cutover`,
+`POST /crm/reset` and `PATCH /crm/settings`. Each is destructive or an access
+write, and an admin does it in CRM settings. No tool and no door reaches them.
+The agent instructions give the link to the Setup and sync section or to the
+Access section.
+
+So the slice pays nine CRM UI actions, and the CRM ceiling goes from 9 to 0.
+Fences: `tests/unit/test_crm_setup_admin_tools.py` and
+`tests/unit/test_crm_setup_admin_tools_r8.py`.
 
 **PAR-11c (task 4014, rung 8) is BUILT, 2026-11-27, and it ships dark.** The
 new pack `chat-files` of `org-admin` holds four tools in
@@ -867,7 +972,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
 | email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
-| crm | 74 | 16 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6) |
+| crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
 | people | 19 | 19 | P-5 | 3114 |
@@ -878,7 +983,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 28 | P-7 | 3115 |
 | shell | 15 | 9 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them |
-| settings | 21 | 30 | P-8 | 3108 |
+| settings | 21 | 30 | P-8 | 3108, 4662 |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |
@@ -1221,7 +1326,7 @@ PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
 took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
-to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
+to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3958 took it from 16 to 9, and task 3959 took it from 9 to 0. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Tasks
 3963, 4117, 4271, 4345 and 4645 took notes to 45, 41, 33, 26 and 22. P-5b-5 took people to 5.
@@ -1231,15 +1336,16 @@ studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
-11, because it added the machine list read. So the sum after task 4645 was 120,
-and the 119 that this paragraph gave was wrong. PAR-10b-1 (task 4018) took
-agents from 11 to 9. The total of `DEBT_CEILING` was 118, the sum of its rows on
-2026-12-01 after task 4018. PAR-10b-2a (task 4834) took agents from 9 to 6, so
-the total is 115. The "Today" column above does not show all of these changes.
+11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
+from 11 to 9. The total of `DEBT_CEILING` was 100, the sum of its rows on
+2026-12-01 after task 4018 and the merge of `main` on that day. On that
+`main` the rows summed to 102, not to the 104 that this paragraph gave, and
+the two rows of PAR-10b-1 take 2 more. PAR-10b-2a (task 4834) took agents from
+9 to 6, so the total is 97. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
-3994, 3952, 3956 and 3957.
+3994, 3952, 3956, 3957, 3958 and 3959.
 
-The rows of the table add up to 412 in the P-0 column and to 337 in the
+The rows of the table add up to 412 in the P-0 column and to 315 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
 they do not change.
 
@@ -1815,10 +1921,23 @@ in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
 - **Finding: the key of `agent_skill_setting` (a separate migration slice).**
   The primary key is `(agent_name, instance, family)`, with no org. So org A
   cannot turn off a family that org B holds for the same agent. The PUT then
-  fails with a 5xx, and nothing changes in either org. The tool answers in
-  plain words and never says "try again". A migration that keys the table by
+  fails with a 500, and nothing changes in either org. The Skills panel fails
+  the same way. So the tool answers "The Agent Registry could not save this
+  change. Ask the platform operator." A migration that keys the table by
   tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
   this case, and the test fails when that migration lands.
+- **A lost answer.** A 503 of a busy database can come after the COMMIT, and a
+  timeout does not stop the route. So after no answer, or a 502, 503 or 504,
+  each write reads again. When the stored state matches the change, the tool
+  answers the success. Else it tells the model to read the state before it
+  asks again. It never says that nothing changed. A failed read of the aliases
+  gives "" for each agent, so an empty name never proves that a clear saved.
+  That read marks the chat, so with `HELD_CARD_WRITES_ORGS` on, a later write
+  in the same chat drops. This occurs only after a gateway fault, and it fails
+  closed.
+- **A 403 of the rename.** It names the operator gate, then the words of the
+  route. When the route names a missing right, the tool gives the plain
+  sentence for a missing right, then the words of the route.
 
 The acceptance criteria. Each has a test in
 `tests/unit/test_agent_registry_write_tools.py`, and A10 has its own R8 file.
@@ -1844,11 +1963,23 @@ The acceptance criteria. Each has a test in
   tool reads again after the approve, and sends nothing when the name changed.
 - **A7.** Before any card, the rename tool refuses a hidden character, a
   credential shape and a name of more than 64 characters.
-- **A8.** A held chat keeps both writes behind their one card (D169). A run
-  with no person sends nothing. Both writes are on
-  `egress.HELD_CARD_WRITE_TOOLS` with their pinned parameters and the
-  `card_write` mark. A read of the same pack marks the chat, and each write
-  still shows its card and writes after the approve. The annotations are
+- **A8.** With `HELD_CARD_WRITES_ORGS` on, a held chat drops both writes
+  (D169, as the avatar write). With the switch off, a read of the pack does
+  not block them. A run with no person sends nothing. Production runs the
+  switch on. There, a write works only in a chat that has read no outside
+  text, and each read of this pack marks the chat. So the rules and the
+  docstrings tell the model to call a write at once, with the name that the
+  member gave. The write checks the name itself, and its checks mark nothing.
+  The member often says the display name. So a write that finds no agent of
+  that name matches the display names of the list, after strip and casefold.
+  Only one match passes, and the card names the name and the display name. No
+  refusal of a write names a tool. A refusal of a family lists the families
+  that a member can switch.
+  After a list read, a write in the same chat gets the held answer and no
+  card. A write marks nothing, so a second write in the same chat still
+  works. §7 item 23 asks the owner about the mark of a read. Neither write is on
+  `egress.HELD_CARD_WRITE_TOOLS`, because a skills write can turn an access
+  family back on, and D169 keeps a change of access off. The annotations are
   `read_only=False` and `open_world=False`.
 - **A9.** `test_chat_parity.py` passes. The two rows move from DEBT to
   COVERED, and `DEBT_CEILING["agents"]` goes from 11 to 9.
@@ -1881,9 +2012,9 @@ PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
   fills an empty field from config.json, so a field that the card cannot show
   whole gets no card.
 - **The pull.** `agent_registry_pull` names one agent of the member's own
-  list. The words of the member match the name of an agent first. Else they
-  match ONE display name, after a strip and a casefold. Two matches refuse
-  with no card. The card shows the agent, its repository and `behind_by` of
+  list. The words of the member match the name and each display name at the
+  same time, after a strip and a casefold (`_one_agent`). The skills write
+  and the rename use the same rule. Two agents refuse with no card. The card shows the agent, its repository and `behind_by` of
   `GET /agent`. It says that the new code is not shown, and that a model can
   resolve a conflict. The pull-all of the page has no tool.
 - **The remove.** `agent_registry_remove` names one agent of the member's own
@@ -1954,8 +2085,9 @@ The acceptance criteria. Each has a test in
   chat shows its card and writes. No read inside a write marks the chat.
   With the switch off, the remove shows its card and writes after a list read,
   and the register and the pull are held.
-- **L7a.** The pull and the remove find one agent by its display name, after a
-  strip and a casefold. Two agents with that display name get no card.
+- **L7a.** The pull and the remove find one agent by its name or its display
+  name, after a strip and a casefold. Two agents that match get no card, also
+  a slug `sales` and the display name "Sales" of `sales-v2`.
 - **L8.** The source sends one `POST` for the register, with its keys pinned.
   It sends one `POST` for the pull and one `DELETE` for the remove, each with
   no body. Each card comes before its send.
@@ -2602,3 +2734,8 @@ he approves the merge.
     **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818).** The diff
     read becomes a new exempt kind, "operator UI only". Task 4835
     (PAR-10b-2b) adds the kind and the row.
+23. **PAR-10b: the mark of a registry read (task 4018).** Must a read of the
+    operator's own Agent Registry mark the chat? Today each read of the pack
+    `agent-registry` marks it. With `HELD_CARD_WRITES_ORGS` on, the skills
+    write and the rename then drop for the rest of the chat. The owner
+    decides. The slice does not change the mark.

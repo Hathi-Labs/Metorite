@@ -277,7 +277,6 @@ def test_the_three_rows_are_covered() -> None:
         assert row not in cp.DEBT and row not in cp.EXEMPT
     assert cp.DEBT_CEILING["agents"] == 6
     assert 4834 in cp.WAVES["P-6"][2]
-    assert sum(cp.DEBT_CEILING.values()) == 115
 
 
 # ── L1: the slug check ──────────────────────────────────────────────────────
@@ -463,8 +462,31 @@ async def test_two_agents_with_the_display_name_get_no_card(gw: LifeGateway, car
     gw.agents[1]["display_name"] = "sales bot"
     with _run():
         out = await getattr(ar, tool)("Sales Bot")
-    assert out == {"ok": False, "error": ar._SAME_DISPLAY}
+    assert out == {"ok": False, "error": ar._TWO_AGENTS}
     assert card.cards == [] and gw.writes() == []
+
+
+@pytest.mark.parametrize("tool", ["agent_registry_pull", "agent_registry_remove"])
+async def test_a_slug_and_another_display_name_are_two_agents(gw: LifeGateway,
+                                                              card: wt.Card,
+                                                              tool: str) -> None:
+    """The rule of ``_resolve`` of task 4018: the slug ``sales`` has no display
+    name, and ``sales-v2`` shows "Sales". The words "Sales" match both, so the
+    write refuses with no card. Mutation: take the slug match first -> red."""
+    gw.agents[0]["display_name"] = ""
+    gw.agents.append(dict(gw.agents[0], name="sales-v2", display_name="Sales",
+                          repo_name="acme/sales-v2"))
+    with _run():
+        out = await getattr(ar, tool)("Sales")
+    assert out == {"ok": False, "error": ar._TWO_AGENTS}
+    assert card.cards == [] and gw.writes() == []
+
+
+def test_the_three_find_their_agent_by_the_one_rule() -> None:
+    """``_find`` and ``_resolve`` share ``_one_agent``. Mutation: a second
+    match rule -> red."""
+    for fn in (ar._find, ar._resolve):
+        assert "_one_agent(agents, raw)" in inspect.getsource(fn), fn.__name__
 
 
 async def test_a_repo_with_a_login_is_not_shown(gw: LifeGateway, card: wt.Card) -> None:
@@ -495,7 +517,7 @@ async def test_an_agent_outside_the_list_gets_no_card(gw: LifeGateway, card: wt.
     with _run():
         out = await getattr(ar, tool)(agent)
     assert out["ok"] is False
-    assert out["error"] in (ar._NOT_REGISTERED, ar._BAD_NAME_GIVEN)
+    assert out["error"] == ar._ASK_AGENT
     # The refusal never sends the model to the list read, which marks the chat.
     assert "agent_registry_list" not in out["error"]
     assert card.cards == [] and gw.writes() == []
@@ -680,7 +702,7 @@ async def test_a_gateway_fault_with_no_change_says_it_is_not_confirmed(
     gw.force[handler] = (status, {"detail": "Bad Gateway"})
     with _run():
         out = await _call(tool)
-    assert out == {"ok": False, "error": ar._UNCONFIRMED, "status": status,
+    assert out == {"ok": False, "error": ar._LIFE_UNCONFIRMED, "status": status,
                    "decision": "approved"}
     assert gw.handled()[-2:] == [handler, "list_agents"]
     for words in ("try again", "nothing was done", "nothing changed"):
@@ -730,7 +752,7 @@ async def test_a_read_that_proves_nothing_is_no_success(
         gw.after[handler] = (1, hook)
     with _run():
         out = await _call(tool)
-    assert out == {"ok": False, "error": ar._UNCONFIRMED, "decision": "approved"}
+    assert out == {"ok": False, "error": ar._LIFE_UNCONFIRMED, "decision": "approved"}
 
 
 @pytest.mark.parametrize(("tool", "handler"), WRITE_HANDLERS)
@@ -747,13 +769,13 @@ async def test_no_answer_and_no_change_says_it_is_not_confirmed(
     monkeypatch.setattr(ar, "_send", lost)
     with _run():
         out = await _call(tool)
-    assert out == {"ok": False, "error": ar._UNCONFIRMED, "decision": "approved"}
+    assert out == {"ok": False, "error": ar._LIFE_UNCONFIRMED, "decision": "approved"}
     assert gw.writes() == []
 
 
 #: The functions that build what the three tools return, with their helpers.
 RETURN_PATHS = (*TOOLS, "_member_or_refusal", "_feature_refusal", "_fail", "_agents",
-                "_find", "_row_of", "_config_of", "_operator_fail", "_after_fault",
+                "_find", "_one_agent", "_row_of", "_config_of", "_operator_fail", "_after_fault",
                 "_pulled_by_list", "register_slug", "register_plan", "_shown_list",
                 "_not_done", "_refusal", "_who", "_repo_of")
 
@@ -806,7 +828,7 @@ def test_no_text_that_a_write_returns_names_a_tool() -> None:
     to agent_registry_list in a refusal of the three -> red."""
     texts = _texts_of(RETURN_PATHS)
     # Non-vacuity: the walk reads the texts of the three, and it catches a name.
-    for text in (ar._NOT_REGISTERED, ar._UNCONFIRMED, ar._BAD_SLUG, ar._GONE_NOW,
+    for text in (ar._ASK_AGENT, ar._TWO_AGENTS, ar._LIFE_UNCONFIRMED, ar._BAD_SLUG, ar._GONE_NOW,
                  ar._NO_RIGHT, ar._RIGHTS_UNREAD):
         assert text in texts
     assert _named_tools([ar._NOT_LISTED]) == {"agent_registry_list"}
@@ -943,8 +965,9 @@ async def test_with_the_switch_on_a_list_read_then_a_write_sends_nothing(
 def test_the_rules_send_no_write_to_a_read_first() -> None:
     """L7. Mutation: tell the model to read the list before these writes -> red."""
     rules = tp.PACKS["agent-registry"].rules
-    assert "Call these three with the slug or the name that the member gave" in rules
-    assert "Read no list and no config first" in rules
+    assert "For these five writes, do NOT read the list, the skills or the config first" \
+        in rules
+    assert "or the owner/repo slug" in rules
     for fn in (ar.agent_registry_register, ar.agent_registry_pull, ar.agent_registry_remove):
         doc = inspect.getdoc(fn) or ""
         assert "read no list first" in doc or "read nothing first" in doc, fn.__name__

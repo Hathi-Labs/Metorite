@@ -133,6 +133,7 @@ from acb_common.brand import branded, product_name
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
+from gateway.routes.projects import limit_pause
 from gateway.routes.projects.attachments import served_url
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
 from gateway.routes.projects.claim_gate import check_claim_gate
@@ -1374,6 +1375,10 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     strands: dict[str, Any] = {}
     notes: dict[str, Any] = {}
     answers: dict[str, dict[str, Any]] = {}
+    # LIMIT-1b (§3.12.20): the paused word of each run, only while
+    # AGENT_LIMIT_ALERTS_ORGS holds the org, so a flag-off wire is unchanged.
+    limits_on = bool(ids) and limit_pause.limits_on()
+    paused = await limit_pause.paused_of(db, ids) if limits_on else {}
     if ids:
         for found in (await db.execute(text(_OPEN_ELICITATIONS_SQL), {"ids": ids})).fetchall():
             questions[str(found.run_id)] = _activity_out(found)
@@ -1482,6 +1487,10 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
         if answer_change_enabled():
             # SW-43. Only with the flag on, so a flag-off wire is unchanged.
             out[-1]["answer"] = answers.get(key)
+        if limits_on:
+            # LIMIT-1b: `usage_limit`, `credits_out` or null. Display data
+            # only: no gate, holder rule or visibility helper reads it.
+            out[-1]["paused_limit"] = paused.get(key)
     return out
 
 

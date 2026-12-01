@@ -81,6 +81,7 @@ KEPT_PROJECTS = frozenset({
     "triage_intake",
     # WS-SF SF-7a: the repository of a project, class B, one card.
     "set_project_github_repo",
+    "check_known_bug",  # WS-SF SF-5b: one card, the mailbox line in a held chat
     "unarchive_task", "unlink_tasks", "update_field", "update_project",
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
@@ -127,6 +128,11 @@ OFF_CRM = frozenset({
     # contact is a DELETE, and no owner decision keeps the other two.
     "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
     "crm_remove_deal_contact",
+    # P-3h (task 3958): Sync now spends the Zoho API credits of the org, and no
+    # owner decision keeps the hold of a module.
+    "crm_sync_now", "crm_set_module_sync",
+    # P-3i (task 3959): no owner decision keeps the rename of a record type.
+    "crm_rename_records",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but
@@ -164,17 +170,11 @@ CHAT_FILES = frozenset({"export_tasks", "render_report", "status_report"})
 #: ``open_world=True``: its reply path labels the thread at the mail provider.
 KEPT_MY_TASKS = frozenset({"my_tasks_capture_from_mail"})
 
-#: PAR-10b-1 (task 4018): the skills write and the rename of the pack
-#: ``agent-registry`` of ``org-admin``. Each always shows one card from the read
-#: of the same call. ``test_agent_registry_write_tools.py`` holds them.
-KEPT_AGENT_REGISTRY = frozenset({"agent_registry_set_skills", "agent_registry_rename"})
-
 
 def test_the_list_is_this_table() -> None:
     """Mutation: add a tool to the list -> red. It is the first mutation of the
     slice: an open-world tool on the list needs a person to change this table."""
-    assert set(eg.HELD_CARD_WRITE_TOOLS) == (KEPT_PROJECTS | KEPT_CRM | KEPT_MY_TASKS
-                                             | KEPT_AGENT_REGISTRY)
+    assert set(eg.HELD_CARD_WRITE_TOOLS) == KEPT_PROJECTS | KEPT_CRM | KEPT_MY_TASKS
 
 
 def test_each_projects_tool_is_in_exactly_one_row() -> None:

@@ -268,6 +268,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
         "the agent asked me which box to use. tell it the staging box.",
         "reply to the agent's question: use the staging box",
     ),
+    # WS-SF SF-5b: the stored verdict, and the card of one verdict. Each says
+    # "known bug", a word of the authority pack.
+    "triage_verdict": ("show the triage verdict: is this report a known bug?",),
+    "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
@@ -536,7 +540,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "my_tasks_enrich": ("fill in the details of this task", "enrich this task"),
     # -- settings (PAR-5, task 3108) --
     "settings_read": ("am I on dark mode?", "what is my time zone?",
-                      "which number system do we use?"),
+                      "which number system do we use?",
+                      # Task 4662: the parts access and models.
+                      "what are my roles and my rights?", "which apps can I open?",
+                      "which model tiers does the chat use?",
+                      "which model does each tier use?", "what access do I have?"),
     "profile_read": ("what do you know about me?", "show my assistant profile"),
     "settings_set_appearance": ("switch me to light mode", "make the density compact"),
     "settings_set_time_zone": ("change my time zone to Europe/London",),
@@ -607,6 +615,16 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # so these turns load no pack. A bare "unpin" once loaded projects-authority.
     ("unpin this chat", ()),
     ("pin this chat", ()),
+)
+
+
+#: Task 4662: turns that name an access, a role, a right or a model tier, but
+#: do not ask to read the member's settings. None of them loads the pack
+#: ``settings``.
+SETTINGS_NOT_ASKED: tuple[str, ...] = (
+    "my access card", "restore my access", "my roles in the project",
+    "my rights as a tenant", "model tier pricing", "set the model tier of this agent",
+    "the llm settings of this workflow", "give Kim my permissions", "renew my access pass",
 )
 
 
@@ -687,3 +705,10 @@ def test_a_turn_about_a_seat_elsewhere_does_not_load_org_admin(words: str) -> No
     "seat" or "seats" to ``_ORG_ADMIN_WORDS`` -> red."""
     assert tp.matched_layer("org-admin", words) is None, words
     assert "org-admin" not in _chosen(words)
+
+
+@pytest.mark.parametrize("words", SETTINGS_NOT_ASKED)
+def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: str) -> None:
+    """Task 4662. Mutation: put back the bare words "my access", "my roles",
+    "my rights", "my permissions", "model tier" or "llm settings" -> red."""
+    assert "settings" not in _chosen(words), (words, _chosen(words))
