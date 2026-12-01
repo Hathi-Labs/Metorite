@@ -1084,11 +1084,15 @@ def test_the_protocol_exposes_the_current_credential() -> None:
     assert isinstance(inspect.getattr_static(CrmSource, "credential"), property)
 
 
-def test_the_registry_has_one_line_for_zoho() -> None:
-    assert dict(SOURCES) == {"zoho": ZohoSource}
+def test_the_registry_has_one_line_for_each_provider() -> None:
+    """Zoho, and since MIR-1a the Salesforce mirror adapter."""
+    from gateway.crm_sources.salesforce import SalesforceSource
+
+    assert dict(SOURCES) == {"zoho": ZohoSource, "salesforce": SalesforceSource}
     assert source_class("zoho") is ZohoSource
+    assert source_class("salesforce") is SalesforceSource
     with pytest.raises(KeyError):
-        source_class("salesforce")
+        source_class("hubspot")
 
 
 async def test_the_deep_link_needs_the_org_domain() -> None:
