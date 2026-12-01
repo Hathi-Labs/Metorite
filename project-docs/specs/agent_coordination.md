@@ -3671,6 +3671,84 @@ The owner decided Q23 on 2026-11-30: build the table. The audit of 2026-11-30 sp
 - **Fence.** `tests/unit/test_work_stage.py`, `tests/unit/test_work_stage_r8.py`.
 - **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-116, and SW-72 for `release` and `live`.
 
+### 5.13 Summary signals that drift from the truth (FMEA, task 4823)
+
+**The failure.** On 2026-12-01, Vijay answered a question that an agent had addressed to him (`for`, task 4346). The run field `answer` still named an older answer by the run's member. The box watcher keyed on that field, so it skipped Vijay's answer. A supervisor agent also told its member that "12 lanes wait on Vijay". The board had no open question. The supervisor read session states and old lane messages, and no read could prove it wrong.
+
+**The shape.** A reader acts on a SUMMARY signal: a derived field, a state word, a count or a cached message. The summary drifts from the TRUTH: the activity rows, the PR or the task. This section lists the failure modes of that shape in the run and question read path. It names one fix for each root cause and one fence for the family.
+
+**Source.** An Opus survey of `origin/main` at `4cfb17f96`. The supervisor checked four rows against the code. The task 4823 timeline holds the full survey, with a file and a line for each row.
+
+#### 5.13.1 Root causes
+
+| Id | Root cause | How it drifts |
+|---|---|---|
+| RC-A | One concept, many texts | Ten places decide "who answers" or "who waits". Task 4346 added the addressee. It updated four places and left six. |
+| RC-B | Loss at the edge | The gateway puts a field on the run. The edge leaves it out, so no agent or script can read it. |
+| RC-C | One word, two meanings | `stale` means "five minutes quiet" in the state, and a script reads it as "past the lease". `author: person` covers server lines. |
+| RC-D | A story read as the truth | A thought line, a lane's last message or a supervisor's report stays after the facts change. |
+| RC-E | Tool text that differs from the server | A tool description promises a behaviour that the SQL does not keep. |
+
+#### 5.13.2 The failure modes
+
+S is severity, O is occurrence and D is detection, each from 1 to 10. O is 8 or more for a mode seen live or shown in code. D is 10 when no test fences the mode. RPN is S × O × D.
+
+| # | Failure mode | Effect | Cause | Detection today | S | O | D | RPN | Fix |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `answer` ignores the addressee's answer (`live_answer_sql`, filters.py) | A watcher skips the answer. A lane waits on a gate that is open. | RC-A | None. No test reads `live_answer_sql`. | 8 | 9 | 10 | 720 | SW-120 |
+| 2 | No read shows what waits on a named person | A supervisor guesses, and the owner gets a false report | RC-D | None | 8 | 9 | 10 | 720 | SW-122 |
+| 3 | A fleet reads session state "blocked" and lane messages as waits | False "waits on the owner". Idle lanes hold no work. | RC-D | None | 8 | 9 | 10 | 720 | Box tooling (§5.13.5) |
+| 4 | The answer rule and the watcher vet act only on a prompt of the run's member | An addressee's answer never moves the work. It contradicts the `ask_on_task` text. | RC-A, RC-E | Lane rules only | 8 | 8 | 10 | 640 | SW-121 |
+| 5 | The edge drops `for`, `needs_agent`, `holder_free`, `can_answer` and `content.system` | No reader can check whom a question waits on, why a run is listed, or the lease | RC-B | None | 6 | 9 | 10 | 540 | SW-123 |
+| 6 | The bell audience differs from the answer set. With the flag off, the addressee gets no bell. | A watcher gets a bell and then a 403. An admin may answer and gets no bell. | RC-A, RC-E | Partial (`test_agent_questions_r8.py`) | 6 | 7 | 10 | 420 | SW-126 |
+| 7 | Two reads of "waiting on whom" disagree (analytics waiting names the member, the roll-up names the addressee) | Two panels give two answers | RC-A | None | 5 | 8 | 10 | 400 | SW-121 |
+| 8 | The run's member may answer a question addressed to the owner | A member's click passes as an owner gate | RC-A | Lane rules only | 9 | 7 | 6 | 378 | SW-121, after Q24 |
+| 9 | Server lines reach the agent as `author: person` by the member. The hover note shows server text as the agent's. | An agent may treat a server line as a member prompt | RC-C | None | 7 | 6 | 9 | 378 | SW-123 |
+| 10 | `idle_work.py` S5 reads `state == stale` as "past its lease" | In apply mode, it releases a live task after five quiet minutes | RC-C | None | 8 | 4 | 10 | 320 | SW-124 |
+| 11 | `get_agent_run` returns the OLDEST 200 activities when `after` is absent | A one-page reader misses the newest answer | RC-E | None | 7 | 5 | 8 | 280 | SW-125 |
+| 12 | `run_answered` fires on any person activity. The `my_work` text says "a member answered a question". | An agent treats a chat line or a review wake as an answer | RC-C, RC-E | Partial (sweep R8 tests) | 5 | 6 | 9 | 270 | SW-124 |
+| 13 | The stuck sweep reads the newest thought by regex and ignores `waiting` | A run that waits correctly is flagged as stuck | RC-D | None | 5 | 6 | 9 | 270 | SW-124 |
+| 14 | A finished run reopens. A new prompt binds to a question from before the finish. | An old question takes an answer that its asker never sees | RC-A | None | 7 | 3 | 10 | 210 | SW-127 |
+| 15 | Only the run's member may withdraw or replace an answer | An addressee cannot take back a wrong click | RC-A | None | 4 | 4 | 10 | 160 | SW-121 |
+
+#### 5.13.3 The fix for the family
+
+1. **One answerer text (RC-A).** One SQL helper decides who answered a question: the run's member, or the addressee of that question. Every read that names an answer or a wait calls it: `live_answer_sql`, withdraw and replace, analytics waiting, Waiting on me, the bell, the answer rule and the watcher vet. Q24 sets whether the member may still answer an addressed question.
+2. **No silent loss at the edge (RC-B).** The edge passes each gateway field of a run and an activity, or names it in a `DROPPED` list with a reason.
+3. **One word, one meaning (RC-C).** A reader of the lease reads `holder_free`, never `state`. A server line carries `author: system`. A time band never changes the meaning of a field that a script keys on.
+4. **Structure over stories (RC-D).** A reader of a wait reads `waiting` and `open_question.for`, never a thought line. A supervisor reports a wait only from `list_agent_runs waiting_on` and the PR state.
+5. **A test for each promise (RC-E).** Each tool text that promises a behaviour has a test that pins it.
+
+#### 5.13.4 The fence for the family (R7)
+
+- **The actor-by-read matrix.** `tests/unit/test_signal_matrix_r8.py` (new, SW-128). The actors are the member, the addressee, another viewer, an admin and a server line. The reads are `answer`, `state`, `needs_agent`, For me, Waiting on me, the bell, analytics waiting, the roll-up and the watcher vet. Each cell holds its expected value. A cell that is wrong today is `xfail(strict=True)` and names its slice. A fix that does not flip its cell fails the run. The next new actor gets a new row, so it cannot drift in silence.
+- **The edge projection fence.** `tests/unit/test_edge_projection_fence.py` (new, SW-123). It compares the keys of the gateway run and activity with the edge output and the `DROPPED` list.
+- **The one-text check.** `tests/unit/test_answerer_one_text.py` (new, SW-121). It fails when answer or question SQL compares `member_email` inline and does not call the answerer helper.
+
+#### 5.13.5 Box tooling (not product)
+
+- The box answer watcher reads the newest person prompt from the activities. It does not read the run field `answer`. Its wake note names the `member` of that prompt.
+- A lane note may say "waits on Vijay" only after it checks the PR or the task, and after an `ask_on_task` with `for`.
+- The supervisor reports a wait only from the board and the PR state. "Blocked" in `claude agents` means only that the turn ended.
+
+#### 5.13.6 The slices
+
+Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. SW-121 waits for Q24.
+
+- **SW-128 · The actor-by-read matrix.** **Done when.** The matrix runs on a real database (R8). Each cell is pass or strict xfail with a slice id. **Fence.** `tests/unit/test_signal_matrix_r8.py`. **Risk.** STANDARD. **Gate.** AGENT-SAFE.
+- **SW-120 · The addressee's answer is the run's answer (task 4819).** `live_answer_sql` counts a prompt by the addressee of the question in `in_reply_to`. `_activity_out` and the edge question carry `for`. It changes reads only. No agent acts on the addressee's answer before SW-121. **Fence.** Matrix cells `answer × addressee`. **Risk.** STANDARD. **Depends on.** SW-128.
+- **SW-121 · One answerer text.** It adds the helper of §5.13.3 item 1. It moves the reads of FM 4, 7, 8 and 15 onto the helper, and it applies Q24. **Fence.** `tests/unit/test_answerer_one_text.py` and the matrix. **Risk.** HIGH: it changes which prompt may steer an agent. **Gate.** OWNER: Q24 (task 4821). **Depends on.** SW-120.
+- **SW-122 · `list_agent_runs waiting_on` (task 4820).** The same rule as For me, from one SQL text. It never widens visibility (R5). **Fence.** An R8 test: For me of P equals `waiting_on=P`. **Risk.** STANDARD. **Depends on.** SW-120.
+- **SW-123 · The edge projection fence.** The edge passes `for`, `needs_agent`, `holder_free` and `can_answer`. A server line gets `author: system`. The hover note leaves out server lines. **Fence.** `tests/unit/test_edge_projection_fence.py`. **Risk.** STANDARD.
+- **SW-124 · One word, one meaning.** `idle_work.py` S5 reads `holder_free`. `stuck_runs_sweep.py` reads `waiting`. The texts of `get_agent_run` (answered, then stale) and `my_work` (`run_answered`) match the SQL. **Fence.** Unit tests on S5 and on the sweep. A test pins each text. **Risk.** STANDARD.
+- **SW-125 · The newest activities first.** `get_agent_run` takes `order: newest`. Without it, the output is unchanged. **Fence.** An R8 test on a run with more than 200 activities. **Risk.** STANDARD.
+- **SW-126 · The bell audience comes from the answer set.** The bell, For me and the `ask_on_task` text read one audience text. The text names the flag. **Fence.** A matrix row for the bell. **Risk.** STANDARD.
+- **SW-127 · A reopened run binds no old question.** A prompt on a run that reopened after a finish binds no question from before the finish. **Fence.** An R8 test. **Risk.** STANDARD.
+
+#### 5.13.7 Owner question
+
+- **Q24 (task 4821).** May the run's member answer a question that an agent addressed to another person, such as an owner gate? The recommendation is no: only the addressee answers. SW-121 waits for this answer.
+
 ---
 
 ## 6. The anchors
@@ -4133,6 +4211,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the orchestrator outside the project.** Task 4111, decision G8. It adds one bullet to §3.12.8 and one sentence to §3.12.9, points §3.12.7 rule 4 to them, and adds the row AMR-5b.
 - **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
+- **2026-12-01, summary signals that drift (FMEA).** Task 4823. It adds §5.13: 15 failure modes, five root causes, three family fences, the rows SW-120 to SW-128 and Q24. It adds no code.
 - **2026-11-29, one suggestion chip.** Task 4301. It adds the row AMR-18 and its verify row. The map read gives the advice of SF-12, and the strip draws one chip.
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.
