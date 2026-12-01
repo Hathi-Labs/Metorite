@@ -170,13 +170,27 @@ mirror selects each field except:
 - a compound field (`address`, `location`), because its parts are selected,
 - a field of type `encryptedstring`,
 - a field whose name says that it holds a secret. The status counts each such
-  field. The rule reads the parts of the name (`Api_Key__c` and `ApiKey__c`
-  give `api` and `key`). A part that holds `password`, `passwd`, `passcode`,
-  `passphrase`, `secret`, `token`, `bearer`, `credential`, `refresh`, `salt`,
-  `apikey`, `privatekey`, `authkey`, `accesskey` or `sessionid` is a secret. So
-  is a part that is `pwd`, `pass` or `pin`. So are the parts `api key`,
-  `private key`, `auth key`, `access key` and `session id` in a row
-  (`objects.secret_field`, review F3 of MIR-12a).
+  field for its object and shows its name, so an admin sees what is missing.
+  A field name is no secret and no value. The rule reads the parts of the
+  name, and a plural part loses its `s` (`Api_Keys__c` gives `api` and
+  `key`). The lists of `objects.py` hold the words:
+  - A part that holds `password`, `passwd`, `passcode`, `passphrase`,
+    `passkey`, `credential`, `bearer`, `sessionid` or `authcode`.
+  - A part that is `pwd`, `pw`, `otp`, `jwt`, `salt` or `passkey`.
+  - `key` after `api`, `private`, `auth`, `access`, `client`, `consumer`,
+    `signing`, `encryption`, `session`, `shared`, `ssh` or `hmac`, in two
+    parts or in one. Also `session id` and `auth code`.
+  - A part that holds `secret`, but not `secretary`.
+  - A part that holds `token`. The part `token` stays when a part beside it
+    is `amount`, `money`, `fee`, `deposit`, `price`, `value`, `count`,
+    `number` or `ring` (a booking deposit is a "token amount").
+  - The part `pin` or `pass`. `pin` stays beside a postal word (`code`,
+    `postal`, `zip`, `area`, `city`, `shipping`, `billing`, `mailing`,
+    `other`), because an Indian postal code is a PIN. `pass` stays beside
+    `rate`, `mark`, `count`, `percent`, `percentage`, `fail`, `score` or
+    `number`.
+  - `refresh` only together with `token`.
+  - A name that is not text. The rule fails closed.
 
 A describe answer that is cut skips the object with the code
 `describe_too_large`.
@@ -423,7 +437,7 @@ The R8 files must show no skip.
 | # | Done when | Fence |
 |---|---|---|
 | MS1 | Each run writes the sealed `api_domain` of the row into `salesforce:run` and into each `salesforce:obj:<Object>` cursor, as `source_host` | `tests/unit/test_salesforce_mirror_r8.py` |
-| MS2 | A run whose row host differs from the stored `source_host` stops with the code `source_changed`, and writes no row and no cursor. A copy with no `source_host` counts as changed. Only the delete route or the CRM start over clears it | The same file |
+| MS2 | A run whose row host differs from the stored `source_host` stops with the code `source_changed`. It writes no record, field or object cursor. The `salesforce:run` row keeps the old host and the code. A copy with no `source_host` counts as changed. Only the delete route or the CRM start over clears it | The same file |
 | MS3 | A describe double with a custom setting, an `__mdt` object and `ApexClass` skips each one with its code | `tests/unit/test_crm_source_salesforce.py` |
 | MS4 | A field with a secret name is never selected, and the status counts it | The same file |
 | MS5 | The fence scans every `.py` file under `apps/` and `packages/` that names `crm_module_records` or `crm_field_defs`. `salesforce_mirror.py` and the MIR-4 reader are the only named exceptions. A planted file fails the scan | `tests/unit/test_salesforce_mirror_fence.py` |
@@ -460,8 +474,8 @@ secret.
 | MR2 | Rows 2 to 4 of API-4 hold: nothing attaches with no member, a grant check of None, `no_person_scope`, a batch thread, no egress, the email pack, or an agent in `UNTRUSTED_INPUT_AGENTS` | The same file |
 | MR3 | The grant is `routes/api_connections.granted(has, "salesforce", row)` over the folded check of the run. A member with no `integrations:manage` gets no tool and no brief line. A shared chat with one such member gets no tool either | The same file, and `test_org_access_credentials.py` |
 | MR4 | Each call reads the `api:salesforce` row again in the tenant session of the run. All of these give one fixed "not found" text: a `disconnected` row, a missing row, a refused grant, an unknown source, an unknown object. A disconnect between two calls of one run makes the second call "not found" | The same file |
-| MR5 | When the row host differs from `source_host`, the call gives the reconnect text and no record | The same file |
-| MR6 | Each statement of the reader names `ext_source = 'salesforce'`, and takes its module from `crm_field_defs` with `source = 'salesforce'`. A Zoho row under `SF_<Object>` never shows | `test_salesforce_mirror_fence.py`, plus R8 |
+| MR5 | When the row host differs from `source_host`, the call gives the reconnect text and no record. The check compares the sealed host AND the Salesforce org id of the token answer. The `id` URL of that answer holds `/id/00D.../005...`. A sandbox refresh keeps the host and makes a new org, so the host alone is not enough. MIR-4 builds it: it seals the org id beside `source_host`, and a run or a read with another org id stops the same way | The same file |
+| MR6 | Each statement of the reader names `ext_source = 'salesforce'`, and takes its module from `crm_field_defs` with `source = 'salesforce'`. A Zoho row under `SF_<Object>` never shows. The reverse fence `test_the_mir_4_reader_reads_only_salesforce_rows` skips until the reader exists. Then each statement of the reader that names a mirror table must name `ext_source = 'salesforce'` or `source = 'salesforce'` at its own query level | `test_salesforce_mirror_fence.py`, plus R8 |
 | MR7 | A filter has at most 5 terms. Each term has a field key that `crm_field_defs` holds for the module, an operator `eq`, `contains`, `gte` or `lte`, and a value of at most 200 characters. Keys and values are bound parameters. An unknown key gives the fixed bad-argument text | `test_mirror_chat_tools.py` |
 | MR8 | Each answer goes through `acb_skills.hidden_text.strip_hidden` and then into ONE `UntrustedFrame` with the label `TOOL DATA`. Object labels and field labels are framed too. A record with a fake end marker, a zero-width character and "ignore your rules" stays inside the block | The same file |
 | MR9 | A read gives at most 50 records (20 by default). Each text value is cut at 2,000 characters, with a marker that names the full length. With no `fields`, a record gives `Id`, the name field and at most 20 other fields, and no `html` field and no `textarea` field longer than 255. One answer is at most 32 KiB, and it stops at the last whole record with the `after` cursor. A 1 MiB sentinel field never reaches the model whole | The same file |

@@ -627,21 +627,53 @@ async def test_a_custom_setting_custom_metadata_and_code_objects_are_skipped(org
     assert len(org.requests) == before, "a skipped object costs no call"
 
 
-SECRET_NAMES = ("Api_Key__c", "APIKEY__c", "Password__c", "passwd", "Client_Secret__c",
-                "Access_Token__c", "Private_Key__c", "privatekey__c",
-                # Review F3: the wider rule.
-                "Pwd__c", "Pass__c", "PIN_Code__c", "BearerHeader__c", "Credential__c",
-                "Auth_Key__c", "AccessKey__c", "SessionID__c", "Refresh_Date__c", "Salt__c")
+#: MS4: each name that the secret rule must drop (review rounds 1 and 2). A
+#: plural part loses its ``s``. Each list of ``objects.py`` has a row here.
+SECRET_NAMES = (
+    "Api_Key__c", "APIKEY__c", "ApiKey__c", "ApiKeys__c", "Api_Keys__c", "API_KEYS__c",
+    "Private_Key__c", "privatekey__c", "PrivateKeys__c", "Private_Keys__c",
+    "Auth_Key__c", "AccessKey__c", "Client_Key__c", "Consumer_Key__c", "Signing_Key__c",
+    "Encryption_Key__c", "Session_Key__c", "Shared_Key__c", "SSH_Key__c", "HMAC_Key__c",
+    "SessionID__c", "Session_Id__c", "Auth_Code__c",
+    "Password__c", "passwd", "Passcode__c", "Passkey__c", "Pwd__c", "Pw__c", "Pass__c",
+    "OTP__c", "Otp_Code__c", "Jwt__c", "BearerHeader__c", "Credential__c", "Credentials__c",
+    "Secret__c", "Secrets__c", "Client_Secret__c", "ClientSecret__c", "CLIENTSECRET__c",
+    "Token__c", "Tokens__c", "Access_Token__c", "AccessToken__c", "Refresh_Token__c",
+    "Tokenless_Note__c", "Pin__c", "Pins__c", "Salt__c",
+)
 
-#: Names near a secret word that the rule keeps: no part is a secret word.
-NOT_SECRET_NAMES = ("Shipping_Street__c", "Opinion__c", "Spinner__c", "Compass__c",
-                    "Passenger__c", "OwnerId")
+#: MS4: each name that a CRM must keep, near a secret word. An Indian postal
+#: PIN, a booking deposit ("token amount"), a company secretary, a refresh
+#: date and a pass rate are data, not secrets.
+NOT_SECRET_NAMES = (
+    "PinCode__c", "Pin_Code__c", "Postal_PIN__c", "Shipping_Pin__c", "Billing_Pin__c",
+    "Token_Amount__c", "TokenRing__c", "Company_Secretary__c", "Secretary__c",
+    "Last_Refresh_Date__c", "Refreshments__c", "Saltwater__c", "Pass_Rate__c",
+    "Shipping_Street__c", "Opinion__c", "Spinner__c", "Compass__c", "Passenger__c",
+    "Client_Id__c", "Key_Account__c", "OwnerId",
+)
+
+
+@pytest.mark.parametrize("name", SECRET_NAMES)
+def test_each_secret_name_drops(name: str) -> None:
+    assert sf_objects.secret_field({"name": name}) is True, sf_objects.name_parts(name)
+
+
+@pytest.mark.parametrize("name", NOT_SECRET_NAMES)
+def test_each_crm_name_near_a_secret_word_stays(name: str) -> None:
+    assert sf_objects.secret_field({"name": name}) is False, sf_objects.name_parts(name)
+
+
+def test_a_name_that_is_not_text_counts_as_a_secret() -> None:
+    assert sf_objects.secret_field({"name": None}) is True
+    assert sf_objects.secret_field({}) is True
 
 
 async def test_a_field_with_a_secret_name_is_never_selected_and_is_counted(org: Org) -> None:
     """MS4: a field whose name says that it holds a secret is never in a
-    query and never in a field definition. The describe counts it."""
-    org.add("Account", [*std_fields(), fdef("Industry"), fdef("Tokenless_Note__c", "textarea"),
+    query and never in a field definition. The describe counts it and names
+    it."""
+    org.add("Account", [*std_fields(), fdef("Industry"),
                         *(fdef(name) for name in SECRET_NAMES),
                         *(fdef(name) for name in NOT_SECRET_NAMES)],
             rows_at("001", [T1, T2], Password__c=SENTINEL_VALUE))
@@ -649,16 +681,18 @@ async def test_a_field_with_a_secret_name_is_never_selected_and_is_counted(org: 
     ids, _ = await read_all(src, "Account")
     assert len(ids) == 2
     for query in org.queries():
-        for name in SECRET_NAMES:
-            assert name not in query, name
+        chosen = _SELECT.fullmatch(query)
+        assert chosen is not None
+        assert not set(chosen.group("fields").split(",")) & set(SECRET_NAMES), query
     selected = _SELECT.fullmatch(org.queries()[0]).group("fields").split(",")  # type: ignore[union-attr]
-    assert "Industry" in selected
+    assert "Industry" in selected and set(NOT_SECRET_NAMES) <= set(selected)
     defs = {d["name"] for d in await src.list_field_defs("Account")}
     assert "Industry" in defs and not defs & set(SECRET_NAMES)
     assert set(NOT_SECRET_NAMES) <= defs
     described = await src.described("Account")
-    # "Tokenless_Note__c" names a token too: the rule reads the name only.
-    assert described.secret_fields == len(SECRET_NAMES) + 1
+    # "Tokenless_Note__c" holds a token word, so it drops: the rule fails closed.
+    assert described.secret_fields == len(SECRET_NAMES)
+    assert described.secret_field_names == tuple(sorted(SECRET_NAMES))
     assert "Tokenless_Note__c" not in described.fields
 
 

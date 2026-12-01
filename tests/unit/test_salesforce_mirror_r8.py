@@ -29,6 +29,8 @@ lookup is replaced. No test reaches a network or holds a live credential.
 | MS1 | ``test_each_run_writes_the_sealed_host_as_source_host`` |
 | MS2 | ``test_a_run_against_another_host_stops_and_writes_nothing``, ``test_the_start_over_clears_the_source_and_a_new_run_starts``, ``test_a_copy_with_no_source_host_counts_as_changed``, ``test_a_refresh_to_another_host_during_a_run_writes_nothing_more``, ``test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more`` |
 | MS4 | ``test_the_status_counts_each_secret_field`` |
+| Review C | ``test_the_second_layer_stops_the_run_without_the_guarded_refresh`` |
+| Review D | ``test_the_retired_keys_of_a_view_leave_out_salesforce_fields``, ``test_the_field_probe_of_other_modules_leaves_out_salesforce_fields``, ``test_the_stage_options_leave_out_salesforce_fields`` |
 
 Each security row fails without its code. The mutation that breaks it:
 
@@ -474,6 +476,9 @@ async def test_the_status_counts_each_secret_field(sf, app_engine) -> None:
     state = (await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")).json()
     counted = {o["name"]: o["secret_fields"] for o in state["objects"]}
     assert counted["Account"] == 2 and counted["Contact"] == 0
+    # The status names each field that it left out (review round 2).
+    named = {o["name"]: o["secret_field_names"] for o in state["objects"]}
+    assert named["Account"] == ["Api_Key__c", "Client_Secret__c"] and named["Contact"] == []
 
 
 async def test_a_run_against_another_host_stops_and_writes_nothing(sf, app_engine) -> None:
@@ -656,6 +661,130 @@ async def test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more(
                   "CAST(:o AS uuid) AND entity <> 'module:SF_Account'", o=sf.org_a)[0].n == 0
     assert o.requests[-1].url.path.endswith("/Contact/describe"), "no request after the 401"
     assert OTHER_HOST not in o.lookups
+
+
+@pytest.mark.parametrize("where", ["describe", "page"])
+async def test_the_second_layer_stops_the_run_without_the_guarded_refresh(
+        sf, app_engine, monkeypatch, where) -> None:
+    """MS2, review C: with ``_same_host`` out of the way, ``_check_source``
+    alone stops the run. The answer of host B arrives, and nothing of it is
+    written. Mutation: remove the calls of ``_check_source``."""
+    from gateway.crm_sources.salesforce import client as sf_client
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host: refresh)
+    await _connect(sf, sf.org_a)
+    _refresh_to_the_other_host(monkeypatch)
+    o = sf.sf
+    if where == "page":
+        o.objects["Account"].rows = _account_rows(5)
+        monkeypatch.setattr(sf_client, "PAGE_ROWS", 2)
+        _answer_on_the_other_host(o)
+        pages = {"n": 0}
+
+        def _expire(request: httpx.Request) -> httpx.Response | None:
+            q = request.url.params.get("q", "")
+            if " FROM Account" in q and "COUNT()" not in q:
+                pages["n"] += 1
+                if pages["n"] == 2:
+                    return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID",
+                                                      "message": "x"}])
+            return None
+    else:
+        real = o.handle
+
+        def _handle(request: httpx.Request) -> httpx.Response:
+            if request.headers.get("host") == OTHER_HOST:
+                o.before = [httpx.Response(404, json=[{"errorCode": "NOT_FOUND",
+                                                       "message": "x"}])]
+                request.headers["host"] = HOST
+            return real(request)
+
+        o.handle = _handle  # type: ignore[method-assign]
+
+        def _expire(request: httpx.Request) -> httpx.Response | None:
+            if request.url.path.endswith("/Contact/describe"):
+                return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID",
+                                                  "message": "x"}])
+            return None
+
+    o.hook = _expire
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == "source_changed" and last["source_host"] == ORIGIN
+    assert OTHER_HOST in o.lookups, "the second layer, not the guarded refresh, stopped it"
+    assert set(_object_cursors(sf, sf.org_a)) == {"salesforce:obj:Account"}
+    assert "Contact" not in last["skipped"]
+    if where == "page":
+        assert _sf_counts(sf, sf.org_a) == {"SF_Account": 2}, "only page 1 of host A"
+    else:
+        assert _sf_counts(sf, sf.org_a) == {"SF_Account": 3}
+
+
+# ── Review D: the three reads of module fields that MIR-12a filters ─────────
+
+_SOURCES = {"none": None, "zoho": "zoho", "metorite": "metorite", "sf": "salesforce"}
+
+
+def _seed_fields(p: Any, org: str, *, entity_of: Any, key_of: Any,
+                 retired: bool = False) -> None:
+    """One field row for each source of :data:`_SOURCES`, NULL included."""
+    with p.admin_engine.begin() as c:
+        for name, source in _SOURCES.items():
+            c.execute(text(
+                "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
+                "options, retired_at) VALUES (CAST(:o AS uuid), :e, :k, :k, 'picklist', :s, "
+                "CAST(:opt AS jsonb), CASE WHEN :r THEN now() END)"),
+                {"o": org, "e": entity_of(name), "k": key_of(name), "s": source, "r": retired,
+                 "opt": json.dumps([{"label": name, "value": name}])})
+
+
+async def test_the_retired_keys_of_a_view_leave_out_salesforce_fields(sf, app_engine) -> None:
+    """``views._retired_keys``: a NULL, Zoho or Metorite field counts, and a
+    Salesforce field of the same module does not. Mutation: drop its clause."""
+    from gateway.routes.crm import views
+
+    _assert_non_priv(app_engine)
+    _seed_fields(sf, sf.org_a, entity_of=lambda _n: "module:SF_Account",
+                 key_of=lambda n: f"K_{n}", retired=True)
+
+    async def fn(db: Any) -> Any:
+        return await views._retired_keys(db, "module:SF_Account")
+    assert await _db(sf, sf.org_a, fn) == frozenset({"K_none", "K_zoho", "K_metorite"})
+
+
+async def test_the_field_probe_of_other_modules_leaves_out_salesforce_fields(
+        sf, app_engine) -> None:
+    """``field_sql._ELSEWHERE_SQL``: the modules that hold the asked key.
+    Mutation: drop its clause."""
+    from gateway.routes.crm import field_sql
+
+    _assert_non_priv(app_engine)
+    _seed_fields(sf, sf.org_a, entity_of=lambda n: f"module:M_{n}", key_of=lambda _n: "Probe")
+
+    async def fn(db: Any) -> Any:
+        rows = (await db.execute(text(field_sql._ELSEWHERE_SQL), {
+            "agf_org": sf.org_a, "agf_entities": [f"module:M_{n}" for n in _SOURCES],
+            "agf_name": "probe"})).fetchall()
+        return sorted(r.entity for r in rows)
+    assert await _db(sf, sf.org_a, fn) == ["module:M_metorite", "module:M_none", "module:M_zoho"]
+
+
+async def test_the_stage_options_leave_out_salesforce_fields(sf, app_engine) -> None:
+    """``questions._OPTIONS_SQL``: the options of the stage fields. Mutation:
+    drop its clause."""
+    from gateway.routes.crm import questions
+
+    _assert_non_priv(app_engine)
+    _seed_fields(sf, sf.org_a, entity_of=lambda n: f"module:M_{n}", key_of=lambda _n: "Stage")
+
+    async def fn(db: Any) -> Any:
+        rows = (await db.execute(text(questions._OPTIONS_SQL), {
+            "org": sf.org_a, "entities": [f"module:M_{n}" for n in _SOURCES],
+            "keys": ["Stage"]})).fetchall()
+        return sorted(r.entity for r in rows)
+    assert await _db(sf, sf.org_a, fn) == ["module:M_metorite", "module:M_none", "module:M_zoho"]
 
 
 # ── SB2 ─────────────────────────────────────────────────────────────────────

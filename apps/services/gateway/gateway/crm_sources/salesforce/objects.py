@@ -106,31 +106,80 @@ CODE_OBJECTS: frozenset[str] = frozenset({
 CUSTOM_METADATA_SUFFIX = "__mdt"
 
 #: A field whose name says it holds a secret (§4.2, MIR-12a). The mirror
-#: never selects it, and the status counts it. The rule reads the parts of
-#: the name: ``Api_Key__c`` and ``ApiKey__c`` give ``api`` and ``key``. A name
-#: rule cannot be complete, so a reader of the copy never assumes that the
-#: copy holds no secret (§7.4).
+#: never selects it, and the status names it. The rule reads the parts of
+#: the name (:func:`name_parts`): ``Api_Keys__c`` and ``ApiKeys__c`` give
+#: ``api`` and ``key``, because a plural part loses its ``s``. A name rule
+#: cannot be complete, so a reader of the copy never assumes that the copy
+#: holds no secret (§7.4). Each list is pinned by the tables of
+#: ``test_crm_source_salesforce.py`` (MS4).
 #:
 #: * :data:`SECRET_WORDS`: a part that HOLDS one of these words.
 #: * :data:`SECRET_PARTS`: a part that IS one of these words.
-#: * :data:`SECRET_PAIRS`: two parts in a row.
+#: * :data:`KEY_OWNERS` + ``key``: two parts in a row, or one part that holds
+#:   both words (``apikey``). :data:`SECRET_PAIRS` adds two more pairs.
+#: * ``secret``: a part that holds it, but not ``secretary``.
+#: * ``token``: a part that holds it, unless the part IS ``token`` and a
+#:   part beside it is one of :data:`TOKEN_SAFE` (a booking deposit).
+#: * ``pin`` and ``pass``: a part that IS the word, unless a part beside it
+#:   is one of :data:`PIN_SAFE` (an Indian postal PIN) or :data:`PASS_SAFE`.
+#: * ``salt``: a part that IS the word. ``refresh``: only with ``token``.
 SECRET_WORDS: tuple[str, ...] = (
-    "password", "passwd", "passcode", "passphrase", "secret", "token", "bearer",
-    "credential", "refresh", "salt", "apikey", "privatekey", "authkey", "accesskey",
-    "sessionid")
-SECRET_PARTS: frozenset[str] = frozenset({"pwd", "pass", "pin"})
+    "password", "passwd", "passcode", "passphrase", "passkey", "credential", "bearer",
+    "sessionid", "authcode")
+SECRET_PARTS: frozenset[str] = frozenset({"pwd", "pw", "otp", "jwt", "salt", "passkey"})
+KEY_OWNERS: frozenset[str] = frozenset({
+    "api", "private", "auth", "access", "client", "consumer", "signing", "encryption",
+    "session", "shared", "ssh", "hmac"})
 SECRET_PAIRS: frozenset[tuple[str, str]] = frozenset({
-    ("api", "key"), ("private", "key"), ("auth", "key"), ("access", "key"),
-    ("session", "id")})
+    *((owner, "key") for owner in KEY_OWNERS), ("session", "id"), ("auth", "code")})
+TOKEN_SAFE: frozenset[str] = frozenset({
+    "amount", "money", "fee", "deposit", "price", "value", "count", "number", "ring"})
+PIN_SAFE: frozenset[str] = frozenset({
+    "code", "postal", "zip", "area", "city", "shipping", "billing", "mailing", "other"})
+PASS_SAFE: frozenset[str] = frozenset({
+    "rate", "mark", "count", "percent", "percentage", "fail", "score", "number"})
 
 #: The parts of a name: runs of capitals, a capital and lower case letters,
 #: lower case letters, or digits. ``_`` separates too.
 _NAME_PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|[0-9]+")
 
 
+def _singular(part: str) -> str:
+    """*part* with no plural ``s``: ``keys`` gives ``key``. ``pass`` and a
+    part of two letters stay."""
+    if len(part) >= 3 and part.endswith("s") and not part.endswith("ss"):
+        return part[:-1]
+    return part
+
+
 def name_parts(name: str) -> list[str]:
-    """The lower case parts of a field name (:data:`_NAME_PART`)."""
-    return [part.lower() for part in _NAME_PART.findall(name)]
+    """The lower case, singular parts of a field name (:data:`_NAME_PART`)."""
+    return [_singular(part.lower()) for part in _NAME_PART.findall(name)]
+
+
+def _beside(parts: list[str], at: int) -> set[str]:
+    return {parts[i] for i in (at - 1, at + 1) if 0 <= i < len(parts)}
+
+
+def _secret_parts(parts: list[str]) -> bool:
+    """True when *parts* name a secret (the rules above)."""
+    for at, part in enumerate(parts):
+        if part in SECRET_PARTS or any(word in part for word in SECRET_WORDS):
+            return True
+        if any(f"{a}{b}" in part for a, b in SECRET_PAIRS):
+            return True
+        if "secret" in part and "secretar" not in part:
+            return True
+        if "token" in part and not (part == "token" and _beside(parts, at) & TOKEN_SAFE):
+            return True
+        if part == "pin" and not _beside(parts, at) & PIN_SAFE:
+            return True
+        if part == "pass" and not _beside(parts, at) & PASS_SAFE:
+            return True
+    if "refresh" in parts and "token" in parts:
+        return True
+    return any(pair in SECRET_PAIRS for pair in itertools.pairwise(parts))
+
 
 #: The objects that refuse a query with no filter (§4.2, "a required
 #: filter"). The adapter skips them with the code ``needs_filter``.
@@ -242,17 +291,12 @@ def object_skip(entry: Mapping[str, Any]) -> str | None:
 
 def secret_field(field: Mapping[str, Any]) -> bool:
     """True when the name of this field of a describe answer says that it
-    holds a secret (:data:`SECRET_WORDS`, :data:`SECRET_PARTS`,
-    :data:`SECRET_PAIRS`). A name that is not text counts as a secret."""
+    holds a secret (:func:`_secret_parts`). A name that is not text counts as
+    a secret (fail closed)."""
     name = field.get("name")
     if not isinstance(name, str):
         return True
-    parts = name_parts(name)
-    if any(word in part for part in parts for word in SECRET_WORDS):
-        return True
-    if any(part in SECRET_PARTS for part in parts):
-        return True
-    return any(pair in SECRET_PAIRS for pair in itertools.pairwise(parts))
+    return _secret_parts(name_parts(name))
 
 
 def field_kept(field: Mapping[str, Any]) -> bool:
@@ -288,14 +332,18 @@ __all__ = [
     "CUSTOM_METADATA_SUFFIX",
     "DENIED",
     "KEYSET_CANDIDATES",
+    "KEY_OWNERS",
     "NAME",
     "NEEDS_FILTER",
+    "PASS_SAFE",
+    "PIN_SAFE",
     "QUERY_ALL_OBJECTS",
     "SECRET_PAIRS",
     "SECRET_PARTS",
     "SECRET_WORDS",
     "SKIPPED_FIELD_TYPES",
     "SKIP_SUFFIXES",
+    "TOKEN_SAFE",
     "field_kept",
     "is_name",
     "keyset_field",

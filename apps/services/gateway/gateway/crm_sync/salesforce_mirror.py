@@ -718,6 +718,7 @@ async def _read_object(run: _Run, sobject: str) -> None:
                 "keyset": described.keyset,
                 "source_host": run.source_host,
                 "secret_fields": int(described.secret_fields),
+                "secret_field_names": list(described.secret_field_names),
             }
             if done:
                 state["read_at"] = db_now.isoformat()
@@ -935,18 +936,23 @@ async def state(org: str) -> dict[str, Any]:
         sobject = key[len(OBJECT_KEY_PREFIX):]
         cursor = dict(row.state or {})
         secret = cursor.get("secret_fields")
+        names = cursor.get("secret_field_names")
         objects[sobject] = {
             "name": sobject, "module": module_of(sobject), "count": 0,
             "done": bool(cursor.get("done")), "since": cursor.get("since"),
             "read_at": cursor.get("read_at"), "skipped": cursor.get("skipped"),
             "secret_fields": secret if isinstance(secret, int) and not isinstance(secret, bool)
             else 0,
+            # The names of the fields that the secret rule left out (§4.2).
+            "secret_field_names": [n for n in names if isinstance(n, str)]
+            if isinstance(names, list) else [],
         }
     for module, n in counts.items():
         sobject = module.removeprefix(MODULE_PREFIX)
         entry = objects.setdefault(sobject, {
             "name": sobject, "module": module, "count": 0, "done": False, "since": None,
-            "read_at": None, "skipped": None, "secret_fields": 0})
+            "read_at": None, "skipped": None, "secret_fields": 0,
+            "secret_field_names": []})
         entry["count"] = n
     found = last.get("skipped")
     skipped: dict[str, Any] = found if isinstance(found, dict) else {}
