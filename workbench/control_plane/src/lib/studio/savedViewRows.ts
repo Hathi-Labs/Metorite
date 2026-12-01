@@ -261,3 +261,60 @@ export function activeViewId(
   }
   return null;
 }
+
+// --- the chip strip (STU-AF-10b-2) -------------------------------------------
+
+/** The keys of the page state that a saved view sets. Every other key stays as it is. */
+const LIST_KEYS = ["q", "sort", "layout"] as const;
+
+/** The page state with no filter, search, sort or layout: the default view of the list. */
+export function defaultListState<S extends PageStateLike>(s: S): S {
+  const out: Record<string, unknown> = { ...s, filters: {} };
+  for (const k of LIST_KEYS) delete out[k];
+  return out as S;
+}
+
+/**
+ * The page state with a saved view open. The view sets the filters, the search, the sort and the
+ * layout. The tab, the pick, the record, the group and the hidden columns stay.
+ */
+export function withSavedView<S extends PageStateLike>(s: S, spec: unknown, fields: readonly FieldLike[]): S {
+  const { state } = specToState(spec, fields);
+  const out: Record<string, unknown> = { ...defaultListState(s), filters: { ...state.filters } };
+  for (const k of LIST_KEYS) if (state[k] !== undefined) out[k] = state[k];
+  return out as S;
+}
+
+/** True when a spec holds nothing that a view keeps. */
+export function isBlankSpec(spec: StoredSpec): boolean {
+  return spec.filter.length === 0 && !spec.sort && !spec.layout;
+}
+
+/**
+ * Which save control the strip shows, by the seam's `dirtyState`. `active` is the view in effect.
+ * Its spec goes through the same round trip as the screen, so a part that no chip shows does not
+ * make the view read as changed.
+ */
+export function listDirty(
+  state: PageStateLike,
+  active: { spec: unknown } | null,
+  fields: readonly FieldLike[],
+): ReturnType<typeof dirtyState> {
+  const screen = stateToSpec(state, fields);
+  if (!active) return dirtyState(null, { state: screen, blank: isBlankSpec(screen) });
+  const saved = stateToSpec(specToState(active.spec, fields).state, fields);
+  return dirtyState({ state: saved }, { state: screen, blank: false });
+}
+
+/** The warning at share time. Every viewer reads the name, so the owner sees it before a share. */
+export const SHARE_NOTE = "Every member who opens this app reads the name of a shared view.";
+
+/** The words of the delete confirm. */
+export function studioDeleteCopy(view: { name: string; shared: boolean }): { title: string; body: string } {
+  return {
+    title: `Delete “${view.name}”?`,
+    body: view.shared
+      ? "This view is shared. Each member who opens this app loses it. Records do not change."
+      : "The view goes away. Records do not change.",
+  };
+}

@@ -688,6 +688,12 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "POST /api/studio/packages/{}/versions/{}/approval/approve": "studio_approve",
     "POST /api/studio/packages/{}/versions/{}/approval/reject": "studio_reject",
     "POST /api/studio/apps/{}/actions/{}": "studio_record_list",
+    # AF-10b-2 (task 3291): the saved-view strip above a Studio list sends the four routes of
+    # AF-10a. studio_view_manage (AF-10b-3) sends each one: list, save, update and delete.
+    "GET /api/studio/packages/{}/views": "studio_view_manage",
+    "POST /api/studio/packages/{}/views": "studio_view_manage",
+    "PATCH /api/studio/packages/{}/views/{}": "studio_view_manage",
+    "DELETE /api/studio/packages/{}/views/{}": "studio_view_manage",
     "GET /api/studio/skills": "studio_skill_list",
     "GET /api/studio/skills/{}": "studio_skill_list",
     "PATCH /api/studio/skills/{}/state": "studio_skill_state",

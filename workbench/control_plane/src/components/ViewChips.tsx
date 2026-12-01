@@ -14,6 +14,10 @@
  * Share or Make private (admin), and Delete. Delete asks first. Rename and
  * Save open a small dialog, so a click away cannot lose a name.
  *
+ * With `shareNote`, a share asks first: the Save dialog shows the note under its share box, and
+ * "Share with everyone" opens a confirm that holds the note (STU-AF-10b-2). Without it, a share
+ * acts at once, as the CRM does.
+ *
  * It is generic on purpose. An app passes its default label, its views, and
  * the callbacks. It owns no fetch and no table. The CRM is the first user.
  * Projects (`pm_views`) is the next one: it passes the same props and adds no
@@ -64,6 +68,8 @@ export type ViewChipsProps<V extends SavedView> = {
   trailing?: ReactNode;
   /** Names the strip for a screen reader. */
   stripLabel?: string;
+  /** A warning that a share shows first. Absent: a share acts at once. */
+  shareNote?: string;
 };
 
 type Menu = { id: string; x: number; y: number; keyboard: boolean };
@@ -86,12 +92,14 @@ export default function ViewChips<V extends SavedView>({
   deleteCopy,
   trailing,
   stripLabel = "Views",
+  shareNote,
 }: ViewChipsProps<V>) {
   const chips = chipList(allLabel, views, activeId, me);
   const active = viewById(views, activeId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [renaming, setRenaming] = useState<V | null>(null);
   const [deleting, setDeleting] = useState<V | null>(null);
+  const [sharing, setSharing] = useState<V | null>(null);
   const optionsSlot = useRef<HTMLSpanElement | null>(null);
 
   const byId = (id: string) => views.find((v) => v.id === id) ?? null;
@@ -110,7 +118,7 @@ export default function ViewChips<V extends SavedView>({
         kind: "item",
         label: view.shared ? "Make private" : "Share with everyone",
         icon: themedIcon(view.shared ? "Lock" : "Users"),
-        onSelect: () => void onShare(view),
+        onSelect: () => (shareNote && !view.shared ? setSharing(view) : void onShare(view)),
       });
     }
     items.push({ kind: "sep" });
@@ -187,7 +195,7 @@ export default function ViewChips<V extends SavedView>({
             </span>
           ) : null}
           {dirty === "unsaved" ? (
-            <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} />
+            <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} shareNote={shareNote} />
           ) : null}
           {dirty === "changed" && active ? (
             <>
@@ -243,6 +251,24 @@ export default function ViewChips<V extends SavedView>({
         }}
       />
 
+      {sharing && shareNote ? (
+        <ConfirmDialog
+          open
+          title={`Share “${sharing.name}”?`}
+          body={shareNote}
+          confirmLabel="Share view"
+          confirmVariant="primary"
+          icon="Users"
+          busy={busy}
+          onCancel={() => setSharing(null)}
+          onConfirm={async () => {
+            const view = sharing;
+            await onShare(view);
+            setSharing(null);
+          }}
+        />
+      ) : null}
+
       {deleting ? (
         <ConfirmDialog
           open
@@ -267,10 +293,12 @@ function SaveButton({
   isAdmin,
   busy,
   onSave,
+  shareNote,
 }: {
   isAdmin: boolean;
   busy: boolean;
   onSave: (name: string, shared: boolean) => Promise<void>;
+  shareNote?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -329,6 +357,11 @@ function SaveButton({
               />
               Share with everyone
             </label>
+          ) : null}
+          {isAdmin && share && shareNote ? (
+            <p role="note" className="text-xs text-muted-foreground">
+              {shareNote}
+            </p>
           ) : null}
           <div className="flex justify-end gap-2">
             <Button
