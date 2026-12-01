@@ -254,6 +254,10 @@ VIEWER_VERB = "list"
 VIEWER_RULES_LINE = "This app is shared with you to read, so you cannot change its records."
 #: F10b-3. The longest name of an install viewer app, in characters.
 VIEWER_NAME_MAX = 120
+#: F10b-3. The Unicode classes that a viewer app name may not hold: a control
+#: character (Cc), a line separator (Zl) and a paragraph separator (Zp). Each
+#: one can break the name into a second prompt line (review finding 2).
+_VIEWER_NAME_BREAKS = frozenset({"Cc", "Zl", "Zp"})
 #: F10b-3. The key of the run binding that marks a viewer turn. It is the
 #: value of ``_tool_injection._APP_VIEWER_KEY``. ``tool_packs.note_used``
 #: reads it, so a viewer turn makes no Studio pack sticky.
@@ -812,14 +816,15 @@ def check_viewer_name(name: object) -> None:
     """F10b-3. Raise :class:`AppNameRefused` when *name*, the manifest name of
     an install that another member wrote, is no text, is longer than
     :data:`VIEWER_NAME_MAX` characters, or holds a control character (Unicode
-    class Cc: a new line and a NUL too) or a hidden character
+    class Cc: a new line, U+0085 and a NUL too), a line or paragraph separator
+    (class Zl or Zp: U+2028 and U+2029), or a hidden character
     (``hidden_text.find_hidden``). It refuses and never strips. The owner path
     does not call it, because there the name is the member's own text."""
     if not isinstance(name, str):
         raise AppNameRefused("type")
     if len(name) > VIEWER_NAME_MAX:
         raise AppNameRefused("length")
-    if any(unicodedata.category(ch) == "Cc" for ch in name):
+    if any(unicodedata.category(ch) in _VIEWER_NAME_BREAKS for ch in name):
         raise AppNameRefused("control")
     if find_hidden(name):
         raise AppNameRefused("hidden")

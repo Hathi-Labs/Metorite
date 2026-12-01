@@ -5837,10 +5837,16 @@ def _named_by_description(
     None when the pass did not run. An app joins the corpus by the skill id
     of its pack (:func:`_app_descriptions`). With no app, the corpus is the
     corpus of TOF-1c. A match writes one ``executor.skill_matched`` line with
-    the id and the hit count, and never a word of the text."""
+    the id and the hit count, and never a word of the text.
+
+    F10b-3 (review finding 1): an install viewer app (``app.viewer``) never
+    joins the corpus. Another member wrote its description, so it could win
+    a turn that names no app, or tie with the member's own skill. A viewer
+    app loads only when the words name it (the name pass)."""
     from acb_skills import tool_search
 
-    app_texts = _app_descriptions(apps)
+    app_texts = _app_descriptions(
+        [a for a in apps if getattr(a, "viewer", False) is not True])
     if not (any(h.description for h in heads) or app_texts):
         return [], [], None
     flag = _chat_tools_open()
