@@ -78,7 +78,10 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: the sync: three reads, Sync now and the hold of a module (29 to 24). The
 #: owner answer e060acd8 on task 3958 paid the disconnect with the org-admin
 #: tool disconnect_integration, and made the Zoho stage import class X (24 to 22).
-PLANNED_CEILING = 22
+#: P-3i (task 3959, CRM-M2g, CRM-M2l) paid five rows: the reads of the cutover
+#: preview and status, the settings and the record counts, and the rename of
+#: the record types (22 to 17).
+PLANNED_CEILING = 17
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

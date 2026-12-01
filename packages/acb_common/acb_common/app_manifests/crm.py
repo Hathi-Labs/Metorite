@@ -327,9 +327,11 @@ CRM = App(
         Route("POST", "/crm/connection/disconnect", "disconnect_integration", "C",
               off_door=_CONNECTION),
         # ── cutover ──
-        Route("GET", "/crm/cutover/preview", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        # P-3i (task 3959): the chat reads the preview and the status. The start
+        # and the switch wait for the owner (question 61a5bd20 on task 3959).
+        Route("GET", "/crm/cutover/preview", "crm_cutover_preview", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/cutover/start", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
-        Route("GET", "/crm/cutover/status", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        Route("GET", "/crm/cutover/status", "crm_cutover_status", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/cutover", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
         # ── deals ──
         Route("GET", "/crm/deals/{deal_id}/contacts", "crm_deal_contacts", "A",
@@ -410,13 +412,16 @@ CRM = App(
         Route("POST", "/crm/rules/pending/{rule_id}", "crm_answer_question", "B",
               off_door=_DECISION),
         # ── settings ──
-        Route("GET", "/crm/settings", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        # P-3i (task 3959): the chat reads the settings and the counts, and
+        # renames the record types on one card. The PUT is on `_LISTED_WRITES`.
+        # The PATCH and the reset wait for the owner (question 61a5bd20).
+        Route("GET", "/crm/settings", "crm_settings", "A", off_door=_DOOR_READ),
         # ── mode ──
         Route("GET", "/crm/mode", "crm_list_records", "A", off_door=_DOOR_READ, sandbox=True),
         # ── settings ──
-        Route("PUT", "/crm/settings/labels", "", "B", planned="CRM-M2g", off_door=_SETUP),
+        Route("PUT", "/crm/settings/labels", "crm_rename_records", "B", off_door=_SETUP),
         Route("PATCH", "/crm/settings", "", "B", planned="CRM-M2g", off_door=_SETUP),
-        Route("GET", "/crm/settings/counts", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        Route("GET", "/crm/settings/counts", "crm_record_counts", "A", off_door=_DOOR_READ),
         # ── reset ──
         Route("POST", "/crm/reset", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
         # ── import ──

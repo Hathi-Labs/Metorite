@@ -154,6 +154,9 @@ EXPECTED_OPEN_WORLD = frozenset({
     # crm-assistant, P-3h (task 3958): Sync now reads Zoho and spends its API
     # credits. The hold says open_world as each CRM write does.
     "crm_sync_now", "crm_set_module_sync",
+    # crm-assistant, P-3i (task 3959): the rename says open_world as each CRM
+    # write does.
+    "crm_rename_records",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })
