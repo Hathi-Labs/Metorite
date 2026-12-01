@@ -27,8 +27,19 @@ edit_env() {
 }
 
 # The value of KEY in .env, or empty. No match is not an error.
+# H-450: a dotenv reader takes the LAST line of a key, so this does too. It
+# strips a CR (a CRLF file) and one pair of surrounding quotes, so a quoted
+# or CRLF copy of the LLM key still counts as the LLM key below.
+# Fence: tests/unit/test_setup_secrets.py.
 env_value() {
-  { grep -E "^$1=" .env || true; } | head -1 | cut -d= -f2-
+  local v
+  v="$({ grep -E "^$1=" .env || true; } | tail -n 1 | cut -d= -f2-)"
+  v="${v%$'\r'}"
+  case "$v" in
+    \"*\") v="${v#\"}"; v="${v%\"}" ;;
+    \'*\') v="${v#\'}"; v="${v%\'}" ;;
+  esac
+  printf '%s' "$v"
 }
 
 OLD_LLM_KEY="$(env_value LITELLM_MASTER_KEY)"
@@ -62,7 +73,8 @@ fi
 
 # Add missing vars
 grep -q "^GATEWAY_BASE_URL=" .env || echo "GATEWAY_BASE_URL=http://127.0.0.1:8000" >> .env
-grep -q "^EXECUTIVE_EMAILS=" .env || echo "# EXECUTIVE_EMAILS=ceo@fracktal.in,cto@fracktal.in" >> .env
+# H-450: the guard matches the commented hint too, so a second run adds no copy.
+grep -qE "^(# )?EXECUTIVE_EMAILS=" .env || echo "# EXECUTIVE_EMAILS=ceo@fracktal.in,cto@fracktal.in" >> .env
 
 echo ""
 echo "Secrets configured:"

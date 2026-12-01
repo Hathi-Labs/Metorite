@@ -176,3 +176,111 @@ def test_the_old_seed_line_goes_red(tmp_path: Path) -> None:
     assert kv["GATEWAY_INTERNAL_TOKEN"] == [""]
     with pytest.raises(AssertionError):
         _token_ok(kv)
+
+
+# ── H-450: the EXECUTIVE_EMAILS hint is written once ─────────────────────────
+
+
+def _hint_lines(env: Path) -> list[str]:
+    return [ln for ln in env.read_text(encoding="utf-8").splitlines()
+            if ln.startswith("# EXECUTIVE_EMAILS=")]
+
+
+def test_the_executive_emails_hint_is_written_once(tmp_path: Path) -> None:
+    """A second run on the same .env adds no second hint line."""
+    _, _, env = _run(tmp_path, BASE)
+    assert len(_hint_lines(env)) == 1
+    copy = tmp_path / "setup_secrets.sh"
+    subprocess.run([_bash(), copy.as_posix()], check=True, capture_output=True,
+                   timeout=60, stdin=subprocess.DEVNULL, cwd=tmp_path)
+    assert len(_hint_lines(env)) == 1
+
+
+def test_a_real_executive_emails_line_gets_no_hint(tmp_path: Path) -> None:
+    kv, _, env = _run(tmp_path, BASE + "EXECUTIVE_EMAILS=a@example.com\n")
+    assert kv["EXECUTIVE_EMAILS"] == ["a@example.com"]
+    assert _hint_lines(env) == []
+
+
+def test_the_old_hint_guard_goes_red(tmp_path: Path) -> None:
+    """Mutation: the old guard never matches the hint, so a second run adds one."""
+    body = SCRIPT.read_text(encoding="utf-8").replace(
+        'grep -qE "^(# )?EXECUTIVE_EMAILS=" .env', 'grep -q "^EXECUTIVE_EMAILS=" .env')
+    assert 'grep -q "^EXECUTIVE_EMAILS=" .env' in body
+    _, _, env = _run(tmp_path, BASE, body)
+    copy = tmp_path / "setup_secrets.sh"
+    subprocess.run([_bash(), copy.as_posix()], check=True, capture_output=True,
+                   timeout=60, stdin=subprocess.DEVNULL, cwd=tmp_path)
+    assert len(_hint_lines(env)) == 2
+
+
+# ── H-450: env_value reads the value that a dotenv reader reads ──────────────
+#
+# The token check compares the token with the LLM key. A quoted, CRLF or
+# repeated line must not hide that the token IS the LLM key.
+
+_OLD_ENV_VALUE = (
+    'env_value() {\n'
+    '  { grep -E "^$1=" .env || true; } | head -1 | cut -d= -f2-\n'
+    '}'
+)
+
+
+def _old_env_value_body() -> str:
+    body = SCRIPT.read_text(encoding="utf-8")
+    start = body.index("env_value() {")
+    end = body.index("\n}\n", start) + 2
+    return body[:start] + _OLD_ENV_VALUE + body[end:]
+
+
+@pytest.mark.parametrize("token_line", [
+    'GATEWAY_INTERNAL_TOKEN="old-llm-key"',
+    "GATEWAY_INTERNAL_TOKEN='old-llm-key'",
+])
+def test_a_quoted_llm_key_as_token_is_replaced(tmp_path: Path, token_line: str) -> None:
+    kv, out, _ = _run(tmp_path, BASE + token_line + "\n")
+    _token_ok(kv)
+    assert "wrote a new random token" in out
+
+
+def test_a_crlf_llm_key_as_token_is_replaced(tmp_path: Path) -> None:
+    kv, out, _ = _run(tmp_path, BASE + "GATEWAY_INTERNAL_TOKEN=old-llm-key\r\n")
+    _token_ok(kv)
+    assert "wrote a new random token" in out
+
+
+def test_a_quoted_llm_key_line_still_matches_the_token(tmp_path: Path) -> None:
+    """The OLD key is read through env_value too: quotes on it must not hide it."""
+    env_text = BASE.replace("LITELLM_MASTER_KEY=old-llm-key",
+                            'LITELLM_MASTER_KEY="old-llm-key"')
+    kv, out, _ = _run(tmp_path, env_text + "GATEWAY_INTERNAL_TOKEN=old-llm-key\n")
+    _token_ok(kv)
+    assert "wrote a new random token" in out
+
+
+def test_the_last_of_two_token_lines_decides(tmp_path: Path) -> None:
+    """A dotenv reader takes the last line. When it is the LLM key, replace it."""
+    kept = "a" * 64
+    env_text = BASE + f"GATEWAY_INTERNAL_TOKEN={kept}\nGATEWAY_INTERNAL_TOKEN=old-llm-key\n"
+    kv, out, _ = _run(tmp_path, env_text)
+    assert "wrote a new random token" in out
+    tokens = kv["GATEWAY_INTERNAL_TOKEN"]
+    assert len(set(tokens)) == 1 and _HEX64.match(tokens[0]) and tokens[0] != kept
+
+
+def test_a_distinct_quoted_token_is_kept(tmp_path: Path) -> None:
+    kept = "b" * 64
+    kv, out, _ = _run(tmp_path, BASE + f'GATEWAY_INTERNAL_TOKEN="{kept}"\n')
+    assert kv["GATEWAY_INTERNAL_TOKEN"] == [f'"{kept}"']
+    assert "kept it" in out
+
+
+@pytest.mark.parametrize("token_line", [
+    'GATEWAY_INTERNAL_TOKEN="old-llm-key"',
+    "GATEWAY_INTERNAL_TOKEN=old-llm-key\r",
+    f"GATEWAY_INTERNAL_TOKEN={'a' * 64}\nGATEWAY_INTERNAL_TOKEN=old-llm-key",
+])
+def test_the_old_env_value_goes_red(tmp_path: Path, token_line: str) -> None:
+    """Mutation: the old first-line reader keeps the LLM key as the token."""
+    _, out, _ = _run(tmp_path, BASE + token_line + "\n", _old_env_value_body())
+    assert "kept it" in out
