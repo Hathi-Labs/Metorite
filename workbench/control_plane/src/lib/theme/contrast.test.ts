@@ -387,6 +387,24 @@ describe("accentInk and accentFill (UI-INK, task 4788)", () => {
     expect(button).not.toContain("hover:brightness-");
   });
 
+  it("never fills with the accent on hover under the page's text colour", () => {
+    // `bg-accent` and `bg-primary` paint the fill that the accent INK reads on.
+    // Page text on it can fall under 4.5 : 1. A neutral hover takes `bg-muted`.
+    const accentHover = /[\w\]-]:bg-(primary|accent|sidebar-primary)(?![\w/-])/;
+    const ink = /text-(primary-foreground|accent-foreground|white)/;
+    const src = join(__dirname, "../..");
+    const found: string[] = [];
+    for (const name of readdirSync(src, { recursive: true }) as string[]) {
+      if (!/\.tsx?$/.test(name) || /\.test\./.test(name)) continue;
+      readFileSync(join(src, name), "utf-8").split("\n").forEach((line, i) => {
+        if (/hover:bg-(primary|accent|sidebar-primary)(?![\w/-])/.test(line) && accentHover.test(line) && !ink.test(line)) {
+          found.push(`${name}:${i + 1}`);
+        }
+      });
+    }
+    expect(found).toEqual([]);
+  });
+
   it("matches the glass dark default of globals.css", () => {
     const css = readFileSync(join(__dirname, "../../app/globals.css"), "utf-8");
     const dark = css.slice(css.indexOf('html[data-look="glass"] {\n  /* SF Pro'));

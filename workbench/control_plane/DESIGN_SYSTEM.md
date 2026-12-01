@@ -117,8 +117,9 @@ and rings keep `--primary`. Never paint accent text with
 
 The hover of a filled control is `hover:bg-primary-hover`. It darkens the fill
 only. Do not use `hover:opacity-90`, `hover:brightness-90` or
-`hover:bg-primary/90` there. Each one lowers the contrast of the text. Fence:
-`src/lib/theme/contrast.test.ts`.
+`hover:bg-primary/90` there. Each one lowers the contrast of the text. A control
+that keeps the page text colour takes `hover:bg-muted`, never `hover:bg-accent`.
+Fence: `src/lib/theme/contrast.test.ts`.
 
 **Text on a coloured fill takes the `-foreground` partner**, not white.
 `text-white` on `bg-warning` is invisible on a theme with a pale warning colour —
