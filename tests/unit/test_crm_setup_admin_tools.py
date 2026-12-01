@@ -356,6 +356,50 @@ async def test_a_rename_that_the_route_refuses_gets_words_and_no_card(
     assert out.startswith(words) and "Nothing was changed." in out, out
 
 
+@pytest.mark.parametrize(("record", "plural", "singular", "words", "stored"), [
+    ("contacts", "Existing Sites", "Existing Site", "Rename Contacts to Existing Sites.",
+     "«Existing Sites» / «Existing Site»"),
+    ("deals", "Branches", "Branch", "call deals Branches", "«Branches» / «Branch»"),
+    ("deals", "Projects", "project", "call deals Projects", "«Projects» / «project»"),
+], ids=["s", "es", "case"])
+async def test_a_singular_that_is_the_plural_less_s_or_es_passes(
+    record, plural, singular, words, stored, monkeypatch,
+) -> None:
+    """The member said only the plural. The singular follows from it."""
+    cards = approve(monkeypatch)
+    state = _State()
+    state.mode["labels"] = {}
+    calls = _gateway(monkeypatch, state)
+    out = await _rename(record, plural, singular, words=words)
+    assert len(cards) == 1, out
+    assert f"field New names: {stored}" in cards[0]["context"]
+    assert _wire(calls)[0][2]["labels"][record] == {
+        "label": plural, "singular_label": singular}
+
+
+@pytest.mark.parametrize("singular", ["Office", "Existing Sitez", "Site"])
+async def test_an_unrelated_singular_is_refused_with_no_call(singular, monkeypatch) -> None:
+    """The plural stays tied to the member's words, and so does the singular
+    unless it is the plural less one final s or es."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _rename("contacts", "Existing Sites", singular,
+                        words="Rename Contacts to Existing Sites.")
+    assert cards == [] and calls == []
+    assert out == _M._SINGULAR_NOT_MEMBER
+
+
+async def test_a_plural_that_the_member_did_not_say_is_refused_for_a_good_singular(
+    monkeypatch,
+) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _rename("contacts", "Hidden Sites", "Hidden Site",
+                        words="Rename Contacts to Existing Sites.")
+    assert cards == [] and calls == []
+    assert out == _M._NAME_NOT_MEMBER
+
+
 async def test_a_name_that_the_member_did_not_say_gets_no_card(monkeypatch) -> None:
     """CRM-Q33: a name comes only from the member's own words. Mutation: drop
     the ``member_said`` check -> a card for a name from a record -> red."""
@@ -393,12 +437,16 @@ async def test_the_same_names_get_no_card(monkeypatch) -> None:
     assert out.endswith("Nothing was changed.") and "already" in out
 
 
-@pytest.mark.parametrize("change", ["names", "mode", "forbidden"])
+@pytest.mark.parametrize(("change", "start"), [
+    ("names", "The record names changed after the card"),
+    ("mode", "Zoho names these records in Mirror mode"),
+    ("forbidden", "Only a CRM admin can rename the record types."),
+])
 async def test_a_rename_whose_names_moved_after_the_card_writes_nothing(
-    change, monkeypatch,
+    change, start, monkeypatch,
 ) -> None:
-    """The card is consent for the names that it showed. Mutation: drop the
-    read after the click -> red."""
+    """The card is consent for the names that it showed. Each cause has its
+    own true words. Mutation: drop the read after the click -> red."""
     state = _State()
     if change == "names":
         after = copy.deepcopy(state.mode)
@@ -424,7 +472,7 @@ async def test_a_rename_whose_names_moved_after_the_card_writes_nothing(
         monkeypatch.setattr(_M, "_get", _get)
     out = await _rename("deals", "Projects")
     assert writes(calls) == []
-    assert out.startswith("The record names changed after the card"), out
+    assert out.startswith(start), out
 
 
 @pytest.mark.parametrize(("status", "body", "words"), [

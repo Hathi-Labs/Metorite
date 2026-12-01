@@ -181,7 +181,7 @@ the body key `labels` only. The body is the whole map: the stored names, with
 the one type changed. A new name must be in the member's own words
 (`member_said`, the CRM-Q33 guard). The rename reads again after the click, and
 writes nothing when a name or the mode moved. The route writes one Change
-history row, and an admin can undo it there.
+history row. The row says `chat`, and an admin can undo it there.
 
 A held chat drops the rename (D169), because no owner decision keeps it. A
 Mirror run keeps it, because `MIRROR_RECORD_WRITES` holds record writes only.

@@ -6,7 +6,8 @@ transport, as the member, on the app role, with two organizations:
 
 1. ``crm_rename_records``: the names on the card are the names that the route
    writes in ``crm_settings.labels`` of org A. The stored name of another type
-   stays, and the route logs one Change history row in org A. Org B keeps its
+   stays, and the route logs one Change history row in org A
+   that says ``chat``. Org B keeps its
    own names and gets no row.
 2. A member who is no admin gets words and no card, and no row changes.
 3. A CRM in Mirror mode gets words and no card, and no row changes.
@@ -107,7 +108,7 @@ def _labels(p: Any, org: str) -> dict[str, Any]:
 
 
 def _changes(p: Any, org: str) -> list[Any]:
-    return _q(p, "SELECT area, after FROM crm_change_log WHERE organization_id = "
+    return _q(p, "SELECT area, via, after FROM crm_change_log WHERE organization_id = "
                  "CAST(:o AS uuid) ORDER BY at", o=org)
 
 
@@ -135,6 +136,8 @@ async def test_the_rename_card_names_the_labels_that_the_route_writes(
     assert _labels(p, p.org_b) == _ENQUIRIES
     [change] = _changes(p, p.org_a)
     assert change.area == "record_names"
+    # The chat sent it, so the row says so. Mutation: drop ``via_of`` -> ``ui``.
+    assert change.via == "chat"
     assert change.after["labels"]["deals"] == {"label": "Projects", "singular_label": "Project"}
     assert _changes(p, p.org_b) == []
     assert out.startswith("Deals now reads «Projects» / «Project» for every member."), out

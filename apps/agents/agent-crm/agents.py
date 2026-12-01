@@ -86,6 +86,7 @@ from acb_skills.crm_tools import (
     RULE_NOT_MEMBER,
     _member_words,
     _module_name,
+    _rule_tokens,
     member_said,
     rule_script_unchecked,
 )
@@ -8449,8 +8450,8 @@ _RECORD_NAME_MAX = 60
 #: The first line of the card of a rename.
 _RENAME_NOTE = (
     "This renames a record type for the whole organization. Every member sees "
-    "the new name in the CRM. No record changes. Change history keeps a row, "
-    "so an admin can undo it there."
+    "the new name in the CRM. No record changes. Change history keeps a row "
+    "that says chat, so an admin can undo it there."
 )
 
 #: The answer when the new name is not in the member's own words.
@@ -8681,8 +8682,33 @@ def _name_words(slug: str, entry: dict[str, Any] | None) -> str:
     return f"{data(entry['label'])} / {data(one) if one else 'the same as the list'}"
 
 
-def _clean_record_name(value: Any, what: str) -> tuple[str, str]:
-    """A name as the route stores it, or the words of a refusal."""
+#: The answer when a singular name does not follow from the plural.
+_SINGULAR_NOT_MEMBER = (
+    "The name of one record is not in the member's own words, and it is not "
+    "the list name with its last s or es removed. Ask the member to say both "
+    "names in one message. Nothing was changed."
+)
+
+
+def _singular_of_plural(singular: str, plural: str) -> bool:
+    """True when *singular* is *plural* with one final "s" or "es" removed
+    from its last word. The compare ignores case and uses the same word
+    split as ``member_said``."""
+    sing, plur = _rule_tokens(singular), _rule_tokens(plural)
+    if not sing or not plur or sing[:-1] != plur[:-1]:
+        return False
+    last, tail = sing[-1].casefold(), plur[-1].casefold()
+    return tail in (last + "s", last + "es") and last != tail
+
+
+def _clean_record_name(value: Any, what: str, plural: str | None = None) -> tuple[str, str]:
+    """A name as the route stores it, or the words of a refusal.
+
+    The name must be in the member's own words. A singular (*plural* is the
+    cleaned plural) also passes when it is the plural with one final "s" or
+    "es" removed. The plural itself always comes from the member's words, so
+    the model cannot send a name that the member did not say.
+    """
     name = " ".join(str(value or "").split())
     if len(name) > _RECORD_NAME_MAX:
         return "", (f"{what} has at most {_RECORD_NAME_MAX} characters, not "
@@ -8690,7 +8716,9 @@ def _clean_record_name(value: Any, what: str) -> tuple[str, str]:
     if name and rule_script_unchecked(name):
         return "", _NAME_UNCHECKED
     if name and not member_said(name, _member_words()):
-        return "", _NAME_NOT_MEMBER
+        if plural and _singular_of_plural(name, plural):
+            return name, ""
+        return "", (_SINGULAR_NOT_MEMBER if plural else _NAME_NOT_MEMBER)
     return name, ""
 
 
@@ -8711,6 +8739,21 @@ async def _rename_state(act: str) -> tuple[dict[str, Any] | None, str]:
     return {"mode": mode, "names": _stored_names(await _get("/crm/mode"))}, ""
 
 
+async def _rename_moved(before: dict[str, Any]) -> str:
+    """The words of the cause when the read after the click differs from the
+    card, else an empty string. The cause is lost admin access, a change of
+    the mode, or a change of the names. Nothing is written in any case."""
+    try:
+        again, why = await _rename_state("rename the record types")
+    except GatewayRefusal:
+        return _CHANGED_AFTER_CARD.format(noun="record names")
+    if again is None:
+        return why
+    if again["names"] != before:
+        return _CHANGED_AFTER_CARD.format(noun="record names")
+    return ""
+
+
 @_annotate_risk(destructive=True, idempotent=True, open_world=True)
 async def crm_rename_records(record_type: str, name: str = "",
                              singular_name: str = "") -> str:
@@ -8721,13 +8764,14 @@ async def crm_rename_records(record_type: str, name: str = "",
 
     ``record_type`` is leads, deals, contacts or organizations (companies).
     ``name`` is the new name of the list, and ``singular_name`` the name of
-    one record. Each must be in the member's own words. Leave both empty to
-    give the type its default names again."""
+    one record. Each must be in the member's own words. The name of one record
+    may also be the list name with its last "s" or "es" removed. Leave both
+    empty to give the type its default names again."""
     slug = _entity_slug(record_type)
     plural, refusal = _clean_record_name(name, "The name of the list")
     if refusal:
         return refusal
-    singular, refusal = _clean_record_name(singular_name, "The name of one record")
+    singular, refusal = _clean_record_name(singular_name, "The name of one record", plural)
     if refusal:
         return refusal
     if singular and not plural:
@@ -8767,12 +8811,9 @@ async def crm_rename_records(record_type: str, name: str = "",
         return _not_written(answer, unchanged="No record type was renamed.")
     # The card is consent for the names that it showed. Read again, and
     # write nothing when the mode or any stored name moved.
-    try:
-        again, _ = await _rename_state("rename the record types")
-    except GatewayRefusal:
-        again = None
-    if again is None or again["names"] != before:
-        return _CHANGED_AFTER_CARD.format(noun="record names")
+    moved = await _rename_moved(before)
+    if moved:
+        return moved
     try:
         done = await _put("/crm/settings/labels", {"labels": after})
     except GatewayRefusal as refused:
