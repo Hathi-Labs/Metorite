@@ -289,6 +289,14 @@ owner gets the link. That view disconnects the number. Another member sees the n
 of the owner and no link. The 409 of a disconnect follows the same rule. Fence:
 `tests/unit/test_integrations_connections_r8.py` and `connections.test.ts`.
 
+**The link opens the tile** (task 4575). The link is
+`/integrations?view=keys&service=whatsapp`. The API keys view opens the panel of the
+tile that `service` names, at each width. That tile is the one pick of `autoPick`
+in `lib/honest.ts`. So after the member closes it, no panel opens again. With no tile
+of that name, the view selects as before.
+The owner of a number reads "You manage this connection." Fence:
+`components/whatsappTileLink.test.ts` and `lib/honest.test.ts`.
+
 **The console hides what a member cannot do** (task 4624, 2026-11-30). A member
 without `integrations:manage` sees no add, save, test, install or remove
 control in API keys and Plugins. A member without `admin:members:read` sees no

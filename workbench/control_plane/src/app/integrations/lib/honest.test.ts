@@ -30,6 +30,15 @@ describe("autoPick", () => {
     expect(autoPick(apis, { ...base, selected: "a" })).toBeNull();
     expect(autoPick([], base)).toBeNull();
   });
+  it("opens a named tile at each width, over a selection, as the one pick (task 4575)", () => {
+    expect(autoPick(apis, { ...base, named: "a" })).toBe("a");
+    expect(autoPick(apis, { ...base, named: "a", desktop: false, selected: "b" })).toBe("a");
+    expect(autoPick(apis, { ...base, named: "a", loading: true })).toBeNull();
+  });
+  it("treats a name that no tile has as no name", () => {
+    expect(autoPick(apis, { ...base, named: "zzz" })).toBe("b");
+    expect(autoPick(apis, { ...base, named: "zzz", picked: true })).toBeNull();
+  });
 });
 
 describe("headerPairError", () => {

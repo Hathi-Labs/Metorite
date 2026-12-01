@@ -29,12 +29,19 @@ export function keysGate(canRead: boolean, canManage: boolean): KeysGate {
  * The tile that the desktop view opens by itself, once. After the member closes
  * the panel, nothing opens again (the old effect reopened it at once, so the
  * close button looked dead).
+ *
+ * `named` is a tile that the address names and that the view has not opened yet
+ * (task 4575, `?service=whatsapp`). It opens at each width, over any selection.
+ * It is the one pick, so after a close no other tile opens. A name that no tile
+ * has changes nothing.
  */
 export function autoPick(
   apis: readonly { service: string; configured: boolean }[],
-  opts: { picked: boolean; selected: string | null; desktop: boolean; loading: boolean },
+  opts: { picked: boolean; selected: string | null; desktop: boolean; loading: boolean; named?: string | null },
 ): string | null {
-  if (opts.picked || opts.selected || !opts.desktop || opts.loading || apis.length === 0) return null;
+  if (opts.loading || apis.length === 0) return null;
+  if (opts.named && apis.some((a) => a.service === opts.named)) return opts.named;
+  if (opts.picked || opts.selected || !opts.desktop) return null;
   return (apis.find((a) => !a.configured) ?? apis[0]).service;
 }
 

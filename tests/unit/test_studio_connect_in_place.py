@@ -92,8 +92,8 @@ def _user(email: str = OWEN, grants: list[str] | None = None) -> UserContext:
 @pytest.mark.parametrize("provider,href", [
     ("zoho", "/crm"),
     ("mailbox", "/email"),
-    # D241.18 (QW-4): no link goes into the WhatsApp app.
-    ("whatsapp", "/integrations?view=keys"),
+    # D241.18 (QW-4): no link goes into the WhatsApp app. The link names the tile.
+    ("whatsapp", "/integrations?view=keys&service=whatsapp"),
     ("google_calendar", "/calendar?settings=1"),
     ("outlook_calendar", "/calendar?settings=1"),
     ("google_drive", "/knowledge/sources"),

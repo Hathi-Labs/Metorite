@@ -194,10 +194,16 @@ export function openAppLabel(app: OwningApp): string {
   return app === "whatsapp" ? "Disconnect in API keys" : `Open in ${APP_LABEL[app]}`;
 }
 
-/** Who manages a member connection. A WhatsApp number names no app (D241.18). */
-export function managesLine(row: Pick<Connection, "owner" | "owning_app">): string {
+/**
+ * Who manages a member connection. A WhatsApp number names no app (D241.18).
+ * The owner of a number, `viewer`, reads "You" and not the own address.
+ */
+export function managesLine(row: Pick<Connection, "owner" | "owning_app">, viewer = ""): string {
   const who = row.owner || "The owner";
-  if (row.owning_app === "whatsapp") return `${who} manages this connection.`;
+  if (row.owning_app === "whatsapp") {
+    const mine = Boolean(viewer) && row.owner?.toLowerCase() === viewer.toLowerCase();
+    return mine ? "You manage this connection." : `${who} manages this connection.`;
+  }
   return `${who} manages this connection in ${APP_LABEL[row.owning_app]}.`;
 }
 
@@ -247,7 +253,7 @@ export function reconnectHref(row: Connection): string | null {
   return row.setup_href;
 }
 
-export function panelPlan(row: Connection, canManage: boolean): PanelPlan {
+export function panelPlan(row: Connection, canManage: boolean, viewer = ""): PanelPlan {
   const connect = mcpConnect(row, canManage);
   const switches = row.kind === "mcp" && mcpName(row) !== null ? (canManage ? "edit" : "view") : null;
   // MCP-C2 review (P2): the gateway refuses the key on an OAuth row, so the
@@ -266,7 +272,7 @@ export function panelPlan(row: Connection, canManage: boolean): PanelPlan {
     alwaysConfirm: switches,
     readOnlyKey: oauth ? "view" : switches,
     readOnlyKeyNote: oauth ? READ_ONLY_KEY_OAUTH_NOTE : null,
-    memberNote: row.scope === "member" ? managesLine(row) : null,
+    memberNote: row.scope === "member" ? managesLine(row, viewer) : null,
     connect,
     actsAs: actsAsLine(row),
   };
@@ -895,10 +901,11 @@ export function refusalText(body: unknown, status: number): string {
 export function disconnectFailure(
   err: { code?: string; setupHref?: string; message?: string } | null,
   row: Pick<Connection, "owner" | "owning_app" | "setup_href">,
+  viewer = "",
 ): { title: string; href: string | null } {
   if (err?.code === "member_connection") {
     return {
-      title: managesLine(row),
+      title: managesLine(row, viewer),
       href: err.setupHref || row.setup_href,
     };
   }
