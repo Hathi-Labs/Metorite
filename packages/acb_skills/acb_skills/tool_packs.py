@@ -2611,20 +2611,14 @@ def seamless_on(org: object) -> bool:
     *org*, an org that the list does not name and a fault in the settings
     read each give False. The caller passes the bound tenant of the run,
     never a value from request input (R5). Any value other than empty on a
-    box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
+    box is OWNER-ONLY (``work_plan.md`` §6 D4). STL-7: it calls
+    ``acb_common.seamless_tools_flag.seamless_tools_on``, THE one parse of the
+    list, which ``skill_projects.writes.card_note`` calls too. Fence:
     ``tests/unit/test_seamless_tools.py``.
     """
-    org_id = str(org or "").strip().lower()
-    if not org_id:
-        return False
-    try:
-        from acb_common import get_settings
+    from acb_common.seamless_tools_flag import seamless_tools_on
 
-        orgs = _entries(getattr(get_settings(), "seamless_tools_orgs", ""))
-    except Exception:  # never widen the tools after a fault
-        _log.warning("tool_packs.seamless_flag_read_failed")
-        return False
-    return ALL in orgs or org_id in orgs
+    return seamless_tools_on(org)
 
 
 # ── G2: the read packs of a WhatsApp turn (chat_reach.md, task 3494) ────────

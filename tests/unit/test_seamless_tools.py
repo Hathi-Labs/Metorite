@@ -692,6 +692,42 @@ def test_quiet_rows_keep_the_watchdog_count(stream_run) -> None:
         assert (_FIND_ID in {f.get("toolCallId") for f in _rows(frames)}) is not on
 
 
+def test_one_reader_for_the_flag(seamless, monkeypatch) -> None:
+    """STL-7 review P2. ``acb_common.seamless_tools_flag.seamless_tools_on`` is
+    THE one parse of ``SEAMLESS_TOOLS_ORGS``. ``tool_packs.seamless_on`` and
+    ``skill_projects.writes.card_note`` both follow it for a listed org, an
+    unlisted org, ``*`` and an empty value. Mutation: give ``card_note`` or
+    ``seamless_on`` its own parse again -> red."""
+    from acb_common import seamless_tools_flag as stf
+
+    pytest.importorskip("skill_projects", reason="skill-projects not installed")
+    from skill_projects import writes as W
+
+    settings = get_settings()
+    other = "0a0a0a0a-0000-4000-8000-0000000000ff"
+    cases = [(ORG, ORG, True), (ORG, other, False), (f" x, {ORG.upper()} ", ORG, True),
+             ("*", other, True), ("", ORG, False), ("*", "", False)]
+    for raw, org, want in cases:
+        monkeypatch.setattr(settings, "seamless_tools_orgs", raw, raising=False)
+        monkeypatch.setattr("acb_common.db.current_tenant", lambda o=org: o)
+        assert stf.seamless_tools_on(org) is want, (raw, org)
+        assert tp.seamless_on(org) is want, (raw, org)
+        assert (W.card_note() == W.CARD_NOTE_PLAIN) is want, (raw, org)
+    # Each caller reaches the one reader: a stub of it moves both.
+    calls: list[object] = []
+
+    def stub(org: object) -> bool:
+        calls.append(org)
+        return True
+
+    monkeypatch.setattr(stf, "seamless_tools_on", stub)
+    monkeypatch.setattr(settings, "seamless_tools_orgs", "", raising=False)
+    monkeypatch.setattr("acb_common.db.current_tenant", lambda: ORG)
+    assert tp.seamless_on(ORG) is True
+    assert W.card_note() == W.CARD_NOTE_PLAIN
+    assert calls == [ORG, ORG], calls
+
+
 # ── 6. The flag ─────────────────────────────────────────────────────────────
 
 
