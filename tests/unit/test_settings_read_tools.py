@@ -17,6 +17,8 @@ What is locked, each with its mutation (R7):
 4. The tool sends only GET requests, shows no card, and takes no org or
    caller argument (R5). With no member, or in a shared room, it sends nothing.
 5. A held chat keeps the read. The parity table names the tool for both rows.
+6. No list loses a row in silence: ``offset`` and ``limit`` page each list
+   through ``acb_common.paging.paged``, and ``pages`` names each list with more.
 
 Run: ``uv run pytest tests/unit/test_settings_read_tools.py -q``.
 """
@@ -302,7 +304,7 @@ async def test_no_member_and_a_shared_room_send_nothing(monkeypatch, user) -> No
 def test_the_tool_takes_no_organization_or_caller_argument() -> None:
     """R5. Mutation: add ``organization_id`` or ``user_email`` -> red."""
     params = set(inspect.signature(inspect.unwrap(st.read_my_settings)).parameters)
-    assert params == {"part"}
+    assert params == {"part", "offset", "limit"}
 
 
 # ── 5. The held chat, the pack and the parity table ─────────────────────────
@@ -342,3 +344,36 @@ def test_the_parity_table_names_the_tool_for_both_rows() -> None:
     for row in ("GET /api/auth/me/appearance", "GET /api/auth/me/zone",
                 "GET /api/auth/me/shell"):
         assert cp.DEBT[row] == "P-8"
+
+
+# ── 6. Paging ───────────────────────────────────────────────────────────────
+
+
+async def test_a_long_list_pages_and_names_the_rest(gw) -> None:
+    """Mutation: cut a list with a head slice and no line, or drop ``pages`` -> red."""
+    gw.me = {**_me(), "features": [f"app{i}" for i in range(130)]}
+    first = await st.read_my_settings("access")
+    assert first["features"] == [f"app{i}" for i in range(100)]
+    assert first["pages"] == {
+        "features": "Showing 1-100 of 130. Call again with offset=100 for the rest."}
+    rest = await st.read_my_settings("access", offset=100)
+    assert rest["features"] == [f"app{i}" for i in range(100, 130)]
+    assert rest["pages"]["features"] == "Showing 101-130 of 130. This is the last page."
+    # The short lists are past their end on that page, and each says so.
+    assert rest["roles"] == [] and "start below offset=1" in rest["pages"]["roles"]
+
+
+async def test_a_page_that_holds_everything_has_no_page_line(gw) -> None:
+    assert "pages" not in await st.read_my_settings("access")
+    assert "pages" not in await st.read_my_settings("models")
+
+
+async def test_the_models_of_a_provider_page_too(gw) -> None:
+    """Mutation: cut the model list of a provider with a head slice -> red."""
+    gw.llm["providers"][0]["models"] = [f"openai/m{i}" for i in range(12)]
+    out = await st.read_my_settings("models", limit=5)
+    openai = next(p for p in out["providers"] if p["id"] == "openai")
+    assert openai["models"] == [f"openai/m{i}" for i in range(5)]
+    assert out["pages"] == {
+        "models of openai": "Showing 1-5 of 12. Call again with offset=5 for the rest."}
+    _no_secret(out)
