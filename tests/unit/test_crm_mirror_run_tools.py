@@ -84,6 +84,22 @@ async def test_a_mirror_run_lacks_the_record_writes(monkeypatch) -> None:
     assert calls[0]["headers"]["X-User-Email"] == "rep@fracktal.in"
 
 
+#: P-3h (task 3958): the tools of the Zoho connection and the sync. Their
+#: routes serve Mirror mode only, so a Mirror run keeps all five.
+_SYNC_TOOLS = {"crm_zoho_connection", "crm_sync_status", "crm_sync_health",
+               "crm_sync_now", "crm_set_module_sync"}
+
+
+async def test_a_mirror_run_keeps_the_five_sync_tools(monkeypatch) -> None:
+    """Mutation: add a sync tool to ``MIRROR_RECORD_WRITES`` -> red."""
+    _gateway(monkeypatch, {"mode": "mirror"})
+    agents = _M.build_agents()
+    assert _names(agents) >= _SYNC_TOOLS, "non-vacuity: the agent holds the five"
+    await ti._drop_mirror_record_writes(agents)
+    assert _names(agents) >= _SYNC_TOOLS
+    assert not _SYNC_TOOLS & ti.MIRROR_RECORD_WRITES
+
+
 async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
     _gateway(monkeypatch, {"mode": "native"})
     # CRM-M3a: an org on CRM_PIPELINES_ORGS keeps crm_create_pipeline too.

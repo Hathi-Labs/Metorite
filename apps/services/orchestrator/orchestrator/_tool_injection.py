@@ -6690,9 +6690,12 @@ def _offer_pack_loader(
     if candidates is not None:
         providers.append(tool_packs.FindToolsProvider(_make_finder(applied, candidates)))
     if index:
+        # STL-5: one call loads a set of packs with seamless tools on. The org
+        # is the bound tenant of the record (R5), never a request field.
         loader = tool_packs.LoadSkillTools(
             offered=offered, run_key=applied.run_key, record=applied.record,
             build=_build_pack_for_load, index=index,
+            multi=tool_packs.seamless_on(getattr(applied.record, "org", "")),
         )
         providers.append(tool_packs.LoadSkillToolsProvider(loader))
     agents[0] = agent_with_providers(agent, providers)

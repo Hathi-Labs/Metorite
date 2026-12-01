@@ -127,6 +127,9 @@ OFF_CRM = frozenset({
     # contact is a DELETE, and no owner decision keeps the other two.
     "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
     "crm_remove_deal_contact",
+    # P-3h (task 3958): Sync now spends the Zoho API credits of the org, and no
+    # owner decision keeps the hold of a module.
+    "crm_sync_now", "crm_set_module_sync",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but
