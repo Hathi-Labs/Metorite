@@ -12,7 +12,9 @@
 #   3. It writes ~/.config/metorite/box.env (mode 0600, umask 077, temp file
 #      and mv -T) with the one line METORITE_BOX_TOKEN=<token>.
 #   4. It installs the header helper scripts/metorite_box_headers.sh as
-#      ~/.local/bin/metorite-box-headers (mode 0700), outside the checkout.
+#      ~/.local/bin/mcp-box-headers (mode 0700), outside the checkout. For the
+#      name `metorite`, it also writes the same bytes under the old name,
+#      metorite-box-headers, which our hooks and the answer watcher run.
 #   5. It writes the user-scope MCP entry `metorite` with `headersHelper` set
 #      to that helper and the path of box.env, and with no `headers`. Claude
 #      Code runs the helper when it connects, so the token never goes into
@@ -34,7 +36,7 @@
 #   --no-verify       do not run `claude mcp get` and `claude mcp list`
 #
 # Exit codes: 0 connected (or written with --no-verify), 2 usage, 3 the token
-# has the wrong shape or is empty, 4 `claude` is not installed, 5 a `metorite`
+# has the wrong shape or is empty, 4 a tool is missing, 5 a `metorite`
 # entry exists and --replace is not set, 6 a write failed, 7 the effective
 # `metorite` entry is not the user entry with the header helper, or it is not
 # connected.
@@ -51,18 +53,42 @@
 # `claude mcp list` goes through a mask for `mbt_` tokens before it reaches
 # the terminal.
 #
+# The app serves this script too, as /connect-box.sh (BOX-ON-0, task 4779).
+# The build makes it from this file and the header helper
+# (workbench/control_plane/src/lib/connectBoxBuild.mjs). It fills the build
+# slots below, puts the helper inline, drops each comment line, and puts the
+# body in one function. So a fresh box needs no checkout, and this file is the
+# one source. ⚠️ A line that starts with `#` must stay a comment: never start a
+# line of a here document or of a string with `#`.
+#
 # Runbook: docs/box_connect.md.
-# Fence: tests/unit/test_box_token_secret_rules.py and
-# tests/unit/test_box_token_claude_client.py.
+# Fence: tests/unit/test_box_token_secret_rules.py,
+# tests/unit/test_box_token_claude_client.py and
+# tests/unit/test_box_connect_served.py.
 { set +x; } 2>/dev/null
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-# No child gets a token through the environment, not even the caller's.
-unset -v METORITE_BOX_TOKEN
 
-NAME="metorite"
-URL="https://mcp.metorite.com/mcp"
+# ── The build slots. /connect-box.sh fills them for the brand of its build. ──
+# Each one is assigned here, so a variable of the caller changes nothing.
+# 1 in /connect-box.sh: the helper is inline, and the token comes from /dev/tty.
+BOX_INLINE=0
+# The helper file next to this script in a checkout.
+BOX_HELPER_FILE='metorite_box_headers.sh'
+# The name of the MCP entry, and the folder of box.env under ~/.config.
+BOX_NAME='metorite'
+BOX_MCP_URL='https://mcp.metorite.com/mcp'
+# The name of the one line of box.env.
+BOX_TOKEN_VAR='METORITE_BOX_TOKEN'
+# A second name for the installed helper, or '' for none.
+BOX_LEGACY_HELPER='metorite-box-headers'
+
+# No child gets a token through the environment, not even the caller's.
+unset -v "$BOX_TOKEN_VAR"
+
+NAME="$BOX_NAME"
+URL="$BOX_MCP_URL"
 PROJECT=""
 REPLACE=0
 VERIFY=1
@@ -70,12 +96,19 @@ VERIFY=1
 PRINTABLE_RE='^[!-~]+$'
 box_token=""
 tmp_env=""
+helper_tmp=""
+# The one command that closes the project route in a user settings file. The
+# script prints it with the file and the entry name, and never runs it.
+CLOSE_ROUTE_CMD='python3 -I -c '\''import json,os,sys; p,n=sys.argv[1:3]; d=json.load(open(p)) if os.path.exists(p) else {}; d["enabledMcpjsonServers"]=[x for x in d.get("enabledMcpjsonServers",[]) if x!=n]; d["disabledMcpjsonServers"]=sorted(set(d.get("disabledMcpjsonServers",[]))|{n}); text=json.dumps(d,indent=2); open(p,"w").write(text+"\n")'\'''
 
 # shellcheck disable=SC2317  # the EXIT trap calls it.
 cleanup() {
-  unset -v box_token METORITE_BOX_TOKEN
+  unset -v box_token "$BOX_TOKEN_VAR"
   if [ -n "$tmp_env" ] && [ -e "$tmp_env" ]; then
     rm -f -- "$tmp_env"
+  fi
+  if [ -n "$helper_tmp" ] && [ -e "$helper_tmp" ]; then
+    rm -f -- "$helper_tmp"
   fi
 }
 trap cleanup EXIT
@@ -86,8 +119,20 @@ say() { printf 'box-connect: %s\n' "$*"; }
 die() { printf 'box-connect: ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
 mask() { sed -E 's/mbt_[A-Za-z0-9_-]{43}/mbt_[redacted]/g'; }
 
+# A here document, so the help needs no file to read (/connect-box.sh).
 usage() {
-  sed -n '/^#   box_connect.sh \[/,/^#   --no-verify/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  cat <<'USAGE'
+Options: [--url URL] [--project DIR] [--home DIR] [--config-dir DIR] [--replace] [--no-verify]
+
+  --url URL         the MCP address
+  --project DIR     the folder where the agent lanes start claude
+  --home DIR        use DIR as HOME
+  --config-dir DIR  use DIR as CLAUDE_CONFIG_DIR
+  --replace         replace the old entry of this box
+  --no-verify       do not run 'claude mcp get' and 'claude mcp list'
+
+The token is never an argument. The script asks for it at a hidden prompt.
+USAGE
 }
 
 while [ $# -gt 0 ]; do
@@ -103,10 +148,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# The header helper opens box.env with {fd}, which bash 4.1 added, and this
+# script limits claude with timeout. A stock macOS has neither.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; } \
+  || ! command -v timeout >/dev/null 2>&1; then
+  die "this box needs bash 4.1 or later and GNU coreutils. On macOS, run 'brew install bash coreutils' and put both first on the PATH." 4
+fi
+
 # The token shape has one definition, in the header helper (TOKEN_RE).
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-helper_src="$script_dir/metorite_box_headers.sh"
-[ -f "$helper_src" ] || die "$helper_src is missing. Run the script from a full checkout." 4
+if [ "$BOX_INLINE" = 1 ]; then
+  helper_tmp="$(mktemp "${TMPDIR:-/tmp}/box-headers.XXXXXX")" || die "could not make a temp file." 6
+  box_helper_source >"$helper_tmp" || die "could not write the header helper." 6
+  helper_src="$helper_tmp"
+else
+  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  helper_src="$script_dir/$BOX_HELPER_FILE"
+  [ -f "$helper_src" ] || die "$helper_src is missing. Run the script from a full checkout." 4
+fi
 TOKEN_RE=""
 REFUSED_BEARER=""
 # shellcheck source=/dev/null  # it only sets TOKEN_RE and REFUSED_BEARER, then returns.
@@ -121,14 +179,21 @@ if ! [[ "$URL" =~ ^https://.+$ || "$URL" =~ ^http://(127\.0\.0\.1|localhost)(:[0
   die "--url must be https://, or http:// to 127.0.0.1 or localhost." 2
 fi
 
-command -v claude >/dev/null 2>&1 || die "claude is not on the PATH. Install Claude Code first." 4
-command -v python3 >/dev/null 2>&1 || die "python3 is not on the PATH. The script reads the Claude config with it." 4
+# The installer puts claude in ~/.local/bin. A shell that was open before the
+# install does not have that folder on its PATH.
+claude_off_path=0
+if ! command -v claude >/dev/null 2>&1 && [ -x "$HOME/.local/bin/claude" ]; then
+  PATH="$HOME/.local/bin:$PATH"
+  claude_off_path=1
+fi
+command -v claude >/dev/null 2>&1 || die "claude is not on the PATH. Install Claude Code first: curl -fsSL https://claude.ai/install.sh | bash" 4
+command -v python3 >/dev/null 2>&1 || die "python3 is not on the PATH. The script reads the Claude config with it. Install python3 with the package manager of this box." 4
 
 # The helper and the token file live under HOME. Claude Code runs the
 # headersHelper string in a shell, so both paths must need no quoting.
 helper_dir="$HOME/.local/bin"
-helper_path="$helper_dir/metorite-box-headers"
-env_dir="$HOME/.config/metorite"
+helper_path="$helper_dir/mcp-box-headers"
+env_dir="$HOME/.config/$BOX_NAME"
 env_file="$env_dir/box.env"
 if ! [[ "$HOME" =~ ^/[A-Za-z0-9_./-]*$ ]] || [[ "$HOME" == *..* ]]; then
   die "HOME must be an absolute path of letters, digits, '_', '.', '-' and '/' only. The header helper command cannot hold it safely." 2
@@ -165,7 +230,14 @@ if [ -n "$PROJECT" ]; then
 fi
 
 # ── 1. Read the token. Never from argv. ─────────────────────────────────────
-if [ -t 0 ]; then
+if [ "$BOX_INLINE" = 1 ]; then
+  # The served command reads the terminal only, so no pipe can give a token.
+  { : </dev/tty; } 2>/dev/null \
+    || die "there is no terminal to read the token from. Sign in to the box in a terminal, then run the command again." 2
+  printf 'Paste the box token (it does not show): ' >&2
+  IFS= read -rs box_token </dev/tty || true
+  printf '\n' >&2
+elif [ -t 0 ]; then
   printf 'Paste the box token (it does not show): ' >&2
   IFS= read -rs box_token || true
   printf '\n' >&2
@@ -188,9 +260,9 @@ claude_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
 # "<scope> <type> <url> <header kind>", where the scope is user or local.
 # It never prints a header value: an old entry can hold a literal token. It
 # masks a token in the address and drops each character that is not printable.
-existing="$(python3 -I - "$claude_json" "$NAME" "$helper_cmd" "$verify_dir" "$verify_dir_physical" <<'PY'
+existing="$(python3 -I - "$claude_json" "$NAME" "$helper_cmd" "$BOX_TOKEN_VAR" "$verify_dir" "$verify_dir_physical" <<'PY'
 import json, re, sys
-path, name, helper_cmd, dirs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+path, name, helper_cmd, token_var, dirs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
 try:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -205,7 +277,7 @@ def describe(scope, entry):
     headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
     auth = str(headers.get("Authorization") or "")
     helper = entry.get("headersHelper")
-    if auth == "Bearer ${METORITE_BOX_TOKEN}":
+    if auth == "Bearer ${" + token_var + "}":
         kind = "box-token-env-header"
     elif auth:
         kind = "another-authorization-header(value-not-shown)"
@@ -265,7 +337,7 @@ chmod 700 -- "$env_dir" || die "could not set the mode of $env_dir." 6
 tmp_env="$(mktemp "$env_dir/.box.env.XXXXXX")" || die "could not make a temp file in $env_dir." 6
 chmod 600 -- "$tmp_env" || die "could not set the mode of the temp file." 6
 # printf is a builtin, so the token makes no argv.
-if ! printf 'METORITE_BOX_TOKEN=%s\n' "$box_token" >"$tmp_env"; then
+if ! printf '%s=%s\n' "$BOX_TOKEN_VAR" "$box_token" >"$tmp_env"; then
   die "could not write the temp file." 6
 fi
 # -T: when box.env is a folder, mv fails. It never moves the file into it.
@@ -278,13 +350,21 @@ say "wrote $env_file (mode 0600)."
 # A worktree removal must not break the lanes, so the entry never names a
 # path inside a checkout.
 mkdir -p -- "$helper_dir" || die "could not make $helper_dir." 6
-tmp_env="$(mktemp "$helper_dir/.metorite-box-headers.XXXXXX")" || die "could not make a temp file in $helper_dir." 6
-cat -- "$helper_src" >"$tmp_env" || die "could not copy the header helper." 6
-chmod 700 -- "$tmp_env" || die "could not set the mode of the header helper." 6
-mv -fT -- "$tmp_env" "$helper_path" 2>/dev/null \
-  || die "could not move the header helper to $helper_path. Is it a folder?" 6
-tmp_env=""
+install_helper() {  # $1: the path
+  tmp_env="$(mktemp "$helper_dir/.box-headers.XXXXXX")" || die "could not make a temp file in $helper_dir." 6
+  cat -- "$helper_src" >"$tmp_env" || die "could not copy the header helper." 6
+  chmod 700 -- "$tmp_env" || die "could not set the mode of the header helper." 6
+  mv -fT -- "$tmp_env" "$1" 2>/dev/null \
+    || die "could not move the header helper to $1. Is it a folder?" 6
+  tmp_env=""
+}
+install_helper "$helper_path"
 say "installed the header helper $helper_path (mode 0700)."
+if [ -n "$BOX_LEGACY_HELPER" ]; then
+  # The same bytes under the old name. An old entry, the session hook and the
+  # answer watcher of our own boxes run that path.
+  install_helper "$helper_dir/$BOX_LEGACY_HELPER"
+fi
 
 # ── 5. Write the MCP entry, with the header helper and no header. ───────────
 restore_hint() {
@@ -319,14 +399,17 @@ fi
 # 6a. Which entry wins in that folder? `claude mcp get` names its scope.
 say "running 'claude mcp get $NAME' in $verify_dir (up to 60 s)..."
 get_rc=0
-get_out="$(cd -- "$verify_dir" && env -u METORITE_BOX_TOKEN timeout 60 claude mcp get "$NAME" 2>&1 | mask)" || get_rc=$?
+get_out="$(cd -- "$verify_dir" && env -u "$BOX_TOKEN_VAR" timeout 60 claude mcp get "$NAME" 2>&1 | mask)" || get_rc=$?
 scope_line="$(printf '%s\n' "$get_out" | grep -m 1 -E '^[[:space:]]*Scope:' || true)"
 scope_line="${scope_line#"${scope_line%%[![:space:]]*}"}"
 case "$scope_line" in
   *"User config"*) ;;
   *"Project config"*)
     say "$scope_line"
-    die "in $verify_dir the project entry '$NAME' of .mcp.json wins over the user entry. It has no header, so Claude Code sends no box token and starts OAuth. The token does nothing here. An owner must close the project route. Move '$NAME' from enabledMcpjsonServers to disabledMcpjsonServers in the settings of the user (${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json, or the settings file that enables it). Then run this script again." 7
+    say "this one command makes the move below in your user settings. The script does not run it:"
+    # printf %q quotes each word for the shell that the member pastes into.
+    printf '  %s %q %q\n' "$CLOSE_ROUTE_CMD" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "$NAME"
+    die "in $verify_dir the project entry '$NAME' of .mcp.json wins over the user entry. It has no header, so Claude Code sends no box token and starts OAuth. The token does nothing here. An owner must close the project route. Move '$NAME' from enabledMcpjsonServers to disabledMcpjsonServers in the settings of the user (${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json, or the settings file that enables it). Then run this script again with --replace." 7
     ;;
   *"Local config"*)
     say "$scope_line"
@@ -374,11 +457,16 @@ say "in $verify_dir the effective '$NAME' entry is the user entry with the heade
 # 6b. Does it connect?
 say "running 'claude mcp list' in $verify_dir (up to 60 s)..."
 list_rc=0
-list_out="$(cd -- "$verify_dir" && env -u METORITE_BOX_TOKEN timeout 60 claude mcp list 2>&1 | mask)" || list_rc=$?
+list_out="$(cd -- "$verify_dir" && env -u "$BOX_TOKEN_VAR" timeout 60 claude mcp list 2>&1 | mask)" || list_rc=$?
 printf '%s\n' "$list_out"
 line="$(printf '%s\n' "$list_out" | grep -E "^${NAME}:" | head -n 1 || true)"
 if [ "$list_rc" -eq 0 ] && [[ "$line" == *Connected* ]] && [[ "$line" != *Failed* ]]; then
   say "'$NAME' is connected."
+  if [ "$claude_off_path" = 1 ]; then
+    say "to run claude in a new shell, put ~/.local/bin on your PATH."
+  fi
+  # The last line. Step 5 of the Connect a box dialog reads it.
+  say "Connected. The Agents map shows this box under its name when its first agent starts work."
   exit 0
 fi
 if [[ "$line" == *"OAuth fallback is disabled"* || "$line" == *"rejected the configured Authorization header"* ]]; then

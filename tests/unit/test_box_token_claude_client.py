@@ -285,7 +285,7 @@ def _run_script(home: Path, token: str, *args: str) -> subprocess.CompletedProce
 
 def test_box_connect_script_end_to_end_with_the_real_client(home: Path) -> None:
     good = _sample_token()
-    helper = home / ".local" / "bin" / "metorite-box-headers"
+    helper = home / ".local" / "bin" / "mcp-box-headers"
     env_file = home / ".config" / "metorite" / "box.env"
     with _Server(good) as server:
         run = _run_script(home, good, "--url", server.url)
