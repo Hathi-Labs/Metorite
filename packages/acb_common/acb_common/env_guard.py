@@ -594,6 +594,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # member's machine, never on a box. The match upper-cases a name, so the
     # reporter's SystemDrive is listed as SYSTEMDRIVE.
     "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
+    # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
+    # from the profile folder.
+    "USERPROFILE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
