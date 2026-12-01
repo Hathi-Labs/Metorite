@@ -42,7 +42,9 @@ WRITE_TOOLS = frozenset({
     "report_job", "set_run_plan",
 })
 HEARTBEAT_TOOLS = frozenset({"post_agent_activity", "add_comment"})
-DISPOSITION_STATUS = re.compile(r"review|done", re.I)
+# Copies REVIEW_WORD in gateway analytics_waiting.py: a review lane has a word that
+# starts with "review". A done lane is named "done" and nothing else.
+DISPOSITION_STATUS = re.compile(r"\breview|^\s*done\s*$", re.I)
 BRANCH_ID = re.compile(r"mt-[0-9a-f]{8}")
 MAX_GAP_SECONDS = 60
 MAX_SLEEP_SECONDS = 30
