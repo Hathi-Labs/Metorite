@@ -32,6 +32,8 @@
 
 **EA-19h is BUILT 2026-11-26 and not merged (branch `devx-org-switch`, Metorite task 4034).** An org switch is the one act that ends the sign-in of a machine (§10.9, "The org switch").
 
+**BOX-ON-0 is BUILT 2026-12-01 and not merged (branch `box-on-mt-4a25143a`, Metorite task 4779).** One command connects a fresh box: `bash <(curl -fsSL https://app.metorite.com/connect-box.sh)`. The **Connect a box** dialog shows five steps. The routes of the box token stay behind `agent_box_tokens_enabled`, and the script route has no flag, because its text holds no secret. BOX-ON-1 holds the live "Connected" state of the dialog, the install offer for Claude Code and the line "Connected as <member> on <box name>". It is not built (§10.9, "The served connect script").
+
 **D-EA-12 and D-EA-13 are DECIDED 2026-11-04 (owner, Metorite task 1585).** A connection gains a left-out list, so the member can untick a subproject of a ticked parent. The member can change an agent's grant after the connect, up to the scopes that the agent asked for (§10.8). **EA-17a is MERGED 2026-11-05 (PR 1707, `9c18983a1`), dark (migration 344, Metorite task 1586).** **EA-17b is MERGED 2026-11-06 (`0dbb760d6`, Metorite task 1587).** The EA-17c audit (2026-11-06) split EA-17c into three slices. They are EA-17c-1, the route (task 1813), EA-17c-2, the view (task 1814), and EA-17c-3, the token mint (task 1815). **EA-17c-1 is MERGED 2026-11-06 (`21955b350`, Metorite task 1813). It ships dark behind `agent_change_access_orgs`.** **EA-17c-3 is BUILT 2026-11-11 and not merged (branch `mt-326c1ec5-ea17c3-mint-requested`, Metorite task 1815).** `approve` mints the token at the requested scopes, and every reader of the token scope takes the intersection with the grant (§10.8). EA-17c-2 is BUILT 2026-11-11 and not merged (branch `mt-b2464a98-ea17c2-change-access`, Metorite task 1814).
 
 **D-EA-14 and slices EA-18a to EA-18c (section 12.8, "Questions for me") are DECIDED 2026-11-06 (owner, in Metorite, task 1788).** One list of the agent questions that wait on a person, in Projects, My Day and Approvals. The task creator and a reader with the role owner, admin or manager may answer. **EA-18a is BUILT 2026-11-06 and not merged (branch `mt-181a56e0-questions-for-me`, Metorite task 1806). It ships dark:** `AGENT_QUESTIONS_ORGS` is empty by default, so each rule stays as it was until the owner flips the flag. **EA-18b is BUILT 2026-11-11 and not merged (branch `mt-553aa348-questions-section`, Metorite task 1807). It ships dark behind the same flag. EA-18c is BUILT 2026-11-11 and not merged (branch `mt-537a693d-question-doors`, Metorite task 1808). It ships dark behind the same flag, and the My Day card also needs `MY_DAY_PROVIDERS` to list `agent_questions`.**
@@ -1792,7 +1794,7 @@ So a box that sets `headers.Authorization` never starts OAuth, and a revoked tok
 
 So `scripts/box_connect.sh` now writes the user entry with `headersHelper` and with no `headers`. Claude Code runs the helper when it connects, when it connects again, and after a 401 or 403. The helper prints `{"Authorization":"Bearer <token>"}`. These facts bind:
 
-- The helper is `scripts/metorite_box_headers.sh`. The script installs a copy as `~/.local/bin/metorite-box-headers`, mode 0700, outside every checkout. A worktree removal does not break the lanes.
+- The helper is `scripts/metorite_box_headers.sh`. The script installs a copy as `~/.local/bin/mcp-box-headers`, mode 0700, outside every checkout. A worktree removal does not break the lanes. For the name `metorite` it also writes the same bytes under the old name `metorite-box-headers` (BOX-ON-0, task 4779). The helper reads the line `<BRAND>_BOX_TOKEN`, because one installed name serves each brand.
 - The entry holds the absolute path of the helper and the absolute path of `box.env`. No environment variable moves the path, because a project settings file can set one and point the lanes at a token of another member.
 - The helper refuses a file that does not exist, a symlink, a file that is not regular, a file with a second hard link, a mode other than 0600, or another owner. It also refuses a token of the wrong shape. It opens the file once, and checks and reads that open descriptor. A refusal prints one line on stderr and never the token.
 - **A refusal keeps an `Authorization` header** (review of 2026-11-26). The helper prints the bearer `box-token-helper-refused` and exits 0. Claude Code 2.1.332 ignores the stdout of a helper that exits nonzero. With no `Authorization` header, it ran OAuth discovery and `POST /register` against the test server. With the sentinel, the server answers 401, and the client starts no OAuth. The old `${METORITE_BOX_TOKEN}` entry failed closed the same way.
@@ -1802,6 +1804,19 @@ So `scripts/box_connect.sh` now writes the user entry with `headersHelper` and w
 - The session-start hook `session-handoff.mjs` runs the helper when `METORITE_BOX_TOKEN` is not set. It reads the refusal bearer as no credential.
 
 Fence: `tests/unit/test_box_token_claude_client.py` proves the bearer with the real client and with no token in the environment. `tests/unit/test_box_token_secret_rules.py` holds the helper cases.
+
+#### The served connect script (2026-12-01, Metorite task 4779, BOX-ON-0)
+
+The owner asked how a headless box gets the script at all. The app now serves it, from its own host, at `/connect-box.sh`. These facts bind:
+
+- **One source.** `workbench/control_plane/src/lib/connectBoxBuild.mjs` makes the served text from `scripts/box_connect.sh` and the header helper. It fills the build slots of the two files, drops each comment line, puts the helper inline and puts the body in one function. It adds no command. So each secret rule of the repo script holds in the served one.
+- **Public and static.** `proxy.ts` opens the exact path `/connect-box.sh` and no other. The route is `force-static` and takes no request. The host and the product name come from the build brand.
+- **The terminal.** The served script reads the token from `/dev/tty` only. A pipe gives it no token. The last line calls the function in braces, so a cut download runs nothing.
+- **The command holds no name and no token.** The server records the box name as the machine of each run (`agent_coordination.md` §3.12.3, rule 5 of §3.12.7), so the box sends no name.
+- **The brand.** The brand table has no MCP host. The app knows one MCP address, and it is Metorite's. So only the default brand has a connect script. Another brand gets 404 at the path, and its dialog shows no command. With an MCP host, its script uses the brand key as the MCP entry name, as the folder under `~/.config/` and in `<KEY>_BOX_TOKEN`. A customer of another brand never reads our name. Our own boxes keep the entry name `metorite`.
+- **macOS is not tested.** The script needs bash 4.1, GNU `mv` and `timeout`, and it says so.
+
+Fences: `tests/unit/test_box_connect_served.py` builds the served text with node and runs the one command on a terminal. `connectBoxScripts.test.ts` and `proxy.test.ts` fence the route, the build and the open path. `BoxConnect.test.tsx` fences the five steps and a build of another brand.
 
 #### The org switch (2026-11-26, Metorite task 4034, EA-19h)
 
