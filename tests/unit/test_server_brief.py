@@ -105,3 +105,22 @@ def test_the_server_s_text_comes_after_the_admin_s_text_and_before_the_tools() -
     long = sb.server_brief("S", "s", "", (), "z" * 700).splitlines()[1]
     assert long == f"  {sb.SERVER_HEADER} " + "z" * 599 + "…"
     assert sb.server_brief("S", "s", "d", ["t"], None) == sb.server_brief("S", "s", "d", ["t"])
+
+
+def test_the_mirror_line_is_pinned_and_names_no_object_host_or_count() -> None:
+    """MIR-4 (``crm_connectors.md`` §7.4 MR15): one fixed Metorite line for the
+    Salesforce copy, in a slot of its own."""
+    line = sb.MIRROR_LINE
+    assert line.splitlines() == [
+        "- Salesforce copy (Metorite mirror)",
+        f"  {sb.METORITE_HEADER} Metorite keeps a read-only copy of the Salesforce records of "
+        "this organization. Call mirror_find_objects with source salesforce to find an object "
+        "and its field keys. Then read its records with mirror_read_records, or count them "
+        "with mirror_count_records. Each answer says how old the copy is.",
+    ]
+    try:
+        sb.set_mirror_attached([("mirror:salesforce", line)])
+        sb.set_attached([])
+        assert sb.attached_block() == "\n".join([sb.BLOCK_HEADER, line, sb.STANDING_RULE])
+    finally:
+        sb.set_mirror_attached([])

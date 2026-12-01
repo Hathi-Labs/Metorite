@@ -492,6 +492,10 @@ secret.
 - MR9: `crm_field_defs` keeps no field length. So the default fields leave
   out every `textarea` field, and not only the long ones.
 - MR17: each call checks the WhatsApp run and the card channel again.
+- MR18: dev_up holds no master key and no model key (`scripts/dev_up.sh`).
+  So the seed cannot seal the row there, and no model answers a chat turn.
+  `test_mirror_chat_r8.test_mr18_the_seed_answers_the_demo_question` proves
+  the data half. The chat half needs a stack with both keys.
 
 | # | Done when | Fence |
 |---|---|---|
