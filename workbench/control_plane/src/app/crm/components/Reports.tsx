@@ -160,7 +160,7 @@ function Forecast({ reports }: { reports: CrmReports }) {
       blurb="Open deals in each stage, with the weighted amount."
       method="Open and ongoing lanes only. Weighted amount is each deal's amount at its own probability, falling back to its stage's default. Won is booked revenue, lost is nothing, and a parked deal is nobody's forecast."
     >
-      <div className="mb-4 grid grid-cols-3 gap-4">
+      <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
         <Figure label="Open deals" value={String(pipeline.count)} />
         <Figure
           label="In the pipeline"
@@ -189,19 +189,19 @@ function Forecast({ reports }: { reports: CrmReports }) {
                 className={`h-2 w-2 shrink-0 rounded-full ${stageAccent(stage.status, mode).dot}`}
                 aria-hidden
               />
-              <span className="w-36 shrink-0 truncate text-xs text-foreground">
+              <span className="w-24 shrink-0 truncate text-xs text-foreground sm:w-36">
                 {stage.status.name}
               </span>
-              <span className="h-2 flex-1 overflow-hidden rounded-full bg-secondary">
+              <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
                 <span
                   className="block h-full rounded-full bg-primary"
                   style={{ width: `${widths[index]}%` }}
                 />
               </span>
-              <span className="w-20 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+              <span className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground sm:w-20">
                 {stage.count} deals
               </span>
-              <span className="w-24 shrink-0 text-right text-xs tabular-nums text-foreground">
+              <span className="w-16 shrink-0 text-right text-xs tabular-nums text-foreground sm:w-24">
                 {compact(stage.weighted, stage.currency)}
               </span>
             </li>
@@ -260,23 +260,23 @@ function Funnel({ reports }: { reports: CrmReports }) {
                     className={`h-2 w-2 shrink-0 rounded-full ${stageAccent(stage.status, mode).dot}`}
                     aria-hidden
                   />
-                  <span className="w-36 shrink-0 truncate text-xs text-foreground">
+                  <span className="w-24 shrink-0 truncate text-xs text-foreground sm:w-36">
                     {stage.status.name}
                   </span>
-                  <span className="h-2 flex-1 overflow-hidden rounded-full bg-secondary">
+                  <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
                     <span
                       className="block h-full rounded-full bg-primary"
                       style={{ width: `${widths[index]}%` }}
                     />
                   </span>
-                  <span className="w-24 shrink-0 text-right text-xs tabular-nums text-foreground">
+                  <span className="w-20 shrink-0 text-right text-xs tabular-nums text-foreground sm:w-24">
                     {stage.entered} entered
                   </span>
-                  <span className="w-24 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                  <span className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground sm:w-24">
                     {percentLabel(stage.conversion_forward)} on
                   </span>
                 </div>
-                <p className="ml-[3.75rem] mt-0.5 text-[11px] text-muted-foreground">
+                <p className="ml-5 mt-0.5 sm:ml-[3.75rem] text-[11px] text-muted-foreground">
                   {/* Median-over-DEPARTURES, with its sample size, because a
                       deal still sitting in a stage contributes nothing to it. */}
                   Median time in stage: {dwellSummary(stage)}

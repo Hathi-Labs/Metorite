@@ -44,6 +44,19 @@ LOOKUPS: dict[str, tuple[str, ...]] = {
     "failure_org_band(text)": ("failure_org_days",),
 }
 
+#: The cross-tenant lookups that a LATER migration adds in the steps of 550,
+#: each with the tables that it reads through a policy of 550. A new one joins
+#: this list, or ``test_definer_lookups.py`` fails. Its file holds
+#: ``SET ROLE acb_definer`` and is found by content, never by number (R1).
+LATER_LOOKUPS: dict[str, tuple[str, ...]] = {
+    # WS-WB WB-1b (task 4634): the verified org numbers of a WhatsApp
+    # Business Account, for an account event of the webhook.
+    "wa_org_accounts_for_waba_id(text)": ("wa_accounts",),
+}
+
+#: Every lookup that ``acb_definer`` owns.
+ALL_LOOKUPS: dict[str, tuple[str, ...]] = {**LOOKUPS, **LATER_LOOKUPS}
+
 #: The tables with a ``<table>_definer_read`` policy.
 POLICY_TABLES: tuple[str, ...] = tuple(sorted({t for ts in LOOKUPS.values() for t in ts}))
 
@@ -64,10 +77,26 @@ def definer_migration() -> Path:
     return hits[0]
 
 
+def later_migrations() -> list[Path]:
+    """The files after 550 that create a lookup of :data:`LATER_LOOKUPS`, in
+    ladder order. Found by content."""
+    names = [sig.split("(", 1)[0] for sig in LATER_LOOKUPS]
+    hits = []
+    for p in sorted(_LADDER.glob("*.sql"), key=lambda q: int(q.name.split("_", 1)[0])
+                    if q.name.split("_", 1)[0].isdigit() else -1):
+        sql = p.read_text(encoding="utf-8")
+        if "SET ROLE acb_definer" in sql and MARKER not in sql and any(
+                f"FUNCTION public.{n}(" in sql for n in names):
+            hits.append(p)
+    return hits
+
+
 def reapply(admin_engine: Any) -> None:
-    """Run migration 550 again on *admin_engine*, as the ladder would after an
-    older file. Each statement is idempotent."""
+    """Run migration 550 again on *admin_engine*, and then each later lookup
+    file, as the ladder would after an older file. Each statement is
+    idempotent."""
     with admin_engine.connect() as c:
         with c.connection.dbapi_connection.cursor() as cur:
-            cur.execute(definer_migration().read_text(encoding="utf-8"))
+            for path in (definer_migration(), *later_migrations()):
+                cur.execute(path.read_text(encoding="utf-8"))
         c.connection.dbapi_connection.commit()

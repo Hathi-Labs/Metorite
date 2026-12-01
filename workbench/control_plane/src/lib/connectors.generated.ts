@@ -57,6 +57,17 @@ export const CONNECTOR_ROWS: readonly Connector[] = [
     "chat_reads": false
   },
   {
+    "id": "api:salesforce",
+    "label": "Salesforce",
+    "signin": "key",
+    "owning_app": "integrations",
+    "unlocks": `Connects the records of your Salesforce org to ${productName()}.`,
+    "built_in_app_shows_data": false,
+    "key_hint": "The My Domain, the consumer key and the consumer secret of your External Client App.",
+    "scope": "org",
+    "chat_reads": false
+  },
+  {
     "id": "google_calendar",
     "label": "Google Calendar",
     "signin": "one_click",

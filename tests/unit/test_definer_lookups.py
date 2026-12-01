@@ -83,6 +83,8 @@ def _name(signature: str) -> str:
 
 
 _NAMES = {_name(s) for s in dl.LOOKUPS}
+#: The 9 of 550 and each later lookup (``dl.LATER_LOOKUPS``).
+_ALL_NAMES = {_name(s) for s in dl.ALL_LOOKUPS}
 
 
 def test_each_cross_tenant_definer_is_one_of_the_nine() -> None:
@@ -96,10 +98,10 @@ def test_each_cross_tenant_definer_is_one_of_the_nine() -> None:
         for name, attrs, body in _functions(path):
             if re.search(r"SECURITY\s+DEFINER", attrs, re.I) and "rolbypassrls" in body:
                 found.add(name)
-    assert found == _NAMES, (
-        f"cross-tenant definer lookups {sorted(found - _NAMES)} are not in 550's "
-        f"list (tests/unit/_definer_lookups.py LOOKUPS); "
-        f"{sorted(_NAMES - found)} no longer exist")
+    assert found == _ALL_NAMES, (
+        f"cross-tenant definer lookups {sorted(found - _ALL_NAMES)} are not in "
+        f"the list (tests/unit/_definer_lookups.py LOOKUPS or LATER_LOOKUPS); "
+        f"{sorted(_ALL_NAMES - found)} no longer exist")
 
 
 def test_the_old_lookup_files_are_frozen() -> None:
@@ -126,7 +128,7 @@ def test_a_later_file_that_replaces_a_lookup_takes_the_steps_of_550() -> None:
     after = [p for p in _ladder()
              if int(_NUMBERED.match(p.name).group(1)) > int(_NUMBERED.match(migration.name).group(1))]
     for path in after:
-        names = {n for n, _, _ in _functions(path)} & _NAMES
+        names = {n for n, _, _ in _functions(path)} & _ALL_NAMES
         if not names:
             continue
         sql = path.read_text(encoding="utf-8")
@@ -137,6 +139,26 @@ def test_a_later_file_that_replaces_a_lookup_takes_the_steps_of_550() -> None:
         for name, _, body in _functions(path):
             if name in names:
                 assert _TERM.search(body), f"{path.name}: {name} lost the policy term of its guard"
+
+
+def test_each_later_lookup_is_made_by_one_file_with_the_steps_of_550() -> None:
+    """A lookup of ``LATER_LOOKUPS`` is created as acb_definer, between the
+    grant and the revoke of CREATE, and EXECUTE never goes to PUBLIC."""
+    files = dl.later_migrations()
+    for sig in dl.LATER_LOOKUPS:
+        name = _name(sig)
+        makers = [p for p in files if name in {n for n, _, _ in _functions(p)}]
+        assert len(makers) == 1, f"{sig}: expected one file, found {makers}"
+        code = re.sub(r"--[^\n]*", "", makers[0].read_text(encoding="utf-8"))
+        grant_create = code.index("GRANT CREATE ON SCHEMA public TO acb_definer")
+        set_role = code.index("SET ROLE acb_definer;")
+        create = code.index(f"FUNCTION public.{name}(", set_role)
+        reset_role = code.index("RESET ROLE;")
+        revoke_create = code.index("REVOKE CREATE ON SCHEMA public FROM acb_definer")
+        assert grant_create < set_role < create < reset_role < revoke_create, sig
+        assert f"REVOKE ALL ON FUNCTION public.{name}(text) FROM PUBLIC" in code, sig
+        attrs = next(a for n, a, _ in _functions(makers[0]) if n == name)
+        assert "search_path TO 'pg_catalog', 'pg_temp'" in attrs, sig
 
 
 def _original_bodies() -> dict[str, str]:

@@ -46,6 +46,8 @@ def _flows() -> set[str]:
     out = {"mailbox", "whatsapp", "zoho", "github", "mcp"}
     # API-5: each API template with a connect flow (``api_connections.md`` §2.11).
     out.add(api_connect.PROVIDER)
+    # API-11: the Salesforce connect (``api_connections.md`` §2.13).
+    out.add(api_connect.SALESFORCE_PROVIDER)
     out |= set(cal.SOURCES)
     out |= set(DRIVE_SOURCES)
     out |= {s.replace("-", "_") for s in integrations._SETUP_GUIDES if s not in _NOT_A_KEY_GUIDE}
