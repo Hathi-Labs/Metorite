@@ -489,6 +489,8 @@ def test_an_assigner_who_may_not_run_the_agent_gets_no_run(
     assert f"agents:run:{AGENT}" in rows[-1][1]
     refused = [e for e in logs if e["event"] == "projects.agent_dispatch_not_permitted"]
     assert refused and refused[0]["log_level"] == "warning", logs
+    # A refused agent takes no slot of gap 1's cap: no ledger row.
+    assert _ledger(w, w.z) == []
 
     _dispatch(armed, w.x, ASSIGNER)
     assert runs == [(ASSIGNER, 200, 404)], runs
@@ -952,4 +954,53 @@ def test_a_skipped_event_writes_no_refused_row(
     monkeypatch.setattr(agent_dispatch, "_LIVE", {(w.v, AGENT)})
     _dispatch(armed, w.v, DENIED)
     assert _timeline(w, w.v) == []
+
+
+def test_a_cancel_during_the_second_check_closes_the_rows(
+    armed, monkeypatch, app_engine,  # noqa: F811
+) -> None:
+    """Reviewer P2. A restart cancels the run (``stop_runs``) while the
+    second check waits on its read. The cancel closes the started row and
+    gap 1's ledger row, as any other cancel does, and no run starts."""
+    from gateway.routes.projects import agent_dispatch
+    from orchestrator import executor
+
+    w = armed.w
+    calls: list[str] = []
+    waiting = asyncio.Event()
+
+    async def check(member: str, agent: str, org: str) -> str:
+        calls.append(agent)
+        if len(calls) == 1:
+            return agent_dispatch.RUN_CHECK_OK  # the check of `on_event`
+        waiting.set()
+        await asyncio.Event().wait()  # the second check never answers
+        return agent_dispatch.RUN_CHECK_OK
+
+    runs: list[str] = []
+
+    async def run(agent: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+        runs.append(agent)
+        return {"answer": "done"}
+
+    monkeypatch.setattr(agent_dispatch, "run_check", check)
+    monkeypatch.setattr(executor, "run_agent", run)
+    event = {
+        "task_id": w.v, "assignees": [f"agent:{AGENT}"],
+        "organization_id": w.org, agent_dispatch.MEMBER_KEY: ASSIGNER,
+    }
+
+    async def go() -> None:
+        async with tenant_engine_scope(w.url):
+            await agent_dispatch.on_event("projects", "pm.task.assigned", event)
+            await asyncio.wait_for(waiting.wait(), timeout=30)
+            await agent_dispatch.stop_runs()
+            await _settle()
+
+    asyncio.run(go())
+    assert runs == []
+    states = [dict(r.meta).get("state") for r in _timeline(w, w.v)]
+    assert states == ["started", "failed"], states
+    ledger = _ledger(w, w.v)
+    assert len(ledger) == 1 and ledger[0][0] is not None, ledger
 

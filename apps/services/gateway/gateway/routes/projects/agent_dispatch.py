@@ -683,18 +683,6 @@ async def _run_and_record(
     task beside its agent, so the gateway limits each read of the run to the
     task and to the project tree of the task.
     """
-    # A second check, at the start of the run. A revoke between the event and
-    # the run, or a failed read, starts no run. The close goes through
-    # `_record_outcome`, so gap 1's ledger slot frees at once.
-    verdict = await run_check(member, agent, organization_id) if member else RUN_CHECK_OK
-    if verdict != RUN_CHECK_OK:
-        _log_refusal(task_id, agent, member, verdict)
-        state, reason, body = _refusal(member, agent, verdict)
-        await _record_outcome(
-            task_id, agent, organization_id, ok=False, detail="", body=body,
-            run_id=run_id, member=member, timeline_state=state, reason=reason,
-        )
-        return
     try:
         from orchestrator.executor import run_agent
     except Exception as exc:  # pragma: no cover — orchestrator is a hard dep
@@ -707,6 +695,20 @@ async def _run_and_record(
         return
 
     try:
+        # H-444 gap 4: a second check, at the start of the run. A revoke
+        # between the event and the run, or a failed read, starts no run. The
+        # close goes through `_record_outcome`, so gap 1's ledger slot frees
+        # at once. It sits inside this `try`, so a cancel while it waits (a
+        # restart, `stop_runs`) closes the rows as any other cancel does.
+        verdict = await run_check(member, agent, organization_id) if member else RUN_CHECK_OK
+        if verdict != RUN_CHECK_OK:
+            _log_refusal(task_id, agent, member, verdict)
+            state, reason, body = _refusal(member, agent, verdict)
+            await _record_outcome(
+                task_id, agent, organization_id, ok=False, detail="", body=body,
+                run_id=run_id, member=member, timeline_state=state, reason=reason,
+            )
+            return
         # H-444 gap 5 (D-PM-9): the ONE binder of the run's agent. While it
         # is bound, each internal call of the run sends `X-Run-Agent`, and the
         # gateway writes the run's edits as `agent:<name>` for the member.
