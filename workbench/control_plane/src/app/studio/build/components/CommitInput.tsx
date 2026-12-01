@@ -13,9 +13,11 @@ import { Input } from "@/components/ui/Input";
 import { commitText } from "@/lib/studio/draftEdit";
 import { usePendingText } from "@/lib/studio/pendingText";
 
-export default function CommitInput({ label, value, placeholder, className, disabled, maxLength = 120, onCommit }: {
+export default function CommitInput({ label, value, placeholder, className, disabled, maxLength = 120, onCommit, onEdit }: {
   label: string; value: string; placeholder?: string; className?: string; disabled?: boolean; maxLength?: number;
   onCommit: (text: string) => void;
+  /** Called on each key that changes the text, so a caller can drop a stale message. */
+  onEdit?: () => void;
 }) {
   const [text, setText] = useState<string | null>(null);
   const report = usePendingText();
@@ -34,7 +36,7 @@ export default function CommitInput({ label, value, placeholder, className, disa
   return (
     <form onSubmit={(e) => { e.preventDefault(); commit(); }} className="contents">
       <Input inputSize="sm" className={className} aria-label={label} value={text ?? value} placeholder={placeholder}
-        maxLength={maxLength} disabled={disabled} onChange={(e) => setText(e.target.value)} onBlur={commit}
+        maxLength={maxLength} disabled={disabled} onChange={(e) => { setText(e.target.value); onEdit?.(); }} onBlur={commit}
         onKeyDown={(e) => { if (e.key === "Escape") setText(null); }} />
     </form>
   );
