@@ -1,0 +1,418 @@
+"""LANE-LIFE-4 (task 4632): the dead-lane recovery of the lane keeper.
+
+Spec: docs/home_box.md §3.11.7. Hermetic: a temp HOME, a fake `claude agents`
+list and a FAKE MCP. The keeper's call of `lane_mcp.py` runs the real
+`lane_mcp.main` in this process, and the box-token wrappers of `idle_work.py`
+under it are fakes that record each call. No session starts, no network call
+runs, and no token is read.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import importlib.util
+import io
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DIR = ROOT / "scripts" / "home_server"
+NOW = 1_800_000_000.0
+HOST = socket.gethostname()
+TASK_ID = "abcdef12-3456-7890-abcd-ef1234567890"
+PR_URL = "https://github.com/hathilabs/metorite/pull/3400"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ts(t):
+    return dt.datetime.fromtimestamp(t, dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+PROMPT = {"type": "user", "message": {"role": "user", "content": "Go on."}, "timestamp": _ts(NOW - 9000)}
+TOOL = {"type": "assistant", "message": {"role": "assistant", "content": [
+    {"type": "tool_use", "id": "tu1", "name": "Bash", "input": {}}]}}
+SIGNOUT = {"type": "assistant", "timestamp": _ts(NOW - 8000), "isApiErrorMessage": True,
+           "error": "authentication_failed", "apiErrorStatus": 403,
+           "message": {"model": "<synthetic>", "role": "assistant",
+                       "content": [{"type": "text", "text": "Please run /login · API Error: 403"}]}}
+
+
+def _write(home, sid, recs, age_s):
+    d = home / ".claude" / "projects" / "-p"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{sid}.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+    os.utime(f, (NOW - age_s, NOW - age_s))
+
+
+def _agent(name="lane-a", sid="s-a", pid=None, short="sa1"):
+    a = {"name": name, "sessionId": sid, "state": "working", "startedAt": 1,
+         "kind": "background", "status": "idle", "id": short}
+    if pid:
+        a["pid"] = pid
+    return a
+
+
+class FakeMcp:
+    """The box-token wrappers of idle_work.py, faked. Each write is recorded."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.runs = [
+            {"id": "run-1", "task_id": TASK_ID, "status": "in_progress",
+             "agent_label": {"untrusted_text": "lane-a"}, "agent_host": {"untrusted_text": HOST},
+             "agent_model": {"untrusted_text": "claude-opus-5-5"}},
+            # Another lane, and the same lane on another machine: never touched.
+            {"id": "run-2", "task_id": "11111111-0000-0000-0000-000000000000", "status": "in_progress",
+             "agent_label": {"untrusted_text": "lane-b"}, "agent_host": {"untrusted_text": HOST}},
+            {"id": "run-3", "task_id": "22222222-0000-0000-0000-000000000000", "status": "awaiting",
+             "agent_label": {"untrusted_text": "lane-a"}, "agent_host": {"untrusted_text": "aroh-dev-1"}},
+        ]
+        self.prs = [
+            {"number": 3400, "url": PR_URL, "headRefName": "devx-thing-mt-abcdef12"},
+            {"number": 3401, "url": "https://github.com/hathilabs/metorite/pull/3401",
+             "headRefName": "devx-other-mt-abcdef12"},
+            {"number": 3402, "url": "https://x/3402", "headRefName": "devx-mt-99999999"},
+        ]
+        self.kill_on: str | None = None
+
+    def open_runs(self):
+        self.calls.append(("read",))
+        return self.runs
+
+    def number(self, task_id):
+        return 4632 if task_id == TASK_ID else None
+
+    def release(self, run_id, handoff):
+        if self.kill_on == "release":
+            raise KeyboardInterrupt("the unit stops the pass")  # a kill, not an Exception
+        self.calls.append(("release", run_id, handoff))
+        return True
+
+    def comment(self, task_id, body):
+        self.calls.append(("comment", task_id, body))
+        return True
+
+    def writes(self):
+        return [c for c in self.calls if c[0] != "read"]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("KEEPER_LANES_DIR", str(tmp_path / "lanes"))
+    monkeypatch.setenv("ORCH_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("IDLE_WORK_KEEP", str(tmp_path / ".claude" / "idle-keep.txt"))
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "on")
+    for k in ("KEEPER_SKIP_LANES", "KEEPER_SWITCH_CMD", "KEEPER_SKIP_ACCOUNTS", "CLAUDE_CONFIG_DIR",
+              "KEEPER_LANE_PREFIXES", "KEEPER_LANE_SLICE", "KEEPER_LANE_CAP",
+              "METORITE_WATCHER_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    lanes = tmp_path / "lanes"
+    lanes.mkdir()
+    (lanes / "keeper-lanes.txt").write_text("lane-a\nlane-b\n", encoding="utf-8")
+    # The merge bot holds PR 3401: a hand-over and no result line.
+    (lanes / "merge-bot-queue.tsv").write_text(
+        "\t".join(("3401", "lane-a", "/wt/x", "branch", "a" * 40, "HIGH", "2026-12-01T00:00:00Z")) + "\n",
+        encoding="utf-8")
+    # lane-a was woken in this half hour, so the plain wake leaves it alone.
+    (lanes / "keeper-state.json").write_text(json.dumps({"lane-a": NOW}), encoding="utf-8")
+    lk = _load("lane_keeper")
+    lm = _load("lane_mcp")
+    fake = FakeMcp()
+    monkeypatch.setattr(lm.idle_work, "LANES_DIR", lanes)
+    monkeypatch.setattr(lm.idle_work, "metorite_open_runs", fake.open_runs)
+    monkeypatch.setattr(lm.idle_work, "metorite_task_number", fake.number)
+    monkeypatch.setattr(lm.idle_work, "metorite_release", fake.release)
+    monkeypatch.setattr(lm.idle_work, "metorite_comment", fake.comment)
+    monkeypatch.setattr(lm, "open_prs", lambda: fake.prs)
+
+    def lane_mcp(args, stdin="", timeout=30):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = lm.main(list(args), stdin=io.StringIO(stdin))
+        return rc, out.getvalue()
+
+    monkeypatch.setattr(lk, "lane_mcp", lane_mcp)
+    releases: list[str] = []
+
+    def run_release(lane, mode, timeout=300):
+        releases.append(lane)
+        return 0
+
+    monkeypatch.setattr(lk, "run_release", run_release)
+    monkeypatch.setattr(lk, "has_shell_child", lambda pid: False)
+
+    def no_subprocess(argv, **kw):  # no claude, no git, no gh
+        raise AssertionError(f"unexpected command {argv}")
+
+    monkeypatch.setattr(lk.subprocess, "run", no_subprocess)
+    # A dead lane: no process, and no end record in the last turn (memory).
+    _write(tmp_path, "s-a", [PROMPT, TOOL], 7200)
+    return lk, lm, fake, releases, tmp_path
+
+
+def _note_lines(home):
+    p = home / "lanes" / "merge-queue.log"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def _queue(home):
+    p = home / "lanes" / "queue.tsv"
+    return [ln.split("\t") for ln in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def _log(home):
+    p = home / "lanes" / "keeper.log"
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def _book(home):
+    s = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    return s.get("_life_on", {}).get("dead", {})
+
+
+def test_a_dead_lane_gets_one_release_one_comment_one_note_one_event_and_one_row(env):
+    lk, _, fake, releases, home = env
+    agents = json.dumps([_agent()])
+    lk.run_pass(agents, now=NOW)
+
+    state_rows = (home / "lanes" / "state.tsv").read_text(encoding="utf-8")
+    assert "lane-a\tdead\t" in state_rows
+    writes = fake.writes()
+    rel = [c for c in writes if c[0] == "release"]
+    com = [c for c in writes if c[0] == "comment"]
+    assert len(rel) == 1 and len(com) == 1
+    _, run_id, handoff = rel[0]
+    assert run_id == "run-1"  # never run-2 (lane-b) or run-3 (another machine)
+    assert set(handoff) == {"done", "left", "next", "evidence"}
+    assert "lane-a" in handoff["done"] and "dead" in handoff["done"]
+    assert PR_URL in handoff["evidence"] and "3401" not in handoff["evidence"]
+    assert all(len(v) <= 1000 for v in handoff.values())
+    _, task_id, body = com[0]
+    assert task_id == TASK_ID and PR_URL in body and "3401" not in body  # the bot holds 3401
+    notes = _note_lines(home)
+    assert len(notes) == 1
+    note = notes[0].split("\t")
+    assert note[:2] == ["NOTE", "lane-keeper"]
+    assert "lane-a is dead" in note[2] and "run-1" in note[2] and "4632" in note[2]
+    assert "held by the merge bot: #3401" in note[2]
+    rows = _queue(home)
+    assert len(rows) == 1
+    row = lk.parse_row("\t".join(rows[0]))
+    assert row is not None
+    assert (row.task, row.tier, row.model, row.lane, row.dispatched_by) == (
+        "4632", "HIGH", "claude-opus-5-5", "*", "-")
+    assert releases == ["lane-a"]
+    assert _book(home)["lane-a"]["recovery"] == "done"
+
+    ow = _load("orch_watch")
+    events = ow.run_pass(agents=[], now=NOW)
+    assert [(k, s) for k, s, _ in events] == [("dead", "lane-a")]
+    assert "memory" in events[0][2]
+
+    # The next pass of each writes nothing again.
+    before = (_note_lines(home), _queue(home), list(fake.calls), list(releases))
+    lk.run_pass(agents, now=NOW + 600)
+    assert (_note_lines(home), _queue(home), fake.calls, releases) == before
+    assert ow.run_pass(agents=[], now=NOW + 600) == []
+
+
+def test_the_plain_wake_leaves_a_lane_whose_recovery_started(env):
+    lk, _, _, _, home = env
+    agents = [_agent()]
+    lk.run_pass(json.dumps(agents), now=NOW)
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    plan = lk.life_plan(lk.life_pass(agents, {"lane-a"}, set(), {"s-a": 7200.0},
+                                     home / ".claude" / "projects", {}, NOW + 3600),
+                        agents, set(), state, NOW + 3600, "on")
+    assert "lane-a" in plan.skip
+
+
+def test_a_signout_lane_is_never_dead_so_never_recovered(env):
+    lk, _, fake, releases, home = env
+    _write(home, "s-a", [PROMPT, SIGNOUT], 7200)
+    lk.run_pass(json.dumps([_agent()]), now=NOW)
+    assert "lane-a\twaiting\tsignout" in (home / "lanes" / "state.tsv").read_text(encoding="utf-8")
+    assert fake.calls == [] and releases == [] and _queue(home) == []
+    assert not any("is dead" in ln for ln in _note_lines(home))
+
+
+def test_mode_off_does_nothing(env, monkeypatch):
+    lk, _, fake, releases, home = env
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "off")
+    lk.run_pass(json.dumps([_agent()]), now=NOW)
+    assert fake.calls == [] and releases == []
+    assert not (home / "lanes" / "state.tsv").exists()
+    assert not (home / "lanes" / "queue.tsv").exists()
+    assert _note_lines(home) == []
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    assert not any(k.startswith("_life") for k in state)
+    assert "dead" not in _log(home)
+
+
+def test_mode_dry_logs_the_recovery_once_and_acts_on_nothing(env, monkeypatch):
+    lk, _, fake, releases, home = env
+    monkeypatch.setenv("KEEPER_LIFE_MODE", "dry")
+    lk.run_pass(json.dumps([_agent()]), now=NOW)
+    lk.run_pass(json.dumps([_agent()]), now=NOW + 600)
+    assert fake.calls == [] and releases == [] and _queue(home) == [] and _note_lines(home) == []
+    assert _log(home).count("would recover dead lane lane-a") == 1
+
+
+def test_a_killed_pass_mid_recovery_never_repeats_the_release(env):
+    lk, _, fake, releases, home = env
+    fake.kill_on = "release"
+    with pytest.raises(KeyboardInterrupt):
+        lk.run_pass(json.dumps([_agent()]), now=NOW)
+    # The record went to disk BEFORE the first write.
+    assert _book(home)["lane-a"]["recovery"] == "started"
+    fake.kill_on = None
+    lk.run_pass(json.dumps([_agent()]), now=NOW + 600)
+    assert [c for c in fake.calls if c[0] == "release"] == []
+    assert _book(home)["lane-a"]["recovery"] == "unfinished"
+    notes = _note_lines(home)
+    assert len(notes) == 1 and "did not finish" in notes[0]
+    assert _queue(home) == [] and releases == []
+    lk.run_pass(json.dumps([_agent()]), now=NOW + 1200)
+    assert len(_note_lines(home)) == 1 and fake.writes() == []
+
+
+def test_a_fresh_transcript_waits_for_idle0_rule_2(env):
+    lk, _, fake, releases, home = env
+    _write(home, "s-a", [PROMPT, TOOL], 1200)
+    lk.run_pass(json.dumps([_agent()]), now=NOW)
+    assert fake.calls == [] and releases == [] and _note_lines(home) == []
+    assert "waits for IDLE-0 rule 2" in _log(home)
+
+
+def test_too_little_time_in_the_pass_waits(env, monkeypatch):
+    lk, _, fake, releases, home = env
+    monkeypatch.setattr(lk, "PASS_BUDGET_S", 150)  # 90 s left: under the read and one act
+    lk.run_pass(json.dumps([_agent()]), now=NOW)
+    assert fake.calls == [] and releases == [] and _note_lines(home) == []
+    assert "so the recovery waits" in _log(home)
+
+
+def test_runs_that_cannot_be_read_change_nothing(env):
+    lk, _, fake, releases, home = env
+    fake.runs = None
+    lk.run_pass(json.dumps([_agent()]), now=NOW)
+    lk.run_pass(json.dumps([_agent()]), now=NOW + 600)
+    assert fake.writes() == [] and releases == [] and _note_lines(home) == []
+    assert "recovery" not in _book(home)["lane-a"]
+    assert _log(home).count("the open runs cannot be read (exit 3)") == 1
+
+
+def _plan_with_live_dead_lane(lk, home, pid):
+    agents = [{**_agent(pid=pid), "state": "done"}]
+    st = lk.LaneState("lane-a", "dead", session="s-a", evidence="2 wakes in a row changed nothing")
+    (home / "lanes" / "state.tsv").write_text(
+        f"# machine={HOST} updated=x\n" + lk.state_line(st, "2026-12-01T00:00:00Z") + "\n",
+        encoding="utf-8")
+    state: dict = {}
+    return agents, state, lk.life_plan([st], agents, set(), state, NOW, "on")
+
+
+def test_a_live_session_that_the_gate_refuses_gets_one_note_and_keeps_its_runs(env, monkeypatch):
+    lk, _, fake, releases, home = env
+    (home / ".claude" / "idle-keep.txt").write_text("lane-a\n", encoding="utf-8")
+    agents, state, plan = _plan_with_live_dead_lane(lk, home, os.getpid())
+    monkeypatch.setattr(lk, "read_agents", lambda: agents)
+    import time
+
+    for _ in range(2):
+        lk.life_acts(plan, agents, set(), home / ".claude" / "projects", state, NOW, time.monotonic())
+    assert fake.calls == [] and releases == [] and _queue(home) == []
+    notes = _note_lines(home)
+    assert len(notes) == 1 and "gated stop refused" in notes[0] and "idle-keep" in notes[0]
+    assert plan.dead[0][2]["recovery"] == "refused"
+
+
+def test_a_live_session_that_rule_2_refuses_asks_again_with_one_note(env, monkeypatch):
+    lk, _, fake, _, home = env
+    _write(home, "s-a", [PROMPT, TOOL], 600)
+    agents, state, plan = _plan_with_live_dead_lane(lk, home, os.getpid())
+    monkeypatch.setattr(lk, "read_agents", lambda: agents)
+    import time
+
+    for _ in range(2):
+        lk.life_acts(plan, agents, set(), home / ".claude" / "projects", state, NOW, time.monotonic())
+    assert fake.calls == [] and len(_note_lines(home)) == 1
+    assert "recovery" not in plan.dead[0][2]  # rule 2: the next pass asks again
+    assert _log(home).count("stop session=s-a: rule2") == 2
+
+
+def test_lane_mcp_read_keeps_one_lane_on_one_host_and_drops_held_prs(env, monkeypatch):
+    _, lm, fake, _, _ = env
+    data = lm.read("lane-a", HOST)
+    assert data == {"runs": [{"run": "run-1", "task_id": TASK_ID, "task": 4632, "model": "claude-opus-5-5",
+                              "prs": [{"number": 3400, "url": PR_URL}], "held": [3401]}]}
+    assert lm.read("lane-z", HOST) == {"runs": []}
+    monkeypatch.setattr(lm, "open_prs", lambda: None)
+    assert lm.read("lane-a", HOST) is None
+    fake.runs = None
+    assert lm.main(["read", "--lane", "lane-a", "--host", HOST]) == lm.EXIT_UNREAD
+    assert lm.main(["release", "--run", "r"], stdin=io.StringIO("not json")) == lm.EXIT_USAGE
+    assert lm.main(["comment", "--task", "t"], stdin=io.StringIO("  ")) == lm.EXIT_USAGE
+    assert fake.writes() == []
+
+
+def test_the_keeper_runs_lane_mcp_from_the_checkout_with_a_timeout(env, monkeypatch):
+    lk, _, _, _, home = env
+    # The installed keeper has no idle_work.py beside it, so it runs the checkout copy.
+    assert lk.lane_mcp_script() == home / "Metorite" / "scripts" / "home_server" / "lane_mcp.py"
+    _load("lane_keeper")  # the real lane_mcp, not the fake of the fixture
+    real = sys.modules["lane_keeper"]
+    assert real.lane_mcp(["read", "--lane", "x", "--host", "y"]) == (127, "")  # no checkout copy
+    seen = {}
+
+    def run(argv, **kw):
+        seen.update(argv=argv, **kw)
+        return real.subprocess.CompletedProcess(argv, 0, stdout='{"runs": []}', stderr="")
+
+    script = real.lane_mcp_script()
+    script.parent.mkdir(parents=True)
+    script.write_text("", encoding="utf-8")
+    monkeypatch.setattr(real.subprocess, "run", run)
+    assert real.lane_mcp(["read"], "", 12) == (0, '{"runs": []}')
+    assert seen["argv"][1:] == [str(script), "read"] and seen["timeout"] == 12
+
+
+def test_the_one_queue_writer_serves_queue_sh_and_the_recovery(env):
+    lq = _load("lane_queue")
+    assert lq.lk.append_queue_row is sys.modules["lane_keeper"].append_queue_row
+    src = (DIR / "lane_queue.py").read_text(encoding="utf-8")
+    assert "append_queue_row" in src and 'open("a"' not in src
+
+
+def test_orch_watch_writes_a_new_event_only_for_a_new_dead_spell(env, monkeypatch):
+    lk, _, _, _, home = env
+    path = home / "lanes" / "state.tsv"
+
+    def put(since):
+        st = lk.LaneState("lane-b", "dead", evidence="stop_cause memory")
+        path.write_text(f"# machine={HOST} updated=x\n" + lk.state_line(st, since) + "\n", encoding="utf-8")
+
+    ow = _load("orch_watch")
+    monkeypatch.setattr(ow, "read_agents", lambda: None)
+    put("2026-12-01T00:00:00Z")
+    assert [e[:2] for e in ow.run_pass(agents=[], now=NOW)] == [("dead", "lane-b")]
+    assert ow.run_pass(agents=None, now=NOW + 60) == []  # no sessions read: still no repeat
+    put("2026-12-01T02:00:00Z")
+    assert [e[:2] for e in ow.run_pass(agents=[], now=NOW + 120)] == [("dead", "lane-b")]
+    path.write_text(f"# machine={HOST} updated=x\n", encoding="utf-8")
+    assert ow.run_pass(agents=[], now=NOW + 180) == []

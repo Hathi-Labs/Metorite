@@ -2239,7 +2239,9 @@ def life_plan(
         out |= {lane for lane in cands if any(r.lane in (lane, "*") for r in rows)}
         # A dead lane keeps its plain wake (a resume after a memory kill) until
         # its recovery starts. After that, no wake and no start from its note.
-        out |= {lane for lane, _, rec, _ in dead if rec.get("recovery")}
+        # A lane whose gated stop refused keeps its runs, so it keeps its wake.
+        out |= {lane for lane, _, rec, _ in dead
+                if rec.get("recovery") in ("started", "done", "unfinished")}
     return LifePlan(mode, book, free, fresh, cands, out, tuple(dead))
 
 
