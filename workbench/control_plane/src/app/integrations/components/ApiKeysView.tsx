@@ -18,6 +18,8 @@ import OperatorEnvVars from "../OperatorEnvVars";
 import { useCachedResource } from "@/lib/useCachedResource";
 import * as integrationsApi from "../lib/api";
 import { addApiLabel } from "../lib/apiConnect";
+import { SERVICE_PARAM } from "../lib/views";
+import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
 import Modal from "@/components/ui/Modal";
 import { ONLY_A_MANAGER, autoPick, keysGate, writeFailureText, type KeysGate } from "../lib/honest";
@@ -808,6 +810,10 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   const [search, setSearch]   = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [showDiscover, setShowDiscover] = useState(false);
+  // The tile that the address names (`?view=keys&service=whatsapp`). The view
+  // opens it once, so a panel that the member closes does not open again.
+  const asked = useSearchParams().get(SERVICE_PARAM);
+  const takenAsk = useRef<string | null>(null);
   // API-5: "Add API" becomes "Connect an API" when the gateway serves Zoho
   // Books to this admin. A 404 (the org is dark) or a 403 reads as null, and
   // then the old custom path stays as it was.
@@ -874,13 +880,18 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   // Open one tile by itself, once. A second pick would undo a close.
   const picked = useRef(false);
   useEffect(() => {
+    if (loading || apis.length === 0) return;
+    // A named tile opens at each width, once per address, as `?add=mcp` opens
+    // its form on a phone. It counts as the one pick (task 4575).
+    const named = asked !== takenAsk.current ? asked : null;
+    takenAsk.current = asked;
     const desktop = typeof window !== "undefined" && window.innerWidth >= 640;
-    const next = autoPick(apis, { picked: picked.current, selected, desktop, loading });
+    const next = autoPick(apis, { picked: picked.current, selected, desktop, loading, named });
     if (next) {
       picked.current = true;
       setSelected(next);
     }
-  }, [loading, apis, selected]);
+  }, [loading, apis, selected, asked]);
 
   const filtered = apis.filter((a) => {
     if (cat !== "all" && a.category !== cat) return false;

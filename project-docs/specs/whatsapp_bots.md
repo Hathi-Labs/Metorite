@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 564) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. Both are dark behind the same flag, and no other slice is built.** Verified against code on 2026-11-30 at `origin/main` `6077e312b`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. Both are dark behind the same flag, and no other slice is built.** Verified against code on 2026-11-30 at `origin/main` `6077e312b`.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -619,7 +619,7 @@ The decisions of the WB-1a build:
 4. **Retention.** An hourly sweep lists every org in the `organization` table. It binds each one in turn and deletes its rows older than 14 days. WB-1b repeats the delete of one org until a batch deletes fewer rows than its size. So a `*` value, or an org that left the flag, keeps no row for ever. It needs no SECURITY DEFINER function.
 5. **An org row is a Cloud API row.** The CHECK `wa_accounts_owner_shape` also holds `provider = 'cloud_api'` for an org row. So the whatsmeow routes (the bridge and the calls) cannot reach an org row.
 
-**WB-1b. Account events.** ✅ Built dark, task 4634, migration 564. Files: a migration (expand), `routes/whatsapp/org_numbers.py` (new), `org_events.py`, `transport/webhook.py`, `transport/accounts.py`, `providers/webhook.py`, `routes/integrations_connections.py` and `tests/unit/_definer_lookups.py`.
+**WB-1b. Account events.** ✅ Built dark, task 4634, migration 566. Files: a migration (expand), `routes/whatsapp/org_numbers.py` (new), `org_events.py`, `transport/webhook.py`, `transport/accounts.py`, `providers/webhook.py`, `routes/integrations_connections.py` and `tests/unit/_definer_lookups.py`.
 
 - An account event reaches the right org by its account id. R8 tests prove that a second org cannot claim that account, also when two connects run at once.
 - An unverified account id never resolves. An event that comes late changes no newer state.
@@ -972,5 +972,5 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-12-01: the verify of WB-1b found that a partner event names its account in `waba_info`. §9.7 and §17 now say which id each shape uses. §14.3 adds the fail-closed check, the paging, the one form of a language and the release gap.
 - 2026-12-01: the audit of WB-1c (task 4635). §5, §9.6, §10.3 and §14.3 give the send function, the dead rule, the template rule, the early status and the capabilities. §16 adds Q-WB-3, and §17 marks `ACCOUNT_RESTRICTION` [GAP]. §14.3 names the exception of a connect in the same second as a lapse.
 - 2026-12-01: the verify of WB-1c returned FAIL. The function now opens its own sessions and holds none across the Meta call. It takes one lock for each account, keeps the payload order, survives a cancel and checks each input. Reach and WB-1c share one retry classification.
-- 2026-11-30: WB-1b is built dark (task 4634, migration 564). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].
+- 2026-11-30: WB-1b is built dark (task 4634, migration 566). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].
 - 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).

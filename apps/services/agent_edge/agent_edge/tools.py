@@ -9136,7 +9136,8 @@ _DISPATCHED_BY_INPUT: dict[str, Any] = {
         " Use the run id from its hand-off. It is display data only. A run"
         " that your organization does not have, your own run, or a loop of"
         " dispatchers is dropped, and the result has warning. A new value"
-        " replaces the old one.")}
+        " replaces the old one. A dispatch record for your session label wins"
+        " over this value, and then the result has warning.")}
 
 #: SW-107. The fixed text of each dropped ``dispatched_by``, by the code of
 #: the gateway (``agent_runs.DISPATCH_DROPS``). The edge never shows the
@@ -9146,6 +9147,9 @@ DISPATCH_TEXTS: Mapping[str, str] = {
     "self": "Metorite kept no dispatcher: a run cannot dispatch itself.",
     "loop": "Metorite kept no dispatcher: that run would make a loop of dispatchers.",
     "no_run": "Metorite kept no dispatcher, because the claim opened no run.",
+    # SW-108b-2: a dispatch record for your session won. No run id leaves.
+    "replaced": ("Metorite kept the dispatcher of the dispatch record for your"
+                 " session, and not the run that you sent."),
 }
 
 
@@ -13380,8 +13384,9 @@ DISPATCH_TASK = Tool(
     title="Record a dispatch",
     description=(
         "Record that you give a task out to a lane, from your own open run."
-        " Call it before each hand-off. The record lets a later release link"
-        " the lane to your run when the lane does not send dispatched_by. Send"
+        " Call it before each hand-off. The claim of the lane takes the"
+        " link to your run from the record when the label of the lane matches,"
+        " or when the record has no label and the lane sends no dispatched_by. Send"
         " the session name of the lane as agent_label when you know it. The run must be your own open run of this session, and"
         " you must see the task. A record is display data: it holds no task,"
         " no claim and no access. It works only where dispatch records and the"

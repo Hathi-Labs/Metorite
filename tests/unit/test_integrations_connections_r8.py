@@ -304,10 +304,11 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
     assert (wa["kind"], wa["status"], wa["label"], wa["owner"], wa["setup_href"]) == (
         "whatsapp", "connected", "Shop a", a.member, None)
     assert not wa["can_disconnect"]
-    # The owner of the number gets the API keys view, which disconnects it.
+    # The owner of the number gets the API keys view, which disconnects it. The
+    # link names the WhatsApp tile, so the view opens it.
     mine = await _call(ns, _user(a.member, ns.org_a), "GET", "/integrations/connections")
     own = {r["id"]: r for r in mine.json()["connections"]}[f"whatsapp:{a.wa_id}"]
-    assert own["setup_href"] == "/integrations?view=keys"
+    assert own["setup_href"] == "/integrations?view=keys&service=whatsapp"
     mcp = by_id[f"mcp:{a.mcp}"]
     # H-300: a server moved from mcp_servers keeps its behaviour, so the
     # switch reads "false". MCP-C2: so does the read-only key.
@@ -455,7 +456,7 @@ async def test_a_member_connection_is_409_and_nothing_changes(ns, app_engine, au
     for caller, conn_id, href in (
         (user, f"mailbox:{a.mailbox_id}", "/email"),
         (user, f"whatsapp:{a.wa_id}", None),
-        (owner, f"whatsapp:{a.wa_id}", "/integrations?view=keys"),
+        (owner, f"whatsapp:{a.wa_id}", "/integrations?view=keys&service=whatsapp"),
     ):
         res = await _call(ns, caller, "POST", f"/integrations/connections/{conn_id}/disconnect")
         assert res.status_code == 409, res.text

@@ -372,12 +372,10 @@ def _is_uuid(value: Any) -> bool:
 REPORT_HOPS = 5
 
 #: The duplicate rulings of the org: a capture that a person ruled a
-#: duplicate, and that no merge moved, points at its original. ⚠️ No index
-#: holds `pm_intake.duplicate_of_task_id` (task 4606 holds that index). So
-#: this arm reads ONCE for each statement, by one of two indexes, as the
-#: planner chooses. `pm_intake_org_idx` reads each wrapper of this org.
-#: `idx_pm_intake_status` reads each `duplicate` wrapper of EVERY org, and the
-#: org bind then drops the rows of the other orgs. It never reads each task.
+#: duplicate, and that no merge moved, points at its original. SF-2 reads
+#: this set of the WHOLE org once for each statement (``POINTER_EDGES_SQL``).
+#: The report count does not: its ruling arm (:data:`_RULING_STEP_SQL`) reads
+#: only the rulings of one step, by ``idx_pm_intake_duplicate_of`` (SF-4c).
 _RULING_EDGES_SQL = (
     "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
     "JOIN pm_tasks t ON t.id = i.task_id "
@@ -399,6 +397,21 @@ POINTER_EDGES_SQL = (
     f"UNION ALL {_RULING_EDGES_SQL}"
 )
 
+#: SF-4c (task 4606). The ruling arm of one step of the report count: the
+#: rulings that point AT the task of the step (``v``). The conditions of
+#: :data:`_RULING_EDGES_SQL`, with the step value added. The partial index
+#: ``idx_pm_intake_duplicate_of`` (migration 565) holds
+#: ``duplicate_of_task_id`` of each ``duplicate`` wrapper, so each step is one
+#: index lookup and never reads the rulings of the org.
+_RULING_STEP_SQL = (
+    "SELECT i.task_id FROM pm_intake i "
+    "JOIN pm_tasks t ON t.id = i.task_id "
+    "WHERE i.duplicate_of_task_id = v.id AND i.status = 'duplicate' "
+    "AND i.organization_id = CAST(:vis_org AS uuid) "
+    "AND i.duplicate_of_task_id IS NOT NULL AND t.archived_at IS NOT NULL "
+    "AND t.merged_into_task_id IS NULL"
+)
+
 
 def report_counts_sql(vis: Any) -> str:
     """The one statement of the report count (SF-4b, owner ruling 2026-11-30).
@@ -410,20 +423,19 @@ def report_counts_sql(vis: Any) -> str:
     * a merge: ``idx_pm_tasks_merged_into`` on ``merged_into_task_id``;
     * a ``duplicates`` link, from the repeat (``source_task_id``) to the bug
       (``target_task_id``): ``idx_pm_task_links_target_task_id``;
-    * a duplicate ruling: no index holds the pointer, so ``rulings`` reads the
-      duplicate rulings ONCE (``MATERIALIZED``), by the index that the planner
-      chooses (:data:`_RULING_EDGES_SQL`), and each step reads that set.
+    * a duplicate ruling (SF-4c): ``idx_pm_intake_duplicate_of`` on
+      ``duplicate_of_task_id``, of the ``duplicate`` wrappers
+      (:data:`_RULING_STEP_SQL`).
 
-    So the cost follows the reports, not the tasks or the links of the org. A
+    So the cost follows the reports, not the tasks, the links or the rulings
+    of the org. No arm reads a set of the org before the walk. A
     link is a report, never a pointer: SF-2 never follows it to an answer.
     The visibility clause of the reader binds the root (``r``) and EACH step
     (``c``), so a task that the reader cannot open is not counted, and the
     walk does not go on behind it. ``UNION`` and the step cap both end a walk
     on a cycle of links. Each arm binds the org itself."""
     return (
-        "WITH RECURSIVE rulings (child, parent) AS MATERIALIZED ("
-        f"{_RULING_EDGES_SQL}), "
-        "rev (root, id, depth) AS ("
+        "WITH RECURSIVE rev (root, id, depth) AS ("
         "SELECT r.id, r.id, 0 FROM pm_tasks r "
         "WHERE r.id = ANY(CAST(:report_ids AS uuid[])) "
         "AND r.organization_id = CAST(:vis_org AS uuid) "
@@ -439,7 +451,7 @@ def report_counts_sql(vis: Any) -> str:
         "WHERE l.target_task_id = v.id AND l.link_type = 'duplicates' "
         "AND l.organization_id = CAST(:vis_org AS uuid) "
         "UNION ALL "
-        "SELECT ru.child FROM rulings ru WHERE ru.parent = v.id"
+        f"{_RULING_STEP_SQL}"
         ") e (child) "
         "JOIN pm_tasks c ON c.id = e.child "
         "WHERE v.depth < :report_hops "
