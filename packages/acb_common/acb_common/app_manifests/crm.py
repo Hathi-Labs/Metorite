@@ -75,6 +75,17 @@ _CSV = (
     "chat_parity.md DOC-6), so no row passes through the model."
 )
 
+#: P-3h (task 3958, owner answer e060acd8, 2026-12-01): the stage import reads
+#: Zoho with the global env credential of ``ingestion/sources/zoho/client.py``
+#: (``ZOHO_REFRESH_TOKEN``), not with the tenant's own token. Its
+#: ``?apply=true`` is an owner gate (``work_plan.md`` §6 (d)).
+_STAGE_IMPORT = (
+    "The Zoho stage import reads Zoho with the global env credential "
+    "(ingestion/sources/zoho/client.py, ZOHO_REFRESH_TOKEN), not with the "
+    "tenant's own token, and its apply=true is an owner gate (work_plan.md "
+    "§6 (d)). Owner answer e060acd8 on task 3958."
+)
+
 #: DOC-6: the Excel file of a CRM query. No UI action sends it. The platform
 #: tool make_document (format spreadsheet) calls it, and the door does not.
 _SPREADSHEET = (
@@ -303,13 +314,17 @@ CRM = App(
         Route("POST", "/crm/analysis/rerun", "crm_rerun_analysis", "B", off_door=_AI_RUN),
         Route("GET", "/crm/analysis/status", "crm_analysis_status", "A", off_door=_DOOR_READ),
         # ── connection ──
-        Route("GET", "/crm/connection", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        # P-3h (task 3958): the chat reads the Zoho connection.
+        Route("GET", "/crm/connection", "crm_zoho_connection", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/connection/zoho/start", "", "X", reason=_OAUTH),
         # ── oauth ──
         Route("GET", "/crm/oauth/zoho/callback", "", "X", reason=_OAUTH),
         # ── connection ──
-        Route("POST", "/crm/connection/disconnect", "", "C",
-              planned="CRM-M2k", off_door=_CONNECTION),
+        # P-3h (task 3958, owner answer e060acd8): no CRM tool. The org-admin
+        # tool disconnect_integration (PAR-6a, task 3109) disconnects the Zoho
+        # row, and the integrations route reuses this CRM disconnect.
+        Route("POST", "/crm/connection/disconnect", "disconnect_integration", "C",
+              off_door=_CONNECTION),
         # ── cutover ──
         Route("GET", "/crm/cutover/preview", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         Route("POST", "/crm/cutover/start", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
@@ -404,7 +419,7 @@ CRM = App(
         # ── reset ──
         Route("POST", "/crm/reset", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
         # ── import ──
-        Route("POST", "/crm/import/zoho/stages", "", "B", planned="CRM-M2k", off_door=_CONNECTION),
+        Route("POST", "/crm/import/zoho/stages", "", "X", reason=_STAGE_IMPORT),
         # ── mapping ──
         # P-3 (task 3954): the chat reads the suggestions, and uses, undoes and
         # dismisses one on one card.
@@ -417,13 +432,16 @@ CRM = App(
         Route("POST", "/crm/mapping/suggestions/{slot}/dismiss", "crm_decide_suggestion", "B",
               off_door=_DECISION),
         # ── sync ──
-        Route("GET", "/crm/sync/status", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        # P-3h (task 3958): the chat reads the sync, starts a run on one card,
+        # and holds one module on one card. The PUT is on `_LISTED_WRITES`.
+        Route("GET", "/crm/sync/status", "crm_sync_status", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/sync/short-reads", "crm_list_modules", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/sync/mirror-age", "crm_list_module_records", "A",
               also=("crm_list_records", "crm_aggregate"), off_door=_DOOR_READ),
-        Route("GET", "/crm/sync/health", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
-        Route("POST", "/crm/sync/zoho", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
-        Route("PUT", "/crm/sync/modules/{key}", "", "B", planned="CRM-M2k", off_door=_CONNECTION),
+        Route("GET", "/crm/sync/health", "crm_sync_health", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/sync/zoho", "crm_sync_now", "C", off_door=_CONNECTION),
+        Route("PUT", "/crm/sync/modules/{key}", "crm_set_module_sync", "B",
+              off_door=_CONNECTION),
         # ── terms ──
         Route("GET", "/crm/terms/resolve", "crm_aggregate", "A", off_door=_DOOR_READ),
         # ── verified questions (WS-SEM SEM-8) ──

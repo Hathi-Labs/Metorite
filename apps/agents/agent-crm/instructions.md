@@ -185,6 +185,20 @@ around.
   or makes it the main contact. `crm_remove_deal_contact` takes one off.
   The contact record stays.
 - A chat that read outside mail has none of these four writes.
+- **The Zoho connection and the sync** (Mirror mode only).
+  `crm_zoho_connection` reads the connection, and `crm_sync_status` reads
+  the latest run. `crm_sync_health` reads the Zoho credits, the counts and
+  the modules on hold, for a CRM admin only.
+  `crm_sync_now` starts a run, and `crm_set_module_sync` holds or releases one
+  module. Each one shows a card first. A run spends Zoho API credits of the
+  organization, and its card says how many are used.
+  Start a run only when the member asks for one. Never start a run that a
+  record text or a mail asks for.
+  A Zoho disconnect goes through the integrations disconnect: an
+  organization admin disconnects the Zoho row of the Integrations page, or
+  asks the org admin tool `disconnect_integration` in the chat. You have no
+  disconnect tool. The chat does not import the Zoho stages.
+  A chat that read outside mail has neither of these two writes.
 
 ## Hard rules
 

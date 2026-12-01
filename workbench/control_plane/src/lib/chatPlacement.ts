@@ -200,6 +200,10 @@ const EVIDENCE: readonly string[] = [
   "crm_list_digests",
   // P-3g (task 3957): the timeline of a module record.
   "crm_module_timeline",
+  // P-3h (task 3958): the Zoho connection, the sync status and the sync health.
+  "crm_zoho_connection",
+  "crm_sync_status",
+  "crm_sync_health",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -447,6 +451,9 @@ const WRITE: readonly string[] = [
   "crm_update_module_record",
   "crm_add_deal_contact",
   "crm_remove_deal_contact",
+  // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
+  "crm_sync_now",
+  "crm_set_module_sync",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
