@@ -1525,6 +1525,10 @@ backs does not ship. A vendor that accepts only its own listed clients does not
 ship either, because the connect would always fail. A URL that is made per
 customer does not ship in v1.
 
+**Zoho.** A generated Zoho MCP URL holds its key in the path. The registry keeps
+a URL in `provider_meta` in clear (§7.2, IN-4), so the catalog does not ship that
+URL. The fixed endpoints of Zoho Projects ship.
+
 #### 3.10.4 The connect flow of a card
 
 1. The card opens the connect panel with the name, the label and the URL filled
