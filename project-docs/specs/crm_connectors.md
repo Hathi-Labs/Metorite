@@ -8,8 +8,9 @@ folded.
 ingest the Salesforce data and read over all the Salesforce data to begin
 with."
 
-**Status:** ACTIVE for MIR-1 (Salesforce, a read-only mirror). The other
-connectors and the shape fitting are PLANNED. Each slice needs its own audit
+**Status:** ACTIVE for rung 1 (MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4), the
+read-only Salesforce mirror. The other connectors and the mapping (MIR-3) are
+PLANNED. Each slice needs its own audit
 (`work_plan.md` §1).
 
 **Verified against** `origin/main` at `713db39ac`. Check each anchor at
@@ -218,16 +219,17 @@ flag is empty by default.
 A disconnect of Salesforce stops the next run. It keeps the copy until an admin
 deletes it, the CRM starts over, or the org is purged.
 
-**Three CRM paths read these stores by org only, with no source filter.** MIR-1b
-changes each one:
+**Four CRM paths read or delete these stores by org only, with no source
+filter.** MIR-1b changes each one:
 
 | Path | Today | After MIR-1b |
 |---|---|---|
 | The CRM start over, `reset_crm_from_admin` (`routes/crm/core.py`) | Deletes every row of the module, field and cursor tables | It deletes the Salesforce copy too. It answers 409 while a Salesforce run is active |
 | The `crm_has_records` check (`routes/crm/settings.py`) | Any module record counts | A Salesforce row does not count |
+| The setup change to no mode, `_reset_setup` (`routes/crm/settings.py`, `_RESET_DELETES`) | Deletes module records and cursors by org, with no typed confirm | It keeps each Salesforce row and each `salesforce:` cursor key |
 | The cutover module list (`routes/crm/cutover.py` `_RECORD_MODULES_SQL`) | Reads the modules of every source | Reads Zoho modules only |
 
-## 5. Shape fitting (PLANNED, MIR-2 and MIR-3)
+## 5. Shape fitting (MIR-2 builds step 1, steps 2 to 5 are PLANNED in MIR-3)
 
 1. **Shape.** Discovery produces one neutral `Shape`. It holds the objects, the
    fields, the relations, the pipelines, the users, the edition and the limits.
@@ -288,7 +290,7 @@ MIR-3.
 | SB6 | With either flag off, each route answers 404. A member with no `integrations:manage` is refused | The same file |
 | SB7 | With Salesforce rows in the store, each CRM read surface and CRM tool answers as it did without them. The Zoho CRM tests stay green | The same file, and the existing CRM tests |
 | SB8 | The delete route removes only the Salesforce rows of the org | The same file |
-| SB9 | The start over, the has-records check and the cutover list act as the table of §4.8 says | The same file |
+| SB9 | The start over, the has-records check, the setup change and the cutover list act as the table of §4.8 says. A setup change to no mode, during a Salesforce run too, deletes no Salesforce row or cursor | The same file |
 
 **Verify MIR-1.**
 
