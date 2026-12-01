@@ -7,6 +7,9 @@ no PC and no person. One pass:
 1. Read ``~/lanes/keeper-lanes.txt``, one lane name per line. It is the
    whole list of lanes that may wake. With no file, nothing wakes.
 2. Read ``claude agents --json``. Keep the newest session of each listed lane.
+   A name counts only with a prefix of ``KEEPER_LANE_PREFIXES`` (default
+   ``lane-,gcp-``). A session with a live process beats a stopped one of the
+   same name, even a newer one (task 4578).
 3. A lane is ended when its state is done, blocked or idle. A lane that
    sleeps inside a ``sleep 600`` has state working, so it is not woken, unless
    its status is idle and its transcript is older than 30 minutes (reason
@@ -18,10 +21,11 @@ no PC and no person. One pass:
 5. Wake it when its transcript is older than 10 minutes, and no wake went out
    in 30 minutes: ``claude stop <old id>`` (only while the old session still has
    a process), then ``claude --bg --resume <session id> -n <lane>
-   --remote-control=<lane> <note>``. A resume of a session that still runs starts
-   a copy, so a failed stop means no resume in that pass. ``-n`` gives the new
-   session the lane's name, so the next pass finds it and not the old one
-   (task 2206, 2026-11-08).
+   --remote-control=<lane> --disallowedTools EnterWorktree -- <note>``. The
+   fresh start of point 8 passes the same two last options (task 4578). A
+   resume of a session that still runs starts a copy, so a failed stop means no
+   resume in that pass. ``-n`` gives the new session the lane's name, so the
+   next pass finds it and not the old one (task 2206, 2026-11-08).
 6. After an account change, wake every ended lane once, at the next pass,
    and ignore the 30-minute cap that time.
 7. Run the account switch when ``KEEPER_SWITCH_CMD`` names one. The skip list
@@ -53,6 +57,10 @@ no PC and no person. One pass:
       minutes since the last transcript write, one step for each network wake. The backoff takes
       the place of the 10-minute age and the 30-minute cap. A turn that ends
       for another cause sets the step back to the first.
+    - ``credits``: an API error record that says the API credit balance is too
+      low, or that the account reached its API usage limits (task 4702). The
+      keeper checks it before ``usage``. No wake for 60 minutes after the last
+      transcript write. An account change ignores it.
     - ``usage``: an API error record of a usage or rate limit. No wake before
       its reset time plus 2 minutes. With no reset time, no wake for 60
       minutes after the last transcript write. An account change ignores it.
@@ -70,6 +78,28 @@ no PC and no person. One pass:
     when the lane leaves the list. A closed row older than 30 days goes. The
     weekly review reads it (``delivery_review.sh``, ``--time-lost``).
 
+11. LIMIT-1a (task 4702). Each pass writes ``~/lanes/limit-state.json`` with an
+    atomic replace, also when no limit is open:
+    ``{"version": 1, "updated_at", "limits": [{"kind", "since", "resets_at",
+    "account_masked", "lanes"}]}``. The kind is ``subscription`` (cause
+    ``usage``) or ``api_credits`` (cause ``credits``). :func:`limit_of` reads the
+    last answer of the newest session of each listed lane. A later good answer
+    of the model clears the lane. A wake alone is no recovery: a later prompt,
+    a session with no answer, another API error and the synthetic record ``No
+    response requested.`` all keep the limit. ``since`` and ``account_masked``
+    keep the values of the pass that opened the kind. A lane that leaves the
+    list leaves the file. The file holds no raw address and no error text. A
+    failure of this step logs one line and never stops the pass.
+
+12. LANE-LIFE-1 (task 4629, ``docs/home_box.md`` §3.11.3). :func:`classify`
+    puts each lane of ``keeper-lanes.txt`` in one state: ``working``,
+    ``waiting`` (with an ``on`` value and a deadline), ``free`` or ``dead``.
+    ``KEEPER_LIFE_MODE`` sets what happens. ``off`` (the default) does nothing
+    new. ``dry`` writes ``~/lanes/state.tsv`` and one ``keeper.log`` line for
+    each change of state, and it acts on nothing. This slice has no act, so
+    ``on`` is the same as ``dry``. :func:`idle_state` is the ONE copy of the
+    ``bash -c`` child rule, and ``orch_watch.py`` calls it.
+
 Every wake and every skip with a reason goes to ``~/lanes/keeper.log``, with
 the cause, one line for each decision.
 The keeper stops only the ended session of a lane that it is about to resume.
@@ -81,14 +111,17 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import contextlib
 import datetime as dt
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -101,6 +134,11 @@ ENDED = {"done", "blocked", "idle"}
 # (lane-merge, 2026-11-08, cost about 5 hours). Such a lane wakes when its
 # transcript is older than this.
 STALE_S = 1800
+# task 4578: a session counts as a lane only with one of these name prefixes.
+DEFAULT_LANE_PREFIXES = "lane-,gcp-"
+# task 4578: no lane may open a worktree by itself. ``--`` ends the tool list, so
+# the note after it stays the prompt.
+LANE_ARGS = ("--disallowedTools", "EnterWorktree", "--")
 # Lanes that wait on the owner. Owner directive 2026-11-07: never in a loop.
 DEFAULT_SKIP_LANES = "lane-chat,lane-bill"
 NOTE = (
@@ -130,7 +168,9 @@ ORCH_NOTE = (
 NETWORK_BACKOFF_S = (120, 300, 900, 1800)
 USAGE_GRACE_S = 120
 USAGE_DEFAULT_S = 3600
-FAULT_CAUSES = ("network", "usage", "signout", "memory")
+FAULT_CAUSES = ("network", "usage", "credits", "signout", "memory")
+# LIMIT-1a (task 4702): the limit kind of limit-state.json for each stop cause.
+LIMIT_KINDS = {"usage": "subscription", "credits": "api_credits"}
 END_SUBTYPES = ("turn_duration", "stop_hook_summary")
 MEANINGFUL_TYPES = ("user", "assistant", "system")
 TAIL_BYTES = 262144
@@ -141,6 +181,16 @@ NETWORK_RE = re.compile(
     r"|connection (?:error|lost|failed|refused)|request timed out|overloaded",
     re.I,
 )
+# The texts of an account with no API capacity. Both come from BILLING_PHRASES
+# of the customer console router, widened to the forms that Claude Code 2.1.333
+# matches: "credit balance too low", and a "specified workspace API usage
+# limits". The second one also matches USAGE_RE, so this check runs first.
+CREDITS_RE = re.compile(
+    r"credit balance (?:is )?too low|reached your specified[\w\s-]*?usage limits", re.I
+)
+# A throttle of the server is not a limit of the account. Claude Code marks it
+# ``apiErrorIsTransient`` and says so in some texts.
+TRANSIENT_RE = re.compile(r"not your usage limit|experiencing high load", re.I)
 USAGE_RE = re.compile(r"hit your (?:[\w-]+ )?limit|usage limit|rate limit|limit reached", re.I)
 SIGNOUT_RE = re.compile(
     r"please run /login|oauth token|invalid api key|not logged in|authentication[_ ](?:error|failed)",
@@ -228,7 +278,9 @@ def _reset_raw(rec: dict, text: str, base: float | None) -> float | None:
         # is Nov 23 of next year, and the 8-day cap then drops it.
         try:
             month = list(calendar.month_abbr).index(m["mon"].title())
-            t = b.replace(month=month, day=int(m["day"]), hour=hour, minute=minute, second=0, microsecond=0)
+            t = b.replace(
+                month=month, day=int(m["day"]), hour=hour, minute=minute, second=0, microsecond=0
+            )
             if t < b:
                 t = t.replace(year=t.year + 1)
         except ValueError:
@@ -240,6 +292,14 @@ def _reset_raw(rec: dict, text: str, base: float | None) -> float | None:
     return t.timestamp()
 
 
+def _transient(rec: dict, api: str, text: str) -> bool:
+    """True when the error is a short throttle of the server, not a limit of the
+    account. A record with a quota field or ``usage_limit_reached`` is a limit."""
+    if rec.get("quotaLimits") or api == "usage_limit_reached":
+        return False
+    return rec.get("apiErrorIsTransient") is True or bool(TRANSIENT_RE.search(text))
+
+
 def _api_cause(rec: dict) -> Stop:
     err = str(rec.get("error") or "")
     api = str(rec.get("apiError") or "")
@@ -248,9 +308,23 @@ def _api_cause(rec: dict) -> Stop:
     text = _text(rec)
     if err == "authentication_failed" or status == 401 or SIGNOUT_RE.search(text):
         return Stop("signout", kind="claude")
-    if err == "rate_limit" or api == "usage_limit_reached" or status == 429 or USAGE_RE.search(text):
+    if CREDITS_RE.search(text):
+        return Stop("credits")
+    if _transient(rec, api, text):
+        return Stop("network")
+    if (
+        err == "rate_limit"
+        or api == "usage_limit_reached"
+        or status == 429
+        or USAGE_RE.search(text)
+    ):
         return Stop("usage", _reset_at(rec, text))
-    if err == "server_error" or api == "connection_failed" or status >= 500 or NETWORK_RE.search(text):
+    if (
+        err == "server_error"
+        or api == "connection_failed"
+        or status >= 500
+        or NETWORK_RE.search(text)
+    ):
         return Stop("network")
     return Stop("normal")
 
@@ -333,6 +407,185 @@ def stop_cause(tail: str, *, alive: bool | None = None) -> Stop:
     return Stop("normal")
 
 
+class Limit(NamedTuple):
+    """A limit error that ended an answer. ``at`` and ``reset_at`` are epoch s."""
+
+    kind: str
+    at: float | None
+    reset_at: float | None = None
+
+
+def _last_answer(tail: str) -> dict | None:
+    """The last assistant record of a transcript tail that is an answer of the
+    model or an API error. A synthetic record with no error (``No response
+    requested.``) is neither, because Claude Code writes it itself."""
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") != "assistant":
+            continue
+        msg = rec.get("message")
+        synthetic = isinstance(msg, dict) and msg.get("model") == "<synthetic>"
+        if rec.get("isApiErrorMessage") or not synthetic:
+            return rec
+    return None
+
+
+def _last_good_answer(tail: str) -> dict | None:
+    """The last answer of the model in a transcript tail: no API error, and no
+    synthetic record."""
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") != "assistant":
+            continue
+        msg = rec.get("message")
+        synthetic = isinstance(msg, dict) and msg.get("model") == "<synthetic>"
+        if not rec.get("isApiErrorMessage") and not synthetic:
+            return rec
+    return None
+
+
+def limit_of(tail: str) -> Limit | None:
+    """The limit that the last answer of a transcript tail names, or None. Pure.
+
+    A later user record does not clear it. A later good answer does."""
+    rec = _last_answer(tail)
+    if rec is None or not rec.get("isApiErrorMessage"):
+        return None
+    stop = _api_cause(rec)
+    kind = LIMIT_KINDS.get(stop.cause)
+    return Limit(kind, _epoch(rec.get("timestamp")), stop.reset_at) if kind else None
+
+
+def mask_account(email: object) -> str | None:
+    """``a***@domain``, or None when the value is not one address."""
+    if not isinstance(email, str) or email.count("@") != 1:
+        return None
+    local, domain = email.strip().split("@")
+    return f"{local[0]}***@{domain}" if local and domain else None
+
+
+def _numbers(rows: list[dict], key: str) -> list[float]:
+    return [v for row in rows if isinstance(v := row.get(key), (int, float))]
+
+
+def _lane_limits(
+    old: object, listed: set[str], hit: dict[str, Limit], answers: dict[str, float | None]
+) -> dict[str, dict]:
+    """The limit of each listed lane after one pass. A lane in neither ``hit`` nor
+    ``answers`` keeps its old limit."""
+    lanes = {
+        name: row
+        for name, row in (old if isinstance(old, dict) else {}).items()
+        if name in listed and isinstance(row, dict) and row.get("kind") in LIMIT_KINDS.values()
+    }
+    for name, at in answers.items():
+        row = lanes.get(name)
+        if row is None:
+            continue
+        # Only a LATER answer is a recovery. A resumed session copies the old
+        # history, so an answer from before the limit proves nothing.
+        since = row.get("at")
+        if at is None or not isinstance(since, (int, float)) or at > since:
+            del lanes[name]
+    for name, lim in hit.items():
+        if name in listed:
+            lanes[name] = {"kind": lim.kind, "at": lim.at, "resets_at": lim.reset_at}
+    return lanes
+
+
+def update_limits(
+    held: dict,
+    listed: set[str],
+    hit: dict[str, Limit],
+    answers: dict[str, float | None],
+    account: str | None,
+    now: float,
+) -> list[dict]:
+    """The ``limits`` list of one pass. Pure, and it updates ``held``.
+
+    ``hit`` holds the lanes whose last answer is a limit error. ``answers`` holds
+    the lanes whose last answer is good, with its time. ``held["kinds"]`` keeps
+    ``since`` and ``account_masked`` of the pass that opened each kind."""
+    lanes = _lane_limits(held.get("lanes"), listed, hit, answers)
+    opened = held.get("kinds") if isinstance(held.get("kinds"), dict) else {}
+    kinds: dict[str, dict] = {}
+    out: list[dict] = []
+    for kind in LIMIT_KINDS.values():
+        names = sorted(n for n, row in lanes.items() if row["kind"] == kind)
+        if not names:
+            continue
+        rows = [lanes[n] for n in names]
+        first = opened.get(kind)
+        if not (isinstance(first, dict) and isinstance(first.get("since"), str)):
+            first = {"since": _iso(min([now, *_numbers(rows, "at")])), "account_masked": account}
+        kinds[kind] = first
+        resets = _numbers(rows, "resets_at")
+        out.append(
+            {
+                "kind": kind,
+                "since": first["since"],
+                "resets_at": _iso(max(resets)) if resets else None,
+                "account_masked": first.get("account_masked"),
+                "lanes": names,
+            }
+        )
+    held["lanes"], held["kinds"] = lanes, kinds
+    return out
+
+
+def last_kind(tail: str) -> str:
+    """The subtype or type of the last meaningful record of a transcript tail.
+
+    It walks back past bookkeeping records, whose type is not user, assistant or
+    system. A real tail ends ``turn_duration, tools-used, tools-used``. Empty when
+    no meaningful record is in the tail. Pure."""
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue  # a blank line, or the cut first line of the tail
+        if isinstance(rec, dict) and rec.get("type") in MEANINGFUL_TYPES:
+            return str(rec.get("subtype") or rec.get("type"))
+    return ""
+
+
+def has_shell_child(pid: int | None) -> bool:
+    """True when a ``bash -c`` process is a child of ``pid``. Reads /proc."""
+    if not pid:
+        return False
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            stat = (d / "stat").read_text(encoding="utf-8", errors="replace")
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            if ppid != int(pid):
+                continue
+            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except (OSError, ValueError, IndexError):
+            continue
+        if "bash -c" in cmd:
+            return True
+    return False
+
+
+def idle_state(last: str, child: Callable[[], bool]) -> str:
+    """The idle rule of a session. The ONE copy (LANE-LIFE-1, task 4629).
+
+    ``last`` is the :func:`last_kind` of its tail. ``child`` says if a ``bash -c``
+    child of the session runs. It is called only when the turn ended. Returns
+    ``waiting`` (the turn ended, and a shell child wakes it), ``idle`` (the turn
+    ended, and no child runs) or ``active`` (no end record). ``orch_watch.py``
+    and :func:`classify` both call it."""
+    if last in END_SUBTYPES:
+        return "waiting" if child() else "idle"
+    return "active"
+
+
 def read_tail(path: Path, size: int = TAIL_BYTES) -> str:
     try:
         with open(path, "rb") as f:
@@ -362,14 +615,20 @@ def _csv(name: str, default: str = "") -> set[str]:
     return {x.strip() for x in os.environ.get(name, default).split(",") if x.strip()}
 
 
+def _rank(agent: dict) -> tuple[bool, float]:
+    return pid_alive(agent.get("pid")), agent.get("startedAt", 0)
+
+
 def newest_per_lane(agents: list[dict]) -> dict[str, dict]:
-    """The newest session of each lane. An old, stopped session of a name loses."""
+    """The newest session of each lane. A session with a live process beats a
+    stopped one of the same name. Else an old session of a name loses (task 4578)."""
+    prefixes = tuple(_csv("KEEPER_LANE_PREFIXES", DEFAULT_LANE_PREFIXES)) or ("lane-",)
     out: dict[str, dict] = {}
     for a in agents:
         name = a.get("name") or ""
-        if not name.startswith("lane-"):
+        if not name.startswith(prefixes):
             continue
-        if name not in out or a.get("startedAt", 0) > out[name].get("startedAt", 0):
+        if name not in out or _rank(a) > _rank(out[name]):
             out[name] = a
     return out
 
@@ -465,7 +724,11 @@ def plan(
         if age is None:
             continue
         stop = causes.get(name, Stop("normal"))
-        reason = "account change" if force_all else (a["state"] if a.get("state") in ENDED else "stale-working")
+        reason = (
+            "account change"
+            if force_all
+            else (a["state"] if a.get("state") in ENDED else "stale-working")
+        )
         if stop.cause == "signout":
             skips.append((name, "no wake on a sign-out, a person must sign in"))
             continue
@@ -473,15 +736,18 @@ def plan(
             step = int(net.get(name, 0))
             wait = NETWORK_BACKOFF_S[min(step, len(NETWORK_BACKOFF_S) - 1)]
             if age < wait:
-                skips.append((name, f"network backoff {wait // 60} min, transcript {int(age // 60)} min old"))
+                skips.append(
+                    (name, f"network backoff {wait // 60} min, transcript {int(age // 60)} min old")
+                )
                 continue
             # The backoff takes the place of the 10-minute age and the 30-minute cap.
             wakes.append((name, a["sessionId"], reason))
             continue
-        if stop.cause == "usage" and not force_all:
+        if stop.cause in LIMIT_KINDS and not force_all:
             until = usage_until(stop, now, age)
             if now < until:
-                skips.append((name, f"usage limit, no wake before {_hhmm(until)} UTC"))
+                what = "usage limit" if stop.cause == "usage" else "no API credits"
+                skips.append((name, f"{what}, no wake before {_hhmm(until)} UTC"))
                 continue
         if age < IDLE_S:
             skips.append((name, f"transcript {int(age // 60)} min old, under 10 min"))
@@ -494,8 +760,9 @@ def plan(
 
 
 def usage_until(stop: Stop, now: float, age: float) -> float:
-    """No wake of a usage stop before this time: the reset plus 2 minutes, or
-    60 minutes after the last transcript write."""
+    """No wake of a usage or credits stop before this time: the reset plus 2
+    minutes, or 60 minutes after the last transcript write. A credits stop has
+    no reset time."""
     if stop.reset_at:
         return stop.reset_at + USAGE_GRACE_S
     return now - age + USAGE_DEFAULT_S
@@ -656,7 +923,16 @@ def in_lane_slice(argv: list[str]) -> list[str]:
     slice_ = os.environ.get("KEEPER_LANE_SLICE", "").strip()
     if not slice_ or not shutil.which("systemd-run"):
         return argv
-    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={slice_}", "--", *argv]
+    return [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        f"--slice={slice_}",
+        "--",
+        *argv,
+    ]
 
 
 def _start(name: str, note: str) -> tuple[int, str]:
@@ -665,7 +941,9 @@ def _start(name: str, note: str) -> tuple[int, str]:
     where = cwd if Path(cwd).is_dir() else None
     try:
         r = subprocess.run(
-            in_lane_slice(["claude", "--bg", "-n", name, f"--remote-control={name}", note]),
+            in_lane_slice(
+                ["claude", "--bg", "-n", name, f"--remote-control={name}", *LANE_ARGS, note]
+            ),
             capture_output=True,
             text=True,
             timeout=120,
@@ -719,7 +997,19 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             if r.returncode:
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
         r = subprocess.run(
-            in_lane_slice(["claude", "--bg", "--resume", sid, "-n", name, f"--remote-control={name}", note]),
+            in_lane_slice(
+                [
+                    "claude",
+                    "--bg",
+                    "--resume",
+                    sid,
+                    "-n",
+                    name,
+                    f"--remote-control={name}",
+                    *LANE_ARGS,
+                    note,
+                ]
+            ),
             capture_output=True,
             text=True,
             timeout=120,
@@ -770,7 +1060,8 @@ def _orch_wake(
     """CIV-ORCH: wake lane-orch once for each new batch of events.
 
     CIV-LIVE: no wake while its last turn ended on a sign-out, and none before
-    the reset of a usage limit. A network stop wakes it, because events are new work."""
+    the end of a usage or credits wait. A network stop wakes it, because events
+    are new work."""
     total = _count_lines(LANES_DIR / "orch-events.log")
     cursor = _cursor(ORCH_CURSOR)
     batch = state.get("_orch_batch", 0)
@@ -791,11 +1082,13 @@ def _orch_wake(
     if a and stop.cause == "signout":
         log(f"skip {ORCH_LANE} cause=signout: no wake on a sign-out ({why_new})")
         return
-    if a and stop.cause == "usage":
+    if a and stop.cause in LIMIT_KINDS:
         age = transcript_age(a["sessionId"], now, HOME / ".claude" / "projects") or 0.0
         until = usage_until(stop, now, age)
         if now < until:
-            log(f"skip {ORCH_LANE} cause=usage: no wake before {_hhmm(until)} UTC ({why_new})")
+            log(
+                f"skip {ORCH_LANE} cause={stop.cause}: no wake before {_hhmm(until)} UTC ({why_new})"
+            )
             return
     if a:
         sid = a["sessionId"]
@@ -844,6 +1137,63 @@ def _causes(
     return causes, seen
 
 
+def _read_limits(
+    agents: list[dict], lanes: set[str], projects: Path
+) -> tuple[dict[str, Limit], dict[str, float | None]]:
+    """(hit, answers) of :func:`update_limits`, from the newest session of each
+    listed lane. A lane with no transcript or no answer is in neither."""
+    hit: dict[str, Limit] = {}
+    answers: dict[str, float | None] = {}
+    for name, a in newest_per_lane(agents).items():
+        sid = a.get("sessionId")
+        if name not in lanes or not sid:
+            continue
+        path = next(iter(projects.glob(f"*/{sid}.jsonl")), None)
+        if path is None:
+            continue
+        try:
+            tail = read_tail(path)
+            # The last good answer counts even when another error follows it:
+            # a good answer after the limit is a recovery.
+            if (good := _last_good_answer(tail)) is not None:
+                answers[name] = _epoch(good.get("timestamp"))
+            if limit := limit_of(tail):
+                hit[name] = limit
+        except Exception as exc:  # one bad tail must not hide the limits of other lanes
+            log(f"limit {name}: read failed ({type(exc).__name__}), so no change")
+    return hit, answers
+
+
+def _write_limits(
+    agents: list[dict],
+    lanes: set[str],
+    projects: Path,
+    state: dict,
+    email: str,
+    now: float,
+) -> None:
+    """Write ``limit-state.json``. A failure logs one line and never stops the pass.
+
+    With no listed lane (an empty or unreadable list, the pause of the keeper) it
+    writes nothing. The file then goes stale, which reads as unknown, never as a
+    recovery."""
+    if not lanes:
+        return
+    try:
+        hit, answers = _read_limits(agents, lanes, projects)
+        held = state.get("_limits") if isinstance(state.get("_limits"), dict) else {}
+        limits = update_limits(held, lanes, hit, answers, mask_account(email), now)
+        state["_limits"] = held
+        doc = {"version": 1, "updated_at": _iso(now), "limits": limits}
+        LANES_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = LANES_DIR / "limit-state.tmp"
+        tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        tmp.replace(LANES_DIR / "limit-state.json")
+    except Exception as exc:
+        with contextlib.suppress(OSError):
+            log(f"limit-state: not written ({type(exc).__name__})")
+
+
 def _wake_all(
     agents: list[dict],
     wakes: list[tuple[str, str, str]],
@@ -882,6 +1232,355 @@ def _stop_log(
             with open(LANES_DIR / "merge-queue.log", "a", encoding="utf-8") as f:
                 kind = causes.get(lane, Stop("signout")).kind or "metorite"
                 f.write(SIGNOUT_NOTE[kind].format(hhmm=_hhmm(now), lane=lane))
+
+
+# --- LANE-LIFE-1 (task 4629): the state of each lane, docs/home_box.md §3.11.3 ---
+
+LIFE_STATES = ("working", "waiting", "free", "dead")
+# A `ci` wait: HAND_OVER_WAIT of scripts/hand_over.sh, then 30 minutes at most twice.
+CI_WAIT_S = 7200
+CI_EXTEND_S = 1800
+CI_EXTENDS = 2
+# `agent`, `review` and `deploy` park with until_minutes (stop-disposition.mjs
+# BOUNDED_PARKS and PARK_MAX_MINUTES). The deadline is that plus 10 minutes.
+BOUNDED_PARKS = ("agent", "review", "deploy")
+PARK_MAX_MINUTES = 120
+PARK_GRACE_S = 600
+# After this, a `member` wait is due for the release of §3.11.4 (a later slice).
+MEMBER_RELEASE_S = 1800
+# A `bash -c` child counts as work while the transcript changed this recently.
+CHILD_FRESH_S = 1800
+EMPTY_WAKES_DEAD = 2
+STATE_HEADER_RE = re.compile(r"^# machine=")
+
+
+class WaitPost(NamedTuple):
+    """The last ``waiting`` post of the last turn. ``at`` is its epoch time."""
+
+    on: str
+    until_minutes: int | None
+    at: float | None
+
+
+class Runs(NamedTuple):
+    """What a runs reader says of one lane: its open runs on this machine."""
+
+    tasks: tuple[str, ...] = ()
+    prs: tuple[str, ...] = ()
+    questions: int = 0
+
+
+class LaneFacts(NamedTuple):
+    """The inputs of :func:`classify` for one lane. The caller reads them.
+
+    ``runs`` None and ``ci`` None mean "not read". ``child`` says if a
+    ``bash -c`` child of the session runs. ``net_step`` is the network backoff
+    step. ``empty_wakes`` counts wakes in a row that changed nothing."""
+
+    lane: str
+    session: dict | None = None
+    tail: str = ""
+    age: float | None = None
+    alive: bool | None = None
+    child: bool = False
+    busy: bool = False
+    net_step: int = 0
+    empty_wakes: int = 0
+    runs: Runs | None = None
+    ci: str | None = None
+
+
+class LaneState(NamedTuple):
+    lane: str
+    state: str
+    on: str = ""
+    until: float | None = None
+    session: str = ""
+    tasks: tuple[str, ...] = ()
+    prs: tuple[str, ...] = ()
+    evidence: str = ""
+
+
+def last_wait_post(tail: str) -> WaitPost | None:
+    """The last ``waiting`` post of the last turn of a tail, or None. Pure.
+
+    A ``post_agent_activity`` call with ``waiting.on`` is a post. An
+    ``ask_on_task`` call is a wait on ``member``. The walk stops at the prompt
+    that started the last turn."""
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
+            continue
+        if rec.get("type") == "assistant":
+            for x in reversed(_parts(rec)):
+                if x.get("type") != "tool_use":
+                    continue
+                name = str(x.get("name", ""))
+                inp = x.get("input") if isinstance(x.get("input"), dict) else {}
+                at = _epoch(rec.get("timestamp"))
+                if name.endswith("ask_on_task"):
+                    return WaitPost("member", None, at)
+                w = inp.get("waiting")
+                if name.endswith("post_agent_activity") and isinstance(w, dict):
+                    on = w.get("on")
+                    if isinstance(on, str) and on:
+                        m = w.get("until_minutes")
+                        return WaitPost(on, m if isinstance(m, int) else None, at)
+        if _is_prompt(rec):
+            return None
+    return None
+
+
+def _min(s: float) -> int:
+    return int(s // 60)
+
+
+def _wait_state(f: LaneFacts, w: WaitPost, now: float, base: dict) -> LaneState:
+    """The state of a lane whose last turn ended with a ``waiting`` post."""
+    at = w.at if w.at is not None else now - (f.age or 0.0)
+    if w.on == "ci":
+        until = at + CI_WAIT_S
+        verdict = f.ci or "not read"
+        if now >= until and f.ci in ("green", "red"):
+            return LaneState(**base, state="waiting", on="ci", until=until,
+                             evidence=f"ci wait past deadline, checks {f.ci}, wake due")
+        if now >= until and f.ci is None:
+            # §3.11.3 extends only while checks are pending. Unknown checks
+            # are not pending, so a lane is never dead on checks not read.
+            return LaneState(**base, state="waiting", on="ci", until=until,
+                             evidence="ci wait past deadline, checks not read, wake due")
+        n = 0
+        while now >= until and n < CI_EXTENDS:
+            until += CI_EXTEND_S
+            n += 1
+        if now >= until:
+            return LaneState(**base, state="dead", on="ci", until=until,
+                             evidence=f"ci wait past deadline and {CI_EXTENDS} extensions, checks {verdict}")
+        ext = f", extended {n} times" if n else ""
+        return LaneState(**base, state="waiting", on="ci", until=until,
+                         evidence=f"waiting post on ci{ext}, checks {verdict}")
+    if w.on in BOUNDED_PARKS:
+        m = w.until_minutes if w.until_minutes and 1 <= w.until_minutes <= PARK_MAX_MINUTES else PARK_MAX_MINUTES
+        until = at + m * 60 + PARK_GRACE_S
+        if now < until:
+            return LaneState(**base, state="waiting", on=w.on, until=until,
+                             evidence=f"waiting post on {w.on}, until_minutes {m}")
+        if f.empty_wakes >= 1:
+            return LaneState(**base, state="dead", on=w.on, until=until,
+                             evidence=f"{w.on} wait past deadline, a wake changed nothing")
+        return LaneState(**base, state="waiting", on=w.on, until=until,
+                         evidence=f"{w.on} wait past deadline, wake due")
+    if w.on == "member":
+        q = "questions: not read" if f.runs is None else f"open questions {f.runs.questions}"
+        due = ", release due" if now - at >= MEMBER_RELEASE_S else ""
+        return LaneState(**base, state="waiting", on="member",
+                         evidence=f"waiting on member {_min(now - at)} min, {q}{due}")
+    return LaneState(**base, state="waiting", on=w.on, evidence=f"waiting post on {w.on}")
+
+
+def classify(f: LaneFacts, now: float) -> LaneState:
+    """The state of one lane (``docs/home_box.md`` §3.11.3). Pure.
+
+    It reads only ``f``: no file, no process, no network. The order: no
+    session, a busy session, a fault of :func:`stop_cause`, no end record, a
+    ``bash -c`` child (:func:`idle_state`), empty wakes, the last ``waiting``
+    post, and then free. A ``signout`` lane is always ``waiting``, never ``dead``."""
+    a = f.session
+    if a is None:
+        return LaneState(f.lane, "free", evidence="no session of the lane")
+    base = {
+        "lane": f.lane,
+        "session": str(a.get("sessionId") or ""),
+        "tasks": f.runs.tasks if f.runs else (),
+        "prs": f.runs.prs if f.runs else (),
+    }
+    runs_ev = "runs: not read" if f.runs is None else f"open runs {len(f.runs.tasks)}"
+    if f.busy:
+        return LaneState(**base, state="working", evidence="session busy")
+    age = f.age
+    stop = stop_cause(f.tail, alive=f.alive)
+    if stop.cause == "signout":
+        kind = f" ({stop.kind})" if stop.kind else ""
+        return LaneState(**base, state="waiting", on="signout",
+                         evidence=f"stop_cause signout{kind}, a person must sign in")
+    if stop.cause in LIMIT_KINDS:  # a credits stop waits as a usage stop does (LIMIT-1a)
+        until = usage_until(stop, now, age or 0.0)
+        return LaneState(
+            **base, state="waiting", on="usage", until=until, evidence=f"stop_cause {stop.cause}"
+        )
+    if stop.cause == "network":
+        wait = NETWORK_BACKOFF_S[min(max(f.net_step, 0), len(NETWORK_BACKOFF_S) - 1)]
+        return LaneState(**base, state="waiting", on="network", until=now - (age or 0.0) + wait,
+                         evidence=f"stop_cause network, backoff {wait // 60} min")
+    if stop.cause == "memory":
+        return LaneState(**base, state="dead", evidence="stop_cause memory: no end record and no process")
+    last = last_kind(f.tail)
+    shell = idle_state(last, lambda: f.child)
+    if shell == "active":
+        if f.alive is False:
+            return LaneState(**base, state="dead", evidence="no transcript record and no process")
+        alive = "process lives" if f.alive else "process not known"
+        return LaneState(**base, state="working", evidence=f"no end record, {alive}")
+    if shell == "waiting" and age is not None and age < CHILD_FRESH_S:
+        return LaneState(**base, state="working",
+                         evidence=f"bash -c child, transcript {_min(age)} min old")
+    if f.empty_wakes >= EMPTY_WAKES_DEAD:
+        return LaneState(**base, state="dead", evidence=f"{f.empty_wakes} wakes in a row changed nothing")
+    w = last_wait_post(f.tail)
+    if w is not None:
+        st = _wait_state(f, w, now, base)
+        return st._replace(evidence=f"{st.evidence}, {runs_ev}")
+    if f.runs is not None and (f.runs.tasks or f.runs.questions):
+        # Not free, and no post names a wait. The plain wake of the keeper
+        # resumes such a lane, so it is not dead. §3.11.3 has no row for it.
+        return LaneState(**base, state="waiting", on="",
+                         evidence=f"turn ended with an open run and no waiting post, {runs_ev}")
+    return LaneState(**base, state="free", evidence=f"turn ended normal, no waiting post, {runs_ev}")
+
+
+def life_mode() -> str:
+    """``KEEPER_LIFE_MODE``: ``off`` (the default) or ``dry``.
+
+    This slice has no act, so ``on`` runs as ``dry``. LANE-LIFE-2 and later
+    slices add the acts of ``on``. Any other value is ``off``."""
+    v = os.environ.get("KEEPER_LIFE_MODE", "off").strip().lower()
+    if v in ("dry", "on"):
+        return "dry"
+    return "off"
+
+
+def _field(s: str) -> str:
+    return re.sub(r"[\t\r\n]+", " ", s).strip() or "-"
+
+
+def state_line(st: LaneState, since: str) -> str:
+    """One row of ``state.tsv``, with tabs between the nine fields."""
+    return "\t".join(
+        (
+            st.lane,
+            st.state,
+            _field(st.on),
+            _iso(st.until) if st.until is not None else "-",
+            since,
+            _field(st.session),
+            _field(",".join(st.tasks)),
+            _field(",".join(st.prs)),
+            _field(st.evidence),
+        )
+    )
+
+
+def read_states(text: str) -> dict[str, tuple[str, str, str]]:
+    """lane -> (state, on, since) from the text of a ``state.tsv``."""
+    out: dict[str, tuple[str, str, str]] = {}
+    for ln in text.splitlines():
+        if STATE_HEADER_RE.match(ln):
+            continue
+        f = ln.split("\t")
+        if len(f) == 9:
+            out[f[0]] = (f[1], f[2], f[4])
+    return out
+
+
+def render_states(
+    states: list[LaneState], prev: dict[str, tuple[str, str, str]], now: float, host: str
+) -> tuple[str, list[str]]:
+    """The text of ``state.tsv`` and one log line for each change. Pure.
+
+    A lane keeps the ``since`` of its last row while its state and ``on`` stay."""
+    rows = [f"# machine={host} updated={_iso(now)}"]
+    changes = []
+    for st in sorted(states, key=lambda s: s.lane):
+        on = _field(st.on)
+        old = prev.get(st.lane)
+        if old and old[0] == st.state and old[1] == on:
+            since = old[2]
+        else:
+            since = _iso(now)
+            was = f"{old[0]}/{old[1]}" if old else "-"
+            changes.append(f"life {st.lane} {was} -> {st.state}/{on} ({_field(st.evidence)})")
+        rows.append(state_line(st, since))
+    return "".join(r + "\n" for r in rows), changes
+
+
+def life_pass(
+    agents: list[dict],
+    lanes: set[str],
+    busy: set[str],
+    ages: dict[str, float | None],
+    projects: Path,
+    net: dict,
+    now: float,
+    *,
+    runs_reader: Callable[[str, dict], Runs | None] = lambda lane, a: None,
+    ci_reader: Callable[[str, tuple[str, ...]], str | None] = lambda lane, prs: None,
+    child: Callable[[int | None], bool] | None = None,
+) -> list[LaneState]:
+    """Mode ``dry``: classify each listed lane, write ``state.tsv``, and log
+    each change. It acts on nothing. The readers of open runs and CI checks
+    answer None ("not read") in this slice."""
+    child = has_shell_child if child is None else child
+    newest = newest_per_lane(agents)
+    states = []
+    for lane in sorted(lanes):
+        a = newest.get(lane)
+        sid = a.get("sessionId") if a else None
+        path = next(iter(projects.glob(f"*/{sid}.jsonl")), None) if sid else None
+        pid = a.get("pid") if a else None
+        alive = pid_alive(pid)
+        runs = runs_reader(lane, a) if a else None
+        facts = LaneFacts(
+            lane=lane,
+            session=a,
+            tail=read_tail(path) if path else "",
+            age=ages.get(sid) if sid else None,
+            alive=alive,
+            child=bool(alive and child(pid)),
+            busy=lane in busy,
+            net_step=int(net.get(lane, 0)),
+            runs=runs,
+            ci=ci_reader(lane, runs.prs) if runs else None,
+        )
+        try:
+            states.append(classify(facts, now))
+        except Exception as exc:  # one bad lane must not stop the others
+            states.append(LaneState(lane, "working", session=sid or "",
+                                    evidence=f"classify failed ({type(exc).__name__})"))
+    path = LANES_DIR / "state.tsv"
+    try:
+        prev = read_states(path.read_text(encoding="utf-8"))
+    except OSError:
+        prev = {}
+    text, changes = render_states(states, prev, now, socket.gethostname())
+    LANES_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)  # a reader never sees half a file
+    for line in changes:
+        log(line)
+    return states
+
+
+def _life(
+    agents: list[dict],
+    lanes: set[str],
+    busy: set[str],
+    ages: dict[str, float | None],
+    projects: Path,
+    net: dict,
+    now: float,
+) -> None:
+    """LANE-LIFE-1: mode off (the default) does nothing here. The classifier
+    reads the list of sessions of the start of the pass."""
+    if life_mode() == "off":
+        return
+    try:
+        life_pass(agents, lanes, busy, ages, projects, net, now)
+    except Exception as exc:  # the state file must never stop the keeper
+        log(f"life error: {exc!r}")
 
 
 def run_pass(
@@ -931,6 +1630,7 @@ def run_pass(
         log("no lane named in keeper-lanes.txt, so no wake")
     busy = busy_lanes(agents, lanes, projects)
     causes, seen = _causes(agents, lanes, busy, ages, projects)
+    _write_limits(agents, lanes, projects, state, email, now)
     net = state.get("_net") if isinstance(state.get("_net"), dict) else {}
     for name, (running, cause) in seen.items():
         if not running and cause != "network":
@@ -967,13 +1667,21 @@ def run_pass(
             state[name] = now
             wakes.append((name, "", "fresh start"))
     _orch_wake(
-        agents, state, now, wakes, lanes=lanes, skip_lanes=skip_lanes, busy=busy, notes=notes,
+        agents,
+        state,
+        now,
+        wakes,
+        lanes=lanes,
+        skip_lanes=skip_lanes,
+        busy=busy,
+        notes=notes,
         causes=causes,
     )
     if not failed_forced:
         state["_account"] = email
     LANES_DIR.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state), encoding="utf-8")
+    _life(agents, lanes, busy, ages, projects, net, now)
     return wakes
 
 

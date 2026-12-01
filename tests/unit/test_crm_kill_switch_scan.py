@@ -26,6 +26,8 @@ _SWITCHES = frozenset({
     "crm_fill_rank_orgs",
     # WS-53 CRM-Z10b: the list of the switch to Native.
     "crm_cutover_orgs",
+    # WS-OPS OPM-1b: the list of the catalog product.
+    "crm_products_orgs",
 })
 
 
