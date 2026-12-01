@@ -846,13 +846,14 @@ def _relation(f: FieldSpec, v: Any) -> dict[str, str]:
 
 
 def _file(f: FieldSpec, v: Any) -> dict[str, str]:
-    # Only the id shape is checked. No Studio code reads `attachments` yet (D13b).
+    # Only the id shape is checked here, so this module stays pure. The store
+    # checks that the id names a `studio_record_files` row of the record (D13b-2).
     try:
         if isinstance(v, Mapping) and set(v) == {"id"} and isinstance(v["id"], str):
             return {"id": str(uuid.UUID(v["id"]))}
     except ValueError:
         pass
-    raise FieldError(f.key, f'Field `{f.key}` takes {{"id": "<attachment uuid>"}}.')
+    raise FieldError(f.key, f'Field `{f.key}` takes {{"id": "<file uuid>"}}.')
 
 
 def _url(f: FieldSpec, v: Any) -> str:
