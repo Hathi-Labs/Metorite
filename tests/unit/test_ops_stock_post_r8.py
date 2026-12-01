@@ -39,6 +39,8 @@ k. A post with no key behaves as before, and answers its ``posting_id`` with
    ``replayed: false``.
 l. A key with other lines, another ``source``, a reversal with a key and a key
    in the ``<id>:rev`` form refuse 422 ``bad_input``.
+m. A key that org A used gives org B a fresh posting, and org A's ledger
+   does not change. The ledger read runs under the bound tenant.
 """
 
 from __future__ import annotations
@@ -552,6 +554,40 @@ def test_r8_a_key_with_other_lines_or_a_bad_key_refuses_bad_input(ops) -> None:
     status, got = _post(w, {"kind": "reversal", "reverses": key})
     assert status == 200 and got["posting_id"] == key + ":rev", got
     _assert_cache_equals_ledger(w)
+
+
+def test_r8_a_key_of_org_a_gives_org_b_a_fresh_posting(ops, monkeypatch) -> None:
+    w = ops
+    key = str(uuid.uuid4())
+    status, got = _post(w, {"kind": "receipt", "key": key, "lines": _two_lines(w)})
+    assert status == 200 and got["replayed"] is False, got
+    ledger_a = _rows(w, "stock_ledger")
+    # Org B installs the listing, as Zed, with its own location and item.
+    monkeypatch.setattr(get_settings(), "ops_apps_orgs", f"{w.a},{w.b}")
+    status, got = _run(w, lambda: _route("create_from_template", w.b, ZED, {"template": TID}))
+    assert status == 200, got
+    pid_b = str(got["package"]["id"])
+
+    def make(action: str, data: dict[str, Any]) -> str:
+        status, got = _run(w, lambda: _door(w.b, pid_b, action, {"data": data}, email=ZED))
+        assert status == 200, got
+        return str(got["record"]["id"])
+
+    loc_b = make("location_create", {"name": "Main", "kind": "own"})
+    item_b = make("item_stock_create", {"name": "Part B", "product": {"id": str(uuid.uuid4())},
+                                        "kind": "raw"})
+    body_b = {"kind": "receipt", "key": key, "lines": [
+        {"item": item_b, "location": loc_b, "qty": 4, "rate": _rate(50)}]}
+    status, got = _post(w, body_b, org=w.b, pid=pid_b, email=ZED)
+    assert status == 200, got
+    assert (got["posting_id"], got["replayed"]) == (key, False) and len(got["writes"]) == 3
+    assert _rows(w, "stock_ledger") == ledger_a
+    a_pid, w.pid = w.pid, pid_b
+    try:
+        (entry,) = _rows(w, "stock_ledger")
+    finally:
+        w.pid = a_pid
+    assert (entry["posting_id"], entry["item_key"]) == (key, item_b)
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

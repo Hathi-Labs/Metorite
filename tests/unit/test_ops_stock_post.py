@@ -907,6 +907,31 @@ def test_a_key_with_other_lines_or_another_source_refuses() -> None:
     assert _refusal({**body, "kind": "adjustment", "lines": [
         {**one, "direction": "in"}, {**two, "direction": "in"}]}, mem) == "bad_input"
     assert len(mem.rows["stock_ledger"]) == ledger
+    # Verifier gap 2: a keyed transfer, sent again to another to_location.
+    third = mem.add("location", {"name": "Place 2", "kind": "own"})
+    move = {"kind": "transfer", "key": str(uuid.uuid4()), "lines": [
+        {"item": its[0], "location": locs[0], "qty": 1, "to_location": locs[1]}]}
+    mem.apply(_run(move, mem))
+    assert _result(move, mem).reply["replayed"] is True
+    ledger = len(mem.rows["stock_ledger"])
+    assert _refusal({**move, "lines": [{**move["lines"][0], "to_location": third}]},
+                    mem) == "bad_input"
+    assert len(mem.rows["stock_ledger"]) == ledger
+
+
+def test_a_key_with_another_batch_refuses() -> None:
+    """Verifier gap 1: the batch is part of the signature."""
+    mem, its, locs = _keyed_world()
+    first, other = (mem.add("batch", {"item": {"id": its[0]}, "batch_no": n})
+                    for n in ("B1", "B2"))
+    one = {"item": its[0], "location": locs[0], "qty": 2, "rate": _rate(40), "batch": first}
+    body = {"kind": "receipt", "key": str(uuid.uuid4()), "lines": [one]}
+    mem.apply(_run(body, mem))
+    assert _result(body, mem).reply["replayed"] is True
+    ledger = len(mem.rows["stock_ledger"])
+    for line in ({**one, "batch": other}, {k: v for k, v in one.items() if k != "batch"}):
+        assert _refusal({**body, "lines": [line]}, mem) == "bad_input", line
+    assert len(mem.rows["stock_ledger"]) == ledger
 
 
 def test_a_key_on_a_reversal_or_in_the_rev_form_refuses() -> None:
