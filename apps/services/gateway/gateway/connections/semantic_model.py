@@ -17,7 +17,9 @@ module keeps no second copy of the checks.
 **The callers.** No caller exists in SEM-12. SEM-13 (the profiler) and
 SEM-16 (an admin's edit) call :func:`save_draft`. SEM-16 calls
 :func:`accept_part` and :func:`approve`, behind ``integrations:manage``.
-SEM-15 calls :func:`read_approved`.
+SEM-15 calls :func:`read_approved`. Only the profiler calls
+:func:`read_shape` (SEM-13e-1, §10.10), so no read of a draft reaches the
+chat (D-SEM-11). Fence: ``test_semantic_shape_only.py``.
 
 **Tenancy (R5).** Each function takes a session that the caller opened with
 ``tenant_session()``, so RLS binds each statement, and each statement also
@@ -40,7 +42,8 @@ then approves the draft, in that order. So the partial unique index never
 trips, and a failure of the second step undoes the first.
 
 **The flag.** ``CONNECTION_MODEL_ORGS``, default empty. With the org off,
-each write refuses with ``off`` and :func:`read_approved` returns None.
+each write refuses with ``off``, and :func:`read_approved` and
+:func:`read_shape` return None with no table SQL.
 """
 
 from __future__ import annotations
@@ -69,12 +72,14 @@ __all__ = [
     "TABLE",
     "ApprovedModel",
     "ModelRefused",
+    "ShapeRow",
     "accept_part",
     "approve",
     "body_bytes",
     "connection_model_allowed",
     "made_by",
     "read_approved",
+    "read_shape",
     "save_draft",
 ]
 
@@ -159,6 +164,13 @@ _READ_SQL = (
     f"AND state = '{STATE_APPROVED}'"
 )
 
+#: SEM-13e-1: the highest version of one hash, in any state. No body.
+_SHAPE_SQL = (
+    f"SELECT version, state, made_by FROM {TABLE} "
+    f"WHERE organization_id = {_BOUND_ORG} AND connection_id = CAST(:cid AS uuid) "
+    "AND shape_hash = :hash ORDER BY version DESC LIMIT 1"
+)
+
 
 class ModelRefused(Exception):
     """A write that the writer refused. ``code`` is the short reason:
@@ -183,6 +195,16 @@ class ApprovedModel:
     approved_role: str
     approved_at: datetime
     untrusted_origin: bool
+
+
+@dataclass(frozen=True)
+class ShapeRow:
+    """The highest version of one ``shape_hash`` of a connection, in any
+    state (SEM-13e-1). It holds no body."""
+
+    version: int
+    state: str
+    made_by: str
 
 
 def connection_model_allowed(organization_id: str | None) -> bool:
@@ -386,3 +408,23 @@ async def read_approved(db: Any, connection_id: Any) -> ApprovedModel | None:
         shape_hash=str(row.shape_hash), made_by=str(row.made_by),
         approved_role=str(row.approved_role), approved_at=row.approved_at,
         untrusted_origin=bool(row.untrusted_origin))
+
+
+async def read_shape(db: Any, connection_id: Any, shape_hash: Any) -> ShapeRow | None:
+    """The version, the state and ``made_by`` of the highest version of
+    *connection_id* in the bound org whose ``shape_hash`` is *shape_hash*,
+    in any state, or None. It never returns a body.
+
+    Only the profiler calls it (SEM-13e-1, §10.10, D-SEM-11). With the org
+    off the list, a bad id or a bad hash, it reads nothing and returns
+    None."""
+    org = (await db.execute(text(_BOUND_SQL))).scalar()
+    if not connection_model_allowed(org):
+        return None
+    cid = _uuid(connection_id)
+    if cid is None or not isinstance(shape_hash, str) or not _HASH.fullmatch(shape_hash):
+        return None
+    row = (await db.execute(text(_SHAPE_SQL), {"cid": cid, "hash": shape_hash})).first()
+    if row is None:
+        return None
+    return ShapeRow(version=int(row.version), state=str(row.state), made_by=str(row.made_by))

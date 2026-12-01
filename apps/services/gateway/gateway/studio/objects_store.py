@@ -441,6 +441,8 @@ from acb_common.studio_rules import (
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from gateway.studio import files_store
+
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 #: The advisory lock of the org. The trigger ``studio_object_fields_hot_budget``
@@ -4610,6 +4612,64 @@ async def _fill_autonumbers(db: Any, batch: _Batch, oid: str, held: _Held, data:
     return out
 
 
+#: D13b-2. The one sentence of a file id that an update may not set. It is the
+#: same for each cause: a file of another org, package, object, record or field,
+#: or an id that names no file. So a refusal tells nothing of a file elsewhere.
+_FILE_NOT_HELD = ("Field `{key}` takes the id of a file that this field of this record "
+                  "holds. This record holds no such file.")
+#: D13b-2. A create names no file id: a file row names a record, and a new record
+#: has none yet.
+_FILE_ON_CREATE = ("Field `{key}` takes no file id on a new record. Save the record "
+                   "first, then add the file.")
+
+
+def _file_ids(value: Any) -> list[str]:
+    """D13b-2. The file ids of one value of a ``file`` field, as
+    ``validate_record`` keeps it: one ``{"id": ...}``, or a list of them for a
+    ``many`` field."""
+    items = value if isinstance(value, list) else [value]
+    return [v["id"] for v in items if isinstance(v, Mapping) and isinstance(v.get("id"), str)]
+
+
+def _refuse_files_on_create(held: _Held, checked: Mapping[str, Any]) -> None:
+    """D13b-2. A create that names a file id is refused. A file row names its
+    record by a foreign key, so no row can name a record that does not exist
+    yet. No statement runs."""
+    for f in held.fields:
+        if f.type == "file" and _file_ids(checked.get(f.key)):
+            raise FieldError(f.key, _FILE_ON_CREATE.format(key=f.key))
+
+
+async def _check_files(db: Any, batch: _Batch, oid: str, rid: str, held: _Held,
+                       changes: Mapping[str, Any], before: Mapping[str, Any] | None,
+                       checked: Mapping[str, Any]) -> None:
+    """D13b-2. Each file id that an update sets must name a row of
+    ``studio_record_files`` of the bound org, this package, this object, this
+    record and this field. One statement reads all the ids of the write
+    (:func:`files_store.held_files`).
+
+    Only a key that the update names is checked, so a value that the write
+    does not name stays. An id that the field held before this write is not
+    checked again: the Form block sends each field on an edit, so an edit
+    that does not touch the file still names it. Each id of a ``many`` list is
+    checked."""
+    wanted: list[tuple[str, str]] = []
+    for f in held.fields:
+        if f.type != "file" or f.key not in changes:
+            continue
+        old = set(_file_ids((before or {}).get(f.key)))
+        for fid in _file_ids(checked.get(f.key)):
+            if fid not in old and (f.key, fid) not in wanted:
+                wanted.append((f.key, fid))
+    if not wanted:
+        return
+    found = await files_store.held_files(db, package_id=batch.pid, object_id=oid,
+                                         record_id=rid, wanted=wanted)
+    for key, fid in wanted:
+        if (key, fid) not in found:
+            raise FieldError(key, _FILE_NOT_HELD.format(key=key))
+
+
 async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     """Step 4, for one write. Only this function runs the three write statements."""
     oid = step.object_id
@@ -4630,6 +4690,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         checked = validate_record(plain, data)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked, _sent(held, step.data))
+        # D13b-2: a new record holds no file yet.
+        _refuse_files_on_create(held, checked)
         clean = run_formulas(held.plan, held.name, checked)
         moves = _line_moves(batch, oid, None, clean)
         row = (await db.execute(text(_CREATE_RECORD_SQL), {
@@ -4670,6 +4732,9 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
     _check_write(held, mark.after, checked)
+    # D13b-2: each file id that the update sets names a file of this record.
+    await _check_files(db, batch, oid, str(step.record_id), held, changes, mark.after,
+                       checked)
     clean = _formulas(held, checked, mark.after)
     if _line_moves(batch, oid, mark.after, clean):
         batch.moved[(oid, str(step.record_id))] = batch.index

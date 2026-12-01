@@ -86,6 +86,10 @@ WHEN = {
     "studio-share": (
         "Load to share a skill with the organization, end its share, or approve or reject "
         "a skill share."),
+    # PAR-5 (task 3108): the member's settings, of the pack-only owner settings-keeper.
+    "settings": (
+        "Load to read or change your look, time zone, starred apps, number system, profile "
+        "or logo."),
     # PAR-9 (task 3950): the small pack of the Custom Apps, of the studio owner.
     "studio-apps": (
         "Load to read, change, publish, share or pin a Custom App of the App Workshop, its "

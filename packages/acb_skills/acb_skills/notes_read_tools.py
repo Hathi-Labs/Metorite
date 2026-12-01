@@ -417,7 +417,8 @@ async def notes_meeting(meeting_id: str, segments_offset: int = 0,
     run_page = paged(runs, 0, MAX_RUNS, default=MAX_RUNS, maximum=MAX_RUNS, noun="runs")
     body: dict[str, Any] = _pick(data, _MEETING_FIELDS)
     body["recordings"] = len(recs)
-    for key in ("summary_md", "scratch_notes"):
+    # Task 4345: the brief too, so the model reads it before it replaces it.
+    for key in ("summary_md", "scratch_notes", "copilot_brief"):
         if not _empty(data.get(key)):
             body[key] = _long(data[key])
     if isinstance(data.get("speaker_names"), dict):
@@ -426,6 +427,12 @@ async def notes_meeting(meeting_id: str, segments_offset: int = 0,
     body["attendees"] = [_pick(a, ("name", "email")) for a in
                          paged(attendees, 0, MAX_LIST_ITEMS, default=MAX_LIST_ITEMS,
                                maximum=MAX_LIST_ITEMS).items]
+    body["attendees_total"] = len(attendees)
+    if len(attendees) > MAX_LIST_ITEMS:
+        # Task 4345: say the cut, so no write replaces a list that was not read whole.
+        body["attendees_cut"] = (
+            f"This read shows the first {MAX_LIST_ITEMS} of {len(attendees)} attendees "
+            "only. Do not replace the attendee list from the chat.")
     # The error text of a provider can hold a URL with a token, so a failed run
     # carries a fixed text. The meeting text is the member's own words.
     body["last_runs"] = [
