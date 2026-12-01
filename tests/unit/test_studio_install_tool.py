@@ -208,7 +208,7 @@ async def test_a_bad_id_sends_nothing(world: _World) -> None:
 
 
 @pytest.mark.parametrize("scope", ["", "  ", "private", "ann@x.test", "group:", "org\x00",
-                                   "everyone", 7, None])
+                                   "everyone", 7, None, "group:\ud800", "\udfffgroup:ops"])
 async def test_a_scope_that_is_not_org_or_a_group_sends_nothing(world: _World, scope: Any) -> None:
     """Acceptance e. A personal scope and an address are 422 with the route's text."""
     out = await st.studio_install_package(PID, scope)

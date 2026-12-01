@@ -6309,12 +6309,16 @@ def _install_scope(raw: Any) -> str | None:
 
     ``acb_auth.permissions.normalize_grant_subject`` is the ONE grammar (D12),
     and the route folds with it too (``studio_app.install_scope``). An address
-    is a grant subject, but the route takes no personal scope."""
+    is a grant subject, but the route takes no personal scope. A text that
+    is not valid UTF-8, such as a lone surrogate, is no scope: the route
+    refuses it, and the query of the read cannot hold it."""
     from acb_auth.permissions import normalize_grant_subject
 
     if not isinstance(raw, str) or "\x00" in raw:
         return None
     try:
+        # A lone surrogate raises UnicodeEncodeError, a ValueError (as in the route).
+        raw.encode("utf-8")
         subject = normalize_grant_subject(raw.strip().lower())
     except ValueError:
         return None
