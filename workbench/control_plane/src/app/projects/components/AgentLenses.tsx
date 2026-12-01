@@ -140,6 +140,7 @@ import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
 import { type AgentMachine, MACHINES_BUTTON, machinesButtonText } from "../lib/agentMachines";
+import { FOLDS_INLINE, TIGHT_PAD, ToolbarMore } from "./AgentToolbarMore";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
 const MODES: readonly ModeOption<MapMode>[] = [
@@ -187,8 +188,13 @@ export const MAP_MEASURE = "agents-view:first-map";
  * each range the old rule kept the words, and the row wrapped. 40 rem gives
  * one row in both, with a margin. It is the width where People narrows too.
  * Each control keeps a `title`, so an icon alone still has its tip.
+ * AMR-21b (task 4744): the words hide below 46 rem. With the Machines button
+ * and the question pager, the row with words needs about 43 rem (684 px, 650
+ * px in compact density). At 40 rem it wrapped between 40 and 43 rem, and in
+ * compact density, where a rem is smaller. The same 46 rem narrows People,
+ * the gap and the padding of the buttons (`TIGHT_PAD`).
  */
-export const MODE_WORD = "@max-[40rem]:sr-only";
+export const MODE_WORD = "@max-[46rem]:sr-only";
 /**
  * AMR-21: the words of Map and List hide below an 80 rem toolbar. So the
  * switch adds no row at 1600 with the question pager, and none at 1440 and
@@ -367,6 +373,8 @@ export function AgentLenses({
    * the outline then replays no old jump.
    */
   const listScrolledRef = useRef<ListScrolled>({ n: null, find: "" });
+  /** AMR-21b: the count of picks in the Machines panel. Each new one scrolls the List once. */
+  const [pickN, setPickN] = useState(0);
   const listScrolled = useMemo<ScrollMemory>(
     () => ({
       read: () => listScrolledRef.current,
@@ -969,6 +977,9 @@ export function AgentLenses({
     setMachineId(m.connection_id);
     const on = sessionsOfMachine(model.sessions, m);
     setSelection(on.length > 0 ? machineSelection(on[0]) : null);
+    // AMR-21b: under List the pick scrolls to its first row. Under Map nothing scrolls, so the pick is done now and a later List replays none.
+    setPickN(pickN + 1);
+    if (!listOn) listScrolledRef.current = { ...listScrolledRef.current, pick: pickN + 1 };
   };
   const machinesButton = machinesShown ? (
     <Button
@@ -978,14 +989,15 @@ export function AgentLenses({
       aria-label={machinesButtonText(machinesCount)}
       title={machinesButtonText(machinesCount)}
       selected={machinesOpen}
+      className={TIGHT_PAD}
       data-agent-machines-button=""
       onClick={() => {
         setMachinesOpen(true);
         if (machines.read.kind === "error") machines.reload();
       }}
     >
-      {/* AMR-21 rule 5: below 40 rem the word hides, as every other word of the toolbar. The name and the tip keep it. */}
-      <span className={MODE_WORD}>{MACHINES_BUTTON}</span>
+      {/* AMR-21b: below 80 rem the word hides, as the words of Map and List. The name and the tip keep it. */}
+      <span className={LAYOUT_WORD}>{MACHINES_BUTTON}</span>
       {machinesCount === null ? null : ` (${machinesCount})`}
     </Button>
   ) : null;
@@ -1107,10 +1119,10 @@ export function AgentLenses({
         }}
       >
         <div className="@container shrink-0 border-b border-border">
-          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[40rem]:gap-x-1">
+          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[46rem]:gap-x-1">
             <SelectButton
               label={PEOPLE_LABEL}
-              widthClass="w-36 @max-[40rem]:w-28 @max-[24rem]:w-24"
+              widthClass="w-36 @max-[46rem]:w-24 @max-[24rem]:w-20"
               value={choice}
               defaultValue=""
               onChange={(who) => {
@@ -1134,6 +1146,7 @@ export function AgentLenses({
               }}
               label={MODE_SWITCH_LABEL}
               labelClass={MODE_WORD}
+              buttonClass={TIGHT_PAD}
             />
             {cue}
             {whole ? (
@@ -1145,25 +1158,33 @@ export function AgentLenses({
                   onPick={pickLayout}
                   label={LAYOUT_SWITCH_LABEL}
                   labelClass={LAYOUT_WORD}
+                  buttonClass={TIGHT_PAD}
                 />
               </span>
             ) : null}
             {whole ? (
-              <div role="group" aria-label="Folds of the map" className="flex items-center gap-0.5" data-agent-tree-folds="">
-                <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} title={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
-                  <span className={MODE_WORD}>{COLLAPSE_ALL}</span>
-                </Button>
-                <Button variant="ghost" size="sm" icon="ChevronsUpDown" aria-label={EXPAND_ALL} title={EXPAND_ALL} onClick={() => keepFolds(OPEN_TREE)}>
-                  <span className={MODE_WORD}>{EXPAND_ALL}</span>
-                </Button>
-              </div>
-            ) : null}
-            {whole ? (
-              // AMR-20: the machine level of SW-106, off by default.
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title={GROUP_BY_MACHINE_LABEL} data-agent-group-machine="">
-                <Switch checked={byMachine} onChange={setByMachine} label={GROUP_BY_MACHINE_LABEL} />
-                <span className={MODE_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
-              </label>
+              // AMR-21b: from 56 rem the folds and the machine switch sit in the row. Below it they sit in one "More" menu, so the row never wraps for them.
+              <>
+                <div role="group" aria-label="Folds of the map" className={`${FOLDS_INLINE} items-center gap-0.5`} data-agent-tree-folds="">
+                  <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} title={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
+                    <span className={LAYOUT_WORD}>{COLLAPSE_ALL}</span>
+                  </Button>
+                  <Button variant="ghost" size="sm" icon="ChevronsUpDown" aria-label={EXPAND_ALL} title={EXPAND_ALL} onClick={() => keepFolds(OPEN_TREE)}>
+                    <span className={LAYOUT_WORD}>{EXPAND_ALL}</span>
+                  </Button>
+                </div>
+                {/* AMR-20: the machine level of SW-106, off by default. */}
+                <label className={`${FOLDS_INLINE} items-center gap-1.5 text-xs text-muted-foreground`} title={GROUP_BY_MACHINE_LABEL} data-agent-group-machine="">
+                  <Switch checked={byMachine} onChange={setByMachine} label={GROUP_BY_MACHINE_LABEL} />
+                  <span className={LAYOUT_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
+                </label>
+                <ToolbarMore
+                  byMachine={byMachine}
+                  onByMachine={setByMachine}
+                  onCollapseAll={() => foldTo(FOLDED_TREE)}
+                  onExpandAll={() => keepFolds(OPEN_TREE)}
+                />
+              </>
             ) : null}
             {machinesButton}
             <div className="min-w-16 max-w-64 flex-1 basis-16">
@@ -1209,10 +1230,10 @@ export function AgentLenses({
                   aria-label={QUESTIONS_COPY.previous}
                   onClick={() => goQuestion(-1)}
                 />
-                <Button variant="ghost" size="sm" title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>
+                <Button variant="ghost" size="sm" className={TIGHT_PAD} title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>
                   <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                     <Icon name={lensIcon("you")} size={14} className="text-warning" aria-hidden />
-                    <span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}
+                    <span className={LAYOUT_WORD}>{NEEDS_YOU}</span> {stops.length}
                   </span>
                 </Button>
                 <Button
@@ -1264,6 +1285,7 @@ export function AgentLenses({
             onOpenRow={onOutlineRow}
             focus={focus}
             scrolled={listScrolled}
+            pick={pickN === 0 ? null : pickN}
             bounded
             onCollapseAll={() => foldTo(FOLDED_TREE)}
             onExpandAll={() => keepFolds(OPEN_TREE)}
