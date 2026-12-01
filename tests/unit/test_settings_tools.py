@@ -426,7 +426,8 @@ def test_the_pack_holds_the_owner_tools_and_is_dark() -> None:
     module = load_agent_module("apps/agents/agent-settings-keeper")
     names = tuple(fn.__name__ for fn in tp.owner_tools("settings", module))
     assert names == SKILL_FAMILIES["settings"]["tools"]
-    assert len(names) == 9 <= tp.MAX_PACK_TOOLS
+    # SW-31c (task 1531) added the read and the save of the agent guidance (9 to 11).
+    assert len(names) == 11 <= tp.MAX_PACK_TOOLS
     found = tp.PACKS["settings"]
     assert found.owner == "settings-keeper" and found.surface_slugs == ()
     assert "settings" not in tp.FOLLOWS and "settings" not in tp.FOLLOWS.values()
