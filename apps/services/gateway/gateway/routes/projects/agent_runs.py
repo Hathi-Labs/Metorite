@@ -2137,6 +2137,25 @@ async def ask_for_of(db: Any, run: Any, raw: str | None) -> str | None:
     return address
 
 
+async def named_person_stands(db: Any, run: Any, address: str) -> bool:
+    """AP-1b D2 (``waiting_on_me.md`` §4.5 step 0). True when the person that
+    an open question names in ``content.for`` still counts at the time of a
+    read: an active member of the bound organization (``member`` of
+    ``_ASK_FOR_SQL``) who can open the task of *run* (:func:`_member_who_sees`).
+
+    The first two tests of :func:`ask_for_of`, read again. So a person who
+    left the org or lost the task since the write no longer holds the wait.
+    The circle test is not read again: the write checked it, and §4.5 keeps
+    only the people who can open the task. *run* needs ``task_id`` only."""
+    seen = await _member_who_sees(db, run, address)
+    if seen is None:
+        return False
+    tests = (await db.execute(text(_ASK_FOR_SQL), {
+        "me": seen, "tid": str(run.task_id), "ranks": sorted(ANSWER_REVIEW_ROLES),
+    })).one()
+    return bool(tests.member)
+
+
 async def _write_activity(
     db: Any,
     run: Any,

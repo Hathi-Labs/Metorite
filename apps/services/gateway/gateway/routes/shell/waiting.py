@@ -1,25 +1,36 @@
 """GET /shell/waiting — what waits on the member, across the apps (WS-AP AP-1a).
 
-Spec: ``project-docs/specs/waiting_on_me.md`` §7.3 and the row AP-1 of §8.
-The page "Waiting" (AP-2), My Day (AP-3) and the sidebar count read this one
-seam. AP-1a serves ``direction=for_you`` with four kinds. AP-1c adds the
-fifth, ``person_ask``, for its addressee:
+Spec: ``project-docs/specs/waiting_on_me.md`` §7.3 and the rows AP-1a to
+AP-1c of §8. The page "Waiting" (AP-2), My Day (AP-3) and the sidebar count
+read this one seam. AP-1a serves ``direction=for_you`` with four kinds. AP-1c
+adds ``person_ask``, for its addressee. AP-1b adds ``agent_question`` and
+``archive_request``, for the one addressee of each agent run:
 
-===============  ======================  ======================================
-Kind             Gate                    The owning app's function
-===============  ======================  ======================================
-``held_write``   ``feature:approvals``   ``action_broker.read_pending``: the
-                 and an org admin        queue of the bound tenant, the longest
-                                         wait first (``needs._approvals``).
-``chat_ask``     ``feature:chat`` and    ``routes.chat._my_waiting_asks``, then
-                 ``CHAT_DURABLE_ASKS``   the room check of ``feed._chat``.
-``app_request``  ``APP_REQUESTS_ORGS``   ``routes.agent_requests.
-                 and agent access        list_app_requests``: the member's own.
-``decision``     ``feature:projects``    ``routes.projects.decisions.
-                 and ``DECISIONS_ORGS``  open_decisions(source="not_person")``.
-``person_ask``   ``feature:projects``    ``routes.projects.decisions.
-                 and ``DECISIONS_ORGS``  open_decisions(source="person")``.
-===============  ======================  ======================================
+===================  ======================  ==================================
+Kind                 Gate                    The owning app's function
+===================  ======================  ==================================
+``held_write``       ``feature:approvals``   ``action_broker.read_pending``:
+                     and an org admin        the queue of the bound tenant, the
+                                             longest wait first
+                                             (``needs._approvals``).
+``chat_ask``         ``feature:chat`` and    ``routes.chat._my_waiting_asks``,
+                     ``CHAT_DURABLE_ASKS``   then the room check of
+                                             ``feed._chat``.
+``app_request``      ``APP_REQUESTS_ORGS``   ``routes.agent_requests.
+                     and agent access        list_app_requests``: the member's
+                                             own.
+``decision``         ``feature:projects``    ``routes.projects.decisions.
+                     and ``DECISIONS_ORGS``  open_decisions(source=
+                                             "not_person")``.
+``person_ask``       ``feature:projects``    ``routes.projects.decisions.
+                     and ``DECISIONS_ORGS``  open_decisions(source="person")``.
+``agent_question``   ``feature:projects``    ``routes.projects.agent_questions.
+                     and agent runs on       read_waiting_on(kind=
+                                             "agent_question")``.
+``archive_request``  ``feature:projects``    ``routes.projects.agent_questions.
+                     and agent runs on       read_waiting_on(kind=
+                                             "archive_request")``.
+===================  ======================  ==================================
 
 The rules:
 
@@ -30,10 +41,20 @@ The rules:
 * **No new data path.** Each provider calls its app's own authorized read.
   This module writes no SQL, opens no session and builds no visibility
   predicate. ``open_decisions`` keeps only the decisions on a task that the
-  member can open (V2). The other kinds have no task.
+  member can open (V2), and ``read_waiting_on`` applies
+  ``task_visibility_clause``. The other kinds have no task.
 * **A person ask lists once** (AP-1c). Its addressee (the decider) gets one
   ``person_ask`` row. The ``decision`` read leaves out source ``person``.
   The asker gets no row in "For you": the waiter half is AP-1d.
+* **An agent question waits on one person** (AP-1b, the owner's answer of
+  2026-11-06 18:29, §2.2 item 2a). The Projects read gives the addressee
+  rule: the run's member, or, with ``AGENT_QUESTIONS_ORGS`` on, the person
+  that the open question names in ``for`` while that person is active and
+  can open the task. A typed archive request waits on the run's member only.
+  The creator, an assignee, a watcher and an admin get no row. The row holds
+  the task title, never the question text. The waiter is the session label,
+  else the client name, else "An agent". ``since`` is the time of the open
+  question. AP-15 adds the circle and the ladder of §4.5.
 * **The providers stay here.** They use ``Provider``, ``Found``,
   ``SourceAbsent`` and ``run_providers`` of ``needs.py``, and they do NOT
   register in ``needs.REGISTRY``. A provider there would change the bell
@@ -56,7 +77,8 @@ Each row is ``{id, kind, title, waiter, href, since, acts}``. ``title`` and
 markup. ``since`` is an aware ISO time or None.
 
 Fences: ``tests/unit/test_waiting_seam_r8.py`` (V1, V2, V3, the flag, a
-failed source, the admin rule), ``tests/unit/test_flag_reload.py``.
+failed source, the admin rule, ``TestThePersonAsk`` and
+``TestTheAgentQuestion``), ``tests/unit/test_flag_reload.py``.
 """
 
 from __future__ import annotations
@@ -90,9 +112,10 @@ from gateway.routes.shell.needs import (
 )
 from gateway.routes.shell.search import router
 
-#: The kinds of AP-1a, in the order their providers run. ``held_write`` runs
-#: last, as approvals do in ``needs.py``.
-KINDS = ("decision", "person_ask", "chat_ask", "app_request", "held_write")
+#: The kinds of AP-1a, AP-1b and AP-1c, in the order their providers run.
+#: ``held_write`` runs last, as approvals do in ``needs.py``.
+KINDS = ("decision", "person_ask", "agent_question", "archive_request", "chat_ask",
+         "app_request", "held_write")
 
 #: The longest title or waiter text, in characters.
 TEXT_MAX = 200
@@ -106,6 +129,9 @@ APP_REQUESTS_HREF = "/integrations?view=agents"
 
 #: The fixed title of a chat question. The question text stays out.
 CHAT_ASK_TITLE = "An agent asked you a question in a chat"
+
+#: Who waits in an agent run row with no session label and no client name.
+AGENT_WAITER = "An agent"
 
 #: Who asked a decision that no member asked, by its source.
 _DECISION_SOURCE_WORDS = {"align": "The alignment check", "auto": "An unattended run"}
@@ -202,6 +228,47 @@ async def _person_asks(user: UserContext) -> Found:
     return _found(out, capped=bool(answer.get("more")))
 
 
+# ── agent_question, archive_request: an agent run waits (AP-1b) ────────────
+
+
+def _agent_waiter(row: dict[str, Any]) -> str:
+    """The session label, else the name of the client, else "An agent"."""
+    from acb_auth import agent_oauth
+
+    label = _plain(row.get("agent_label"), "")
+    if label:
+        return label
+    via = row.get("client_via")
+    return (agent_oauth.client_label(via) if via else "") or AGENT_WAITER
+
+
+async def _agent_runs_waiting(user: UserContext, kind: str) -> Found:
+    """The open agent questions of *kind* that wait on the caller. The
+    Projects read picks the one addressee of each run. The row holds the task
+    title, never the question text, and its one act links to the task."""
+    from gateway.routes.projects import agent_questions
+    from gateway.routes.projects.filters import agent_runs_enabled
+
+    if not agent_runs_enabled():
+        raise SourceAbsent("agent runs are off")
+    rows = await agent_questions.read_waiting_on(user, kind)
+    out = []
+    for row in rows:
+        href = task_href(str(row["task_id"]))
+        out.append(_row(kind=kind, ref=str(row["run_id"]), title=row.get("task_title"),
+                        waiter=_agent_waiter(row), href=href, since=row.get("asked_at"),
+                        acts=[link("answer", "Answer", href)]))
+    return _found(out)
+
+
+async def _agent_questions(user: UserContext) -> Found:
+    return await _agent_runs_waiting(user, "agent_question")
+
+
+async def _archive_requests(user: UserContext) -> Found:
+    return await _agent_runs_waiting(user, "archive_request")
+
+
 # ── chat_ask: a chat card that waits on the member (``chat_pending_ask``) ──
 
 
@@ -291,11 +358,16 @@ async def _held_writes(user: UserContext) -> Found:
     return _found(out)
 
 
-#: The providers of AP-1a and AP-1c. They do NOT register in ``needs.REGISTRY``.
+#: The providers of AP-1a, AP-1b and AP-1c. They do NOT register in
+#: ``needs.REGISTRY``.
 PROVIDERS: tuple[Provider, ...] = (
     Provider("decision", ("projects",), _decisions, frozenset({"decision"}), needs=False),
     Provider("person_ask", ("projects",), _person_asks, frozenset({"person_ask"}),
              needs=False),
+    Provider("agent_question", ("projects",), _agent_questions,
+             frozenset({"agent_question"}), needs=False),
+    Provider("archive_request", ("projects",), _archive_requests,
+             frozenset({"archive_request"}), needs=False),
     Provider("chat_ask", ("chat",), _chat_asks, frozenset({"chat_ask"}), needs=False),
     # The app request routes need no feature. The flag and agent access are
     # the gate, inside the provider, and the list is the member's own.
@@ -350,8 +422,9 @@ async def shell_waiting(
 
 @router.get("/waiting/count")
 async def shell_waiting_total(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
-    """How many waits are addressed to this member. Each row of AP-1a is
-    addressed to the caller, so the total is the caller's rows in each source
+    """How many waits are addressed to this member. Each row of AP-1a to
+    AP-1c is addressed to the caller, and an agent run gives one row at most.
+    So the total is the caller's rows in each source
     that answered. ``capped`` names a source whose total is a floor."""
     _caller(user)
     answer = await waiting_run(user)

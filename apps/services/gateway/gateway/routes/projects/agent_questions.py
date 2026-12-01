@@ -31,6 +31,15 @@ person: the address, the roles and the org come from the session.
 **The flags.** With ``AGENT_QUESTIONS_ORGS`` off for the org, the route answers
 404. With ``agent_runs_enabled`` off, the list is empty, as ``needs_attention.py``
 reads its run kinds.
+
+**The addressee of a wait** (WS-AP AP-1b, ``waiting_on_me.md`` §8 D1 to D10).
+:func:`read_waiting_on` is the read of the Waiting seam
+(``routes/shell/waiting.py``). It is a narrower rule than "For me": each open
+question waits on ONE person. A typed archive request waits on the run's
+member. Another question waits on the run's member too, except that with
+``AGENT_QUESTIONS_ORGS`` on it waits on the person that ``content.for`` names,
+while that person still stands (``agent_runs.named_person_stands``). It never
+reads ``why``, because ``why`` takes the first true reason, not the addressee.
 """
 
 from __future__ import annotations
@@ -41,11 +50,15 @@ from acb_auth import UserContext, agent_oauth, get_current_user
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.agent_runs import (
     _OPEN_ELICITATIONS_SQL,
+    ASK_FOR_KEY,
     _member,
     _parse_uuid,
+    answerable_question_sql,
     archive_request_of,
+    asked_you_sql,
     holds_answer_role,
     listed_question_sql,
+    named_person_stands,
     person_may_answer_sql,
     question_reason_sql,
     with_image_urls,
@@ -251,6 +264,107 @@ async def read_mine(
     return rows, len(mine), newest
 
 
+# ── The addressee of a wait: the Waiting seam (WS-AP AP-1b) ─────────────────
+
+#: The two kinds of the Waiting seam that an agent run gives.
+WAIT_QUESTION = "agent_question"
+WAIT_ARCHIVE_REQUEST = "archive_request"
+WAIT_KINDS = (WAIT_QUESTION, WAIT_ARCHIVE_REQUEST)
+
+
+def waiting_on_sql(vis: Any, *, named: bool) -> str:
+    """Each run in ``awaiting`` that can wait on the reader, on a task that the
+    reader can open. It binds ``:me`` and the visibility parameters.
+
+    A candidate is a run of the reader's own (``member_email``), or, with
+    *named*, a run whose newest open question names the reader in ``for``
+    (``agent_runs.asked_you_sql``). ``listed_question_sql`` drops a closed
+    task, and it keeps a typed archive request for the run's member only.
+    ``task_visibility_clause`` applies here, because ``listed_question_sql``
+    tests no visibility (D4, D9). ``answerable`` is
+    ``agent_runs.answerable_question_sql``: false for a typed request.
+    :func:`read_waiting_on` then picks the one addressee of each run."""
+    mine = "lower(r.member_email) = :me"
+    who = f"({mine} OR {asked_you_sql('r.id')})" if named else mine
+    return (
+        "SELECT r.id AS run_id, r.member_email, r.client_via, r.agent_label,"
+        "       t.id AS task_id, t.title AS task_title,"
+        f"      {answerable_question_sql('r.id')} AS answerable"
+        "  FROM pm_agent_runs r"
+        "  JOIN pm_tasks t ON t.id = r.task_id"
+        " WHERE r.task_id IS NOT NULL"
+        f"  AND r.status = 'awaiting' AND ({AGENT_RUN_STATE_SQL}) = 'awaiting'"
+        f"  AND {listed_question_sql('r')}"
+        f"  AND {who}"
+        f"  AND ({task_visibility_clause(vis, 't')})"
+    )
+
+
+async def read_waiting_on(user: UserContext, kind: str) -> list[dict[str, Any]]:
+    """The open agent questions of *kind* that wait on the caller, oldest
+    first. Each is ``{run_id, kind, task_id, task_title, agent_label,
+    client_via, asked_at}``. The question text stays out (D10).
+
+    *kind* is :data:`WAIT_QUESTION` or :data:`WAIT_ARCHIVE_REQUEST`. The
+    addressee of each run, in this order (``waiting_on_me.md`` §4.5, D1 to
+    D3):
+
+    1. A typed archive request: the run's member only (D3).
+    2. With ``AGENT_QUESTIONS_ORGS`` on for the org, a question whose newest
+       open elicitation names a person in ``content.for``: that person, while
+       ``named_person_stands`` holds (step 0, D2). Else the run's member.
+    3. Any other question: the run's member (step 1, D1).
+
+    The read runs in the caller's tenant session. The org, the address and
+    the flag come from the session, never from request input (R5). The
+    caller checks ``agent_runs_enabled``. This slice reads no ``away_today``
+    and builds no step 2 to 5 of §4.5 (AP-15)."""
+    if kind not in WAIT_KINDS:
+        raise ValueError(f"unknown kind {kind!r}")
+    me = _member(user)
+    named = agent_questions_allowed(getattr(user, "organization_id", None))
+    out: list[dict[str, Any]] = []
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        runs = [
+            run for run in (await db.execute(
+                text(waiting_on_sql(vis, named=named)), {**vis.params, "me": me},
+            )).fetchall()
+            if bool(run.answerable) == (kind == WAIT_QUESTION)
+        ]
+        if not runs:
+            return []
+        heads = {
+            str(q.run_id): q
+            for q in (await db.execute(
+                text(_OPEN_ELICITATIONS_SQL), {"ids": [str(r.run_id) for r in runs]},
+            )).fetchall()
+        }
+        for run in runs:
+            question = heads.get(str(run.run_id))
+            if question is None:
+                continue  # answered between the two reads
+            member = str(run.member_email or "").strip().lower()
+            addressee = member
+            if named and run.answerable:
+                content = from_jsonb(question.content) or {}
+                raw = content.get(ASK_FOR_KEY) if isinstance(content, dict) else None
+                address = str(raw or "").strip().lower()
+                if address and address != member and await named_person_stands(
+                        db, run, address):
+                    addressee = address
+            if addressee != me:
+                continue
+            out.append({
+                "run_id": str(run.run_id), "kind": kind,
+                "task_id": str(run.task_id), "task_title": run.task_title,
+                "agent_label": run.agent_label, "client_via": run.client_via,
+                "asked_at": question.created_at,
+            })
+    out.sort(key=lambda row: (row["asked_at"], row["run_id"]))
+    return out
+
+
 @router.get("/agent-questions", dependencies=[Depends(require_agent_questions)])
 async def list_agent_questions(
     scope: Literal["mine", "everyone"] = "mine",
@@ -303,11 +417,16 @@ __all__ = [
     "KIND_ARCHIVE_REQUEST",
     "KIND_QUESTION",
     "MAX_LIMIT",
+    "WAIT_ARCHIVE_REQUEST",
+    "WAIT_KINDS",
+    "WAIT_QUESTION",
     "list_agent_questions",
     "question_row",
     "question_rows",
     "questions_sql",
     "read_mine",
     "read_questions",
+    "read_waiting_on",
     "require_agent_questions",
+    "waiting_on_sql",
 ]

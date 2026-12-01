@@ -23,6 +23,9 @@ provider calls its app's own read, so each case seeds the app's own store:
   ``decision``. The asker and another member get no row, no count and no
   question text. No row for a task the addressee cannot open, no row that
   crosses two orgs, and no row for an answered, withdrawn or expired ask.
+* AP-1b, the kinds ``agent_question`` and ``archive_request``
+  (``TestTheAgentQuestion``): each awaiting run lists once, for its one
+  addressee. Its mutations MD1, MD1b, MD2, MD2F and MD3 are in the class.
 
 **Mutations this suite catches.** Commit first, and restore with
 ``git checkout -- <file>``.
@@ -341,7 +344,8 @@ def w(world, app_engine, monkeypatch):  # noqa: F811
     settings = get_settings()
     for name, value in (("waiting_orgs", "*"), ("decisions_orgs", "*"),
                         ("app_requests_orgs", "*"), ("chat_durable_asks", True),
-                        ("agent_access_enabled", True), ("agent_runs_enabled", True)):
+                        ("agent_access_enabled", True), ("agent_runs_enabled", True),
+                        ("agent_questions_orgs", "")):
         monkeypatch.setattr(settings, name, value)
     factory = sessionmaker(bind=app_engine, expire_on_commit=False, future=True)
     monkeypatch.setattr(graph_db, "_session_factory", lambda: factory)
@@ -376,8 +380,10 @@ class TestTheWaitingSeam:
             one_total = await call.total(w.one)
         mine = {f"decision:{d_one}", f"chat_ask:{c_one}", f"app_request:{r_one}"}
         theirs = {f"decision:{d_two}", f"chat_ask:{c_two}", f"app_request:{r_two}"}
-        assert one["sources"] == {"decision": "ok", "person_ask": "ok", "chat_ask": "ok",
-                                  "app_request": "ok", "held_write": "absent"}
+        assert one["sources"] == {"decision": "ok", "person_ask": "ok",
+                                  "agent_question": "ok", "archive_request": "ok",
+                                  "chat_ask": "ok", "app_request": "ok",
+                                  "held_write": "absent"}
         assert _ids(one) == mine
         assert _ids(two) == theirs
         # The count holds the caller's rows only.
@@ -518,11 +524,13 @@ class TestTheWaitingSeam:
 
         settings = get_settings()
         for name, value in (("decisions_orgs", ""), ("app_requests_orgs", ""),
-                            ("chat_durable_asks", False)):
+                            ("chat_durable_asks", False), ("agent_runs_enabled", False)):
             monkeypatch.setattr(settings, name, value)
         async with _session(w.p) as call:
             answer = await call.waiting(w.one)
         assert answer["sources"] == {"decision": "absent", "person_ask": "absent",
+                                     "agent_question": "absent",
+                                     "archive_request": "absent",
                                      "chat_ask": "absent", "app_request": "absent",
                                      "held_write": "absent"}
         assert answer["items"] == []
@@ -702,3 +710,393 @@ class TestThePersonAsk:
         assert len(_ids(answer, "person_ask")) == 2
         assert "person_ask" in answer["capped"]
         assert "person_ask" in total["capped"]
+
+
+# ── AP-1b: the agent question and the archive request ──────────────────────
+
+#: A member of org A who can open no task here. ``for`` can name them.
+OUTSIDE = "outside@waiting-r8.test"
+#: A member of org A who leaves the org (status ``suspended``).
+GONE = "gone@waiting-r8.test"
+#: A member of org A with the role admin, who can open the task.
+BOSS = "boss@waiting-r8.test"
+
+CLAUDE_CODE = "mcp:claude.ai:claude-code"
+
+
+def _agent_run(p: Any, org: str, task: str, member: str, *, status: str = "awaiting",
+               body: str = SECRET, ask_for: str | None = None, archive: bool = False,
+               label: str | None = None, via: str = CLAUDE_CODE, answered: bool = False,
+               minutes_ago: int = 0) -> tuple[str, str]:
+    """One agent run with one elicitation, written past the service guards on
+    purpose: a case needs a ``for`` that names a person who has since left, and
+    a run of another org with the same address. Returns ``(run id, question
+    id)``. ``answered`` adds a reply, so the question is no longer open."""
+    rid, qid = str(uuid.uuid4()), str(uuid.uuid4())
+    content: dict[str, Any] = {"body": body}
+    if ask_for is not None:
+        content["for"] = ask_for
+    meta = ({"request": {"kind": "archive_task", "expires_at": "2099-01-01T00:00:00+00:00"}}
+            if archive else None)
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_agent_runs (id, organization_id, task_id, member_email, "
+            "client_via, status, started_by, agent_label) VALUES (CAST(:i AS uuid), "
+            "CAST(:o AS uuid), CAST(:t AS uuid), :m, :v, :s, :m, :l)"),
+            {"i": rid, "o": org, "t": task, "m": member, "v": via, "s": status, "l": label})
+        c.execute(text(
+            "INSERT INTO pm_agent_run_activities (id, organization_id, run_id, task_id, "
+            "type, content, content_metadata, actor, actor_via, created_at) VALUES "
+            "(CAST(:q AS uuid), CAST(:o AS uuid), CAST(:i AS uuid), CAST(:t AS uuid), "
+            "'elicitation', CAST(:c AS jsonb), CAST(:md AS jsonb), :m, :v, "
+            "now() - make_interval(mins => :ago))"),
+            {"q": qid, "o": org, "i": rid, "t": task, "c": json.dumps(content),
+             "md": json.dumps(meta) if meta is not None else None, "m": member, "v": via,
+             "ago": minutes_ago})
+        if answered:
+            c.execute(text(
+                "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, "
+                "type, content, actor, in_reply_to) VALUES (CAST(:o AS uuid), "
+                "CAST(:i AS uuid), CAST(:t AS uuid), 'prompt', '{}'::jsonb, :m, "
+                "CAST(:q AS uuid))"),
+                {"o": org, "i": rid, "t": task, "m": member, "q": qid})
+    return rid, qid
+
+
+def _assign(p: Any, org: str, task: str, who: str) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_task_assignees (organization_id, task_id, assignee, assigned_by) "
+            "VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :a, :a)"),
+            {"o": org, "t": task, "a": who})
+
+
+def _watch(p: Any, org: str, task: str, who: str) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_task_watchers (organization_id, task_id, watcher, created_by) "
+            "VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :a, :a)"),
+            {"o": org, "t": task, "a": who})
+
+
+def _boss(org: str) -> Any:
+    """A person with the role admin, from the session."""
+    from acb_auth import UserContext, UserRole, build_access
+
+    return UserContext(email=BOSS, role=UserRole.EMPLOYEE,
+                       access=build_access(list(FEATURES), roles=("admin",)),
+                       organization_id=org)
+
+
+def _agent_ids(answer: dict[str, Any]) -> set[str]:
+    return _ids(answer, "agent_question") | _ids(answer, "archive_request")
+
+
+def _agent_count(total: dict[str, Any]) -> int:
+    return int(total["count"])
+
+
+class TestTheAgentQuestion:
+    """AP-1b (``waiting_on_me.md`` §8 D1 to D10, §4.5 step 0 and step 1, §7.3).
+
+    Two orgs, and two members of org A (``ONE`` and ``TWO``) who can both open
+    the task. ``ONE`` is the run's member in each case unless the case says
+    other. Each case seeds no decision, chat card, app request or held write,
+    so the count is the agent rows alone.
+
+    **Mutations (R7).** Commit first, apply one, run this class, see red, and
+    restore with ``git checkout -- <file>``. ``Q`` is
+    ``routes/projects/agent_questions.py``.
+
+    * MD1. ``Q`` ``waiting_on_sql``: read ``lower(t.created_by) = :me`` in
+      place of the run's member, the first reason of ``why``. Red:
+      ``test_d1_a_question_lists_for_the_run_member_only``.
+    * MD1b. ``Q`` ``read_waiting_on``: drop ``if addressee != me: continue``,
+      so the member keeps a row that the named person holds. Red:
+      ``test_d2_with_the_flag_on_the_named_person_holds_it``.
+    * MD2. ``Q`` ``read_waiting_on``: read ``named = False``, so step 0 never
+      applies. Red: ``test_d2_with_the_flag_on_the_named_person_holds_it``.
+    * MD2F. ``Q`` ``read_waiting_on``: take the named address with no
+      ``named_person_stands`` test (no fall back). Red:
+      ``test_d2_the_read_falls_back_to_the_member``.
+    * MD3. ``Q`` ``read_waiting_on``: drop ``run.answerable`` from the test of
+      step 0, so a typed request that names a person waits on that person.
+      Red: ``test_d3_an_archive_request_waits_on_the_member_only``.
+
+    The ``member`` test of ``named_person_stands`` is defence in depth.
+    ``deliverable`` already drops a person who is not active, because
+    ``resolve_organization_id`` reads ``status = 'active'``, and
+    ``task_visibility_clause`` then matches no org. So no case can see that
+    test go alone.
+    """
+
+    async def test_d1_a_question_lists_for_the_run_member_only(self, w):
+        p = w.p
+        # TWO is an assignee and a watcher, ASKER created the task, and BOSS
+        # holds the role admin. Each can open the task.
+        task = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE, TWO, BOSS))
+        _seed_member(p, p.org_a, BOSS)
+        _assign(p, p.org_a, task, TWO)
+        _watch(p, p.org_a, task, TWO)
+        rid, _ = _agent_run(p, p.org_a, task, ONE)
+        others = (w.two, _principal(ASKER, p.org_a), _boss(p.org_a))
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            one_total = await call.total(w.one)
+            seen = [(await call.waiting(u), await call.total(u)) for u in others]
+        assert _ids(one, "agent_question") == {f"agent_question:{rid}"}
+        assert not _ids(one, "archive_request")
+        assert _agent_count(one_total) == 1
+        for answer, total in seen:
+            assert not _agent_ids(answer)
+            assert _agent_count(total) == 0
+            assert SECRET not in json.dumps(answer)
+
+    async def test_d1_with_the_flag_off_for_is_ignored(self, w):
+        p = w.p
+        rid, _ = _agent_run(p, p.org_a, w.task, ONE, ask_for=TWO)
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            two = await call.waiting(w.two)
+            two_total = await call.total(w.two)
+        assert _ids(one, "agent_question") == {f"agent_question:{rid}"}
+        assert not _agent_ids(two)
+        assert _agent_count(two_total) == 0
+
+    async def test_d2_with_the_flag_on_the_named_person_holds_it(self, w, monkeypatch):
+        from acb_common import get_settings
+
+        p = w.p
+        monkeypatch.setattr(get_settings(), "agent_questions_orgs", p.org_a)
+        rid, _ = _agent_run(p, p.org_a, w.task, ONE, ask_for=TWO.upper())
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            one_total = await call.total(w.one)
+            two = await call.waiting(w.two)
+            two_total = await call.total(w.two)
+        assert _ids(two, "agent_question") == {f"agent_question:{rid}"}
+        assert _agent_count(two_total) == 1
+        # The run's member gets no row for it, and no count.
+        assert not _agent_ids(one)
+        assert _agent_count(one_total) == 0
+
+    async def test_d2_the_read_falls_back_to_the_member(self, w, monkeypatch):
+        """Step 0 counts only for a person who is active and can open the task
+        at the time of the read. Else the run's member holds the wait."""
+        from acb_common import get_settings
+
+        p = w.p
+        monkeypatch.setattr(get_settings(), "agent_questions_orgs", "*")
+        for who in (OUTSIDE, GONE):
+            _seed_member(p, p.org_a, who)
+        # GONE could open the task, then left the org.
+        left = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE, GONE))
+        _assign(p, p.org_a, left, GONE)
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_user SET status = 'suspended' WHERE email = :e"),
+                      {"e": GONE})
+        # OUTSIDE is active and cannot open the task.
+        hidden_from = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+        r_left, _ = _agent_run(p, p.org_a, left, ONE, ask_for=GONE)
+        r_hidden, _ = _agent_run(p, p.org_a, hidden_from, ONE, ask_for=OUTSIDE)
+        gone = _principal(GONE, p.org_a)
+        outside = _principal(OUTSIDE, p.org_a)
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            one_total = await call.total(w.one)
+            got_gone = await call.waiting(gone)
+            got_outside = await call.waiting(outside)
+        assert _ids(one, "agent_question") == {f"agent_question:{r_left}",
+                                               f"agent_question:{r_hidden}"}
+        assert _agent_count(one_total) == 2
+        assert not _agent_ids(got_gone)
+        assert not _agent_ids(got_outside)
+
+    async def test_d3_an_archive_request_waits_on_the_member_only(self, w, monkeypatch):
+        from acb_common import get_settings
+
+        p = w.p
+        monkeypatch.setattr(get_settings(), "agent_questions_orgs", "*")
+        # The member created the task and is an assignee. The request names
+        # TWO in ``for`` (no route writes that, so it goes past the guards).
+        task = _seed_task(p, p.org_a, ONE, grants=(ONE, TWO))
+        _assign(p, p.org_a, task, ONE)
+        _assign(p, p.org_a, task, TWO)
+        rid, _ = _agent_run(p, p.org_a, task, ONE, archive=True, ask_for=TWO)
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            one_total = await call.total(w.one)
+            two = await call.waiting(w.two)
+            two_total = await call.total(w.two)
+        assert _ids(one, "archive_request") == {f"archive_request:{rid}"}
+        assert not _ids(one, "agent_question")
+        assert _agent_count(one_total) == 1
+        assert not _agent_ids(two)
+        assert _agent_count(two_total) == 0
+
+    async def test_d4_no_row_for_a_task_the_member_cannot_open_or_a_closed_task(self, w):
+        p = w.p
+        r_hidden, _ = _agent_run(p, p.org_a, w.hidden, ONE)
+        closed = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+        r_closed, _ = _agent_run(p, p.org_a, closed, ONE)
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"),
+                      {"t": closed})
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert not {f"agent_question:{r_hidden}", f"agent_question:{r_closed}"} & _ids(one)
+        assert not _agent_ids(one)
+        assert _agent_count(total) == 0
+        assert one["sources"]["agent_question"] == "ok"
+
+    async def test_d5_no_row_crosses_two_orgs(self, w):
+        p = w.p
+        r_a, _ = _agent_run(p, p.org_a, w.task, ONE)
+        # Org B: a run of the SAME address as member one, and one of its own.
+        r_same, _ = _agent_run(p, p.org_b, w.task_b, ONE)
+        own_b = _seed_task(p, p.org_b, BEE, grants=(BEE,))
+        r_own, _ = _agent_run(p, p.org_b, own_b, BEE)
+        async with _session(p) as call:
+            in_a = await call.waiting(w.one)
+            one_in_b = await call.waiting(w.one_b)
+            in_b = await call.waiting(w.bee)
+        assert _agent_ids(in_a) == {f"agent_question:{r_a}"}
+        assert f"agent_question:{r_a}" not in _agent_ids(one_in_b)
+        assert _agent_ids(in_b) == {f"agent_question:{r_own}"}
+        assert f"agent_question:{r_same}" not in _agent_ids(in_a) | _agent_ids(in_b)
+
+    async def test_d6_a_run_that_left_awaiting_gives_no_row(self, w):
+        p = w.p
+        for status in ("in_progress", "completed", "stopped"):
+            task = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+            _agent_run(p, p.org_a, task, ONE, status=status)
+        answered = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+        _agent_run(p, p.org_a, answered, ONE, answered=True)
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert not _agent_ids(one)
+        assert _agent_count(total) == 0
+
+    async def test_d7_absent_when_runs_are_off_or_projects_is_not_held(self, w, monkeypatch):
+        from acb_common import get_settings
+        from gateway.routes.projects import agent_questions
+
+        p = w.p
+        _agent_run(p, p.org_a, w.task, ONE)
+        no_projects = _principal(ONE, p.org_a, features=("feature:chat",))
+        async with _session(p) as call:
+            answer = await call.waiting(no_projects)
+            for kind in ("agent_question", "archive_request"):
+                assert answer["sources"][kind] == "absent", kind
+            monkeypatch.setattr(get_settings(), "agent_runs_enabled", False)
+            answer = await call.waiting(w.one)
+            for kind in ("agent_question", "archive_request"):
+                assert answer["sources"][kind] == "absent", kind
+            assert not _agent_ids(answer)
+            monkeypatch.setattr(get_settings(), "agent_runs_enabled", True)
+
+            async def _broken(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+                raise RuntimeError("the agent run read failed")
+
+            monkeypatch.setattr(agent_questions, "read_waiting_on", _broken)
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        for kind in ("agent_question", "archive_request"):
+            assert answer["sources"][kind] == "failed", kind
+            assert total["sources"][kind] == "failed", kind
+            assert kind not in answer["totals"]
+        assert not _agent_ids(answer)
+
+    async def test_d8_the_count_holds_each_run_once_and_names_the_cap(self, w):
+        from gateway.routes.shell.needs import PER_APP
+
+        p = w.p
+        archive_task = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+        _agent_run(p, p.org_a, archive_task, ONE, archive=True)
+        for n in range(PER_APP + 1):
+            task = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+            _agent_run(p, p.org_a, task, ONE, minutes_ago=n + 1)
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert len(_ids(answer, "agent_question")) == PER_APP
+        assert answer["totals"]["agent_question"] == PER_APP + 1
+        assert answer["totals"]["archive_request"] == 1
+        assert "agent_question" in answer["capped"]
+        assert "archive_request" not in answer["capped"]
+        assert total["count"] == PER_APP + 2
+        assert "agent_question" in total["capped"]
+
+    async def test_d8_below_the_cap_the_count_equals_the_rows(self, w):
+        p = w.p
+        _agent_run(p, p.org_a, w.task, ONE)
+        other = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+        _agent_run(p, p.org_a, other, ONE, archive=True)
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert total["count"] == len(answer["items"]) == 2
+        assert not answer["capped"]
+
+    def test_d9_the_seam_writes_no_sql_and_the_read_owns_the_rule(self):
+        import inspect
+
+        from gateway.routes.projects import agent_questions
+        from gateway.routes.shell import needs, waiting
+
+        code = inspect.getsource(waiting)
+        for word in ("SELECT ", " FROM pm_", "text(", "_tenant_session", "get_db"):
+            assert word not in code, word
+        registered = set(needs.REGISTRY) | {prov.source for prov in needs.REGISTRY.values()}
+        assert not {"agent_question", "archive_request"} & registered
+        assert {"agent_question", "archive_request"} <= {prov.source for prov in waiting.PROVIDERS}
+        assert {"agent_question", "archive_request"} <= set(waiting.KINDS)
+        from gateway.routes.projects.core import Visibility
+        from gateway.routes.projects.core import task_visibility_clause as clause
+
+        vis = Visibility(unrestricted=False, email="x@y.test", groups=())
+        sql = agent_questions.waiting_on_sql(vis, named=True)
+        assert clause(vis, "t") in sql
+        assert "why" not in inspect.getsource(agent_questions.read_waiting_on).replace(
+            "``why``", "")
+
+    async def test_d10_the_row_names_the_task_the_label_and_the_time(self, w):
+        p = w.p
+        rid, _ = _agent_run(p, p.org_a, w.task, ONE, label="lane-devx", minutes_ago=30)
+        other = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+        r_client, _ = _agent_run(p, p.org_a, other, ONE, archive=True, minutes_ago=5)
+        with p.admin_engine.begin() as c:
+            asked = c.execute(text(
+                "SELECT created_at FROM pm_agent_run_activities WHERE run_id = CAST(:r AS uuid)"),
+                {"r": rid}).scalar_one()
+        async with _session(p) as call:
+            got = await call(w.one, "/shell/waiting")
+        assert got.status_code == 200
+        assert SECRET not in got.text
+        rows = {r["id"]: r for r in got.json()["items"]}
+        row = rows[f"agent_question:{rid}"]
+        assert set(row) == {"id", "kind", "title", "waiter", "href", "since", "acts"}
+        assert row["kind"] == "agent_question"
+        assert row["title"] == "Fix the extruder"
+        assert row["waiter"] == "lane-devx"
+        assert row["href"] == f"/projects?task={w.task}"
+        from datetime import datetime
+
+        assert datetime.fromisoformat(row["since"]) == asked
+        assert [(a["id"], a["label"], a["way"], a["href"]) for a in row["acts"]] == [
+            ("answer", "Answer", "open", f"/projects?task={w.task}")]
+        typed = rows[f"archive_request:{r_client}"]
+        assert typed["waiter"] == "Claude Code"
+        assert typed["title"] == "Fix the extruder"
+        # Oldest first.
+        ids = [r["id"] for r in got.json()["items"]]
+        assert ids.index(f"agent_question:{rid}") < ids.index(f"archive_request:{r_client}")
+
+    def test_d10_with_no_label_and_no_client_the_waiter_is_an_agent(self):
+        from gateway.routes.shell import waiting
+
+        assert waiting._agent_waiter({"agent_label": None, "client_via": None}) == "An agent"
+        assert waiting._agent_waiter({"agent_label": "  ", "client_via": CLAUDE_CODE}) == (
+            "Claude Code")
