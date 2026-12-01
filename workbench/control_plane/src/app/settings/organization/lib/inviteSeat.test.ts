@@ -42,9 +42,9 @@ describe("the happy paths", () => {
     const out = afterInvite(null);
     expect(out.kind).toBe("invited");
     expect(memberExists(out)).toBe(true);
-    // Says where to go when they change their mind, rather than going silent on
-    // the fact that this person cannot yet be billed for.
-    expect(describeOutcome(out, "Priya")).toMatch(/Seat assignments/);
+    // Task 4255: the invite assigns no seat, because membership holds the Core
+    // seat. So the sentence sends nobody to assign one.
+    expect(describeOutcome(out, "Priya")).toBe("Priya is now a member.");
     expect(shouldStayOpen(out)).toBe(false);
   });
 });

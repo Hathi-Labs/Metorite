@@ -124,7 +124,7 @@ export function describe(outcome: InviteOutcome, name: string): string {
       return outcome.message;
     case "invited":
       return (
-        `${who} is now a member. They hold no seat — assign one from Seat assignments when you are ready.` +
+        `${who} is now a member.` +
         emailSentence(outcome.email)
       );
     case "invited-and-seated":
