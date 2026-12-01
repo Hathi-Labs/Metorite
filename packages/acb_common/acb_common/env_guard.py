@@ -264,6 +264,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
     "INTEGRATION_ACCESS_ORGS",
+    # Task 4701: the orgs whose console draws the new integrations catalog.
+    # It changes what each member of the org sees, so only the operator writes
+    # it.
+    "INTEGRATIONS_CATALOG_ORGS",
     # projects_ai_chat.md §32 EAC-1: the orgs whose chat shows the card of a
     # new task as a form that the member edits. It changes what a card writes,
     # so only the operator writes it.
