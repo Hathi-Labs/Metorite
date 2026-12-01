@@ -66,6 +66,11 @@ describe("sectionsOf", () => {
     expect(linesOf({ runtime: { kind: "python", packages: { numpy: "1.2" } } })).toEqual(
       [{ lead: "Runtime", text: "kind: python, packages: (numpy: 1.2)" }]);
   });
+  it("sums up the shapes row and keeps the full text as detail", () => {
+    const [row] = sectionsOf({ shapes: { fields: { "a.b": "{}", "a.c": "{}" }, mode: "strict", gone: null } });
+    expect(row.lines).toEqual([{ lead: null, text: "Fields: 2" }, { lead: null, text: "Mode: strict" }]);
+    expect(row.detail).toContain("Fields a.b: {}, a.c: {}");
+  });
   it("makes a heading from a key", () => {
     expect(humanKey("sensitive_fields")).toBe("Sensitive fields");
   });

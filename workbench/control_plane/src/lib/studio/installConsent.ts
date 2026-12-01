@@ -143,6 +143,8 @@ export interface ConsentSection {
   key: string;
   label: string;
   lines: ConsentLine[];
+  /** The full text of the lines, for a row that shows a short summary and folds the rest. */
+  detail?: string;
 }
 
 /** Headings for the keys that the gateway sends today. A key that is not here uses its own name. */
@@ -214,9 +216,29 @@ export function linesOf(v: unknown): ConsentLine[] {
   return [{ lead: null, text: String(v) }];
 }
 
+/** Keys whose row is a short summary with the full text folded. */
+const FOLDED = new Set(["shapes"]);
+
+/** One short line for each part of a value: a count and a name for a map or a list, the value for a scalar. */
+function summaryOf(v: unknown): ConsentLine[] {
+  if (!isObject(v)) return linesOf(v);
+  return Object.entries(v).filter(([, x]) => !isEmpty(x)).map(([k, x]) => {
+    const n = Array.isArray(x) ? x.filter((y) => !isEmpty(y)).length
+      : isObject(x) ? Object.entries(x).filter(([, y]) => !isEmpty(y)).length : null;
+    return { lead: null, text: `${humanKey(k)}: ${n === null ? String(x) : n}` };
+  });
+}
+
 /** The sections of the screen: one for each key of the answer, in the order of the answer. */
 export function sectionsOf(consent: Record<string, unknown>): ConsentSection[] {
-  return Object.entries(consent).map(([key, value]) => ({ key, label: labelOf(key), lines: linesOf(value) }));
+  return Object.entries(consent).map(([key, value]) => {
+    const lines = linesOf(value);
+    if (!FOLDED.has(key) || lines.length === 0) return { key, label: labelOf(key), lines };
+    return {
+      key, label: labelOf(key), lines: summaryOf(value),
+      detail: lines.map((l) => `${l.lead ? `${l.lead} ` : ""}${l.text}`).join("\n"),
+    };
+  });
 }
 
 export type InstallAction =

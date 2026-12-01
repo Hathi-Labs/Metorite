@@ -60,6 +60,51 @@ describe("InstallConsent", () => {
     expect(html).toContain("vault");
   });
 
+  describe("the shapes row", () => {
+    const shapes = {
+      app: { name: '"shop"', icon: '"box"' },
+      action_sets: { a: '{"x":1}', b: '{"x":2}', c: '{"x":3}' },
+      fields: { "contact.title": '{"hot":null,"lines":null}' },
+      brand_new_bit: ["p", "q"],
+      mode: "strict",
+      nothing: null,
+    };
+    const drawShapes = () => {
+      const a = answer();
+      a.consent = { ...a.consent, shapes };
+      const html = draw(view({ answer: a }));
+      const row = html.slice(html.indexOf('data-consent-row="shapes"'));
+      return row.slice(0, row.indexOf("</dd>"));
+    };
+    const split = (row: string) => {
+      const at = row.indexOf("<section");
+      return { shown: row.slice(0, at), fold: row.slice(at) };
+    };
+    it("shows a count for each part and no raw JSON by default", () => {
+      const { shown } = split(drawShapes());
+      expect(shown).toContain("Action sets: 3");
+      expect(shown).toContain("Fields: 1");
+      expect(shown).toContain("App: 2");
+      expect(shown).not.toContain("hot");
+      expect(shown).not.toContain("&quot;");
+      expect(shown).not.toContain("Nothing");
+    });
+    it("shows a part that it does not know, a list by its count and a scalar by its value", () => {
+      const { shown } = split(drawShapes());
+      expect(shown).toContain("Brand new bit: 2");
+      expect(shown).toContain("Mode: strict");
+    });
+    it("folds the raw detail, closed, in the shared disclosure", () => {
+      const { fold } = split(drawShapes());
+      expect(fold).toContain('aria-expanded="false"');
+      expect(fold).toContain("Show the detail");
+      expect(fold).toContain("hidden");
+      expect(fold).toContain("contact.title");
+      expect(fold).toContain("whitespace-pre-wrap");
+      expect(fold).not.toContain("line-clamp");
+    });
+  });
+
   it("offers Install for a first install", () => {
     const html = draw(view());
     expect(html).toContain("Install");
