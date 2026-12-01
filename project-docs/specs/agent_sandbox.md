@@ -2053,7 +2053,7 @@ the A2 model.
 | **SBX-13** (task 3428) | (D187) **The door client** `metorite_door` in the sandbox image (§6.9). **Done when:** the list of §12.3 replaces this cell. The proof with the real door moves to SBX-4. Built 2026-11-26 | SBX-2 spec (§12.2) | AGENT-SAFE. The image on a box is WS43-G2 |
 | **SBX-14** (task 3429) | (D187) **Repair, level (c)** (§6.7): `find_tool` with `failed_tool`, the private workaround, the report to the failure log with its consent rule, and the archive of a workaround when its fix ships. **Done when:** a fixture failure of a built-in tool files one report with no error text before consent. The workaround runs for this member only. A release that marks the report fixed archives the workaround install | SBX-5, the spec and the store of the tool failure log (task 1793), SBX-Q8 | AGENT-SAFE. Dark |
 | **SBX-15a** (task 3430) | (D187) (D227) **The `docker-remote` backend and the org lock** (§4.6, §0c): the broker drives a second Docker daemon over `DOCKER_HOST`, moves the files in and out with no bind mount, and runs `runsc` only. The lock is one org for each remote box across every target, counted by the broker's org label on the remote daemon. **Done when:** on the dev stack, a run goes to a second local daemon and the outputs come back through the safe opener. A second org waits while the first holds the box. In production mode the broker refuses a `runc` run on that backend. 🔨 **BUILT dark** (2026-11-19, branch `mt-97db21a4-sbx15-remote-runsc`). The settings are `sandbox_backend` (default `docker`), `sandbox_docker_host` (default empty), `sandbox_docker_cert_path` (default empty) and `sandbox_remote_workspace_mb` (default 512).<br>• Only the broker's own `docker` child gets `DOCKER_HOST`. A log line shows the scheme and the host only. Outside dev a loopback host refuses, and `tcp://` needs TLS with a client certificate.<br>• A container on the remote box has no mount. Its `/workspace` is a tmpfs. Before each command the broker sends the working dir as a tar on the stdin of `docker exec -i`. After the command it reads `/workspace` back as a tar on the stdout of `docker exec`. Both tars use the GNU format. `docker cp` cannot write a `--read-only` root or read a tmpfs.<br>• The copy out takes regular files only, and writes each file in chunks through the safe opener. The copy never sends or deletes a name with a backslash or a byte that is not UTF-8. The model hears which names stayed behind.<br>• Outside dev (`acb_env`) the backend refuses `runc`. Of the mounted targets it runs `code_task` only, and refuses `projects` and `app_builder`. The `compute` target of SBX-18 runs there too.<br>• The org lock: every start of every target awaits `_remote_org_admit` inside one start gate, until `docker run` returns. The admit reads every registry and the org labels on the daemon. The reaper removes only a container whose removal failed. `sandbox_max_per_org` is the one cap of an org, and a start refuses when it is above `sandbox_max_total`.<br>• The end of a run removes its remote container.<br>• Fence SBX-F21. **Done when: met** for `code_task`. A run went to a second local daemon (`docker:dind`) under `runc`, and the outputs came back through the safe opener. A second org waits (`SandboxBusy`) while the first holds the box | The broker (WS-43c), SBX-8 | AGENT-SAFE to build and test on the dev stack. The box, its network and its DNS are **OWNER-GATE** (SBX-G9, SBX-G10) |
-| **SBX-15b** (task 3817) | (D227) **The tools half of the remote backend:** a build, a smoke test and a run of a tool go to the remote daemon. It sets `user_tool_max_total` from the measured box and keeps `user_tool_max_per_org` below it (§0c, Gap B) | SBX-4, WS-43g, SBX-15a | AGENT-SAFE. Dark |
+| **SBX-15b** (task 3817) | (D227) **§12.10 holds the full slice**, in SBX-15b1 (task 4850, files, limits and the production guard) and SBX-15b2 (task 4851, egress and cleanup). **The tools half of the remote backend:** a build, a smoke test and a run of a tool go to the remote daemon. It sets `user_tool_max_total` from the measured box and keeps `user_tool_max_per_org` below it (§0c, Gap B) | SBX-4, WS-43g, SBX-15a | AGENT-SAFE. Dark |
 | **SBX-15c** (task 3819) | Three follow-ups of the SBX-15a review, before SBX-G13. 1. `DockerCLI.collect` scrubs its stderr through `_scrub`, because `run_compute` gives that stderr to the model. `_scrub` cuts the daemon address to its scheme and host, and removes the cert dir, the home dir of the gateway and each credential shape of `acb_common.secret_shapes`. On the path to the model it also removes the host of the sandbox box and each port. 2. When the `rm -f` of the startup sweep fails, each id goes to the orphan record, and the reaper removes it. 3. When `docker run` times out or a cancel stops it, its start label goes to the orphan record. The reaper looks it up on each tick for 600 s, so a container that the daemon makes late does not stay. The fence of SBX-F21 also checks that the admit is a statement before the run in the start gate. 🔨 **BUILT dark** (2026-11-25). **Done when:** each fix has a test in `test_sandbox_remote_backend.py` that fails before the fix, and the `sandbox_docker` half passes on a local daemon | SBX-15a, SBX-18 | AGENT-SAFE. Dark |
 | **SBX-16** (task 3431) | (D187) **The platform counts view** (§6.8, §9.2) in the Operator Console. A later slice. **Done when:** a platform admin sees counts by category and by built-in tool, and no tenant text. A tenant session gets 404 | SBX-1, SBX-5, SBX-14 | AGENT-SAFE |
 | **SBX-17** (task 3432) | (D187) **The adoption consent** (§6.8): the consent card for an owner of the source organization, and the consent record that a PR names. **Done when:** no path reads the files of a tool of a tenant for adoption without a consent row. A consent row names one tool, one version and one person of the source organization | SBX-16, SBX-6, SBX-Q9 | AGENT-SAFE to build. Each adoption is **OWNER-GATE** (SBX-G12) |
@@ -5806,6 +5806,151 @@ binding only. The migration is expand only. Each fence is red before the change.
 
 ---
 
+### 12.10 SBX-15b — the tools target on the remote Docker backend
+
+**Status:** not built. The spec audit of 2026-12-01 (Opus, task 3817) wrote
+this section. The build crosses no gate: it runs against a second local daemon.
+Tier HIGH (isolation). SBX-15b starts after SBX-6a (PR 3380) merges, because
+both edit `acquire_tool` in `sandbox_broker.py`.
+
+**Scope:** the build, the smoke test and the run of the `tools` target on
+`docker-remote`, under the org lock, dark. **Non-goals:** egress for
+`code_task` and `app_builder` on the remote backend (the card of WS-43g2b keeps
+its refusal), the firewall in CI (WS-43g3), e2b (SBX-10), any box act, and any
+production value of a cap. SBX-15b owns "egress on docker-remote" for the tools
+target only, and `maf_coding_engine.md` names it as the owner.
+
+**Owner and lane steps that no agent does:** SBX-G10 (the private link, and one
+port from the box to the door of the gateway), SBX-G11, WS43-G1 (BH-3, which
+binds rung 6e with no waiver, §4.6), WS43-G2 (the image on the box), WS43-G4 and
+WS43-G5, and SBX-G1 (the tools flip).
+
+#### What breaks if a builder only adds `tools` to `REMOTE_TARGETS`
+
+- **F1, data exposure.** `_push` and `_pull` copy `handle.workspace`, the
+  working dir of the member. A remote tools container would get it, and that
+  breaks §12.4 decision 2.
+- **F2.** The layout differs. Tools see `/workspace/.run` and `/workspace/outputs`.
+- **F3.** Egress is refused on the remote backend in three places (`_check_run_inputs`,
+  `_start`, `grant_egress`). A tools smoke test needs the door grant.
+- **F4.** The proxy has two host bind mounts, and a remote daemon cannot see them.
+- **F5.** The proxy has no org label. `_remote_org_admit` reads it as another org
+  and refuses every start.
+- **F6.** `acquire_tool` calls `_reusable` and `_claim` with no `remote=` flag, so
+  each acquire restarts the idle container.
+- **F7.** `_preflight` checks the working dir and not `tool_data`.
+- **F8.** Tools have no production guard. A local `runc` backend would run tools
+  on the gateway box, and only the scope would stop it.
+- **F9.** Egress networks that leak on the remote daemon are never reaped.
+- **F10.** Each grant and each revoke restarts the container, so its tmpfs
+  dies. `site/` (up to 300 MB) must go to the host and back.
+
+#### The decisions
+
+- **D1, how files travel.** One copy seam. A fixed layout table, in code and per
+  target, goes into `write_push_archive` and `apply_pull_archive`. The `code_task`
+  entry is the identity map. The tools entry maps `tool_data` to `.run/` and
+  `outputs/` to `outputs/`. The host `tool_data` stays the one copy of record. The
+  broker pushes before each exec and pulls after it, through `_exec_locked`. A
+  pull drops any name outside the layout and names it in the note. A named volume
+  on the box is rejected: it keeps data at rest on the box. The log holds bytes
+  and ms, and no names (SBX-F15).
+- **D2, what stays on the gateway:** the step engine, the build session and its
+  file store, `check_and_copy`, `_site_bytes`, `_read_result`, the persist, the
+  capability mint and revoke, `watch_held`, the gap rows and the logs. The box
+  holds only the container and its tmpfs copy, the network of each grant, the
+  proxy and the file of grant digests. The run token reaches the box only through
+  `docker exec --env-file`, which the CLI reads on the gateway.
+- **D3, egress for tools on the remote backend.** `egress_proxy.py` is baked into
+  the image at `/opt/mtr-egress`. The grants dir is a tmpfs owned by uid 65534.
+  After each change `_write_grants` pushes the file with `docker exec -i` and a
+  rename inside the container. A grant whose push fails raises, and no grant
+  opens. A revoke whose push fails removes the proxy, so a dead token never stays
+  live. The admit ignores only the container with the name `mtr-egress-proxy` and
+  the label `metorite.egress=proxy`. Every other container with no org label still
+  blocks.
+- **D4, cleanup.** `end_run` already removes remote handles, and tools handles
+  join that path. A network removal that fails goes to a network orphan record,
+  and the reaper retries it. The startup sweep on the remote backend removes the
+  networks labelled `metorite.egress=1`. One broker serves one box (§4.6).
+- **D5, limits.** For tools on the remote backend, the preflight refuses unless
+  the tmpfs holds `SITE_MAX_BYTES` plus 64 MB, and the tmpfs is below
+  `sandbox_memory`. It also refuses when `user_tool_max_per_org` is above
+  `user_tool_max_total`. The defaults stay 1, and the value for the box is a lane
+  step after the box is measured.
+- **D6, a production guard for tools,** as for compute. Outside dev,
+  `acquire_tool` refuses unless the backend is `docker-remote` with `runsc`, and
+  `_start` checks the tools argv again.
+- **D7.** `acquire_tool` passes `remote=` to `_reusable` and to `_claim`.
+
+#### The slices and their done-when
+
+**SBX-15b1 (task, first).** D1, D2, D5, D6, D7. It closes F1, F2, F6, F7 and F8.
+Tests are in `tests/unit/test_sandbox_remote_backend.py` and
+`tests/unit/test_sandbox_broker_tools.py`.
+
+1. `test_remote_tools_push_sends_tool_data_never_workspace`.
+2. `test_remote_tools_pull_maps_layout_and_names_strays`.
+3. `test_remote_tools_preflight_measures_tool_data`.
+4. `test_acquire_tool_remote_reuses_held_container`.
+5. `test_tools_production_guard`: local refuses, remote with `runc` refuses,
+   remote with `runsc` admits.
+6. `test_tool_caps_settings_agree`.
+7. `test_remote_tools_workspace_fits_site`.
+8. `test_end_run_removes_remote_tools_container`.
+9. `test_remote_run_token_never_in_argv`.
+
+**SBX-15b2 (task, second).** D3 and D4. It closes F3, F4, F5, F9 and F10 and gives
+the rung 6e preview.
+
+10. `test_remote_admit_ignores_only_the_proxy`.
+11. `test_remote_grant_push_fails_closed`, with the proxy removed on a failed
+    revoke push.
+12. `test_remote_proxy_has_no_bind_mount`.
+13. `test_code_task_remote_egress_still_refused`.
+14. `test_remote_egress_network_orphan_reaped`.
+15. The `sandbox_docker` half, `test_remote_tools_build_smoke_run_on_second_daemon`:
+    an install through the proxy from a stub index, a smoke test that reaches a
+    stub door, a run that returns `result.json`, and a second org that gets
+    `SandboxBusy`. The runtime comes from `SANDBOX_REMOTE_TEST_RUNTIME`.
+
+**SBX-15b3** sets the caps for the box after the measure. It is a lane step.
+
+#### Files, verification and proof
+
+- `sandbox_broker.py`, `sandbox/egress_proxy.py` (paths only), the image
+  Dockerfile of WS-43b, the comments in `settings.py`, and the three test files
+  above plus `test_sandbox_network_grant.py`. SBX-15b edits no line of
+  `user_tool_build.py`: the broker hides the backend.
+
+```bash
+timeout 900 uv run pytest tests/unit/test_sandbox_remote_backend.py \
+  tests/unit/test_sandbox_broker_tools.py tests/unit/test_sandbox_network_grant.py \
+  tests/unit/test_sandbox_egress_proxy.py tests/unit/test_sandbox_broker_compute.py \
+  tests/unit/test_user_tool_build.py tests/unit/test_sandbox_scope_all_orgs.py -q
+SANDBOX_REMOTE_TEST_DOCKER_HOST=<second daemon> timeout 1200 uv run pytest \
+  -m sandbox_docker tests/unit/test_sandbox_remote_backend.py \
+  tests/unit/test_sandbox_broker_tools.py -q
+```
+
+A second local daemon proves the copy layout, the proxy with no mount, the grants
+push, the door mapping to a stub upstream, pip from a stub index, the org lock,
+the cleanup and the token out of the argv. It proves `runsc` only if that daemon
+has it. Only the real box proves the cost of gVisor and the value of
+`user_tool_max_total`, the transfer time, the door rule (SBX-G10), PyPI through
+the NAT, the bridge firewall, the image (WS43-G2) and BH-3 (WS43-G1).
+
+**Fences (R7):** extend SBX-F21, and add one fence for egress on the remote
+backend and the admit. Check the next free id at merge. **Tenancy:** no table and
+no migration. The org comes only from `read_tool_binding` (R5). Each container and
+each network carries the org label.
+
+**Seams that the Studio coding engine shares (task 4792, CE-3):** CE-3 reads
+`tool_data` through `host_files` after the smoke test. D1 keeps the host as the
+copy of record, so CE-3 works the same on both backends.
+
+---
+
 ## 13. Owner gates
 
 An agent refuses each of these by name. `maf_coding_engine.md` §12 says the
@@ -5885,6 +6030,9 @@ here, and each needs its own check before anyone acts on it.
 
 ## 16. Changelog
 
+- 2026-12-01: SBX-15b spec (task 3817). §12.10 holds the full slice from the Opus
+  audit of 2026-12-01: tools on `docker-remote` in slices 15b1 (files, limits,
+  guard) and 15b2 (egress and cleanup).
 - 2026-12-01: SBX-7 spec (task 3806). §12.9 holds the full slice from the Opus
   audit of 2026-12-01: two Console routes and a new capability replace the
   `/usage/record` plan of §10. The owner confirms decisions 1 and 8.

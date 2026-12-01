@@ -3069,7 +3069,7 @@ WS-43g to an agent-safe first slice. It ships dark.
   - WS-43g2: the network of each run, the live `request_network_access`
     and the approval card (done-when 4 to 6, and 10 to 14).
   - WS-43g3: the firewall script applied in CI (done-when 8).
-  - The proxy baked into the image, and egress on `docker-remote`.
+  - The proxy baked into the image, and egress on `docker-remote`. Owner: SBX-15b2 for the `tools` target (`agent_sandbox.md` §12.10).
   - Each flag flip and each act on a box.
 - Fences: WS43-F5 and WS43-F9 are new. WS43-F2 gains the egress flags.
 - Done-when 1, 2, 3 and 9 hold for WS-43g1. Done-when 7 holds for the grant
