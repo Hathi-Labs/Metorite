@@ -81,6 +81,7 @@ KEPT_PROJECTS = frozenset({
     "triage_intake",
     # WS-SF SF-7a: the repository of a project, class B, one card.
     "set_project_github_repo",
+    "check_known_bug",  # WS-SF SF-5b: one card, the mailbox line in a held chat
     "unarchive_task", "unlink_tasks", "update_field", "update_project",
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
@@ -127,6 +128,9 @@ OFF_CRM = frozenset({
     # contact is a DELETE, and no owner decision keeps the other two.
     "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
     "crm_remove_deal_contact",
+    # P-3h (task 3958): Sync now spends the Zoho API credits of the org, and no
+    # owner decision keeps the hold of a module.
+    "crm_sync_now", "crm_set_module_sync",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but

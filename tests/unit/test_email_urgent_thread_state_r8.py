@@ -57,7 +57,6 @@ pytestmark = _DB_GATE
 TAG = uuid.uuid4().hex[:8]
 ME = f"emr1-me-{TAG}@emr1.test"
 OTHER = f"emr1-other-{TAG}@emr1.test"
-NOW = datetime.now(UTC)
 _QUERY = "urgent OR deadline OR ASAP OR action required OR by EOD"
 _AGENT = (Path(__file__).resolve().parents[2]
           / "apps" / "agents" / "agent-email-assistant" / "agents.py")
@@ -109,29 +108,32 @@ def world(promoted, app_engine):  # noqa: F811 — fixtures
     other = _account(p.admin_engine, org=p.org_a, owner=OTHER)
     t_answered, t_open, t_mislabelled = (f"{k}-{TAG}" for k in ("ans", "open", "mis"))
     ids: dict[str, str] = {}
+    # Read the clock when the fixture seeds, never at import (task 4647): CI
+    # can run a file 30 minutes after import.
+    now = datetime.now(UTC)
     with p.admin_engine.begin() as c:
         # The leave request: inbound, then the member's reply a day later.
         ids["answered"] = _mail(c, box=box, org=p.org_a, thread=t_answered,
                                 folder="inbox", subject="Urgent: leave request",
-                                at=NOW - timedelta(days=2))
+                                at=now - timedelta(days=2))
         ids["reply"] = _mail(c, box=box, org=p.org_a, thread=t_answered,
                              folder="sent", subject="Re: Urgent: leave request",
-                             at=NOW - timedelta(days=1))
+                             at=now - timedelta(days=1))
         _status(c, box=box, org=p.org_a, thread=t_answered, status="AWAITING",
                 last=ids["reply"])
         ids["open"] = _mail(c, box=box, org=p.org_a, thread=t_open, folder="inbox",
-                            subject="Invoice due ASAP", at=NOW - timedelta(hours=5))
+                            subject="Invoice due ASAP", at=now - timedelta(hours=5))
         _status(c, box=box, org=p.org_a, thread=t_open, status="NEEDS_REPLY",
                 last=ids["open"])
         # AWAITING with the newest message inbound and no reply at all.
         ids["mislabelled"] = _mail(c, box=box, org=p.org_a, thread=t_mislabelled,
                                    folder="inbox", subject="Deadline for the audit",
-                                   at=NOW - timedelta(hours=3))
+                                   at=now - timedelta(hours=3))
         _status(c, box=box, org=p.org_a, thread=t_mislabelled, status="AWAITING",
                 last=ids["mislabelled"])
         # Another member's mailbox reports the same thread id, as DONE.
         ids["theirs"] = _mail(c, box=other, org=p.org_a, thread=t_open, folder="inbox",
-                              subject="Their copy", at=NOW - timedelta(hours=4))
+                              subject="Their copy", at=now - timedelta(hours=4))
         _status(c, box=other, org=p.org_a, thread=t_open, status="DONE",
                 last=ids["theirs"])
     try:
