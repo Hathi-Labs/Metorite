@@ -424,6 +424,13 @@ ZOHO_CRM_NOT_CONNECTED = (
     "Zoho is not connected for your organization. Connect it in CRM settings."
 )
 
+#: Bug 3766 (S1a): what ``/test`` says for a custom API of the org. No checker
+#: exists for it, so the test never reads its keys.
+CUSTOM_API_NOT_TESTABLE = (
+    "Metorite cannot test a custom API yet, and the chat cannot use it. To use "
+    "this service in the chat, add its MCP server in Integrations."
+)
+
 
 def _is_configured(service_name: str, settings: Any) -> bool:
     """Return True if all required env vars for *service_name* are non-empty."""
@@ -1854,6 +1861,24 @@ async def _test_crm_zoho() -> dict[str, Any]:
     return {"ok": True, "detail": "The CRM holds a live Zoho connection."}
 
 
+async def _is_custom_api(service: str) -> bool:
+    """True when the bound org holds a custom API definition with this id.
+
+    A built-in id is never custom, and it costs no read. A failed read answers
+    the fixed ``CUSTOM_API_STORE_ERROR``.
+    """
+    if service in RESERVED_SERVICE_IDS:
+        return False
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id FROM custom_api_definitions WHERE service_id = :service_id",
+            service_id=service,
+        )
+    except Exception as exc:
+        raise _custom_api_failed("test", exc) from None
+    return any(r.get("service_id") == service for r in rows)
+
+
 @router.get("/test")
 async def test_integration(
     service: str,
@@ -1888,6 +1913,9 @@ async def test_integration(
         result = await _test_crm_zoho()
         _log.info("integrations.test", service=service, ok=result.get("ok"), actor=user.email)
         return {"service": service, **result}
+
+    if await _is_custom_api(service):
+        return {"service": service, "ok": False, "detail": CUSTOM_API_NOT_TESTABLE}
 
     if not _is_configured(service, settings):
         return {
