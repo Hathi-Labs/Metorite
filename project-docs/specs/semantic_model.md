@@ -2156,6 +2156,14 @@ shape that has a saved row.
    So the follow-up of a stopped `admin` run keeps `again` true. A stopped
    run spent nothing, and the caps of §10.7 still bound the follow-up. The
    follow-up of an approval does not keep them (decision 7).
+5. **Owner of the repeated and the merged draft: SEM-13e.** SEM-15 calls only
+   `read_approved`, so it never sees a draft. The trigger makes the repeats,
+   so its compare stops them. SEM-13e keeps the merge rule of today, because
+   SEM-13c A2 pins it in a sealed baseline. A change of the merge needs the
+   key map of SEM-13d, and it moves that baseline in the same PR.
+6. **The flag gates each step.** The seed, the producers and the handler read
+   `connection_model_allowed(org)` first. A job of an org that went off ends
+   `off`, with no list and no call.
 7. **The approval follow-up (audit of 2026-12-01, decision (a)).** It is the
    job that the dedupe key dropped: reason `approve`, key `profile:<id>` and
    `try` 1. So `again` is false. A settle queues AT MOST ONE follow-up. When
@@ -2171,14 +2179,6 @@ shape that has a saved row.
    route, so a refused 4xx queues nothing. `profile_job.after_save` catches
    each fault and logs its class only, so a producer never changes the
    answer of the member.
-5. **Owner of the repeated and the merged draft: SEM-13e.** SEM-15 calls only
-   `read_approved`, so it never sees a draft. The trigger makes the repeats,
-   so its compare stops them. SEM-13e keeps the merge rule of today, because
-   SEM-13c A2 pins it in a sealed baseline. A change of the merge needs the
-   key map of SEM-13d, and it moves that baseline in the same PR.
-6. **The flag gates each step.** The seed, the producers and the handler read
-   `connection_model_allowed(org)` first. A job of an org that went off ends
-   `off`, with no list and no call.
 
 **Each start and its code anchor.**
 
