@@ -27,6 +27,8 @@ string, an AST or a stub can prove:
   ``test_an_agent_makes_no_embed_call`` goes red.
 * M4. ``search.search_similar``: drop the flag check.
   ``test_the_flag_off_is_404_before_any_session`` goes red.
+* M5. ``similar.find_similar_tasks``: drop ``not exact_only`` on either
+  layer. ``test_exact_only_runs_only_the_exact_layer`` goes red.
 """
 
 from __future__ import annotations
@@ -273,6 +275,38 @@ def test_a_bad_call_raises_before_any_sql(kwargs: dict[str, Any]) -> None:
 
     with pytest.raises(ValueError):
         asyncio.run(similar.find_similar_tasks(NoDb(), _vis(), **kwargs))
+
+
+def test_exact_only_runs_only_the_exact_layer(monkeypatch) -> None:
+    """SF-3d: the probe of the triage verdict reads the exact key, and no
+    vector and no word layer. The answer still goes through ``_answer``."""
+    hit = "11111111-1111-1111-1111-111111111111"
+    nearest: list[Any] = []
+
+    class Db:
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
+            self.sql.append(str(stmt))
+            rows = [SimpleNamespace(task_id=hit)] if len(self.sql) == 1 else []
+            return SimpleNamespace(fetchall=lambda: rows)
+
+    async def fake_nearest(*a: Any, **k: Any) -> list[Any]:
+        nearest.append(k)
+        return []
+
+    monkeypatch.setattr(similar, "task_vectors_allowed", lambda org: True)
+    monkeypatch.setattr(similar.task_vectors, "nearest", fake_nearest)
+    vis = _vis()
+    args = {"text": "pump leaks", "source": "email", "source_ref": "<m1>", "vector": [0.5]}
+    db = Db()
+    assert asyncio.run(similar.find_similar_tasks(db, vis, exact_only=True, **args)) == []
+    assert db.sql == [similar.exact_sql(vis), similar.hydrate_sql(vis)]
+    assert nearest == []
+    db = Db()
+    asyncio.run(similar.find_similar_tasks(db, vis, **args))
+    assert len(nearest) == 1 and similar.lexical_sql(vis, ["pump", "leaks"]) in db.sql
 
 
 def test_a_caller_with_no_org_sees_nothing() -> None:

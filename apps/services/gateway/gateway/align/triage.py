@@ -27,10 +27,13 @@ Each step below stops before any model call:
    changes.
 6. The read session is closed. Then the job calls
    ``verdict.triage_verdict`` as the member of the item. No session is open
-   during the model call. The ``ask`` of the call takes ONE reservation of
-   the daily cap first (``gateway.jobs.daily_cap``), so an exact hit spends
-   no part of the cap. Over the cap, the job queues itself again for the next
-   UTC day, so the item is never lost.
+   during the model call. The verdict probes the exact key first, and an
+   exact hit spends nothing. After a miss, its hook ``reserve`` takes ONE
+   unit of the daily cap (``gateway.jobs.daily_cap``) for the one check: the
+   embed and the model call. Over the cap, the job makes no embed and no
+   model call, and queues itself again for the next UTC day, so the item is
+   never lost. A reservation is never given back. So the count can only be
+   high, never low (SF-3d, task 4583).
 7. A ``None`` verdict writes no row and changes no row.
 8. Else one new session writes the row, guarded on the hash of the text at
    the write. An edit during the call writes nothing, and the job of that
@@ -62,7 +65,7 @@ database, ``tests/unit/test_alignment_findings_r8.py``.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -82,7 +85,8 @@ _log = get_logger("align.triage")
 FEATURE = v.FEATURE
 MODULE_SLUG = v.MODULE_SLUG
 
-#: The model calls of one org in one UTC day (``project_alignment.md`` §6.3).
+#: The checks of one org in one UTC day (``project_alignment.md`` §6.3). One
+#: check is the embed and the model call of one item.
 DAILY_CAP = 300
 
 #: The namespace of the daily counter in Redis.
@@ -303,20 +307,31 @@ async def _write(org: str, claim: queue.Claim, item: ItemState,
 
 @dataclass
 class _Cap:
-    """The reservations of one run."""
+    """The reservations and the model calls of one run."""
 
     calls: int = 0
+    reserved: int = 0
     over: bool = False
 
 
-def _capped_ask(org: str, cap: _Cap) -> Callable[..., Any]:
-    """The ``ask`` of the verdict, with ONE reservation of the daily cap
-    before the call. Over the cap, no call goes out."""
-    async def ask(feature: str, **kwargs: Any) -> Any:
+def _reserve(org: str, cap: _Cap) -> Callable[[], Awaitable[bool]]:
+    """The hook ``reserve`` of the verdict: ONE unit of the daily cap for
+    the item, before its embed and its model call. Over the cap it sets
+    ``cap.over`` and answers False. It never gives a unit back."""
+    async def reserve() -> bool:
         if not await daily_cap.reserve(CAP_NAMESPACE, org, daily_cap.utc_date(_now()),
                                        DAILY_CAP):
             cap.over = True
-            return None
+            return False
+        cap.reserved += 1
+        return True
+    return reserve
+
+
+def _capped_ask(org: str, cap: _Cap) -> Callable[..., Any]:
+    """The ``ask`` of the verdict. It only counts the call. The unit of
+    the cap is :func:`_reserve`'s, so the call takes no second unit."""
+    async def ask(feature: str, **kwargs: Any) -> Any:
         cap.calls += 1
         return await decide_ask(feature, **kwargs)
     return ask
@@ -378,7 +393,7 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
             v.Item(text=item.words, task_id=item.task_id, source=item.source,
                    source_ref=item.source_ref),
             member=payer, payer=payer, finder=find, open_session=open_session,
-            ask=_capped_ask(org, cap), mode=mode_for)
+            ask=_capped_ask(org, cap), mode=mode_for, reserve=_reserve(org, cap))
     if cap.over:
         await _requeue_tomorrow(org, claim, task_id, item.digest)
         _line(task_id, "daily_cap", calls=cap.calls)
