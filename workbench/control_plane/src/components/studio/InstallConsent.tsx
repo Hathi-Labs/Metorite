@@ -19,7 +19,7 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import CollapsibleSection from "@/components/ui/Collapsible";
 import {
-  CHANGED_LINE, INITIAL_VIEW, PENDING_LINE, type ConsentSection, type InstallFlow, type InstallView,
+  CHANGED_LINE, GONE_LINE, INITIAL_VIEW, PENDING_LINE, type ConsentSection, type InstallFlow, type InstallView,
   actionOf, createInstallFlow, emptyLineOf, scopeTitle, sectionsOf,
 } from "@/lib/studio/installConsent";
 
@@ -50,12 +50,32 @@ function Section({ section }: { section: ConsentSection }) {
   );
 }
 
+/** Draw the backtick spans of a server line as inline code. Everything else stays text. */
+function WithCode({ text }: { text: string }) {
+  const parts = text.split(/`([^`]+)`/);
+  return (
+    <>
+      {parts.map((p, i) => (i % 2 === 1
+        ? <code key={i} className="rounded bg-secondary px-1 font-mono text-xs text-foreground">{p}</code>
+        : p))}
+    </>
+  );
+}
+
 /** The screen for one view. It is pure, so the fence can draw it for each state. */
 export function InstallConsentView({ view, scope, onInstall }: {
   view: InstallView; scope: string; onInstall: () => void;
 }) {
   const { answer, busy, changed, problem, result } = view;
   if (view.phase === "hidden" || view.phase === "loading") return null;
+  if (view.phase === "gone") {
+    return (
+      <section aria-label={scopeTitle(scope)} className={PANEL}>
+        <h2 className="text-sm font-semibold text-foreground">{scopeTitle(scope)}</h2>
+        <p role="status" className="mt-1 text-xs text-muted-foreground">{GONE_LINE}</p>
+      </section>
+    );
+  }
   if (!answer) {
     return problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null;
   }
@@ -74,7 +94,7 @@ export function InstallConsentView({ view, scope, onInstall }: {
           <h2 className="text-sm font-semibold text-foreground">{scopeTitle(scope)}</h2>
           <p className="text-xs text-muted-foreground">{state}</p>
         </div>
-        {action.kind === "done" ? null : (
+        {action.kind === "done" || result?.kind === "pending" ? null : (
           <Button type="button" variant="primary" size="sm" loading={busy} onClick={onInstall}>{action.label}</Button>
         )}
       </div>
@@ -93,7 +113,7 @@ export function InstallConsentView({ view, scope, onInstall }: {
             {widens.map((line, i) => (
               <li key={i} className="flex items-start gap-2 text-sm text-foreground">
                 <Badge tone="warning" size="sm">New</Badge>
-                <span className="min-w-0 break-words">{line}</span>
+                <span className="min-w-0 break-words"><WithCode text={line} /></span>
               </li>
             ))}
           </ul>

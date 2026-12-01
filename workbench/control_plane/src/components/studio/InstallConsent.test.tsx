@@ -70,9 +70,9 @@ describe("InstallConsent", () => {
   it("shows the widens lines first, marked New, on an upgrade", () => {
     const html = draw(view({ answer: answer({ installed_version: 1, widens: ["Reads `crm.deal`: list."] }) }));
     expect(html).toContain("The new version asks for more");
-    expect(html).toContain("Reads `crm.deal`: list.");
+    expect(html).toContain("crm.deal</code>: list.");
     expect(html).toContain("Approve and update");
-    expect(html.indexOf("Reads `crm.deal`: list.")).toBeLessThan(html.indexOf('data-consent-row="reads"'));
+    expect(html.indexOf("crm.deal</code>: list.")).toBeLessThan(html.indexOf('data-consent-row="reads"'));
   });
 
   it("shows no button when the scope holds this version", () => {
@@ -85,6 +85,24 @@ describe("InstallConsent", () => {
     expect(draw(view({ changed: true }))).toContain("The app changed after you read it.");
     expect(draw(view({ result: { kind: "pending" } }))).toContain("Sent for review.");
     expect(draw(view({ problem: "Paused." }))).toContain('role="alert"');
+  });
+
+  it("draws no Install button after a 202", () => {
+    const html = draw(view({ result: { kind: "pending" } }));
+    expect(html).toContain("Sent for review.");
+    expect(html).not.toMatch(/>Install</);
+  });
+
+  it("draws a backtick span of a widens line as code, and the rest as text", () => {
+    const html = draw(view({ answer: answer({ installed_version: 1, widens: ["Reads `contact`: get, list."] }) }));
+    expect(html).toMatch(/Reads <code[^>]*>contact<\/code>: get, list\./);
+    expect(html).not.toContain("`");
+  });
+
+  it("keeps the card with a message when the app is gone", () => {
+    const html = draw(view({ phase: "gone", answer: null }));
+    expect(html).toContain("This app is no longer available to install.");
+    expect(html).toContain("Install for your organization");
   });
 
   it("names the group in a group scope", () => {

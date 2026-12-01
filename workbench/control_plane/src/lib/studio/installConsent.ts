@@ -44,6 +44,7 @@ export const READ_FAILED_LINE = "The install terms did not load. Try again.";
 export const INSTALL_FAILED_LINE = "The install did not work. Try again.";
 export const OFFLINE_LINE = "The request did not go through. Check your connection and try again.";
 export const CHANGED_LINE = "The app changed after you read it. Read the terms again, then install.";
+export const GONE_LINE = "This app is no longer available to install.";
 export const PENDING_LINE = "Sent for review. The app installs for your organization after a reviewer approves it.";
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -239,7 +240,7 @@ export function scopeTitle(scope: string): string {
 // ── The flow ───────────────────────────────────────────────────────────────
 
 export interface InstallView {
-  phase: "loading" | "ready" | "hidden" | "error";
+  phase: "loading" | "ready" | "hidden" | "gone" | "error";
   answer: ConsentAnswer | null;
   busy: boolean;
   /** A 409 moved the consent. The screen shows the new answer and a short note. */
@@ -292,13 +293,18 @@ export function createInstallFlow(
     },
     async install() {
       const shown = view.answer;
-      if (!shown || view.busy || actionOf(shown).kind === "done") return;
+      if (!shown || view.busy || view.result?.kind === "pending" || actionOf(shown).kind === "done") return;
       set({ busy: true, problem: null, changed: false, result: null });
       const out = await installPackage(pkg, scope, shown.consent_hash, fetchImpl);
       if (out.kind === "changed") {
         const read = await getConsent(pkg, scope, fetchImpl);
-        apply(read, { busy: false, changed: read.kind === "ok" });
-        if (read.kind !== "ok") set({ problem: out.message });
+        if (read.kind === "hidden") {
+          // The app left while the member read. Keep the card and say why.
+          set({ phase: "gone", busy: false, changed: false, problem: null });
+        } else {
+          apply(read, { busy: false, changed: read.kind === "ok" });
+          if (read.kind !== "ok") set({ problem: out.message });
+        }
       } else if (out.kind === "error") {
         set({ busy: false, problem: out.message });
       } else if (out.kind === "pending") {

@@ -174,6 +174,29 @@ describe("createInstallFlow", () => {
     expect(flow.view().answer?.installed_version).toBeNull();
   });
 
+  it("sends no second POST after a 202", async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce(json(200, answer()))
+      .mockResolvedValueOnce(json(202, { install: null, review_status: "pending" }));
+    const flow = make(f);
+    await flow.load();
+    await flow.install();
+    await flow.install();
+    expect(bodies(f).length).toBe(1);
+  });
+
+  it("keeps the card in the gone phase when the re-read after a 409 is hidden", async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce(json(200, answer()))
+      .mockResolvedValueOnce(json(409, { detail: { code: "consent_changed", message: "More.", widens: null } }))
+      .mockResolvedValueOnce(json(404, {}));
+    const flow = make(f);
+    await flow.load();
+    await flow.install();
+    expect(flow.view().phase).toBe("gone");
+    expect(flow.view().busy).toBe(false);
+  });
+
   it("shows the sentence of a refusal and keeps the answer", async () => {
     const f = vi.fn()
       .mockResolvedValueOnce(json(200, answer()))
