@@ -13,7 +13,7 @@
  * its words are those of the board lanes (`AGENT_LANES`), and its card edge is
  * `agentCardLook`. Every name is untrusted text: a view draws it as text.
  */
-import { AGENT_DONE_KEY, agentMarkFill, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
+import { AGENT_DONE_KEY, AGENT_WORKING_BORDER, agentMarkFill, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
 
 import { type AgentEdge, agentCardLook } from "./agentCardLook";
 import { type DownRow, type JobRow, type JobTally, JOB_LENS_STATE, jobFolded, jobWords, tallyRows } from "./agentDownstream";
@@ -78,6 +78,18 @@ export function lensChip(state: LensState): string {
 
 export function lensEdge(state: LensState): AgentEdge | null {
   return agentCardLook(VOCABULARY[state]).edge;
+}
+
+/**
+ * AMR-5c (task 4162). The edge of a card of the Agents map. The map holds many
+ * cards, so a working card draws no travelling spectrum (the `live` edge). It
+ * reads `working`, which no style animates, and takes the still border of
+ * `AGENT_WORKING_BORDER`. Each other state keeps the edge of the board card.
+ * The phone and the board keep `lensEdge`.
+ */
+export function mapEdge(state: LensState): { edge: Exclude<AgentEdge, "live"> | "working" | null; border: string } {
+  const edge = lensEdge(state);
+  return edge === "live" ? { edge: "working", border: AGENT_WORKING_BORDER } : { edge, border: "" };
 }
 
 /**
