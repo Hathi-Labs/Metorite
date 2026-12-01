@@ -994,6 +994,7 @@ MAX_PIECES = 30
 MAX_PIECE_TEXT_CHARS = 300
 MAX_PIECE_CARD_LINES = 10
 MAX_PIECE_LINE_CHARS = 100
+MAX_PIECE_CARD_CHARS = 800
 PIECE_SOURCES = ("prebuilt", "custom")
 PIECE_KINDS = ("screen", "module", "app")
 
@@ -1026,8 +1027,10 @@ def _piece_errors(item: Any, i: int) -> list[dict[str, str]]:
         bad("source", "The source must be prebuilt or custom.")
     elif source == "prebuilt" and not pid:
         bad("id", "A prebuilt piece needs the id that studio_describe gave.")
-    elif source == "custom":
-        if kind not in PIECE_KINDS:
+    if kind and kind not in PIECE_KINDS:
+        bad("kind", "The kind must be screen, module or app.")
+    if source == "custom":
+        if not kind:
             bad("kind", "A custom piece needs a kind: screen, module or app.")
         if not gap:
             bad("gap", "A custom piece needs one sentence that says what no "
@@ -1053,23 +1056,31 @@ def check_pieces(pieces: Any) -> list[dict[str, str]]:
 def pieces_card_lines(pieces: Any) -> list[str]:
     """The plain lines of the Pieces section, or [] for no pieces.
 
-    The card shows at most :data:`MAX_PIECE_CARD_LINES` lines of at most
-    :data:`MAX_PIECE_LINE_CHARS` characters, so the card keeps its size."""
+    Each piece text is member data, so it shows inside « » with no « or » of
+    its own (:func:`_name`, the one seam of the outline). The section holds at
+    most :data:`MAX_PIECE_CARD_LINES` lines and :data:`MAX_PIECE_CARD_CHARS`
+    characters. It ends with "And N more pieces." when it cuts, so the card
+    keeps its approve line inside the context limit."""
     if not isinstance(pieces, list) or not pieces:
         return []
-    lines = []
+    lines: list[str] = []
     for item in pieces:
-        need = str(item.get("need", "")).strip()
+        need = _name(item.get("need", ""), True)
         if item.get("source") == "prebuilt":
-            line = f"Ready-made: {need} ({str(item.get('id', '')).strip()})"
+            line = f"Ready-made: {need} ({_name(item.get('id', ''), True)})"
         else:
-            line = f"Custom {item.get('kind')}: {need}. Gap: {str(item.get('gap', '')).strip()}"
+            line = f"Custom {item.get('kind')}: {need}. Gap: {_name(item.get('gap', ''), True)}"
         lines.append(_clip(line, MAX_PIECE_LINE_CHARS))
-    more = len(lines) - MAX_PIECE_CARD_LINES
-    lines = lines[:MAX_PIECE_CARD_LINES]
-    if more > 0:
-        lines.append(f"And {more} more pieces.")
-    return ["Pieces:", *lines]
+    shown: list[str] = []
+    used = 0
+    for line in lines[:MAX_PIECE_CARD_LINES]:
+        if used + len(line) + 1 > MAX_PIECE_CARD_CHARS:
+            break
+        shown.append(line)
+        used += len(line) + 1
+    if len(lines) > len(shown):
+        shown.append(f"And {len(lines) - len(shown)} more pieces.")
+    return ["Pieces:", *shown]
 
 
 def plan_card_text(manifest: Any, held: bool = False,
