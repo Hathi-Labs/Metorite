@@ -818,7 +818,7 @@ async def _claim(
     is not False. That is a row that a regenerate inserted after an email act,
     or a legacy row that the old code inserted with no flag. The claim locks
     the meeting row with FOR NO KEY UPDATE, then applies
-    ``hold_email`` again with the attendees of the click and the other acts.
+    ``hold_email`` again with the attendees that the click loaded and the other acts.
     The lock makes two claims of one meeting check one after the other, so
     the second sees the claim of the first. On a hold, the row gets
     ``HELD_MARKER``, and no claim is made.
