@@ -83,6 +83,32 @@ export function setCustom<V extends { custom: Record<string, string[]> }>(
   return { ...view, custom };
 }
 
+/**
+ * Tick or untick one option of a picklist filter, which can hold several
+ * (CRM-UI-1a). A new value goes at the end. The last untick drops the key.
+ *
+ * ⚠️ Known limit: the URL (`cf.<key>=a,b`) and the wire
+ * (`custom.<key>.in=a,b`) join the values with commas, and the gateway splits
+ * on them. So a new value with a comma is refused, and the view stays as it
+ * was. A comma value that the view already holds (an old saved view) can be
+ * removed, so the member can clear it (task 4638).
+ *
+ * `setCustom` stays the one-value setter, because AI Studio uses it.
+ */
+export function toggleCustom<V extends { custom: Record<string, string[]> }>(
+  view: V,
+  key: string,
+  value: string,
+): V {
+  const items = view.custom[key] ?? [];
+  if (!value || (value.includes(",") && !items.includes(value))) return view;
+  const next = items.includes(value) ? items.filter((v) => v !== value) : [...items, value];
+  const custom = { ...view.custom };
+  if (next.length > 0) custom[key] = next;
+  else delete custom[key];
+  return { ...view, custom };
+}
+
 /** Set or clear one end of a date range. An empty or invalid value clears it. */
 export function setRange<K extends string, V extends { ranges: Partial<Record<K, string>> }>(
   view: V,

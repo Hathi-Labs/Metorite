@@ -1167,6 +1167,13 @@ CREATE POLICY wa_contacts_tenant_isolation ON wa_contacts
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
 
+ALTER TABLE wa_event ENABLE ROW LEVEL SECURITY;
+ALTER TABLE wa_event FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS wa_event_tenant_isolation ON wa_event;
+CREATE POLICY wa_event_tenant_isolation ON wa_event
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
 ALTER TABLE wa_group_summaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE wa_group_summaries FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS wa_group_summaries_tenant_isolation ON wa_group_summaries;

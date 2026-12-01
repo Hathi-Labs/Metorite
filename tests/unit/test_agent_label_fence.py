@@ -328,8 +328,12 @@ _CHILD = re.compile(r"\bparent_run_id\b|\bkind\s*(?:=|<>|!=)\s*'(?:run|child)'")
 #: The statements of ``agent_summary.py`` that read a child run, sorted. Each
 #: reaches a child only through a run of the one ``seen`` text. AMR-7 (task
 #: 4208) adds ``_MAP_TREE_CHILDREN_SQL``, the sub-agent rows of ``detail=tree``.
+#: SF-10b (task 4386) adds ``_REVIEW_ROUNDS_SQL``, the review-round read. It
+#: also reads a record under a run that ``seen`` does not hold, so that the
+#: run makes its pull request incomplete. No column of that record leaves it
+#: (``test_agent_review_read_r8.py``).
 _CHILD_READS = ["_MAP_CHILDREN_SQL", "_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
-                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL"]
+                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL", "_REVIEW_ROUNDS_SQL"]
 
 #: SW-116. The column of the kind of a job, as code reads it.
 _JOB = re.compile(r"\bjob_kind\b")
@@ -446,9 +450,14 @@ _LABEL_WRITES = frozenset({
 #: (``lower(n.agent_label) = lower(hand.to_target)``). It picks the end of a drawn
 #: line only: it chooses no run, holder, claim or session, and the answer is a
 #: node id. ``test_the_lane_exemption_is_the_one_display_match`` pins the text.
+#: SW-108b-2 (§3.12.10, Q9): the claim's pick of a dispatch record takes the row
+#: for the label of the session (``d.agent_label IS NOT DISTINCT FROM ...``). It
+#: picks the dispatcher of a map line only, after the gate chose the run.
+#: ``test_the_pick_is_the_one_label_read_of_the_table`` pins the predicate.
 _LABEL_DISPLAY = frozenset({
     ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_CHILD_COUNTS_SQL"),
     ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_HANDOFFS_SQL"),
+    ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "_DISPATCH_PICK_SQL"),
 })
 
 
@@ -1065,10 +1074,11 @@ _DISPATCH_IGNORER = "apps/services/gateway/gateway/routes/projects/import_discar
 class TestTheDispatchRecordGrantsNothing:
     """SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch record").
     A dispatch record is display data. Only ``agent_runs.py`` names the
-    table, and its one statement is the INSERT of the route. No visibility,
-    authorization or run-slot seam names it. No index of the table names the
-    label, and in this slice no statement reads the label after a
-    ``WHERE``. SW-108b-2 adds the pick of a claim, with its own exemption."""
+    table. Its statements are the INSERT of the route, and the pick and the
+    mark of a claim (SW-108b-2). No visibility, authorization or run-slot seam
+    names it. No index of the table names the label. The pick is the one
+    statement that reads the label after a ``WHERE``, and the fence pins its
+    predicate word for word."""
 
     def test_only_agent_runs_names_the_table(self) -> None:
         found = []
@@ -1134,7 +1144,13 @@ class TestTheDispatchRecordGrantsNothing:
             if re.search(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM|JOIN)\s+"
                          r"pm_agent_dispatches\b", joined):
                 namers.append(name)
-        assert namers == ["_INSERT_DISPATCH_SQL"], namers
+        assert sorted(namers) == ["_DISPATCH_LOCK_SQL", "_DISPATCH_MARK_SQL",
+                                  "_DISPATCH_PICK_SQL", "_INSERT_DISPATCH_SQL"], namers
+        # SW-108b-2 (Q6): the mark writes one column of one unused row.
+        assert _squash(agent_runs._DISPATCH_MARK_SQL) == (
+            "UPDATE pm_agent_dispatches SET used_by_run_id = CAST(:rid AS uuid)"
+            " WHERE id = CAST(:id AS uuid) AND used_by_run_id IS NULL")
+        assert "_DISPATCH_MARK_SQL" in inspect.getsource(agent_runs._take_dispatch_steps)
         sql = _squash(agent_runs._INSERT_DISPATCH_SQL)
         assert sql.startswith("INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id,"
                               " agent_label, created_by) VALUES"), sql
@@ -1143,10 +1159,40 @@ class TestTheDispatchRecordGrantsNothing:
         assert "WHERE" not in sql
         assert "_INSERT_DISPATCH_SQL" in inspect.getsource(agent_runs.dispatch_task)
 
-    def test_no_statement_reads_the_label_after_a_where_in_this_slice(self) -> None:
+    def test_the_pick_is_the_one_label_read_of_the_table(self) -> None:
+        """SW-108b-2 (Q4, Q9). The pick of a claim is a named display
+        exemption, word for word. Only the claim helper runs it, and only the
+        two claim routes call the helper."""
         readers = _label_where_readers(_read(_REPO / _DISPATCH_WRITER))
+        assert "_DISPATCH_PICK_SQL" in readers
         assert "_INSERT_DISPATCH_SQL" not in readers and "dispatch_task" not in readers
-        assert ((_DISPATCH_WRITER, "_DISPATCH_PICK_SQL") not in _LABEL_DISPLAY)
+        assert (_DISPATCH_WRITER, "_DISPATCH_PICK_SQL") in _LABEL_DISPLAY
+        assert _squash(agent_runs._DISPATCH_PICK_SQL) == (
+            "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
+            " WHERE d.organization_id = CAST(:org AS uuid)"
+            " AND d.task_id = CAST(:tid AS uuid) AND d.used_by_run_id IS NULL"
+            " AND d.created_at > now() - make_interval(secs => :window)"
+            " AND d.agent_label IS NOT DISTINCT FROM CAST(:label AS text)"
+            " ORDER BY d.created_at DESC, d.id DESC LIMIT 1")
+        # Review P2: the dispatcher run first, then the record, as a delete of
+        # the run takes them. The pick itself takes no lock.
+        assert _squash(agent_runs._DISPATCHER_SHARE_SQL) == (
+            "SELECT 1 FROM pm_agent_runs WHERE id = CAST(:d AS uuid) AND task_id IS NOT NULL FOR KEY SHARE NOWAIT")
+        assert _squash(agent_runs._DISPATCH_LOCK_SQL) == (
+            "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
+            " WHERE d.id = CAST(:id AS uuid) AND d.used_by_run_id IS NULL FOR UPDATE")
+        steps = inspect.getsource(agent_runs._take_dispatch_steps)
+        order = [steps.index(name) for name in (
+            "_DISPATCH_PICK_SQL", "_DISPATCHER_SHARE_SQL", "_DISPATCH_LOCK_SQL",
+            "run_seen_by(", "set_run_dispatcher(", "_DISPATCH_MARK_SQL")]
+        assert order == sorted(order), order
+        assert "MAP_ENDED_WINDOW_S" in steps
+        assert frozenset({"40P01", "55P03"}) == agent_runs._DISPATCH_LOCK_ERRORS
+        assert "_savepoint(db)" in inspect.getsource(agent_runs._take_dispatch)
+        callers = [p.relative_to(_REPO).as_posix() for p in sorted(_GATEWAY.rglob("*.py"))
+                   if "resolve_run_dispatcher(" in _read(p)]
+        assert callers == [_DISPATCH_WRITER, f"{_GATEWAY.relative_to(_REPO).as_posix()}/tasks.py"]
+        assert "set_run_dispatcher(" not in _read(_GATEWAY / "tasks.py")
 
     def test_the_activity_holds_no_task_and_no_label(self) -> None:
         """§3.12.12 rule 8. The heartbeat of a dispatch has fixed words only."""
@@ -1182,8 +1228,9 @@ _REVIEW = re.compile(r"\breview_(?:verdict|round|pr)\b")
 class TestTheReviewRecordGrantsNothing:
     """WS-SF SF-10 (software_factory.md §5.3). The review record of a review
     job is display data. No visibility seam, run slot, claim gate or merge
-    gate reads it. The intended readers are the job code of ``agent_runs.py``
-    and the wire row of the edge."""
+    gate reads it. The intended readers are the job code of ``agent_runs.py``,
+    the wire row of the edge and, since SF-10b (task 4386), one statement of
+    ``agent_summary.py``: the review-round read."""
 
     def test_no_visibility_seam_reads_the_record(self) -> None:
         whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
@@ -1224,7 +1271,26 @@ class TestTheReviewRecordGrantsNothing:
                     found.append(path.relative_to(_REPO).as_posix())
         assert found == [
             "apps/services/agent_edge/agent_edge/tools.py",
-            "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+            "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+
+    def test_the_review_read_is_the_one_statement_that_names_the_record(self) -> None:
+        """SF-10b. In ``agent_summary.py``, only ``_REVIEW_ROUNDS_SQL`` names a
+        column of the record in a string. The reach rule and the ``seen`` text
+        never do, so a record grants no sight of a run. Mutation: add ``AND
+        r.review_pr IS NULL`` to ``_SEEN_RUNS_SQL``."""
+        namers = []
+        for node in ast.parse(_read(_GATEWAY / "agent_summary.py")).body:
+            joined = " ".join(sub.value for sub in ast.walk(node)
+                              if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+            if not _REVIEW.search(joined):
+                continue
+            named = isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            namers.append(node.targets[0].id if named else f"<line {node.lineno}>")
+        assert namers == ["_REVIEW_ROUNDS_SQL"], namers
+        assert not _REVIEW.search(agent_summary._SEEN_RUNS_SQL)
+        for admin in (True, False):
+            assert not _REVIEW.search(agent_summary._reach_sql(admin)), admin
 
     def test_only_its_own_migration_names_the_record(self) -> None:
         """No later file indexes or reads a column of the record."""
@@ -1657,9 +1723,10 @@ class TestTheClean:
 
 
 #: LBB-2c (§7b.10): ``set_assignees`` sends it to the claim gate of a self-add.
-_TAKES_LABEL = ("claim_task", "start_agent_run", "my_work", "set_assignees")
+_TAKES_LABEL = ("claim_task", "start_agent_run", "my_work", "set_assignees",
+                "ask_on_task")
 #: SW-104. The two tools that take the machine, its kind and the model.
-_TAKES_PLACE = ("claim_task", "start_agent_run")
+_TAKES_PLACE = ("claim_task", "start_agent_run", "ask_on_task")
 #: SW-114. The one tool that takes a model and no host: a sub-agent's model.
 _TAKES_MODEL_ONLY = ("report_subagent",)
 #: SW-108b-1. The one tool that takes the label of ANOTHER session: the lane
@@ -1698,12 +1765,21 @@ class TestTheEdgeArgument:
         assert "changes no access, no hold and no session" in words
         assert not re.search(r"projects:|scope|admin|permission", words), words
 
-    def test_the_server_instructions_do_not_name_it(self) -> None:
-        """Task 1803: the instructions are at their 4096 budget, so the
-        guidance lives in the argument description only."""
-        from agent_edge import mcp
+    def test_the_server_instructions_name_it_in_the_host_rule(
+            self, monkeypatch) -> None:
+        """Task 4594 (owner, 2026-11-30) amends the task-1803 decision: the
+        instructions now name agent_label, host and host_kind, in the host
+        rule."""
+        from acb_auth import agent_oauth
+        from agent_edge import mcp, prompts
 
-        assert "agent_label" not in mcp.instructions(("projects:read", "projects:write"))
+        monkeypatch.setattr(agent_oauth, "runs_enabled", lambda: True)
+        monkeypatch.setattr(mcp.prompts, "offered", lambda held: True)
+        text = mcp.instructions(("projects:read", "projects:write"))
+        for word in ("agent_label", "host_kind", "host"):
+            assert word in prompts.HOST_RULE, word
+        assert prompts.HOST_RULE in text
+        assert "agent_label" in text and "host_kind" in text
 
     def test_the_run_wire_sends_the_label_as_untrusted_text(self) -> None:
         assert tools._RUN_SCHEMA["properties"]["agent_label"] is tools._UNTRUSTED_OR_NULL
@@ -1816,14 +1892,14 @@ class TestTheEdgeArgument:
         assert started["structuredContent"]["run"]["agent_host_kind"] == "computer"
 
     def test_the_two_tools_take_dispatched_by_and_no_other_tool_does(self) -> None:
-        for name in _TAKES_PLACE:
+        for name in _TAKES_PLACE[:2]:
             tool = tools.TOOLS[name]
             assert tool.input_schema["properties"]["dispatched_by"] is tools._DISPATCHED_BY_INPUT
             assert "dispatched_by" not in tool.input_schema["required"], name
             assert tool.params["dispatched_by"] == "dispatched_by", name
         others = sorted(name for name, tool in tools.TOOLS.items()
                         if "dispatched_by" in (tool.input_schema or {}).get("properties", {})
-                        and name not in _TAKES_PLACE)
+                        and name not in _TAKES_PLACE[:2])
         assert not others, others
         rule = tools._DISPATCHED_BY_INPUT
         tools._check_value("dispatched_by", rule, str(uuid.uuid4()))
