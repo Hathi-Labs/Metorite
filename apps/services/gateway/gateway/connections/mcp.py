@@ -1209,13 +1209,20 @@ async def remove(org: str, name: str) -> bool:
 
     The cascade of migration 570 deletes each link credential and each
     pairing record of a deleted ``link`` row, so the credential ends with it.
+    ⚠️ So the delete takes the pairing form lock of the org FIRST
+    (``connector_pairing.lock_org``), as the approval and a claiming poll
+    do. Without it, a poll that holds a pairing record and waits for the key
+    share of this row deadlocks with the cascade that waits for that record.
     """
+    from acb_auth import connector_pairing
+
     if not NAME_RE.match(name or ""):
         return False
     org = _org(org)
     removed = False
     credential = None
     async with tenant_session(org) as db:
+        await connector_pairing.lock_org(db, org)
         try:
             async with db.begin_nested():
                 result = await db.execute(

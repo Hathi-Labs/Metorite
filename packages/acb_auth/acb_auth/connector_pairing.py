@@ -372,6 +372,13 @@ DELETE FROM connector_pairing
 RETURNING 1
 """
 
+#: The org of an approved record, read with no lock, so the poll can take the
+#: form lock of that org before the row lock.
+_POLL_ORG_SQL = """
+SELECT organization_id FROM connector_pairing
+ WHERE kind = 'pairing' AND device_code_hash = :device_hash
+"""
+
 _POLL_READ_SQL = """
 SELECT id, organization_id, connection_id, approved_at, claimed_at,
        expires_at > now() AS live,
@@ -603,12 +610,25 @@ async def poll(device_code: object) -> Paired | str:
     mints the new one in the same transaction. A poll sooner than
     ``interval_s - 1`` seconds after the last one gets :data:`SLOW_DOWN`, and
     its interval grows by :data:`INTERVAL_STEP_S`.
+
+    ⚠️ **The lock order.** A claim inserts a credential, and the foreign key
+    of that insert takes a key-share lock of the registry row. An approval
+    of the same connection holds that row ``FOR UPDATE`` and then expires
+    the other records of the connection, and ``mcp.remove`` deletes them by
+    cascade. So a poll of an approved record takes the form lock of its org
+    (:func:`lock_org`) BEFORE the row lock, as both of those do. A record
+    that turned approved between the two reads answers :data:`PENDING`
+    once, and the next poll claims it under the form lock.
     """
     if not isinstance(device_code, str) or DEVICE_CODE_PATTERN.fullmatch(device_code) is None:
         return EXPIRED
     digest = agent_tokens.hash_token(device_code)
 
     async def _work(session: Any) -> Any:
+        org_of = (await _exec(session, _POLL_ORG_SQL, {"device_hash": digest})).scalar_one_or_none()
+        locked_org = str(org_of) if org_of is not None else None
+        if locked_org is not None:
+            await lock_org(session, locked_org)
         row = (await _exec(session, _POLL_READ_SQL, {"device_hash": digest})).one_or_none()
         if row is None or not row.live or row.claimed_at is not None:
             return EXPIRED, None
@@ -617,7 +637,8 @@ async def poll(device_code: object) -> Paired | str:
             await _exec(session, _POLL_SLOW_SQL, {
                 "id": pairing_id, "step": INTERVAL_STEP_S, "max": INTERVAL_MAX_S})
             return SLOW_DOWN, pairing_id
-        if row.approved_at is None or row.connection_id is None:
+        if (row.approved_at is None or row.connection_id is None
+                or str(row.organization_id) != locked_org):
             await _exec(session, _POLL_TOUCH_SQL, {"id": pairing_id})
             return PENDING, pairing_id
         claimed = (await _exec(session, _CLAIM_SQL, {"id": pairing_id})).one_or_none()
@@ -725,8 +746,10 @@ async def revoke_connection_credentials(db: Any, org: str, connection_id: str, *
 async def lock_org(db: Any, org: str) -> None:
     """Take the advisory lock of the approve form of *org*, to the end of the
     transaction. The lookup and the approve take it first, so the count of
-    misses and the try of a code never interleave."""
-    await _exec(db, _LOCK_SQL, {"key": f"connector-pair-org:{org}"})
+    misses and the try of a code never interleave. A claiming :func:`poll`
+    and ``mcp.remove`` take it first too, so the lock order of the pairing
+    records, the registry row and the credentials stays one order."""
+    await _exec(db, _LOCK_SQL, {"key": f"connector-pair-org:{str(org).strip().lower()}"})
 
 
 async def gate(db: Any, org: str) -> Gate | None:

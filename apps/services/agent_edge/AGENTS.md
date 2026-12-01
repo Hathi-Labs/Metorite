@@ -17,8 +17,8 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 
 ## The pairing of a local connector (WS-LNK LNK-2)
 
-- `connector_pairing.py` holds `POST /connectors/pair/start` and `POST /connectors/pair/poll` (`integrations_console.md` §3.8.4 and §3.8.14). They carry no bearer, because the program on the customer's machine has no credential yet. `EdgeGate` answers first, so both need `agent_access_enabled`. Each answers 404 while `LINK_CONNECTOR_ORGS` is empty (`connector_pairing.link_connector_any`).
-- The checks run in this order: no query string (400), the type `application/json` (400), a body of at most 4096 bytes with a capped read (413), and a JSON object (400). Every answer says `Cache-Control: no-store`.
+- `connector_pairing.py` holds `POST /connectors/pair/start` and `POST /connectors/pair/poll` (`integrations_console.md` §3.8.4 and §3.8.14). They take no bearer. The program on the customer's machine has no credential yet. `EdgeGate` answers first, so both need `agent_access_enabled`. Each answers 404 while `LINK_CONNECTOR_ORGS` is empty (`connector_pairing.link_connector_any`).
+- The checks run in this order. A query string gets 400, and a type other than `application/json` gets 400. A body over 4096 bytes gets 413, from a capped read. A body that is not a JSON object gets 400. Every answer says `Cache-Control: no-store`.
 - The source address is `request.client.host` only. The module names no forwarded header.
 - The rules, the SQL and the limits live in `acb_auth.connector_pairing`. The start limit counts rows in Postgres there, so the edge adds no limiter (rule 8 stays).
 - A poll answers 200 or 400 only, and 503 for an outage of the database. The program stops at any other status.

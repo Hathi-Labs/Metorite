@@ -766,6 +766,68 @@ async def test_remove_and_save_link_take_the_old_row_first(lnk) -> None:
     assert name not in _registry(lnk, org)
 
 
+async def test_a_re_pair_and_a_claiming_poll_of_a_sibling_do_not_deadlock(lnk) -> None:
+    """A re-pair holds the registry row, then expires the other records of
+    the connection. A claim of such a record inserts a credential, whose key
+    needs a share of that row. The poll takes the form lock of the org
+    before the record, so it waits for the re-pair and holds nothing."""
+    from acb_auth import connector_pairing as cp
+    from acb_common.db import tenant_session
+    from gateway.connections import mcp, store
+
+    name = _name("sib")
+    await _pair(lnk, lnk.org_a, name)
+    sibling = await _start(addr="198.51.100.60")
+    assert (await _approve(_admin(ADMIN_A, lnk.org_a), sibling["user_code"],
+                           name)).status_code == 200
+    _age(lnk, sibling["device_code"])
+    org = lnk.org_a
+    async with tenant_session(org) as db:
+        await cp.lock_org(db, org)
+        await store.lock_row(db, org, mcp.provider_for(name), mcp.OWNING_APP)
+        polling = asyncio.create_task(_poll(sibling["device_code"]))
+        await asyncio.sleep(0.5)
+        assert not polling.done(), "the poll did not wait for the form lock"
+        await db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        await db.execute(text(
+            "UPDATE connector_pairing SET expires_at = LEAST(expires_at, now()) "
+            "WHERE device_code_hash = :h"), {"h": _sha(sibling["device_code"])})
+    answer = await asyncio.wait_for(polling, 10)
+    assert answer.status_code == 400 and answer.json() == {"error": "expired_token"}
+
+
+async def test_a_delete_waits_for_a_claim_and_takes_its_credential(lnk) -> None:
+    """``mcp.remove`` takes the form lock of the org first. A claim that
+    holds the record and inserts the credential then never waits on a
+    delete that holds the registry row and cascades into that record."""
+    from acb_auth import connector_pairing as cp
+    from acb_common.db import tenant_session
+    from gateway.connections import mcp
+
+    name = _name("cascade")
+    started = await _start()
+    res = await _approve(_admin(ADMIN_A, lnk.org_a), started["user_code"], name)
+    assert res.status_code == 200
+    connection_id = res.json()["connector_id"]
+    org = lnk.org_a
+    async with tenant_session(org) as db:
+        # The claim of a poll, by hand: the form lock, the record, the key.
+        await cp.lock_org(db, org)
+        await db.execute(text("SELECT 1 FROM connector_pairing WHERE device_code_hash = :h "
+                              "FOR UPDATE"), {"h": _sha(started["device_code"])})
+        removing = asyncio.create_task(mcp.remove(org, name))
+        await asyncio.sleep(0.5)
+        assert not removing.done(), "the delete did not wait for the form lock"
+        await db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        await db.execute(text(
+            "INSERT INTO connector_link_credential (credential_hash, organization_id, "
+            "connection_id) VALUES (:h, CAST(:o AS uuid), CAST(:c AS uuid))"),
+            {"h": "3" * 64, "o": org, "c": connection_id})
+    assert await asyncio.wait_for(removing, 10) is True
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_link_credential")[0]["n"] == 0
+    assert name not in _registry(lnk, org)
+
+
 # ── The program ─────────────────────────────────────────────────────────────
 
 
