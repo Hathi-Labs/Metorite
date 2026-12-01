@@ -71,7 +71,10 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: conversion map (59 to 50).
 #: P-3f (task 3956, CRM-M2g, CRM-M2h, CRM-M2l) paid nine rows of the business
 #: rules, the saved views and the digests (50 to 41).
-PLANNED_CEILING = 41
+#: P-3g (task 3957, CRM-M2c, CRM-M2d, CRM-M2l) paid eight rows of the records
+#: (the four deletes, the module timeline and edit, and the two deal contact
+#: writes), and the four CSV export rows became class X (41 to 29).
+PLANNED_CEILING = 29
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
