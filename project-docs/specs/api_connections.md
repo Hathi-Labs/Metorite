@@ -929,7 +929,7 @@ until the owner answers D-API-2, D-API-4 and D-API-9.
 | API-3 (task 3789) | The four gateway routes: the org check, the grant, the class at call time, the write switch, the limits, the refresh, the guard, the total, the strips and the log line | HIGH (egress, a credential) | AGENT-SAFE to build dark, with sentinel tokens and a fake `send`. A live call with a real credential is OWNER-GATE. Built dark |
 | API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21) | HIGH (permission) | AGENT-SAFE to build dark |
 | API-5 (task 3791) | The console: the connector list rows, the result card (IN-9) and the "used by" sheet (IN-10). Built, dark (§2.12) | STANDARD | AGENT-SAFE |
-| API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE |
+| API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE. Built (PR 2648). The residue (task 3766): each custom row says it with no flag, and the note names an MCP server. Fence: `test_custom_api_chat_note.py` |
 
 **The OWNER-GATE acts of this spec.** An agent builds each slice dark and
 stops before these acts. The owner does them, or grants them by date in

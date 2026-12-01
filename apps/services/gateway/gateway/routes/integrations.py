@@ -35,7 +35,6 @@ from acb_auth import (
     require_role,
 )
 from acb_common import env_guard, get_logger, get_settings
-from acb_common.api_connections_flag import api_connections_allowed
 from acb_common.brand import branded, product_name
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -925,10 +924,7 @@ async def integration_status(
         for row in custom_rows:
             if row["service_id"] in known:
                 continue  # skip if service_id conflicts with built-in
-            status_row = _custom_status_row(row, custom_keys_by_service)
-            if api_connections_allowed(current_tenant()):
-                status_row["chat_use"] = dict(CUSTOM_ROW_CHAT_USE)
-            result.append(status_row)
+            result.append(_custom_status_row(row, custom_keys_by_service))
     except Exception:
         pass  # graceful degradation if table doesn't exist yet
 
@@ -950,12 +946,15 @@ async def _stored_custom_keys(store: Any) -> dict[str, list[str]]:
     return keys
 
 
-#: API-6 (task 3792, bug 3766). A custom row from "Add API" stores keys, and no
-#: chat path reads them. With API connections on for the org, the row says so.
-#: The text names the way that works: a connection from the templates.
+#: API-6 (task 3792) and API-6b (bug 3766). A custom row from "Add API" stores
+#: keys, and no chat path reads them. Each custom row says so, for each org and
+#: with no flag. The text names the way that works: an MCP server.
 CUSTOM_ROW_CHAT_USE: dict[str, Any] = {
     "usable": False,
-    "note": "The chat cannot use this yet. A connected API from the template list works in the chat.",
+    "note": (
+        "The chat cannot use a custom API yet. To use this service in the chat, "
+        "add its MCP server in Integrations."
+    ),
 }
 
 
@@ -967,6 +966,9 @@ def _custom_status_row(
     🔒 A custom key lives in the store of the organization
     (``custom:<service_id>:<key in lower case>``), and never in the env since
     2026-10-05. A value that an older env write left still counts.
+
+    🔒 Each row carries ``chat_use`` with ``usable`` false. So ``configured``
+    true never reads as usable in the chat (bug 3766).
     """
     svc = row["service_id"]
     env_vars = row.get("env_vars") or []
@@ -998,6 +1000,7 @@ def _custom_status_row(
         "storage": storage,
         "category": row.get("category", "custom"),
         "is_custom": True,
+        "chat_use": dict(CUSTOM_ROW_CHAT_USE),
     }
 
 
