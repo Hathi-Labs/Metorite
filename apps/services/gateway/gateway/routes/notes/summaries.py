@@ -321,10 +321,14 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
             )
             # Regenerate draft action items: drop prior drafts not yet turned
             # into tasks; keep any already created/approved (HITL, slice 2).
+            # Task 4778: keep a claimed draft (`dispatch_ref` holds a claim).
+            # Its dispatch can be in flight, or its email can be out with no
+            # recorded result. The row is the only trace of that act.
             await db.execute(
                 text(
                     "DELETE FROM action_item WHERE meeting_id=:id "
-                    "AND status='draft' AND resulting_task_id IS NULL"
+                    "AND status='draft' AND resulting_task_id IS NULL "
+                    "AND dispatch_ref IS NULL"
                 ),
                 {"id": meeting_id},
             )

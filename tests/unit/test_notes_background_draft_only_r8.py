@@ -88,7 +88,8 @@ class _NoDraftMailbox(_Mailbox):
     create_draft = BaseEmailProvider.create_draft  # type: ignore[assignment]
 
 
-def _seed(admin, org: str, owner: str, provider: str) -> dict[str, str]:
+def _seed(admin, org: str, owner: str, provider: str,
+          email_to: str = OUTSIDER) -> dict[str, str]:
     mid, aid = str(uuid.uuid4()), str(uuid.uuid4())
     with admin.begin() as c:
         c.execute(text(
@@ -104,7 +105,7 @@ def _seed(admin, org: str, owner: str, provider: str) -> dict[str, str]:
             "confidence, status, kind, payload) VALUES (CAST(:a AS uuid), "
             "CAST(:m AS uuid), CAST(:o AS uuid), 'Send them the price list', 0.95, "
             "'draft', 'email', CAST(:p AS jsonb))"),
-            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": OUTSIDER})})
+            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": email_to})})
         acc = str(c.execute(text(
             "INSERT INTO email_accounts (user_id, provider, email_address, "
             "credentials_encrypted, is_default, organization_id) VALUES "
@@ -221,7 +222,8 @@ async def test_the_members_click_still_sends(
 ):
     p = promoted
     owner = f"member-{uuid.uuid4().hex[:8]}@t4728.test"
-    ids = _seed(p.admin_engine, p.org_b, owner, "microsoft")
+    # Task 4778: a click sends only to an attendee, so the item names Dev.
+    ids = _seed(p.admin_engine, p.org_b, owner, "microsoft", email_to="Dev")
     user = UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=p.org_b)
     try:
         async with _as_app_role(p):

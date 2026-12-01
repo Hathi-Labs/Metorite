@@ -283,9 +283,10 @@ def _note_action() -> Any:
 
 
 def _note_meeting() -> Any:
+    # Task 4778: a click sends only to an attendee, so Sarah attends.
     return SimpleNamespace(
         id="m-1", owner_email=OWNER, title="Weekly", start_at=None,
-        summary_md="", attendees=[])
+        summary_md="", attendees=[{"name": "Sarah", "email": "sarah@acme.test"}])
 
 
 async def test_notes_dispatch_on_gmail_only_drafts(monkeypatch) -> None:

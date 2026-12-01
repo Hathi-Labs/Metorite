@@ -50,6 +50,65 @@ def test_malformed_literal_is_not_an_address() -> None:
     assert dispatch.resolve_recipient("@acme.com", _ATTENDEES) is None
 
 
+# ── Task 4778: a send goes only to an attendee or to the owner ──────────────
+
+OWNER = "me@fracktal.in"
+
+
+def test_a_model_written_literal_address_is_not_sendable() -> None:
+    got = dispatch.check_recipient("ops@evil.test", _ATTENDEES, OWNER)
+    assert got == dispatch.RecipientCheck("ops@evil.test", False)
+
+
+def test_an_attendee_address_or_name_is_sendable() -> None:
+    assert dispatch.check_recipient("SARAH@acme.com", _ATTENDEES, OWNER).sendable
+    got = dispatch.check_recipient("Rahul", _ATTENDEES, OWNER)
+    assert got == dispatch.RecipientCheck("rahul@fracktal.in", True)
+
+
+def test_the_owners_own_address_is_sendable() -> None:
+    assert dispatch.check_recipient(" Me@Fracktal.in ", [], OWNER).sendable
+
+
+def test_no_address_is_not_sendable() -> None:
+    assert dispatch.check_recipient("someone from finance", _ATTENDEES, OWNER) == (
+        dispatch.RecipientCheck(None, False))
+    assert not dispatch.check_recipient("x@y.z", None, None).sendable
+    assert not dispatch.check_recipient("x@y.z", [{"email": ""}], "").sendable
+
+
+def test_the_send_branch_reads_the_check() -> None:
+    """The one send call of the notes dispatch needs ``check.sendable``."""
+    import inspect
+
+    src = inspect.getsource(dispatch._dispatch_email)
+    assert "if recipient and check.sendable and draft and not draft_only:" in src
+    assert src.count("send_message(") == 1
+
+
+# ── Task 4778: the claim ─────────────────────────────────────────────────────
+
+
+def test_the_claim_is_one_conditional_update() -> None:
+    sql = " ".join(dispatch._CLAIM_SQL.split())
+    assert sql.startswith("UPDATE action_item SET dispatch_ref = :claim")
+    assert "status = 'draft'" in sql and "dispatch_ref IS NULL" in sql
+    assert "kind <> 'email'" in sql, "a stale email claim must never be taken again"
+    assert sql.endswith("RETURNING id")
+
+
+def test_regenerate_keeps_a_claimed_draft() -> None:
+    """A regenerate that deletes a claimed row lets a new row act again."""
+    import inspect
+
+    from gateway.routes.notes import summaries
+
+    src = " ".join(inspect.getsource(summaries).split())
+    assert ('"DELETE FROM action_item WHERE meeting_id=:id " '
+            '"AND status=\'draft\' AND resulting_task_id IS NULL " '
+            '"AND dispatch_ref IS NULL"') in src
+
+
 # ── Document slugs ───────────────────────────────────────────────────────────
 
 def test_slugify_is_filesystem_safe_and_bounded() -> None:

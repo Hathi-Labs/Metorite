@@ -30,11 +30,29 @@ from gateway.routes.notes.core import (
 from pydantic import BaseModel
 from sqlalchemy import text
 
+#: The answer when a dispatch holds the item (task 4778).
+CLAIM_BUSY = (
+    "Metorite is working on this item in another tab or run. "
+    "Refresh the page in a minute."
+)
+
 
 class ApproveResponse(BaseModel):
     action_id: str
     status: str
     resulting_task_id: str | None = None
+
+
+#: The prefix of a dispatch claim in ``action_item.dispatch_ref`` (task 4778).
+#: ``dispatch._claim`` writes ``claim:<uuid>`` before any outside act, so a
+#: second tab, a retry or a racing approve-all cannot act on the item again.
+#: A claim is NOT a result. It never means "sent", "drafted" or "task made".
+CLAIM_PREFIX = "claim:"
+
+
+def is_claim(ref: str | None) -> bool:
+    """True when ``ref`` is a dispatch claim, not the ref of a result."""
+    return bool(ref) and str(ref).startswith(CLAIM_PREFIX)
 
 
 def task_ref(action) -> str | None:
@@ -43,11 +61,14 @@ def task_ref(action) -> str | None:
     ``dispatch_ref`` for a task captured since WS-39 S8c, and
     ``resulting_task_id`` for one written before it. Only a TASK's ref is a
     task id: an email's ref is ``sent:…`` and a document's is ``artifact:…``.
+    A dispatch claim (``claim:…``, task 4778) is not a task id either.
     """
     if getattr(action, "resulting_task_id", None):
         return str(action.resulting_task_id)
     kind = getattr(action, "kind", None) or "task"
     ref = getattr(action, "dispatch_ref", None)
+    if is_claim(ref):
+        return None
     return str(ref) if kind == "task" and ref else None
 
 
@@ -135,16 +156,29 @@ async def approve_action(
                 action_id=action_id, status=action.status,
                 resulting_task_id=done,
             )
+        if is_claim(action.dispatch_ref):
+            # Task 4778: a dispatch holds the item. Do not write over its
+            # claim, because the dispatch can then not record its result.
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
         task_id = await _create_task_from_action(db, user.email or "anonymous", action)
         # `dispatch_ref`, never `resulting_task_id`: that column's foreign key
         # names the legacy `task` table and refuses a `pm_tasks` id.
-        await db.execute(
-            text(
-                "UPDATE action_item SET status='created', dispatch_ref=:tid, "
-                "dispatched_at=now(), dispatch_error=NULL WHERE id=:id"
-            ),
-            {"tid": task_id, "id": action_id},
-        )
+        # Task 4778: the write is conditional. A dispatch that claimed the
+        # item after the read above keeps its claim, and this route answers
+        # 409. The raise rolls back the task of this transaction.
+        marked = (
+            await db.execute(
+                text(
+                    "UPDATE action_item SET status='created', dispatch_ref=:tid, "
+                    "dispatched_at=now(), dispatch_error=NULL WHERE id=:id "
+                    "AND (dispatch_ref IS NULL OR dispatch_ref = :tid) "
+                    "RETURNING id"
+                ),
+                {"tid": task_id, "id": action_id},
+            )
+        ).fetchone()
+        if marked is None:
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
         await db.execute(
             text(
                 "INSERT INTO audit_event (actor, action, target, payload) VALUES "
