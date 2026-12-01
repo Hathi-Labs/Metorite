@@ -29,6 +29,14 @@ gateway reads them.
   ``crm_create_pipeline``. :func:`pipelines_allowed` is the one check, and
   :func:`require_crm_pipelines` is the dependency. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``.
+* ``CRM_PRODUCTS_ORGS`` — the organization ids that get the catalog product
+  (WS-OPS OPM-1b, task 4609, ``operations_apps.md`` §5.1). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization:
+  ``GET /crm/products`` and ``POST /crm/products`` answer 404, and no
+  ``apps`` row of the system package ``crm`` is made. :func:`products_allowed`
+  is the one check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fences: ``tests/unit/test_crm_product_owner.py``,
+  ``tests/unit/test_crm_product_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -278,6 +286,25 @@ def pipelines_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_pipelines_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_products_orgs() -> frozenset[str]:
+    """The organization ids that get the catalog product (OPM-1b). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_products_orgs or ""))
+
+
+def products_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the catalog product (OPM-1b, task 4609).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_PRODUCTS_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_products_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -591,6 +618,19 @@ async def require_crm_pipelines(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not pipelines_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_products(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the catalog product (OPM-1b).
+
+    It is a dependency of each route, so it runs before FastAPI checks a
+    query value. A dark org gets 404 for any request, also a bad one. It
+    reads ``user.organization_id`` and nothing else from the request.
+    """
+    if not products_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 
