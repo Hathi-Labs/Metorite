@@ -4537,7 +4537,11 @@ REACH_MIN_TOOLS = 11
 #: Packs of an owner of :data:`SPECIALIST_STAYS_UNTIL_REACHED` that never count
 #: in the reach test, whatever their size. ``calendar-day`` plans the day and
 #: edits no task, so it is no way to do Projects work (CAL-1a, task 1675).
-REACH_NOT_WORK: frozenset[str] = frozenset({"calendar-day"})
+#: WS-SF SF-5b (task 4385): ``projects-authority`` holds 12 tools since the two
+#: verdict tools joined it. Its tools act on pins, updates, contracts, agent
+#: questions and one verdict, so it carries no work request. It stays out of
+#: the reach test, as it was when it held fewer than :data:`REACH_MIN_TOOLS`.
+REACH_NOT_WORK: frozenset[str] = frozenset({"calendar-day", "projects-authority"})
 
 
 def _specialist_leaves(owner: str, held_slugs: Iterable[str], via: Iterable[str]) -> bool:
@@ -4806,7 +4810,10 @@ _KIND_TOOLS: dict[str, tuple[str, ...]] = {
                     "capture_intake", "promote_reminder", "my_tasks_capture_from_mail"),
     "task.update": ("update_task", "update_tasks", "edit_task", "assign", "complete", "defer",
                     "move_task", "set_my_overlay", "bulk_update", "file_tasks", "merge_tasks",
-                    "triage_intake", "revert_activity", "set_recurrence"),
+                    "triage_intake", "revert_activity", "set_recurrence",
+                    # WS-SF SF-5b: Approve on a verdict rules on the intake item,
+                    # as triage_intake does.
+                    "check_known_bug"),
     "task.archive": ("archive_task", "unarchive_task", "delete_task"),
     "task.link": ("link_tasks", "link_tasks_batch", "unlink_tasks", "add_task_ref",
                   "remove_task_ref"),

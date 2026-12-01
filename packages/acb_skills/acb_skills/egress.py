@@ -1676,6 +1676,10 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     "set_epic_contract": _pin(
         "task_id acceptance outcome out_of_scope risk_tier appetite_credits "
         "appetite_review_hours workstream spec_link"),
+    # WS-SF SF-5b (task 4385): the verdict card of one intake item. Its card
+    # says what Approve does. In a held chat, it also carries the mailbox line
+    # and who sees the project of the item, as capture_intake does.
+    "check_known_bug": _pin("task_id"),
     # The CRM record writes.
     "create_lead": _pin("lead_name email phone organization_name description"),
     "update_deal_status": _pin("deal_id stage lost_reason"),
