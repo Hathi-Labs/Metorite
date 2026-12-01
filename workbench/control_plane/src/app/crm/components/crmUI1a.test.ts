@@ -11,7 +11,12 @@ import { describe, expect, it } from "vitest";
 import { setCustom, toggleCustom } from "@/lib/filterModel";
 
 import type { FieldDef } from "../lib/fields";
-import { DATE_PRESETS, applyDatePreset, datePresetRange } from "../lib/filterBar";
+import {
+  DATE_PRESETS,
+  applyDatePreset,
+  datePresetRange,
+  pickInOptionOrder,
+} from "../lib/filterBar";
 import { activeFilterChips, filterFields, rangeText } from "../lib/filterFields";
 import { listQuery } from "../lib/filters";
 import { applyView, captureView, type SavedView } from "../lib/savedViews";
@@ -87,7 +92,8 @@ describe("several values of one picklist filter (item 1)", () => {
   it("the picklist editor ticks house checkboxes through toggleCustom", () => {
     const src = readFileSync(fileURLToPath(new URL("./FilterBar.tsx", import.meta.url)), "utf-8");
     expect(src).toMatch(/from "@\/components\/ui\/Checkbox"/);
-    expect(src).toMatch(/toggleCustom\(view, def\.key, /);
+    // Task 4638: `pickInOptionOrder` calls `toggleCustom`, then orders the values.
+    expect(src).toMatch(/pickInOptionOrder\(view, def\.key, /);
     expect(src).not.toMatch(/type="checkbox"/);
     // The picklist editor no longer reads only the first value.
     expect(src).not.toMatch(/value=\{chosen\[0\] \?\? ANY\}\s*options=\{\[\s*\{ value: ANY, label: `Any \$\{def\.label/);
@@ -146,5 +152,54 @@ describe("the date presets (item 2)", () => {
     const src = readFileSync(fileURLToPath(new URL("./FilterBar.tsx", import.meta.url)), "utf-8");
     expect(src).toMatch(/DATE_PRESETS\.map\(/);
     expect(src).toMatch(/applyDatePreset\(/);
+  });
+});
+
+describe("the follow-ups of the review of task 4600 (task 4638)", () => {
+  const SRC = () =>
+    readFileSync(fileURLToPath(new URL("./FilterBar.tsx", import.meta.url)), "utf-8");
+  const OPTIONS = ["North", "East", "South"];
+
+  it("a pick keeps the values in option order, so a saved view stays the same", () => {
+    const two = pickInOptionOrder(LEADS, "region", "South", OPTIONS);
+    const three = pickInOptionOrder(two, "region", "North", OPTIONS);
+    expect(three.custom.region).toEqual(["North", "South"]);
+    // Untick and tick again: the order does not change.
+    const off = pickInOptionOrder(three, "region", "North", OPTIONS);
+    const on = pickInOptionOrder(off, "region", "North", OPTIONS);
+    expect(on.custom.region).toEqual(["North", "South"]);
+    expect(serializeView(on)).toBe(serializeView(three));
+  });
+
+  it("a value that the field no longer lists goes last, in its old order", () => {
+    const old: CrmView = { ...LEADS, custom: { region: ["West", "Central", "South"] } };
+    const next = pickInOptionOrder(old, "region", "North", OPTIONS);
+    expect(next.custom.region).toEqual(["North", "South", "West", "Central"]);
+  });
+
+  it("the last untick still drops the key", () => {
+    const one = pickInOptionOrder(LEADS, "region", "East", OPTIONS);
+    const none = pickInOptionOrder(one, "region", "East", OPTIONS);
+    expect(Object.hasOwn(none.custom, "region")).toBe(false);
+  });
+
+  it("toggleCustom removes a comma value that the view already holds", () => {
+    const old: CrmView = { ...LEADS, custom: { region: ["North, West", "East"] } };
+    expect(toggleCustom(old, "region", "North, West").custom.region).toEqual(["East"]);
+    // Adding one stays refused.
+    expect(toggleCustom(LEADS, "region", "North, West")).toBe(LEADS);
+  });
+
+  it("the picklist editor orders each pick, and shows the comma reason as text", () => {
+    const src = SRC();
+    expect(src).toMatch(/pickInOptionOrder\(view, def\.key, /);
+    expect(src).toMatch(/A value with a comma cannot be a filter\./);
+    // The reason is visible text, not only a tip on a box that is off.
+    expect(src).not.toMatch(/title=\{comma \?/);
+    expect(src).toMatch(/disabled=\{comma && !ticked\}/);
+  });
+
+  it("the date editor says that a day is a day in the CRM's time zone", () => {
+    expect(SRC()).toMatch(/Days count in the CRM&apos;s time zone\.|Days count in the CRM's time zone\./);
   });
 });
