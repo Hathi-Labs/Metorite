@@ -49,12 +49,17 @@ of the act, before any send. When an email row of the meeting acted,
 ``generate_notes`` inserts a new email item as a HELD draft in four cases:
 its address is a stored ``acted_to``, its ``email_to`` hint equals the hint
 of an act, ``check_recipient`` does not know its recipient, or an act has
-no provable address now (fail closed). A held row
+no provable address now (fail closed). An act to a valid outside address
+(``acted_known`` false) keeps that address and is not unknown. A held row
 carries ``actions.HELD_MARKER``, a stable token and then the text. Each
 gate tests the token, never the text. Apart from an equal hint, the rule
-reads no text and no segment id (``hold_email``). ``_claim`` never takes a held row, and approve
-refuses it, so no click, approve-all, background run or chat tool acts on
-it. The member sees it, checks the Sent folder, and closes it with reject.
+reads no text and no segment id (``hold_email``). ``_claim`` never takes a
+held row, and approve refuses it, so no click, approve-all, background run
+or chat tool acts on it. The attendees can change between the insert and
+the click. So a regenerate flags each email item that it inserts after an
+act (``payload.regen``), and ``_claim`` applies ``hold_email`` again to
+such a row, under a lock of the meeting row. On a hold the row gets the
+marker, and nothing acts. A row of the first generate has no flag. The member sees it, checks the Sent folder, and closes it with reject.
 Task and document items are not held: a second task or a draft document
 reaches no person.
 
@@ -88,6 +93,7 @@ from gateway.routes.notes.actions import (
     CLAIM_BUSY,
     CLAIM_PREFIX,
     DUPLICATE_ITEM,
+    HELD_MARKER,
     HELD_PARAMS,
     HELD_SQL,
     ApproveResponse,
@@ -334,7 +340,8 @@ def _payload_dict(action) -> dict:
 _ACTED_EMAIL_SQL = (
     "SELECT payload FROM action_item WHERE meeting_id = :mid "
     "AND kind = 'email' AND (dispatch_ref LIKE 'sent:%' "
-    "OR dispatch_ref LIKE 'draft:%' OR dispatch_ref LIKE :claim_like)"
+    "OR dispatch_ref LIKE 'draft:%' OR dispatch_ref LIKE :claim_like) "
+    "AND CAST(id AS text) <> :skip"
 )
 
 
@@ -344,6 +351,19 @@ _ACTED_EMAIL_SQL = (
 #: no address. It is written once per claim, so a sent, a drafted, a
 #: claimed and an UNSURE row all carry it.
 ACTED_TO = "acted_to"
+
+#: The payload key that the claim writes beside ``acted_to`` (review round
+#: 4): true when the address was an attendee or the owner at the claim,
+#: false for an outside address. An outside act keeps its address when the
+#: attendees change. An attendee act whose address is gone is unknown.
+ACTED_KNOWN = "acted_known"
+
+#: The payload key that a regenerate writes on each email item that it
+#: inserts after an email act (review round 4). The claim checks such a row
+#: again, because the attendees can change between the insert and the
+#: click. A row of the first generate has no flag, so two emails to one
+#: person from one meeting both send.
+REGEN = "regen"
 
 
 @dataclass(frozen=True)
@@ -378,6 +398,7 @@ def _known_keys(attendees: list | None, owner_email: str | None) -> set[str]:
 
 async def acted_email_recipients(
     db, meeting_id: str, attendees: list, owner_email: str | None,
+    *, skip_id: str = "",
 ) -> ActedEmails | None:
     """The email acts of the meeting (task 4829). None when no email row of
     the meeting acted.
@@ -391,7 +412,8 @@ async def acted_email_recipients(
     """
     rows = (
         await db.execute(text(_ACTED_EMAIL_SQL),
-                         {"mid": meeting_id, "claim_like": f"{CLAIM_PREFIX}%"})
+                         {"mid": meeting_id, "claim_like": f"{CLAIM_PREFIX}%",
+                          "skip": skip_id})
     ).fetchall()
     if not rows:
         return None
@@ -403,13 +425,20 @@ async def acted_email_recipients(
         payload = _payload_dict(r)
         if _hint_key(payload.get("email_to")):
             hints.add(_hint_key(payload.get("email_to")))
+        # Review round 4: an act to a valid OUTSIDE address (``acted_known``
+        # false: no attendee and no owner at the claim) keeps its key. An
+        # act to an attendee or the owner whose address is gone now is
+        # unknown. A row with no ``acted_known`` is held to the strict rule.
+        outside = False
         if ACTED_TO in payload:
             raw = payload.get(ACTED_TO)
             address = raw.strip() if isinstance(raw, str) else ""
+            outside = payload.get(ACTED_KNOWN) is False
         else:
             address = check_recipient(
                 payload.get("email_to"), attendees, owner_email).address or ""
-        if address and _EMAIL_RX.match(address) and _address_key(address) in known:
+        valid = bool(address) and bool(_EMAIL_RX.match(address))
+        if valid and (outside or _address_key(address) in known):
             keys.add(_address_key(address))
         else:
             unknown = True
@@ -447,18 +476,17 @@ def hold_email(
     return _address_key(check.address) in acted.keys
 
 
-def acted_to(action, meeting, owner_email: str | None) -> str | None:
+def acted_to(action, meeting, owner_email: str | None) -> RecipientCheck | None:
     """The address that a dispatch of ``action`` goes to, for the claim to
-    store (task 4829). None for a task or a document. An empty text for an
-    email with no address. ``_dispatch_email`` makes the same
-    ``check_recipient`` call, with the same meeting row and owner."""
+    store (task 4829). None for a task or a document. ``_dispatch_email``
+    makes the same ``check_recipient`` call, with the same meeting row and
+    owner."""
     if (getattr(action, "kind", None) or "task") != "email":
         return None
-    check = check_recipient(
+    return check_recipient(
         _payload_dict(action).get("email_to"), _attendees_list(meeting),
         owner_email,
     )
-    return check.address or ""
 
 
 # ── Email dispatch ──────────────────────────────────────────────────────────
@@ -759,9 +787,9 @@ async def _dispatch_document(
 _CLAIM_SQL = (
     "UPDATE action_item SET dispatch_ref = :claim, dispatched_at = now(), "
     "dispatch_error = NULL, payload = CASE WHEN CAST(:to AS text) IS NULL "
-    "THEN payload ELSE jsonb_set(CASE WHEN jsonb_typeof(payload) = 'object' "
-    "THEN payload ELSE '{}'::jsonb END, "
-    "'{acted_to}', to_jsonb(CAST(:to AS text))) END "
+    "THEN payload ELSE (CASE WHEN jsonb_typeof(payload) = 'object' "
+    "THEN payload ELSE '{}'::jsonb END) || jsonb_build_object("
+    "'acted_to', CAST(:to AS text), 'acted_known', CAST(:known AS boolean)) END "
     "WHERE id = :id AND status = 'draft' AND resulting_task_id IS NULL "
     f"AND NOT {HELD_SQL} "
     "AND (dispatch_ref IS NULL OR (kind <> 'email' "
@@ -772,21 +800,53 @@ _CLAIM_SQL = (
 
 
 async def _claim(
-    action_id: str, *, bound: bool = False, to: str | None = None,
+    action_id: str, *, bound: bool = False, target=None, recheck=None,
 ) -> str | None:
     """Claim one action item before any outside act (task 4778).
 
     Returns the claim marker, or None when another dispatch holds the item
     or the item is no longer a draft. The claim commits in a session of its
     own, before the model call and before the send, so a second tab sees it.
-    ``to`` is the address of an email act (``acted_to``), or None.
+    ``target`` is the ``RecipientCheck`` of an email act, or None. The claim
+    stores its address as ``acted_to`` (task 4829).
+
+    ``recheck`` (review round 4 of task 4829) is ``(meeting_id, email_to,
+    attendees, owner_email)`` for an email row that a regenerate inserted
+    after an email act. The claim locks the meeting row, then applies
+    ``hold_email`` again with the attendees of the click and the other acts.
+    The lock makes two claims of one meeting check one after the other, so
+    the second sees the claim of the first. On a hold, the row gets
+    ``HELD_MARKER``, and no claim is made.
     """
     claim = f"{CLAIM_PREFIX}{uuid.uuid4()}"
     async with _dispatch_session(bound) as db:
+        if recheck is not None:
+            meeting_id, email_to, attendees, owner_email = recheck
+            await db.execute(
+                text("SELECT id FROM meeting WHERE id = :mid FOR UPDATE"),
+                {"mid": meeting_id},
+            )
+            acted = await acted_email_recipients(
+                db, meeting_id, attendees, owner_email, skip_id=action_id)
+            if hold_email(email_to, attendees, owner_email, acted):
+                await db.execute(
+                    text(
+                        "UPDATE action_item SET dispatch_error = :held "
+                        "WHERE id = :id AND status = 'draft' "
+                        "AND dispatch_ref IS NULL"
+                    ),
+                    {"held": HELD_MARKER, "id": action_id},
+                )
+                # The last statement of the block (no commit before it).
+                await db.commit()
+                return None
         row = (
             await db.execute(
                 text(_CLAIM_SQL),
-                {"claim": claim, "id": action_id, "to": to, **HELD_PARAMS,
+                {"claim": claim, "id": action_id,
+                 "to": None if target is None else (target.address or ""),
+                 "known": None if target is None else bool(target.sendable),
+                 **HELD_PARAMS,
                  "claim_like": f"{CLAIM_PREFIX}%",
                  "stale": CLAIM_STALE_SECONDS},
             )
@@ -979,8 +1039,15 @@ async def _dispatch(
     # approve-all and auto_dispatch all pass here, so only one acts.
     action_id = str(action.id)
     try:
-        claim = await _claim(action_id, bound=bound,
-                             to=acted_to(action, meeting, owner))
+        target = acted_to(action, meeting, owner)
+        payload = _payload_dict(action)
+        recheck = (
+            (str(action.meeting_id), payload.get("email_to"),
+             _attendees_list(meeting), owner)
+            if target is not None and payload.get(REGEN) is True else None
+        )
+        claim = await _claim(action_id, bound=bound, target=target,
+                             recheck=recheck)
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:300]}"
         _log.warning("notes.dispatch_claim_failed", action_id=action_id,

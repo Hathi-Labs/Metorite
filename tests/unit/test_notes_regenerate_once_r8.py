@@ -876,7 +876,105 @@ async def test_the_claim_takes_a_row_whose_payload_is_not_an_object(rig) -> None
         res = await dispatch.dispatch_action(aid, user=_user(rig))
     assert res.dispatch_error is None, res.dispatch_error
     assert res.dispatch_ref == "draft:draft-1" and rig.box.sent == []
-    assert _payload(rig, aid) == {"acted_to": ""}
+    assert _payload(rig, aid) == {"acted_to": "", "acted_known": False}
+
+
+# ── Review round 4: the hold is checked again at the click ───────────────────
+
+KUMAR = "dkumar@acme-4829.test"
+_DEV_AND_KUMAR = [{"name": "Dev", "email": ATTENDEE},
+                  {"name": "D. Kumar", "email": KUMAR},
+                  {"name": "Priya", "email": PRIYA}]
+TO_KUMAR = _item("Send Kumar the contract", to="Kumar", refs=[0])
+
+
+async def test_r4_an_attendee_edit_after_the_insert_is_checked_at_the_click(
+    rig,
+) -> None:
+    """The reviewer's probe: "Kumar" is D. Kumar at the insert, so the item
+    is a normal draft. Then the member removes D. Kumar and renames Dev to
+    "Dev Kumar". At the click, "Kumar" is dev@, and dev@ got the mail."""
+    _attendees(rig, _DEV_AND_KUMAR)
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    await _regenerate(rig, [TO_KUMAR])
+    assert _held(rig) == []
+    _attendees(rig, [{"name": "Dev Kumar", "email": ATTENDEE},
+                     {"name": "Priya", "email": PRIYA}])
+    aid = _only(rig, TO_KUMAR["description"])
+    async with _member(rig):
+        res = await dispatch.dispatch_action(aid, user=_user(rig))
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1, "the click sent a second mail to dev@"
+    assert rig.box.drafts == []
+    assert (res.dispatch_ref, res.dispatch_error) == (None, _HELD)
+    assert _held(rig) == [TO_KUMAR["description"]], "the row is not marked held"
+
+
+async def test_r4_the_click_resolves_to_the_owner_who_got_the_mail(rig) -> None:
+    """The same sequence, to the owner: the mail went to the owner. Later
+    the member gives D. Kumar the owner's address."""
+    _attendees(rig, _DEV_AND_KUMAR)
+    to_me = _item("Send me the price list", to=rig.owner)
+    assert await _send_first(rig, [to_me]) == "sent:msg-1"
+    await _regenerate(rig, [TO_KUMAR])
+    assert _held(rig) == []
+    _attendees(rig, [{"name": "Dev", "email": ATTENDEE},
+                     {"name": "D. Kumar", "email": rig.owner}])
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1, "the click sent a second mail to the owner"
+    assert _held(rig) == [TO_KUMAR["description"]]
+
+
+TO_DKUMAR = _item("Email D. Kumar the signed copy", to="D. Kumar", refs=[2])
+
+
+async def test_r4_two_racing_clicks_to_one_address_send_once(rig) -> None:
+    """Two regenerated items resolve to dkumar@, and both are clicked at the
+    same time. Exactly one sends."""
+    _attendees(rig, _DEV_AND_KUMAR)
+    assert await _send_first(rig, [TO_PRIYA]) == "sent:msg-1"
+    await _regenerate(rig, [TO_KUMAR, TO_DKUMAR])
+    assert _held(rig) == []
+    a = _only(rig, TO_KUMAR["description"])
+    b = _only(rig, TO_DKUMAR["description"])
+
+    # One engine scope for both clicks, as in the dispatch-once suite.
+    async with _member(rig):
+        first, second = await asyncio.gather(
+            dispatch.dispatch_action(a, user=_user(rig)),
+            dispatch.dispatch_action(b, user=_user(rig)))
+    assert [s["to"] for s in rig.box.sent] == [[PRIYA], [KUMAR]], (
+        "two racing clicks sent two mails to one address")
+    assert sorted([first.dispatch_error or "", second.dispatch_error or ""]) == [
+        "", _HELD]
+
+
+async def test_r4_approve_all_sends_one_of_two_items_to_one_address(rig) -> None:
+    _attendees(rig, _DEV_AND_KUMAR)
+    assert await _send_first(rig, [TO_PRIYA]) == "sent:msg-1"
+    await _regenerate(rig, [TO_KUMAR, TO_DKUMAR])
+    async with _member(rig):
+        bulk = await actions.approve_all(
+            rig.meeting, actions.BulkApproveRequest(min_confidence=0.0),
+            user=_user(rig))
+    assert len(bulk.created) == 1
+    assert [s["to"] for s in rig.box.sent] == [[PRIYA], [KUMAR]]
+    assert len(_held(rig)) == 1
+
+
+async def test_r4_an_act_to_an_outside_address_holds_only_that_address(rig) -> None:
+    """P2: a draft went to vendor@ext.test, a valid address that is no
+    attendee. A later email to Dev is a normal draft. A repeat to the vendor
+    is held."""
+    vendor = _item("Send the vendor the spec", to="vendor@ext.test")
+    assert (await _send_first(rig, [vendor])).startswith("draft:")
+    again = _item("Send the vendor the updated spec", to="vendor@ext.test")
+    await _regenerate(rig, [again, EMAIL])
+    held = _held(rig)
+    await _every_path(rig)
+    assert held == [again["description"]]
+    assert [s["to"] for s in rig.box.sent] == [[ATTENDEE]]
+    assert len(rig.box.drafts) == 1
 
 
 def test_this_suite_is_in_the_r8_must_run_list() -> None:

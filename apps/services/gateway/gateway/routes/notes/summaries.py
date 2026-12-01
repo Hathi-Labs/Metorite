@@ -301,6 +301,9 @@ async def _replace_action_items(
             payload.get("email_to"), attendees, owner_email, acted)
         if held:
             repeats["held"] += 1
+        if kind == "email" and acted is not None:
+            # Review round 4: the claim checks this row again at the click.
+            payload[notes_dispatch.REGEN] = True
         await db.execute(
             text(
                 "INSERT INTO action_item (meeting_id, description, "

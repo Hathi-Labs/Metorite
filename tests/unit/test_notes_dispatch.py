@@ -199,7 +199,9 @@ def test_the_claim_never_takes_a_held_row() -> None:
     sql = " ".join(dispatch._CLAIM_SQL.split())
     assert "AND NOT (dispatch_error IS NOT NULL AND (dispatch_error LIKE " \
         ":held_like OR dispatch_error = :held_old))" in sql
-    assert "'{acted_to}'" in sql, "the claim must store the address of the act"
+    assert "'acted_to', CAST(:to AS text)" in sql, (
+        "the claim must store the address of the act")
+    assert "'acted_known', CAST(:known AS boolean)" in sql
 
 
 def test_an_act_with_no_address_holds_every_email() -> None:
