@@ -1170,7 +1170,8 @@ describe("the headless substrate is wrapped, not imported", () => {
   const CONVERTED = [
     // 2026-09-28 — WS-41 I-4, the ClickUp file import wizard.
     "app/projects/components/ImportDialog.tsx",
-    "app/projects/components/ShortcutsSheet.tsx",
+    // CRM-X9 moved the Projects `?` sheet here, for every app.
+    "components/ShortcutsSheet.tsx",
     "app/projects/components/SearchPalette.tsx",
     // WS-42 (D81): the Projects managers draw their dialog through ONE frame,
     // so the frame is what imports Modal. `projectsSettings.test.ts` holds
