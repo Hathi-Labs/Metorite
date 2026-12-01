@@ -259,11 +259,12 @@ MANIFEST: tuple[Route, ...] = (
     # to done, which a member moves back. A newer run replaces the result. So
     # class B. Dark behind AGENT_TASK_CHECKS_ENABLED. The chat has no tool yet.
     Route("POST", "/projects/tasks/{task_id}/check-result", "report_check", "B"),
-    # WS-MCP SW-18a (agent_coordination.md SW-18a). A person approves the agent
-    # work that waits in review: the task moves to done and the agent run
-    # closes, so class C. A signed agent and a run with no person present get
+    # WS-MCP SW-18a and SW-18b (agent_coordination.md). A person approves the
+    # agent work that waits in review: the task moves to done and the agent
+    # run closes, so class C. SW-18b: the same route asks for changes, which
+    # wakes the agent. A signed agent and a run with no person present get
     # 403, and the pair is off MCP_ROUTES. Dark behind AGENT_REVIEW_ENABLED.
-    # The chat tool waits for the SW-18 follow-up, with one card.
+    # SW-18c (task 4581) builds the chat tool, with one card.
     Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C"),
     Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B"),
     Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B"),
@@ -821,11 +822,12 @@ PLANNED: dict[str, str] = {
     # agent. The chat moves a task through `update_task`.
     "report_check": "WS-MCP SW-23 follow-up, in-product chat parity, after EA-12e",
     # WS-MCP SW-18a (2026-11-11) added the approve of agent work, a person's
-    # act, dark. The chat gets it in the SW-18 follow-up, with one card, and a
-    # refusal of a run with no person present before the card. The setting is
-    # a key of the policy store (`POST /agent-policies`, SW-94), not a route
-    # of this manifest.
-    "approve_agent_work": "WS-MCP SW-18 follow-up, in-product chat parity",
+    # act, dark. SW-18b added the request for changes on the same route. The
+    # chat gets both in SW-18c (task 4581), with one card, and a refusal of a
+    # run with no person present before the card. The setting is a key of the
+    # policy store (`POST /agent-policies`, SW-94), not a route of this
+    # manifest.
+    "approve_agent_work": "WS-MCP SW-18c (task 4581), in-product chat parity",
     # WS-55 EA-6g (2026-10-15) added the archive request and its approval.
     # The chat archives through `archive_task`.
     "request_task_archive": "WS-55, in-product chat parity, after EA-12e",
@@ -1650,11 +1652,12 @@ _CHECK_REPORT_REASON = (
     "The report of a run of a Check (SW-23). An outside agent sends it over MCP "
     "with report_check. The chat has no report tool."
 )
-#: WS-MCP SW-18a. The approve of agent work, a person's act in the app. The
-#: chat gets it in the SW-18 follow-up.
+#: WS-MCP SW-18a and SW-18b. The approve of agent work and the request for
+#: changes, a person's act in the app. The chat gets both in SW-18c.
 _AGENT_REVIEW_REASON = (
-    "The review of agent work (SW-18a), a person's act that ships dark. The chat "
-    "tool comes in the SW-18 follow-up."
+    "The review of agent work (SW-18a, SW-18b): an approve or a request for "
+    "changes, a person's act that ships dark. The chat tool comes in SW-18c "
+    "(task 4581)."
 )
 _STATUS_PLACE_REASON = (
     "create_status and update_status send it when the model passes slot or after, in "
@@ -1884,9 +1887,11 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "run": _REVIEW_READ_REASON,
         "days": _REVIEW_READ_REASON,
     },
-    # WS-MCP SW-18a: the approve of agent work. No chat tool sends a field yet.
+    # WS-MCP SW-18a and SW-18b: the approve of agent work and the request for
+    # changes. No chat tool sends a field yet.
     ("POST", "/projects/tasks/{task_id}/agent-review"): {
         "decision": _AGENT_REVIEW_REASON,
+        "comment": _AGENT_REVIEW_REASON,
         "If-Match": _AGENT_REVIEW_REASON,
     },
     # WS-MCP SW-23: the report of a Check. An outside agent sends each field
