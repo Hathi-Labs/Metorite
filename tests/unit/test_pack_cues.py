@@ -86,6 +86,10 @@ WHEN = {
     "studio-share": (
         "Load to share a skill with the organization, end its share, or approve or reject "
         "a skill share."),
+    # PAR-5 (task 3108): the member's settings, of the pack-only owner settings-keeper.
+    "settings": (
+        "Load to read or change your look, time zone, starred apps, number system, profile "
+        "or logo."),
     # PAR-9 (task 3950): the small pack of the Custom Apps, of the studio owner.
     "studio-apps": (
         "Load to read, change, publish, share or pin a Custom App of the App Workshop, its "
@@ -106,10 +110,10 @@ WHEN = {
     "calendar-connections": (
         "Load to sync a connected Google or Outlook calendar now, or to show or hide "
         "your tasks in it."),
-    # Task 3963: the notes pack of the same owner.
+    # Task 3963: the notes pack of the same owner. Task 4271 added the reads of one meeting.
     "notes": (
-        "Load for your meetings or a transcript, or to read or change Note Taker "
-        "settings, copilot instructions or glossary."),
+        "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
+        "or Note Taker settings, copilot instructions, glossary."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (

@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_PREFS,
+  adviceDismissKey,
+  adviceDismissValue,
+  readAdviceDismiss,
+  writeAdviceDismiss,
   FOLDS_KEPT_MAX,
   foldsKey,
   prefsKey,
@@ -122,5 +126,31 @@ describe("the minimap choice (AMR-7)", () => {
     expect(readMinimap("a@x.test", store({ [minimapKey("a@x.test")]: "maybe" }))).toBe(false);
     expect(readMinimap("a@x.test", blocked)).toBe(false);
     expect(() => writeMinimap("a@x.test", true, blocked)).not.toThrow();
+  });
+});
+
+describe("AMR-18: the dismiss of the one suggestion", () => {
+  const advice = { kind: "route_approvals", subject: "ann@x.test" };
+  it("a dismiss of kind and subject holds after a reload", () => {
+    const held: Record<string, string> = {};
+    writeAdviceDismiss("Ana@X.test", "p1", adviceDismissValue(advice), store(held));
+    expect(held).toEqual({ "metorite.agents-map-advice:ana@x.test:p1": "route_approvals:ann@x.test" });
+    expect(adviceDismissKey("ana@x.test", "p1")).toBe("metorite.agents-map-advice:ana@x.test:p1");
+    // A reload reads a new store object over the same data.
+    expect(readAdviceDismiss("ana@x.test", "p1", store(held))).toBe(adviceDismissValue(advice));
+    // Another project keeps its own value.
+    expect(readAdviceDismiss("ana@x.test", "p2", store(held))).toBeNull();
+  });
+  it("a new kind or subject draws again", () => {
+    const held: Record<string, string> = {};
+    writeAdviceDismiss("ana@x.test", "p1", adviceDismissValue(advice), store(held));
+    const kept = readAdviceDismiss("ana@x.test", "p1", store(held));
+    expect(adviceDismissValue({ ...advice, subject: "bob@x.test" })).not.toBe(kept);
+    expect(adviceDismissValue({ ...advice, kind: "quota_blocked" })).not.toBe(kept);
+    expect(adviceDismissValue({ ...advice })).toBe(kept);
+  });
+  it("a blocked store does not throw", () => {
+    expect(() => writeAdviceDismiss("ana@x.test", "p1", "k:s", blocked)).not.toThrow();
+    expect(readAdviceDismiss("ana@x.test", "p1", blocked)).toBeNull();
   });
 });

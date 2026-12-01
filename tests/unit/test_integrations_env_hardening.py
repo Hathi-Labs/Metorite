@@ -208,7 +208,7 @@ class FakeStore:
 
 
 class FakeCustomTable:
-    """Stands in for `custom_api_definitions` behind `integrations._db_query`."""
+    """Stands in for `custom_api_definitions` behind `integrations._custom_api_sql`."""
 
     def __init__(self, keys: tuple[str, ...] = (), *, fail: bool = False) -> None:
         self.rows: list[dict[str, Any]] = []
@@ -274,7 +274,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
 @pytest.fixture()
 def custom(monkeypatch: pytest.MonkeyPatch) -> FakeCustomTable:
     table = FakeCustomTable()
-    monkeypatch.setattr(integrations, "_db_query", table)
+    monkeypatch.setattr(integrations, "_custom_api_sql", table)
     return table
 
 
@@ -933,7 +933,7 @@ class TestLayerCTheBuiltInAllowlist:
     async def test_a_failed_custom_read_refuses_rather_than_guesses(
         self, env_file, store, monkeypatch,
     ):
-        monkeypatch.setattr(integrations, "_db_query", FakeCustomTable(fail=True))
+        monkeypatch.setattr(integrations, "_custom_api_sql", FakeCustomTable(fail=True))
         before = _snapshot(env_file)
         await _expect(422, _configure(("NOTION_API_TOKEN", "secret1")))
         _assert_untouched(env_file, before)

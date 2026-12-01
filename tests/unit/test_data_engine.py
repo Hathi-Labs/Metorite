@@ -580,11 +580,19 @@ def test_a_load_holds_one_row_at_a_time(dirs: Any) -> None:
 
     The test calls the verb in this process, so ``tracemalloc`` sees it. The
     memory of the image is the Docker half below.
+
+    A small load runs first. The first bound parameter of DuckDB imports numpy
+    and pandas when they are installed, and the image installs both. That
+    import is about 30 MB of Python, once for each process, whatever the size
+    of the file. Without the warm-up, the test passed only when an earlier test
+    in the same process had imported pandas (task 4663).
     """
     text = "id,amount,flag,who\n" + "".join(
         f"{i},{i % 997}.5,yes,C{i % 50}\n" for i in range(400_000)
     )
     (dirs.run / "src").mkdir(parents=True)
+    (dirs.run / "src" / "warm.csv").write_text("id,who\n1,C1\n", encoding="utf-8")
+    E._load(dirs, {"source": "src/warm.csv"}, "warm")
     (dirs.run / "src" / "big.csv").write_text(text, encoding="utf-8")
     tracemalloc.start()
     try:

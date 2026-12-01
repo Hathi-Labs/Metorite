@@ -212,6 +212,10 @@ _REFS = (
     "The chat reads it to link a task number in an answer. The typed tool "
     "search_tasks finds a task."
 )
+_VERDICTS = (
+    "The verdict read of the Triage rail (SF-4d), dark. SF-5b (task 4385) "
+    "builds its chat and MCP tool triage_verdict and moves it to class A."
+)
 _DELTA = "The sync feed of a client cache. An agent holds no cache."
 _IMPORT = (
     "§19.11: an import needs admin:access:manage, the right of an admin "
@@ -262,6 +266,11 @@ _FOCUS_LOG = (
 _JOB_REPORT = (
     "The typed tool report_job of §9 serves this route (SW-116). Only a "
     "signed agent reports an external job under its run, through its hook. "
+    "MCP_ROUTES stays its allowlist."
+)
+_DISPATCH_RECORD = (
+    "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
+    "signed agent records a task that it gives out from its own open run. "
     "MCP_ROUTES stays its allowlist."
 )
 _STAGE_TIMES = (
@@ -675,6 +684,8 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
+        Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X",
+              reason=_DISPATCH_RECORD),
         Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
               reason=_SESSION_RELEASE),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),
@@ -697,12 +708,15 @@ PROJECTS_DOOR = App(
         # ── intake.py · notifications.py ──
         Route("POST", "/projects/intake", "capture_intake", "B", off_door=LATER),
         Route("GET", "/projects/intake", "intake_queue", "A", off_door=LATER, sandbox=True),
+        Route("GET", "/projects/intake/verdicts", "", "X", reason=_VERDICTS),
         Route("POST", "/projects/intake/{task_id}/accept", "triage_intake", "B", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B", off_door=LATER),
+        Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B",
+              off_door=LATER),
         Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/notifications/read", "mark_notifications_read", "B",
               off_door=LATER),

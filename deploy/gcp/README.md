@@ -142,6 +142,11 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
 
+**The brand.** `AROH_BRAND` in `gcp.conf` is the one setting. The render
+writes it as `BRAND` into each env file, and `deploy.sh` gives it to each
+Next.js build, which inlines it as `NEXT_PUBLIC_BRAND`. A change of brand
+builds both apps again. Metorite's own deploy sets no `BRAND`.
+
 ## 6. How to open the stack
 
 **The operator console:** open `https://operator.<base>/`. Sign in with the

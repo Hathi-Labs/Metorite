@@ -10,6 +10,15 @@
  * The placeholder fills with `currentColor`: it takes the text colour of its
  * row and adds no colour of its own, so the design system stays one seam.
  *
+ * The logo slot (AROH-3d, task 4568). This file is the one slot for the mark.
+ * Every surface that shows our mark draws `ProductMark`, and no other file
+ * imports `MetoriteMark`. The Aroh masters go in `brand/` as
+ * `aroh-logo.svg` (for light surfaces) and `aroh-logo-dark.svg` (for dark
+ * surfaces), as `brand/README.md` says. Then an `ArohMark` replaces
+ * `ArohPlaceholderMark` below, and swaps its fill with the colour mode, as
+ * `MetoriteMark` does. The mark keeps its own colours under every accent
+ * (DESIGN_SYSTEM.md §1, exception 4).
+ *
  * ⚠️ Do not paste the comet path here. `MetoriteMark` is its one holder
  * (`metoriteMark.test.ts`). Fence: `src/lib/brand.test.ts`.
  */
