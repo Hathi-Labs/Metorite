@@ -90,8 +90,8 @@ class Box:
         self.runs: list[dict] | None = []
         self.busy: set[str] = set()
 
-    def state(self, lane: str, state: str) -> None:
-        row = "\t".join([lane, state, "-", "-", "2026-12-01T00:00:00Z", "-", "-", "-", "test"])
+    def state(self, lane: str, state: str, session: str = "-") -> None:
+        row = "\t".join([lane, state, "-", "-", "2026-12-01T00:00:00Z", session, "-", "-", "test"])
         (self.lanes / "state.tsv").write_text(f"# machine=box updated=2026-12-01T00:00:00Z\n{row}\n",
                                               encoding="utf-8")
 
@@ -407,6 +407,66 @@ def test_main_holds_the_lock_and_passes_the_fakes(box):
                     if k not in ("freed", "refused", "mode", "lane")})
     assert rc == lr.EXIT_FREED and not path.exists()
     assert (box.lanes / f"release-{LANE}.lock").exists()
+
+
+# -- a self-release (the lane runs the script before its final message) ------
+
+
+def _self_box(box: Box, status: str = "busy") -> None:
+    """The caller is session `me` (pid 100) of the lane. Its transcript is fresh."""
+    box.agents = [{"name": LANE, "sessionId": "me", "id": "m1", "pid": 100, "status": status}]
+    box.proc(100, 1, CLAUDE, cwd="/home/dev/Metorite")
+    (box.projects / "p").mkdir(exist_ok=True)
+    (box.projects / "p" / "me.jsonl").write_text("{}\n", encoding="utf-8")  # written now: rule 2 would bind
+
+
+def test_a_self_release_passes_with_the_callers_session_busy_and_working(box):
+    path = box.tree("selfdone")
+    box.dev_up_names[str(path)] = "metorite-dev-selfdone-pg"
+    _self_box(box)
+    box.state(LANE, "working", session="me")
+    box.runs = [{"id": "r1", "task_id": "x", "agent_host": "box", "agent_label": LANE, "status": "in_progress"}]
+    assert box.release(self_session="me").run() == lr.EXIT_FREED
+    assert not path.exists() and box.mark("dev_up") == [f"{path} --down"]
+    assert box.released == []  # the caller releases its own run
+
+
+def test_another_busy_session_of_the_lane_still_exits_4(box):
+    path = box.tree("two")
+    _self_box(box)
+    box.agents.append({"name": LANE, "sessionId": "other", "id": "o1", "pid": 200, "status": "busy"})
+    assert box.release(self_session="me").run() == lr.EXIT_WORKING
+    box.agents.pop()
+    box.state(LANE, "working", session="other")  # the working turn is another session's
+    assert box.release(self_session="me").run() == lr.EXIT_WORKING
+    assert path.is_dir() and not (box.lanes / "release.log").exists()
+
+
+def test_a_spoofed_session_id_gives_no_exemption(box):
+    path = box.tree("spoof")
+    _self_box(box)
+    assert box.release(self_session="not-a-lane-session").run() == lr.EXIT_WORKING
+    assert box.release(self_session="").run() == lr.EXIT_WORKING
+    box.agents.append({"name": "lane-b", "sessionId": "b", "pid": 300, "status": "idle"})
+    assert box.release(self_session="b").run() == lr.EXIT_WORKING  # a session of another lane
+    assert path.is_dir()
+
+
+def test_a_self_release_keeps_the_callers_chain_and_its_cwd_worktree(box):
+    here = box.tree("here")  # merged, but it holds the caller's cwd
+    gone = box.tree("gone")
+    _self_box(box)
+    box.proc(150, 100, "bash -c 'lane_release.sh lane-a'", cwd=str(gone))  # the caller's shell
+    box.proc(160, 150, "python3 lane_release.py lane-a", cwd=str(gone))  # the release itself
+    box.proc(170, 100, "bash -c 'npm run dev'", cwd=str(here))  # in the caller's cwd worktree
+    box.proc(180, 100, "bash -c 'uvicorn app'", cwd=str(gone))  # a left process of the lane
+    box.dev_up_names[str(here)] = "metorite-dev-here-pg"
+    rc = box.release(self_session="me", self_pid=160, cwd=str(here / "sub")).run()
+    assert rc == lr.EXIT_SOME_STAY
+    assert here.is_dir() and box.mark("dev_up") == []
+    assert box.signals == [(180, 1800)]  # never 100, 150, 160 or 170
+    refused = _log(box)[-1][-1]
+    assert f"{here}: it holds the cwd of the caller (a self-release)" in refused
 
 
 def test_the_script_runs_the_module():

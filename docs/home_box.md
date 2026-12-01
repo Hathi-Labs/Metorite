@@ -654,6 +654,13 @@ so two runs for one lane never overlap. It does these steps in order:
 1. Read `state.tsv`. Stop with exit 4 when the lane is `working`, or when a
    session of the lane is `busy`. Never release a lane during `premerge.sh`
    (§3.5).
+   - **A self-release.** A lane can release itself. When
+     `CLAUDE_CODE_SESSION_ID` equals the id of a session of the lane, that
+     one session does not cause exit 4. Each other busy session does.
+   - In a self-release, the script stops no process in the chain of the
+     caller, and it releases no run. It keeps the worktree that holds the cwd
+     of the caller. IDLE-0 rule 2 does not bind the caller's own session.
+   - An id that names no session of the lane gives no exemption.
 2. List the worktrees of the lane (§3.11.2). Check each one against the
    refusals below. A refused worktree stays, with all its resources.
 3. Stop the dev stack: `bash scripts/dev_up.sh --down` in the worktree.

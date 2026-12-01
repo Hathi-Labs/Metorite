@@ -115,6 +115,11 @@ class Release:
     keep_file: Path
     wt_root: str
     mode: str  # "on" or "dry"
+    #: The session id of the caller (CLAUDE_CODE_SESSION_ID, as worktree.sh
+    #: reads it). It exempts only that one session of the lane: a self-release.
+    self_session: str = ""
+    #: The cwd of the caller. A self-release never removes the worktree that holds it.
+    cwd: str = field(default_factory=os.getcwd)
     machine: str = field(default_factory=socket.gethostname)
     now: float = field(default_factory=time.time)
     runner: Callable[..., tuple[int, str]] = idle_work.run
@@ -171,26 +176,48 @@ class Release:
 
     # -- the run -----------------------------------------------------------
 
-    def read_inputs(self) -> tuple[int, str, list[dict], list[reaper.Proc]]:
-        """(0 or an exit code, the state of the lane, the agent rows, the ps rows)."""
+    def read_inputs(self) -> tuple[int, tuple[str, str], list[dict], list[reaper.Proc]]:
+        """(0 or an exit code, (the state of the lane, its session id), the agent rows, the ps rows)."""
         try:
             text = (self.lanes_dir / "state.tsv").read_text(encoding="utf-8")
         except OSError:
             self.say("cannot read state.tsv: nothing changed")
-            return EXIT_UNREAD, "", [], []
+            return EXIT_UNREAD, ("", ""), [], []
         row = read_states(text).get(self.lane)
         if row is None:
             self.say("state.tsv has no row for this lane: nothing changed")
-            return EXIT_UNREAD, "", [], []
+            return EXIT_UNREAD, ("", ""), [], []
         agents = self.agents()
         if agents is None:
             self.say("cannot read claude agents: nothing changed")
-            return EXIT_UNREAD, "", [], []
+            return EXIT_UNREAD, ("", ""), [], []
         procs = self.procs()
         if procs is None or self.uid is None:
             self.say("cannot read /proc: nothing changed")
-            return EXIT_UNREAD, "", [], []
-        return 0, row[0], agents, procs
+            return EXIT_UNREAD, ("", ""), [], []
+        sid = next((f[5] for f in (ln.split("\t") for ln in text.splitlines())
+                    if len(f) == 9 and f[0] == self.lane), "-")
+        return 0, (row[0], sid), agents, procs
+
+    def gate(self, state: tuple[str, str], sessions: list[dict]) -> tuple[int, dict | None]:
+        """Step 1: (EXIT_WORKING or 0, the session of the caller or None).
+
+        A self-release: when the caller's session id equals the id of a session
+        of the lane, that ONE session does not refuse the release. Each other busy
+        session does. A `working` state refuses unless its session is the caller's.
+        A caller id that names no session of the lane gives no exemption."""
+        me = next((a for a in sessions if self.self_session
+                   and str(a.get("sessionId") or "") == self.self_session), None)
+        if state[0] == "working" and (me is None or state[1] != self.self_session):
+            self.say("state.tsv says working: nothing changed")
+            return EXIT_WORKING, me
+        busy = [a for a in sessions if a is not me and (a.get("status") == "busy" or a.get("state") == "working")]
+        if busy:
+            self.say(f"session {busy[0].get('id') or busy[0].get('sessionId')} is busy: nothing changed")
+            return EXIT_WORKING, me
+        if me is not None:
+            self.say(f"a self-release by session {self.self_session}")
+        return 0, me
 
     def run(self) -> int:
         rc, state, agents, procs = self.read_inputs()
@@ -198,13 +225,9 @@ class Release:
             return rc
         # Step 1. Never during a turn of the lane.
         sessions = [a for a in agents if isinstance(a, dict) and str(a.get("name") or "") == self.lane]
-        if state == "working":
-            self.say("state.tsv says working: nothing changed")
-            return EXIT_WORKING
-        busy = [a for a in sessions if a.get("status") == "busy" or a.get("state") == "working"]
-        if busy:
-            self.say(f"session {busy[0].get('id') or busy[0].get('sessionId')} is busy: nothing changed")
-            return EXIT_WORKING
+        rc, me = self.gate(state, sessions)
+        if rc:
+            return rc
         live: set[int] = set()
         for a in sessions:
             pid = a.get("pid")
@@ -221,7 +244,9 @@ class Release:
             self.refuse("lane", "a session of the lane is in idle-keep.txt (IDLE-0 rule 7)")
             return self.finish()
         # IDLE-0 rule 2: no act on a session with a transcript record in the last hour.
-        ages = [finder.transcript_age(str(a.get("sessionId") or "")) for a in sessions if a.get("sessionId")]
+        # The caller is active by definition, so rule 2 binds only the OTHER sessions.
+        ages = [finder.transcript_age(str(a.get("sessionId") or ""))
+                for a in sessions if a.get("sessionId") and a is not me]
         recent = any(age is not None and age < idle_work.RECENT_S for age in ages)
 
         trees = finder.worktrees()
@@ -236,6 +261,8 @@ class Release:
         ours = self.lane_trees(trees, mine or [])
 
         protect = self.protected(procs)
+        if me is not None and isinstance(me.get("pid"), int):
+            protect |= self.protected(procs, me["pid"])
         if self.premerge_runs(procs, [t["path"] for t in ours], live, protect):
             self.say("premerge.sh runs in a worktree of the lane: nothing changed")
             return EXIT_WORKING
@@ -246,6 +273,8 @@ class Release:
         free: list[dict] = []
         for t in ours:
             why = self.tree_refusal(finder, sweeper, t)
+            if not why and me is not None and _inside(t["path"], self.cwd):
+                why = "it holds the cwd of the caller (a self-release)"
             if why:
                 self.refuse(t["path"], why)
             else:
@@ -256,7 +285,7 @@ class Release:
         self.remove_sets(paths, procs, protect)  # step 4
         self.stop_processes(paths, live, protect, recent)  # step 5
         self.remove_trees(free)  # step 6
-        self.release_runs(mine, live, recent)  # step 7
+        self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
         return self.finish()  # step 8
 
     def lane_trees(self, trees: list[dict], mine: list[dict]) -> list[dict]:
@@ -276,11 +305,12 @@ class Release:
                 ours.append(t)
         return ours
 
-    def protected(self, procs: list[reaper.Proc]) -> set[int]:
-        """The release itself and each of its ancestors."""
+    def protected(self, procs: list[reaper.Proc], pid: int | None = None) -> set[int]:
+        """`pid` (default: the release itself) and each of its ancestors."""
         by_pid = {p.pid: p for p in procs}
-        out = {self.self_pid}
-        cur = by_pid.get(self.self_pid)
+        pid = self.self_pid if pid is None else pid
+        out = {pid}
+        cur = by_pid.get(pid)
         while cur is not None and cur.ppid > 1 and cur.ppid not in out:
             out.add(cur.ppid)
             cur = by_pid.get(cur.ppid)
@@ -532,6 +562,7 @@ class Release:
         if not mine:
             return
         if live:
+            # A self-release lands here too: the caller releases its own run (lane rule 12).
             self.say("a live session releases its own runs (lane rule 12)")
             return
         if recent:
@@ -633,6 +664,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, **
         "projects": idle_work.PROJECTS, "keep_file": idle_work.KEEP_FILE,
         "wt_root": wt_root(env, home), "mode": mode, "agents": read_agents, "procs": read_procs,
         "uid": os.getuid() if hasattr(os, "getuid") else None, "busy_paths": reaper._busy_paths,
+        "self_session": (env.get("CLAUDE_CODE_SESSION_ID") or "").strip(),
     }
     kw.update(fakes)
     rel = Release(**kw)
