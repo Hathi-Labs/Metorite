@@ -6,7 +6,12 @@ is task 4306.
 
 SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
-of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
+of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3). SF-3d (task 4583)
+is BUILT, dark behind `TRIAGE_VERDICT_ORGS`: an exact key costs no embed, and
+the daily cap holds the embed (§3.3, §3.3b).
+
+SF-4 (task 4310) is BUILT and dark (§3.4). SF-4b (task 4415) is BUILT: one
+report count, of the reports that the reader can open (§3.4).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
@@ -28,6 +33,10 @@ client run is done.
 
 **SF-9 (task 4317) is BUILT, behind `AGENT_MAP_ORGS` (§5.2, 2026-11-30).** It
 derives the stage times at read time and adds no table.
+
+**SF-10b (task 4386) is BUILT, behind the map flags (§5.3, 2026-11-30).** It
+reads the review records: the rounds of a PR, and the share of PRs that passed
+the first review.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -310,9 +319,11 @@ The build gate is AGENT-SAFE. The flip is OWNER-GATE, gate
    So a declined capture and an archive give no row.
 9. A search by a task leaves out the task, its parents, its subtasks, each
    linked task and the target of its merge.
-10. `reporters` counts the task of the answer and each visible task whose
-    pointers reach it within 5 steps, once each. So the duplicates of a task
-    that a merge folded into it count too.
+10. `reporters` is the one report count, `relations.report_counts` (SF-4b,
+    task 4415). It counts the task of the answer, and each task that the
+    reader can open whose merge, duplicate ruling or `duplicates` link
+    reaches it within 5 steps, once each. A hidden step ends that walk. A
+    link joins the count only, and rule 8 never follows a link.
 11. The order is the exact hits, then the similar and the lexical hits in
     turns: similar 1, lexical 1, similar 2, lexical 2. No score floor applies.
     So a task with no vector yet still shows beside the vector hits. A task
@@ -508,8 +519,17 @@ no job.
 - A payer that is not an address gets no embed call.
 - A failed embed gives no vector. The verdict then runs on the exact and the
   lexical layers.
-- An exact-key hit still costs one embed call, because the vector comes before
-  the session. An embed draws no credit (D19.2).
+- The probe (SF-3d, task 4583). With the feature not `off`, and an item with a
+  source and a reference, one short session reads the exact layer only
+  (`find_similar_tasks(..., exact_only=True)`). It asks for one row more,
+  because the item's own intake row holds the same reference.
+- An exact-key hit on the probe returns at once. It makes no embed call, no
+  reservation and no model call. An item with no reference gets no probe.
+- After a probe miss, the verdict calls its hook `reserve`, with no session
+  open. False ends the run: no embed call and no model call. The caller knows
+  the reason from its own hook. Then the embed runs. An embed draws no credit
+  (D19.2).
+- With the mode `off`, the verdict runs no probe and calls no `reserve`.
 - No caller of the verdict serves an outside agent (AD-11).
 
 **Done when:** a pure test covers the skip on an exact key and the rung-0
@@ -535,6 +555,110 @@ row for each intake item. An edit runs it again. The rail (SF-4) and chat
 - **Accept a new bug:** this files the task where the verdict suggests.
 - **Dismiss:** the item stays as it is.
 - An undone attach is remembered, so the same pair is never suggested again.
+
+**Status: BUILT (task 4310), dark.** The verdict read is a stub that returns
+no rows. SF-3b (task 4384) adds `pm_alignment_findings` and the real read.
+With no rows, the rail looks and acts as it did before.
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The attach: `attach: true` on `POST /projects/intake/{task_id}/duplicate`. It writes the `duplicates` link and one activity on the known bug, and it returns `report_count` | `routes/projects/intake.py` (`duplicate_intake`, `report_count`, `reporter_of`) |
+| The undo: `POST /projects/intake/{task_id}/undo-duplicate` | `routes/projects/intake.py` (`undo_duplicate_intake`) |
+| The verdict line, Accept, "Dismiss suggestion" and Undo | `src/app/projects/components/TriageRail.tsx` |
+| The one report count (SF-4b, task 4415), on the relations read (`report_count`), in SF-2 (`reporters`) and in the attach | `routes/projects/relations.py` (`report_counts`, `report_counts_sql`, `get_relations`) |
+| The verdict type, the stub read and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
+| The undo in the chat: the `undo_duplicate` action of `triage_intake`. Its card and its receipt say what happens to the link (rule 10) | `skill_projects/inbox.py` (`_undo_link_line`) |
+
+**The rules:**
+1. A report link is a `duplicates` row of `pm_task_links`. Its
+   `source_task_id` is the intake item, and its `target_task_id` is the
+   known bug.
+2. The report count holds the bug itself. It also holds each task that the
+   reader can open and that reaches the bug within 5 steps. A merge, a
+   duplicate ruling and a report link are the steps. Each task counts once. A hidden step ends the walk. No column and no
+   table holds the count. `relations.report_counts` is the one count.
+3. The attach writes the link through `relations.insert_task_link`, in the
+   transaction of the ruling.
+4. The activity on the bug holds one short label and no number. The label
+   is the `source` word of an outside capture, such as "email". For a member
+   capture, it is the member. It holds at most 80 characters.
+5. The activity on the bug holds no id, no `source_ref` and no text of the
+   intake item. A reader of the bug may not see the item.
+6. The attach writes no watcher, no assignee and no mail (D-PC-13).
+7. The ruling activity on the intake item records `link_id` and
+   `attached`. It also records `attached_link_preexisting` when a member made
+   the link by hand before. Only readers of the item see this row.
+8. The undo is legal only from the status `duplicate`. It puts the item back
+   in the queue. No route did this before. `unarchive_task` leaves the
+   wrapper at `duplicate`.
+9. The undo reads the newest ruling activity of the item. It removes only
+   that `link_id`, through `relations.delete_task_link`.
+10. The undo removes no link after a plain ruling. It keeps a link that
+    existed before the attach, and it answers `link_kept: true`.
+11. The undo answers 404 when it finds the link and cannot remove it. This
+    happens to a signed agent whose pin hides the bug. Nothing is written.
+12. The undo answers 422 when the item was archived again after the ruling.
+13. Each of the five rulings locks the `pm_intake` row (`FOR UPDATE`). So
+    two rulings on one item run one after the other.
+14. The rail remembers an undone pair in the browser, under the key
+    `cc-triage-undone:<project id>`.
+15. Dismiss changes nothing on the server.
+16. Accept on a new bug uses the accept route, into the default lane. No
+    route takes a project, an epic and a rung in one call. So the suggestion
+    shows as words, and the member moves the task.
+17. A candidate that the member cannot open hides the verdict line (D12).
+18. A duplicate line reads "Same as #N title, 2 reports". The title opens
+    the known bug. The count is the CURRENT count, before this attach.
+19. The rail reads the count from `report_count` on
+    `GET /projects/tasks/{id}/relations`. It counts only the reports that the
+    reader can open. SF-2 search and the attach give the same number.
+20. When the count read fails, the line shows no count.
+21. A related line shows the title as a link that opens the task, and the
+    sentence. It has no Accept, because a related task is a suggestion only.
+22. A new-bug line shows "Suggested: Project > Epic" and a rung chip. The
+    rail reads the project name from `GET /projects/nodes/{id}`. It reads the
+    epic title from the task read.
+23. The line leaves out each name that the member cannot read. It never
+    shows an id.
+24. A rung 0 chip uses the danger tone of `Badge`. Another rung uses the
+    neutral tone.
+25. Each line has "Dismiss suggestion". The item row keeps Decline.
+
+**Privacy of the count (owner ruling, 2026-11-30, "visible only"):** each
+"N reports" count holds only the reports that the reader can open. A report
+from an item that the reader cannot see does not count, and the walk does not
+go on behind it. So the number gives no data about a hidden item (D12). The
+`links` list of the same read also shows only the tasks that the reader can
+see. SF-4b (task 4415) built this.
+
+**What the timeline still shows:** each attach writes one "Reported again"
+row on the bug. The row stays when the reader cannot open the item. It holds
+the reporter's label and no number. So a reader of the bug can see that a
+report exists, and who reported it. The reader cannot open the item, and the
+row holds no id, no title and no `source_ref` of it. The owner's ruling keeps
+this row and its label.
+
+**Cost of the count:** each step of the walk reads only the rows that point
+at the task of that step. `idx_pm_tasks_merged_into` serves the merges, and
+`idx_pm_task_links_target_task_id` serves the links. No index holds
+`pm_intake.duplicate_of_task_id`. So the statement reads the rulings once,
+and each step reads that set. On tables with no statistics, the planner can
+take the organization index for a step. The R8 plan test runs ANALYZE first.
+
+For that one read of the rulings, the planner takes one of two
+indexes. `pm_intake_org_idx` reads each intake row of the organization.
+`idx_pm_intake_status` reads each duplicate ruling of every organization, and
+the organization filter then drops the rows of the other organizations. Task
+4606 holds the index that removes this read.
+
+**Verify:**
+
+    uv run pytest tests/unit/test_projects_intake_attach.py tests/unit/test_projects_intake.py tests/unit/test_similar_tasks.py
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_projects_intake_attach_r8.py -rs
+    npx vitest run src/app/projects/lib/triageVerdict.test.ts src/app/projects/components/TriageRail.test.ts
 
 ### 3.5 In chat and over the MCP (SF-5, task 4311)
 
@@ -758,9 +882,21 @@ SF-15 name the payer of an item that has no member.
 `crm_sync/note_labels.py` into ONE shared helper,
 `gateway/jobs/daily_cap.py`. It does not add a third private copy.
 
-The job wraps the `ask` argument of `triage_verdict` with one reservation. So an
-exact hit, which makes no model call, spends no part of the cap. Over the
-cap, the job re-queues for the next UTC day, and the item is never lost.
+One check is the embed and the model call of one item (SF-3d, task 4583).
+The job passes the hook `reserve` to `triage_verdict`. The hook takes ONE
+unit of the cap, after the exact probe misses and before the embed. The
+`ask` of the job only counts the call. It takes no second unit. So an exact
+hit spends no part of the cap, and the mode `shadow` spends a unit as `on`
+does.
+
+Over the cap, the job makes no embed and no model call, and it
+re-queues for the next UTC day. The item is never lost. Each day that the
+cap stays full, the item spends nothing.
+
+**No give-back.** The job never gives a unit back after a reservation. A
+verdict of `None`, a failed embed or a failed model call keeps its unit. So
+the counter can count high, and never low. The cap is a ceiling on spend,
+and a low count can let spend pass it.
 
 **The order of the run.** Each step stops before any model call:
 1. The gate, as above.
@@ -827,8 +963,9 @@ takes them. None of them changes who may see a row.
   a row follows from it.
 - The read hides a row whose hash is stale, and no change to who may see a
   row follows from it.
-- The daily cap counts only real model calls, and no change to who may see a
-  row follows from it.
+- The daily cap counts one unit for each check that misses the exact key: the
+  embed and the model call (SF-3d). No change to who may see a row follows
+  from it.
 - An exact hit with the mode off writes a `shadow` row, and no change to who
   may see a row follows from it.
 
@@ -1227,7 +1364,7 @@ decided the additions in reply `13a9cd98` under the program-view brief
 | AMR-17 (4300) | "Blocked by quota" as its own state | SW-77 (1923) |
 | AMR-18 (4301) | One suggestion chip | SF-12 |
 | AMR-8b (4302) | Line kinds inside a recorded topology frame only | AMR-8 (4209), and the writers SW-118 and SW-59a |
-| AMR-19 (4303) | The first-pass rate in the lane dock | SF-10 |
+| AMR-19 (4303) | The share of a lane's PRs that passed the first review, in the lane dock | SF-10b, and a decision on the lane over a window (§5.3) |
 
 The forecast to a rung demo does not go on the map. It is ORD-7 (task 4304), a
 proposal under WS-ORD.
@@ -1337,18 +1474,17 @@ SF-10 builds the write half only. It is HIGH, because it adds a migration.
 
 **Not dark.** `AGENT_MAP_ORGS` guards the route, and production holds `*` (§1).
 So the new fields are live at release. metorite-78 accepted this on
-2026-11-29, because nothing reads them yet.
+2026-11-29. The read of SF-10b is the one reader (below).
 
 **Who sends it.** The session that dispatches a reviewer sends one record for
 each verdict under its own run (`next-ticket.md` step 6b). A review can end
 before the PR exists. Then the session holds the verdict and sends it later, in
 round order. A verifier verdict is not a review record, because the map reads a
-`review` job as the review stage. SF-10b decides if a verify round counts.
+`review` job as the review stage. A verify round does not count (SF-10b).
 
 **Other tasks.**
 
-- SF-10b (task 4386): the rounds of a PR, and the first-pass share of a lane or
-  a run over a window. That task defines "first pass". It gates AMR-19.
+- SF-10b (task 4386): the read, below. It gates AMR-19.
 - SF-10c (task 4387): a record from a person. The route refuses a person today.
 
 **Fences.** `test_agent_review_record_r8.py` (R8),
@@ -1362,6 +1498,102 @@ eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest -q -rs tests/unit/test_agent_review_record_r8.py \
   tests/unit/test_agent_run_jobs_r8.py tests/unit/test_agent_label_fence.py \
   tests/unit/test_mcp_edge_report_job.py tests/unit/test_mcp_edge_coverage.py
+```
+
+#### The read (SF-10b, task 4386)
+
+metorite-78 approved these definitions on 2026-11-30.
+
+**The definitions.**
+
+1. A PR **passed the first review** when every round-1 record of it is
+   `approve`. Later rounds do not count. An open PR can never prove "no later
+   round", and a hidden later round must not change the figure. So the label is
+   "passed the first review", never "passed in one round".
+2. A verifier does not count, because it has no review record.
+3. One row for each PR. The verdict of the row is the worst round-1 verdict:
+   `block`, then `changes`, then `approve`. A second record of one round can
+   only lower the result.
+4. A PR counts from its first round-1 record. The figure is live and can fall.
+   A PR with no round-1 record does not count. The read looks at no
+   `pm_task_refs` row.
+5. The date of a PR is the earliest `ended_at` of its round-1 records. It is the
+   time of the record, not of the review. `days` is 1 to 90, default 28. The
+   window picks PRs, never records.
+6. The owner of a PR is the parent run of its earliest round-1 record (order
+   `ended_at`, then id). The lane is the session node of that run. Each PR has
+   one owner.
+7. **D12.** When any round-1 record of a PR sits under a run that the viewer
+   cannot see, the PR is left out. The answer gives no count of the PRs that it
+   left out. The rule ignores the hidden verdict. This check reads every run
+   that the viewer sees, with no project, lane or run filter. Those filters
+   apply to the owner run only.
+
+**The read.** `GET /projects/agents/overview?shape=reviews`, a shape of the map
+read and not a second route.
+
+- Parameters: `pr`, or one of `session` and `run`, or none. Also `project_id`
+  and `days`. `pr` excludes all the others.
+- A flag that is off, a bad value or a hidden project gives the one 404. A run
+  or a session that the viewer cannot see gives an empty answer. With agent
+  runs off, the answer is empty.
+- The answer is `{floor, days, reviewed, approved_first, share, prs,
+  truncated, viewer}`. Each PR is `{pr, verdict, first_pass, first_at}`. It
+  holds no title and no reviewer name.
+- With `pr`, `days` is null and the one entry adds `rounds`, the visible records
+  as `{round, verdict, at, run_id}`. `verdict` and `first_pass` are null when
+  round 1 is absent or incomplete. A PR with no visible record gives an empty
+  list.
+- `floor` is `FLOOR_ITEMS` of the capacity advisor. Below it, `share` and
+  `approved_first` are null.
+- Caps: 500 PRs, the newest first, and 100 rounds. The counts cover the whole
+  group, so a cap never changes the share. `truncated` says that a cap applied.
+- Flags: `AGENTS_VIEW_ORGS` and `AGENT_MAP_ORGS`, as for the map. No new flag,
+  no migration and no index. Production holds `*`, so the read is live at
+  release.
+- No MCP tool and no screen. An agent token that may call the map route can
+  call this shape too, with its own narrowed sight. SF-14 maps each PR to `FirstReview` (§6.2), and
+  passes `None` when `truncated`.
+
+**`session=` is not a lane over a window.** It reads the node of the owner run
+as that run is now. A terminal move clears the session key, so the pull
+requests of an unnamed lane leave its node when each run ends. A new sign-in
+makes a new connection, so a named lane gets a new node. A Resume by another
+session clears the name. AMR-19 must not show this filter as the share of a
+lane over 28 days (advisory, no test holds this). A share by person and name
+needs its own decision, and AMR-19 takes it.
+
+**Any writer can name any PR.** A record checks the shape of `pr` only. So an
+agent can write a round-1 record for a PR that it did not review. A record
+under a run that others cannot see takes that PR out of their counts (rule 7).
+The earliest record takes the owner (rule 6). The figure advises a person. No
+gate and no ranking of a person may read it (advisory, no test holds this).
+
+**Cost.** No index serves the read. The list groups only the pull requests with
+a round-1 record in the window, but it still scans the records of the
+organization.
+
+**Limits that the data cannot close.** A verdict that nobody sent, a second
+reviewer who reports late, and a wrong `pr` are not visible. A hard delete of a
+task removes its records. A viewer who sees an own record and not the PR learns
+that a hidden record exists.
+
+**Not in SF-10b:** a screen (AMR-19), a chat or MCP tool (SF-14), a record from
+a person (SF-10c), the report of SF-23 and any write.
+
+**Fences.** `test_agent_review_read_r8.py` (R8),
+`test_agent_label_fence.py` (the readers of the record) and
+`test_projects_field_parity.py` (`pr`, `run` and `days` each hold a reason in
+the chat manifest).
+
+**Verify.**
+
+```bash
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_agent_review_read_r8.py \
+  tests/unit/test_agent_review_record_r8.py tests/unit/test_agent_label_fence.py \
+  tests/unit/test_agent_map_r8.py tests/unit/test_capacity_advice.py \
+  tests/unit/test_projects_field_parity.py
 ```
 
 ### 5.4 The factory protocol in the kit (SF-11, task 4319)
@@ -1484,7 +1716,8 @@ that the copies equal the `acb_auth` sets.
 - the ready count: `acb_common.planning.analyze_plan(...).ready`, less the
   tasks that have an open run
 - the open waits that name a person (SW-117)
-- the round-1 verdicts of the review record (SF-10)
+- the round-1 verdicts of the review record (SF-10), one for each PR with the
+  worst verdict (the read of SF-10b)
 
 **The input shape.** Each class is frozen. Each source is optional.
 
@@ -1774,7 +2007,9 @@ the gaps as "not found", not "does not exist".
 | SF-2b | F1 | The email capture calls the one read of similar tasks, `similar.find_my_similar_tasks` (BUILT, live) | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-3b | F1 | The ALN findings store, with the stored verdict (BUILT, dark) | HIGH | 4384 |
+| SF-3d | F1 | The exact probe and the daily cap before the embed (BUILT, dark) | HIGH | 4583 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
+| SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
@@ -1785,7 +2020,7 @@ the gaps as "not found", not "does not exist".
 | SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
 | SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
-| SF-10b | F3 | The read: the rounds of a PR and the first-pass share | STANDARD | 4386 |
+| SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
 | SF-10c | F3 | A review record from a person | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module; AMR-18 is its first caller) | AGENT-SAFE · STANDARD | 4321 |
@@ -1831,8 +2066,10 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The write-back sends only fixed words, through `installation_call` only, and one comment per step | `tests/unit/test_github_writeback.py`, `tests/unit/test_github_writeback_r8.py` | Binds at SF-8a |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
+| A report link points from the intake item to the known bug. Search, the relations read and the attach give one count, of the reports that the reader can open (SF-4b) | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
 | A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
 | A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
+| The first-review share counts only whole, visible round-1 records, and never shows that a hidden one exists in a count | `tests/unit/test_agent_review_read_r8.py` | Binds now |
 | The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
 | The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
@@ -1840,7 +2077,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The scenario `factory` scores each of the five facts, and its values equal the tool inputs | `tests/unit/test_kit_conformance.py` | Binds now. A live run is advisory |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
-| SF-3b: one shared daily cap, which counts only real model calls | `test_one_cap_helper_and_no_private_copy` and `test_the_cap_counts_only_real_model_calls` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3b and SF-3d: one shared daily cap, with one unit for each check that misses the exact key, taken before the embed. Over the cap, no embed and no model call, on each day | `test_one_cap_helper_and_no_private_copy`, `test_the_cap_counts_one_unit_for_each_check`, `test_over_the_cap_the_job_queues_for_tomorrow` and `test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3d: an exact key makes no embed call and no reservation. A full cap makes no embed and no model call. An item with no reference gets no probe | `tests/unit/test_triage_verdict.py`, `test_r8_real_sf2_rows_reach_the_model` in `tests/unit/test_triage_verdict_r8.py`, `test_exact_only_runs_only_the_exact_layer` in `tests/unit/test_similar_tasks.py` | Binds now |
 | SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds now |
 | SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
 | SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |
