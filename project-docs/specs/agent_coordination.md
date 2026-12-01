@@ -1612,10 +1612,10 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 #### 3.12.21 The Idle work view (IDLE-6, task 4221, 2026-11-30)
 
-**Status.** Spec (IDLE-6a). Not built. An Opus audit of 2026-11-30 gave
-NO-GO for the build, because the section did not exist and nothing sends
-the counts. This section answers it. The decisions below are
-recommendations. metorite-78 accepts or refuses them before IDLE-6b starts.
+**Status.** The owner accepted the seven decisions on 2026-12-01 (task 4221,
+answer 7e7947a7), and IDLE-6b is its own slice. IDLE-6b, the sender, is
+BUILT (task 4496). It sends nothing until the owner mints a `box:runner`
+token for the box. IDLE-6c and IDLE-6d are not built.
 
 **What it is.** The owner sees how much idle work the machines hold, without
 a second store. The view adds two things:
