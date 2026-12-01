@@ -108,7 +108,7 @@ async def publish_workflow(
                 text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
             )
         ).fetchall()
-        from gateway.routes.workflows.catalog import known_agent_names
+        from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
 
         try:
             from gateway.routes.workflows.tools import (
@@ -116,12 +116,15 @@ async def publish_workflow(
                 tool_arg_schemas,
             )
 
+            # WFC-5: a retired assistant gets `retired_agent`, so no version
+            # that names one is published.
             serialized = compile_graph(
                 graph,
                 known_modules={str(m.id) for m in ready_modules},
                 known_agents=known_agent_names(),
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
+                retired_agents=retired_agent_names(),
             )
         except GraphValidationError as exc:
             raise HTTPException(
@@ -238,7 +241,7 @@ async def rollback_workflow(
 
     warnings: list[dict[str, Any]] = []
     try:
-        from gateway.routes.workflows.catalog import known_agent_names
+        from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
         from gateway.routes.workflows.engine.graph import validate_graph
         from gateway.routes.workflows.tools import (
                 destructive_action_names,
@@ -253,6 +256,7 @@ async def rollback_workflow(
                 known_agents=known_agent_names(),
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
+                retired_agents=retired_agent_names(),
             )
         ]
     except Exception:  # warnings are advisory — never fail a rollback over them
