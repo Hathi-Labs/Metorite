@@ -1250,6 +1250,18 @@ class FlagRegistry(BaseSettings):
     # (work_plan.md §6 D4). Fence: tests/unit/test_pack_choose_server_words.py.
     mcp_mail_precedence_orgs: str = ""
 
+    # `MCP_OAUTH_OWN_CLIENT_ORGS` (WS-54 IN-8e, task 4595,
+    # integrations_console.md §3.6.12) lists the organization ids whose admin
+    # may connect an MCP server with the org's own OAuth client, such as a
+    # Salesforce External Client App. Comma list, `*` for all, empty (default)
+    # for none. `MCP_OAUTH_ENABLED` must be on too. Off: the start ignores a
+    # body, and `GET /integrations/mcp/{name}/oauth/client` answers 404. The
+    # one reader is `gateway.connections.mcp_oauth.own_client_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-ONLY (work_plan.md §6
+    # D4), because it sends a customer's app secret to a third party. Fence:
+    # tests/unit/test_mcp_oauth_own_client.py.
+    mcp_oauth_own_client_orgs: str = ""
+
     # MM-1: MEMBER_ACTIONS_ORGS lists the org ids where the act record
     # (`member_action`) takes rows. `*` opens every org. Empty opens none, and
     # the writer then records nothing. A SIGHUP reload applies a change
@@ -1820,6 +1832,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     image_analysis_orgs
     integration_access_orgs
     mcp_mail_precedence_orgs
+    mcp_oauth_own_client_orgs
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs

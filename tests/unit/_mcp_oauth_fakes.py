@@ -392,10 +392,12 @@ def user(email: str, org: str, perms: list[str] | None = None) -> Any:
 
 async def call(
     who: Any, method: str, path: str, *, params: dict[str, str] | None = None,
-    routers: tuple[Any, ...] = (),
+    routers: tuple[Any, ...] = (), content: bytes | None = None,
+    app_out: list[Any] | None = None,
 ) -> httpx.Response:
     """One request through the real router, as *who*. The tenant comes from
-    the user, never from the request."""
+    the user, never from the request. *content* is a raw body (IN-8e), and
+    *app_out* takes the app, so a test can read its OpenAPI schema."""
     from acb_auth import get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
     from fastapi import FastAPI
@@ -411,12 +413,16 @@ async def call(
     for extra in routers:
         app.include_router(extra)
     app.dependency_overrides[get_current_user] = _caller
+    if app_out is not None:
+        app_out.append(app)
     scope = clear_tenant()
     try:
         async with REAL_CLIENT(
             transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
         ) as client:
-            return await client.request(method, path, params=params)
+            headers = {"Content-Type": "application/json"} if content is not None else None
+            return await client.request(
+                method, path, params=params, content=content, headers=headers)
     finally:
         release_tenant(scope)
 
@@ -441,6 +447,9 @@ class Registry:
     url: str = MCP_URL
     attached: list[dict[str, Any]] = field(default_factory=list)
     previous: Any = None
+    #: IN-8e: the sealed credential of the row, as ``store.lock_row`` reads
+    #: it. A ``customer`` client lives here.
+    stored: Any = None
 
 
 def fake_registry(monkeypatch: Any, org: str, *, name: str = "notion",
@@ -484,9 +493,18 @@ def fake_registry(monkeypatch: Any, org: str, *, name: str = "notion",
                              "connected_by": connected_by, "scopes": tuple(scopes)})
         return store.OAuthAttach(before=before, after=before, previous=reg.previous)
 
+    async def _lock_row(db: Any, o: str, provider: str, owning_app: str) -> Any:
+        if o != reg.org or provider != registry.provider_for(name):
+            return None
+        meta: dict[str, Any] = {"url": reg.url, "name": name}
+        if reg.stored is not None:
+            meta = {**meta, **dict(reg.stored.provider_meta), "auth": "oauth"}
+        return _conn(o, meta), reg.stored
+
     monkeypatch.setattr(routes.mcp_registry, "list_servers", _list)
     monkeypatch.setattr(routes, "tenant_session", _session)
     monkeypatch.setattr(routes.store, "attach_oauth_credential", _attach)
+    monkeypatch.setattr(routes.store, "lock_row", _lock_row)
     return reg
 
 
