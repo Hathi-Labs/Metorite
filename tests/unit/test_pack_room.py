@@ -1131,8 +1131,7 @@ async def test_a_raise_ends_the_call_in_flight(stl, store, monkeypatch) -> None:
     monkeypatch.setattr(ti, "_gate_injected_tool", lambda fn: fn)
     loader = _set_loader(run, ("pc",))
     call = ti._pack_call(breaks, X_OWNER, False, loader.run_key, "pa")
-    with _in_run(loader):
-        with contextlib.suppress(RuntimeError):
-            await call()
+    with _in_run(loader), contextlib.suppress(RuntimeError):
+        await call()
     assert "pa" in run.ran and run.flight == {"pa": 0}, run.flight
     assert "pa" in run.last_call and run.spare("pc") == ("pa",)
