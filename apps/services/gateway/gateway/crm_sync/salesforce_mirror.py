@@ -580,6 +580,7 @@ async def _read_object(run: _Run, sobject: str) -> None:
         page = await src.list_changed(sobject, cursor)
         last = page.records[-1] if page.records else None
         nxt = page.next_cursor
+        nxt_state: SourceCursor | None
         if nxt is None and last is not None:
             # The object ends on this page. The cursor is its last row, so the
             # next run reads only what changed after it.
@@ -795,9 +796,11 @@ async def state(org: str) -> dict[str, Any]:
         counts = {str(r.module): int(r.n) for r in
                   (await db.execute(text(_COUNTS_SQL), {"org": org})).fetchall()}
         db_now = (await db.execute(text(_NOW_SQL))).scalar()
-    lock = dict((rows.get(LOCK_KEY).state or {}) if rows.get(LOCK_KEY) else {})
-    last = dict((rows.get(RUN_KEY).state or {}) if rows.get(RUN_KEY) else {})
-    budget = dict((rows.get(BUDGET_KEY).state or {}) if rows.get(BUDGET_KEY) else {})
+    def _of(key: str) -> dict[str, Any]:
+        row = rows.get(key)
+        return dict(row.state or {}) if row is not None else {}
+
+    lock, last, budget = _of(LOCK_KEY), _of(RUN_KEY), _of(BUDGET_KEY)
     objects: dict[str, dict[str, Any]] = {}
     for key, row in rows.items():
         if not key.startswith(OBJECT_KEY_PREFIX):
@@ -815,7 +818,8 @@ async def state(org: str) -> dict[str, Any]:
             "name": sobject, "module": module, "count": 0, "done": False, "since": None,
             "read_at": None, "skipped": None})
         entry["count"] = n
-    skipped = last.get("skipped") if isinstance(last.get("skipped"), dict) else {}
+    found = last.get("skipped")
+    skipped: dict[str, Any] = found if isinstance(found, dict) else {}
     run = {k: last.get(k) for k in (
         "status", "code", "started_at", "finished_at", "objects", "written", "failed",
         "rows_partial", "calls")} if last else None
