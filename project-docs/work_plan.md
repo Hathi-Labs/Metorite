@@ -6855,6 +6855,27 @@ The owner wrote: "I don't want any feeling of limitation for what the chat can d
 
 Fence: each slice of `one_assistant_context.md` §11.6 names its test. Until a slice lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D244 entries exist. **Re-check this number at merge.** On 2026-12-01 at 08:00 UTC, main held D243.
 
+### D245 — The coding engine: one engine builds chat tools and Studio pieces, prebuilt first and custom only for the gap, for apps and for extensions, layman first (DECIDED, owner directive, 2026-12-01)
+
+Owner directive, 2026-12-01, in chat. Board: task 4790 (STU-CE), under epic 491. Owning spec: **`specs/ai_studio.md` §6.6**. It extends D139, D187, D202 and D202.7. It amends the profile name in `ai_studio.md` §6.4 and row G7.
+
+```text
+"go ahead and ensure that you connect the custom coding engine while still being able to leverage the blocks and modules that we have today. It should be a full coding engine, that leverages the prebuilt pieces, but can build custom pieces if needed."
+"create the AI App Studio as a full-blown web coding tool that enables laymen to be able to create custom extensions and apps within Metorite"
+```
+
+1. **D245.1: one engine.** The build session of chat tools on the fly (`user_tool_build.py`, D187, D224) also builds the custom pieces of a Studio package. It runs on `coding_harness_agent` (D139) in the `tools` target of the sandbox broker. A Studio build gives a target package, its `based_on` hash and the name of the piece. The files land in the one package store. There is no second harness, sandbox, store or door.
+2. **D245.2: G7 moves to the `tools` build session.** Server code of a Studio package builds in the `tools` session, not in the profile `app_builder`. That profile serves the old App Workshop agent only, until L2 and WS-43j.
+3. **D245.3: a chat tool can join an app.** A tool is a package (D187.2). An app adds an action that names the live version of the tool. The app copies no code, and the approval of that version stays.
+4. **D245.4: apps and extensions.** The engine builds an app, or an extension that fits a core app through the slots, fields, sub-apps and overlays of `package_host.md` §8 (D202.7). An extension never changes core app code.
+5. **D245.5: prebuilt first, as a check.** Mira finds pieces with `studio_find_piece` before she plans. The plan card names each custom piece and its gap. The validator refuses a custom piece with no gap.
+6. **D245.6: layman first.** Chat and the plan card come first. Code stays hidden unless the member asks. Each change has a preview, tests that run by themselves, a version and one-step undo. The code right (J7) and the `studio:publish` approval of each version with code (§19.10 rules 5 and 7) still bind.
+7. **D245.7: where code runs.** A screen runs in the viewer's browser. A module runs in the sandbox, never on the box (D127.2, D85). It ships dark. The sandbox switch-ons (SBX-G10, G11, G13, the BH-3 waiver, SBX-9), `MAF_CODING_SCOPE` on production and the Copilot removal (WS43-G7) stay the owner's.
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each row of Group CE in `ai_studio.md` §14 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D245 entries exist. **Re-check this number at merge.** On 2026-12-01 at 16:30 UTC, main held D244, and no open pull request added a decision.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
