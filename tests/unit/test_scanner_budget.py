@@ -70,8 +70,21 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_auto_revert.py": "task 3074, dated 2026-11-19, 61 s",
     "tests/unit/test_merge_bot.py": "task 3074, dated 2026-11-19, 36 s",
     # Over the budget in the refresh of 2026-11-26 (CIV-33b).
-    "tests/unit/test_credential_tenant_threading.py": "task 4037, dated 2026-11-26, 33 s",
     "tests/unit/test_service_identity_and_webhook_auth.py": "task 4037, dated 2026-11-26, 39 s",
+    # Over the budget in the refresh of 2026-12-01 (CIV-4e-1).
+    "tests/unit/test_aroh_sql_test_script.py": "task 4495, new in the refresh of 2026-12-01, 61 s",
+    "tests/unit/test_background_ai_member.py": "task 4495, new in the refresh of 2026-12-01, 45 s",
+    "tests/unit/test_crm_upsert_from_source_fence.py": "task 4495, new in the refresh of 2026-12-01, 59 s",
+    "tests/unit/test_fold_keeps_frames_whole.py": "task 4495, new in the refresh of 2026-12-01, 34 s",
+    "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 51 s",
+    "tests/unit/test_narrowing_one_seam.py": "task 4495, new in the refresh of 2026-12-01, 32 s",
+    "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 85 s",
+    "tests/unit/test_person_asks_r8.py": "task 4495, new in the refresh of 2026-12-01, 44 s",
+    "tests/unit/test_probe_present_tests.py": "task 4495, new in the refresh of 2026-12-01, 36 s",
+    "tests/unit/test_projects_nudge_attach_r8.py": "task 4495, new in the refresh of 2026-12-01, 40 s",
+    "tests/unit/test_run_member_address.py": "task 4495, new in the refresh of 2026-12-01, 30 s",
+    "tests/unit/test_task_refs_text_links.py": "task 4495, new in the refresh of 2026-12-01, 38 s",
+    "tests/unit/test_tenant_redis.py": "task 4495, new in the refresh of 2026-12-01, 34 s",
 }
 
 
