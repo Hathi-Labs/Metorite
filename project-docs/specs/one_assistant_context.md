@@ -3374,9 +3374,9 @@ Then the owner wrote: "go ahead, start building in your suggested order".
 - **D99 item 2,** "Specialists are tools". For CRM, Email and Projects, the one assistant holds the tools, and no specialist tool exists.
 - **D117 item 7.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each such caller, or keeps it with a reason.
 - **D117 item 8 and OA-10 (§4.3.4).** OA-8e never passed in full. Run 5 met the stop rules for Projects. The CRM set last ran in run 2, which was NOT MET. The owner said to go ahead. This section proposes the eval rule of §10.6 in place of that gate, and question RSA-Q4 asks the owner to confirm it.
-- **D99 item 3.** An old chat with a specialist still opens on that specialist. RSA-4 changes that, so question RSA-Q2 asks the owner.
+- **D99 item 3.** An old chat with a specialist still opens on that specialist. RSA-4 changes that: the next turn runs on the one assistant, with the pack of its app pinned (RSA-Q2, decided 2026-11-30).
 
-`work_plan.md` §3 holds the decision record for RSA, **D242**. It amends D99 items 2 and 3 and D117 items 7 and 8. It lists RSA-Q1 to RSA-Q5 as OPEN. The first merge wins a D number, so the builder checks the number again at merge.
+`work_plan.md` §3 holds the decision record for RSA, **D242**. It amends D99 items 2 and 3 and D117 items 7 and 8. It records the owner's answers to RSA-Q1 to RSA-Q5 (2026-11-30). The first merge wins a D number, so the builder checks the number again at merge.
 
 ### 10.2 Production facts (24 to 30 November)
 
@@ -3424,13 +3424,13 @@ A batch run with no org and no `source` in its payload logs `run_missing_org` wi
 | D | `call_agent_background` | `acb_skills/agent_tools.py:921`, run at `:961` | Any | The same rule as row C. The function asks `pack_only_refusal` today (`:944`), and RSA-2 adds the retired-owner refusal beside it, for a run with a record. A run with no record keeps the hand-off until RSA-3 |
 | E | The member's own WhatsApp turn | `gateway/routes/whatsapp_channel/bot_run.py:134` runs `orchestrator`. G2 gives it read tools only (`orchestrator/executor.py:6362-6440`, `:2390-2396`) | Projects and Email | Give the G2 record the write tools of `ALLOWED_ACTS` and `EMAIL_ACTS` (`acb_skills/whatsapp_acts.py:64-68`, `:564`). Else keep the specialist, because WhatsApp shows no card (D115) |
 | F | The Email rail and the Projects rail | `cp/app/email/components/EmailAssistantChat.tsx:48`, `cp/app/projects/components/AssistantRail.tsx:58-59` and `:387`, `cp/lib/projectsAgent.ts:13` | Email and Projects | A new rail chat goes to the one assistant, with the pack of its app pinned (OA-10 item 3) |
-| G | An old chat with a specialist | `/agent/run/stream` (`gateway/routes/agent.py:3216`), `cp/app/chat/page.tsx:669-721` and `:1307-1326` | All three | Wait for the answer to RSA-Q2 |
+| G | An old chat with a specialist | `/agent/run/stream` (`gateway/routes/agent.py:3216`), `cp/app/chat/page.tsx:669-721` and `:1307-1326` | All three | RSA-Q2 is decided: the next turn runs on the one assistant, with the pack of its app pinned. RSA-4 builds it |
 | H | `/agent/run` and `/agent/run/async` | `gateway/routes/agent.py:5456` and `:5525` | Any | Refuse the three names, behind the flag |
 | I | The Projects assignment dispatch | `gateway/routes/projects/agent_dispatch.py:478-525`, flag `PROJECTS_AGENT_DISPATCH` (`:118`, default off) | Any `agent:<name>` assignee | Refuse the three names as assignees, or move the run to the orchestrator with the Projects packs |
-| J | The agent step of a workflow | `gateway/routes/workflows/service.py:319-345`, `gateway/routes/workflows/engine/handlers.py:185`, payload `source=workflow` | Any | Keep it until WFC-5. D223 keeps old graphs, and no production graph names an agent |
+| J | The agent step of a workflow | `gateway/routes/workflows/service.py:319-345`, `gateway/routes/workflows/engine/handlers.py:185`, payload `source=workflow` | Any | Removed by WFC-5 (task 4591, owner 2026-11-30): validate, publish and the run refuse a retired name. Production held no such step on 2026-11-30 |
 | K | A covered org (H-236) | `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025-4042`) builds an empty Projects pack | Projects | Keep the specialist, because the sandbox pins its tool list (`tests/unit/test_delegation_no_egress.py:882`) |
 
-**A kept row blocks RSA-4.** RSA-4 refuses each run of a retired owner. So a row that keeps a specialist blocks RSA-4 for that owner. The keep ends only with an owner decision: RSA-Q3 for row E, WFC-5 for row J and RSA-Q5 for row K.
+**A kept row blocks RSA-4.** RSA-4 refuses each run of a retired owner, so a row that keeps a specialist blocks RSA-4 for that owner. The owner decided each keep on 2026-11-30. RSA-3 gives WhatsApp the pack writes that park today, and that ends row E (RSA-Q3). WFC-5 (task 4591) ends row J. Row K stays until the owner decides the sandbox scope (RSA-Q5).
 
 **No other caller.** A signed webhook runs only a dynamic agent, because the static route table is empty (`gateway/routes/agent.py:1700`, `:6762-6775`). The headless turn runs `worker` (`gateway/jobs/headless_turn.py:494`). No scheduler in the code starts one of the three by name. OA-8a named a CRM app rail and registry quick actions. A search of `cp/app/crm` found no run of `crm-assistant`, and `cp/components/AgentChat.tsx:244-265` holds only the prompts of an empty chat.
 
@@ -3587,7 +3587,9 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 - **The flip.** The flip is OWNER-GATE. Nobody flips it in RSA-1, RSA-2 or RSA-3. Before a flip for an org, four things hold. RSA-2a landed, and the owner added its two packs to `TOOL_PACKS`. The org is not covered. The eval of §10.6 holds. Each row of §10.4 that the org uses is done.
 - **The end.** RSA-4 removes the flag after the 7 days at `*`.
 
-### 10.9 Questions for the owner
+### 10.9 Questions for the owner (DECIDED, 2026-11-30)
+
+**The owner accepted all five recommendations below on 2026-11-30** (task 4549, answer 6fcaf171, and again in chat). D242 in `work_plan.md` §3 records the answers.
 
 - **RSA-Q1.** Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? Recommendation: not in RSA. `app-builder` is a heavy job on its own runtime (§4.3.1). The other two can follow in a later epic.
 - **RSA-Q2.** What does an old chat with a retired specialist do? Recommendation: its next turn runs on the one assistant, with the pack of its app pinned, as OA-10 item 3 does for a rail. The session keeps its `agent_name`, so no data changes (R6).
