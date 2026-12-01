@@ -541,6 +541,41 @@ html[data-look="glass"].light {
   }
 }
 
+/* BRAND-LAYER-START ── The accent of a brand that is not the default ──────
+   AROH-3d (task 4568). `layout.tsx` renders `data-brand` on <html> only for
+   a brand that is not Metorite (`brandAttributes()` in lib/brand.ts). A
+   Metorite page has no such attribute, so these blocks never match it.
+
+   A brand changes the accent and nothing else: no surface, no gradient and
+   no font. These blocks set the same five tokens that a member's accent sets
+   (ACCENT_PROPERTIES and ACCENT_INK_PROPERTIES in lib/theme/storage.ts). A
+   member's or an organization's accent is an inline style on <html>, so it
+   still wins over these blocks.
+
+   Specificity: `html[data-look="glass"][data-brand="aroh"]` (0,2,1) ties the
+   glass light block and comes after it. The light block below (0,3,1) wins
+   in light mode.
+
+   ⚠️ The values are ESTIMATES from the brand board. The designer sends the
+   real hex later. Change them here, and nowhere else. A brand colour may
+   appear only between the two markers. Fence: lib/brandLayer.test.ts. */
+html[data-look="glass"][data-brand="aroh"] {
+  /* Ink by accentInk(): this green is light, so the ink is black. */
+  --primary: #5cc85e;
+  --primary-foreground: #000000;
+  --ring: #5cc85e;
+  --sidebar-primary: #5cc85e;
+  --sidebar-primary-foreground: #000000;
+}
+html[data-look="glass"][data-brand="aroh"].light {
+  --primary: #24451e;
+  --primary-foreground: #ffffff;
+  --ring: #24451e;
+  --sidebar-primary: #24451e;
+  --sidebar-primary-foreground: #ffffff;
+}
+/* BRAND-LAYER-END */
+
 /* The variant: `glass:<class>` applies only under the attribute. Under
    classic it matches nothing. `:where` adds no specificity, so a glass class
    and the classic class it replaces compete by order, and Tailwind emits a

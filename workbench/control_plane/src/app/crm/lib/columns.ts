@@ -59,7 +59,7 @@ export const COLUMNS: Record<EntitySlug, CrmColumn[]> = {
       label: "Closing",
       sort: "expected_close_date",
     },
-    { key: "owner_email", label: "Owner" },
+    { key: "owner_email", label: "Owner", sort: "owner_email" },
     { key: "last_activity_at", label: "Last touched", sort: "last_activity_at" },
   ],
   leads: [

@@ -72,7 +72,19 @@ KIM = "kim@hrd10d2.test"
 SEED_TEXT = "Hello Ravi. The quote is attached."
 SEED_SUBJECT = "Quote"
 #: A time in the future and inside the year that the route takes.
-WHEN = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0).isoformat()
+#: A fixture pins it when the test starts, never at import: CI runs a
+#: file up to 30 minutes after import (the clock-flake fence, #951). The
+#: route reads the real clock and has no _now() seam, so a fixed instant
+#: cannot work.
+WHEN: str
+
+
+@pytest.fixture(autouse=True)
+def _pin_now() -> None:
+    global WHEN
+    WHEN = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0).isoformat()
+
+
 _SEND_HEAD = at.card_outcome_text(
     at.CARD_CHANGED_SINCE, f"Nothing was sent. The draft «{SEED_SUBJECT}» stays in Drafts.")
 _SCHEDULE_HEAD = at.card_outcome_text(

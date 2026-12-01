@@ -143,6 +143,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/studio/packages/{package_id}"),
     # WS-PKG PKG-8b, the org and group install.
     ("POST", "/studio/packages/{package_id}/install"),
+    # WS-STU J6b-1, what the install asks the installer to agree to.
+    ("GET", "/studio/packages/{package_id}/install/consent"),
     # WS-PKG PKG-8e, the org and group uninstall.
     ("DELETE", "/studio/packages/{package_id}/install"),
     # WS-STU B6a, the member of a run with no viewer.

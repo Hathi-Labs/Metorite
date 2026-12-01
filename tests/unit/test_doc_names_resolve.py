@@ -52,7 +52,6 @@ EXAMPLE_NAMES: frozenset[str] = frozenset(
         "knowledge_shared.md",
         "crm_complete.md",
         "crm_connectors.md",
-        "operations_apps.md",
         "AGENTS.override.md",
         # A file inside the downloaded agent kit zip (KIT-4), not a file of this repo.
         "METORITE_KIT.md",
