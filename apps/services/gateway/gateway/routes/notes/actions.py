@@ -44,19 +44,59 @@ class ApproveResponse(BaseModel):
     resulting_task_id: str | None = None
 
 
-#: The marker and the text of a HELD email item (task 4829). A regenerate
-#: writes it into ``dispatch_error`` of a new email item when an email of
-#: the meeting acted already, to the same or an unknown recipient. The claim
-#: never takes a held row, and approve refuses it. So no path acts on it.
-#: The text holds no brand name on purpose: it is the marker too, so a
-#: change of the brand must not change it.
+#: The text that a member reads on a HELD email item (task 4829). A
+#: regenerate holds a new email item when an email of the meeting acted
+#: already, to the same address, to an unknown address, or with no address
+#: that Metorite can prove. The claim never takes a held row, and approve
+#: refuses it. So no path acts on it.
 DUPLICATE_ITEM = branded(
+    "This meeting already has a sent or drafted email to this person, or an "
+    "email that Metorite cannot match to an address. So no click sends this "
+    "item. Look in the Sent and Drafts folders of your mailbox. If this "
+    "email is new, send it from your mailbox. Then close this item with the "
+    "reject (X) button."
+)
+
+#: The machine marker of a held row (review round 2 of task 4829). The
+#: regenerate writes ``HELD_TOKEN + DUPLICATE_ITEM`` into ``dispatch_error``.
+#: Each gate tests the token, never the text, so a change of the text or of
+#: the brand never frees a held row. Do not change this string: rows in the
+#: database carry it. It holds no ``%`` and no ``_``, so it is safe in LIKE.
+#: Fence: ``tests/unit/test_notes_dispatch.py``.
+HELD_TOKEN = "[held:duplicate] "
+
+#: What the regenerate writes into ``dispatch_error`` of a held row.
+HELD_MARKER = HELD_TOKEN + DUPLICATE_ITEM
+
+#: The exact text that the first build of the hold (5aa5937dd) wrote, with no
+#: token. A row that carries it is held too. Do not change it.
+_HELD_LEGACY_TEXT = (
     "This meeting already has a sent or drafted email to this person, or "
     "the address is not an attendee of the meeting. So no click sends this "
     "item. Look in the Sent and Drafts folders of your mailbox. If this "
     "email is new, send it from your mailbox. Then close this item with the "
     "reject (X) button."
 )
+
+#: The SQL test of a held row. Bind ``HELD_PARAMS`` with it.
+HELD_SQL = (
+    "(dispatch_error IS NOT NULL AND (dispatch_error LIKE :held_like "
+    "OR dispatch_error = :held_old))"
+)
+HELD_PARAMS = {"held_like": HELD_TOKEN + "%", "held_old": _HELD_LEGACY_TEXT}
+
+
+def is_held(error: str | None) -> bool:
+    """True when ``dispatch_error`` marks a held row (task 4829)."""
+    return bool(error) and (
+        str(error).startswith(HELD_TOKEN) or error == _HELD_LEGACY_TEXT
+    )
+
+
+def shown_error(error: str | None) -> str | None:
+    """``dispatch_error`` as the member reads it: a held row shows
+    ``DUPLICATE_ITEM``, with no token."""
+    return DUPLICATE_ITEM if is_held(error) else error
 
 
 #: The prefix of a dispatch claim in ``action_item.dispatch_ref`` (task 4778).
@@ -187,7 +227,7 @@ async def approve_action(
             raise HTTPException(status_code=409, detail=CLAIM_BUSY)
         # Task 4829: a HELD repeat (the marker that a regenerate wrote) acts
         # on nothing. The chat tool ``notes_approve_action`` calls this route.
-        if action.dispatch_error == DUPLICATE_ITEM:
+        if is_held(action.dispatch_error):
             raise HTTPException(status_code=409, detail=DUPLICATE_ITEM)
         task_id = await _create_task_from_action(db, user.email or "anonymous", action)
         # `dispatch_ref`, never `resulting_task_id`: that column's foreign key
@@ -201,10 +241,10 @@ async def approve_action(
                     "UPDATE action_item SET status='created', dispatch_ref=:tid, "
                     "dispatched_at=now(), dispatch_error=NULL WHERE id=:id "
                     "AND (dispatch_ref IS NULL OR dispatch_ref = :tid) "
-                    "AND dispatch_error IS DISTINCT FROM :held "
+                    f"AND NOT {HELD_SQL} "
                     "RETURNING id"
                 ),
-                {"tid": task_id, "id": action_id, "held": DUPLICATE_ITEM},
+                {"tid": task_id, "id": action_id, **HELD_PARAMS},
             )
         ).fetchone()
         if marked is None:
@@ -305,11 +345,11 @@ async def approve_all(
                     notes_dispatch._ACTION_COLS
                     + "WHERE meeting_id=:mid AND status='draft' "
                     "AND resulting_task_id IS NULL AND dispatch_ref IS NULL "
-                    "AND dispatch_error IS DISTINCT FROM :held "
+                    f"AND NOT {HELD_SQL} "
                     "AND confidence >= :min"
                 ),
                 {"mid": meeting_id, "min": body.min_confidence,
-                 "held": DUPLICATE_ITEM},
+                 **HELD_PARAMS},
             )
         ).fetchall()
     created: list[str] = []

@@ -44,14 +44,18 @@ refused claim is in.
 
 **A regenerate holds a repeat email** (task 4829). A regenerate extracts the
 items again, so one email commitment can come back as a new row, in other
-words. When an email row of the meeting acted, ``generate_notes`` inserts a
-new email item to the same recipient, or to a recipient that
-``check_recipient`` does not know, as a HELD draft: ``dispatch_error`` is
-``DUPLICATE_ITEM``. The rule reads no text and no segment id (``hold_email``).
-``_claim`` never takes a held row, and approve refuses it, so no click,
-approve-all, background run or chat tool acts on it. The member sees it,
-checks the Sent folder, and closes it with reject. Task and document items
-are not held: a second task or a draft document reaches no person.
+words. The claim of an email item stores ``payload.acted_to``, the address
+of the act, before any send. When an email row of the meeting acted,
+``generate_notes`` inserts a new email item as a HELD draft in three cases:
+its address is a stored ``acted_to``, ``check_recipient`` does not know its
+recipient, or an act has no provable address (fail closed). A held row
+carries ``actions.HELD_MARKER``, a stable token and then the text. Each
+gate tests the token, never the text. The rule reads no text and no
+segment id (``hold_email``). ``_claim`` never takes a held row, and approve
+refuses it, so no click, approve-all, background run or chat tool acts on
+it. The member sees it, checks the Sent folder, and closes it with reject.
+Task and document items are not held: a second task or a draft document
+reaches no person.
 
 ``triggered_by`` is not decoration. ``auto_dispatch`` is reached from notes
 generation, notes generation is reached from ``POST /meetings/{id}/summarize``
@@ -83,10 +87,13 @@ from gateway.routes.notes.actions import (
     CLAIM_BUSY,
     CLAIM_PREFIX,
     DUPLICATE_ITEM,
+    HELD_PARAMS,
+    HELD_SQL,
     ApproveResponse,
     _create_task_from_action,
     _load_action,
     is_claim,
+    is_held,
 )
 from gateway.routes.notes.actions import (
     CLAIM_STALE_SECONDS as _CLAIM_STALE_SECONDS,
@@ -329,36 +336,67 @@ _ACTED_EMAIL_SQL = (
 )
 
 
+#: The payload key that the claim writes on an email row (task 4829, review
+#: round 2): the address that the act goes to, as ``check_recipient`` gave
+#: it at the claim, before any send. An empty text means that the act had
+#: no address. It is written once per claim, so a sent, a drafted, a
+#: claimed and an UNSURE row all carry it.
+ACTED_TO = "acted_to"
+
+
+@dataclass(frozen=True)
+class ActedEmails:
+    """The email acts of one meeting, for the hold rule (task 4829)."""
+
+    #: The address keys (ASCII fold) that an acted email went to.
+    keys: frozenset[str]
+    #: True when one act has no address that can be proved. Every later
+    #: email item of the meeting is then held (fail closed).
+    unknown: bool
+
+
 async def acted_email_recipients(
     db, meeting_id: str, attendees: list, owner_email: str | None,
-) -> set[str] | None:
-    """The address keys that an acted email row of the meeting went to
-    (task 4829). None when no email row of the meeting acted. An acted row
-    with no address adds no key."""
+) -> ActedEmails | None:
+    """The email acts of the meeting (task 4829). None when no email row of
+    the meeting acted.
+
+    Each acted row gives the address that its claim stored (``acted_to``).
+    A row from before review round 2 has none. Its hint resolves against the
+    attendees of today, and when that fails, the act counts as ``unknown``.
+    """
     rows = (
         await db.execute(text(_ACTED_EMAIL_SQL), {"mid": meeting_id})
     ).fetchall()
     if not rows:
         return None
     keys: set[str] = set()
+    unknown = False
     for r in rows:
-        check = check_recipient(
-            _payload_dict(r).get("email_to"), attendees, owner_email)
-        if check.address:
-            keys.add(_address_key(check.address))
-    return keys
+        payload = _payload_dict(r)
+        if ACTED_TO in payload:
+            address = str(payload.get(ACTED_TO) or "").strip()
+        else:
+            address = check_recipient(
+                payload.get("email_to"), attendees, owner_email).address or ""
+        if address:
+            keys.add(_address_key(address))
+        else:
+            unknown = True
+    return ActedEmails(frozenset(keys), unknown)
 
 
 def hold_email(
     email_to: str | None, attendees: list | None, owner_email: str | None,
-    acted: set[str] | None,
+    acted: ActedEmails | None,
 ) -> bool:
     """True when a regenerate must insert a new email item HELD (task 4829).
 
     ``acted`` is the answer of ``acted_email_recipients``. With no acted
-    email row, nothing is held. Else the item is held when its recipient is
-    a recipient of an acted row, or when ``check_recipient`` does not know
-    it (no address, or an address that is not an attendee or the owner).
+    email row, nothing is held. When an act has no provable address, every
+    email item is held. Else the item is held when its recipient is an
+    address of an act, or when ``check_recipient`` does not know it (no
+    address, or an address that is not an attendee or the owner).
     The rule reads no text and no segment id. A model can word one
     commitment in many ways, in any language, and a re-transcribe gives new
     segment ids. So a changed item to the same person is held too. It is
@@ -366,10 +404,26 @@ def hold_email(
     """
     if acted is None:
         return False
+    if acted.unknown:
+        return True
     check = check_recipient(email_to, attendees, owner_email)
     if not check.sendable or not check.address:
         return True
-    return _address_key(check.address) in acted
+    return _address_key(check.address) in acted.keys
+
+
+def acted_to(action, meeting, owner_email: str | None) -> str | None:
+    """The address that a dispatch of ``action`` goes to, for the claim to
+    store (task 4829). None for a task or a document. An empty text for an
+    email with no address. ``_dispatch_email`` makes the same
+    ``check_recipient`` call, with the same meeting row and owner."""
+    if (getattr(action, "kind", None) or "task") != "email":
+        return None
+    check = check_recipient(
+        _payload_dict(action).get("email_to"), _attendees_list(meeting),
+        owner_email,
+    )
+    return check.address or ""
 
 
 # ── Email dispatch ──────────────────────────────────────────────────────────
@@ -664,13 +718,16 @@ async def _dispatch_document(
 #: queue on its lock, and the second one sees the claim of the first and
 #: matches no row. A stale claim of a task or a document item is taken again
 #: (see ``CLAIM_STALE_SECONDS``). A claim of an email item never is.
-#: Task 4829: a HELD row (``dispatch_error`` is ``DUPLICATE_ITEM``) is never
-#: taken, so the claim cannot clear the marker.
+#: Task 4829: a HELD row (``actions.HELD_SQL``) is never taken, so the claim
+#: cannot clear the marker. On an email row the claim also stores
+#: ``payload.acted_to``, the address of the act, before any send.
 _CLAIM_SQL = (
     "UPDATE action_item SET dispatch_ref = :claim, dispatched_at = now(), "
-    "dispatch_error = NULL "
+    "dispatch_error = NULL, payload = CASE WHEN CAST(:to AS text) IS NULL "
+    "THEN payload ELSE jsonb_set(COALESCE(payload, '{}'::jsonb), "
+    "'{acted_to}', to_jsonb(CAST(:to AS text))) END "
     "WHERE id = :id AND status = 'draft' AND resulting_task_id IS NULL "
-    "AND dispatch_error IS DISTINCT FROM :held "
+    f"AND NOT {HELD_SQL} "
     "AND (dispatch_ref IS NULL OR (kind <> 'email' "
     "AND dispatch_ref LIKE :claim_like "
     "AND dispatched_at < now() - CAST(:stale AS integer) * interval '1 second')) "
@@ -678,19 +735,22 @@ _CLAIM_SQL = (
 )
 
 
-async def _claim(action_id: str, *, bound: bool = False) -> str | None:
+async def _claim(
+    action_id: str, *, bound: bool = False, to: str | None = None,
+) -> str | None:
     """Claim one action item before any outside act (task 4778).
 
     Returns the claim marker, or None when another dispatch holds the item
     or the item is no longer a draft. The claim commits in a session of its
     own, before the model call and before the send, so a second tab sees it.
+    ``to`` is the address of an email act (``acted_to``), or None.
     """
     claim = f"{CLAIM_PREFIX}{uuid.uuid4()}"
     async with _dispatch_session(bound) as db:
         row = (
             await db.execute(
                 text(_CLAIM_SQL),
-                {"claim": claim, "id": action_id, "held": DUPLICATE_ITEM,
+                {"claim": claim, "id": action_id, "to": to, **HELD_PARAMS,
                  "claim_like": f"{CLAIM_PREFIX}%",
                  "stale": CLAIM_STALE_SECONDS},
             )
@@ -721,7 +781,7 @@ async def _claim_refusal(action_id: str, *, bound: bool = False) -> str:
         ).fetchone()
         if row is None:
             msg = "This item is gone. Refresh the page."
-        elif row.status == "draft" and row.dispatch_error == DUPLICATE_ITEM:
+        elif row.status == "draft" and is_held(row.dispatch_error):
             msg = DUPLICATE_ITEM  # Task 4829: a held repeat.
         elif row.status != "draft" or not is_claim(row.dispatch_ref):
             msg = CLAIM_DONE
@@ -883,7 +943,8 @@ async def _dispatch(
     # approve-all and auto_dispatch all pass here, so only one acts.
     action_id = str(action.id)
     try:
-        claim = await _claim(action_id, bound=bound)
+        claim = await _claim(action_id, bound=bound,
+                             to=acted_to(action, meeting, owner))
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:300]}"
         _log.warning("notes.dispatch_claim_failed", action_id=action_id,
@@ -1030,11 +1091,11 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
                     _ACTION_COLS
                     + "WHERE meeting_id=:mid AND status='draft' "
                     "AND dispatch_ref IS NULL AND resulting_task_id IS NULL "
-                    "AND dispatch_error IS DISTINCT FROM :held "
+                    f"AND NOT {HELD_SQL} "
                     "AND confidence >= :min ORDER BY created_at"
                 ),
                 {"mid": meeting_id, "min": MIN_AUTO_CONFIDENCE,
-                 "held": DUPLICATE_ITEM},
+                 **HELD_PARAMS},
             )
         ).fetchall()
 

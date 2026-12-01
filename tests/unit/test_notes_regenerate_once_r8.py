@@ -273,7 +273,14 @@ def _rows(rig: Any) -> list[Any]:
             "ORDER BY created_at, description"), {"m": rig.meeting}))
 
 
+#: The text that a member reads on a held row.
 _HELD = getattr(actions, "DUPLICATE_ITEM", "<DUPLICATE_ITEM is not built>")
+
+
+def _is_held(err: str | None) -> bool:
+    """The stored marker of a held row (the token since review round 2)."""
+    test = getattr(actions, "is_held", None)
+    return test(err) if test else err == _HELD
 
 
 def _drafts(rig: Any) -> list[Any]:
@@ -284,13 +291,13 @@ def _drafts(rig: Any) -> list[Any]:
 
 def _open_drafts(rig: Any) -> list[Any]:
     """The drafts that a click can act on: not held."""
-    return [r for r in _drafts(rig) if r.dispatch_error != _HELD]
+    return [r for r in _drafts(rig) if not _is_held(r.dispatch_error)]
 
 
 def _held(rig: Any) -> list[str]:
     """The descriptions of the held drafts."""
     return sorted(r.description for r in _drafts(rig)
-                  if r.dispatch_error == _HELD)
+                  if _is_held(r.dispatch_error))
 
 
 def _only(rig: Any, description: str) -> str:
@@ -304,7 +311,7 @@ async def _every_path(rig: Any) -> None:
     each held draft, and the background run."""
     from fastapi import HTTPException
 
-    held = [r.id for r in _drafts(rig) if r.dispatch_error == _HELD]
+    held = [r.id for r in _drafts(rig) if _is_held(r.dispatch_error)]
     async with _member(rig):
         for row in _drafts(rig):
             await dispatch.dispatch_action(row.id, user=_user(rig))
@@ -617,6 +624,131 @@ async def test_g10_each_path_refuses_a_held_row_and_reject_closes_it(rig) -> Non
     async with _member(rig):
         out = await actions.reject_action(aid, user=_user(rig))
     assert out.status == "rejected"
+
+
+# ── Review round 2: the address of an act is stored at the claim ─────────────
+
+
+def _payload(rig: Any, aid: str) -> dict:
+    with rig.p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT payload FROM action_item WHERE id = CAST(:a AS uuid)"),
+            {"a": aid}).scalar_one()
+
+
+def _attendees(rig: Any, people: list[dict[str, str]]) -> None:
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE meeting SET attendees = CAST(:a AS jsonb) "
+            "WHERE id = CAST(:m AS uuid)"),
+            {"a": json.dumps(people), "m": rig.meeting})
+
+
+async def test_v13_an_attendee_edit_after_a_send_still_holds(rig) -> None:
+    """F1: the member adds "Dev Shah" after the send, so the old hint "Dev"
+    no longer resolves. The address of the act must still hold the next
+    email to Dev."""
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    _attendees(rig, [{"name": "Dev", "email": ATTENDEE},
+                     {"name": "Dev Shah", "email": "devshah@acme-4829.test"},
+                     {"name": "Priya", "email": PRIYA}])
+    await _regenerate(rig, [REWORDED])
+    held = _held(rig)
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1, (
+        "an attendee edit let a second mail go to the same person")
+    assert held == [REWORDED["description"]]
+
+
+async def test_v14_an_act_with_no_address_holds_every_later_email(rig) -> None:
+    """F2: an acted draft to "the team" has no provable address, so each
+    later email item of the meeting is held (fail closed)."""
+    team = _item("Send the team the price list", to="the team")
+    assert (await _send_first(rig, [team])).startswith("draft:")
+    await _regenerate(rig, [team, EMAIL, TO_PRIYA])
+    held = _held(rig)
+    await _every_path(rig)
+    assert rig.box.sent == [], "an email went after an act with no address"
+    assert len(rig.box.drafts) == 1
+    assert held == sorted([team["description"], EMAIL["description"],
+                           TO_PRIYA["description"]])
+
+
+def _legacy_sent(rig: Any, to: str) -> None:
+    """An email row that a dispatch before this fix sent: no ``acted_to``."""
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO action_item (meeting_id, organization_id, description, "
+            "confidence, status, kind, payload, dispatch_ref, dispatched_at) "
+            "VALUES (CAST(:m AS uuid), CAST(:o AS uuid), 'Old send', 0.95, "
+            "'created', 'email', CAST(:p AS jsonb), 'sent:legacy', now())"),
+            {"m": rig.meeting, "o": rig.p.org_b,
+             "p": json.dumps({"email_to": to})})
+
+
+async def test_legacy_act_resolves_by_todays_attendees(rig) -> None:
+    _legacy_sent(rig, "Dev")
+    await _regenerate(rig, [EMAIL, TO_PRIYA])
+    assert _held(rig) == [EMAIL["description"]]
+    await _every_path(rig)
+    assert [s["to"] for s in rig.box.sent] == [[PRIYA]]
+
+
+async def test_legacy_act_that_no_longer_resolves_fails_closed(rig) -> None:
+    _legacy_sent(rig, "Dev")
+    _attendees(rig, [{"name": "Dev", "email": ATTENDEE},
+                     {"name": "Dev Shah", "email": "devshah@acme-4829.test"},
+                     {"name": "Priya", "email": PRIYA}])
+    await _regenerate(rig, [REWORDED, TO_PRIYA])
+    held = _held(rig)
+    await _every_path(rig)
+    assert rig.box.sent == [], "a legacy act with no address let a mail go"
+    assert held == sorted([REWORDED["description"], TO_PRIYA["description"]])
+
+
+async def test_a_row_held_with_the_old_text_stays_held(rig) -> None:
+    """F4: a row that 5aa5937dd held carries the old display text only."""
+    old = getattr(actions, "_HELD_LEGACY_TEXT", _HELD)
+    aid = str(uuid.uuid4())
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO action_item (id, meeting_id, organization_id, "
+            "description, confidence, status, kind, payload, dispatch_error) "
+            "VALUES (CAST(:a AS uuid), CAST(:m AS uuid), CAST(:o AS uuid), :d, "
+            "0.95, 'draft', 'email', CAST(:p AS jsonb), :e)"),
+            {"a": aid, "m": rig.meeting, "o": rig.p.org_b,
+             "d": EMAIL["description"], "e": old,
+             "p": json.dumps({"email_to": "Dev"})})
+    await _every_path(rig)
+    assert rig.box.sent == [] and rig.box.drafts == []
+    assert _held(rig) == [EMAIL["description"]]
+
+
+async def test_the_claim_stores_the_address_before_the_send(rig) -> None:
+    """F1: the claim writes ``acted_to``. A send that raises (UNSURE) still
+    leaves it, so the act holds the next email to that address."""
+    await _regenerate(rig, [EMAIL])
+    aid = _only(rig, EMAIL["description"])
+    seen: list[Any] = []
+    real = rig.box.send_message
+
+    async def _peek(**kw: Any) -> str:
+        seen.append(_payload(rig, aid).get("acted_to"))
+        return await real(**kw)
+
+    rig.box.send_message = _peek
+    rig.box.fail_sends = 1
+    async with _member(rig):
+        res = await dispatch.dispatch_action(aid, user=_user(rig))
+    assert res.dispatch_error == dispatch.UNSURE_EMAIL
+    assert seen == [ATTENDEE], "the address was not stored before the send"
+    assert _payload(rig, aid).get("acted_to") == ATTENDEE
+    _attendees(rig, [{"name": "Dev", "email": ATTENDEE},
+                     {"name": "Dev Shah", "email": "devshah@acme-4829.test"}])
+    await _regenerate(rig, [EMAIL, REWORDED])
+    await _every_path(rig)
+    assert rig.box.calls == 1
+    assert _held(rig) == sorted([EMAIL["description"], REWORDED["description"]])
 
 
 def test_this_suite_is_in_the_r8_must_run_list() -> None:

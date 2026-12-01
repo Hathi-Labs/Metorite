@@ -17,7 +17,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.actions import DUPLICATE_ITEM, task_ref
+from gateway.routes.notes.actions import HELD_MARKER, is_held, shown_error, task_ref
 from gateway.routes.notes.core import _log, _tenant_session, load_owned_meeting, router
 from gateway.routes.notes.live import job_meeting_org
 from gateway.routes.notes.templates import (
@@ -253,12 +253,13 @@ async def _replace_action_items(
         {"id": meeting_id},
     )
     # Task 4829: when an email of this meeting acted already (sent,
-    # drafted, claimed or UNSURE), a new email item to the same recipient,
-    # or to a recipient that `check_recipient` does not know, is inserted
-    # HELD: `dispatch_error` is DUPLICATE_ITEM, and no path acts on it. The
-    # rule reads no text and no segment id (`dispatch.hold_email`). Task
-    # and document items are never held: a second task or a draft
-    # document reaches no person.
+    # drafted, claimed or UNSURE), a new email item is inserted HELD in
+    # three cases: its address is the stored address of an act, its
+    # recipient is not known, or an act has no provable address. The row
+    # carries `actions.HELD_MARKER`, and no path acts on it. The rule reads
+    # no text and no segment id (`dispatch.hold_email`). Task and document
+    # items are never held: a second task or a draft document reaches no
+    # person.
     from gateway.routes.notes import dispatch as notes_dispatch
 
     m = (
@@ -320,7 +321,7 @@ async def _replace_action_items(
                         if a.get("due_hint") else None),
                 "kind": kind,
                 "payload": json.dumps(payload),
-                "held": DUPLICATE_ITEM if held else None,
+                "held": HELD_MARKER if held else None,
             },
         )
     if repeats["held"]:
@@ -537,6 +538,9 @@ class ActionItemModel(BaseModel):
     #: 'artifact:<agent>/<path>' — and why it failed, if it did.
     dispatch_ref: str | None = None
     dispatch_error: str | None = None
+    #: Task 4829: a regenerate held this email item as a possible repeat of
+    #: an email that went. No path acts on it.
+    held: bool = False
 
 
 class NoteDoc(BaseModel):
@@ -671,7 +675,9 @@ async def list_actions(
             kind=(r.kind if r.kind in ("task", "email", "document") else "task"),
             payload=(r.payload if isinstance(r.payload, dict) else {}),
             dispatch_ref=r.dispatch_ref,
-            dispatch_error=r.dispatch_error,
+            # Task 4829: a held row shows its text, not its token.
+            dispatch_error=shown_error(r.dispatch_error),
+            held=is_held(r.dispatch_error),
         )
         for r in rows
     ]
