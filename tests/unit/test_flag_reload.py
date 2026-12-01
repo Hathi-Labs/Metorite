@@ -215,6 +215,7 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
+    "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
@@ -226,6 +227,9 @@ _READERS = {
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
+    "WHATSAPP_FORWARD_GUARD_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
+    ),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
 }
 

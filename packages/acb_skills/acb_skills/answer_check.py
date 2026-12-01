@@ -705,9 +705,18 @@ def member_words(parent: Mapping[str, Any], payload: Mapping[str, Any]) -> str:
     wrote, so it is never a source. Pass the context that the run READ
     before it set its own, because a run derives keys into its context
     early (H-236 ``no_egress``).
+
+    WB-45: a top-level run whose route marked its message as another
+    person's (``handoff.message_is_foreign``, such as a guarded WhatsApp
+    forward) has no words, so its delegated runs inherit none. The mark can
+    only remove words.
     """
     if parent.get("run_id"):
         return str(parent.get(MEMBER_MESSAGE) or "")
+    from acb_skills.handoff import message_is_foreign
+
+    if message_is_foreign(payload):
+        return ""
     words = payload.get("message") or payload.get("user_query") or ""
     return str(words)[:MEMBER_MESSAGE_CHARS]
 

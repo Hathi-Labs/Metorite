@@ -87,6 +87,8 @@ export interface StudioTreeViewProps {
 export function StudioTreeView({ model, rows, door, mover: given }: StudioTreeViewProps) {
   const { labelField, metaFields } = model;
   const truncated = rowsMeta(rows)?.truncated === true;
+  // A tree read answers no names today, so a relation reads "Linked record" (REL-R2).
+  const names = rowsMeta(rows)?.names;
   const nodes = useMemo(
     () => buildTree(rows, TREE_PARENT, (r) => (labelField ? String(r[labelField] ?? "") : "")),
     [rows, labelField],
@@ -215,7 +217,7 @@ export function StudioTreeView({ model, rows, door, mover: given }: StudioTreeVi
                 ) : null}
                 <span className="min-w-0 flex-1 truncate text-sm text-foreground">{row.label}</span>
                 {metaFields.map((f) => {
-                  const text = displayValue(f, node?.data?.[f.key]);
+                  const text = displayValue(f, node?.data?.[f.key], names);
                   return text === "" ? null : (
                     <span key={f.key} title={f.label ?? f.key} className="min-w-0 truncate text-xs text-muted-foreground">{text}</span>
                   );

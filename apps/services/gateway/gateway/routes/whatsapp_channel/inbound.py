@@ -108,14 +108,6 @@ _NO_ACTION_TYPES = frozenset({
 _TAP_MAX = 200
 
 
-def is_forwarded(raw: Any) -> bool:
-    """True when Meta marks the message as forwarded (``context.forwarded`` or
-    ``context.frequently_forwarded``)."""
-    context = (raw or {}).get("context") if isinstance(raw, dict) else None
-    return isinstance(context, dict) and bool(
-        context.get("forwarded") or context.get("frequently_forwarded"))
-
-
 def tap_text(raw: Any) -> str | None:
     """The member's turn for a tap on a reply button or a list row (WAC-10a).
 
@@ -475,7 +467,11 @@ async def _redeem_once(wa_id: str, rest: str) -> Reply:
 def is_forwarded(raw: Any) -> bool:
     """True when Meta marks the message forwarded (``context.forwarded`` or
     ``context.frequently_forwarded``). Another person wrote a forwarded
-    text, so it grounds no profile write (WS-63 PZ-6a fix round 2)."""
+    text, so it grounds no profile write (WS-63 PZ-6a fix round 2).
+
+    The one definition (WB-45, M12). Only the JSON value ``true`` counts, so
+    a malformed value reads as not forwarded. The HMAC check of the route
+    limits the sender of that value to Meta."""
     context = raw.get("context") if isinstance(raw, dict) else None
     if not isinstance(context, dict):
         return False

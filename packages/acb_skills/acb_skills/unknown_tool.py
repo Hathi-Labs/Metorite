@@ -26,8 +26,11 @@ place, so the text stays in the stored history, and a later turn reads it.
 The text is always on, because it only replaces a raw error. The load is
 ``CHAT_TOOL_AUTOLOAD`` (default off). D-HRD-1 (D217) allows it, and it ships
 dark. With it on, the middleware loads the offered pack through
-``LoadSkillTools.process``, the loader's own entry and guards. Three rules
-keep that load honest:
+``LoadSkillTools.process``, the loader's own entry and guards. STL-6
+(``one_assistant_context.md`` §11.5.6) also turns the load on when
+``tool_packs.seamless_on`` is true for the org of the bound ``PackRun``.
+The org comes from that run, never from request input (R5). Fence:
+``tests/unit/test_unknown_name_load.py``. These rules keep the load honest:
 
 * Only a call of this run loads. A raw text in the history of the chat (a
   result that the first request of the run already holds) gets the text only.
@@ -177,6 +180,15 @@ def autoload_enabled() -> bool:
         return bool(getattr(get_settings(), "chat_tool_autoload", False))
     except Exception:
         return False
+
+
+def _seamless(run: Any) -> bool:
+    """STL-6: True when seamless tools are on for the org of the bound
+    :class:`~acb_skills.tool_packs.PackRun` *run*. The org comes from the run
+    that the executor bound, never from request input (R5). No run reads OFF."""
+    from acb_skills import tool_packs as tp
+
+    return run is not None and tp.seamless_on(getattr(run, "org", ""))
 
 
 def is_raw(text: Any) -> str:
@@ -497,7 +509,8 @@ class UnknownToolAnswer(ChatMiddleware):
                 if name not in _live_names(tools):
                     tried, load_answer = self._tried[name]
             elif (not held_back and _result_key(content) not in self._history_keys
-                    and live_list is not None and loader is not None and autoload_enabled()):
+                    and live_list is not None and loader is not None
+                    and (autoload_enabled() or _seamless(run))):
                 self._tried[name] = ("", "")
                 try:
                     loaded, tried, load_answer = await self._autoload(name, offered, live_list)

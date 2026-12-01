@@ -69,6 +69,33 @@ was restored. Each turned its named test red.
   ``test_the_decide_runs_with_no_session_open``.
 * Give a field the meaning of two parts:
   ``test_a_field_that_two_parts_choose_gets_no_meaning``.
+
+**SEM-13e-2, the reuse by entity (§10.10).** Each mutation ran on
+2026-12-01 and was restored. Each turned its named test red.
+
+* Copy the stored text, ask a copied entity anyway, or read only
+  ``ai.entities`` for D1: ``test_b6_an_entity_with_the_same_shape_keeps_its_ai_items``.
+* Compare an entity by its key only:
+  ``test_b6b_an_entity_whose_fields_changed_keeps_no_item``.
+* Copy the ``admin`` section: ``test_b6c_a_new_hash_never_copies_an_admin_item``.
+* Count the reused entities before the cap:
+  ``test_b7_reused_entities_take_no_part_of_the_cap_of_12``.
+* Keep the row rule of SEM-13e-1:
+  ``test_b7b_an_admin_press_asks_each_entity_with_no_ai_item``.
+* Count the copied items as new, or call the decide step when no entity
+  asks (D4): ``test_b7c_copied_items_are_never_new_on_a_same_hash``.
+* Drop all items: ``test_b7d_new_items_over_the_cap_keep_the_copied_items``.
+  Drop the second step of D8:
+  ``test_b7d_copied_items_that_fail_too_save_the_code_body``.
+* Spread the stored item (D5): ``test_the_copy_takes_the_closed_words_only``.
+* Read the body after the first session (D6):
+  ``test_the_decide_runs_with_no_session_open``.
+* Read the body before the compare:
+  ``test_b1_a_second_run_of_one_shape_asks_nothing_and_saves_no_row``.
+* The review repair. Skip an entity whose copy gives no item:
+  ``test_an_entity_whose_copy_gives_no_item_asks_only_on_an_admin_press``.
+  Drop the guard of a row that went between the reads:
+  ``test_a_same_hash_whose_row_went_between_the_reads_asks_nothing``.
 """
 
 from __future__ import annotations
@@ -114,6 +141,48 @@ def _rows(n: int = 2, **extra: Any) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": json.dumps(recs)}]}
 
 
+def _fake_model(w: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake reads and the fake writer of the model, over ``w.rows``."""
+
+    async def _read_shape(db: Any, connection_id: Any, shape_hash: Any) -> Any:
+        # SEM-13e-1: the highest saved row of the hash, in any state, as the
+        # real read. ``w.rows`` holds each row that the fake writer saved,
+        # and each row that a test seeds with ``_seed``.
+        w.reads.append(connection_id)
+        if not semantic_model.connection_model_allowed(db.org):
+            return None
+        rows = [r for r in w.rows if r.shape_hash == shape_hash]
+        return max(rows, key=lambda r: r.version) if rows else None
+
+    async def _read_model_row(db: Any, connection_id: Any, version: Any = None) -> Any:
+        # SEM-13e-2: one version with its body, or the highest version, as
+        # the real read. A row of ``w.rows`` holds its body.
+        w.body_reads.append(version)
+        if not semantic_model.connection_model_allowed(db.org):
+            return None
+        rows = [r for r in w.rows if version is None or r.version == version]
+        return max(rows, key=lambda r: r.version) if rows else None
+
+    async def _save_draft(db: Any, connection_id: Any, body: Any, shape_hash: Any,
+                          untrusted_origin: Any) -> int:
+        # The real checks of the writer that need no database.
+        if not semantic_model.connection_model_allowed(db.org):
+            raise semantic_model.ModelRefused("off")
+        semantic_model._shape(body)
+        assert semantic_model._HASH.fullmatch(shape_hash)
+        w.saved.append({"cid": connection_id, "body": body, "hash": shape_hash,
+                        "untrusted": untrusted_origin})
+        version = max((r.version for r in w.rows), default=0) + 1
+        w.rows.append(SimpleNamespace(version=version, state=semantic_model.STATE_DRAFT,
+                                      made_by=semantic_model.made_by(body),
+                                      shape_hash=shape_hash, body=body))
+        return version
+
+    monkeypatch.setattr(semantic_model, "read_shape", _read_shape)
+    monkeypatch.setattr(semantic_model, "read_model_row", _read_model_row)
+    monkeypatch.setattr(semantic_model, "save_draft", _save_draft)
+
+
 @pytest.fixture
 def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A world of one org with one MCP connection: a fake registry row, a
@@ -123,7 +192,7 @@ def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     w = SimpleNamespace(
         raw=raw, tools=[], answers={}, lists=[], calls=[], saved=[], reads=[], rows=[],
         approvals_fail=False, approve_all=True, approvals={},
-        clock=[100.0], tick=0.0, row_reads=[],
+        clock=[100.0], tick=0.0, row_reads=[], body_reads=[],
         row=SimpleNamespace(
             id=CID, organization_id=ORG, provider=mcp_registry.provider_for(SERVER),
             owning_app=mcp_registry.OWNING_APP, scope_kind=store.SCOPE_ORG,
@@ -178,33 +247,7 @@ def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(store, "get_by_id", _get_by_id)
 
-    async def _read_shape(db: Any, connection_id: Any, shape_hash: Any) -> Any:
-        # SEM-13e-1: the highest saved row of the hash, in any state, as the
-        # real read. ``w.rows`` holds each row that the fake writer saved,
-        # and each row that a test seeds with ``_seed``.
-        w.reads.append(connection_id)
-        if not semantic_model.connection_model_allowed(db.org):
-            return None
-        rows = [r for r in w.rows if r.shape_hash == shape_hash]
-        return max(rows, key=lambda r: r.version) if rows else None
-
-    async def _save_draft(db: Any, connection_id: Any, body: Any, shape_hash: Any,
-                          untrusted_origin: Any) -> int:
-        # The real checks of the writer that need no database.
-        if not semantic_model.connection_model_allowed(db.org):
-            raise semantic_model.ModelRefused("off")
-        semantic_model._shape(body)
-        assert semantic_model._HASH.fullmatch(shape_hash)
-        w.saved.append({"cid": connection_id, "body": body, "hash": shape_hash,
-                        "untrusted": untrusted_origin})
-        version = max((r.version for r in w.rows), default=0) + 1
-        w.rows.append(SimpleNamespace(version=version, state=semantic_model.STATE_DRAFT,
-                                      made_by=semantic_model.made_by(body),
-                                      shape_hash=shape_hash))
-        return version
-
-    monkeypatch.setattr(semantic_model, "read_shape", _read_shape)
-    monkeypatch.setattr(semantic_model, "save_draft", _save_draft)
+    _fake_model(w, monkeypatch)
 
     async def _lister(server: Any) -> list[Any]:
         w.lists.append(server.name)
@@ -233,12 +276,19 @@ def _again(w: SimpleNamespace) -> profiler.Profile:
                                         again=True))
 
 
+#: The body of a seeded row when the test gives none: no entity, so no
+#: entity of a run keeps its shape (SEM-13e-2).
+EMPTY_BODY: dict[str, Any] = {"v": 1, "code": {"entities": [], "fields": []}, "ai": {},
+                              "admin": {}}
+
+
 def _seed(w: SimpleNamespace, shape_hash: str, *, state: str = "draft",
-          made_by: str = "code") -> None:
-    """A saved row of *shape_hash* that no run of the test wrote."""
+          made_by: str = "code", body: dict[str, Any] | None = None) -> None:
+    """A saved row of *shape_hash* that no run of the test wrote, with
+    *body* (SEM-13e-2: the run reads the body of its base row)."""
     version = max((r.version for r in w.rows), default=0) + 1
     w.rows.append(SimpleNamespace(version=version, state=state, made_by=made_by,
-                                  shape_hash=shape_hash))
+                                  shape_hash=shape_hash, body=body or EMPTY_BODY))
 
 
 def _called(w: SimpleNamespace) -> list[str]:
@@ -1161,9 +1211,17 @@ def test_the_decide_runs_with_no_session_open(dw, monkeypatch) -> None:
         return await read(db, cid, shape_hash)
 
     monkeypatch.setattr(semantic_model, "read_shape", _read)
+    row_read = semantic_model.read_model_row
+
+    async def _row(db: Any, cid: Any, version: Any = None) -> Any:
+        opened.append(dw.open[0])
+        return await row_read(db, cid, version)
+
+    monkeypatch.setattr(semantic_model, "read_model_row", _row)
     dw.tools = [_tool("bills"), _tool("invoices")]
     assert _run(dw).outcome == profiler.SAVED
-    assert opened == [1], "the read runs inside a session"
+    # SEM-13e-2 (D6): both reads run in the first session.
+    assert opened == [1, 1], "the reads run inside a session"
     assert dw.open_at_decide == [0, 0] and dw.open[0] == 0
 
 
@@ -1323,8 +1381,11 @@ def test_b1_a_second_run_of_one_shape_asks_nothing_and_saves_no_row(
     assert first.outcome == profiler.SAVED and first.base is None
     assert [r.state for r in dw.rows] == ["draft"]
     asked, names = len(dw.decides), list(dw.day.names)
+    assert dw.body_reads == [None]
     second = _run(dw)
     assert second.outcome == profiler.SAME and second.base == "draft"
+    # SEM-13e-2: a same hash with ``again`` false ends before any body read.
+    assert dw.body_reads == [None]
     assert second.shape_hash == first.shape_hash
     assert second.requests == 0 and second.questions == 0 and second.decide is None
     assert len(dw.decides) == asked and dw.day.names == names
@@ -1387,18 +1448,23 @@ def test_b5_again_in_off_or_shadow_sends_no_request(dw, monkeypatch, mode) -> No
 
 @pytest.mark.parametrize("made_by", ["ai", "admin"])
 def test_b5_again_with_an_ai_or_admin_base_sends_no_request(dw, made_by) -> None:
-    """B5. ``again`` true, the mode ``on``, and a base row made by ``ai`` or
-    ``admin`` give zero requests (the row rule of SEM-13e-1). Mutation:
-    ignore ``made_by``, and a request goes out."""
+    """B5. ``again`` true, the mode ``on``, and a base row made by
+    ``admin``, or made by ``ai`` with an ``ai`` item for each entity, give
+    zero requests. SEM-13e-2: the run reads the body of an ``ai`` row, so
+    the seeded row holds an item for ``invoices``. Mutation: ignore
+    ``made_by`` and the items, and a request goes out."""
     dw.tools = [_tool("invoices")]
     first = _run(dw)
-    _seed(dw, first.shape_hash, state="approved", made_by=made_by)
+    body = _with_ai(dw.saved[0]["body"], entities=[_purpose("invoices")])
+    _seed(dw, first.shape_hash, state="approved", made_by=made_by, body=body)
     dw.script = {"purpose": _answer("invoice")}
-    asked = len(dw.decides)
+    asked, reads = len(dw.decides), len(dw.body_reads)
     out = _again(dw)
     assert out.outcome == profiler.SAME and out.base == "approved"
     assert out.requests == 0 and out.decide is None and len(dw.decides) == asked
     assert len(dw.rows) == 2
+    # D7: a row made by ``admin`` ends before the body read.
+    assert dw.body_reads[reads:] == ([] if made_by == "admin" else [2])
 
 
 def test_again_on_a_new_shape_runs_as_before(dw) -> None:
@@ -1446,3 +1512,291 @@ def test_the_profiler_reads_no_approved_version() -> None:
 
     source = Path(profiler.__file__).read_text(encoding="utf-8")
     assert "read_approved(" not in source and "semantic_model.read_shape(" in source
+
+
+# ── SEM-13e-2: the reuse by entity (§10.10) ─────────────────────────────────
+#
+# The fake ``read_model_row`` of ``pw`` reads the body of a row of ``w.rows``.
+# Each decide call is a fake.
+
+#: A text that ``ai_description`` never builds. A copy of a stored text puts
+#: it in the draft, and ``shape_only`` then refuses the body.
+PLANTED_TEXT = "Planted words that no closed word builds."
+
+
+def _purpose(entity: str, purpose: str = "invoice") -> dict[str, Any]:
+    """A stored ``ai`` entity item with the PLANTED text."""
+    return {"key": entity, "purpose": purpose, "text": PLANTED_TEXT}
+
+
+def _unit(entity: str, key: str, unit: str = "currency") -> dict[str, Any]:
+    """A stored ``ai`` field item with the PLANTED text."""
+    return {"entity": entity, "key": key, "unit": unit, "text": PLANTED_TEXT}
+
+
+def _with_ai(body: dict[str, Any], *, entities: Any = (), fields: Any = (),
+             admin: Any = None) -> dict[str, Any]:
+    """*body* with the stored ``ai`` items and ``admin`` section given."""
+    import copy
+
+    out = copy.deepcopy(body)
+    out["ai"] = {k: list(v) for k, v in (("entities", entities), ("fields", fields)) if v}
+    if admin is not None:
+        out["admin"] = admin
+    return out
+
+
+def _new_tool(dw) -> None:
+    """A new tool with no approval. It changes the hash and gives no call."""
+    dw.approve_all = False
+    listed = mcp_tools.clean_tools(dw.tools).tools
+    dw.approvals = {(SERVER, t["name"]): mcp_actions.tool_text_hash(t) for t in listed}
+    dw.tools = [*dw.tools, _tool("unapproved")]
+
+
+def _asked(dw) -> list[str]:
+    return [c["state"]["entity"]["key"] for c in dw.decides]
+
+
+@pytest.mark.parametrize("stored", ["entity", "fields_only"])
+def test_b6_an_entity_with_the_same_shape_keeps_its_ai_items(dw, stored) -> None:
+    """B6, mode ``on``. The base row holds ``ai`` items of ``invoices`` with
+    a PLANTED text, and a new unapproved tool changes the hash. The draft
+    holds the items, each text built again, and no request goes out for
+    ``invoices``. Mutations: copy the stored text (``shape_only`` refuses
+    the full body, so the draft holds no item for ``invoices``). Ask the
+    entity anyway (a request goes out). Read only ``ai.entities`` for D1
+    (the ``fields_only`` case asks)."""
+    from gateway.crm_sync import catalogue as cat
+
+    dw.tools = [_tool("invoices")]
+    first = _run(dw)
+    code = dw.saved[0]["body"]
+    entities = [_purpose("invoices")] if stored == "entity" else []
+    stored_body = _with_ai(code, entities=entities, fields=[_unit("invoices", "amount_due")])
+    dw.rows[-1].body, dw.rows[-1].made_by = stored_body, "ai"
+    _new_tool(dw)
+    dw.script = {"purpose": _answer("deal")}
+    dw.body_reads.clear()
+    out = _run(dw)
+    assert out.outcome == profiler.SAVED and out.shape_hash != first.shape_hash
+    assert out.base is None and dw.body_reads == [None]
+    assert "unapproved" not in _called(dw)
+    assert out.requests == 0 and out.decide is None and len(dw.decides) == 1
+    body = dw.saved[-1]["body"]
+    assert shape_only(body) is None and PLANTED_TEXT not in json.dumps(body)
+    assert body["ai"]["fields"] == [{"entity": "invoices", "key": "amount_due",
+                                     "unit": "currency", "text": "Its unit is currency."}]
+    if stored == "entity":
+        assert body["ai"]["entities"] == [{"key": "invoices", "purpose": "invoice",
+                                           "text": cat.PURPOSE_MEANINGS["invoice"]}]
+    else:
+        assert "entities" not in body["ai"]
+
+
+@pytest.mark.parametrize("change", ["type", "added"])
+def test_b6b_an_entity_whose_fields_changed_keeps_no_item(dw, monkeypatch, change) -> None:
+    """B6b, mode ``off``. ``invoices`` keeps its key, but one field changes
+    its type, or one field is added. The draft holds no ``ai`` item for it.
+    Mutation: compare the entity by its key only, and the items are copied."""
+    _mode(monkeypatch, "")
+    dw.tools = [_tool("invoices")]
+    _run(dw)
+    stored = _with_ai(dw.saved[0]["body"], entities=[_purpose("invoices")],
+                      fields=[_unit("invoices", "amount_due")])
+    dw.rows[-1].body, dw.rows[-1].made_by = stored, "ai"
+    dw.answers["invoices"] = (_rows(2, ref="text") if change == "type"
+                              else _rows(2, Status="open"))
+    out = _run(dw)
+    assert out.outcome == profiler.SAVED and out.base is None
+    assert out.requests == 0 and out.decide == "off"
+    assert dw.saved[-1]["body"]["ai"] == {}
+
+
+def test_b6c_a_new_hash_never_copies_an_admin_item(dw) -> None:
+    """B6c. The base row holds an ``admin`` item and an ``ai`` item. A new
+    hash gives a draft with the ``ai`` item and ``admin`` empty (D7).
+    Mutation: copy the ``admin`` section, and the draft holds it."""
+    dw.tools = [_tool("invoices")]
+    _run(dw)
+    stored = _with_ai(dw.saved[0]["body"], entities=[_purpose("invoices")],
+                      admin={"instructions": [{"text": "Revenue is billed, not draft."}]})
+    assert shape_only({**stored, "ai": {}}) is None
+    dw.rows[-1].body, dw.rows[-1].made_by = stored, "admin"
+    _new_tool(dw)
+    out = _run(dw)
+    assert out.outcome == profiler.SAVED and out.requests == 0
+    body = dw.saved[-1]["body"]
+    assert body["admin"] == {} and [e["key"] for e in body["ai"]["entities"]] == ["invoices"]
+
+
+def test_b7_reused_entities_take_no_part_of_the_cap_of_12(dw) -> None:
+    """B7. Twelve entities keep their shape and their ``ai`` items. Entity
+    13 is new, and the decide step asks about it. Mutation: count the
+    reused entities before the cap of 12, and entity 13 gets no request."""
+    from gateway.connections import profiler_decide as pd
+
+    names = [f"e{_letters(i)}" for i in range(13)]
+    assert pd.REQUESTS_CAP == 12
+    dw.tools = [_tool(n) for n in names[:12]]
+    _run(dw)
+    stored = _with_ai(dw.saved[0]["body"], entities=[_purpose(n) for n in names[:12]])
+    dw.rows[-1].body, dw.rows[-1].made_by = stored, "ai"
+    dw.decides.clear()
+    dw.tools = [_tool(n) for n in names]
+    dw.script = {"purpose": _answer("deal")}
+    out = _run(dw)
+    assert out.outcome == profiler.SAVED and out.decide == "done"
+    assert _asked(dw) == [names[12]] and out.requests == 1
+    purposes = {e["key"]: e["purpose"] for e in dw.saved[-1]["body"]["ai"]["entities"]}
+    assert purposes == {**{n: "invoice" for n in names[:12]}, names[12]: "deal"}
+
+
+def test_b7b_an_admin_press_asks_each_entity_with_no_ai_item(dw) -> None:
+    """B7b. Mode ``on``, the base row of the same hash is made by ``ai``,
+    with an item for ``invoices`` and none for ``bills``. An admin press
+    asks about ``bills`` only, and the draft keeps the item of
+    ``invoices``. Mutation: keep the row rule of SEM-13e-1, and ``bills``
+    gets no request."""
+    dw.tools = [_tool("bills"), _tool("invoices")]
+    first = _run(dw)
+    stored = _with_ai(dw.saved[0]["body"], entities=[_purpose("invoices")])
+    dw.rows[-1].body, dw.rows[-1].made_by = stored, "ai"
+    dw.decides.clear()
+    dw.body_reads.clear()
+    dw.script = {"purpose": _answer("payment_out")}
+    out = _again(dw)
+    assert out.outcome == profiler.SAVED and out.base == "draft"
+    assert dw.body_reads == [first.version]
+    assert _asked(dw) == ["bills"] and out.requests == 1
+    purposes = {e["key"]: e["purpose"] for e in dw.saved[-1]["body"]["ai"]["entities"]}
+    assert purposes == {"bills": "payment_out", "invoices": "invoice"}
+
+
+@pytest.mark.parametrize("case", [1, 2])
+def test_b7c_copied_items_are_never_new_on_a_same_hash(dw, case) -> None:
+    """B7c (D3, D4). Same hash, ``again``, mode ``on``, a base row made by
+    ``ai``. Case 1: each entity has an item, so no entity asks: 0 requests,
+    no decide call, ``same`` and no row. Case 2: ``bills`` has no item and
+    answers ``none``: 1 request, ``same`` and no row. Mutation: count the
+    copied items as new, and each case saves a row."""
+    dw.tools = [_tool("bills"), _tool("invoices")]
+    _run(dw)
+    kept = ["bills", "invoices"] if case == 1 else ["invoices"]
+    stored = _with_ai(dw.saved[0]["body"], entities=[_purpose(n) for n in kept])
+    dw.rows[-1].body, dw.rows[-1].made_by = stored, "ai"
+    dw.decides.clear()
+    asked_left = list(dw.left_asked)
+    out = _again(dw)
+    assert out.outcome == profiler.SAME and out.base == "draft"
+    assert len(dw.saved) == 1 and len(dw.rows) == 1
+    if case == 1:
+        assert out.requests == 0 and out.decide is None and dw.decides == []
+        assert dw.left_asked == asked_left
+    else:
+        assert out.requests == 1 and out.decide == "done" and _asked(dw) == ["bills"]
+
+
+def test_b7d_new_items_over_the_cap_keep_the_copied_items(dw, monkeypatch) -> None:
+    """B7d (D8). The copied items fit, and the new items push the body over
+    the cap. A new hash saves the copied items with ``ai_dropped``.
+    Mutation: drop all items, and the draft holds no copied item."""
+    _sized_writer(dw, monkeypatch)
+    body = _big_code_body(semantic_model.BODY_BYTES_MAX - 700)
+    first_key = body["code"]["entities"][0]["key"]
+    # The base row holds only the first entity, so each other entity is new.
+    stored = _with_ai({**body, "code": {
+        "entities": body["code"]["entities"][:1],
+        "fields": [f for f in body["code"]["fields"] if f["entity"] == first_key]}},
+        entities=[_purpose(first_key)])
+    _seed(dw, "cd" * 32, made_by="ai", body=stored)
+    dw.script = {"purpose": _answer("deal")}
+    out = _write(dw, body)
+    assert out.outcome == profiler.SAVED and out.decide == profiler.AI_DROPPED
+    assert out.requests >= 1 and first_key not in _asked(dw)
+    from gateway.crm_sync import catalogue as cat
+
+    [saved] = dw.saved
+    assert saved["body"]["ai"] == {"entities": [{
+        "key": first_key, "purpose": "invoice", "text": cat.PURPOSE_MEANINGS["invoice"]}]}
+
+
+def test_b7d_copied_items_that_fail_too_save_the_code_body(dw, monkeypatch) -> None:
+    """D8, second step. When the copied items alone push the body over the
+    cap, the run saves the code body with an empty ``ai`` section."""
+    _sized_writer(dw, monkeypatch)
+    body = _big_code_body(semantic_model.BODY_BYTES_MAX - 400)
+    keys = [e["key"] for e in body["code"]["entities"]]
+    stored = _with_ai(body, entities=[_purpose(k) for k in keys])
+    _seed(dw, "cd" * 32, made_by="ai", body=stored)
+    out = _write(dw, body)
+    assert out.outcome == profiler.SAVED and out.requests == 0 and out.decide is None
+    assert dw.saved[0]["body"]["ai"] == {}
+
+
+def test_the_copy_takes_the_closed_words_only() -> None:
+    """D5. The copy builds a new item from the closed words, never from the
+    stored dict. It drops an item that ``ai_description`` refuses, and a
+    field item with no word."""
+    base = {"v": 1, "code": {"entities": [{"key": "inv"}], "fields": []}, "admin": {}, "ai": {
+        "entities": [{"key": "inv", "purpose": "invoice", "text": PLANTED_TEXT,
+                      "label": PLANTED}, {"key": "inv", "purpose": "boss"}],
+        "fields": [{"entity": "inv", "key": "a", "unit": "currency", "extra": PLANTED},
+                   {"entity": "inv", "key": "b", "text": "no word"},
+                   {"entity": "inv", "key": "c", "unit": "litres"},
+                   {"entity": "other", "key": "d", "unit": "count"}]}}
+    from gateway.crm_sync import catalogue as cat
+
+    entities, fields = profiler._copy(base, "inv")
+    assert entities == [{"key": "inv", "purpose": "invoice",
+                         "text": cat.PURPOSE_MEANINGS["invoice"]}]
+    assert fields == [{"entity": "inv", "key": "a", "unit": "currency",
+                       "text": "Its unit is currency."}]
+    assert PLANTED not in json.dumps([entities, fields])
+
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_an_entity_whose_copy_gives_no_item_asks_only_on_an_admin_press(dw, again) -> None:
+    """Review P2 (D1). The stored item of ``invoices`` holds a purpose that
+    left the catalogue, so the copy gives no item. On a same hash an admin
+    press in ``on`` asks about the entity again. A run that is not the
+    admin's, on a new hash, asks nothing for it and keeps no item. Mutation:
+    skip the entity when ``_has_ai`` is true and the copy gives no item, and
+    the admin press sends no request."""
+    dw.tools = [_tool("invoices")]
+    _run(dw)
+    stored = _with_ai(dw.saved[0]["body"], entities=[_purpose("invoices", "retired")])
+    dw.rows[-1].body, dw.rows[-1].made_by = stored, "ai"
+    dw.decides.clear()
+    dw.script = {"purpose": _answer("invoice")}
+    if not again:
+        _new_tool(dw)
+    out = _again(dw) if again else _run(dw)
+    if again:
+        assert out.outcome == profiler.SAVED and out.base == "draft"
+        assert _asked(dw) == ["invoices"] and out.requests == 1
+        assert shape_only(dw.saved[-1]["body"]) is None
+    else:
+        assert out.outcome == profiler.SAVED and out.base is None
+        assert out.requests == 0 and out.decide is None and dw.decides == []
+        assert dw.saved[-1]["body"]["ai"] == {}
+
+
+def test_a_same_hash_whose_row_went_between_the_reads_asks_nothing(dw, monkeypatch) -> None:
+    """Fail closed. On a same hash, ``read_model_row`` gives None because the
+    row went between the two reads. The run ends ``same`` with no request
+    and no row. Mutation: drop the guard, and every entity asks."""
+    dw.tools = [_tool("bills"), _tool("invoices")]
+    _run(dw)
+
+    async def _gone(db: Any, cid: Any, version: Any = None) -> Any:
+        return None
+
+    monkeypatch.setattr(semantic_model, "read_model_row", _gone)
+    dw.decides.clear()
+    dw.script = {"purpose": _answer("invoice")}
+    out = _again(dw)
+    assert out.outcome == profiler.SAME and out.base == "draft"
+    assert out.requests == 0 and out.decide is None and dw.decides == []
+    assert len(dw.saved) == 1 and len(dw.rows) == 1
