@@ -861,9 +861,9 @@ owner preview (D218).
 `POST /studio/packages/from-template` installs it. `*` lists every org, and the
 default is empty. Empty leaves the listing out of the list, and an install of
 it answers 422 `unknown_template`. A publish of a draft with its id answers 422
-too. Do not turn it on before OPM-1c registers `ops_post_stock`. The publish also needs `STUDIO_LOGIC_ORGS`
-and the module `ops_post_stock` in `MODULES` (OPM-1c). Until then, it refuses
-the listing.
+too. **A flip needs both flags.** The list, the install and the publish serve
+the listing only to an org on `OPS_APPS_ORGS` and on `STUDIO_LOGIC_ORGS`
+(OPM-1c). Its posting action is the logic module `ops_post_stock`.
 
 Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends

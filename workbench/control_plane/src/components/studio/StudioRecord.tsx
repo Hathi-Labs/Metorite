@@ -28,7 +28,7 @@ import StudioFormDialog from "@/components/studio/StudioFormDialog";
 import StudioSheet from "@/components/studio/StudioSheet";
 import Button from "@/components/ui/Button";
 import { StudioDataContext } from "@/lib/studio/dataContext";
-import { type Row, type StudioDataDoor, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { type Row, type StudioDataDoor, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import { labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
@@ -65,7 +65,7 @@ function useRecordRead(object: ObjectRow, recordId: string, door: StudioDataDoor
   const declared = verbMap(actions)[`object:${object.name}.get`] !== undefined;
   const source = { action: `object:${object.name}.get`, args: { id: recordId } };
   const read = useCachedResource<Row[]>(declared ? sourceKey(door, source) : null, () => door.read(source));
-  return { declared, read, record: read.data?.[0] };
+  return { declared, read, record: read.data?.[0], names: rowsMeta(read.data)?.names };
 }
 
 function Details({ object, recordId, door, actions, owner, onDeleted }: Pick<StudioRecordProps, "object" | "recordId" | "door" | "actions" | "owner" | "onDeleted">) {
@@ -73,7 +73,7 @@ function Details({ object, recordId, door, actions, owner, onDeleted }: Pick<Stu
   const [editing, setEditing] = useState(false);
   const buttons = recordButtons(object.name, actions, owner);
   const form = useMemo(() => formFields(fieldSpecs(object), computedKeys(object.rules)), [object]);
-  const { declared, read, record } = useRecordRead(object, recordId, door, actions);
+  const { declared, read, record, names } = useRecordRead(object, recordId, door, actions);
   if (!declared) {
     return <p role="status" className={NOTE}>This app does not declare a read of one {object.label ?? object.name}, so it cannot open one.</p>;
   }
@@ -87,14 +87,14 @@ function Details({ object, recordId, door, actions, owner, onDeleted }: Pick<Stu
             ) : null}
             {buttons.remove ? (
               <DeleteRecordButton door={door} object={object.name} id={recordId}
-                title={recordTitle(fields, record)} onDeleted={onDeleted} />
+                title={recordTitle(fields, record, names)} onDeleted={onDeleted} />
             ) : null}
           </div>
         ) : null}
-        <StudioDetail fields={fields} record={record} />
+        <StudioDetail fields={fields} record={record} names={names} />
         {buttons.edit ? (
           <StudioFormDialog open={editing} onClose={() => setEditing(false)} title={editTitle(object)}
-            fields={form} door={door} action={`object:${object.name}.update`} initial={record}
+            fields={form} door={door} action={`object:${object.name}.update`} initial={record} names={names}
             extraArgs={{ id: recordId }} submitLabel="Save changes" savedMessage="Changes saved" />
         ) : null}
       </div>
@@ -193,8 +193,8 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
   const lists = useMemo(() => relatedLists(object.name, objects), [object.name, objects]);
   const sheets = useMemo(() => linesFields(object.name, objects), [object.name, objects]);
   // The title of the record shows on every tab, so the shell reads the record, not only Details.
-  const { record } = useRecordRead(object, recordId, door, actions);
-  const title = record ? recordTitle(detailFields(fieldSpecs(object)), record) : null;
+  const { record, names } = useRecordRead(object, recordId, door, actions);
+  const title = record ? recordTitle(detailFields(fieldSpecs(object)), record, names) : null;
   useEffect(() => { if (title !== null) onTitle?.(title); }, [title, onTitle]);
   // The header facts (STU-LY-3): the few values a member needs first, on every tab, above the tabs.
   const facts = useMemo(() => {
@@ -212,7 +212,7 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
             {facts.map((f) => (
               <div key={f.key} className="min-w-0">
                 <dt className="text-xs text-muted-foreground">{f.label}</dt>
-                <dd className="text-sm text-foreground"><DetailValue field={f.field as never} value={f.value} /></dd>
+                <dd className="text-sm text-foreground"><DetailValue field={f.field as never} value={f.value} names={names} /></dd>
               </div>
             ))}
           </dl>
