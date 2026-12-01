@@ -1551,7 +1551,9 @@ ORG_ADMIN_TOOLS = ("list_members", "set_member_roles", "set_member_status",
                    "preview_member_removal", "rename_org", "remove_member",
                    "purge_member", "read_seats", "set_seat", "read_integrations",
                    "read_agent_access", "probe_integration", "discover_api_setup",
-                   "revoke_agent_connection", "disconnect_integration", "set_mcp_server")
+                   "revoke_agent_connection", "disconnect_integration", "set_mcp_server",
+                   # SF-7a (task 4380): the issues of a GitHub repository.
+                   "set_github_repo_issues")
 
 
 def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
@@ -1641,8 +1643,9 @@ PEOPLE_SEND = "reach_send_brief"
 #: Each tool of the people pack, in the order of the family.
 PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
-#: The six reads of the notes pack (task 3963), the eight reads of task 4271 and
-#: the four writes (task 4117), in the order of the family.
+#: The six reads of the notes pack (task 3963), the eight reads of task 4271,
+#: the four writes (task 4117) and the seven meeting writes (task 4345), in the
+#: order of the family.
 NOTES_READS = (
     "notes_meetings", "notes_meeting", "notes_settings",
     "notes_templates", "notes_glossary", "notes_copilot_instructions",
@@ -1651,7 +1654,10 @@ NOTES_READS = (
     "notes_live_sessions", "notes_bot_status")
 NOTES_WRITES = (
     "notes_update_settings", "notes_set_copilot_instructions",
-    "notes_add_glossary_term", "notes_delete_glossary_term")
+    "notes_add_glossary_term", "notes_delete_glossary_term",
+    "notes_update_meeting", "notes_set_meeting_note", "notes_set_meeting_scratch",
+    "notes_set_meeting_brief", "notes_set_meeting_agenda", "notes_set_meeting_attendees",
+    "notes_name_meeting_speakers")
 NOTES_TOOLS = NOTES_READS + NOTES_WRITES
 
 #: The one read and the three writes of the chat-files pack (PAR-11c, task
@@ -1735,7 +1741,7 @@ def test_no_org_admin_tool_takes_an_organization_or_a_caller_argument() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("org-admin", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(ORG_ADMIN_TOOLS) == 28
+    assert len(tools) == len(ORG_ADMIN_TOOLS) == 29
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))
@@ -1793,7 +1799,7 @@ def test_no_notes_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("notes", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(NOTES_TOOLS) == 18
+    assert len(tools) == len(NOTES_TOOLS) == 25
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))
