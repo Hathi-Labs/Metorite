@@ -31,7 +31,8 @@ Two halves.
 that fix it. A fix that does not flip its cell fails here: ``strict`` turns an
 XPASS red. The fix removes the mark in the same PR. Only the value check of a
 cell raises ``AssertionError``. A failed step before it raises
-:class:`MatrixSetupError`, so a broken setup can never pass as the known gap. A new actor or a new read gets a new row of
+:class:`MatrixSetupError`, also an ``assert`` inside a borrowed helper
+(:func:`_setup_step`), so a broken setup can never pass as the known gap. A new actor or a new read gets a new row of
 :data:`READER_CELLS` or :data:`ANSWER_CELLS`, so it cannot drift in silence.
 
 **The fixtures.** The world of ``test_agent_ask_for_r8.py`` (``world``, ``w``),
@@ -57,6 +58,10 @@ This file adds one epic over the task, for the roll-up. No second fixture set.
   decides whether the route or the reads change.
 * ``admin x for_me`` and ``waiting_on_me``: For me and Waiting on me leave the
   role out (``person_may_answer_sql``). An admin reads the Everyone tab.
+  SW-126 (task 4828) reads "the bell, For me and the ask_on_task text read one
+  audience text". So SW-126 sets these two cells and ``admin x bell`` together:
+  with the role in that text, it changes these two cells to True. Without the
+  role, ``admin x bell`` changes to False.
 
 Run::
 
@@ -129,6 +134,18 @@ class MatrixSetupError(Exception):
 def _need(ok: Any, detail: Any) -> None:
     if not ok:
         raise MatrixSetupError(detail)
+
+
+class _setup_step:
+    """Turns an ``AssertionError`` of a borrowed helper (``_start``, ``_mine``)
+    into :class:`MatrixSetupError`."""
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind: Any, exc: Any, _tb: Any) -> None:
+        if kind is not None and issubclass(kind, AssertionError):
+            raise MatrixSetupError(str(exc)) from exc
 
 
 def _watcher() -> Any:
@@ -282,7 +299,8 @@ def _user(w: Any, actor: str) -> Any:
 
 
 async def _ask(w: Any, call: Any) -> tuple[str, dict[str, Any]]:
-    run, asked = await _ask_for(w, call, ADDRESSEE)
+    with _setup_step():
+        run, asked = await _ask_for(w, call, ADDRESSEE)
     _need(asked.status_code == 201, asked.text)
     question = asked.json()["activity"]
     _need(question["content"].get("for") == ADDRESSEE, question)
@@ -295,7 +313,9 @@ async def _ask(w: Any, call: Any) -> tuple[str, dict[str, Any]]:
 
 
 async def _for_me(w: Any, call: Any, actor: str, run: str) -> bool:
-    return run in [r["run_id"] for r in await _mine(call, _user(w, actor))]
+    with _setup_step():
+        rows = await _mine(call, _user(w, actor))
+    return run in [r["run_id"] for r in rows]
 
 
 async def _waiting_on_me(w: Any, call: Any, actor: str, run: str) -> bool:
@@ -323,6 +343,9 @@ async def _analytics_on_whom(w: Any, call: Any, actor: str, run: str) -> bool:
     _need(got.status_code == 200, got.text)
     rows = [r for r in got.json()["sections"]["waiting"]["questions"] if r["run_id"] == run]
     _need(len(rows) == 1, rows)
+    # §6.8 E2: ``member`` names the member that the agent works for. A fix of
+    # FM 7 adds the person waited on and keeps this key as it is.
+    _need(rows[0].get("member") == MEMBER, rows[0])
     return _on_whom(rows[0]) == ACTORS[actor]
 
 
@@ -347,7 +370,8 @@ async def _server_line(w: Any, call: Any) -> str:
     """A working run: the agent starts it and posts a thought. Then the server
     writes the strand line of the sweep through the real writer, in its own
     committed tenant session, as the sweep writes it. Returns the run id."""
-    run = (await _start(w, call, user=w.agent, task=w.task))["id"]
+    with _setup_step():
+        run = (await _start(w, call, user=w.agent, task=w.task))["id"]
     thought = await _act(call, w.agent, run, type="thought", body="Working on it.")
     _need(thought.status_code == 201, thought.text)
     async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
