@@ -104,6 +104,16 @@ reader is `acb_skills.tier_policy.turn_kind_nowait_on`. Each delegated run asks
 it at its start, so a reload applies to the next run. A flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`API_CHAT_ORGS` gives the chat of an org the shared API tools
+(`api_connections.md` §2.4 and §4.2, API-4): `api_find_operations`,
+`api_describe_operation` and `api_read`. The attach needs this flag AND
+`API_CONNECTIONS_ORGS`. `*` lists every org, and the default is empty. Empty
+attaches no API tool and no brief line. Its one reader is
+`acb_common.api_connections_flag.api_chat_allowed`.
+
+A reload applies a change, and each tool call reads both flags again. The flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `API_CONNECTIONS_ORGS` turns on the API connections of an org
 (`api_connections.md` §4, D-API-8): the call routes, the connect flow and the
 console. `*` lists every org, and the default is empty. Empty gives no org an
