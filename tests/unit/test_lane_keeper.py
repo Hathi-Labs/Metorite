@@ -1608,13 +1608,15 @@ def test_life_mode_dry_writes_state_tsv_and_logs_each_change_with_no_act(keeper,
     assert a[2:4] == ["-", "-"] and a[4] == mod._iso(NOW) and a[5] == "s-w" and a[6:8] == ["-", "-"]
     assert not (home / "lanes" / "state.tmp").exists()
     log1 = _log(home)
-    assert log1.count(" life ") == 3 and "life lane-a - -> working/-" in log1
+    # Three changes of state, and one "runs not read" line for each free lane.
+    assert log1.count(" -> ") == 3 and "life lane-a - -> working/-" in log1
+    assert log1.count("free but runs not read, no act") == 2
     # The same states later: the since stays, and no new log line.
     monkeypatch.setenv("KEEPER_LIFE_MODE", "DRY")  # the value is read with no case
     mod.run_pass(agents, now=NOW + 600)
     again = (home / "lanes" / "state.tsv").read_text(encoding="utf-8").splitlines()
     assert again[0].endswith(mod._iso(NOW + 600)) and again[1].split("\t")[4] == mod._iso(NOW)
-    assert _log(home).count(" life ") == 3
+    assert _log(home).count(" -> ") == 3 and _log(home).count("runs not read") == 2
 
 
 def test_life_orch_watch_uses_the_one_idle_function(monkeypatch, tmp_path):
@@ -1666,10 +1668,13 @@ def _row(home, row_id, lane="*", model="opus", task="4631", tier="HIGH", by="run
         fh.write(line + "\n")
 
 
-def _life3(keeper, monkeypatch, mode="on", mem=8000, release_rc=0, fresh=None):
+def _life3(keeper, monkeypatch, mode="on", mem=8000, release_rc=0, fresh=None, runs_read=True):
     """Mode ``mode``, a fake lane_release.sh, and a fake subprocess.run that
-    answers ``claude agents --json`` with ``fresh``. Returns the list of calls."""
+    answers ``claude agents --json`` with ``fresh``. ``runs_read`` gives an
+    explicit runs reader that reads no open run. Returns the list of calls."""
     mod, home = keeper
+    if runs_read:
+        monkeypatch.setattr(mod, "RUNS_READER", lambda lane, a: mod.Runs())
     monkeypatch.setenv("KEEPER_LIFE_MODE", mode)
     monkeypatch.delenv("KEEPER_LANE_CAP", raising=False)
     monkeypatch.setenv("IDLE_WORK_KEEP", str(home / ".claude" / "idle-keep.txt"))
@@ -1891,3 +1896,31 @@ def test_life3_start_argv_keeps_the_dash_dash_just_before_the_note():
                                             "--remote-control=lane-a", *NO_WORKTREE, "N"]
     argv = lk.start_argv("lane-a", "N", model="sonnet", permission_mode="auto")
     assert argv[-2:] == ["--", "N"] and argv[5:9] == ["--model", "sonnet", "--permission-mode", "auto"]
+
+
+def test_life3_runs_not_read_gives_no_release_no_stop_and_no_take(keeper, monkeypatch):
+    """Coordinator decision (2026-12-01): no act on a lane whose runs are not read."""
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    _write(home, "s-a", [_prompt(), _said(), *END], 7200)
+    a = _agent("lane-a", "s-a", "done", short="sa1", pid=os.getpid())
+    _row(home, ROW_A, lane="lane-b")
+    calls = _life3(keeper, monkeypatch, fresh=[a], runs_read=False)
+    assert mod.RUNS_READER("lane-a", a) is None  # no runs reader exists yet
+    wakes = mod.run_pass(json.dumps([a]), now=NOW)
+    mod.run_pass(json.dumps([a]), now=NOW + 600)
+    mod.run_pass(json.dumps([a]), now=NOW + 3600)
+    assert _releases(calls) == [] and _starts(calls) == []
+    # Each `claude stop` is the stop of a plain wake, just before its resume.
+    resumes = [c for c in calls if "--resume" in c]
+    assert len(_stops_of(calls)) == len(resumes) == 2 and "life-act stop" not in _log(home)
+    assert not (home / "lanes" / "queue-taken.tsv").exists()
+    # The plain wake stays as it was before LANE-LIFE.
+    assert [w[0] for w in wakes] == ["lane-a"] and ["claude", "stop", "sa1"] in calls
+    # One line for each change of state, not one for each pass.
+    text = _log(home)
+    assert text.count("life lane-a: free but runs not read, no act") == 1
+    assert text.count("life lane-b: free but runs not read, no act") == 1
+    row = [ln for ln in (home / "lanes" / "state.tsv").read_text(encoding="utf-8").splitlines()
+           if ln.startswith("lane-a\t")][0]
+    assert "runs: not read" in row

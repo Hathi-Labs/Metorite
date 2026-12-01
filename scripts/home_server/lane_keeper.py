@@ -120,8 +120,13 @@ no PC and no person. One pass:
       in ``~/.claude/idle-keep.txt``, a transcript record in the last hour, a
       busy session, two sessions of one name, ``lane-orch`` and ``lane-merge*``.
       While only the hour refuses, the next pass asks again.
-    - A free lane gets no plain wake. A lane that the keeper stopped gets no
-      start from its note. ``queue.sh add`` (``lane_queue.py``) is the one
+    - Each act needs the open runs of the lane READ and empty. A free lane
+      whose runs are not read gets no act and keeps its plain wake. One line
+      ``life <lane>: free but runs not read, no act`` goes to the log for each
+      change of state. No runs reader exists yet (``RUNS_READER``), so the
+      release, the stop and the take wait for a later slice.
+    - A free lane with read runs gets no plain wake. A lane that the keeper
+      stopped gets no start from its note. ``queue.sh add`` (``lane_queue.py``) is the one
       writer of ``queue.tsv``.
 
 Every wake and every skip with a reason goes to ``~/lanes/keeper.log``, with
@@ -1347,6 +1352,9 @@ class LaneState(NamedTuple):
     tasks: tuple[str, ...] = ()
     prs: tuple[str, ...] = ()
     evidence: str = ""
+    #: True when a runs reader read the open runs of the lane (LANE-LIFE-3).
+    #: LANE-LIFE acts only on a free lane whose runs it read.
+    runs_read: bool = False
 
 
 def last_wait_post(tail: str) -> WaitPost | None:
@@ -1561,7 +1569,7 @@ def life_pass(
     net: dict,
     now: float,
     *,
-    runs_reader: Callable[[str, dict], Runs | None] = lambda lane, a: None,
+    runs_reader: Callable[[str, dict | None], Runs | None] = lambda lane, a: None,
     ci_reader: Callable[[str, tuple[str, ...]], str | None] = lambda lane, prs: None,
     child: Callable[[int | None], bool] | None = None,
 ) -> list[LaneState]:
@@ -1577,7 +1585,7 @@ def life_pass(
         path = next(iter(projects.glob(f"*/{sid}.jsonl")), None) if sid else None
         pid = a.get("pid") if a else None
         alive = pid_alive(pid)
-        runs = runs_reader(lane, a) if a else None
+        runs = runs_reader(lane, a)
         facts = LaneFacts(
             lane=lane,
             session=a,
@@ -1591,7 +1599,7 @@ def life_pass(
             ci=ci_reader(lane, runs.prs) if runs else None,
         )
         try:
-            states.append(classify(facts, now))
+            states.append(classify(facts, now)._replace(runs_read=runs is not None))
         except Exception as exc:  # one bad lane must not stop the others
             states.append(LaneState(lane, "working", session=sid or "",
                                     evidence=f"classify failed ({type(exc).__name__})"))
@@ -1996,6 +2004,40 @@ def _take(
     return None
 
 
+def _free_lanes(
+    states: list[LaneState],
+    recs: dict,
+    sinces: dict[str, tuple[str, str, str]],
+    newest: dict[str, dict],
+    skip: set[str],
+) -> tuple[list[tuple[str, dict | None, bool, dict]], dict[str, dict]]:
+    """(the free lanes that LANE-LIFE may act on, the free lanes with runs not read).
+
+    Each item of the first list is (lane, session or None, live, record). A
+    record lives while the lane keeps the ``since`` of its ``state.tsv`` row."""
+    free: list[tuple[str, dict | None, bool, dict]] = []
+    unread: dict[str, dict] = {}
+    for st in states:
+        lane = st.lane
+        if st.state != "free" or not life_lane(lane) or lane in skip:
+            continue
+        since = sinces.get(lane, ("", "", ""))[2]
+        rec = recs.get(lane)
+        if not isinstance(rec, dict) or rec.get("since") != since:
+            rec = {"since": since}
+        if not st.runs_read:
+            # Coordinator decision (2026-12-01): no release, no stop and no take
+            # while the open runs of the lane are not read. Its plain wake stays.
+            if not rec.get("noact"):
+                rec["noact"] = True
+                log(f"life {lane}: free but runs not read, no act")
+            unread[lane] = rec
+            continue
+        a = newest.get(lane)
+        free.append((lane, a, bool(a) and pid_alive(a.get("pid")), rec))
+    return free, unread
+
+
 def life_acts(
     states: list[LaneState],
     agents: list[dict],
@@ -2005,7 +2047,8 @@ def life_acts(
     now: float,
     mode: str,
 ) -> set[str]:
-    """The acts of LANE-LIFE-3 for each ``free`` lane (§3.11.6). Mode ``dry``
+    """The acts of LANE-LIFE-3 for each ``free`` lane whose open runs were read
+    and are empty (§3.11.6). A lane with runs not read gets no act. Mode ``dry``
     logs each act and changes nothing. Returns the lanes that the plain wake
     and the start note leave alone in this pass (mode ``on`` only).
 
@@ -2025,18 +2068,9 @@ def life_acts(
     newest = newest_per_lane(agents)
     skip = _csv("KEEPER_SKIP_LANES", DEFAULT_SKIP_LANES)
     rest = resting_names(LANES_DIR / "orch_resting.txt")
-    free: list[tuple[str, dict | None, bool, dict]] = []
-    for st in states:
-        lane = st.lane
-        if st.state != "free" or not life_lane(lane) or lane in skip or lane in busy:
-            continue
-        since = sinces.get(lane, ("", "", ""))[2]
-        rec = recs.get(lane)
-        if not isinstance(rec, dict) or rec.get("since") != since:
-            rec = {"since": since}
-        a = newest.get(lane)
-        free.append((lane, a, bool(a) and pid_alive(a.get("pid")), rec))
+    free, unread = _free_lanes(states, recs, sinces, newest, skip | busy)
     book["lanes"] = recs = {lane: rec for lane, _, _, rec in free}
+    book["lanes"].update(unread)
     if isinstance(book.get("rows"), list):
         book["rows"] = book["rows"][-200:]
 
@@ -2070,8 +2104,19 @@ def life_acts(
     if mode != "on":
         return set()
     out = {lane for lane, a, _, _ in free if a is not None}
-    out |= {lane for lane, rec in recs.items() if str(rec.get("stop") or "").startswith("stopped")}
+    out |= {lane for lane, rec in recs.items()
+            if lane not in unread and str(rec.get("stop") or "").startswith("stopped")}
     return out | ({started} if started else set())
+
+
+#: The reader of the open runs of a lane: (lane, session or None) -> Runs, or
+#: None when it cannot read them. No reader exists yet (a later slice), so
+#: each lane reads "runs: not read" and LANE-LIFE acts on none.
+def _no_runs(lane: str, agent: dict | None) -> Runs | None:
+    return None
+
+
+RUNS_READER: Callable[[str, dict | None], Runs | None] = _no_runs
 
 
 def _life(
@@ -2091,7 +2136,7 @@ def _life(
     if mode == "off":
         return set()
     try:
-        states = life_pass(agents, lanes, busy, ages, projects, net, now)
+        states = life_pass(agents, lanes, busy, ages, projects, net, now, runs_reader=RUNS_READER)
     except Exception as exc:  # the state file must never stop the keeper
         log(f"life error: {exc!r}")
         return set()

@@ -786,6 +786,10 @@ the next row with no message from a person.
 
 #### 3.11.6 Stop an idle session, and start one from a row
 
+- **The runs must be read first.** The keeper acts only on a free lane whose
+  open runs it read, and found empty. No runs reader exists yet, so the
+  release, the stop and the take wait for a later slice. Until then, such a
+  lane keeps its plain wake, and the log gets one line for each change of state.
 - **An empty queue.** A lane is `free`, and no open row fits it. The keeper
   runs `lane_release.sh <lane>`. On exit 0 it asks for the gated stop of
   §3.11.4, and the memory of the session goes back to the box. `lane-orch`
