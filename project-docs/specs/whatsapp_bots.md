@@ -733,7 +733,11 @@ A chat id that is not a UUID in its one 36-character form gives `not_found`, and
 
 **A cancel.** A cancel during the Meta call logs `send_unsure`, because Meta may have the message. A cancel during the write does not stop the write (`asyncio.shield`). The write logs its own end, and the caller gets the cancel. The caller must not send again.
 
-**The shutdown drain.** At shutdown, `main.py` calls `drain_pending_writes` before the audit drain. It waits 10 seconds at most for each write that outlived a cancel. A write that does not end in time is cancelled, and its line says `record_failed` with `drain_timeout`.
+**The shutdown drain.** At shutdown, `main.py` awaits `drain_pending_writes` before the audit drain. It waits 1.5 seconds at most for the writes that outlived a cancel. Then it cancels each late write and waits 0.5 seconds at most for each cancel to end. A cancel on a stalled database link can wait for ever on its rollback, so this second wait has a bound too.
+
+- Each late write with no known commit gets a line `record_failed` with `drain_timeout`. That includes a write whose cancel did not end. The drain never says `sent` for it, and it returns.
+- A write whose cancel did not end stays behind as a task. The final cancel of `asyncio.run` cancels it again, and a second cancel ends the rollback (the R8 stall test). A task that ignores each cancel holds the loop until systemd kills it at `TimeoutStopSec`. The old drain held the lifespan there, before the audit drain.
+- The restart gap counts the 2 seconds. `test_gateway_drain.py` adds them to the drain bound of uvicorn and the start, and the sum stays under the 25-second retry of the workbench.
 
 **The link preview.** A bot text goes with `preview_url` false. A preview makes the app of the outside person open the page and show a card. The bot did not choose that page, and the text can carry a link from the conversation. A member send keeps the default of `true`.
 
@@ -750,18 +754,26 @@ Done when:
 - Each refusal calls no driver and writes no row. A bad input and a chat id in another form read nothing. A pass writes one outbound row.
 - A status that comes before the commit applies exactly once, in both orders. A batch ends in the same status as on the live path, in each payload order.
 - More sends at once than the pool holds all record. A batch of 15000 statuses takes one lock.
-- A cancel during the write still records. A write that waits at shutdown completes in the drain, and a drain that times out logs `record_failed`.
+- A cancel during the write still records. A write that waits at shutdown completes in the drain, and a drain that times out logs `record_failed`. A write on a stalled link, whose cancel never ends, still lets the drain return.
 - A database fault in the read gives `read_failed`, and the function raises only a cancel.
 - A send behind a batch of 15000 statuses waits on the lock and records.
 - Org B cannot send on a chat of org A.
 - No log line holds a message text, a phone number or a token.
-- Only the modules of the caller allow list import `org_send`, in each form of import. `main.py` takes only `drain_pending_writes`.
+- Only the modules of the caller allow list import `org_send`, in each form of import. A reach by an attribute counts too, such as `wa.org_send.send_from_org_number()` after an import of the package. `main.py` takes only `drain_pending_writes`, and an AST check sees it await the drain before the audit drain.
 - No call of the send sits lexically inside a session block.
+
+**The gaps of the session scan (advisory).** The scan sees a `with` block that names a session, `async with factory() as db` and `async for d in get_db()`. It also sees a parameter with a session name or a session type, and an alias of the send. It does not see these, so they stay advisory:
+
+- A session parameter with another name and no type.
+- A manual `begin()` with no `with` block.
+- A reference to the send that goes on as a value: a callback or `functools.partial`.
+- A wrapper function that calls the send, which a session holder calls.
+- A holder further up the stack. The seam keeps no record of an open session.
 
 Fences (R7):
 
-- `tests/unit/test_wa_send_function_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the refusals, the pass, the tenant test and the race in both orders on two real connections. It also holds the payload order, the pool, the cancel, the large batch, the read fault and the send that waits behind a large batch.
-- `tests/unit/test_wa_send_function.py`: the unit cases, the input rule, the capability set of each driver, the log check, the one classification and the caller allow list. The scan sees an absolute import, a relative import and an import by a string, also through an alias of the importer or `pkgutil.resolve_name`. The allow list holds only test files now, and `main.py` may take only `drain_pending_writes`. WB-5 and O9 add their modules. The same file holds the read fault, the drain, the order of the early statuses and the session scan.
+- `tests/unit/test_wa_send_function_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the refusals, the pass, the tenant test and the race in both orders on two real connections. It also holds the payload order, the pool, the cancel, the large batch, the read fault and the send that waits behind a large batch. That test reads the wait in `pg_locks` and uses no wall clock. The drain on a stalled link runs through a local TCP proxy that stops forwarding.
+- `tests/unit/test_wa_send_function.py`: the unit cases, the input rule, the capability set of each driver, the log check, the one classification and the caller allow list. The scan sees an absolute import, a relative import and an import by a string, also through an alias of the importer or `pkgutil.resolve_name`. It also sees a reach by an attribute, by `getattr` with a fixed name, and by a subscript such as `sys.modules[...]`. A name built at run time, `exec`, `eval` and a re-export under another name stay unseen (advisory). The allow list holds only test files now. `main.py` may take only `drain_pending_writes`, and `test_gateway_drain.py` only the two bounds of the drain. WB-5 and O9 add their modules. The same file holds the read fault, the drain, the order of the early statuses and the session scan.
 - `tests/unit/test_reach_requests.py` still holds: no module outside `reach/` imports `gateway.reach.whatsapp`.
 
 **WB-1d. Media.** Task 4636.
@@ -803,6 +815,7 @@ Fences (R7):
 - It finds the message of a ledger row from `wa_event.event_id`. It splits the id at the first `:` into the number id and the `wamid`. Then it joins `wa_messages` on `(account_id, wa_message_id)` for the `chat_id`. A hashed id (`:sha256:`) ends `ignored` with `no_message_ref`. WB-1a ingest stays as it is.
 - It claims each row with a conditional UPDATE. It binds each org that is on the flag, in turn.
 - It holds no transaction across the send. It completes on a pool of one connection.
+- It sends one reply at a time, with no parallel sends in one org pass. Or it runs under the background cap of the seam (`acb_common.db.mark_background`). A write waits up to 30 seconds for the outbound lock of its account. With that wait, nine sends at once on one locked account took the whole pool (7 + 2). A send on another account then got `read_failed`. A test holds the lock of one account, runs the consumer, and shows that a send on another account still reads and records.
 
 **Take, hand back and resolve.** At Rung 2 the actor is a member who can open the hand-over task (`load_visible_task` of `routes/projects/core.py`). Dark routes do the three acts, with `feature:whatsapp` and no UI. WB-32 adds the console over the same functions (Q-WB-4).
 
@@ -960,9 +973,9 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | **Q-WB-2** | On the board, task 666 blocks task 1511 (O6). The O6 build on the test number needs no Tech Provider step. Remove that link? | **Answered 2026-11-30, 19:50 UTC, task 2652: "Yes, remove the link."** The board link is gone. Task 666 stays the gate of WB-3 and each live number |
 | Asked | Q-WB-1 and Q-WB-2 were asked on task 2652 (WB-1), 2026-11-30 | The owner answered both on the same day |
 | **Q-WB-3** | A number in the `restricted` state: may the bot send a reply inside the 24-hour window? Asked on task 4635 | **Answered 2026-12-01, 04:36 UTC, task 4635: "Strict: a restricted number sends nothing."** WB-1c refuses each send with `number_restricted`. §17 marks Meta's meaning of `ACCOUNT_RESTRICTION` [GAP] |
-| **Q-WB-4** | At Rung 2, may each member who can open the hand-over task take, hand back and resolve the thread, through dark routes with no UI? WB-32 adds the console later. Asked on task 2656 | **Recommended: yes.** The project grants already decide who sees the task (D12). Open until the owner answers |
-| **Q-WB-5** | After WB-5, `WHATSAPP_BOTS_ORGS` sends to outside people. Must the flag stay empty on production at the merge, with each flip an owner act? Asked on task 2656 | **Recommended: yes.** `work_plan.md` §6 D4 holds the flag as owner-only, and `OWNER_ONLY_FLAGS` holds it |
-| **Q-WB-6** | The fixed reply: one platform default in English, which the org setting may replace? Asked on task 2656 | **Recommended: the default.** It says that the reply is automatic and that a person will answer (O18 rule 1) |
+| **Q-WB-4** | At Rung 2, may each member who can open the hand-over task take, hand back and resolve the thread, through dark routes with no UI? WB-32 adds the console later. Asked on task 2656 | **DECIDED 2026-12-01, 13:07 UTC, task 2656 (answer 9a050ffb): "Accept all three recommended answers."** Yes: each member who can open the hand-over task may take, hand back and resolve it. The project grants already decide who sees the task (D12) |
+| **Q-WB-5** | After WB-5, `WHATSAPP_BOTS_ORGS` sends to outside people. Must the flag stay empty on production at the merge, with each flip an owner act? Asked on task 2656 | **DECIDED 2026-12-01, 13:07 UTC, task 2656 (answer 9a050ffb).** Yes: `WHATSAPP_BOTS_ORGS` stays empty on production, and each flip is an owner act. `work_plan.md` §6 D4 holds the flag as owner-only, and `OWNER_ONLY_FLAGS` holds it |
+| **Q-WB-6** | The fixed reply: one platform default in English, which the org setting may replace? Asked on task 2656 | **DECIDED 2026-12-01, 13:07 UTC, task 2656 (answer 9a050ffb).** One platform default in English, which an org may change. It says that the reply is automatic and that a person will answer (O18 rule 1) |
 | **QW-4** | The "My WhatsApp" pane against D241.14 | Decided (D241.18): the pane is `preview`. `front_office_apps.md` §8.2 holds the answer |
 
 **Decided here (proposed for review, the owner may correct each one).**
@@ -1035,3 +1048,5 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).
 - 2026-12-01: the audit of WB-5 (task 2656) returned NO-GO as written and GO-NARROWED after doc edits. The spec now holds the crash rule, the message lookup, the actors and the late rule. It also holds the untrusted text, the fixed reply and the owner-only flag. The setting names no group.
 - 2026-12-01: before WB-5, the send function gives `read_failed` for a database fault, drains its writes at shutdown and waits 30 seconds for the lock. §14.3 WB-1c names the new fences.
+- 2026-12-01: the owner accepted the three recommended answers on task 2656. So §16 marks Q-WB-4, Q-WB-5 and Q-WB-6 DECIDED.
+- 2026-12-01: the fix round of the verifier (task 2656). The shutdown drain has a bound on each cancel too (1.5 + 0.5 seconds), and the restart gap counts it. The caller scan sees a reach by an attribute. §14.3 names the gaps of the session scan as advisory. WB-5 sends one reply at a time, or under the background cap.

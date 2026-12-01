@@ -104,8 +104,15 @@ _LOCK_TIMEOUT_SQL = "SELECT set_config('lock_timeout', :t, true)"
 #: each one for its log line. :func:`drain_pending_writes` awaits them at
 #: shutdown, and a test awaits them too.
 _PENDING_WRITES: dict[asyncio.Task[Any], dict[str, str]] = {}
-#: The longest wait of the shutdown drain, in seconds.
-DRAIN_TIMEOUT_S = 10.0
+#: The longest wait of the shutdown drain for the writes to end, in seconds.
+#: A write takes some milliseconds. A longer wait waits only on a stalled
+#: database link, and the restart gap must stay inside the 25 s retry of the
+#: workbench (``test_gateway_drain.py``).
+DRAIN_TIMEOUT_S = 1.5
+#: The longest wait for the cancel of a late write to end, in seconds. A
+#: cancel on a stalled link can wait for ever on its rollback, so this wait
+#: has a bound too. Then the drain returns.
+DRAIN_GRACE_S = 0.5
 
 
 @dataclasses.dataclass(frozen=True)
@@ -360,33 +367,50 @@ def _forget_write(task: asyncio.Task[Any]) -> None:
     _PENDING_WRITES.pop(task, None)
 
 
-async def drain_pending_writes(timeout: float = DRAIN_TIMEOUT_S) -> int:
+async def drain_pending_writes(
+    timeout: float = DRAIN_TIMEOUT_S, grace: float = DRAIN_GRACE_S,
+) -> int:
     """Wait for each write that outlived a cancel of its caller. Returns the
-    count that did not end in time.
+    count with no known commit.
 
-    The gateway calls this at shutdown, before the process ends (``main.py``).
+    The gateway calls this at shutdown, before the audit drain (``main.py``).
     So the line ``record_continues`` of a cancelled caller is true: the write
-    ends, and it logs its own ``sent`` or ``record_failed``. A write that does
-    not end inside *timeout* is cancelled. Its line then says
-    ``record_failed`` with ``drain_timeout``, because no commit is known. It
-    never raises.
+    ends, and it logs its own ``sent`` or ``record_failed``.
+
+    A write that does not end inside *timeout* is cancelled. The drain then
+    waits *grace* at most for each cancel to end. A cancel on a stalled link
+    can wait for ever on its rollback, so this wait has a bound too. Each late
+    write that did not end with its own log line gets a line ``record_failed``
+    with ``drain_timeout``, also when its cancel did not end. The drain never
+    says ``sent`` for it, and it never raises.
+
+    A write whose cancel did not end stays behind as a task. The final cancel
+    of ``asyncio.run`` cancels it again at loop shutdown, and a second cancel
+    ends a rollback that waits on a stalled link. A task that ignores each
+    cancel holds the loop until systemd kills the process (``TimeoutStopSec``).
+    The old unbounded drain held the lifespan in that case, before the audit
+    drain, so the bound only moves such a wait to after the audit drain.
     """
     pending = {t: ids for t, ids in list(_PENDING_WRITES.items()) if not t.done()}
     if not pending:
         return 0
     _done, still = await asyncio.wait(set(pending), timeout=max(0.0, timeout))
     late = list(still)
+    if not late:
+        return 0
     for task in late:
         task.cancel()
-    outcomes = await asyncio.gather(*late, return_exceptions=True)
+    await asyncio.wait(late, timeout=max(0.0, grace))
     unknown = 0
-    for task, outcome in zip(late, outcomes, strict=True):
-        if isinstance(outcome, asyncio.CancelledError):
-            unknown += 1
-            ids = pending[task]
-            _log.error("whatsapp.org_send.record_failed", reason="drain_timeout",
-                       regime=ids.get("regime"), error_class="CancelledError",
-                       account_id=ids.get("account_id"), chat_id=ids.get("chat_id"))
+    for task in late:
+        if task.done() and not task.cancelled() and task.exception() is None:
+            continue  # it ended and logged its own `sent` or `record_failed`
+        unknown += 1
+        ids = pending[task]
+        _log.error("whatsapp.org_send.record_failed", reason="drain_timeout",
+                   regime=ids.get("regime"),
+                   error_class="CancelledError" if task.done() else "cancel_not_done",
+                   account_id=ids.get("account_id"), chat_id=ids.get("chat_id"))
     return unknown
 
 

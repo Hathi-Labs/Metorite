@@ -19,20 +19,26 @@ R7 fences named here:
 * ``wa-send-logs``: no log line holds the text, the phone, the ``wamid`` or
   the token.
 * ``wa-send-callers``: only the modules of ``_ALLOWED_CALLERS`` import
-  ``org_send``, by an absolute or a relative import, or by a string.
+  ``org_send``, by an absolute or a relative import, or by a string. A reach
+  by an attribute, ``getattr`` or a subscript counts too.
 * ``wa-out-one-lock``: the webhook and the send take one lock for each
   account.
 * ``wa-send-read-failed``: a database fault in the read (the database is
   down, the pool is full, a bad tenant) gives ``read_failed``. Nothing
   raises, and no driver is called.
 * ``wa-send-drain``: a write that outlived a cancel completes at shutdown.
-  A drain that times out logs ``record_failed``. ``main.py`` calls the drain.
+  A drain that times out logs ``record_failed``. A write whose cancel never
+  ends still lets the drain return, and it lets the loop close.
 * ``wa-out-early-order``: the early statuses apply in the order that they
   came, also when the database gives them in another order.
+* ``wa-send-drain-call``: ``main.py`` awaits ``drain_pending_writes`` after
+  the ``yield`` of ``lifespan`` and before ``drain_audit``. An AST check, so
+  a call in a comment or a string does not pass.
 * ``wa-send-no-session``: no call of ``send_from_org_number`` sits lexically
-  inside a session block, or in a function that takes a session. The check
-  is lexical. A caller up the stack that holds a session is not visible to
-  it, so that part of the rule stays advisory.
+  inside a session block, a loop over a session, or a function that takes a
+  session. The check is lexical. The comment above the scan names the gaps
+  that stay advisory: a caller up the stack, a wrapper, a manual ``begin()``,
+  a passed reference and a session parameter with another name.
 
 No test here reaches Meta. The R8 suite is ``test_wa_send_function_r8.py``.
 """
@@ -41,6 +47,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import threading
 import uuid
 import warnings
 from datetime import UTC, datetime, timedelta
@@ -504,12 +511,140 @@ async def test_a_drain_with_nothing_pending_returns_at_once():
     assert await org_send.drain_pending_writes(timeout=0) == 0
 
 
+def _stuck_write(world, monkeypatch):
+    """A write that waits for ever, and whose cancel waits for ever too: the
+    rollback of a session on a stalled database link. A second cancel ends
+    it, as the final cancel of ``asyncio.run`` does."""
+
+    async def _record(**_kwargs):
+        world["writes"].append("stuck")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(org_send, "_record", _record)
+
+
+async def test_a_write_whose_cancel_never_ends_still_lets_the_drain_return(
+    world, monkeypatch,
+):
+    """F1. The drain waits a bounded grace for the cancel, then it logs
+    ``record_failed`` and returns. The hang guard is the ``wait_for``.
+    Mutation: await ``gather(*late)`` with no bound, and the guard fires."""
+    _stuck_write(world, monkeypatch)
+    with structlog.testing.capture_logs() as events:
+        await _cancel_during_the_write(world)
+        [stuck] = list(org_send._PENDING_WRITES)
+        late = await asyncio.wait_for(
+            org_send.drain_pending_writes(timeout=0.01, grace=0.01), timeout=10)
+    assert late == 1
+    assert not stuck.done(), "the cancel of this write never ends by itself"
+    names = [e.get("event") for e in events]
+    assert "whatsapp.org_send.sent" not in names
+    [line] = [e for e in events if e.get("event") == "whatsapp.org_send.record_failed"]
+    assert (line["reason"], line["error_class"], line["account_id"], line["chat_id"]) == (
+        "drain_timeout", "cancel_not_done", _ACCOUNT, _CHAT)
+    # The task left behind: a second cancel ends it.
+    stuck.cancel()
+    await asyncio.wait([stuck], timeout=10)
+    assert stuck.cancelled() and not org_send._PENDING_WRITES
+
+
+def test_a_write_left_behind_does_not_hold_the_loop_shutdown(world, monkeypatch):
+    """F1. ``asyncio.run`` cancels each task that is left at its end. So a
+    write whose first cancel did not end lets the loop close. The thread join
+    is the hang guard."""
+    _stuck_write(world, monkeypatch)
+    out: dict = {}
+
+    async def _shutdown() -> None:
+        call = asyncio.ensure_future(_send(world))
+        while not world["writes"]:
+            await asyncio.sleep(0.005)
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+        out["late"] = await org_send.drain_pending_writes(timeout=0.01, grace=0.01)
+        out["left"] = [t for t in org_send._PENDING_WRITES if not t.done()]
+
+    runner = threading.Thread(target=asyncio.run, args=(_shutdown(),), daemon=True)
+    runner.start()
+    runner.join(timeout=20)
+    assert not runner.is_alive(), "the loop did not close"
+    assert out["late"] == 1 and len(out["left"]) == 1
+    assert out["left"][0].cancelled() and not org_send._PENDING_WRITES
+
+
+# ── wa-send-drain-call: main.py awaits the drain before the audit drain ─────
+
+
+def _own_nodes(fn: ast.AST):
+    """Each node of *fn*, but not the nodes of a function inside it. A
+    nested function runs only when something calls it."""
+    stack = list(ast.iter_child_nodes(fn))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _shutdown_awaits(source: str) -> list[str]:
+    """The name of each awaited call after the ``yield`` of ``lifespan``, in
+    the order of the source. A comment is not code, so it is not here."""
+    tree = ast.parse(source)
+    [fn] = [n for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"]
+    yields = [n.lineno for n in _own_nodes(fn) if isinstance(n, ast.Yield)]
+    assert yields, "lifespan has no yield"
+    awaits = [(n.lineno, n.col_offset, _call_name(n.value.func))
+              for n in _own_nodes(fn)
+              if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)
+              and n.lineno > min(yields)]
+    return [name for _l, _c, name in sorted(awaits)]
+
+
+def _drains_in_order(source: str) -> bool:
+    names = _shutdown_awaits(source)
+    return ("drain_pending_writes" in names and "drain_audit" in names
+            and names.index("drain_pending_writes") < names.index("drain_audit"))
+
+
+_LIFESPAN = """
+async def lifespan(app):
+    await start()
+    yield
+{body}
+"""
+
+
+@pytest.mark.parametrize(("body", "ok"), [
+    ("    await drain_pending_writes()\n    await drain_audit()", True),
+    ("    try:\n        await drain_pending_writes()\n    except Exception:\n"
+     "        pass\n    await drain_audit()", True),
+    # A comment is not a call.
+    ("    # await drain_pending_writes()\n    await drain_audit()", False),
+    # The wrong order.
+    ("    await drain_audit()\n    await drain_pending_writes()", False),
+    # A call with no await only makes a coroutine.
+    ("    drain_pending_writes()\n    await drain_audit()", False),
+    # A nested function that nothing calls.
+    ("    async def later():\n        await drain_pending_writes()\n"
+     "    await drain_audit()", False),
+    # A string is not a call.
+    ("    'await drain_pending_writes()'\n    await drain_audit()", False),
+])
+def test_the_drain_scan_sees_each_form(body, ok):
+    assert _drains_in_order(_LIFESPAN.format(body=body)) is ok
+
+
 def test_the_gateway_drains_the_writes_at_shutdown_before_the_audit_drain():
+    """F2. An AST check, so a commented call fails. ``main.py`` awaits
+    ``drain_pending_writes`` after the ``yield`` and before ``drain_audit``."""
     src = (_ROOT / "apps/services/gateway/gateway/main.py").read_text(encoding="utf-8")
-    after_yield = src[src.index("\n    yield\n"):]
-    assert "await drain_pending_writes()" in after_yield, "the shutdown does not drain"
-    assert after_yield.index("await drain_pending_writes()") < after_yield.index(
-        "await drain_audit()")
+    assert _drains_in_order(src), _shutdown_awaits(src)
 
 
 # ── wa-out-early-order ──────────────────────────────────────────────────────
@@ -647,9 +782,12 @@ _ALLOWED_CALLERS = frozenset({
     "tests/unit/test_wa_send_function_r8.py",
 })
 #: The modules that may take only some names of `org_send`, never the send.
-#: The gateway shutdown drains the pending writes, and sends nothing.
+#: The gateway shutdown drains the pending writes, and sends nothing. The
+#: drain test reads the two bounds of the drain.
 _NAMES_ONLY = {
     "apps/services/gateway/gateway/main.py": frozenset({"drain_pending_writes"}),
+    # The restart gap counts the bound of the drain.
+    "tests/unit/test_gateway_drain.py": frozenset({"DRAIN_TIMEOUT_S", "DRAIN_GRACE_S"}),
 }
 _SCAN = ("apps", "packages", "scripts", "tests", "evals", "skills")
 _IMPORTERS = frozenset({"import_module", "__import__", "import_string",
@@ -698,15 +836,47 @@ def _importer_names(tree: ast.AST) -> set[str]:
             return names
 
 
+_SEND_NAME = "send_from_org_number"
+
+
+def _reach(name: str) -> set[str]:
+    """What a reach of *name* takes: the send itself, or the whole module."""
+    return {_SEND_NAME} if name == _SEND_NAME else {_WHOLE}
+
+
 def _org_send_imports(tree: ast.AST) -> set[str]:
     """The names that *tree* takes from ``org_send``, or ``{"*"}`` for the
     whole module. Empty when it imports nothing of it. Each form counts (F3):
     ``import``, ``from ... import``, a relative import, and a call that
     imports by a string, by its own name or an alias
-    (``importlib.import_module``, ``__import__``, ``pkgutil.resolve_name``)."""
+    (``importlib.import_module``, ``__import__``, ``pkgutil.resolve_name``).
+
+    Each reach by an attribute counts too (F5): ``wa.org_send``,
+    ``x.send_from_org_number``, ``getattr(wa, "org_send")`` and
+    ``vars(wa)["org_send"]``. So an import of the package
+    (``import gateway.routes.whatsapp as wa``, ``import_module`` of the
+    package) followed by ``wa.org_send.send_from_org_number()`` counts.
+
+    What stays unseen: a name built at run time (``"org_" + "send"``, an
+    f-string or a name from config), ``exec`` and ``eval``, and a re-export.
+    A re-export is a module that takes the send under the allow list and
+    gives it on under another name, so a module outside the list can use it
+    with no word of ``org_send`` in its source. The allow list holds test
+    files only, so each such module needs a review of the list."""
     importers = _importer_names(tree)
     found: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in ("org_send", _SEND_NAME):
+            found |= _reach(node.attr)
+        elif (isinstance(node, ast.Call) and _call_name(node.func) == "getattr"
+              and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+              and node.args[1].value in ("org_send", _SEND_NAME)):
+            found |= _reach(node.args[1].value)
+        elif (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant)
+              and isinstance(node.slice.value, str)
+              and ("org_send" in node.slice.value or node.slice.value == _SEND_NAME)):
+            # `vars(wa)["org_send"]`, `sys.modules["...org_send"]`.
+            found |= _reach(node.slice.value)
         if isinstance(node, ast.Import):
             if any(a.name == "org_send" or a.name.endswith(".org_send")
                    for a in node.names):
@@ -760,6 +930,19 @@ def _imports_org_send(tree: ast.AST) -> bool:
      "'gateway.routes.whatsapp.org_send:send_from_org_number')", True),
     ("from pkgutil import resolve_name as r\n"
      "f = r('gateway.routes.whatsapp.org_send:send_from_org_number')", True),
+    # F5: a reach by an attribute, after an import of the package.
+    ("import gateway.routes.whatsapp as wa\n"
+     "wa.org_send.send_from_org_number(chat_id=c)", True),
+    ("import gateway.routes.whatsapp\n"
+     "gateway.routes.whatsapp.org_send.send_from_org_number(chat_id=c)", True),
+    ("import gateway.routes.whatsapp as wa\ns = getattr(wa, 'org_send')", True),
+    ("import importlib\nwa = importlib.import_module('gateway.routes.whatsapp')\n"
+     "f = wa.org_send.send_from_org_number", True),
+    ("import importlib\nwa = importlib.import_module('gateway.routes.whatsapp')\n"
+     "f = getattr(getattr(wa, 'org_send'), 'send_from_org_number')", True),
+    ("import gateway.routes.whatsapp as wa\nm = vars(wa)['org_send']", True),
+    ("import sys\nm = sys.modules['gateway.routes.whatsapp.org_send']", True),
+    ("f = some_module.send_from_org_number", True),
     ("x = 'org_send is a name in a string'", False),
     ("from gateway.routes.whatsapp import org_events", False),
     ("import importlib\nm = importlib.import_module('gateway.routes.whatsapp.core')",
@@ -777,6 +960,11 @@ def test_a_names_only_import_shows_its_names():
     assert _org_send_imports(tree) == {"drain_pending_writes"}
     tree = ast.parse("from gateway.routes.whatsapp import org_send")
     assert _org_send_imports(tree) == {_WHOLE}
+    tree = ast.parse("import gateway.routes.whatsapp as wa\n"
+                     "f = wa.org_send.send_from_org_number")
+    assert _org_send_imports(tree) == {_WHOLE, _SEND_NAME}
+    tree = ast.parse("f = getattr(m, 'send_from_org_number')")
+    assert _org_send_imports(tree) == {_SEND_NAME}
 
 
 def _scan_sources():
@@ -803,8 +991,8 @@ def _parse(source: str) -> ast.AST | None:
 def test_only_the_allowed_callers_import_the_send_function():
     found: set[str] = set()
     for rel, source in _scan_sources():
-        if "org_send" not in source:  # no name, no import: skip the parse
-            continue
+        if "org_send" not in source and _SEND_NAME not in source:
+            continue  # no name, no import: skip the parse
         tree = _parse(source)
         if tree is None:
             continue
@@ -824,10 +1012,22 @@ def test_only_the_allowed_callers_import_the_send_function():
 # The caller calls the send with no open transaction of its own (§14.3 WB-1c).
 # The seam keeps no record of an open session in the context, so no runtime
 # check is sound. This lexical check is the fence that exists.
+#
+# It sees a `with` block whose expression names a session, a factory session
+# that binds a session name (`async with factory() as db`), a loop over a
+# session (`async for d in get_db()`), a parameter with a session name or a
+# session type, and an alias of the send. These gaps stay ADVISORY (§14.3):
+# a session parameter with another name and no type, a manual `begin()` with
+# no `with`, a reference to the send that is passed on (a callback or
+# `functools.partial`), a wrapper function that a session holder calls, and
+# a holder further up the stack.
 
 _SEND = "send_from_org_number"
 _SESSION_WORDS = ("session", "begin", "connect", "transaction", "get_db")
 _SESSION_PARAMS = frozenset({"db", "session", "conn", "connection", "tx"})
+#: A parameter with one of these words in its type takes a session, by any
+#: name (``s: AsyncSession``, ``c: AsyncConnection``).
+_SESSION_TYPES = ("session", "connection")
 
 
 def _holds_session(expr: ast.AST) -> bool:
@@ -835,36 +1035,68 @@ def _holds_session(expr: ast.AST) -> bool:
     return any(w in text_ for w in _SESSION_WORDS)
 
 
+def _item_holds_session(item: ast.withitem) -> bool:
+    """A ``with`` item holds a session by its expression, or by the name that
+    it binds: ``async with factory() as db`` holds one."""
+    if _holds_session(item.context_expr):
+        return True
+    target = item.optional_vars
+    return isinstance(target, ast.Name) and target.id in _SESSION_PARAMS
+
+
 def _takes_session(args: ast.arguments) -> bool:
     params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     if any(a.arg in _SESSION_PARAMS for a in params):
+        return True
+    if any(a.annotation is not None
+           and any(w in ast.unparse(a.annotation).lower() for w in _SESSION_TYPES)
+           for a in params):
         return True
     defaults = [*args.defaults, *[d for d in args.kw_defaults if d is not None]]
     return any("get_db" in ast.unparse(d) for d in defaults)
 
 
 def _send_names(tree: ast.AST) -> set[str]:
+    """The send and each alias of it: ``from ... import send as s``, and a
+    name that holds it (``f = org_send.send_from_org_number``), also an alias
+    of an alias."""
     names = {_SEND}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            names.update(a.asname for a in node.names if a.name == _SEND and a.asname)
-    return names
+    while True:
+        before = len(names)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                names.update(a.asname for a in node.names if a.name == _SEND and a.asname)
+            elif (isinstance(node, ast.Assign)
+                  and isinstance(node.value, (ast.Name, ast.Attribute))
+                  and _call_name(node.value) in names):
+                names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        if len(names) == before:
+            return names
 
 
 def _sends_inside_a_session(tree: ast.AST) -> list[int]:
     """The line of each call of the send that sits lexically inside a
-    ``with`` block that holds a session, or inside a function that takes a
+    ``with`` block that holds a session, in the body of a loop over a session
+    (``async for db in get_db()``), or inside a function that takes a
     session. A nested function inside such a block counts too."""
     sends = _send_names(tree)
     hits: list[int] = []
 
     def visit(node: ast.AST, inside: bool) -> None:
         if isinstance(node, (ast.With, ast.AsyncWith)):
-            holds = any(_holds_session(i.context_expr) for i in node.items)
+            holds = any(_item_holds_session(i) for i in node.items)
             for item in node.items:
                 visit(item.context_expr, inside)
             for child in node.body:
                 visit(child, inside or holds)
+            return
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            holds = _holds_session(node.iter)
+            visit(node.iter, inside)
+            for child in node.body:
+                visit(child, inside or holds)
+            for child in node.orelse:
+                visit(child, inside)
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             inside = inside or _takes_session(node.args)
@@ -891,12 +1123,26 @@ def _sends_inside_a_session(tree: ast.AST) -> list[int]:
     ("async def f():\n    async with tenant_session() as db:\n"
      "        async def g():\n            await send_from_org_number(chat_id=c)\n"
      "        await g()\n", True),
+    # F6: a factory session, a loop over get_db, a typed parameter, an alias.
+    ("async def f():\n    async with factory() as db:\n"
+     "        await send_from_org_number(chat_id=c)\n", True),
+    ("async def f():\n    async for d in get_db():\n"
+     "        await send_from_org_number(chat_id=c)\n", True),
+    ("async def f(s: AsyncSession):\n    await send_from_org_number(chat_id=c)\n", True),
+    ("async def f(c: 'AsyncConnection'):\n    await send_from_org_number(chat_id=c)\n",
+     True),
+    ("send = org_send.send_from_org_number\nasync def f():\n"
+     "    async with tenant_session() as db:\n        await send(chat_id=c)\n", True),
     # The right shape: read and close, then send.
     ("async def f():\n    async with tenant_session() as db:\n"
      "        chat = await pick(db)\n"
      "    await send_from_org_number(chat_id=chat, text=t)\n", False),
     ("async def f():\n    with capture_logs():\n"
      "        await send_from_org_number(chat_id=c, text=t)\n", False),
+    ("async def f(items):\n    for item in items:\n"
+     "        await send_from_org_number(chat_id=item)\n", False),
+    ("async def f():\n    async with lock as held:\n"
+     "        await send_from_org_number(chat_id=c)\n", False),
 ])
 def test_the_session_scan_sees_each_form(source, hit):
     assert bool(_sends_inside_a_session(ast.parse(source))) is hit
