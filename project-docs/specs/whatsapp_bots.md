@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with four slices built dark behind `WHATSAPP_BOTS_ORGS` and one behind its own flag. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 574) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3). WB-45 (task 4559, no migration) is built dark behind `WHATSAPP_FORWARD_GUARD_ORGS`: a forwarded message runs as the words of another person. No other slice is built.** Verified against code on 2026-12-01 at `origin/main` `9493ed4fb`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with four slices built dark behind `WHATSAPP_BOTS_ORGS` and one behind its own flag. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 585) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3). WB-45 (task 4559, no migration) is built dark behind `WHATSAPP_FORWARD_GUARD_ORGS`: a forwarded message runs as the words of another person. No other slice is built.** Verified against code on 2026-12-01 at `origin/main` `9493ed4fb`.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -791,11 +791,11 @@ Fences (R7):
 
 - Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
 
-**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Two slices, WB-5a and WB-5b. The audit of commit `5b4be9f16` (2026-12-01) returned GO-NARROWED. WB-5a is built dark (migration 574). WB-5b builds on WB-5a, with the done-when below.
+**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Two slices, WB-5a and WB-5b. The audit of commit `5b4be9f16` (2026-12-01) returned GO-NARROWED. WB-5a is built dark (migration 585). WB-5b builds on WB-5a, with the done-when below.
 
 **The setting.** One org setting `whatsapp_handover`, with the shape `{project_id, reply_text?}`. It names no group: the project grants already decide who sees the task (D12), and a group belongs to WB-48 and FO-72.
 
-**WB-5a. The setting, the columns and the intake source.** Built dark (task 2656, migration 574). Files: a migration (expand), `routes/whatsapp/org_handover.py` (new, the two setting routes only), `routes/whatsapp/__init__.py` (the router), and `routes/projects/intake.py`.
+**WB-5a. The setting, the columns and the intake source.** Built dark (task 2656, migration 585). Files: a migration (expand), `routes/whatsapp/org_handover.py` (new, the two setting routes only), `routes/whatsapp/__init__.py` (the router), and `routes/projects/intake.py`.
 
 - **The migration.** Nullable columns on `wa_chats`: `conversation_state` with a CHECK of `pending`, `open`, `resolved` or NULL, `handover_task_id`, `state_version` and `conversation_state_at`. Take the number at build time (R1).
   - `state_version` has the constant default 0, so each old row reads 0 and Postgres rewrites no row. The column stays nullable, so the compare-and-set of WB-5b reads `COALESCE(state_version, 0)`.
