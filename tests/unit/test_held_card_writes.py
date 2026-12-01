@@ -164,11 +164,17 @@ CHAT_FILES = frozenset({"export_tasks", "render_report", "status_report"})
 #: ``open_world=True``: its reply path labels the thread at the mail provider.
 KEPT_MY_TASKS = frozenset({"my_tasks_capture_from_mail"})
 
+#: PAR-10b-1 (task 4018): the skills write and the rename of the pack
+#: ``agent-registry`` of ``org-admin``. Each always shows one card from the read
+#: of the same call. ``test_agent_registry_write_tools.py`` holds them.
+KEPT_AGENT_REGISTRY = frozenset({"agent_registry_set_skills", "agent_registry_rename"})
+
 
 def test_the_list_is_this_table() -> None:
     """Mutation: add a tool to the list -> red. It is the first mutation of the
     slice: an open-world tool on the list needs a person to change this table."""
-    assert set(eg.HELD_CARD_WRITE_TOOLS) == KEPT_PROJECTS | KEPT_CRM | KEPT_MY_TASKS
+    assert set(eg.HELD_CARD_WRITE_TOOLS) == (KEPT_PROJECTS | KEPT_CRM | KEPT_MY_TASKS
+                                             | KEPT_AGENT_REGISTRY)
 
 
 def test_each_projects_tool_is_in_exactly_one_row() -> None:

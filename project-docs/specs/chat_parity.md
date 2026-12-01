@@ -1767,7 +1767,7 @@ for a decision of the owner in §7.
 | Row | Decision | Label | Task |
 |---|---|---|---|
 | `PUT /api/agent/{}/skills` | COVERED, `agent_registry_set_skills` | AGENT-SAFE | 4018 (PAR-10b-1) |
-| `PATCH /api/agent/{}` | COVERED, `agent_registry_rename`, with `display_name` only | AGENT-SAFE | 4018 (PAR-10b-1) |
+| `PATCH /api/agent/{}` | COVERED, `agent_registry_rename`, with `display_name` only. OPERATOR ONLY: only the org of the platform operator passes the route | AGENT-SAFE | 4018 (PAR-10b-1) |
 | `POST /api/agent/register` | DEBT, P-6. It waits for §7 item 17 | OWNER-GATE | 4818 |
 | `POST /api/agent/{}/pull` | DEBT, P-6. It waits for §7 item 18 | OWNER-GATE | 4818 |
 | `DELETE /api/agent/{}` | DEBT, P-6. It waits for §7 item 19 | OWNER-GATE | 4818 |
@@ -1783,17 +1783,31 @@ in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
 
 - **The skills write.** `agent_registry_set_skills` sends
   `PUT /agent/{name}/skills`. The route needs `admin:access:manage` and writes
-  the tenant table `agent_skill_setting`. The body is the body of the Skills
-  panel (`app/agents/page.tsx`): one row `{family, enabled: false, reason}` for
-  each family that is off after the choice, in the order of the catalog.
-  A family that stays off keeps its stored reason when the member gives no
-  reason. When the member gives a reason, the page puts it on each family that
-  is off, so the tool does too, and the card names each family that loses
-  another stored reason.
+  the tenant table `agent_skill_setting`. The tool sends the body of the
+  Skills panel (`app/agents/page.tsx`). In it, each family that is off after
+  the choice has one row `{family, enabled: false, reason}`, in the order of
+  the catalog. A family that stays off keeps its
+  stored reason when the member gives no reason. A reason of the member goes
+  on each family that is off, as on the page. The card names each family that
+  loses another stored reason.
+- **The rights.** The tool reads `capabilities` of `GET /auth/me` before its
+  card. The skills write needs `admin:access:manage`, and the rename needs
+  `agents:manage`. A member without the right gets a refusal and no card.
 - **The rename.** `agent_registry_rename` sends `PATCH /agent/{name}` with
   `{"display_name": ...}` only. It never sends a description, tags,
   integrations or a status. A status away from `live` deletes the workspace of
   the agent (`agent.patch_agent`). An empty name clears the display name.
+  Only the platform operator's organization can rename an agent. The route
+  checks `AGENT_REGISTRY_ORGS` (`_require_registry_operator`), and no route
+  reads that gate for the chat. So the card, the pack rules and the
+  instructions say it, and a member of another org gets a 403 after the card.
+- **Finding: the key of `agent_skill_setting` (a separate migration slice).**
+  The primary key is `(agent_name, instance, family)`, with no org. So org A
+  cannot turn off a family that org B holds for the same agent. The PUT then
+  fails with a 5xx, and nothing changes in either org. The tool answers in
+  plain words and never says "try again". A migration that keys the table by
+  tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
+  this case, and the test fails when that migration lands.
 
 The acceptance criteria. Each has a test in
 `tests/unit/test_agent_registry_write_tools.py`, and A10 has its own R8 file.
@@ -1809,9 +1823,9 @@ The acceptance criteria. Each has a test in
   approve the tool reads again, and sends nothing when the stored state
   changed.
 - **A4.** Before any card, the skills tool refuses an agent that is not in the
-  member's list, `core`, `apps`, an unknown family and a member without
-  `feature:agents` (`GET /auth/me`, fail closed). A 403 of the route comes back
-  in plain words.
+  member's list, `core`, `apps` and an unknown family. It also refuses a
+  member without `feature:agents` or `admin:access:manage` (`GET /auth/me`,
+  fail closed). A 403 of the route comes back in plain words.
 - **A5.** The rename tool sends `{"display_name": ...}` only. A test proves
   that no other key goes.
 - **A6.** The rename card shows the old name, and the new name or "clears the
@@ -1819,15 +1833,17 @@ The acceptance criteria. Each has a test in
   tool reads again after the approve, and sends nothing when the name changed.
 - **A7.** Before any card, the rename tool refuses a hidden character, a
   credential shape and a name of more than 64 characters.
-- **A8.** A held chat and a `no_egress` run drop both tools, because
-  `org-admin` is in `egress.HELD_WRITE_OWNERS`. Each tool also refuses in a
-  pack call that binds `no_egress`. The annotations are `read_only=False` and
-  `open_world=False`.
+- **A8.** A held chat keeps both writes behind their one card (D169). A run
+  with no person sends nothing. Both writes are on
+  `egress.HELD_CARD_WRITE_TOOLS` with their pinned parameters and the
+  `card_write` mark. A read of the same pack marks the chat, and each write
+  still shows its card and writes after the approve. The annotations are
+  `read_only=False` and `open_world=False`.
 - **A9.** `test_chat_parity.py` passes. The two rows move from DEBT to
   COVERED, and `DEBT_CEILING["agents"]` goes from 11 to 9.
 - **A10.** `tests/unit/test_agent_registry_write_tools_r8.py` (R8) proves that
   the skills write through the real route changes only the org of the member.
-  The row of org B stays the same.
+  The row of org B stays the same. The file also pins the key finding above.
 
 **Done when** each criterion above holds, the commands below pass with no R8
 skip, and the owner approves the card previews and the merge (D-PAR-4).

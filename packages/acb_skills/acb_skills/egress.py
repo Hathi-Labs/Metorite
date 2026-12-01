@@ -1719,6 +1719,14 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
         "entity action label new_label field_type options required hidden "
         "help_text section lookup_target"),
     "crm_edit_field_section": _pin("entity action label new_label"),
+    # PAR-10b-1 (task 4018): two writes of the pack agent-registry of org-admin.
+    # Each ALWAYS shows ONE card with the plan that the server read in the same
+    # call, reads again after the approve, and writes nothing when the state
+    # changed. The skills card shows each family that goes off or comes back on,
+    # and the off list after the save. The rename sends display_name only. A
+    # held chat keeps both behind that card (D169), as the lane decided.
+    "agent_registry_set_skills": _pin("agent turn_off turn_on reason"),
+    "agent_registry_rename": _pin("agent display_name"),
 }
 
 #: The class C writes that a held chat keeps, each with its whole parameter
@@ -1771,6 +1779,11 @@ HELD_CLASS_C_TOOLS: Mapping[str, frozenset[str]] = {
 #: ``discover_api_setup`` say ``open_world=True``, so :func:`is_egress_tool`
 #: holds them off, as it holds off ``web_search``. The two reads stay. Fence:
 #: ``tests/unit/test_integrations_admin_tools.py``.
+#:
+#: PAR-10b-1 (task 4018): the two writes of the pack ``agent-registry``,
+#: ``agent_registry_set_skills`` and ``agent_registry_rename``, are on
+#: :data:`HELD_CARD_WRITE_TOOLS`. So a held chat keeps them behind their one
+#: card. Fence: ``tests/unit/test_agent_registry_write_tools.py``.
 HELD_WRITE_OWNERS: frozenset[str] = frozenset(
     {"projects-assistant", "crm-assistant", "org-admin"})
 #: The tools of an owner's own agent that stay though no pack family names them:

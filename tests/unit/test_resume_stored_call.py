@@ -781,7 +781,12 @@ def _all_functions() -> dict[str, ast.AsyncFunctionDef]:
         _skill_functions,
     )
 
-    return {**_skill_functions(), **_functions(CRM_AGENT), **_functions(MY_TASKS_CORE)}
+    # PAR-10b-1 (task 4018): the two writes of the pack agent-registry. Each
+    # sends through ``_send``, which ``_WRITES`` does not name, so
+    # ``test_agent_registry_write_tools.py`` proves their card comes first.
+    registry = _ROOT / "packages" / "acb_skills" / "acb_skills" / "agent_registry_tools.py"
+    return {**_skill_functions(), **_functions(CRM_AGENT), **_functions(MY_TASKS_CORE),
+            **_functions(registry)}
 
 
 def _calls(fn: ast.AsyncFunctionDef, names: set[str]) -> list[int]:

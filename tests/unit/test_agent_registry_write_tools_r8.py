@@ -18,6 +18,11 @@ agent. The fences (R7):
   tool still sends. Mutation: the read of the card takes rows of org B -> red;
 * a write of org A between the card and the approve sends nothing. Mutation:
   drop the read after the approve -> red.
+* KNOWN GAP, pinned on purpose: the key of ``agent_skill_setting`` has no
+  org. So org A cannot turn off a family that org B holds for the same agent.
+  The PUT fails with a 500, no row of either org changes, and the tool answers
+  in plain words. This test FAILS when a migration keys the table by tenant.
+  Then the write succeeds, and the test must change to say so.
 
 Run::
 
@@ -111,6 +116,7 @@ class RealGateway:
         self.org = org
         self.agent = agent
         self.calls: list[tuple[str, str, Any]] = []
+        self.faults: list[str] = []
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         import json
@@ -121,7 +127,9 @@ class RealGateway:
         assert request.headers["x-user-email"] == MEMBER
         assert "x-organization-id" not in request.headers
         if path == "/auth/me":
-            return httpx.Response(200, json={"email": MEMBER, "features": ["agents"]})
+            return httpx.Response(200, json={
+                "email": MEMBER, "features": ["agents"],
+                "capabilities": ["admin:access:manage", "agents:manage"]})
         if path == "/agent":
             return httpx.Response(200, json=[{"name": self.agent, "display_name": ""}])
         name = path.split("/")[2]
@@ -133,6 +141,9 @@ class RealGateway:
                     200, json=await _route_put(self.org, name, body["settings"], MEMBER))
         except HTTPException as exc:
             return httpx.Response(exc.status_code, json={"detail": exc.detail})
+        except Exception as exc:  # FastAPI answers an unhandled error with a 500.
+            self.faults.append(type(exc).__name__)
+            return httpx.Response(500, json={"detail": "Internal Server Error"})
         raise AssertionError(f"no route for {request.method} {path}")
 
 
@@ -268,3 +279,39 @@ async def test_a_write_of_the_same_org_after_the_card_sends_nothing(db, monkeypa
     assert out == {"ok": False, "error": ar._SKILLS_CHANGED, "decision": "approved"}
     assert a["disabled_families"] == ["coding"]
     assert [m for m, _p, _b in gateway.calls if m == "PUT"] == []
+
+
+async def test_a_family_that_another_org_holds_gets_a_plain_answer(db, monkeypatch) -> None:
+    """KNOWN GAP (see the module doc, and ``test_agent_skills_per_org_r8.py``).
+    Org B holds memory for the agent. Org A turns memory off. The insert fails
+    on the old key, so nothing changes and the answer names where to go. When a
+    migration keys the table by tenant, the write succeeds and this test fails:
+    change it then to expect the write."""
+    from acb_skills import agent_registry_tools as ar
+
+    name = _agent()
+    db.made.append(name)
+
+    async def approve() -> bool:
+        return True
+
+    gateway = RealGateway(db.org_a, name)
+    _wire(monkeypatch, gateway, approve)
+    async with tenant_engine_scope(_dsn(db)):
+        await _route_put(db.org_a, name, [{"family": "email", "enabled": False,
+                                           "reason": "a keeps"}], OTHER)
+        await _route_put(db.org_b, name, [{"family": "memory", "enabled": False,
+                                           "reason": "b holds"}], OTHER)
+        before = _rows(db, name)
+        with _run():
+            out = await ar.agent_registry_set_skills(name, turn_off=["memory"])
+        a = await _route_get(db.org_a, name)
+    # The gap: the old key refuses the row of org A. A tenant key flips this.
+    assert gateway.faults == ["IntegrityError"], gateway.faults
+    assert out == {"ok": False, "error": ar._SAVE_FAILED, "status": 500,
+                   "decision": "approved"}
+    assert "try again" not in out["error"].lower()
+    assert _rows(db, name) == before
+    assert [r for r in before if r[0] == db.org_b] == [
+        (db.org_b, "memory", False, "b holds", r[4]) for r in before if r[0] == db.org_b]
+    assert a["disabled_families"] == ["email"]

@@ -77,8 +77,9 @@ The rules:
   go off, the families that come back on, the reason and the off list after
   the save, each from ``GET /agent/{name}/skills`` of the same call. The
   rename card shows the old name and the new name. After the approve each tool
-  reads again, and sends nothing when the stored state changed. A held chat or
-  a ``no_egress`` run gets a refusal and no request. The rename sends
+  reads again, and sends nothing when the stored state changed. Each is on
+  ``egress.HELD_CARD_WRITE_TOOLS`` (D169), so a held chat keeps it behind its
+  one card. A run with no person sends nothing. The rename sends
   ``display_name`` only: never a description, tags, integrations or a status,
   because a status away from ``live`` deletes the workspace of the agent.
   The chat registers, pulls and removes no agent, and reviews no commit.
@@ -537,8 +538,13 @@ def _fail(status: int, body: Any, member: str) -> dict[str, Any]:
     return _refusal(_NO_ANSWER, status=status)
 
 
-async def _feature_refusal(member: str, feature: str) -> dict[str, Any] | None:
+async def _feature_refusal(member: str, feature: str,
+                           capability: str = "") -> dict[str, Any] | None:
     """The plain refusal of a member without ``feature:<feature>``, or None.
+
+    A write names the *capability* that its route needs, too. ``/auth/me``
+    gives the resolved ``capabilities`` of the member, so the tool refuses
+    before its card, and the route still decides. A missing list fails closed.
 
     It reads ``GET /auth/me``, the resolved rights of the server, so the tool
     keeps no rule of its own. The routes of the Agent Registry and of its
@@ -551,6 +557,12 @@ async def _feature_refusal(member: str, feature: str) -> dict[str, Any] | None:
         return _refusal(_RIGHTS_UNREAD)
     if feature not in features:
         return _refusal(_NO_FEATURE.format(page=_FEATURE_PAGES[feature]), status=403)
+    if capability:
+        held = body.get("capabilities")
+        if not isinstance(held, list):
+            return _refusal(_RIGHTS_UNREAD)
+        if capability not in held:
+            return _refusal(_NO_RIGHT, status=403)
     return None
 
 
@@ -1087,16 +1099,18 @@ MAX_DISPLAY_NAME_CHARS = 64
 CARD_DETAIL_MAX = 500
 CARD_CONTEXT_MAX = 4000
 
+#: The right that each write route needs (``require_permission`` of the route).
+SKILLS_CAPABILITY = "admin:access:manage"
+RENAME_CAPABILITY = "agents:manage"
+
 _SKILLS_TITLE = "Change the skills of this agent?"
 _SKILLS_NOT_DONE = "The agent keeps its skills."
 _RENAME_TITLE = "Change the name of this agent?"
 _RENAME_NOT_DONE = "The agent keeps its name."
 
-_HELD = ("Nothing was done. This chat read text from outside Metorite, so it does not "
-         "change the Agent Registry. Use the Agent Registry page, or ask in a new chat.")
 _NO_FAMILY = ("Name at least one skill family to turn off or to turn back on. Read "
               "agent_registry_skills for the families. Nothing changed.")
-_ALWAYS_ON = ("The family {family} is always on: {why} The chat cannot turn it off. "
+_ALWAYS_ON = ("The family {family} is always on: {why} No switch changes it. "
               "Nothing changed.")
 _UNKNOWN_FAMILY = ("No skill family is called {family}. Read agent_registry_skills for the "
                    "families. Nothing changed.")
@@ -1113,22 +1127,18 @@ _SECRET_TEXT = ("{field}: This text looks like a password or a key. Never put a 
                 "the Agent Registry. Nothing changed.")
 _TOO_LONG = "{field}: Use at most {limit} characters. Nothing changed."
 _SAME_NAME = "The agent already has that name. Nothing changed."
+#: The route of the rename also needs the org of the platform operator
+#: (``AGENT_REGISTRY_ORGS``). No route reads that gate, so the card says it.
+OPERATOR_ONLY = "Only the platform operator's organization can rename an agent."
+#: A 5xx of the skills PUT. ``agent_skill_setting`` keys a row with no org, so a
+#: family that another org holds for the same agent fails on the key. A new try
+#: fails the same way, so the answer never says "try again".
+_SAVE_FAILED = ("The Agent Registry could not save this change. Use the Skills panel of "
+                "the Agents page, or ask the operator.")
 _NAME_CHANGED = ("The name of the agent changed after the card showed, so nothing was sent. "
                  "Read agent_registry_list again, then ask again.")
 _NOT_LISTED_NOW = ("The agent is not in your Agent Registry now, so nothing was sent. Read "
                    "agent_registry_list again.")
-
-
-def _held_refusal() -> dict[str, Any] | None:
-    """The refusal of a held chat or a ``no_egress`` run, or None.
-
-    The pack builder binds ``no_egress`` for a held chat
-    (``tool_packs.owner_scope``), and ``egress.no_egress_for_this_run`` is the
-    ONE reader. It fails closed. ``egress.is_held_off_write`` also drops these
-    writes from a held chat. This check holds when the drop does not."""
-    from acb_skills import egress
-
-    return _refusal(_HELD) if egress.no_egress_for_this_run() else None
 
 
 def _text_refusal(value: str, field: str, limit: int) -> dict[str, Any] | None:
@@ -1269,7 +1279,7 @@ def _skills_card(name: str, plan: dict[str, Any]) -> tuple[str, str]:
     return detail, "\n".join(lines)
 
 
-@annotate(read_only=False, idempotent=True, open_world=False)
+@annotate(read_only=False, idempotent=True, open_world=False, card_write=True)
 async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = None,
                                     turn_on: list[str] | None = None,
                                     reason: str = "") -> dict[str, Any]:
@@ -1286,12 +1296,13 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
         return _refusal(refused)
     off, on = _families(turn_off), _families(turn_on)
     why = str(reason or "").strip()
-    bad = (_held_refusal() or _family_refusal(off, on)
+    bad = (_family_refusal(off, on)
            or (_text_refusal(why, "reason", MAX_REASON_CHARS) if why else None))
     if bad is not None:
         return bad
-    # Only the Skills panel of the Agent Registry page writes a switch.
-    no_page = await _feature_refusal(member, REGISTRY_FEATURE)
+    # Only the Skills panel of the Agent Registry page writes a switch, and the
+    # route needs ``admin:access:manage``.
+    no_page = await _feature_refusal(member, REGISTRY_FEATURE, SKILLS_CAPABILITY)
     if no_page is not None:
         return no_page
     name, missing = await _listed(member, agent)
@@ -1309,7 +1320,14 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
     detail, context = _skills_card(name, plan)
     if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
         return _refusal(_CARD_TOO_LONG)
-    if not await _approved(detail, member, _SKILLS_TITLE, context):
+    # The card is the door of a held card write (``egress.HELD_CARD_WRITE_TOOLS``).
+    # It is called in this body, so the fence of a stored call sees it before
+    # the write (``test_resume_stored_call.py``).
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _SKILLS_TITLE, detail, context, non_interactive_default="deny", responder=member)
+    if answer is not True:
         return _not_done(_SKILLS_NOT_DONE)
     again, failed = await _skills_state(member, name)
     if again is None:
@@ -1319,6 +1337,8 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
     code, body = await _send("PUT", f"/agent/{_q(name)}/skills", member,
                              body={"settings": plan["settings"]})
     _log.info("agent_registry_tool.skills_sent", status=code)
+    if code >= 500:
+        return _refusal(_SAVE_FAILED, status=code, decision="approved")
     if code != 200:
         return _fail(code, body, member)
     now_off = body.get("disabled_families") if isinstance(body, dict) else None
@@ -1343,26 +1363,27 @@ async def _display_name(member: str, name: str,
     return str(found.get("display_name") or "").strip(), None
 
 
-@annotate(read_only=False, idempotent=True, open_world=False)
+@annotate(read_only=False, idempotent=True, open_world=False, card_write=True)
 async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]:
     """Set or clear the display name of one agent, as the name field of the Agent Registry does. It always shows one card first.
 
     Args:
         agent: the name of the agent, as agent_registry_list shows it. It never changes.
         display_name: the new display name. Empty clears it, so the agent shows its name.
+
+    Only the platform operator's organization can rename an agent. The route refuses each other org.
     """
     member, refused = _member_or_refusal()
     if refused:
         return _refusal(refused)
-    held = _held_refusal()
-    if held is not None:
-        return held
     new = str(display_name if display_name is not None else "").strip()
     bad = _text_refusal(new, "display_name", MAX_DISPLAY_NAME_CHARS)
     if bad is not None:
         return bad
-    # Only the name field of the Agent Registry page sets a display name.
-    no_page = await _feature_refusal(member, REGISTRY_FEATURE)
+    # Only the name field of the Agent Registry page sets a display name, and
+    # the route needs ``agents:manage``. The org gate of the route
+    # (``_require_registry_operator``) has no read, so the card names it.
+    no_page = await _feature_refusal(member, REGISTRY_FEATURE, RENAME_CAPABILITY)
     if no_page is not None:
         return no_page
     name = _agent_name(agent)
@@ -1380,8 +1401,13 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     else:
         detail = (f"The agent {name} shows as {was} now. The change clears the name, so it "
                   f"shows as {name}.")
-    detail += " Each member of your organization sees the change."
-    if not await _approved(detail, member, _RENAME_TITLE):
+    detail += f" Each member of your organization sees the change. {OPERATOR_ONLY}"
+    # The card is the door of a held card write, in this body (see above).
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _RENAME_TITLE, detail, "", non_interactive_default="deny", responder=member)
+    if answer is not True:
         return _not_done(_RENAME_NOT_DONE)
     again, failed = await _display_name(member, name, _NOT_LISTED_NOW)
     if again is None:
