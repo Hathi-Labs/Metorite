@@ -62,8 +62,8 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from gateway.routes.studio import code_settings, packages
 from fastapi import HTTPException
+from gateway.routes.studio import code_settings, packages
 from gateway.studio import code_right
 from gateway.studio.access import members_holding_studio
 from sqlalchemy import text
