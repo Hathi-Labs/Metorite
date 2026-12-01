@@ -148,7 +148,7 @@ def world(seeded, monkeypatch):
 
     def wipe() -> None:
         _exec(p, "DELETE FROM org_settings WHERE key = :k", k=KEY)
-        _exec(p, "DELETE FROM pm_intake WHERE source IN ('whatsapp', 'github')")
+        _exec(p, "DELETE FROM pm_intake WHERE lower(source) IN ('whatsapp', 'github')")
         _exec(p, "UPDATE pm_projects SET archived_at = NULL, personal_owner = NULL, "
                  "sealed_at = NULL WHERE id = ANY(CAST(:ps AS uuid[]))", ps=projects)
 
@@ -442,6 +442,33 @@ def test_the_migration_is_one_expand_only_file() -> None:
     assert "NOT VALID" in body and "VALIDATE CONSTRAINT wa_chats_conversation_state" in body
     assert "ON DELETE SET NULL" in body
     assert "DROP " not in body.upper()
+
+
+def test_the_migration_replays_and_changes_nothing(seeded) -> None:
+    """A second and a third run of the file change no row and add nothing."""
+    from tests.unit._tenant_ladder import _exec_file
+
+    p = seeded.p
+    count_sql = (
+        "SELECT (SELECT count(*) FROM pg_constraint WHERE conname = "
+        "'wa_chats_conversation_state'), (SELECT count(*) FROM pg_trigger WHERE "
+        "tgname = 'trg_wa_chats_same_org_handover_task'), (SELECT count(*) FROM "
+        "pg_constraint WHERE conrelid = 'wa_chats'::regclass AND contype = 'f' "
+        "AND confrelid = 'pm_tasks'::regclass), (SELECT count(*) FROM pg_indexes "
+        "WHERE indexname = 'wa_chats_handover_task_idx')")
+    _exec(p, "UPDATE wa_chats SET state_version = 3, conversation_state = 'open' "
+             "WHERE id = CAST(:i AS uuid)", i=seeded.chat_a)
+    try:
+        for _ in range(2):
+            with p.admin_engine.begin() as c:
+                _exec_file(c, str(_migration()))
+        assert tuple(g.rows(p, count_sql)[0]) == (1, 1, 1, 1)
+        row = g.rows(p, "SELECT state_version, conversation_state FROM wa_chats "
+                        "WHERE id = CAST(:i AS uuid)", i=seeded.chat_a)[0]
+        assert (row.state_version, row.conversation_state) == (3, "open")
+    finally:
+        _exec(p, "UPDATE wa_chats SET state_version = 0, conversation_state = NULL "
+                 "WHERE id = CAST(:i AS uuid)", i=seeded.chat_a)
 
 
 def test_the_columns_the_check_and_the_index(seeded) -> None:

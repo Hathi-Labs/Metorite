@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number, and each slice is dark behind the same flag. No other slice is built. The audit of WB-5 (task 2656) split it into WB-5a, which may build now, and WB-5b. §14.3 holds the done-when of each.** Verified against code on 2026-12-01 at `origin/main` `9493ed4fb`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with four slices built dark behind `WHATSAPP_BOTS_ORGS` and no other slice built. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 574) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3).** Verified against code on 2026-12-01 at `origin/main` `9493ed4fb`.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -769,22 +769,26 @@ Fences (R7):
 
 - Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
 
-**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Two slices, WB-5a and WB-5b. The audit of commit `5b4be9f16` (2026-12-01) returned GO-NARROWED. WB-5a may build now. WB-5b builds on WB-5a, with the done-when below.
+**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Two slices, WB-5a and WB-5b. The audit of commit `5b4be9f16` (2026-12-01) returned GO-NARROWED. WB-5a is built dark (migration 574). WB-5b builds on WB-5a, with the done-when below.
 
 **The setting.** One org setting `whatsapp_handover`, with the shape `{project_id, reply_text?}`. It names no group: the project grants already decide who sees the task (D12), and a group belongs to WB-48 and FO-72.
 
-**WB-5a. The setting, the columns and the intake source.** Files: a migration (expand), `routes/whatsapp/org_handover.py` (new, the two setting routes only), `routes/whatsapp/__init__.py` (the router), and `routes/projects/intake.py`.
+**WB-5a. The setting, the columns and the intake source.** Built dark (task 2656, migration 574). Files: a migration (expand), `routes/whatsapp/org_handover.py` (new, the two setting routes only), `routes/whatsapp/__init__.py` (the router), and `routes/projects/intake.py`.
 
 - **The migration.** Nullable columns on `wa_chats`: `conversation_state` with a CHECK of `pending`, `open`, `resolved` or NULL, `handover_task_id`, `state_version` and `conversation_state_at`. Take the number at build time (R1).
+  - `state_version` has the constant default 0, so each old row reads 0 and Postgres rewrites no row. The column stays nullable, so the compare-and-set of WB-5b reads `COALESCE(state_version, 0)`.
+  - `handover_task_id` names `pm_tasks (id)` with ON DELETE SET NULL, and a partial index covers it. A foreign key check skips RLS. So the guard `wa_chats_same_org_task()` refuses a task of another org, or no task, with SQLSTATE 23503 for each role. It follows the named guards of 558 and 560, with the body of 486, because the generated phases add `wa_chats.organization_id` after the numbered files.
 - `GET /whatsapp/org/handover` and `PUT /whatsapp/org/handover` read and write the setting. Each one needs `feature:whatsapp` and `integrations:manage`. Each one refuses with 403 when `WHATSAPP_BOTS_ORGS` does not hold the org, as the org connect does.
-- The PUT refuses a project for which `github_issues.intake_refusal` gives a word: missing, personal, archived, sealed or no tasks. Each write leaves one audit event.
+- The PUT opens the project through `core.load_visible_project`, as the GitHub opt-in does. `integrations:manage` alone does not open a private or a sealed project. These get the same 404: a hidden project, a project of another org, an unknown id and a bad id. The GET shows a stored project id only when the caller can open the project.
+- The PUT refuses a project for which `github_issues.intake_refusal` gives a word: missing, personal, archived, sealed or no tasks. The 422 has the code `project_<word>`. Each write leaves one audit event, `whatsapp.handover.set`.
+- `org_handover.load_setting` reads the setting in the bound async session, and a fault raises. WB-5b's consumer calls it. It never calls `acb_common.org_settings.load_org_setting`.
 - The PUT refuses a `reply_text` that is blank, longer than 1000 characters, or that holds a NUL or a control character other than a new line.
 - `SERVER_INTAKE_SOURCES` of `routes/projects/intake.py` holds `whatsapp`. So `POST /projects/intake` with the source `whatsapp` gets 422, as `github` does.
 - With the flag off, nothing reads the new columns, and no route of WB-5a answers 200.
 
 Fences (R7):
 
-- `tests/unit/test_wa_handover_setting_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the two routes, each refusal, the audit event, the 422 of the source `whatsapp`, and org B that cannot read or write the setting of org A.
+- `tests/unit/test_wa_handover_setting_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the two routes, each refusal, the audit event, the 422 of the source `whatsapp`, and org B that cannot read or write the setting of org A. It also holds the columns, the CHECK, the same-org guard of the task key and the cascade of a task delete, and org B that cannot read or move a thread of org A.
 
 **WB-5b. The consumer, the fixed reply and the acts.** Files: `routes/whatsapp/org_handover.py` (the consumer and the acts), `org_events.py` (the ledger writes), `main.py` (the sweep start and stop), and the caller list of `tests/unit/test_wa_send_function.py`. WB-5b adds `routes/projects/intake.py` to this list only if it changes that file.
 
@@ -866,6 +870,8 @@ SELECT count(*) FROM pm_intake i
 ```
 
 `pm_intake` has `source`, `source_ref` and `created_at` (migration 164), and no column of the number. So the count finds the number through the chat id in `source_ref`.
+
+`pm_intake` has no index for this count. Its only indexes are on `organization_id`, on `(status, snoozed_until)` and on `duplicate_of_task_id`. Each capture runs the count while it holds the chat row, and `pm_intake` keeps each row. So WB-5b adds, in its own expand migration, the partial index `(organization_id, source_ref, created_at) WHERE source = 'whatsapp'`. WB-5a did not add it.
 
 **The no-phone rule.** A chat has no phone when its `wa_chat_id` is not 1 to 15 digits. Such a chat keys on a business-scoped user id (WB-1a decision 3). The consumer still makes the task, and the ledger row ends `done` with `no_phone`. It sends nothing. §17 marks the send to such an id [GAP].
 
