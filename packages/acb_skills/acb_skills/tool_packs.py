@@ -1044,7 +1044,7 @@ No Studio agent exists to hand a task to.
   of a path to append to a list.
 - Before you draft or patch, call studio_describe for the manifest, fields and
   blocks. Use only the field types and block tokens that it gives. To add
-  pages or a left rail, call it with part "frame" first.
+  pages, page headers, folding sections or a left rail, call it with part "frame" first.
 - Each result has ok, errors and diff. A manifest comes back only when it is
   valid. When ok is false, read each error, fix one thing and call again. Your
   last valid manifest is unchanged.
@@ -4922,6 +4922,16 @@ class LoaderPlan:
     #: because the loader reaches each pack of the owner that the run does not
     #: hold. Each one has a pack in :attr:`offered`.
     via_loader: frozenset[str] = frozenset()
+    #: STL-3 (D244): the packs that the description of ``load_skill_tools``
+    #: lists. With seamless tools on, it is each allowed pack, held or not, so
+    #: the description does not change with the held set and the prompt cache
+    #: keeps it. :attr:`offered` still gates a load. Empty means
+    #: :attr:`offered`, so the flag off and an old plan list as before.
+    index: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.index:
+            object.__setattr__(self, "index", tuple(self.offered))
 
 
 def plan_loader(
@@ -4989,6 +4999,12 @@ def plan_loader(
     :data:`SEAMLESS_REQUEST_TOOLS`. The offer then holds each allowed pack
     that the owner test lets through, also one that does not fit now. A load
     that does not fit takes the room path of ``_admit``, else its refusal.
+
+    STL-3: with *seamless* the plan also gives :attr:`LoaderPlan.index`, the
+    list of the description: each pack of :func:`loadable` of *allow* that
+    the owner test lets through, with no exception for a held owner and no
+    read of *held*. So the description stays the same while the held set
+    changes. With *seamless* off, the index is :attr:`LoaderPlan.offered`.
     """
     held_set = frozenset(held)
     cut = dict(removable or {})
@@ -5032,6 +5048,12 @@ def plan_loader(
             # out (RX-1, D169 item 8). A promise that breaks gives LOAD_NO_PATH.
             via.add(owner)
             by_load.add(owner)
+
+    def _owner_out(owner: object, holds_owner: bool) -> bool:
+        return (available is not None
+                and owner in SPECIALIST_STAYS_UNTIL_REACHED | PACK_ONLY_OWNERS
+                and not holds_owner and not available(str(owner)))
+
     offered: list[str] = []
     for slug in wide:
         owner = SKILL_FAMILIES[slug].get("owner")
@@ -5042,18 +5064,22 @@ def plan_loader(
         # its pack builds no tool (an org that STUDIO_ORGS lacks).
         holds_owner = any(SKILL_FAMILIES[h].get("owner") == owner for h in held_set
                           if h in SKILL_FAMILIES)
-        if (available is not None
-                and owner in SPECIALIST_STAYS_UNTIL_REACHED | PACK_ONLY_OWNERS
-                and not holds_owner and not available(str(owner))):
+        if _owner_out(owner, holds_owner):
             continue
         if (seamless or owner in by_load
                 or _fits(slug, freed + (cut.get(str(owner), 0) if owner in via else 0))):
             offered.append(slug)
-    return LoaderPlan(offered=tuple(offered), via_loader=frozenset(via))
+    # STL-3: the index reads *allow* and the owner test only, never *held*.
+    index = tuple(
+        slug for slug in loadable(allow)
+        if not _owner_out(SKILL_FAMILIES[slug].get("owner"), False)
+    ) if seamless else tuple(offered)
+    return LoaderPlan(offered=tuple(offered), via_loader=frozenset(via), index=index)
 
 
-def load_tool(offered: Sequence[str]) -> Any:
-    """The ``load_skill_tools`` tool of ONE run, with the catalog of *offered*.
+def load_tool(offered: Sequence[str], index: Sequence[str] | None = None) -> Any:
+    """The ``load_skill_tools`` tool of ONE run, with the catalog of *index*,
+    or of *offered* when *index* is None (STL-3, :attr:`LoaderPlan.index`).
 
     Its body runs only when no :class:`LoadSkillTools` middleware took the
     call, and then it loads nothing (fail closed). The middleware matches the
@@ -5066,7 +5092,8 @@ def load_tool(offered: Sequence[str]) -> Any:
     load_skill_tools.__tool_risk__ = dict(_LOAD_RISK)  # type: ignore[attr-defined]
     return tool(
         load_skill_tools, name=LOAD_TOOL,
-        description=_LOAD_DESCRIPTION.format(catalog=catalog(offered)),
+        description=_LOAD_DESCRIPTION.format(
+            catalog=catalog(offered if index is None else index)),
         approval_mode="never_require",
     )
 
@@ -5360,12 +5387,16 @@ class LoadSkillTools(FunctionMiddleware):
 
     def __init__(
         self, *, offered: Sequence[str], run_key: str, record: PackRun, build: PackBuilder,
+        index: Sequence[str] | None = None,
     ) -> None:
         self.offered = tuple(offered)
+        #: STL-3: the packs that the description lists. :attr:`offered`
+        #: still gates a load (step 3).
+        self.index = self.offered if index is None else tuple(index)
         self.run_key = str(run_key or "")
         self.record = record
         self._build = build
-        self.tool = load_tool(self.offered)
+        self.tool = load_tool(self.offered, self.index)
         self._lock = run_lock(record)
         #: OA-7f: the packs that layer (c) loads, and what the load made.
         self.early: tuple[str, ...] = ()

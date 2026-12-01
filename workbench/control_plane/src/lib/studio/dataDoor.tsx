@@ -10,7 +10,7 @@
  * holds the one renderer that reads them. Fence: `dataDoor.test.ts`.
  */
 import { text } from "@/lib/genUiText";
-import { fieldGrid, parseFields } from "./blocks";
+import { type RelationNames, fieldGrid, parseFields } from "./blocks";
 
 /** One row of a source. The block reads the keys it needs. */
 export type Row = Record<string, unknown>;
@@ -32,7 +32,7 @@ export interface RowsMeta {
    * `{<record id>: <title or null>}`. A null means the viewer may not read the record, or
    * it is not there, and a block then shows "Restricted". A core target has no entry.
    */
-  names?: Record<string, string | null>;
+  names?: RelationNames;
 }
 const META = Symbol.for("studio.rowsMeta");
 
@@ -46,6 +46,32 @@ export function withMeta(rows: Row[], meta: RowsMeta): Row[] {
 /** The paging facts of an answer, or null when it has none. The count of the rail reads them. */
 export function rowsMeta(rows: readonly unknown[] | null | undefined): RowsMeta | null {
   return (rows as unknown as Record<symbol, RowsMeta | undefined> | null | undefined)?.[META] ?? null;
+}
+
+/**
+ * REL-R2. The names of several answers as one map, or undefined when no answer has one. A
+ * title of a later answer wins. A null never replaces a title, because a page names at most
+ * 200 ids and answers null for the rest.
+ */
+export function mergeNames(...all: (RelationNames | undefined)[]): RelationNames | undefined {
+  let out: Record<string, string | null> | undefined;
+  for (const names of all) {
+    if (!names) continue;
+    out ??= {};
+    for (const [id, title] of Object.entries(names)) {
+      if (title !== null || !Object.hasOwn(out, id)) out[id] = title;
+    }
+  }
+  return out;
+}
+
+/**
+ * REL-R2. The rows of the loaded pages and of the next page, as one list. The paging facts are
+ * those of the next page. The names are those of every page.
+ */
+export function joinPages(loaded: readonly Row[], page: readonly Row[]): Row[] {
+  const names = mergeNames(rowsMeta(loaded)?.names, rowsMeta(page)?.names);
+  return withMeta([...loaded, ...page], { ...rowsMeta(page), ...(names ? { names } : {}) });
 }
 
 /** The one line that says some records are not loaded, or null when the rows are all of them. */
@@ -248,15 +274,18 @@ export function boundView(state: {
  * the row value under that column. A row that has `cells` already stays as
  * it is. Without `columns`, the keys of the first row name them (`id` aside).
  * With `fields`, `fieldGrid` (`blocks.ts`) builds the columns, the kinds and the cells.
+ * The names of the linked records come from the rows. A caller that builds a new row list
+ * passes the names of the rows that it read.
  */
 export function gridData(
   data: Record<string, unknown>,
   rows: Row[],
+  names: RelationNames | undefined = rowsMeta(rows)?.names,
 ): Record<string, unknown> {
   // A Table of a Studio object names its `fields` (STU-D2a). A column is a
   // field: its label, its cell kind and its words come from the field type.
   const fields = parseFields(data.fields);
-  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows) };
+  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names) };
   let columns = Array.isArray(data.columns) ? data.columns.map((c) => text(c)) : [];
   const clean = rows.filter((r) => r && typeof r === "object");
   if (columns.length === 0 && clean.length > 0) {
