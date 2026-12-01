@@ -56,10 +56,13 @@ gate tests the token, never the text. Apart from an equal hint, the rule
 reads no text and no segment id (``hold_email``). ``_claim`` never takes a
 held row, and approve refuses it, so no click, approve-all, background run
 or chat tool acts on it. The attendees can change between the insert and
-the click. So a regenerate flags each email item that it inserts after an
-act (``payload.regen``), and ``_claim`` applies ``hold_email`` again to
-such a row, under a lock of the meeting row. On a hold the row gets the
-marker, and nothing acts. A row of the first generate has no flag. The member sees it, checks the Sent folder, and closes it with reject.
+the click. So a regenerate writes ``payload.regen`` on each email item:
+True after an act, and False on a first generate. ``_claim`` applies
+``hold_email`` again to each email row whose flag is not False, under a
+NO KEY UPDATE lock of the meeting row. A legacy row that the old code
+inserted has no flag, so the claim checks it too. On a hold the row gets the
+marker, and nothing acts. The member sees it, checks the Sent folder, and
+closes it with reject. A first-generate row is not checked again (a limit).
 Task and document items are not held: a second task or a draft document
 reaches no person.
 
@@ -358,11 +361,11 @@ ACTED_TO = "acted_to"
 #: attendees change. An attendee act whose address is gone is unknown.
 ACTED_KNOWN = "acted_known"
 
-#: The payload key that a regenerate writes on each email item that it
-#: inserts after an email act (review round 4). The claim checks such a row
-#: again, because the attendees can change between the insert and the
-#: click. A row of the first generate has no flag, so two emails to one
-#: person from one meeting both send.
+#: The payload key that notes generation writes on each email item (review
+#: rounds 4 and 5). True: the item came after an email act, and the claim
+#: checks it again, because the attendees can change before the click.
+#: False: a first-generate item, so two emails to one person from one
+#: meeting both send. No key: a legacy row, which the claim checks.
 REGEN = "regen"
 
 
@@ -810,9 +813,11 @@ async def _claim(
     ``target`` is the ``RecipientCheck`` of an email act, or None. The claim
     stores its address as ``acted_to`` (task 4829).
 
-    ``recheck`` (review round 4 of task 4829) is ``(meeting_id, email_to,
-    attendees, owner_email)`` for an email row that a regenerate inserted
-    after an email act. The claim locks the meeting row, then applies
+    ``recheck`` (review rounds 4 and 5 of task 4829) is ``(meeting_id,
+    email_to, attendees, owner_email)`` for an email row whose ``regen`` flag
+    is not False. That is a row that a regenerate inserted after an email act,
+    or a legacy row that the old code inserted with no flag. The claim locks
+    the meeting row with FOR NO KEY UPDATE, then applies
     ``hold_email`` again with the attendees of the click and the other acts.
     The lock makes two claims of one meeting check one after the other, so
     the second sees the claim of the first. On a hold, the row gets
@@ -823,7 +828,7 @@ async def _claim(
         if recheck is not None:
             meeting_id, email_to, attendees, owner_email = recheck
             await db.execute(
-                text("SELECT id FROM meeting WHERE id = :mid FOR UPDATE"),
+                text("SELECT id FROM meeting WHERE id = :mid FOR NO KEY UPDATE"),
                 {"mid": meeting_id},
             )
             acted = await acted_email_recipients(
@@ -1044,7 +1049,9 @@ async def _dispatch(
         recheck = (
             (str(action.meeting_id), payload.get("email_to"),
              _attendees_list(meeting), owner)
-            if target is not None and payload.get(REGEN) is True else None
+            # Review round 5: only a first-generate row (regen False) skips
+            # the check. A legacy row with no flag is checked.
+            if target is not None and payload.get(REGEN) is not False else None
         )
         claim = await _claim(action_id, bound=bound, target=target,
                              recheck=recheck)

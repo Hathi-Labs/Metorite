@@ -301,9 +301,12 @@ async def _replace_action_items(
             payload.get("email_to"), attendees, owner_email, acted)
         if held:
             repeats["held"] += 1
-        if kind == "email" and acted is not None:
-            # Review round 4: the claim checks this row again at the click.
-            payload[notes_dispatch.REGEN] = True
+        if kind == "email":
+            # Review rounds 4 and 5: True makes the claim check this row again
+            # at the click. False marks a first-generate row, which the claim
+            # does not check. A row with no key is a legacy row, and the claim
+            # checks it.
+            payload[notes_dispatch.REGEN] = acted is not None
         await db.execute(
             text(
                 "INSERT INTO action_item (meeting_id, description, "

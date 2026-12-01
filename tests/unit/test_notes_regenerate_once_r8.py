@@ -977,5 +977,55 @@ async def test_r4_an_act_to_an_outside_address_holds_only_that_address(rig) -> N
     assert len(rig.box.drafts) == 1
 
 
+# ── Review round 5: a row that the old code inserted has no regen key ────────
+
+
+def _legacy_draft(rig: Any, description: str, to: str) -> str:
+    """An email draft that a regenerate before review round 4 inserted: no
+    ``regen`` key in its payload."""
+    aid = str(uuid.uuid4())
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO action_item (id, meeting_id, organization_id, "
+            "description, confidence, status, kind, payload) VALUES "
+            "(CAST(:a AS uuid), CAST(:m AS uuid), CAST(:o AS uuid), :d, 0.95, "
+            "'draft', 'email', CAST(:p AS jsonb))"),
+            {"a": aid, "m": rig.meeting, "o": rig.p.org_b, "d": description,
+             "p": json.dumps({"email_to": to})})
+    return aid
+
+
+async def test_r5_a_legacy_row_to_the_same_address_is_held_at_the_click(
+    rig,
+) -> None:
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    aid = _legacy_draft(rig, "Email Dev the list again", ATTENDEE)
+    async with _member(rig):
+        res = await dispatch.dispatch_action(aid, user=_user(rig))
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1, "a legacy row with no regen key sent again"
+    assert rig.box.drafts == []
+    assert (res.dispatch_ref, res.dispatch_error) == (None, _HELD)
+    assert _held(rig) == ["Email Dev the list again"]
+
+
+async def test_r5_a_legacy_row_to_another_attendee_sends(rig) -> None:
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    aid = _legacy_draft(rig, "Email Priya the list", PRIYA)
+    async with _member(rig):
+        res = await dispatch.dispatch_action(aid, user=_user(rig))
+    assert res.dispatch_ref == "sent:msg-2", res.dispatch_error
+    assert [s["to"] for s in rig.box.sent] == [[ATTENDEE], [PRIYA]]
+
+
+async def test_r5_the_first_generate_writes_regen_false(rig) -> None:
+    await _regenerate(rig, [EMAIL, SAME_LINE, TASK])
+    flags = {}
+    for r in _rows(rig):
+        flags[r.description] = _payload(rig, r.id).get("regen", "missing")
+    assert flags == {EMAIL["description"]: False, SAME_LINE["description"]: False,
+                     TASK["description"]: "missing"}
+
+
 def test_this_suite_is_in_the_r8_must_run_list() -> None:
     assert "tests/unit/test_notes_regenerate_once_r8.py" in r8_lists.must_run()

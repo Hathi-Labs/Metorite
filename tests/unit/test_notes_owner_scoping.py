@@ -59,7 +59,8 @@ def _action(kind: str = "email", meeting_id: str = "m-alice") -> SimpleNamespace
         id="a1", meeting_id=meeting_id, description="send the quote",
         confidence=0.95, status="draft", due_hint=None, segment_ids=[],
         resulting_task_id=None, kind=kind,
-        payload={"email_to": "customer@acme.com"},
+        # Task 4829: a first-generate row, so the claim does not check it again.
+        payload={"email_to": "customer@acme.com", "regen": False},
         dispatch_ref=None, dispatch_error=None, created_at=None,
     )
 
