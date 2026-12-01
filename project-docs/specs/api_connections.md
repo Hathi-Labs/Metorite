@@ -30,9 +30,14 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   suffix rule, the client credentials sign-in, the two routes and the console
   form (§2.13), behind `API_CONNECTIONS_ORGS`. No live sign-in to Salesforce
   ran. The owner question on task 4596 decides the flip.
-- **API-8a has a design and no build (task 4737, 2026-12-01).** §2.14 keeps AI
-  Discovery as the way to connect a new API (D-API-6, amended 2026-12-01). It
-  plans a per-org template on the seam, in slices S3 to S6.
+- **API-8a has a design (task 4737, 2026-12-01).** §2.14 keeps AI Discovery as
+  the way to connect a new API (D-API-6, amended 2026-12-01). It plans a
+  per-org template on the seam, in slices S3a to S6.
+- **API-8a S3a is built (task 4738).** The sign-in `none`, the presets, the
+  org rules (`template.validate_org`) with `ORG_KEY_HEADERS`, the branch of
+  `ready` for `none` and `key_header`, and `api_egress.test_read`. No route,
+  table or flag reaches it yet. S3b (the store, the loader and the connect
+  route) is not built.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
