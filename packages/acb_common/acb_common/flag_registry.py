@@ -1379,8 +1379,9 @@ class FlagRegistry(BaseSettings):
     # Default empty means NO organization (fail closed): `GET /studio/templates`
     # leaves out each id of `studio_templates.OPS_TEMPLATE_IDS`, and
     # `POST /studio/packages/from-template` answers 422 `unknown_template` for
-    # it. A publish of a draft with that id answers 422 too. Do not turn it on
-    # before OPM-1c registers `ops_post_stock` in `MODULES`. The one reader is
+    # it. A publish of a draft with that id answers 422 too. OPM-1c: the routes
+    # serve the listing only to an org on this AND `studio_logic_orgs`, so a
+    # flip turns on both. The one reader is
     # `gateway.routes.studio.flags.ops_apps_allowed`. A
     # name in the list spends nothing, so a flip on a box is gate
     # `enforcement-flip`. Fences: tests/unit/test_ops_listings.py,
@@ -1860,9 +1861,26 @@ class FlagRegistry(BaseSettings):
     # one `wa_event` row and the message rows of each event, in one bound
     # transaction. A member number and the bot number never read it. The one
     # reader is `gateway.routes.whatsapp.org_events.bots_enabled`. A SIGHUP
-    # reload applies a change (`gateway/flag_reload.py`). A flip is gate
-    # `enforcement-flip`. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+    # reload applies a change (`gateway/flag_reload.py`). Only the owner
+    # flips it on production, because after WB-5 it sends to outside people
+    # (Q-WB-5, work_plan.md §6 D4). The §3a window does not open it.
+    # Fence: tests/unit/test_wa_event_pipeline_r8.py.
     whatsapp_bots_orgs: str = ""
+
+    # ── WhatsApp: a forward is not an order (WS-WB WB-45, whatsapp_bots.md
+    # §14.3) ──
+    #
+    # WHATSAPP_FORWARD_GUARD_ORGS: a comma list of organization ids, or `*`.
+    # Empty is off, the default. Off, a forwarded message of the bot chat runs
+    # as before, byte for byte. On, the run of a forwarded turn gets the text
+    # in one `FORWARDED MESSAGE` block of an UntrustedFrame, runs with writes
+    # off and with `no_egress`, and settles no act and no CRM ask. The one
+    # reader is `gateway.routes.whatsapp_channel.flags.forward_guard_on`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`). The flip is
+    # owner-only, and only the owner flips it: it moves the trust boundary of
+    # a forwarded message (`work_plan.md` §6 D4). Fence:
+    # tests/unit/test_wa_forward_path.py.
+    whatsapp_forward_guard_orgs: str = ""
 
     # STU-J1-3 (ai_studio.md section 14 J1-3): the orgs where a workflow write
     # needs `feature:studio` on top of `feature:workflows`. A write is a
@@ -1944,5 +1962,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     triage_verdict_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
+    whatsapp_bots_orgs
+    whatsapp_forward_guard_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)

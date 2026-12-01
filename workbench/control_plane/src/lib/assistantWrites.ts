@@ -100,6 +100,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   // P-3g (task 3957): a record delete, a module record edit, and a deal contact.
   "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
   "crm_remove_deal_contact",
+  // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
+  "crm_sync_now", "crm_set_module_sync",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */

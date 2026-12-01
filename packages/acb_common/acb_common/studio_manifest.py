@@ -1228,7 +1228,8 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
 def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
     """OPM-1a repair round 1. The ``writer`` of an object names a logic module
     that an action of this manifest runs (``logic:<name>``). Else no path could
-    ever write a record of the object."""
+    ever write a record of the object. OPM-1c repair rounds 1 and 2: such an
+    object takes no ``access`` grant with a row filter or a ``hide``."""
     runs: set[str] = set()
     for a in m.actions:
         ref = parse_uses(a.uses)
@@ -1240,6 +1241,18 @@ def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
                 f"$.objects[{oi}].writer",
                 "A writer names a logic module that an action of this app runs, as "
                 f"`logic:{o.writer}`." + _got(o.writer)))
+        if o.writer is not None and isinstance(o.access, list):
+            # OPM-1c repair rounds 1 and 2: the module reads as the caller, so a
+            # row filter (`where`) or a field filter (`hide`) could hide data from
+            # it, and its sums would be wrong. A grant that reads all rows of all
+            # fields hides nothing, so it stays allowed.
+            for gi, grant in enumerate(o.access):
+                if isinstance(grant, dict) and (grant.get("read") != "all" or grant.get("hide")):
+                    out.append(_err(
+                        f"$.objects[{oi}].access[{gi}]",
+                        "An object with a writer takes only grants that read all rows and "
+                        f"hide no field, because the logic module `{o.writer}` reads each "
+                        'record as the caller. Use "read": "all" and no `hide`.'))
 
 
 def _check_access(m: Manifest, out: list[ManifestError]) -> None:

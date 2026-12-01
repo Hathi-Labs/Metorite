@@ -62,6 +62,7 @@ import { LONG_PRESS_MS, pressMoved } from "../lib/compactChrome";
 import { tagColours, taskDeepLink, taskRef, typeFacts, visibleChips } from "../lib/card";
 import { clampCursor, stepCursor } from "../lib/cursor";
 import { emptyStateCopy } from "../lib/emptyState";
+import { ISSUES_EMPTY, ISSUES_EMPTY_HINT } from "../lib/githubRepo";
 import {
   type Filters,
   type GroupBy,
@@ -114,6 +115,8 @@ interface Props {
   waitingOnMe?: boolean;
   /** WS-55 EA-13e — "Agent work" is on. An empty list then says so. */
   agentWork?: boolean;
+  /** SF-7a — the Issues filter is on. An empty list then says so. */
+  fromIssues?: boolean;
   /** WS-55 EA-13d (EA3-50) — the viewer, so "Needs you" reads to the right person. */
   me?: string;
   statuses: StatusRow[];
@@ -187,6 +190,7 @@ export function TaskList({
   onClearFilters,
   waitingOnMe = false,
   agentWork = false,
+  fromIssues = false,
   me,
   statuses,
   tags,
@@ -326,6 +330,12 @@ export function TaskList({
 
   if (total === 0 && agentWork) {
     return <EmptyState icon="Bot" message={AGENT_WORK_EMPTY} hint={AGENT_WORK_HINT} />;
+  }
+
+  // SF-7a: the Issues filter emptied the list. With other filters on, the
+  // state below blames those and clears them.
+  if (total === 0 && fromIssues && !isFiltered(filters)) {
+    return <EmptyState icon="CircleDot" message={ISSUES_EMPTY} hint={ISSUES_EMPTY_HINT} />;
   }
 
   if (total === 0) {
