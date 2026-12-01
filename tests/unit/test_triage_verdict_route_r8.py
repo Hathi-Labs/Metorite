@@ -27,8 +27,9 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
 **The mutations (R7).** Each line below makes a named test go red.
 
 * M1. ``triage.read_sql``: drop ``task_visibility_clause(vis, 't')`` from the
-  batch read. ``test_r8_a_member_sees_only_the_verdicts_the_rules_allow``
-  goes red.
+  batch read. ``test_r8_the_batch_read_equals_the_single_read`` goes red. The
+  route stays green, because its ids come from the queue read, which holds
+  the same clause. So the route has two guards on the subject.
 * M2. ``intake.list_intake_verdicts``: skip the flag check.
   ``test_r8_the_flag_off_opens_no_session_and_sends_no_sql`` goes red.
 * M3. ``intake.list_intake_verdicts``: pass ``include_shadow=True``.
