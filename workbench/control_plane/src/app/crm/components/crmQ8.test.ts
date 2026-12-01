@@ -439,6 +439,7 @@ describe("the page wiring of the filter checks", () => {
 
   it("fetches nothing while the custom filters cannot be checked", () => {
     // CRM-UI-1: a view with a filter word also waits for the layout.
-    expect(page).toContain("if (waitingForDefs || waitingForLayout || unchecked) return;");
+    expect(page).toContain("const listHeld = waitingForDefs || waitingForLayout || unchecked;");
+    expect(page).toContain("if (listHeld) return;");
   });
 });
