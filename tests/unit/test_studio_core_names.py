@@ -14,6 +14,15 @@ The real database half is ``test_studio_core_names_r8.py``.
 * M4. ``_relation_names``: count the CRM ids outside the cap. ``test_the_core_ids_and_the_same_app_ids_share_one_cap`` goes red.
 * M5. ``_core_names``: skip the check of ``user.sandbox``. ``test_a_sandbox_caller_runs_no_read`` goes red.
 * M6. ``_core_names``: catch ``Exception``. ``test_a_cancel_and_a_programming_error_are_not_swallowed`` goes red.
+
+Repair round 1 (each run on 2026-12-01, each red):
+
+* M7. ``CORE_NAMES_CHUNK = 1000``. The chunk tests go red (7 tests).
+* M8. ``_core_names``: stop at the first failed chunk. ``test_a_chunk_that_fails_gives_null_for_its_ids_only`` goes red.
+* M9. ``_relation_ids``: read ``core_kind_of`` with the flag off too. The flag-off tests go red (10 tests).
+* M10. ``objects_store._plan_sync``: pass no held target. The R8 test of a stored target goes red.
+* M11. ``packages_store._check_held``: return at once. The R8 test of a stored target goes red.
+* M12. ``packages_store._check_held``: skip the live version. The R8 test of a stored target goes red.
 """
 
 from __future__ import annotations
@@ -24,6 +33,7 @@ import dataclasses
 import inspect
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,6 +58,9 @@ C1 = "00000000-0000-0000-0000-0000000000c1"
 C2 = "00000000-0000-0000-0000-0000000000c2"
 T1 = "00000000-0000-0000-0000-0000000000d1"
 SEVEN = ("crm.lead", "crm.contact", "crm.company", "crm.deal", "task", "project", "person")
+#: The shared table of the target rule. ``draftProblems.test.ts`` reads it too.
+_TARGETS = json.loads((Path(__file__).resolve().parents[2] / "tests/fixtures"
+                       / "studio_relation_target_cases.json").read_text(encoding="utf-8"))
 
 
 def _fields(raw: list[dict[str, Any]]) -> list[sf.FieldSpec]:
@@ -71,6 +84,40 @@ def test_the_crm_targets_equal_the_crm_host_kinds() -> None:
 
 def test_each_crm_target_is_a_ref_kind_of_the_crm_source() -> None:
     assert {t.partition(".")[2] for t in sf.CORE_CRM_TARGETS} == set(sources.CRM_REF_KINDS)
+
+
+def test_the_lists_equal_the_shared_table() -> None:
+    """The browser twin (``draftProblems.ts``) holds its own copy of the three
+    lists. Both sides hold their copy equal to the shared table."""
+    targets = _TARGETS["targets"]
+    assert list(sf.CORE_RELATION_TARGETS) == targets["core"]
+    assert dict(sf.CORE_TARGET_ALIASES) == targets["aliases"]
+    assert list(sf.SYSTEM_OBJECT_TARGETS) == targets["system"]
+    assert len(_TARGETS["cases"]) >= 20  # non-vacuity: the table is there
+
+
+def _case_docs(case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The draft of a case of the shared table, and the stored draft or None."""
+    def doc(link: dict[str, Any] | None) -> dict[str, Any]:
+        objects = [{"name": n, "fields": [{"key": "title", "type": "text"}]}
+                   for n in case["objects"]]
+        if link is not None:
+            objects[0]["fields"].append(link)
+        return {"studio": 1, "id": "visits", "name": "Visits", "purpose": "Visits.",
+                "objects": objects, "actions": [{"id": "find", "uses": "object:visit.list"}]}
+
+    held = case.get("held")
+    stored = None if held is None else doc(
+        {"key": case.get("held_key", "link"), "type": "relation", "to": held})
+    return doc({"key": "link", "type": "relation", "to": case["to"]}), stored
+
+
+@pytest.mark.parametrize("case", _TARGETS["cases"], ids=[c["name"] for c in _TARGETS["cases"]])
+def test_a2_gives_the_answer_of_the_shared_table(case: dict[str, Any]) -> None:
+    draft, stored = _case_docs(case)
+    held = studio_manifest.held_targets(stored)
+    paths = [e.path for e in studio_manifest.validate_manifest(draft, catalog={}, held=held)]
+    assert paths == ([] if case["ok"] else ["$.objects[0].fields[1].to"])
 
 
 def test_crm_account_reads_as_a_company() -> None:

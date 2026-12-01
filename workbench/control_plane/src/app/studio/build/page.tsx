@@ -178,7 +178,9 @@ function Ide({ pkg }: { pkg: string }) {
   const hash = useMemo(() => draftHash(manifest), [manifest]);
   const outline = useMemo(() => buildOutline(manifest, { frame: APP_FRAME }), [manifest]);
   const { server } = editor.state;
-  const checked = useMemo(() => [...server, ...checkDraft(manifest)], [server, manifest]);
+  // REL-R4a: the stored draft tells the check which old relation targets the app holds.
+  const stored = draft?.manifest;
+  const checked = useMemo(() => [...server, ...checkDraft(manifest, stored)], [server, manifest, stored]);
   // A refusal of a publish is shown in the panel too, but it never blocks the next try.
   const problems = useMemo(() => [...checked, ...publishProblems], [checked, publishProblems]);
   // A refusal of the server check lands in the Problems panel at its path, so the panel opens for it.

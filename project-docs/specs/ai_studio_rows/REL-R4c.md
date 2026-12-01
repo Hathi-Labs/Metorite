@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. After REL-R4a and REL-R4b
 
 ## What
 
-**The names of a task, a project and a person** (task 4777). Part of the split of [REL-R4](REL-R4.md). REL-R4a gives no entry to a relation to `task`, `project` or `person`. This row names them, in the same way as the CRM names of REL-R4a.
+**The names of a task, a project and a person** (task 4777). Part of the split of [REL-R4](REL-R4.md). With `STUDIO_CORE_NAMES_ORGS` on, REL-R4a gives no entry to a relation to `task`, `project` or `person` that is no declared object. With the flag off, the answer equals main. This row names them, in the same way as the CRM names of REL-R4a.
 
 **Scope.**
 
