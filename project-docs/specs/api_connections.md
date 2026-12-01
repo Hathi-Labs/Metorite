@@ -243,6 +243,11 @@ An answer over its cap says so, and names the page argument. The chat then
 asks for a smaller page or a narrower filter. A cut answer from the guard gets
 the same reply, because a cut body cannot be parsed or stripped safely.
 
+**A second reader of the token.** The Salesforce mirror (`crm_connectors.md`
+§4.1, MIR-1) reads the token of this connection with
+`shared_token.fresh_credential`, outside `api_egress.fetch`, because D-API-2
+allows no SOQL op in the template.
+
 **Limits.** The limiter is the one of the Studio live read (§1, row 16): 10
 calls for each member and 60 for each org, each minute. API-3 gives the API
 calls their own counters in it. The daily budget of a connection is half of
