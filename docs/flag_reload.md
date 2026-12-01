@@ -855,6 +855,20 @@ read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
 
+`OPS_APPS_ORGS` turns on the listings of the Operations apps
+(`operations_apps.md` §11 and §13, OPM-1). For each listed org,
+`GET /studio/templates` lists the `operations` listing, and
+`POST /studio/packages/from-template` installs it. `*` lists every org, and the
+default is empty. Empty leaves the listing out of the list, and an install of
+it answers 422 `unknown_template`. A publish of a draft with its id answers 422
+too. Do not turn it on before OPM-1c registers `ops_post_stock`. The publish also needs `STUDIO_LOGIC_ORGS`
+and the module `ops_post_stock` in `MODULES` (OPM-1c). Until then, it refuses
+the listing.
+
+Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
+asks it on each call. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs
 (PKG-10b). A reload that widens it to `*` widens the delete to every org at

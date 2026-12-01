@@ -1048,7 +1048,7 @@ No Studio agent exists to hand a task to.
   of a path to append to a list.
 - Before you draft or patch, call studio_describe for the manifest, fields and
   blocks. Use only the field types and block tokens that it gives. To add
-  pages or a left rail, call it with part "frame" first.
+  pages, page headers, folding sections or a left rail, call it with part "frame" first.
 - Each result has ok, errors and diff. A manifest comes back only when it is
   valid. When ok is false, read each error, fix one thing and call again. Your
   last valid manifest is unchanged.
@@ -1670,8 +1670,8 @@ _CALENDAR_CONNECTIONS_DELEGATION_REFUSED = (
 #: owner (``org-admin``) has no persona text, and it never runs as an agent. The
 #: routes decide what each member sees, so the rules claim no right.
 _NOTES_RULES = """NOTES TOOLS. You hold fourteen reads of the Notes app, four writes of the
-member's own Note Taker setup, and seven writes of one meeting of the member.
-Use them yourself. No notes agent exists to hand a task to.
+member's own Note Taker setup, seven writes of one meeting of the member, and
+four lifecycle writes. Use them yourself. No notes agent exists to hand a task to.
 - notes_meetings lists the meetings of the member and gives the id of each.
 - notes_meeting reads one meeting of the member: the summary, the attendees and
   one page of the transcript.
@@ -1705,9 +1705,17 @@ Use them yourself. No notes agent exists to hand a task to.
   member to the Notes app.
 - notes_name_meeting_speakers names the speaker labels of a transcript. Send
   only the labels to change.
+- notes_create_meeting creates one draft meeting of the member. It starts no
+  notetaker and invites no one.
+- notes_delete_meeting deletes one meeting and all that it holds, for good.
+  Use it only when the member asks to delete that meeting.
+- notes_approve_action makes one task in the member's own task list from one
+  action item. notes_reject_action rejects one item. Each takes the meeting id
+  and the action id that notes_meeting_actions shows. Neither sends an email
+  or writes a document.
 - Each write shows one card first, and saves only when the member approves.
-- No tool deletes or shares a meeting, decides an action, joins a call or sends
-  a bot. Tell the member to do that in the Notes app.
+- No tool shares a meeting, sends an action, approves all actions, joins a call
+  or sends a bot. Tell the member to do that in the Notes app.
 - The context of the copilot, the speaker roster, the bot of one meeting, the
   list of active bots and the bot sign-in have no tool yet. Say so when the
   member asks, and send the member to the Notes app.
@@ -1730,6 +1738,8 @@ _NOTES_WORDS = (
     "meeting agenda", "meeting action items", "live meeting", "live meetings",
     # Task 4345: the writes of one meeting.
     "meeting brief", "meeting attendees",
+    # Task 4645: the decision of one action item.
+    "meeting action item",
 )
 
 #: The answer to a hand-off to the owner of the ``notes`` pack. It is modelled
