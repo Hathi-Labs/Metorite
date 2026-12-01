@@ -253,6 +253,7 @@ def test_r8_the_batch_read_equals_the_single_read(w: Any) -> None:
     p = w.p
     w.script.candidates = [w.private_a]
     one = _capture(w, w.a, w.team_a, "One duplicate")
+    _drain(p, p.org_a)
     w.script.candidates = []
     w.script.pick = "new"
     two = _capture(w, w.a, w.own, "One private")
