@@ -923,8 +923,13 @@ _WHERE_KEYS = frozenset({"field", "op", "param"})
 _SLUG = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _PARAM_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 #: A value that reads as a number, a date or an amount: digits with signs,
-#: points, commas, colons, slashes, dashes or spaces.
-_NUMBER_LIKE = re.compile(r"[+\-]?[\d.,:/\- ]*\d[\d.,:/\- ]*")
+#: points, commas, colons, slashes, dashes or spaces. The part before the
+#: first digit takes no digit, so the match has one way to place that digit,
+#: and its time is linear in the text (SEM-18). The language is the same as
+#: ``[+\-]?[\d.,:/\- ]*\d[\d.,:/\- ]*``, which backtracks on a long run of
+#: digits that ends in a letter. ``test_connection_value_profile.py`` holds
+#: the proof.
+_NUMBER_LIKE = re.compile(r"[+\-]?[.,:/\- ]*\d[\d.,:/\- ]*")
 #: A digit that does not follow a letter or ``_`` is a literal in question
 #: words. "Q1" stays legal. "2024" and "top 5" are literals.
 _LITERAL_DIGIT = re.compile(r"(?<![A-Za-z_])\d")
@@ -1461,8 +1466,8 @@ def _samples(body: Mapping[str, Any]) -> dict[Any, int]:
     entities = parts.get("entities") if isinstance(parts, Mapping) else None
     found: dict[Any, int] = {}
     for e in entities if isinstance(entities, list) else ():
-        if isinstance(e, Mapping) and _count(e.get("sample")):
-            found[e.get("key")] = e["sample"]
+        if isinstance(e, Mapping) and isinstance(e.get("key"), str) and _count(e.get("sample")):
+            found[e["key"]] = e["sample"]
     return found
 
 
@@ -1492,7 +1497,8 @@ def _figure_problem(item: Mapping[str, Any], samples: Mapping[Any, int]) -> str 
     """The figure checks of a ``code`` field (SEM-18, §10.9). The value
     checks run first, then the check of a secret, then the floor checks.
     ``fill`` has its value check in :func:`_code_field`."""
-    sample = samples.get(item.get("entity"))
+    entity = item.get("entity")
+    sample = samples.get(entity) if isinstance(entity, str) else None
     if "distinct" in item:
         distinct = item["distinct"]
         if not _count(distinct) or distinct < SAMPLE_FLOOR:

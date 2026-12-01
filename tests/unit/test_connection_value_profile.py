@@ -56,6 +56,12 @@ turned its named test red, except where the line says so.
 * Save the last fallback without its figures:
   ``test_no_item_fits_saves_the_code_body_with_its_figures``.
 * Log ``fill`` or ``distinct``: ``test_no_log_event_of_the_run_holds_a_figure_key``.
+* The repair round of 2026-12-01. Put back the old backtracking
+  ``_NUMBER_LIKE``, or the email regex: ``test_a_crafted_text_costs_linear_time``.
+  Read the digit rule with ``\\d`` only: the numeral rows of
+  ``test_an_amount_or_a_phone_in_text_gives_no_length``. Drop the leading
+  sign of the new ``_NUMBER_LIKE``:
+  ``test_number_like_keeps_each_answer_of_the_old_pattern``.
 """
 
 from __future__ import annotations
@@ -63,7 +69,11 @@ from __future__ import annotations
 import ast
 import asyncio
 import copy
+import itertools
 import json
+import re
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -256,12 +266,70 @@ def test_a_length_counts_code_points_after_the_strip() -> None:
     [f"USD-{n}000" for n in range(5, 11)],
     [f"{n} lakh" for n in range(5, 11)],
     [f"{n},000 only" for n in range(5, 11)],
-], ids=["rupees", "phone", "k", "usd", "lakh", "only"])
+    [f"Item{c}" for c in "①②③④⑤⑥"],
+    [f"Note{c}" for c in "⁴⁵⁶⁷⁸⁹"],
+    [f"Act {c}" for c in "ⅦⅧⅨⅩⅪⅫ"],
+    [f"{c}千" for c in "一二三四五六"],
+    [f"{c} lakh" for c in "٣٤٥٦٧٨"],
+], ids=["rupees", "phone", "k", "usd", "lakh", "only", "circled", "superscript", "roman",
+        "cjk", "arabic_indic"])
 def test_an_amount_or_a_phone_in_text_gives_no_length(values: list[str]) -> None:
+    """The digit rule reads any numeric character (``str.isnumeric``), not
+    only a decimal digit. So a circled, a superscript, a Roman or a CJK
+    numeral gives no length either."""
     records = [{"id": i, "money": v} for i, v in enumerate(values)]
     _entity, fields = _items(_shape(("rows", records)))
     assert fields["money"]["distinct"] == len(values) >= 5
     assert "len_min" not in fields["money"] and "len_max" not in fields["money"]
+
+
+#: The pattern of ``catalogue.number_like`` before SEM-18. It backtracks,
+#: so the proof below runs it on short texts only.
+_OLD_NUMBER_LIKE = re.compile(r"[+\-]?[\d.,:/\- ]*\d[\d.,:/\- ]*")
+#: The email pattern of §10.9 that ``profiler._is_email`` reads.
+_OLD_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def _texts(alphabet: str, longest: int) -> Iterator[str]:
+    for size in range(longest + 1):
+        for chars in itertools.product(alphabet, repeat=size):
+            yield "".join(chars)
+
+
+def test_number_like_keeps_each_answer_of_the_old_pattern() -> None:
+    """``number_like`` is shared with the CRM side, so its new linear
+    pattern gives the answer of the old one for each text over a closed
+    alphabet up to 5 characters, and for a table of real cases."""
+    table = ["1", "-1", "+1", "+-1", "--1", "1-", "+", "-", "", " ", "1,200.50", "₹ 5,000",
+             "2024-01-15", "12:30", "1/2", "98765-43210", " 7 ", "٣", "1a", "a1", "+ 1",
+             "1 2 3", "..1..", "Rs.400", "12.5k", "1" * 40 + "x"]
+    for text in [*table, *_texts("1+-., :/a٣", 5)]:
+        old = _OLD_NUMBER_LIKE.fullmatch(text.strip()) is not None
+        assert cat.number_like(text) is old, text
+
+
+def test_the_email_test_keeps_each_answer_of_the_pattern() -> None:
+    table = ["ana@ex.io", "a@b.c", "@b.c", "a@.c", "a@b.", "a@bc", "a@b..c", "a@@b.c",
+             "a b@c.d", "a@b.c\n", "ana@ex.io.in", "a@.b.c", "a@b.c."]
+    for text in [*table, *_texts("a@. \t", 6)]:
+        assert profiler._is_email(text) is (_OLD_EMAIL.fullmatch(text) is not None), text
+
+
+def test_a_crafted_text_costs_linear_time() -> None:
+    """A source can send texts that make a backtracking pattern slow, on
+    the event loop. Fifteen crafted texts of 4000 characters took about
+    1.2 s with the old patterns of ``number_like`` and the email test.
+    Each check now reads a text in linear time. Mutations: put back the
+    old ``_NUMBER_LIKE``, or the email regex, and this fails. The bound is
+    loose, so a slow runner does not fail it."""
+    crafted = (["1" * 3999 + "x"] * 8) + (["a@" + "." * 3990 + "x y"] * 7)
+    records = [{"id": i, "v": v + str(i)} for i, v in enumerate(crafted)]
+    shape = profiler._Shape()
+    start = time.perf_counter()
+    shape.add("rows", {"content": [{"type": "json", "data": records}]})
+    for text in crafted:
+        profiler.pattern_word(text)
+    assert time.perf_counter() - start < 0.4
 
 
 @pytest.mark.parametrize("key", ["api_token", "Password", "website_url", "hourly_rate"])

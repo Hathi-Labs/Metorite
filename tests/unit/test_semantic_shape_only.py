@@ -698,6 +698,21 @@ def test_row_13_distinct_with_no_sample_is_refused_by_the_floor() -> None:
         assert shape_only(body) == f"code.fields:{code}"
 
 
+def test_row_13_an_entity_key_that_is_not_a_text_gives_the_key_error() -> None:
+    """``shape_only`` reads the ``sample`` of each entity first. An entity
+    whose ``key`` is a list, with a count in ``sample``, gives the key error
+    and never a ``TypeError``. So does a field whose ``entity`` is a list.
+    Mutation: drop the ``str`` check of ``_samples``, and the first case
+    raises."""
+    body = _good()
+    body["code"]["entities"][0]["key"] = ["Sales"]
+    assert shape_only(body) == "code.entities:key"
+    # No ``options``: ``_declared_options`` (SEM-12) has the same fault for
+    # a field with options. That repair is not part of SEM-18.
+    body = _figured(entity=["Sales"], options=None)
+    assert shape_only(body) == "code.fields:key"
+
+
 # ── The source checks ───────────────────────────────────────────────────────
 
 

@@ -306,16 +306,31 @@ def shape_hash(shape: Mapping[str, Any]) -> str:
 
 # ── The sample figures of a field (SEM-18, §10.9) ───────────────────────────
 
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_SPACE = re.compile(r"\s")
 _WEB_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
 _CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]*")
 _ASCII_LETTER = re.compile(r"[A-Za-z]")
 _ASCII_DIGIT = re.compile(r"[0-9]")
 _WORD = re.compile(r"[^\W\d_]+")
-#: The digit rule: any Unicode digit (§10.9 "The digit rule").
-_ANY_DIGIT = re.compile(r"\d")
 #: The words whose text gives a length even with a digit in it.
 _LINK_WORDS = frozenset({"email", "web_link"})
+
+
+def _is_email(text: str) -> bool:
+    """True when *text* fully matches ``[^@\\s]+@[^@\\s]+\\.[^@\\s]+``.
+    The regex backtracks on a long domain of dots, so this test reads the
+    same language in linear time: one ``@``, no space, a local part, and a
+    dot in the domain with a character on each side of it."""
+    if text.count("@") != 1 or _SPACE.search(text) is not None:
+        return False
+    local, domain = text.split("@")
+    return bool(local) and "." in domain[1:-1]
+
+
+def _has_numeral(text: str) -> bool:
+    """The digit rule (§10.9): True when *text* holds any numeric character,
+    such as ``5``, ``٣``, ``①``, ``⁹``, ``Ⅻ`` or ``五``."""
+    return any(ch.isnumeric() for ch in text)
 
 
 def pattern_word(value: Any) -> str:
@@ -338,7 +353,7 @@ def pattern_word(value: Any) -> str:
         return "date"
     if number_like(text) or has_money_mark(text):
         return "number"
-    if _EMAIL.fullmatch(text):
+    if _is_email(text):
         return "email"
     if _WEB_LINK.fullmatch(text):
         return "web_link"
@@ -397,7 +412,7 @@ class _Figures:
         word = pattern_word(value)
         self.words[word] = self.words.get(word, 0) + 1
         if (isinstance(value, str) and word in LENGTH_WORDS
-                and (word in _LINK_WORDS or _ANY_DIGIT.search(value) is None)):
+                and (word in _LINK_WORDS or not _has_numeral(value))):
             size = len(value)
             self.len_min = size if not self.long else min(self.len_min, size)
             self.len_max = size if not self.long else max(self.len_max, size)

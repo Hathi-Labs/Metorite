@@ -1814,8 +1814,11 @@ A length exists only for a text value whose pattern word is in
 length.
 
 **The digit rule.** A text value that holds a digit gives no length, unless
-its word is `email` or `web_link`. A digit is a match of the Python `re`
-pattern `\d` on a `str`, so any Unicode digit counts. An amount can read as `code` (`12.5k`,
+its word is `email` or `web_link`. A digit is any character that Python
+`str.isnumeric` passes. So a Unicode digit, a circled or superscript digit, a
+Roman numeral and a CJK numeral each count.
+
+An amount can read as `code` (`12.5k`,
 `1.2M`, `USD-5000`, `INR-50000`) or as `text` (`5 lakh`, `5,000 only`). Its
 length would tell the size of the amount, so the digit rule leaves it out.
 The value still counts for `fill`, `distinct` and `patterns`.
@@ -1968,6 +1971,21 @@ A figure can also be a lower bound. A record over `MAX_KEYS` (100) keys loses
 its last keys, and a result over `MAX_NODES` (10,000) values gets `None` in
 place of a value. The profiler cannot tell either case from a null of the
 source, so such a `fill` reads low. This is a known limit.
+
+**Known limits of the build (2026-12-01).** None of them changes a rule
+above.
+
+- A record that two reads return in two forms counts twice. So `sample` can
+  pass the floor of 5 on fewer real records. Task 4573 owns the record
+  count, and it must repair this before SEM-16 shows `fill`.
+- `_SECRET_WORDS` does not hold `api_key`, `private_key`, `pwd`, `otp`,
+  `pin`, `ssn`, `card_number`, `cvv` or `auth`. A field with such a key gets
+  a length and patterns.
+- An amount written in words gives a length.
+- `first_date` and `last_date` have no record floor.
+- The profiler reads each text in linear time. `catalogue.number_like`
+  uses a pattern with one way to place the first digit, and
+  `profiler._is_email` reads the email pattern with no regex.
 
 **Where the run computes them, and the caps.** `_Shape` computes the figures
 in `profiler.py`, from the results that `_Reads.one` passes to `_Shape.add`.
@@ -2914,7 +2932,16 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
     digit rule, and the rows of `5 lakh` and `5,000 only` fail. The rows of
     `number` and `code` have two guards: the digit rule and `LENGTH_WORDS`.
     So a drop of one guard keeps them green. Add `number` and `code` to
-    `LENGTH_WORDS` and drop the digit rule, and those rows fail.
+    `LENGTH_WORDS` and drop the digit rule, and those rows fail. The rows
+    of a circled, a superscript, a Roman and a CJK numeral fail when the
+    rule reads only `\d`.
+  - The cost: `test_a_crafted_text_costs_linear_time`. Fifteen crafted
+    texts of 4000 characters go through `_Shape.add` and `pattern_word`
+    in under 0.4 s. **Mutation:** put back the old backtracking pattern of
+    `number_like`, or the email regex, and the case fails.
+    `test_number_like_keeps_each_answer_of_the_old_pattern` and
+    `test_the_email_test_keeps_each_answer_of_the_pattern` prove the same
+    answers on a table and on each short text of a closed alphabet.
   - A secret: `test_a_field_that_names_a_secret_gets_fill_only`. A field
     `api_token` of ten distinct texts gets `fill` only. **Mutation:** drop the
     check of `_SECRET_WORDS` on the field key, and the case fails.
