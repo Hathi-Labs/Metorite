@@ -2388,8 +2388,16 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
     "intakeApi.undoDuplicate": "triage_intake",
+    # ── questionsApi (WS-55 EA-18b): Questions for me ────────────────────
+    "questionsApi.list": "agent_questions",
+    # ── templatesApi (WS-39 TPL-1b): project templates ───────────────────
+    "templatesApi.list": "list_templates",
+    "templatesApi.save": "save_as_template",
+    "templatesApi.apply": "create_project_from_template",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
-    "export.exportPath": "export_tasks",
+    # Task 4038: the CSV and the Excel path are two functions, so each path
+    # has one decision. The Excel twin is in UI_EXEMPT.
+    "export.exportCsvPath": "export_tasks",
 }
 
 #: A UI client method the chat does not mirror, and why. The fence allows an
@@ -2428,6 +2436,10 @@ UI_EXEMPT: dict[str, str] = {
     "projectsApi.vocabularyImpact": (
         "The count shown before an admin deletes or merges a shared entry. "
         "The chat neither deletes nor merges shared entries."
+    ),
+    # Task 4139: the Excel twin of the CSV export. Its route is class X.
+    "export.exportXlsxPath": (
+        "The Excel file of the Export menu (task 4139). " + _SPREADSHEET_REASON
     ),
     "importApi.upload": _IMPORT_REASON,
     "importApi.get": _IMPORT_REASON,
