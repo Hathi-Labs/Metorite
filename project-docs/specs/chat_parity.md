@@ -41,7 +41,9 @@ The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
 **SW-31c (task 1531) is BUILT, 2026-12-01, dark.** Two tools join the pack
 `settings`: `agent_guidance` and `set_agent_guidance`. They pay the guidance
 read and save, and the settings ceiling goes from 10 to 8. The save shows one
-card. A held chat drops it (`egress.HELD_OFF_PACK_WRITES`).
+card. A held chat drops it (`egress.HELD_OFF_PACK_WRITES`). The tool refuses
+text with hidden characters. Follow-up: the save sends no expected version.
+So the tool does not catch a save of another member just before its POST.
 
 A change to the member's own look, time zone, starred apps or number system
 acts at once. Its answer names the old value for the undo (D-CF-5). A change

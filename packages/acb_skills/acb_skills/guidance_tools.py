@@ -54,7 +54,7 @@ from typing import Any
 
 import httpx
 from acb_common import get_logger
-from acb_common.card_body import CARD_CLIP
+from acb_common.card_body import CARD_CLIP, unseen_escaped
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.company_search_tools import _gateway_url
@@ -104,7 +104,8 @@ WONT_FIT = ("Nothing changed. The text is too long to show in full on one card (
             "characters on the card, and a card holds {cap}). Make it shorter, or change it "
             "in Settings, Agents.")
 HELD = ("Nothing changed. This chat read outside content, so it cannot change agent "
-        "guidance. Change it in Settings, Agents, or ask in a new chat.")
+        "guidance.")
+HIDDEN_TEXT = "Nothing changed. The text holds hidden characters."
 #: The answers of a request that the route refused or did not answer.
 OFF_OR_HIDDEN = ("Agent guidance is not on for your organization, or you cannot see that "
                  "project.")
@@ -235,8 +236,9 @@ def _read_failed(status: int, body: Any, *, not_found: str = OFF_OR_HIDDEN) -> s
 
 def _one_line(value: Any, cap: int = NAME_MAX) -> str:
     """*value* as one line of *cap* characters at most, with each double quote
-    as a single quote."""
-    text = " ".join(str(value or "").split()).replace('"', "'")
+    as a single quote. Each character that a person cannot see is written as
+    an escape (``card_body.unseen_escaped``), so a name cannot hide text."""
+    text = unseen_escaped(" ".join(str(value or "").split()).replace('"', "'"))
     if len(text) > cap:
         text = text[:cap - 1].rstrip() + "…"
     return text
@@ -271,19 +273,57 @@ def _level(node: dict[str, Any]) -> str:
     return "space"
 
 
+#: The keys that :func:`_with_parent` adds to a node: the name of its parent,
+#: or True when the member cannot see the parent.
+_PARENT_NAME = "_guidance_parent_name"
+_PARENT_HIDDEN = "_guidance_parent_hidden"
+
+
+def _where(node: dict[str, Any]) -> str:
+    """The parent part of a project's name, so two projects of one name in two
+    spaces differ: ``in "Sales"``, or ``under a parent that you cannot see``."""
+    if node.get(_PARENT_HIDDEN):
+        return " under a parent that you cannot see"
+    if node.get(_PARENT_NAME):
+        return f' in "{_one_line(node.get(_PARENT_NAME)) or "(no name)"}"'
+    return ""
+
+
 def _scope_label(node: dict[str, Any] | None) -> str:
     """The scope as a label: "Whole organization", or the level and the name
-    of a project, as ``Space "Ops"``. The name comes from the server."""
+    of a project, as ``Space "Ops"`` or ``Project "Q1" in "Sales"``. Each name
+    comes from the server."""
     if node is None:
         return "Whole organization"
-    return f'{_level(node).capitalize()} "{_one_line(node.get("name")) or "(no name)"}"'
+    name = _one_line(node.get("name")) or "(no name)"
+    return f'{_level(node).capitalize()} "{name}"{_where(node)}'
 
 
 def _scope_name(node: dict[str, Any] | None) -> str:
     """The scope in a sentence: "the whole organization", or ``the space "Ops"``."""
     if node is None:
         return "the whole organization"
-    return f'the {_level(node)} "{_one_line(node.get("name")) or "(no name)"}"'
+    name = _one_line(node.get("name")) or "(no name)"
+    return f'the {_level(node)} "{name}"{_where(node)}'
+
+
+async def _with_parent(node: dict[str, Any], member: str) -> dict[str, Any]:
+    """*node* with the name of its parent, read from the Projects route as the
+    member, or the mark that the member cannot see it. A space has no parent.
+    A parent that does not answer counts as hidden, so no name is guessed."""
+    out = dict(node)
+    if node.get("parent_hidden"):
+        out[_PARENT_HIDDEN] = True
+        return out
+    parent = _uuid(node.get("parent_project_id"))
+    if parent is None:
+        return out
+    _status, found = await _node(parent, member)
+    if found is None:
+        out[_PARENT_HIDDEN] = True
+    else:
+        out[_PARENT_NAME] = found.get("name")
+    return out
 
 
 async def _newest(pid: str | None, member: str, limit: int = 1) -> tuple[int, list[dict[str, Any]]]:
@@ -306,10 +346,22 @@ def _cut(blocks: list[tuple[str, dict[str, Any]]]) -> tuple[list[tuple[str, dict
     return kept, len(blocks) - len(kept)
 
 
+def _read_rules() -> list[str]:
+    """The rule lines of a read: :data:`READ_RULE`, then the line of the chat
+    block of MEM-11 that says what guidance never changes
+    (``orchestrator.chat_guidance.RULE_LINES``), reused and not copied. The
+    tools run in the orchestrator. Where it is not installed, the line is left out."""
+    try:
+        from orchestrator.chat_guidance import RULE_LINES
+    except ImportError:
+        return [READ_RULE]
+    return [READ_RULE, *(line for line in RULE_LINES if line.startswith("Guidance never"))]
+
+
 def _blocks_text(header: str, blocks: list[tuple[str, dict[str, Any]]], notes: list[str]) -> str:
-    """The read: the header, the rule, each block under its label, then notes."""
+    """The read: the header, the rules, each block under its label, then notes."""
     kept, dropped = _cut(blocks)
-    lines = [header, READ_RULE]
+    lines = [header, *_read_rules()]
     if not kept:
         lines.append("No guidance applies here yet.")
     for n, (label, block) in enumerate(kept, start=1):
@@ -399,11 +451,12 @@ async def _history_read(pid: str | None, versions: int, member: str) -> str:
         status, node = await _node(pid, member)
         if node is None:
             return _read_failed(status, node, not_found="You cannot see that project, or it does not exist.")
+        node = await _with_parent(node, member)
     status, rows = await _newest(pid, member, limit=versions)
     if status != 200:
         return _read_failed(status, None, not_found=OFF if pid is None else OFF_OR_HIDDEN)
     scope = _scope_name(node)
-    lines = [HISTORY_HEADER, f"Scope: {scope}.", READ_RULE]
+    lines = [HISTORY_HEADER, f"Scope: {scope}.", *_read_rules()]
     if not rows:
         lines.append(f"No guidance was ever saved for {scope}.")
     for row in rows:
@@ -472,6 +525,19 @@ async def agent_guidance(
 # ── The write: one card ────────────────────────────────────────────────────
 
 
+def _text_refusal(body: str) -> str:
+    """The refusal of a text that cannot go on a card, or ``""``. Hidden
+    characters are the one rule of ``reply_card.has_hidden_text``, so a tag
+    character or a bidi override cannot hide an instruction from the member."""
+    if len(body) > BLOCK_MAX:
+        return TOO_LONG.format(cap=BLOCK_MAX, n=len(body))
+    if "\x00" in body:
+        return NUL_TEXT
+    from acb_skills.reply_card import has_hidden_text
+
+    return HIDDEN_TEXT if has_hidden_text(body) else ""
+
+
 @annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 async def set_agent_guidance(
     text: str,
@@ -482,7 +548,9 @@ async def set_agent_guidance(
 
     The card names the scope and shows the whole new text. The old versions
     stay in the history. Only an admin changes the guidance of the whole
-    organization. A lead of a project or a space changes its own.
+    organization. A lead of a project or a space changes its own. Text with
+    hidden characters is refused. A save by another member in the moment
+    before this save is not caught yet (a follow-up).
 
     Args:
         text: The whole new guidance of the scope, in Markdown, not a part of it. "" clears it. At most about 3,500 characters fit on the card.
@@ -492,10 +560,9 @@ async def set_agent_guidance(
     if bool(project_id) == bool(whole_organization):
         return ONE_SCOPE
     body = str(text if text is not None else "")
-    if len(body) > BLOCK_MAX:
-        return TOO_LONG.format(cap=BLOCK_MAX, n=len(body))
-    if "\x00" in body:
-        return NUL_TEXT
+    refused = _text_refusal(body)
+    if refused:
+        return refused
     member = _member()
     if not member:
         return NO_MEMBER
@@ -510,6 +577,7 @@ async def set_agent_guidance(
         status, node = await _node(pid, member)
         if node is None:
             return _failed(status, None, not_found="You cannot see that project, or it does not exist.")
+        node = await _with_parent(node, member)
     status, rows = await _newest(pid, member)
     if status != 200:
         return _failed(status, None, not_found=OFF if pid is None else OFF_OR_HIDDEN)
@@ -534,8 +602,13 @@ async def set_agent_guidance(
     detail = "Each agent that works a task here reads it from its next task."
     if not await _approved(title, detail, context, member):
         return _not_done()
+    # The re-read finds a save that came while the card waited. A save that
+    # comes between this read and the POST is not caught: the route takes no
+    # expected version. That race is a follow-up (chat_parity.md, SW-31c).
     status, again = await _newest(pid, member)
-    if status != 200 or (again[0].get("id") if again else None) != (
+    if status != 200:
+        return _failed(status, None, not_found=OFF if pid is None else OFF_OR_HIDDEN)
+    if (again[0].get("id") if again else None) != (
             current.get("id") if current is not None else None):
         return CHANGED_MEANWHILE
     status, saved = await _call("POST", GUIDANCE, member, body={"project_id": pid, "body": body})
