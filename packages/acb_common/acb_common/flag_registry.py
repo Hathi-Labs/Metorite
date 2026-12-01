@@ -132,6 +132,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_auth_me_shell_r8.py.
     agent_lenses_orgs: str = ""
 
+    # ── Agents: the Claude limit of a machine (LIMIT-1b, agent_coordination.md §3.12.20) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the machine record keeps the limit that a box reports,
+    # `GET /agent-machines` returns it as `limits`, a run that matches it reads
+    # `paused_limit`, the sweep of SW-10a sends no `agent_quiet` nudge for that
+    # run, and one bell goes out for each incident. Off, each write sets the
+    # three limit columns to NULL, and each field is absent or null. The route
+    # still needs AGENT_BOX_HEALTH_ORGS. The one reader is
+    # `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads
+    # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_limit_alerts_r8.py.
+    agent_limit_alerts_orgs: str = ""
+
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

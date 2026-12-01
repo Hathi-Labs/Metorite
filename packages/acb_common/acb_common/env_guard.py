@@ -474,6 +474,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
+    # machine and sends a bell to the members and the admins of an org, so
+    # only the owner writes it.
+    "AGENT_LIMIT_ALERTS_ORGS",
     # WS-MCP SW-108b-1: AGENT_DISPATCH_RECORD_ORGS lets an orchestrator write a
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.
@@ -625,6 +629,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # member's machine, never on a box. The match upper-cases a name, so the
     # reporter's SystemDrive is listed as SYSTEMDRIVE.
     "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
+    # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
+    # from the profile folder.
+    "USERPROFILE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

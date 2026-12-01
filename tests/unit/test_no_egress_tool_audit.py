@@ -115,6 +115,8 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # P-3h (task 3958): Sync now spends the Zoho API credits of the org,
         # and no owner decision keeps the hold of a module.
         "crm_sync_now", "crm_set_module_sync",
+        # P-3i (task 3959): no owner decision keeps the rename of a record type.
+        "crm_rename_records",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",
