@@ -1497,8 +1497,9 @@ carries an ask or a connect return opens Connected. Those queries are
 `viewHref("connections")` writes `?view=connections`. Else the rail entry
 Connected opens Browse. The shell job `review-integrations` changes its href to
 `/integrations?view=connections`. Inside the console, a link of a row to the
-bare `/integrations` also opens Connected. Edit
-`app_manifests/shell/integrations.json` and run
+bare `/integrations` also opens Connected.
+
+**The shell job.** Edit `app_manifests/shell/integrations.json` and run
 `uv run python scripts/gen_shell_manifests.py`, and update the two pinned rows
 of `test_shell_manifests.py`. With the flag off, that address still opens
 Connections.
@@ -1591,8 +1592,9 @@ sign-in" for a way that is off (`personalization.md` §18.6 rule 5).
 **Built as (2026-12-01).** The MCP servers page shows only the MCP way of a
 card, and the API connections page only the API way. A server that asked for a
 sign-in and never had one reads "Added", not "Needs reconnect". "Finish
-sign-in" shows only where something says that a sign-in is needed. A new add or
-a failed Test ends an earlier pass of that name. The panel asks before it removes
+sign-in" shows only where something says that a sign-in is needed.
+
+**The panel.** A new add or a failed Test ends an earlier pass of that name. The panel asks before it removes
 a server, and it never removes one that it replaced. Fences: `catalog.test.ts`
 and `catalogViews.test.tsx`.
 
