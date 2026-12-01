@@ -119,7 +119,7 @@ def _shape_files() -> list[Path]:
     return [
         here / "secret_shapes.py",
         here.parents[1] / _SHAPES_REL,
-        HOME / "Metorite" / _SHAPES_REL,
+        Path(os.environ.get("METORITE_REPO") or HOME / "Metorite") / _SHAPES_REL,
     ]
 
 
