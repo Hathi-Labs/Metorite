@@ -1342,6 +1342,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             onTab={(tab) => replaceView(viewHref(selectRecordTab(view, tab)))}
             onClose={() => go(closeRecord(view))}
             onOpenLink={openLink}
+            onSaved={() => setModuleReload((n) => n + 1)}
           />
         )}
         </SidePanelMotion>

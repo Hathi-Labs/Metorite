@@ -998,3 +998,23 @@ describe("the chip and the room of its number", () => {
     expect(draw(new Map())).not.toContain("view-count");
   });
 });
+
+describe("CRM-UI-3 the list behind a module card reads again after a save", () => {
+  it("the card says that a save was kept, only after the write answers", () => {
+    const sheet = read("./ModuleRecordSheet.tsx");
+    expect(sheet).toMatch(
+      /await api\.patchModuleRecord\(module, id, body\);[\s\S]{0,200}?onSaved\(\);[\s\S]{0,60}?return true;/,
+    );
+  });
+
+  it("the page reads the module list again on that signal", () => {
+    const page = read("../page.tsx");
+    expect(page).toMatch(/onSaved=\{\(\) => setModuleReload\(\(n\) => n \+ 1\)\}/);
+    expect(page).toMatch(/reloadToken=\{moduleReload\}/);
+  });
+
+  it("a landing that is not resolved yet reads no count", () => {
+    expect(read("../page.tsx")).toMatch(/scope: landingPending \? null : viewScope,/);
+  });
+});
+
