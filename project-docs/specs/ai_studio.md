@@ -680,9 +680,11 @@ Metorite has one coding engine. It builds a tool on the fly in chat (D187, D224)
 | The store | One package store and one version table. A tool is a Studio package (D187) | `gateway/studio/packages_store.py`, `app_versions.files` |
 | The door | Every read and write of code goes through the catalog door, as the viewer | §3.2, the `window.cc` bridge, the door client (SBX-13) |
 
-**The build session is the same for both callers.** A chat build gives a gap row and makes a new tool package. A Studio build gives a target package, a draft hash (`based_on`) and the name of the piece. The session builds in `pkg/` as it does today, with the five files of a tool and the same package check and smoke test (fence SBX-F12). After a good smoke run, the engine writes those five files into the draft of the target package, under `modules/<name>/`. A stale `based_on` writes nothing (CE-3).
+**The build session is the same for both callers.** A chat build gives a gap row and makes a new tool package. A Studio build gives a target package, a draft hash (`based_on`) and the name of the piece.
 
-**A Studio build writes a draft (D245.8).** A chat build stores a tool only after a good run, and a tool keeps no draft (`maf_coding_engine.md` CA-14, `agent_sandbox.md` §7.2). A Studio build also writes nothing before a good smoke run. Then it writes into the draft of a package that exists, and nothing reaches a person before a publish and the approval of that version (§19.10 rule 7).
+The session builds in `pkg/` as it does today, with the five files of a tool. It keeps the same package check and smoke test (fence SBX-F12). After a good smoke run, the engine writes those five files into the draft of the target package. They go under `modules/<name>/`. A stale `based_on` writes nothing (CE-3).
+
+**A Studio build writes a draft (D245.8).** A chat build stores a tool only after a good run. A tool keeps no draft (`maf_coding_engine.md` CA-14, `agent_sandbox.md` §7.2). A Studio build also writes nothing before a good smoke run. Then it writes into the draft of a package that exists. Nothing reaches a person before a publish and the approval of that version (§19.10 rule 7).
 
 **A chat tool can become part of an app.** A tool is already a package with one logic module (D187.2). So "put this tool in my app" adds an action to the app that names the live version of the tool. The app copies no code, and the approval of that version stays (CE-5).
 
@@ -692,8 +694,8 @@ Metorite has one coding engine. It builds a tool on the fly in chat (D187, D224)
 
 The engine uses what Metorite already has. It writes code only for the gap. This is a check that the tools run, not only a line in a prompt.
 
-1. **Find.** For each need of the plan, Mira calls `studio_find_piece` (CE-1). It searches what exists: the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`) and the live tool packages that reach the member. The first-party logic modules (B4b, B4c), the templates (K1) and the slots of the core apps (`package_host.md` §8.1) join the search when their rows land.
-2. **Plan.** `studio_plan` takes a `pieces` list beside the manifest. Each piece holds the need, `prebuilt` or `custom`, the id of a prebuilt piece, and the kind and one gap sentence of a custom piece, such as "no block scans a barcode". The plan card shows the list in plain words.
+1. **Find.** For each need of the plan, Mira calls `studio_find_piece` (CE-1). It searches what exists. That is the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`) and the live tool packages of the member. Later rows add the first-party logic modules (B4b, B4c), the templates (K1) and the core app slots (`package_host.md` §8.1).
+2. **Plan.** `studio_plan` takes a `pieces` list beside the manifest. Each piece holds the need and the word `prebuilt` or `custom`. A prebuilt piece holds its id. A custom piece holds its kind and one gap sentence, such as "no block scans a barcode". The plan card shows the list in plain words.
 3. **Refuse.** `studio_plan` refuses a custom piece with no gap sentence. A later row may let the member choose custom over a prebuilt piece on the card. It then names the manifest field and the card control.
 4. **Build.** Prebuilt pieces go into the manifest through the builder tools (G1). Custom pieces go through the engine, by kind.
 
@@ -709,7 +711,9 @@ The engine uses what Metorite already has. It writes code only for the gap. This
 
 #### 6.6.3 Apps and extensions
 
-The engine builds two shapes of package. **An app** has its own pages in the app frame (§5.5). **An extension** fits a core app, such as the CRM or Projects, through the parts of `package_host.md` §8 (D202.7): a slot (`record.panel`, `record.action`, `record.field`, `page.tab`, `record.timeline`), an extension field, a sub-app or an overlay. An extension never changes the code of the core app. The host draws the slot through the one renderer (CE-6).
+The engine builds two shapes of package. **An app** has its own pages in the app frame (§5.5).
+
+**An extension** fits a core app, such as the CRM or Projects, through the parts of `package_host.md` §8 (D202.7). These parts are a slot, an extension field, a sub-app and an overlay. The slot kinds are `record.panel`, `record.action`, `record.field`, `page.tab` and `record.timeline`. An extension never changes the code of the core app. The host draws the slot through the one renderer (CE-6).
 
 #### 6.6.4 Layman first
 
@@ -718,7 +722,7 @@ A member with no code skill builds with the engine. The code stays out of the wa
 - **Chat and the plan card first.** The member says what the app must do. Mira asks at most five questions (§6.2) and shows the plan card in plain words.
 - **The IDE hides the code unless the member asks.** The card and the review name what each piece does, not its code. "Show code" and the Files branch open the code for a member who asks. Only a member that the code right names (J7) edits a file by hand. Mira writes the files of a custom piece for a member who holds the code right. A member without it builds with prebuilt pieces only.
 - **A preview, always.** Each change shows in the preview on sample rows (G4), and a screen reloads on save (G9).
-- **Tests run by themselves.** Before the review card shows, the engine runs the smoke test of each module, the render test of each screen and the dry run of each workflow (G10). A failed test goes back to the repair loop, not to the member.
+- **Tests run by themselves.** Before the review card shows, the engine runs the tests of G10. These are the smoke test of each module, the render test of each screen and the dry run of each workflow. A failed test goes back to the repair loop, not to the member.
 - **Versions and one-step undo.** Each save is a revision (G17). Each publish is a version (A4). One step undoes the last change (G5).
 - **Plain words on failure.** Each failure gives one code of the fixed set and one sentence (§19.10 rule 17).
 

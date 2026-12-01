@@ -10,4 +10,4 @@ Gate: AGENT-SAFE. After CE-1 and PKG-14b (task 2321), the slots of the CRM recor
 
 ## Done when
 
-"Add a warranty panel to each CRM company" gives a package with a `record.panel` slot and one extension field, and the CRM record sheet shows the panel. No core app code changes. Fence: `tests/unit/test_studio_extension_plan.py`
+"Add a warranty panel to each CRM company" gives a package with a `record.panel` slot and one extension field. The CRM record sheet shows the panel. No core app code changes. Fence: `tests/unit/test_studio_extension_plan.py`
