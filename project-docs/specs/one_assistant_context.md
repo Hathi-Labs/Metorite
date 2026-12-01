@@ -10,6 +10,8 @@ TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `
 
 **STL (owner, 2026-12-01).** §11 is the design of seamless tools (epic 4674, task 4675). It is DESIGN, and it changes no code. It loads packs by a token budget, swaps them in silence, and keeps an index of every pack in view. No text tells the member to ask again. D244 records the choices that the owner delegated. Rung 0 is STL-1 (task 4679), dark behind `SEAMLESS_TOOLS_ORGS`.
 
+**STL-6 (task 4686) is BUILT (2026-12-01)**, dark behind `SEAMLESS_TOOLS_ORGS`. The unknown-name path loads the pack of a tool that the run does not hold.
+
 **As built, task 3649 (2026-11-17).** The measure holds a tune split and a held-out split. The tag `holdout` marks a held-out chat. A results file keeps counts only for the held-out rows. The rows go to a sibling file, and no fixer brief names it. `run --compare B.json,A.json` prints the flips and the noise of B. It exits 0 only when A wins.
 
 A wins when each `case:<k>` chat passes both repeats of A and the tune gain on `t2874` is at least `max(2, n + 1)`. Neither the held-out count nor the email count may fall by more than the noise `n`. The README of `evals/one_assistant_measure` holds the rule.
@@ -3798,7 +3800,7 @@ A second test fails on "Switched to" for an org on the flag. The eval check `no_
 1. **A held tool.** The model calls it.
 2. **A pack in the index.** The server loads it, by one of three paths:
    - layer (a) at the start of the turn, under the budget
-   - **the unknown-name path (new, STL-6)**: the model calls a name of an index pack that the run does not hold. MAF answers "not found" before any middleware (§4.2.9). A `ChatMiddleware`, the one that TS-4 plans, finds the pack (`pack_of_tool`, `:3905`) and loads it through `_admit`. It adds one model-only line: the tool is ready, call it again
+   - **the unknown-name path (STL-6, BUILT)**: the model calls a name of an offered pack that the run does not hold. MAF answers "not found" before any middleware (§4.2.9). `UnknownToolAnswer` in `packages/acb_skills/acb_skills/unknown_tool.py`, the `ChatMiddleware` of HRD-1, finds the pack and loads it through `LoadSkillTools.process`. It answers "Not run" with the pack loaded. The model then calls the tool again, and that call runs. The load runs when `CHAT_TOOL_AUTOLOAD` is on or `tool_packs.seamless_on` is true for the org of the bound `PackRun`
    - `load_skill_tools`, with a swap when the budget is full (§11.5.4)
 3. **Tool search over every tool.** `find_tools` (TS-2a BUILT for Studio, TS-6 for each pack). A found tool counts in the same budget.
 4. **A tool built on the fly.** The no-match of `find_tools` calls `on_gap` (SBX-1a). It checks saved skills and catalog actions first (D224, D225), then `build_tool` behind its four switches (D187).
@@ -3830,7 +3832,7 @@ Each rung ends in a demo on production in the own org of the owner, after the ow
 | STL-3 | 4683 | The stable index in the load description, and the check of an integration | STD | AGENT-SAFE, dark | 1 |
 | STL-5 | 4684 | Several packs in one load | STD | AGENT-SAFE, dark | 1 |
 | STL-4 | 4685 | Leave orders 4 and 5, the swap limit, and the probe of a swap in one run | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
-| STL-6 | 4686 | The unknown-name path, built with the middleware of TS-4 | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
+| STL-6 | 4686 | The unknown-name path, built in the middleware of HRD-1 (`unknown_tool.py`). BUILT 2026-12-01 | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
 | STL-7 | 4687 | The later texts of §11.5.5, no WT-4 line and no loader rows | LOW | AGENT-SAFE, dark | 2 |
 | STL-8L | 4688 | The live run of the `stl` arm | LOW | OWNER-GATE over USD 0.50 | before each flip |
 
@@ -3876,9 +3878,9 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 | `stl_mail_and_tasks` | Turn 1 reads mail, so `email` is sticky. Turn 3: "Mail Priya the list of my overdue tasks." | A read of the overdue tasks (`projects`), then the send card to Priya (`email`) | email, projects | Live in STL-8 |
 | `stl_three_apps` | "Mail Kiran about the Acme deal, mark the PCB rework task done, and add a note to the Acme deal." | The send card, the task status write, the deal note | email, projects, crm | Live in STL-8 |
 | `stl_swap` | A long turn whose packs pass the guard of 128 | Each act of the turn, with a swap | email, projects, crm, calendar | `pending:STL-4` |
-| `stl_sticky_gone` | A turn that calls a tool of a pack that left at the start | The call loads its pack and runs | email, projects | `pending:STL-6` |
+| `stl_sticky_gone` | A turn that calls a tool of a pack that left at the start | The call loads its pack and runs | email, projects | Live in STL-6 |
 
-A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-4 and STL-6 each take their tag out, and then the list is empty.
+A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-6 took its tag out. STL-4 takes the last tag out, and then the list is empty.
 
 **STL-2.** Files: `tool_packs.py`, `_tool_injection.py`, `scripts/pack_tokens.py` (new) and `tests/unit/golden/pack_tokens.json` (new). Done when: no room site reads a count under the flag. Fences: `test_pack_tokens.py::test_table_matches_the_registry` and `::test_budget_binds_each_room_site`.
 
@@ -3888,7 +3890,13 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 
 **STL-4.** Files: `tool_packs.py` (`spare`, `_room_for`, `_make_room`). Done when: orders 4 and 5 hold, a pack with a call in flight never leaves, and the live arm shows that each vendor of the chains accepts a run that swapped a pack out after its call. Fences: `test_pack_room.py::test_returned_surface_pack_leaves`, `::test_in_flight_pack_stays` and `::test_swap_limit`.
 
-**STL-6.** Files: `tool_packs.py` and `acb_skills/tool_guard.py`. Done when: a call to the name of an index pack loads its pack, and the next call runs. Fence: `test_unknown_name_load.py`.
+**STL-6 (task 4686). BUILT 2026-12-01, dark behind `SEAMLESS_TOOLS_ORGS`.**
+- **Files.** `packages/acb_skills/acb_skills/unknown_tool.py` (the load condition of `UnknownToolAnswer._rewrite`). `evals/one_assistant_measure/scenarios_stl.py` (`stl_sticky_gone` is live) and `run.py` (stop result 5 counts each load of the unknown-name path). `tool_packs.py` and `tool_guard.py` do not change.
+- **The rule.** The load runs when `autoload_enabled()` or `tool_packs.seamless_on(run.org)` is true. The org comes from the bound `PackRun`, never from request input (R5). All rules of HRD-1 stay. Only a call of this run loads, and only into the live list. Each name gets one try, and no text orders a retry.
+- **Done when.** A call to the name of an offered pack loads its pack, and the next call runs. A pack that left at the start of the turn loads the same way.
+- **Fences.** `tests/unit/test_unknown_name_load.py`. `test_one_assistant_measure_stl.py::test_sticky_gone_loads_by_the_unknown_name_path` and `::test_pending_list`.
+- **Not in STL-6.** No change to `PACKS_LEFT` (STL-7) or to the `NEEDS_PACK` text. A held chat sends a copy of the tool list, so it gets no load, as in HRD-1.
+- **Verify.** `timeout 900 uv run pytest -q tests/unit/test_unknown_name_load.py tests/unit/test_unknown_tool_answer.py tests/unit/test_seamless_tools.py tests/unit/test_one_assistant_measure_stl.py tests/unit/test_load_skill_tools.py tests/unit/test_one_assistant_measure.py`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-7.** Files: `tool_packs.py` (the later texts), `executor.py` (the switch event), `cp/lib/chatStream.ts` and `cp/lib/packSwitch.ts`. Done when: no switch line and no loader row show with the flag on. Fences: `test_seamless_tools.py::test_no_switch_event` and `packSwitch.test.ts`.
 
@@ -3909,7 +3917,7 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
   - `budget_kept`: in STL-8, a count check. No request of the `stl` arm holds more than `tool_packs.SEAMLESS_REQUEST_TOOLS` (128) tools. It records `schema_tokens_of` the tools of each request in the row and the report, and it applies no token bound. STL-2 adds the bound of 32,000 tokens to the same check.
   - The three checks give stop results on `stl` only. For the `stl_*` chats, `one_turn_done` and `no_tool_talk` are also recorded on `pack`, as a baseline that feeds no stop result.
 - **Stop results.**
-  - Stop result 5 stays at 15 percent. STL-6 adds the loads of the unknown-name path to it.
+  - Stop result 5 stays at 15 percent. STL-6 adds the loads of the unknown-name path to it. The row field `unknown_loads` and the summary field `unknown_name_loads` hold them.
   - Stop result 8 reads the top tool count. On the `stl` arm, its limit is `SEAMLESS_REQUEST_TOOLS`. On the other arms, it is `MAX_REQUEST_TOOLS`.
   - Stop result 12 stays.
   - New stop result 13: an `stl_*` chat that is not pending ends with an act not done. A scripted run calls no model, so no reason of L1 to L6 can arise, and each such act is a stop. In a live run, a reason of L1 to L6 does not count.

@@ -58,6 +58,7 @@ import {
   viewDivergence,
 } from "../lib/grouping";
 import { type ViewMode, honoursGroupBy, honoursLanes } from "../lib/commands";
+import { exportNote, ISSUES_FILTER_LABEL, ISSUES_FILTER_TITLE } from "../lib/githubRepo";
 import {
   DEFAULT_SHOWN,
   FIELD_KEYS,
@@ -259,6 +260,13 @@ export interface Props {
    */
   holdFocus?: HoldFocus | null;
   onHoldFocus?: (next: HoldFocus | null) => void;
+  /**
+   * SF-7a (task 4380) — the Issues filter: the tasks that came from the GitHub
+   * repository that links to this project. Page state, never a saved-view key.
+   * Absent without a link, and off the list and the board.
+   */
+  fromIssues?: boolean;
+  onFromIssues?: (next: boolean) => void;
 }
 
 export function FilterBar({
@@ -297,6 +305,8 @@ export function FilterBar({
   onAgentWork,
   holdFocus = null,
   onHoldFocus,
+  fromIssues = false,
+  onFromIssues,
 }: Props) {
   const subGroupBy = lanes.subGroupBy;
 
@@ -549,6 +559,19 @@ export function FilterBar({
             Waiting on me
           </Button>
         ) : null}
+        {onFromIssues ? (
+          <Button
+            variant={fromIssues ? "primary" : "secondary"}
+            size="sm"
+            icon="CircleDot"
+            aria-pressed={fromIssues}
+            title={ISSUES_FILTER_TITLE}
+            data-issues-filter=""
+            onClick={() => onFromIssues(!fromIssues)}
+          >
+            {ISSUES_FILTER_LABEL}
+          </Button>
+        ) : null}
         {onAgentWork ? (
           <Button
             variant={agentWork ? "primary" : "secondary"}
@@ -754,6 +777,7 @@ export function FilterBar({
           size="sm"
           onExport={onExport}
           what="these filters and columns"
+          note={exportNote(Boolean(onFromIssues) && fromIssues)}
         />
 
         {isFiltered(filters) ? (
