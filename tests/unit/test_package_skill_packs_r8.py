@@ -79,12 +79,13 @@ name) have a case each too.
 **The mutations of F10b-3 (R7).** Each result below was run on 2026-12-01.
 
 * V1. ``viewer.skill_rows``: drop the ``org_install_approved`` test. Case b
-  goes red.
+  goes red (1 failed).
 * V2. ``_tool_injection._drop_pack_unless_studio``: drop
   ``_keep_viewer_reads`` from the chain. Case a goes red.
 * V3. ``_tool_injection._viewer_app_skill_rows``: drop the call of
   ``check_viewer_name``. Case d goes red.
-* V4. ``viewer.skill_rows``: drop the ``owns`` test. Case c goes red.
+* V4. ``viewer.skill_rows``: drop the ``owns`` test. Case c goes red: the
+  owner's app comes twice, and the apply gives None.
 """
 from __future__ import annotations
 
@@ -639,8 +640,8 @@ def test_r8_f10b3_a_pending_version_a_share_and_a_group_install_give_no_pack(
 def test_r8_f10b3_the_owner_loads_one_pack_by_the_owner_path(vworld, monkeypatch) -> None:
     """Case c. Owen owns the app and sees its approved org install too. His
     turn loads ONE pack for the app, by the owner path: the four record tools
-    and no line of a viewer. Mutation V4 of the header -> two packs with one
-    slug -> red."""
+    and no line of a viewer. Mutation V4 of the header -> the app reads as an
+    owner app and as a viewer app, and the apply binds no pack -> red."""
     w = vworld
     pid = _go(w, lambda: _shared(w, "Owner claims"))
     applied, names, persona = _apply(w, monkeypatch, w.a, vr.OWEN, "show the Owner claims")
