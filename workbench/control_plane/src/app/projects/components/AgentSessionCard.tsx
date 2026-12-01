@@ -349,7 +349,8 @@ export function SessionCard({
               {toggle ? (
                 // Holds the room of the button, which sits above the card.
                 <span aria-hidden className={`${CHIP} invisible`}>
-                  <DownShort session={session} />
+                  {/* The same icon as the button: with jobs only, no icon would draw. */}
+                  <DownShort session={session} icon="GitFork" />
                 </span>
               ) : down ? (
                 <span
@@ -458,7 +459,8 @@ function MapBody({
             title={holdCount ? undefined : down}
             data-agent-sub-count=""
           >
-            <DownShort session={session} short={shortCount} />
+            {/* AMR-22: as the room of the button, it takes the icon of the button. */}
+            <DownShort session={session} short={shortCount} icon={holdCount ? "GitFork" : undefined} />
           </span>
         ) : null}
       </span>

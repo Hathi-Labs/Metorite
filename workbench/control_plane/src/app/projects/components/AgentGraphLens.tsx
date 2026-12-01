@@ -617,7 +617,7 @@ export function GraphCard({ data }: { data: NodeData }) {
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${COUNT_CHIP} ${COUNT_ROOM} ml-auto`}>
-                    <DownShort session={s} short={shortCount} />
+                    <DownShort session={s} icon="GitFork" short={shortCount} />
                   </span>
                 ) : null}
               </span>

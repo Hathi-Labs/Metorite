@@ -180,6 +180,34 @@ describe("the node cards of the map", () => {
     expect(out).not.toContain("data-agent-sub-failed");
     expect(out).toContain("data-agent-job-failed");
   });
+  it("draws the same icons in the room as in the button, also with jobs only (AMR-22)", () => {
+    const fleet = splitFleet();
+    for (const index of [0, 1]) {
+      fleet.sessions[index] = {
+        ...fleet.sessions[index],
+        subagents: { total: 0, working: 0, failed: 0, done: 0, names: [] },
+        jobs: { total: 22, working: 1, failed: 1 } as never,
+      };
+    }
+    const g = layoutGraph(buildLensModel(fleet), { ...NEW_VIEW, mode: "active", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e });
+    for (const id of ["s:boss", "s:lane-1"]) {
+      const found = g.nodes.find((n) => n.id === id)! as GraphNode & { session: object };
+      // The card gets its button from the job rows of the whole map.
+      const jobRows = [{ id: "j", state: "working", jobState: "running", job: "ci", title: "CI", age: 1 }];
+      const node = { ...found, subsOpen: false, session: { ...found.session, jobRows } } as unknown as GraphNode;
+      const out = renderToStaticMarkup(createElement(GraphCard, { data: data(node) }));
+      const icons = (html: string) => html.match(/lucide-[a-z0-9-]+/g) ?? [];
+      const room = out.slice(out.indexOf("data-agent-card-foot"), out.indexOf("data-agent-sub-toggle"));
+      // The room ends where the card ends. The fold chevron of a head card comes after it.
+      const from = room.indexOf("data-agent-down-short");
+      const roomIcons = icons(room.slice(from, room.indexOf("</div>", from)));
+      const button = out.slice(out.indexOf("data-agent-sub-toggle"));
+      const buttonIcons = icons(button.slice(button.indexOf("data-agent-down-short")));
+      expect(out, id).toContain("data-agent-sub-toggle");
+      expect(buttonIcons.length, id).toBeGreaterThan(0);
+      expect(roomIcons, id).toEqual(buttonIcons);
+    }
+  });
   it("gives the tab stops column by column, from the scope to the agents", () => {
     expect(readingOrder(graph.nodes)[0].id).toBe("root");
     expect(readingOrder(graph.nodes).map((n) => n.x)).toEqual(graph.nodes.map((n) => n.x).sort((a, b) => a - b));
