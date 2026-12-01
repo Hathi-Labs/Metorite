@@ -221,6 +221,20 @@ async def test_the_history_read_gives_one_scope_newest_first(gw) -> None:
     assert len(history) == 1
 
 
+async def test_a_long_history_shows_whole_versions_and_the_next_offset(gw) -> None:
+    """Mutation: cut the text at READ_MAX, or drop the offset line -> red."""
+    big = gt.READ_MAX // 2 - 10
+    rows = [_row(f"o{v}", v, f"v{v} " + "x" * big, None) for v in (4, 3, 2, 1)]
+    gw({("GET", "/agent-guidance/history", None): (200, {"rows": rows})})
+    first = await gt.agent_guidance(versions=4)
+    assert "Version 4" in first and "Version 3" in first and "Version 2" not in first
+    assert "2 older version(s) are not shown. Call again with offset=2." in first
+    assert first.count("x" * big) == 2
+    last = await gt.agent_guidance(versions=4, offset=2)
+    assert "Version 2" in last and "Version 1" in last and "Version 3" not in last
+    assert "offset=" not in last
+
+
 async def test_the_org_history_sends_no_project(gw) -> None:
     """With no project, the read is the org. Mutation: send a project id -> red."""
     gate = gw({("GET", "/agent-guidance/history", None): (200, {"rows": [

@@ -75,6 +75,8 @@ READ_MAX = 20000
 WALK_MAX = 10
 #: The most versions that one history read shows.
 VERSIONS_MAX = 20
+#: The most versions that the history route returns (``agent_guidance.HISTORY_MAX``).
+HISTORY_MAX = 200
 #: The longest name of a scope on a card or in a read.
 NAME_MAX = 120
 
@@ -444,30 +446,41 @@ async def _project_read(pid: str, member: str) -> str:
     return _blocks_text(READ_HEADER, blocks, notes)
 
 
-async def _history_read(pid: str | None, versions: int, member: str) -> str:
-    """The versions of ONE scope, newest first."""
+async def _history_read(pid: str | None, versions: int, skip: int, member: str) -> str:
+    """The versions of ONE scope, newest first, after the *skip* newest ones.
+    Only whole versions show. The last line gives the ``offset`` of the next."""
     node: dict[str, Any] | None = None
     if pid is not None:
         status, node = await _node(pid, member)
         if node is None:
             return _read_failed(status, node, not_found="You cannot see that project, or it does not exist.")
         node = await _with_parent(node, member)
-    status, rows = await _newest(pid, member, limit=versions)
+    status, rows = await _newest(pid, member, limit=skip + versions)
     if status != 200:
         return _read_failed(status, None, not_found=OFF if pid is None else OFF_OR_HIDDEN)
     scope = _scope_name(node)
     lines = [HISTORY_HEADER, f"Scope: {scope}.", *_read_rules()]
     if not rows:
         lines.append(f"No guidance was ever saved for {scope}.")
-    for row in rows:
-        lines.append("")
-        lines.append(f"Version {row.get('version')} ({_when(row)}):")
+    elif not rows[skip:]:
+        lines.append(f"There is no version after offset {skip}.")
+    size = shown = 0
+    for row in rows[skip:]:
         body = str(row.get("body") or "")
-        lines.extend(_quoted(body) if body.strip() else ["(empty: this version cleared it)"])
-    text = "\n".join(lines)
-    if len(text) > READ_MAX:
-        text = text[:READ_MAX] + "\n(cut: ask for fewer versions)"
-    return text
+        block = ["", f"Version {row.get('version')} ({_when(row)}):"]
+        block.extend(_quoted(body) if body.strip() else ["(empty: this version cleared it)"])
+        size += len(body)
+        if shown and size > READ_MAX:
+            break
+        lines.extend(block)
+        shown += 1
+    # A full answer of the route, or a version that did not fit, means more.
+    older = rows[skip + shown - 1].get("version") if shown else 1
+    if isinstance(older, int) and older > 1:
+        lines.append("")
+        lines.append(f"{older - 1} older version(s) are not shown. "
+                     f"Call again with offset={skip + shown}.")
+    return "\n".join(lines)
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
@@ -475,6 +488,7 @@ async def agent_guidance(
     project_id: str | None = None,
     task_id: str | None = None,
     versions: int = 0,
+    offset: int = 0,
 ) -> str:
     """Read the agent guidance: the organization's written rules for how agents work.
 
@@ -488,6 +502,7 @@ async def agent_guidance(
         project_id: The id (full_id) of a project or a space.
         task_id: The id (full_id) of a task.
         versions: How many saved versions of the scope to show, at most 20. 0 shows the current guidance.
+        offset: With versions, how many of the newest versions to skip.
     """
     member = _member()
     if not member:
@@ -499,6 +514,11 @@ async def agent_guidance(
     except (TypeError, ValueError):
         count = 0
     count = max(0, min(count, VERSIONS_MAX))
+    try:
+        skip = int(offset or 0)
+    except (TypeError, ValueError):
+        skip = 0
+    skip = max(0, min(skip, HISTORY_MAX - count))
     if task_id:
         tid = _uuid(task_id)
         if tid is None:
@@ -512,7 +532,7 @@ async def agent_guidance(
         if pid is None:
             return BAD_PROJECT
     if count:
-        return await _history_read(pid, count, member)
+        return await _history_read(pid, count, skip, member)
     if pid is not None:
         return await _project_read(pid, member)
     status, rows = await _newest(None, member)

@@ -317,6 +317,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/chat_thread_tools.py::edit_chat::' '.join(str(name or '').split())[:TITLE_MAX]":
         "One string, not rows: the new name of a chat, cut to 120 characters as the dock "
         "cuts it (SESSION_TITLE_MAX). No row is behind the cut (PAR-11).",
+    "packages/acb_skills/acb_skills/guidance_tools.py::_one_line::text[:cap - 1]":
+        "One string, not rows: the name of a scope or a writer on a card or in a read, "
+        "cut to NAME_MAX with an ellipsis. No row is behind the cut (SW-31c).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -353,8 +356,9 @@ ALLOWED: dict[str, str] = {
 #: added one: the new name of a chat, cut as the dock cuts it. The real count
 #: of ALLOWED was then 96.
 #: Task 4015 added one: the reply card names three recipient addresses and
-#: counts the rest.
-ALLOWED_CEILING = 97
+#: counts the rest. SW-31c added one: the name of a scope on a guidance card,
+#: cut as one string (98).
+ALLOWED_CEILING = 98
 
 
 def _stringy(node: ast.AST) -> bool:
