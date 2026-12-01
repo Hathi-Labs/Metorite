@@ -109,7 +109,11 @@ log() { printf 'box_health: %s\n' "$1"; }
 # the values of this line. No argument holds a token.
 record_body() { # <memavail_mb> <load1> <lanes_live> <quota>
   python3 - "$IDLE_REPORT" "$BOX_IDLE_KEYS" "$@" <<'PY'
-import json, sys
+import datetime as dt, json, sys, time
+
+# idle_work.py runs every 2 hours (engineering_practice.md 7b.11). An older
+# run is stale: send no idle_counts, so a hand run of last month never reads live.
+MAX_AGE_S = 9000
 
 path, keys, mem, load, live, quota = sys.argv[1:7]
 keys = keys.split()
@@ -128,11 +132,19 @@ except OSError:
 if rows:
     # One run shares one stamp, and each run writes its LBB-3 and REAPER lines.
     stamp = rows[-1][0]
-    counts = {k: {"did": 0, "would": 0} for k in keys}
-    for row in rows:
-        if row[0] == stamp and row[2] in counts and row[3] in ("did", "would"):
-            counts[row[2]][row[3]] = min(counts[row[2]][row[3]] + 1, 1_000_000)
-    args["idle_counts"] = counts
+    try:
+        age = time.time() - dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=dt.UTC).timestamp()
+    except ValueError:
+        age = None
+    if age is not None and -300 <= age <= MAX_AGE_S:
+        counts = {k: {"did": 0, "would": 0} for k in keys}
+        for row in rows:
+            # A row with no target ("-") is a skip note, not an idle item.
+            if (row[0] == stamp and row[2] in counts and row[3] in ("did", "would")
+                    and len(row) > 4 and row[4] != "-"):
+                counts[row[2]][row[3]] = min(counts[row[2]][row[3]] + 1, 1_000_000)
+        args["idle_counts"] = counts
 if mem.isdigit() and int(mem) <= 10_000_000:
     args["mem_free_mb"] = int(mem)
 try:

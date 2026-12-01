@@ -45,8 +45,13 @@ HEALTH = REPO / "scripts" / "home_server" / "box_health.sh"
 HELPER = REPO / "scripts" / "metorite_box_headers.sh"
 GB = 1024 * 1024
 URL = "https://edge.invalid/mcp"
-STAMP_OLD = "2026-12-01T05:00:00Z"
-STAMP_NEW = "2026-12-01T06:00:00Z"
+
+
+def _stamp(ago_s: int) -> str:
+    """An idle_work stamp ``ago_s`` seconds before now. box_health.sh reads
+    the wall clock, so the stamps are made at the call, never at import."""
+    import time
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
 
 #: The fake edge. It records argv, the stdin headers and the body, writes the
 #: answer to the -o file, and prints the HTTP code of FAKE_CODE.
@@ -138,6 +143,7 @@ def test_the_keys_are_the_keys_of_agent_oauth() -> None:
 def test_each_state_maps_to_its_key(box) -> None:
     tmp, home, cap, env = box
     _write_token(home)
+    STAMP_OLD, STAMP_NEW = _stamp(3600), _stamp(600)
     old = [_line(STAMP_OLD, s) for s in ("S1", "S1", "S5", "UNKNOWN")]
     new = [
         _line(STAMP_NEW, "S1"), _line(STAMP_NEW, "S1"), _line(STAMP_NEW, "S1", "did"),
@@ -159,6 +165,22 @@ def test_each_state_maps_to_its_key(box) -> None:
         "S7": {"did": 0, "would": 2}, "UNKNOWN": {"did": 0, "would": 1},
     }
     assert set(counts) == set(agent_oauth.BOX_IDLE_KEYS)  # no RESCUE, LBB-3 or REAPER key
+
+
+def test_a_stale_run_and_a_skip_note_send_no_count(box) -> None:
+    # P2 of the review: a run older than 2.5 hours (the timer runs every 2)
+    # sends no idle_counts, and a skip note (target "-") is not an item.
+    tmp, home, cap, env = box
+    _write_token(home)
+    (tmp / "idle-work.tsv").write_text(_line(_stamp(9001), "S1") + "\n", encoding="utf-8")
+    assert _run(env).returncode == 0
+    assert "idle_counts" not in _arguments(cap)
+    skip = f"{_stamp(60)}\tmetorite-home\tS5\twould\t-\t-\tskipped: no Metorite token"
+    (tmp / "idle-work.tsv").write_text(skip + "\n" + _line(_stamp(60), "S6") + "\n",
+                                        encoding="utf-8")
+    assert _run(env).returncode == 0
+    counts = _arguments(cap)["idle_counts"]
+    assert counts["S5"] == {"did": 0, "would": 0} and counts["S6"] == {"did": 0, "would": 1}
 
 
 def test_the_record_goes_to_the_edge_with_the_bearer_from_the_file(box) -> None:
@@ -193,7 +215,7 @@ def _git_status() -> str:
 def test_no_token_reaches_argv_output_or_a_file(box, code) -> None:
     tmp, home, cap, env = box
     tok = _write_token(home)
-    (tmp / "idle-work.tsv").write_text(_line(STAMP_NEW, "S1") + "\n", encoding="utf-8")
+    (tmp / "idle-work.tsv").write_text(_line(_stamp(600), "S1") + "\n", encoding="utf-8")
     before = _git_status()
     r = _run(env, FAKE_CODE=code)
     assert r.returncode == 0
