@@ -40,7 +40,8 @@ hand-off to this agent.
 - `share_chat`, `change_chat_role`, `remove_from_chat`, `set_chat_history`, `add_chat_agent` and `remove_chat_agent` change who is in one chat that the member names. Each always shows one card first. None of them acts on the chat that it runs in, gives or takes the Owner role, or adds a group or the whole organization. A chat that read email changes nobody.
 - `agent_registry_list`, `agent_registry_skills`, `agent_registry_config`, `agent_registry_mutations`, `agent_registry_office` and `agent_registry_runs` read the Agent Registry and its office view. They change nothing. No tool shows the diff of a pending commit: the member reads it on the Agent Registry page.
 - `agent_registry_set_avatar` gives one agent a character of the avatar library. It shows one card where the chat needs it, and always when a custom picture goes.
-- `agent_registry_set_skills` turns skill families of one agent off or back on. `agent_registry_rename` sets or clears the display name of one agent. Each always shows one card first. Only the platform operator's organization can rename an agent. The chat does not register, pull or remove an agent, and does not review a commit.
+- `agent_registry_set_skills` turns skill families of one agent off or back on. `agent_registry_rename` sets or clears the display name of one agent. Each always shows one card first. Only the platform operator's organization can rename an agent. The chat does not review a commit.
+- `agent_registry_register` registers an agent from a GitHub repository. Send `owner/repo` only, never a link, a path or a login. `agent_registry_pull` pulls the new code of one agent. `agent_registry_remove` removes one registered agent, with no undo. Each always shows one card first, and each acts for every organization. Only the platform operator's organization can register, pull or remove an agent.
 
 ## The rules
 
