@@ -128,6 +128,12 @@ STATUS_SET_GUARDS = (
     "the door opens it."
 )
 
+#: SF-7a (task 4380): the GitHub repository of a project.
+REPO_LINK = (
+    "A repository link changes what an integration does, and a write needs "
+    "integrations:manage. The chat sets it behind one card. No MCP tool does."
+)
+
 #: The status-set read names projects with no visibility check.
 STATUS_SET_NAMES = (
     "The answer names the owner project and the project to inherit from, and "
@@ -205,6 +211,10 @@ _PLANNER = (
 _REFS = (
     "The chat reads it to link a task number in an answer. The typed tool "
     "search_tasks finds a task."
+)
+_VERDICTS = (
+    "The verdict read of the Triage rail (SF-4d), dark. SF-5b (task 4385) "
+    "builds its chat and MCP tool triage_verdict and moves it to class A."
 )
 _DELTA = "The sync feed of a client cache. An agent holds no cache."
 _IMPORT = (
@@ -430,6 +440,12 @@ PROJECTS_DOOR = App(
               off_door=STATUS_GUARD),
         Route("DELETE", "/projects/statuses/{status_id}", "delete_status", "C",
               off_door=HARD_DELETE),
+        Route("GET", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("PUT", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("DELETE", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
         Route("GET", "/projects/nodes/{project_id}/status-set", "vocabulary", "A",
               off_door=STATUS_SET_NAMES),
         Route("POST", "/projects/nodes/{project_id}/status-set/preview", "set_status_set", "C",
@@ -692,6 +708,7 @@ PROJECTS_DOOR = App(
         # ── intake.py · notifications.py ──
         Route("POST", "/projects/intake", "capture_intake", "B", off_door=LATER),
         Route("GET", "/projects/intake", "intake_queue", "A", off_door=LATER, sandbox=True),
+        Route("GET", "/projects/intake/verdicts", "", "X", reason=_VERDICTS),
         Route("POST", "/projects/intake/{task_id}/accept", "triage_intake", "B", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B",
               off_door=LATER),

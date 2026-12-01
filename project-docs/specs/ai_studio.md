@@ -2,7 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Line: 783 (STU-Q7).
 
-> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-11-15 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-11-30 · **Owner:** vjvarada
 > **Status:** 🔨 **In build.** §14 holds the state of each slice, and a built row starts with 🔨 **BUILT**. Every built slice is dark behind `STUDIO_ORGS`, which is empty on every box, and no org has the `studio` tool pack. The `/studio` pane (A1, E1) is live in the nav for the beta since 2026-11-05 (D179), and its routes still need `STUDIO_ORGS`. An org that the flag does not list sees a "not open yet" state. §15 holds the stages, and §20 holds the plan for apps that serve people outside the org. A slice never edits this line.
 > **Verified against code on 2026-11-08 at `4439b200f`** (main). A script checked that each of the 114 paths that §16 names exists on that commit.
 > **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). D124, D130, D131 and D136 bind it too.
@@ -1071,8 +1071,8 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D12** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/D12.md) |
 | **D13a** | 🔨 BUILT, dark (2026-11-14, task 1421) | STD | AGENT-SAFE | [row](ai_studio_rows/D13a.md) |
 | **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
-| **D13b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
-| **D13c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c.md) |
+| **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
+| **D13c** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
 | **D13d** | open | STD | see row | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
@@ -1176,7 +1176,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **WFC-4a-2s** | 🔨 BUILT (2026-11-15, task 3309) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2s.md) |
 | **WFC-4a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-3.md) |
 | **WFC-4b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4b.md) |
-| **WFC-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-5.md) |
+| **WFC-5** | 🔨 BUILT (2026-12-01, task 4591): validate, Save, publish and the run refuse a retired assistant | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-5.md) |
 | **WFC-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/WFC-6.md) |
 | **E12** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E12-dup2.md) |
 
@@ -1324,7 +1324,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
 | **J3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
-| **J6** | J6a model built, screen open | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
+| **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
 | **J7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
@@ -1356,8 +1356,8 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 |---|---|---|---|---|
 | **K1** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/K1.md) |
 | **K2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K2.md) |
-| **K3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K3.md) |
-| **K4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K4.md) |
+| **K3** | replaced by `operations_apps.md` | STD | AGENT-SAFE | [row](ai_studio_rows/K3.md) |
+| **K4** | replaced by `operations_apps.md` | HIGH | AGENT-SAFE | [row](ai_studio_rows/K4.md) |
 | **K5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K5.md) |
 | **K6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K6.md) |
 | **K7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K7.md) |
@@ -1448,6 +1448,7 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `packages/acb_common/acb_common/studio_rules.py` — the C1b grammar of a rule and its pure checks. It holds no SQL
 - `packages/acb_common/acb_common/studio_access.py` — the C8a grammar of roles and row rules, the viewer and its scope. A2 and the store call it, and it holds no SQL
 - `packages/acb_common/acb_common/studio_fields.py` — the C1 field types and the one check of a spec and of a value. `studio_manifest.py` (A2) imports it
+- `packages/acb_common/acb_common/studio_consent.py` — the J6 consent of a manifest: `consent`, `widens` and `consent_hash`. It reads only the manifest. `routes/studio/packages.py` (`install_consent` and `install_package`) calls it
 - `apps/services/gateway/gateway/routes/studio/` — `actions.py` (B1, `GET /studio/actions` and `catalog_rows`), `flags.py` (the `STUDIO_ORGS` reader), `skills.py` (F2a, the skill routes on the same router) and `invoke.py` (B2a and B2b-1, the action door on the same router). B2a added `invoke.py` after `82157e5fd`
 - `packages/acb_common/acb_common/settings.py`, `env_guard.py` — where an `*_ORGS` flag is declared and guarded
 - `packages/acb_common/acb_common/app_manifests/__init__.py` (`every_app`, `door_ops`)
@@ -1547,6 +1548,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | The live pane count changes only on purpose | `src/lib/nav.test.ts` |
 | No colour literal or px font in UI code | `src/lib/theme/conformance.test.ts` |
 | A manifest names no colour, px size, unknown block or class X action | New with A2 and D12: `tests/unit/test_studio_manifest.py` |
+| The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
@@ -1648,7 +1650,7 @@ The same gates bind a skill (a tool set), a workflow and an app.
 | **Build** | The A2 validator, catalog actions only, no class X, the secret scan, the caps, the plan card (G2) | Built |
 | **Build** | Preview on sample data (G4), dry-run tests with no real write (F4) | G4: server built, client built (G4b). F4a (the test shape, the pass rule, the hold-and-record middleware, the carry-forward of `tests`) built 2026-11-18. F4b (the run, the caps, the route, the flag) built 2026-11-19, dark behind `STUDIO_SKILL_TESTS_ORGS` with no credit cap set. The F4b UI is not built |
 | **Publish** | One immutable version (A4). A review of the manifest diff by a holder of `studio:publish` (J2) | Version built, review not built |
-| **Install** | The consent screen (J6): what the app reads, what it writes, what it sends, who sees it, its runtime kind and its sensitive fields | Not built |
+| **Install** | The consent screen (J6): what the app reads, what it writes, what it sends, who sees it, its runtime kind and its sensitive fields | The model (J6a) and the route (J6b-1) are built dark. The route serves the consent, and a version that widens asks again. The screen (J6b-2) is built: `InstallConsent.tsx` on the package page, shown to the owner only, and it draws each row of the answer |
 | **Run** | One door, the viewer's rights, approval by action class, the trust ladder (D131), a credit cap, the kill switch (J3), the audit row | Door and audit built for class A. The stop of a package is built dark (J3a). The reads of a run with no viewer are built dark (B6a). The rest are not built |
 | **Data** | Row rules, field sensitivity, retention and org caps (§19.7, C8 to C10) | The org caps are built dark (C10a). The rest are not built |
 
@@ -1812,7 +1814,7 @@ Kind `none` for the whole app. K5 ships it as a first-party template, so the HR 
 | 5. It shows everywhere | Approved leave appears in Calendar and in Out today | A People door that writes `people_absences` | **I4** and MCP-P4 |
 | 6. Pay run | HR opens the month, and each person gets a pay line | Schedule trigger (E3), formulas and roll-ups (C7), statutory rates as data | E3 and H-328, C7 with exact money rounding, **E8** (a batch), **B6** (no viewer) |
 | 7. Pay review | HR sees totals and each line, and approves once | State machine (C6), one card for the run | STU-Q14 |
-| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13**: no action makes a PDF. The `document` kind has no table, no header logo and no JPEG. A `file` field holds only an id |
+| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c**: no action makes a PDF yet. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store. D13c is its first writer |
 | 9. Email | Each person gets one mail with one attachment | The Email door, the throttle of `whatsapp.broadcast` | **I3**: no bulk send, no merge, no org sender, no send limit. STU-Q13 |
 | 10. Self-service | An employee asks "show my last slip", and only their slip shows | Row rule, a chat card | **C8**, **C9**. STU-Q12 for a person with no seat |
 | 11. Native | Sidebar, ⌘K, the bell ("3 leaves wait"), a Home card | PKG-8, H1, H2 | PKG-5b part 2, PKG-6, PKG-7, PKG-8 |

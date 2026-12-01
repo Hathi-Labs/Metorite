@@ -26,7 +26,8 @@ require_aroh_vm
 # shellcheck source=deploy/gcp/envfile.sh
 . "$GCP_DIR/envfile.sh"
 # The public facts that render_env.sh wrote (root-owned, no secret).
-export_names "$AROH_ETC/stack.conf" APP_URL API_URL OPERATOR_URL DEMO_EMAIL
+export_names "$AROH_ETC/stack.conf" APP_URL API_URL OPERATOR_URL DEMO_EMAIL BRAND
+[[ "$BRAND" =~ ^(aroh|metorite)$ ]] || fail "stack.conf holds no valid BRAND. Run render_env.sh."
 cd "$APP"
 sha="$(src_sha)"
 [ "$(as_acb git -C "$APP" rev-parse HEAD)" = "$sha" ] || fail "the app clone is not at the commit of the root clone (${sha:0:12})"
@@ -106,18 +107,20 @@ as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
 
 # ── 6. The Next.js builds ───────────────────────────────────────────────────
 # A build runs only when the commit changed, so a plain reboot is quick. The
-# heap is the one of scripts/vps_apply.sh (NEXT_BUILD_HEAP_MB).
+# heap is the one of scripts/vps_apply.sh (NEXT_BUILD_HEAP_MB). BRAND goes to
+# the build, because next.config inlines it as NEXT_PUBLIC_BRAND. The stamp
+# holds the brand too, so a change of brand builds again.
 build_next() {  # DIR NAME
   local dir="$1" name="$2" stamp="$1/.aroh-build-sha"
-  if [ -f "$dir/.next/BUILD_ID" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$sha" ]; then
+  if [ -f "$dir/.next/BUILD_ID" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$sha $BRAND" ]; then
     note "$name: built for ${sha:0:12} before, kept"
     return 0
   fi
   as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH npm ci --no-audit --no-fund --loglevel=error"
-  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 timeout -k 60 1800 npm run build"
+  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH BRAND='$BRAND' NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 timeout -k 60 1800 npm run build"
   [ -f "$dir/.next/BUILD_ID" ] || fail "$name: no .next/BUILD_ID after the build"
-  as_acb sh -c "printf '%s\n' '$sha' > '$stamp'"
-  note "$name: built"
+  as_acb sh -c "printf '%s\n' '$sha $BRAND' > '$stamp'"
+  note "$name: built (BRAND=$BRAND)"
 }
 say "6. The Next.js builds"
 build_next "$APP/workbench/control_plane" "the app"

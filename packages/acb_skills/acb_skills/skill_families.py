@@ -666,6 +666,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_led_projects",
             "nudge_task",
             "revert_activity",
+            "set_project_github_repo",
             "unarchive_project",
             "unarchive_task",
             "update_tasks",
@@ -953,6 +954,40 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "start_cycle",
         ),
         "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # PAR-5 (task 3108, chat_parity.md §6.3 rung 3): the member's settings from the
+    # chat. The owner is the pack-only owner `settings-keeper`. The pack has no
+    # surface and is NOT in FOLLOWS: only the owner's pack list turns it on.
+    "settings": {
+        "label": "Settings",
+        "summary": (
+            "Read and change your look, time zone, starred apps and number system, "
+            "read your assistant profile, and change the default look and the logo."
+        ),
+        "description": (
+            "A tool pack: the tools that read the member's settings and assistant "
+            "profile, for the main assistant to load when a turn asks about a "
+            "setting. A change to the member's own setting acts at once and says "
+            "how to undo it. A change to an organization default or to the logo "
+            "shows one card first, and only an admin can make it. A run loads a "
+            "pack only where tool packs are on, so until then this switch has no "
+            "effect."
+        ),
+        "tools": (
+            "settings_read",
+            "profile_read",
+            "settings_set_appearance",
+            "settings_set_time_zone",
+            "settings_star_app",
+            "settings_set_number_system",
+            "settings_set_org_appearance",
+            "settings_set_logo_style",
+            "settings_remove_logo",
+        ),
+        "owner": "settings-keeper",
         "core": False,
         "scope_governed": True,
         "dynamic": False,
@@ -1281,6 +1316,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "revoke_agent_connection",
             "disconnect_integration",
             "set_mcp_server",
+            "set_github_repo_issues",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1365,10 +1401,15 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     },
     # Task 3963 (chat_parity.md section 6.4, P-4d): six reads of the Notes app,
     # the notes read tools. Each calls GET routes as the member. Each route checks
-    # the owner of a meeting or reads the rows of the member only. Thirteen
-    # reads wait for task 3966. Task 4117 adds four writes of the member's own
+    # the owner of a meeting or reads the rows of the member only. Task 4271 adds
+    # eight reads of one meeting and of the live state. Five reads stay out for
+    # their side effects (chat_parity.DEBT). Task 4117 adds four writes of the member's own
     # settings, copilot instructions and glossary, each after one card
-    # (notes_write_tools). The pack follows the example of "people": owned by
+    # (notes_write_tools). Task 4345 adds seven writes of one meeting of the
+    # member, each after one card (notes_meeting_write_tools). Task 4645 adds
+    # the create and the delete of one meeting and the approve and reject of one
+    # action item, each after one card (notes_meeting_lifecycle_tools). The pack
+    # follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
     # "*" (tool_packs.packs_on). Fences: test_notes_read_tools.py and
@@ -1376,16 +1417,23 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "notes": {
         "label": "Meeting notes",
         "summary": (
-            "Read your meetings, their transcripts and your Note Taker setup, and "
-            "change your settings, copilot instructions and glossary after one card."
+            "Read your meetings, their transcripts, notes, actions and agenda, the live "
+            "state, the notetaker and your Note Taker setup, and change your settings, "
+            "copilot instructions, glossary and own meetings after one card."
         ),
         "description": (
-            "A tool pack: six reads of the Notes app, for the main assistant to "
-            "load when a turn asks about your meetings or the Note Taker settings. "
+            "A tool pack: fourteen reads of the Notes app, for the main assistant to "
+            "load when a turn asks about your meetings, their notes, actions and "
+            "agenda, the live meetings, the notetaker or the Note Taker settings. "
             "Each tool calls the routes as the member. Four writes change only your "
             "own Note Taker settings, your copilot instructions and your glossary. "
-            "Each write shows one card first. No tool changes a meeting, joins a "
-            "meeting or starts a bot. A run loads a pack only where tool packs are "
+            "Seven writes change one of your own meetings: the details, the note, the "
+            "rough notes, the brief, the agenda, the attendees and the speaker names. "
+            "Four writes create or delete one of your own meetings, and approve or "
+            "reject one of its action items. An approved item becomes a task in your "
+            "own task list. Each write shows one card first. No tool shares a meeting, "
+            "sends an action, joins a meeting or starts a bot. A run loads a pack only "
+            "where tool packs are "
             "on, so until then this switch has no effect."
         ),
         "tools": (
@@ -1395,10 +1443,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_templates",
             "notes_glossary",
             "notes_copilot_instructions",
+            "notes_meeting_note",
+            "notes_meeting_actions",
+            "notes_meeting_agenda",
+            "notes_agenda_progress",
+            "notes_bot_diagnostics",
+            "notes_live_session",
+            "notes_live_sessions",
+            "notes_bot_status",
             "notes_update_settings",
             "notes_set_copilot_instructions",
             "notes_add_glossary_term",
             "notes_delete_glossary_term",
+            "notes_update_meeting",
+            "notes_set_meeting_note",
+            "notes_set_meeting_scratch",
+            "notes_set_meeting_brief",
+            "notes_set_meeting_agenda",
+            "notes_set_meeting_attendees",
+            "notes_name_meeting_speakers",
+            "notes_create_meeting",
+            "notes_delete_meeting",
+            "notes_approve_action",
+            "notes_reject_action",
         ),
         "owner": "org-admin",
         "core": False,

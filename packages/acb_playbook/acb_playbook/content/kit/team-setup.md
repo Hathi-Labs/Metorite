@@ -1,6 +1,6 @@
 ---
 slug: kit/team-setup
-version: 10
+version: 11
 title: Kit: set up a team of people and agents on one board
 summary: The concrete setup for several people who each run one or more agents on one Metorite board.
 audience: both
@@ -77,6 +77,7 @@ The agent map reads the wait, the handoff, the role, the job and the topology. F
 
 - **One coordination run.** An orchestrator holds one run on a coordination task of its own. It keeps that run open while one of its lanes runs.
 - **Name the run in each hand-off.** The lane sends that run id as `dispatched_by` on each `claim_task` and each `start_agent_run`. The lane keeps the id in the header of its notes.
+- **Record the hand-off.** Before the hand-off, the orchestrator calls `dispatch_task` for each task that it gives out. It sends the `agent_label` of the lane when it knows it. So the link exists when a lane forgets `dispatched_by`. The claim of the lane takes the link from that record when the label of the lane matches. It also takes the link when the record has no label and the lane sends no `dispatched_by`. The tool works only where the organization turned on dispatch records. Where it is off, the tool is not listed, and the lane still needs `dispatched_by`.
 - **Park, do not end.** Before a quiet stretch, post `waiting` on `agent`. Do not finish your run while a lane runs.
 - **A role.** The orchestrator sends `role: orchestrator` on its claim. A lane sends its own role: `builder`, `verifier`, `reviewer` or `merger`.
 

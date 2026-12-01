@@ -50,6 +50,7 @@ from uuid import uuid4
 
 import pytest
 
+from tests.unit import _crm_record_fakes as rf
 from tests.unit._crm_agent_fakes import (
     FakeClient,
     FakeResponse,
@@ -61,6 +62,8 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
+from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
 from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 
@@ -187,6 +190,10 @@ def _setup(call: dict) -> Any:
     mine = rules_views_answer(call)
     if mine is not NOT_MINE:
         return mine
+    # P-3g (task 3957): the records of the delete, the module and the deal.
+    record = record_answer(call)
+    if record is not NOT_RECORD:
+        return record
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -516,6 +523,20 @@ _CARD_MUST_NAME["crm_edit_rule"] = "«Amounts are in lakh»"        # the new ru
 _CARD_MUST_NAME["crm_delete_rule"] = "«All amounts net of GST»"   # the rule that goes
 _CARD_MUST_NAME["crm_edit_view"] = "search: «pump» → search: «valve»"
 _CARD_MUST_NAME["crm_delete_view"] = "«Big pumps»"                # the view that goes
+
+
+# P-3g (task 3957): the records. Each reads first.
+_WRITE_TOOLS += ["crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+                 "crm_remove_deal_contact"]
+_CALLS["crm_delete_record"] = lambda: _M.crm_delete_record("deals", rf.DEAL)
+_CALLS["crm_update_module_record"] = lambda: _M.crm_update_module_record(
+    "Products", rf.PRODUCT, fields={"Region": "North"})
+_CALLS["crm_add_deal_contact"] = lambda: _M.crm_add_deal_contact(rf.DEAL, rf.ASHA)
+_CALLS["crm_remove_deal_contact"] = lambda: _M.crm_remove_deal_contact(rf.DEAL, rf.RAVI)
+_CARD_MUST_NAME["crm_delete_record"] = "«Acme pumps AMC»"         # the deal that goes
+_CARD_MUST_NAME["crm_update_module_record"] = "«South» → «North»"
+_CARD_MUST_NAME["crm_add_deal_contact"] = "«Asha Iyer»"           # the contact who joins
+_CARD_MUST_NAME["crm_remove_deal_contact"] = "«Ravi K»"           # the contact who goes
 
 
 def test_the_call_table_covers_every_write_tool() -> None:

@@ -3977,6 +3977,15 @@ export const intakeApi = {
       { method: "POST", body: "{}" }
     ),
 
+  /**
+   * SF-4d (task 4649): the stored triage verdicts of the queue of one
+   * project. With `TRIAGE_VERDICT_ORGS` off, the gateway answers no rows.
+   */
+  verdicts: (projectId: string) =>
+    call<{ rows: import("./triageVerdict").TriageVerdictRow[] }>(
+      `intake/verdicts?${new URLSearchParams({ project_id: projectId }).toString()}`
+    ),
+
   /** Snooze: hidden from the queue until `until`, then reappears on its own. */
   snooze: (taskId: string, until: string) =>
     call<{ task: TaskRow; intake: import("./intake").IntakeInfo }>(

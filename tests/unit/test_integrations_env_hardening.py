@@ -392,7 +392,8 @@ def _key_store(monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]):
     ks = ProviderKeyStore()
     migrated: list[str] = []
 
-    async def _get(provider: str, organization_id: str | None = None) -> str:
+    async def _get(provider: str, organization_id: str | None = None, **_: Any) -> str:
+        # `**_` takes `keep_miss`, which `provider_key` passes (task 4382).
         return rows.get(provider, ("", ""))[0]
 
     async def _get_by_type(
@@ -832,6 +833,8 @@ class TestLayerBRefusesPlatformKeys:
         "TOOL_PACKS", "TOOL_PACKS_ORGS", "ORCHESTRATOR_FLOOR_TRIM",
         # WS-67 TS-2a: the orgs of find_tools. Owner-only (work_plan.md §6 D4).
         "TOOL_SEARCH_ORGS",
+        # STL-1: the orgs of seamless tools. Owner-only (work_plan.md §6 D4).
+        "SEAMLESS_TOOLS_ORGS",
         # WS-FIND FIND-2: the orgs of the hit shape. Owner-only (work_plan.md §6 D4).
         "FIND_ORGS",
         # WS-FIND HRD-21: the orgs of the past chats. Owner-only (find_engine.md §8).

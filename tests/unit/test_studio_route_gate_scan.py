@@ -57,6 +57,9 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     share to others (D180.3, `package_host.md` §6.1), and its uninstall of
     PKG-8e. WS-STU B6a adds the third reader: `set_install_run_as`, because the
     right that installs the app names the member of a run with no viewer.
+    WS-STU J6b-1 adds `install_consent`, with one
+    `user.has_permission(SHARE_RIGHT)`: the right of the install reads what
+    the install asks.
 
     J2a (the read of a viewer, `ai_studio.md` §14 J2a) adds no reader. A
     viewer reads through an install that a holder of the verb made, and the
@@ -163,6 +166,7 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     assert verbs == [("packages.py", "<module>", "constant")], verbs
     assert sorted(names) == [("packages.py", "<module>", "Store"),
                              ("packages.py", "approve_approval", "Load"),
+                             ("packages.py", "install_consent", "Load"),
                              ("packages.py", "install_package", "Load"),
                              ("packages.py", "list_approvals", "Load"),
                              ("packages.py", "reject_approval", "Load"),
@@ -170,6 +174,8 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                              ("packages.py", "uninstall_package", "Load")], names
     assert sorted(calls) == [("packages.py", "_delete_mode", "user.has_permission(ADMIN_RIGHT)"),
                              ("packages.py", "approve_approval",
+                              "user.has_permission(SHARE_RIGHT)"),
+                             ("packages.py", "install_consent",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "install_package",
                               "user.has_permission(SHARE_RIGHT)"),
@@ -252,9 +258,9 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
     sources = _studio_sources()
     share = "    if not user.has_permission(SHARE_RIGHT):\n"
     text = sources["packages.py"].replace("\r\n", "\n")
-    assert text.count(share) == 5, (
-        "non-vacuity: the share checks of the install, the uninstall, the run_as (B6a), "
-        "the share of J2b-2 and the unshare of J2b-5 (unshare_package)")
+    assert text.count(share) == 6, (
+        "non-vacuity: the share checks of the install, the consent read (J6b-1), the "
+        "uninstall, the run_as (B6a), the share of J2b-2 and the unshare of J2b-5")
     mutated = {**sources, "packages.py": text.replace(
         share, "    if not (user.has_permission(SHARE_RIGHT) or user.has_permission(ADMIN_RIGHT)):\n", 1)}
     assert admin_right_reads(mutated) == sorted(

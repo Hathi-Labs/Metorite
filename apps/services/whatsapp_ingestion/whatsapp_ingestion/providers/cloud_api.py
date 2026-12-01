@@ -48,6 +48,10 @@ def is_phone_number_id(value: Any) -> bool:
 class WhatsAppCloudProvider(BaseWhatsAppProvider):
     """WhatsApp Business Cloud API client."""
 
+    #: WS-WB WB-1c (§5). The Cloud API sends approved templates and
+    #: interactive messages. Groups and coexistence depend on the number.
+    capabilities: frozenset[str] = frozenset({"templates", "interactive"})
+
     def __init__(self, credentials: dict[str, Any]):
         super().__init__(credentials)
         self.access_token: str = credentials.get("access_token", "") or ""
@@ -99,13 +103,17 @@ class WhatsAppCloudProvider(BaseWhatsAppProvider):
         body: str,
         *,
         reply_to_wa_message_id: str | None = None,
+        preview_url: bool = True,
     ) -> str:
+        """*preview_url* False sends no link card. The org send function of
+        WS-WB WB-1c passes False for a bot text to an outside person (§14.3).
+        A member send keeps the default."""
         payload: dict[str, Any] = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
             "to": to_wa_id,
             "type": "text",
-            "text": {"preview_url": True, "body": body},
+            "text": {"preview_url": bool(preview_url), "body": body},
         }
         if reply_to_wa_message_id:
             payload["context"] = {"message_id": reply_to_wa_message_id}

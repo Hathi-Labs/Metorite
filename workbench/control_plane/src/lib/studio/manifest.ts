@@ -194,6 +194,10 @@ export interface ObjectDef {
   access?: Record<string, unknown>[] | null;
   // The tabs of the record page of this object (STU-AF5b). No `record` means the defaults of §5.5 rule 3.
   record?: RecordDef | null;
+  // OPM-1a. A record of the object never changes and never goes. A publish cannot turn it off.
+  append_only?: boolean;
+  // OPM-1a. The one logic module that writes records of the object. No `writer` means any path.
+  writer?: string | null;
 }
 
 export interface ActionDef {

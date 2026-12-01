@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { TriageVerdict } from "../lib/triageVerdict";
+import { type TriageVerdict, verdictOfRow, verdictsOrNone } from "../lib/triageVerdict";
 import { AttachedNote, TriageRail, TriageVerdictLine } from "./TriageRail";
 
 const noop = () => {};
@@ -71,6 +74,49 @@ describe("the rail with no verdict rows (dark)", () => {
   it("draws what it drew before: nothing until the queue loads", () => {
     const out = renderToStaticMarkup(
       createElement(TriageRail, { projectId: "p", statuses: [] })
+    );
+    expect(out).toBe("");
+  });
+});
+
+describe("a verdict from a route row (SF-4d)", () => {
+  it("draws the line of a duplicate row of GET /projects/intake/verdicts", () => {
+    const verdict = verdictOfRow({
+      task_id: "i",
+      verdict: "duplicate_of",
+      target_task_id: "bug-1",
+      reason: "Same stack trace",
+      suggested: null,
+    });
+    const out = line(verdict, { candidate: { number: 42, title: "Login fails" }, reportCount: 2 });
+    expect(out).toContain('data-triage-verdict="duplicate_of"');
+    expect(out).toContain("Same stack trace");
+    expect(out).toContain(", 2 reports");
+    expect(buttons(out)).toEqual(["#42 Login fails", "Accept duplicate", "Dismiss suggestion"]);
+  });
+
+  it("draws a new row with a null reason and no suggestion, and never writes null", () => {
+    const out = line(
+      verdictOfRow({ task_id: "i", verdict: "new", target_task_id: null, reason: null, suggested: null })
+    );
+    expect(out).toContain('data-triage-verdict="new"');
+    expect(out).not.toContain("null");
+    expect(out).not.toContain("Suggested:");
+    expect(out).not.toContain("data-triage-rung");
+  });
+
+  it("draws what it drew before when the read fails: the rail reads through verdictsOrNone", async () => {
+    const failing = async () => {
+      throw new Error("the route failed");
+    };
+    expect(await verdictsOrNone(failing, "p")).toEqual([]);
+    // The rail's load reads the verdicts through the wrapper, never bare.
+    const src = readFileSync(fileURLToPath(new URL("./TriageRail.tsx", import.meta.url)), "utf8");
+    expect(src).toContain("setVerdicts(await verdictsOrNone(readVerdicts, projectId))");
+    const row: TriageVerdict = { task_id: "i", verdict: "new", reason: "x" };
+    expect(await verdictsOrNone(async () => [row], "p")).toEqual([row]);
+    const out = renderToStaticMarkup(
+      createElement(TriageRail, { projectId: "p", statuses: [], readVerdicts: failing })
     );
     expect(out).toBe("");
   });
@@ -166,5 +212,32 @@ describe("the note after an attach", () => {
     expect(out).toContain("Reported 3 times");
     expect(out).toContain("Undo");
     expect(out).toContain('role="status"');
+  });
+});
+
+describe("the item row on a phone (TRG-1)", () => {
+  const src = readFileSync(fileURLToPath(new URL("./TriageRail.tsx", import.meta.url)), "utf8");
+  const row = src.slice(src.indexOf("<li key={item.id}"), src.indexOf("togglePicker(item.id, \"accept\")"));
+  // The first class list is the one of the <li>, and the rest are inside it.
+  const classes = [...row.matchAll(/className="([^"]*)"/g)].slice(1).map((m) => m[1].split(" "));
+
+  it("wraps, so the acts drop below the title on a narrow width", () => {
+    expect(classes[0]).toContain("flex-wrap");
+  });
+
+  it("gives the title a width of its own, so it cannot collapse to zero", () => {
+    const title = classes[1];
+    expect(title).toEqual(expect.arrayContaining(["min-w-0", "grow", "basis-40"]));
+    expect(title).not.toContain("flex-1"); // flex-1 sets a basis of zero
+  });
+
+  it("never lets the project name of a duplicate hit take the hit title", () => {
+    expect(src).toContain('<span className="min-w-0 truncate">{hit.title}</span>');
+    expect(src).toContain("ml-auto max-w-1/2 shrink-0 truncate");
+  });
+
+  it("lets the four acts wrap inside the row", () => {
+    const group = classes[classes.length - 1];
+    expect(group).toEqual(expect.arrayContaining(["flex-wrap", "max-w-full"]));
   });
 });

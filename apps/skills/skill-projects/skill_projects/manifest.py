@@ -285,6 +285,12 @@ MANIFEST: tuple[Route, ...] = (
     Route("PATCH", "/projects/comments/{activity_id}", "edit_comment", "B"),
     Route("DELETE", "/projects/comments/{activity_id}", "delete_comment", "C"),
     Route("POST", "/projects/activities/{activity_id}/revert", "revert_activity", "C"),
+    # ── github_repo.py (WS-SF SF-7a, task 4380) ──────────────────────────
+    # One tool sets or clears the repository of a project. It reads the link
+    # before its card. Dark behind GITHUB_APP_ENABLED and GITHUB_APP_ORGS.
+    Route("GET", "/projects/nodes/{project_id}/github-repo", "set_project_github_repo", "B"),
+    Route("PUT", "/projects/nodes/{project_id}/github-repo", "set_project_github_repo", "B"),
+    Route("DELETE", "/projects/nodes/{project_id}/github-repo", "set_project_github_repo", "B"),
     # ── admin.py — statuses, status sets, types ──────────────────────────
     Route("GET", "/projects/nodes/{project_id}/statuses", "vocabulary", "A"),
     Route("POST", "/projects/nodes/{project_id}/statuses", "create_status", "B"),
@@ -736,6 +742,20 @@ MANIFEST: tuple[Route, ...] = (
     # app can undo it, so class B. The chat undoes it with the
     # `undo_duplicate` action of `triage_intake`.
     Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
+    # WS-SF SF-4d (task 4649): the stored triage verdicts of the queue, for
+    # the Triage rail. Dark behind TRIAGE_VERDICT_ORGS. Class X until SF-5b
+    # (task 4385) builds the tool `triage_verdict`, as SW-62 did for
+    # releaseSession. A class A row would put a PLANNED tool in UI_ACTIONS,
+    # and the debt ratchet of `acb_skills.chat_parity` refuses that. It is in
+    # no door set (no MCP_ROUTES row).
+    Route(
+        "GET",
+        "/projects/intake/verdicts",
+        "",
+        "X",
+        "The verdict read of the Triage rail (SF-4d), dark. Class X until SF-5b "
+        "(task 4385) builds its chat and MCP tool triage_verdict.",
+    ),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -947,6 +967,8 @@ COMPOSITE: dict[str, frozenset[str]] = {
     # id. Each also reads the project (project_summary's route).
     "save_as_template": frozenset({"list_templates", "project_summary"}),
     "create_project_from_template": frozenset({"list_templates", "project_summary"}),
+    # SF-7a: before the card, the tool reads the project, to name it.
+    "set_project_github_repo": frozenset({"project_summary"}),
     # SW-43c: before the card, the tool reads the task, the runs of the task
     # and the one run, to name the question and the answer.
     "change_agent_answer": frozenset({"task_detail", "agent_runs"}),
@@ -1034,6 +1056,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "limit": "needs_attention",
     },
     # ── tasks ────────────────────────────────────────────────────────────
+    ("PUT", "/projects/nodes/{project_id}/github-repo"): {
+        "full_name": "set_project_github_repo.repository",
+    },
     ("GET", "/projects/tasks"): {
         "project_id": "list_tasks.project_id",
         "include_subtree": "list_tasks.include_subtree",
@@ -1760,7 +1785,15 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("POST", "/projects/decisions/{decision_id}/answer"): {
         "reason": "The chat answer carries no reason. The card shows the option only."
     },
+    ("PUT", "/projects/nodes/{project_id}/github-repo"): {
+        "repo_id": "The picker of the screen sends the id. The chat sends full_name.",
+    },
     ("GET", "/projects/tasks"): {
+        "from_issues": (
+            "The Issues filter of the project list and board (SF-7a, task 4380). "
+            "Pull request 2 builds its control. The chat reads the same tasks with "
+            "list_tasks, with no filter for the repository."
+        ),
         "assigned": _AUDIT_FILTER_REASON,
         "created_after": _AUDIT_FILTER_REASON,
         "has_parent": _AUDIT_FILTER_REASON,
@@ -2374,14 +2407,28 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
     "intakeApi.undoDuplicate": "triage_intake",
+    # ── questionsApi (WS-55 EA-18b): Questions for me ────────────────────
+    "questionsApi.list": "agent_questions",
+    # ── templatesApi (WS-39 TPL-1b): project templates ───────────────────
+    "templatesApi.list": "list_templates",
+    "templatesApi.save": "save_as_template",
+    "templatesApi.apply": "create_project_from_template",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
-    "export.exportPath": "export_tasks",
+    # Task 4038: the CSV and the Excel path are two functions, so each path
+    # has one decision. The Excel twin is in UI_EXEMPT.
+    "export.exportCsvPath": "export_tasks",
 }
 
 #: A UI client method the chat does not mirror, and why. The fence allows an
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-SF SF-4d (task 4649). The route is class X until SF-5b builds its
+    # tool. SF-5b then moves this row to UI_ACTIONS.
+    "intakeApi.verdicts": (
+        "The verdict read of the Triage rail (SF-4d), dark behind TRIAGE_VERDICT_ORGS. "
+        "SF-5b (task 4385) builds its chat tool and moves this row to UI_ACTIONS."
+    ),
     "agentRunsApi.releaseSession": (
         "The Release all runs button of a session on the Agents map (SW-62 item 4). "
         "The route is class X until SW-62 item 5 builds its chat tool."
@@ -2408,6 +2455,10 @@ UI_EXEMPT: dict[str, str] = {
     "projectsApi.vocabularyImpact": (
         "The count shown before an admin deletes or merges a shared entry. "
         "The chat neither deletes nor merges shared entries."
+    ),
+    # Task 4139: the Excel twin of the CSV export. Its route is class X.
+    "export.exportXlsxPath": (
+        "The Excel file of the Export menu (task 4139). " + _SPREADSHEET_REASON
     ),
     "importApi.upload": _IMPORT_REASON,
     "importApi.get": _IMPORT_REASON,

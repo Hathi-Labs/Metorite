@@ -18,7 +18,10 @@ import OperatorEnvVars from "../OperatorEnvVars";
 import { useCachedResource } from "@/lib/useCachedResource";
 import * as integrationsApi from "../lib/api";
 import { addApiLabel } from "../lib/apiConnect";
+import { SERVICE_PARAM } from "../lib/views";
+import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
+import ServiceLogo from "./ServiceLogo";
 import Modal from "@/components/ui/Modal";
 import { ONLY_A_MANAGER, autoPick, keysGate, writeFailureText, type KeysGate } from "../lib/honest";
 
@@ -80,32 +83,6 @@ const CAT_COLORS: Record<string, string> = {
   custom:        "bg-secondary text-muted-foreground border-border",
 };
 
-const KNOWN_DOMAINS: Record<string, string> = {
-  "zoho-crm":        "zoho.com",
-  "apollo":          "apollo.io",
-  "google-maps":     "google.com",
-  "instantly":       "instantly.ai",
-  "gmail-oauth":     "mail.google.com",
-  "microsoft-oauth": "outlook.office.com",
-  "whatsapp":        "whatsapp.com",
-  "smtp":            "",
-  "github":          "github.com",
-  "serpapi":         "serpapi.com",
-  "apify":           "apify.com",
-  "anymailfinder":   "anymailfinder.com",
-  "google-sheets":   "sheets.google.com",
-};
-
-/** Direct logo URLs for services where domain-based favicon/clearbit heuristics fail.
- *  These are official or reliable CDN-hosted SVG/PNG logos. */
-const KNOWN_LOGOS: Record<string, string> = {
-  // Google services — the favicon for mail.google.com returns the generic Google "G",
-  // so we use Gmail's own static icon.
-  "gmail-oauth":   "https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico",
-  // Microsoft / Outlook
-  "microsoft-oauth": "https://outlook.live.com/favicon.ico",
-};
-
 const DISCOVER_SUGGESTIONS = [
   "Microsoft", "Google", "Atlassian",
   "Notion", "Slack", "HubSpot",
@@ -125,43 +102,17 @@ const CATEGORY_FALLBACK: Record<string, { icon: string; color: string }> = {
   storage:       { icon: "HardDrive",     color: "text-sky-400" },
 };
 
-function logoUrls(domain: string): string[] {
-  if (!domain) return [];
-  return [
-    `https://www.google.com/s2/favicons?domain=${domain}&sz=128`,
-    `https://logo.clearbit.com/${domain}`,
-    `https://icons.duckduckgo.com/ip3/${domain}.ico`,
-  ];
-}
-
-function ServiceLogo({
+/** The one `ServiceLogo`, with the fallback icon of the category. */
+function CategoryLogo({
   service, label, domain, category, size = "md",
 }: {
   service?: string; label: string; domain?: string; category: string; size?: "sm" | "md" | "lg";
 }) {
-  // 1) Direct known logo (bypasses domain heuristics for Gmail, Outlook, etc.)
-  const knownLogo = service ? KNOWN_LOGOS[service] : undefined;
-  // 2) Domain-based fallbacks (Google favicons → Clearbit → DuckDuckGo)
-  const resolvedDomain = KNOWN_DOMAINS[service ?? ""] ?? domain ?? "";
-  const domainUrls = logoUrls(resolvedDomain);
-  // Combine: try the known logo first, then domain-based fallbacks
-  const urls = knownLogo ? [knownLogo, ...domainUrls] : domainUrls;
-
-  const [urlIdx, setUrlIdx] = useState(0);
-  const px = size === "sm" ? 24 : size === "lg" ? 40 : 32;
-  const currentUrl = urls[urlIdx];
-
-  if (currentUrl) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img src={currentUrl} alt={label} onError={() => setUrlIdx((i) => i + 1)}
-        width={px} height={px} className="object-contain rounded shrink-0" />
-    );
-  }
   const fb = CATEGORY_FALLBACK[category];
-  const fbName = fb?.icon ?? "Puzzle";
-  const fbColor = fb?.color ?? "text-muted-foreground";
-  return <Icon name={fbName} size={px} className={`${fbColor} shrink-0`} />;
+  return (
+    <ServiceLogo service={service} label={label} domain={domain} size={size}
+      fallbackIcon={fb?.icon ?? "Puzzle"} fallbackClass={fb?.color ?? "text-muted-foreground"} />
+  );
 }
 
 function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
@@ -173,7 +124,7 @@ function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; select
           : "border-border bg-card hover:border-primary/40 hover:bg-secondary/30"
       }`}>
       <div className="flex items-start justify-between mb-3">
-        <ServiceLogo service={api.service} label={api.label} domain={api.domain} category={api.category} />
+        <CategoryLogo service={api.service} label={api.label} domain={api.domain} category={api.category} />
         {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${api.configured ? "bg-success" : "bg-muted"}`} /> : null}
       </div>
       <div className="font-medium text-sm text-foreground leading-tight break-words">{api.label}</div>
@@ -404,7 +355,7 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
     <div className="flex flex-col h-full">
       <div className="flex items-start justify-between p-5 border-b border-border shrink-0">
         <div className="flex items-start gap-3">
-          <ServiceLogo service={api.service} label={api.label} domain={api.domain} category={api.category} size="lg" />
+          <CategoryLogo service={api.service} label={api.label} domain={api.domain} category={api.category} size="lg" />
           <div>
             <div className="font-semibold text-foreground">{api.label}</div>
             <div className="text-xs text-muted-foreground capitalize mt-0.5">{api.category}</div>
@@ -684,7 +635,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
                     <button key={r.service_id} onClick={() => toggle(r.service_id)}
                       className={`text-left p-3 rounded-xl border transition-all ${isSel ? "border-primary bg-primary/5 ring-1 ring-primary/20" : "border-border hover:border-primary/40 hover:bg-secondary/30"}`}>
                       <div className="flex items-start gap-2.5">
-                        <ServiceLogo service={r.service_id} label={r.label} domain={r.domain} category={r.category} size="sm" />
+                        <CategoryLogo service={r.service_id} label={r.label} domain={r.domain} category={r.category} size="sm" />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-medium text-sm text-foreground">{r.label}</span>
@@ -733,7 +684,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
                 </div>
               )}
               <div className="flex items-start gap-3">
-                <ServiceLogo service={current.service_id} label={current.label} domain={current.domain} category={current.category} size="lg" />
+                <CategoryLogo service={current.service_id} label={current.label} domain={current.domain} category={current.category} size="lg" />
                 <div className="flex-1 min-w-0">
                   <div className="font-semibold text-foreground">{current.label}</div>
                   <div className="text-xs text-muted-foreground capitalize">{current.category}</div>
@@ -808,6 +759,10 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   const [search, setSearch]   = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [showDiscover, setShowDiscover] = useState(false);
+  // The tile that the address names (`?view=keys&service=whatsapp`). The view
+  // opens it once, so a panel that the member closes does not open again.
+  const asked = useSearchParams().get(SERVICE_PARAM);
+  const takenAsk = useRef<string | null>(null);
   // API-5: "Add API" becomes "Connect an API" when the gateway serves Zoho
   // Books to this admin. A 404 (the org is dark) or a 403 reads as null, and
   // then the old custom path stays as it was.
@@ -874,13 +829,18 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   // Open one tile by itself, once. A second pick would undo a close.
   const picked = useRef(false);
   useEffect(() => {
+    if (loading || apis.length === 0) return;
+    // A named tile opens at each width, once per address, as `?add=mcp` opens
+    // its form on a phone. It counts as the one pick (task 4575).
+    const named = asked !== takenAsk.current ? asked : null;
+    takenAsk.current = asked;
     const desktop = typeof window !== "undefined" && window.innerWidth >= 640;
-    const next = autoPick(apis, { picked: picked.current, selected, desktop, loading });
+    const next = autoPick(apis, { picked: picked.current, selected, desktop, loading, named });
     if (next) {
       picked.current = true;
       setSelected(next);
     }
-  }, [loading, apis, selected]);
+  }, [loading, apis, selected, asked]);
 
   const filtered = apis.filter((a) => {
     if (cat !== "all" && a.category !== cat) return false;

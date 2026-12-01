@@ -285,6 +285,31 @@ export interface AgentMap {
    * sessions and sub-agent rows the caps of the read left out.
    */
   cut?: MapCut;
+  /**
+   * AMR-18 (task 4301): at most one suggestion of the capacity advisor. Only
+   * the summary and the tree read of a project send it, and only to an admin.
+   * Null for a bad or an absent value.
+   */
+  advice?: MapAdvice | null;
+}
+
+/** AMR-18. The kinds of the advisor, as `acb_common.capacity_advice.AdviceKind` names them. */
+export const ADVICE_KINDS = ["add_reviewer", "quota_blocked", "route_approvals", "start_lane", "improve_briefs"] as const;
+export type AdviceKind = (typeof ADVICE_KINDS)[number];
+export const ADVICE_SUBJECT_KINDS = ["project", "machine", "person"] as const;
+export type AdviceSubjectKind = (typeof ADVICE_SUBJECT_KINDS)[number];
+
+/** AMR-18. One suggestion (`MAP_ADVICE_KEYS`). The server sets the tone, never the client. */
+export interface MapAdvice {
+  kind: AdviceKind;
+  subject_kind: AdviceSubjectKind;
+  subject: string;
+  subject_label: string;
+  reason: string;
+  action: string;
+  /** The numbers behind the advice, by name. A value that is not a finite number is dropped. */
+  numbers: Record<string, number>;
+  tone: "warn" | "neutral";
 }
 
 /** AMR-7. What the caps of the tree read left out. AMR-6 adds the job rows. */
@@ -550,6 +575,27 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/**
+ * AMR-18. The advice of a map answer. A value with a bad kind, subject kind or
+ * tone, or with no subject, reason or action, parses to null.
+ */
+export function adviceOf(value: unknown): MapAdvice | null {
+  const row = record(value);
+  if (!row) return null;
+  const kind = wordOf(row.kind, ADVICE_KINDS);
+  const subject_kind = wordOf(row.subject_kind, ADVICE_SUBJECT_KINDS);
+  const tone = wordOf(row.tone, ["warn", "neutral"] as const);
+  const subject = text(row.subject);
+  const reason = text(row.reason);
+  const action = text(row.action);
+  if (!kind || !subject_kind || !tone || !subject || !reason || !action) return null;
+  const numbers: Record<string, number> = {};
+  for (const [name, n] of Object.entries(record(row.numbers) ?? {})) {
+    if (typeof n === "number" && Number.isFinite(n)) numbers[name] = n;
+  }
+  return { kind, subject_kind, subject, subject_label: text(row.subject_label) || subject, reason, action, numbers, tone };
+}
+
 /** SW-59a. One of `RUN_ROLES`, else `null`. */
 /** SW-115. A word of `list`, or `null`. */
 function wordOf<T extends string>(value: unknown, list: readonly T[]): T | null {
@@ -784,6 +830,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     ...(cutRow
       ? { cut: { sessions: whole(cutRow.sessions), subagents: whole(cutRow.subagents), jobs: whole(cutRow.jobs) } }
       : {}),
+    ...("advice" in body ? { advice: adviceOf(body.advice) } : {}),
   };
 }
 

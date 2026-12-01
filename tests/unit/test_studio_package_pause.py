@@ -196,7 +196,11 @@ def test_the_row_read_locks_the_package_of_the_bound_org_and_names_no_owner() ->
     sql = packages_store._STOP_ROW_SQL
     assert sql.endswith(" FOR UPDATE")
     assert "organization_id = CAST(NULLIF(current_setting('app.tenant_id'" in sql
-    assert "format = 'manifest'" in sql and "owner_email" not in sql
+    assert "format = 'manifest'" in sql
+    # No member filter. The one owner term is the system filter of OPM-1b.
+    for stmt in (sql, packages_store._PAUSE_SQL, packages_store._RESUME_SQL):
+        assert stmt.count(packages_store.SYSTEM_OWNER_FILTER) == 1, stmt
+        assert stmt.replace(packages_store.SYSTEM_OWNER_FILTER, "").count("owner_email") == 0
     for write in (packages_store._PAUSE_SQL, packages_store._RESUME_SQL):
         assert "organization_id = CAST(NULLIF(current_setting('app.tenant_id'" in write
         assert "format = 'manifest'" in write

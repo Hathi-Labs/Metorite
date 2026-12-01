@@ -176,6 +176,8 @@ OUT: dict[str, str] = {
     "DELETE /crm/deals/{deal_id}/contacts/{contact_id}": "a record write",
     "PATCH /crm/modules/{module}/records/{record_id}": "a record write",
     "POST /crm/leads/{lead_id}/convert": "a record write",
+    # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
+    "POST /crm/products": "a record write (a Studio record of the system package crm)",
 }
 
 

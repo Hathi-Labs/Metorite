@@ -35,8 +35,10 @@ is the boundary.
 needs ``integrations:manage``. A mailbox and a WhatsApp number belong to a
 member, so the console disconnects neither. It answers 409 and links to the
 place that does (D96.1). For a mailbox that is the Email app. For a number it
-is the API keys view of the console, and only the owner of the number gets the
-link (D241.18, QW-4).
+is the API keys view of the console, with the WhatsApp tile named in the link,
+and only the owner of the number gets the link (D241.18, QW-4). An org number
+(WS-WB) has no member owner. Its 409 has the code ``org_number`` and a
+message, because its full disconnect is WB-3.
 
 **Audit (§4.4).** A disconnect writes one audit event through ``acb_audit``:
 who, what, when, which organization. Fence:
@@ -80,11 +82,13 @@ router = APIRouter(
 #: Calendar (its settings sheet, CE-10c) and Knowledge (the Sources view,
 #: KC-1b), so a calendar row and a Drive row link to their own app.
 #: ``whatsapp`` is the one exception (D241.18, QW-4): no page sends a member into
-#: the WhatsApp app. Its owner disconnects a number in the API keys view.
+#: the WhatsApp app. Its owner disconnects a number in the API keys view, and
+#: ``service`` names the tile that the view opens (``SERVICE_PARAM`` in
+#: ``app/integrations/lib/views.ts``).
 _SETUP_HREF = {
     "crm": "/crm",
     "email": "/email",
-    "whatsapp": "/integrations?view=keys",
+    "whatsapp": "/integrations?view=keys&service=whatsapp",
     "calendar": "/calendar?settings=1",
     "knowledge": "/knowledge/sources",
     "integrations": "/integrations",
@@ -553,6 +557,14 @@ def _member_refusal(setup_href: str | None) -> HTTPException:
     )
 
 
+#: The 409 of an org WhatsApp number. The console shows its message.
+ORG_NUMBER_REFUSAL = {
+    "code": "org_number",
+    "message": branded("Metorite cannot disconnect an organization's WhatsApp "
+                       "number from this page yet. Contact support to remove it."),
+}
+
+
 def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="Connection not found.")
 
@@ -673,10 +685,15 @@ async def disconnect_connection(
         raise _member_refusal(_SETUP_HREF["email"])
     if provider == "whatsapp":
         number = await _member_row(
-            org, "SELECT user_id FROM wa_accounts WHERE id = CAST(:id AS uuid)", key,
+            org, "SELECT user_id, owner_kind FROM wa_accounts "
+                 "WHERE id = CAST(:id AS uuid)", key,
         )
         if number is None:
             raise _not_found()
+        if number[1] == "org":
+            # WS-WB WB-1b: an org number has no member to send the admin to,
+            # and its full disconnect is WB-3 (whatsapp_bots.md §14.2).
+            raise HTTPException(status_code=409, detail=ORG_NUMBER_REFUSAL)
         raise _member_refusal(_row_href("whatsapp", number[0], user))
     if provider == "mcp":
         # IN-4: the registry row and any old ``mcp_servers`` row of the org.

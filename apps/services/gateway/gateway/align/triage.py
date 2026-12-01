@@ -43,7 +43,8 @@ Each step below stops before any model call:
    the new hash, ``raised_at`` to now, ``visibility`` from the mode now, and
    ``surfaced_at`` back to NULL.
 
-**The read** (:func:`read_triage_finding`). One SQL statement. The subject
+**The read** (:func:`read_triage_finding`, and :func:`read_triage_findings`
+for many items, WS-SF SF-4d). One SQL statement, from one builder. The subject
 passes ``core.task_visibility_clause``, and so does a ``target_task_id``, or
 the read answers None. A suggested project or epic that the member cannot
 see comes back as None. So does a rung from 1 to 9, because it comes from
@@ -388,12 +389,23 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
     def open_session() -> AbstractAsyncContextManager[Any]:
         return tenant_session(org)
 
+    # SF-7a (task 4380): a GitHub item takes the project linked to its repo as
+    # the default place. The verdict drops it when the member cannot open it.
+    default_project_id = None
+    if item.source == "github":
+        from gateway import github_issues
+
+        async with tenant_session(org) as db:
+            default_project_id = await github_issues.default_project_for_task(
+                db, org, task_id)
+
     with job_member_scope(payer, app=MODULE_SLUG, agent=FEATURE):
         verdict = await v.triage_verdict(
             v.Item(text=item.words, task_id=item.task_id, source=item.source,
                    source_ref=item.source_ref),
             member=payer, payer=payer, finder=find, open_session=open_session,
-            ask=_capped_ask(org, cap), mode=mode_for, reserve=_reserve(org, cap))
+            ask=_capped_ask(org, cap), mode=mode_for, reserve=_reserve(org, cap),
+            default_project_id=default_project_id)
     if cap.over:
         await _requeue_tomorrow(org, claim, task_id, item.digest)
         _line(task_id, "daily_cap", calls=cap.calls)
@@ -432,13 +444,22 @@ class TriageFinding:
     surfaced_at: Any
 
 
-def read_sql(vis: Any, *, include_shadow: bool = False) -> str:
-    """The read of :func:`read_triage_finding`. The visibility clause holds
-    the subject and the target in the WHERE. A suggested project or epic is
-    tested in the SELECT, so a hidden one comes back as None."""
+def read_sql(vis: Any, *, include_shadow: bool = False, many: bool = False) -> str:
+    """The read of :func:`read_triage_finding` and :func:`read_triage_findings`.
+    The visibility clause holds the subject and the target in the WHERE. A
+    suggested project or epic is tested in the SELECT, so a hidden one comes
+    back as None.
+
+    *many* changes only the subject predicate: one ``:task_id`` with
+    ``LIMIT 1``, or each id of ``:task_ids``. The partial unique index of the
+    migration allows one open triage row for each subject, so the batch gives
+    at most one row for each id."""
     from gateway.routes.projects.core import task_visibility_clause
 
     shadow = "" if include_shadow else "AND f.visibility = 'live' "
+    subject = ("AND f.subject_id = ANY(CAST(:task_ids AS uuid[])) " if many
+               else "AND f.subject_id = CAST(:task_id AS uuid) ")
+    order = "ORDER BY f.raised_at DESC" + ("" if many else " LIMIT 1")
     return (
         "SELECT f.id::text AS id, f.subject_id::text AS task_id, f.verdict, "
         "f.content_hash, f.target_task_id::text AS target_task_id, "
@@ -456,13 +477,13 @@ def read_sql(vis: Any, *, include_shadow: bool = False) -> str:
         "LEFT JOIN pm_tasks g ON g.id = f.target_task_id "
         "AND g.organization_id = f.organization_id "
         "WHERE f.organization_id = CAST(:vis_org AS uuid) "
-        "AND f.subject_id = CAST(:task_id AS uuid) "
+        f"{subject}"
         "AND f.check_kind = 'triage_verdict' AND f.state = 'open' "
         f"{shadow}"
         f"AND {task_visibility_clause(vis, 't')} "
         "AND (f.target_task_id IS NULL OR "
         f"(g.id IS NOT NULL AND {task_visibility_clause(vis, 'g')})) "
-        "ORDER BY f.raised_at DESC LIMIT 1"
+        f"{order}"
     )
 
 
@@ -477,24 +498,9 @@ def _seen_rung(row: Any) -> int | None:
     return rung if rung == 0 or row.epic_seen else None
 
 
-async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
-                              include_shadow: bool = False) -> TriageFinding | None:
-    """The open verdict of the item *task_id* that the member of *vis* may
-    see, or None (the five read rules of the module text).
-
-    *db* is the caller's tenant session, and *vis* is its
-    ``core.resolve_visibility`` answer. It makes no model call. A *vis* with
-    no org sees nothing."""
-    if vis is None or not getattr(vis, "organization_id", None):
-        return None
-    try:
-        tid = str(uuid.UUID(str(task_id)))
-    except (TypeError, ValueError):
-        return None
-    row = (await db.execute(text(read_sql(vis, include_shadow=include_shadow)), {
-        **vis.params, "task_id": tid})).fetchone()
-    if row is None:
-        return None
+def _finding_of(row: Any) -> TriageFinding | None:
+    """The one row-to-finding rule of both reads. A stale hash gives None,
+    and a hidden suggestion comes back as None."""
     # Rule 4: a verdict of an older text is no verdict.
     if content_hash(row) != row.content_hash:
         return None
@@ -508,6 +514,47 @@ async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
         visibility=str(row.visibility), raised_at=row.raised_at,
         surfaced_at=row.surfaced_at,
     )
+
+
+def _uuid_or_none(raw: Any) -> str | None:
+    try:
+        return str(uuid.UUID(str(raw)))
+    except (TypeError, ValueError):
+        return None
+
+
+async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
+                              include_shadow: bool = False) -> TriageFinding | None:
+    """The open verdict of the item *task_id* that the member of *vis* may
+    see, or None (the five read rules of the module text).
+
+    *db* is the caller's tenant session, and *vis* is its
+    ``core.resolve_visibility`` answer. It makes no model call. A *vis* with
+    no org sees nothing."""
+    if vis is None or not getattr(vis, "organization_id", None):
+        return None
+    tid = _uuid_or_none(task_id)
+    if tid is None:
+        return None
+    row = (await db.execute(text(read_sql(vis, include_shadow=include_shadow)), {
+        **vis.params, "task_id": tid})).fetchone()
+    return None if row is None else _finding_of(row)
+
+
+async def read_triage_findings(db: Any, vis: Any, task_ids: list[str], *,
+                               include_shadow: bool = False) -> list[TriageFinding]:
+    """The open verdicts of the items *task_ids* that the member of *vis* may
+    see, in ONE statement (WS-SF SF-4d, task 4649). The rules are those of
+    :func:`read_triage_finding`: the same SQL builder and the same row rule.
+    An id that is not a UUID is dropped. No id, or no org, sends no SQL."""
+    if vis is None or not getattr(vis, "organization_id", None):
+        return []
+    ids = sorted({tid for tid in (_uuid_or_none(r) for r in task_ids) if tid})
+    if not ids:
+        return []
+    rows = (await db.execute(text(read_sql(vis, include_shadow=include_shadow, many=True)), {
+        **vis.params, "task_ids": ids})).fetchall()
+    return [found for found in (_finding_of(row) for row in rows) if found is not None]
 
 
 # ── Registration ────────────────────────────────────────────────────────────
@@ -539,6 +586,7 @@ __all__ = [
     "read_item",
     "read_sql",
     "read_triage_finding",
+    "read_triage_findings",
     "register_jobs",
     "run_job",
 ]

@@ -124,9 +124,8 @@ _CARD_NOTE = "Your own Note Taker setup. No other member changes."
 #: What a switch can do when it is on. The card says it.
 _EFFECTS: dict[str, str] = {
     "auto_dispatch_emails": (
-        "With auto-dispatch of emails on, Notes can send an email from your mailbox to a "
-        "meeting attendee after it writes the notes, with no further approval. From a "
-        "Gmail mailbox it makes a draft only."),
+        "With auto-dispatch of emails on, Notes makes an email draft in your mailbox "
+        "after it writes the notes. It sends nothing. You send the draft."),
     "auto_dispatch_tasks": (
         "With auto-dispatch of tasks on, Notes can create tasks after it writes the notes, "
         "with no further approval."),

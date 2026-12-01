@@ -31,3 +31,11 @@ describe("the console's brand words", () => {
     expect(text).not.toContain("Metorite");
   }, 30_000);
 });
+
+describe("the brand attribute (AROH-3d, task 4568)", () => {
+  it("is absent for Metorite, so the console's <html> does not change", async () => {
+    const { brandAttributes, brandFor } = await import("@/lib/brand");
+    for (const raw of ["", "metorite", "dewin"]) expect(brandAttributes(brandFor(raw))).toEqual({});
+    expect(brandAttributes(brandFor("aroh"))).toEqual({ "data-brand": "aroh" });
+  });
+});

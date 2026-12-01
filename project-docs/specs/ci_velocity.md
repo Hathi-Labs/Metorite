@@ -25,6 +25,8 @@ CIV-33e are BUILT.
 The daily timing refresh can land again. The section CIV-4e holds the plan.
 **CIV-4e-2 is BUILT on 2026-11-30** (task 4499, branch `civ4e2`). Each pr-check
 unit shard runs 4 pytest-xdist workers, and each worker has its own R8 databases.
+**CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
+The refresh reads only a run of a merged PR. The scanner budget follows the run speed, against a fixed anchor.
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
 The CIV-32 repair round now works across a merge of main.
 
@@ -524,6 +526,7 @@ test of the group must pass before the merge.
 **Status: CIV-4e-1 is BUILT (2026-11-30).** Branch `civ4e-mt-58dbaa7c`, task 4495.
 **CIV-4e-2 is BUILT (2026-11-30).** Branch `civ4e2`, task 4499. The pr-check run
 of its pull request is the live test.
+**CIV-4e-1c is BUILT (2026-12-01).** Branch `refreshsrc-mt-092a981e`, task 4671.
 **CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
 The other slices are open. HIGH tier, because the slices touch the merge gate.
 
@@ -799,6 +802,128 @@ both R8 variables set. The live test is one FULL pr-check run of the pull
 request. Its shards must be green. The test steps of the eight shards must take
 about half of their serial sum or less, and the slowest shard must gain 1.6x or
 more. The target of about 3x stays a target. This slice does not meet it.
+
+**CIV-4e-1c as built (task 4671).**
+
+- The fault. Refresh PR 3247 read run 46565190167. That run is of PR 3176,
+  which is open and runs pytest-xdist with `-n 4`. Main did not hold that code.
+- The body of PR 3247 gave measured / recorded = 2.09. It named 13 scanners
+  as new over budget. Contention between the xdist workers made both numbers.
+
+*The source.*
+
+- `refresh_test_durations.py` reads only a green FULL pr-check run of a merged
+  PR. The run head must be the head that the PR merged with.
+  `GET /repos/{o}/{r}/commits/{sha}/pulls` gives that fact.
+- The refresh skips a run of an open PR. It also skips a run of an older head
+  of a merged PR. Main never got the code of that head.
+- It reads every live `test-durations` artifact, page by page. On 2026-12-01
+  the 14 days held 266 artifacts, and one page of 100 held only 2.2 days.
+- With no such run, it writes no file and opens no PR. It exits 1 with the
+  reason. A failed `gh` call stops it the same way, and the message names the
+  call and its error.
+- The push batch of main is not a source. It skips the R8 suites, so its total
+  is 85 min against 206 min for a FULL pr-check run. Those timings cut the
+  pr-check shards wrong.
+
+*The rule.*
+
+- `scripts/scanner_budget_anchor.json` holds fixed file costs. Each cost is
+  the median of 5 serial FULL runs of merged PRs (3122, 3229, 3220, 3246 and
+  3241). It holds the 387 files of 5 s or more.
+- `scanner_budget.durations_basis` is the median of cost over anchor cost, for
+  the anchor files in `.test_durations`. The anchor cost selects each file,
+  never the new cost.
+- The fence and the refresh compute the basis live from `.test_durations`. No
+  file stores it. So the basis always matches the file that it judges.
+- Both rules multiply their limit by the basis. The basis is never under 1.0,
+  so the limit is never under 30 s. A run that is not slower keeps the rule of
+  CIV-4e-1.
+- A raw median under 0.6 or over 3.0 fails loud. The fence goes red, and the
+  refresh writes nothing.
+- The band starts at 0.6 and not at 0.8, because the `.test_durations` of
+  main gives 0.776 today. A band at 0.8 would turn every full audit red until
+  the first refresh lands.
+- The rule needs no worker count. A uniform slowdown flags no scanner. A file
+  that grew more than the run as a whole still crosses.
+
+*Why a fixed anchor (fix round).* The first build multiplied a stored basis by
+the slowdown of each run against the file before it. It picked the probe files
+by their old cost, so noisy files pulled the ratio low. The verifier measured
+a product of 0.934 to 0.991 for each pair of real runs. A chain of 16
+refreshes ended at 0.749.
+
+A hand edit of `.test_durations` also moved that basis for good. The anchored
+basis reads no earlier basis, so the noise and a hand edit cannot add up.
+
+*The data.* The audit read 19 serial FULL runs and the one xdist run, from
+2026-11-30 to 2026-12-01.
+
+- Under xdist, the files of 20 s to 60 s ran 1.32 times slower than in the
+  serial runs. The files under 1 s ran 1.59 times slower. So the anchor holds
+  only files of 5 s or more.
+- Against the anchor, the serial runs give 0.97 to 1.12. The xdist run gives
+  1.35.
+- With this rule, the xdist run flags 6 scanners and not 13. The serial runs
+  flag 5 to 11, because their noise puts files near 30 s over the limit.
+- `test_aroh_sql_test_script.py` (42 s to 65 s serial) crosses in every run.
+  So does `test_no_direct_ai_vendor_calls_web.py` (42 s to 91 s serial).
+
+*Re-anchor (ADVISORY).* No test fails when the anchor gets old. The refresh
+only prints a line. The basis follows the growth of the suite and the
+run speed. The verifier saw the runs outside the anchor go from 0.78 to 1.0 in
+two weeks.
+
+- The refresh PR body says `RE-ANCHOR DUE` when the raw basis leaves 0.9 to
+  1.1, or when fewer than 200 anchor files ran. The line gives the raw basis
+  and the count. `scanner_budget.reanchor_due` writes it.
+- Fence of the line:
+  `test_refresh_test_durations.py::test_the_body_says_re_anchor_due_when_the_anchor_is_old`.
+- Re-anchor from xdist runs of merged PRs once CIV-4e-2 (PR 3176) lands. Its
+  xdist runs read about 1.35 against this serial anchor. So after it lands,
+  the refresh body says `RE-ANCHOR DUE` every day until someone re-anchors.
+- Do not lower the top of `BASIS_BAND` to 1.5 for this. The xdist runs would
+  then come too near the band.
+
+1. Download the `test_durations.json` of at least 3 FULL runs of merged PRs.
+   Take the runs of the shard setup that pr-check uses now.
+2. Run `python scripts/scanner_budget.py --anchor <files> --source "<runs and PRs>"`.
+3. Open a PR of its own. Put the printed lines in its body. They give the median
+   ratio of `.test_durations` against the old and the new anchor.
+4. The anchor is in `AUDIT_PATHS`, so the PR is a full audit.
+
+*The manual refresh.* `pr-check.yml` (lines 378 to 380) says: download the
+`test-durations` artifact of a green run and commit it. That text is now
+wrong. Do it this way:
+
+1. Pick a green FULL pr-check run of a merged PR, at the head that merged.
+2. Run `python scripts/refresh_test_durations.py`. It picks that run, writes
+   `.test_durations` and edits the list.
+
+PR 3176 edits `pr-check.yml`, so this slice leaves that comment alone. After
+PR 3176 merges, a follow-up changes the comment to name the script.
+
+**Fences.**
+
+- `tests/unit/test_refresh_test_durations.py`:
+  - `test_an_open_pr_run_is_never_read`,
+    `test_a_merged_pr_run_is_read_only_at_the_head_that_merged`,
+    `test_no_merged_pr_run_opens_no_pr`, `test_the_refresh_pages_to_an_older_merged_run`
+    and `test_an_api_error_is_named_and_writes_nothing`.
+  - `test_a_chain_of_refreshes_at_one_speed_keeps_its_basis` (40 noisy
+    refreshes stay within 10 %) and
+    `test_a_hand_edit_does_not_move_the_basis_of_the_next_refresh`.
+  - `test_a_run_outside_the_band_opens_no_pr` and
+    `test_a_re_anchor_names_the_median_ratio`.
+- `tests/unit/test_scanner_budget.py`:
+  - `test_a_uniform_xdist_slowdown_flags_no_scanner` and
+    `test_a_real_60_s_scanner_is_still_flagged_under_xdist`.
+  - `test_the_anchor_is_audited_and_names_its_source` and
+    `test_a_basis_outside_the_band_fails_loud`.
+- A mutation that puts back the stored cumulative basis fails the chain fence
+  and the hand-edit fence.
+
+**Verify:** the same command as CIV-4e-1.
 
 **CIV-4e-5 as built.**
 
@@ -1295,20 +1420,22 @@ box path. Stacked on CIV-ORCH.
 Owner, 2026-11-26: lanes stopped on usage limits, network drops, memory kills
 and sign-outs, and each one waited for a person. Now the keeper reads why the
 last turn of a lane ended. `stop_cause()` reads the transcript tail. The
-causes are `network`, `usage`, `signout`, `memory` and `normal`.
+causes are `network`, `usage`, `credits`, `signout`, `memory` and `normal`.
+LIMIT-1a (task 4702) added `credits`. `agent_coordination.md` §3.12.20 owns it.
 
 - `network`: a wake at the first keeper pass after 2, 5, 15 and 30 minutes,
   for each lane. The timer runs every 10 minutes. A good turn resets the wait.
 - `usage`: no wake before the reset time plus 2 minutes, or 60 minutes with no
   reset time.
+- `credits`: no wake for 60 minutes. An account change wakes it.
 - `signout`: no wake, and one NOTE line in `~/lanes/merge-queue.log`. The
   NOTE names §5.1 of `docs/home_box.md` for a Claude account, and §5.2 and
   §5.3 for the Metorite MCP. Only an error result of a `mcp__metorite__*`
   tool counts.
 - `memory` and `normal`: the CIV-19 rules.
 
-- `lane-orch` keeps its event wake, but not on a sign-out or before a usage
-  reset.
+- `lane-orch` keeps its event wake, but not on a sign-out or in a `usage` or
+  `credits` wait.
 
 The keeper writes `~/lanes/lane-stops.tsv`, one row for each stop of a fault
 cause. It removes a closed row after 30 days. The weekly review (CIV-10) puts

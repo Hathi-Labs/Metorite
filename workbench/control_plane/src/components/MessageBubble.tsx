@@ -16,7 +16,10 @@ import { ArtifactOpenContext, type ArtifactOpeners } from "@/components/Artifact
 import EmailToolCards, { emailEvidence } from "@/components/email/EmailToolCards";
 import { EMAIL_AGENT, delegatedSteps, withEmailSteps } from "@/lib/delegatedSteps";
 import TaskToolCards, { taskEvidence } from "@/components/tasks/TaskToolCards";
-import ProjectToolCards, { projectEvidence } from "@/components/projects/ProjectToolCards";
+import ProjectToolCards, {
+  PROJECT_CARD_TOOLS,
+  projectEvidence,
+} from "@/components/projects/ProjectToolCards";
 import ProfileToolCards from "@/components/profile/ProfileToolCards";
 import StudioToolCards from "@/components/studio/StudioToolCards";
 import SkillOfferCard from "@/components/studio/SkillOfferCard";
@@ -39,6 +42,7 @@ import { AgentAvatar, useAgentAvatars } from "@/components/AgentAvatar";
 import { capabilityLabel, type RoomParticipant } from "@/lib/rooms";
 import { EntityIndexContext } from "@/components/ChatEntityPill";
 import { buildEntityIndex } from "@/lib/entityIndex";
+import { turnIndex } from "@/lib/turnTasks";
 import { buildLinkChipIndex } from "@/lib/linkChips";
 import { pillsForTurn, taskRefModeForTurn } from "@/lib/projectsAgent";
 import { useRevalidateOnTools } from "@/lib/taskRefs";
@@ -290,6 +294,13 @@ function MessageBubble({
   // An orchestrator turn links every bare #N only when it asked a task agent
   // (review of PR #1156). Otherwise only a number followed by its title.
   const refs = taskRefModeForTurn(taskRefAgent, message, dedupedToolEvents);
+  // What this turn's Projects tool results hold. A `task 171` in the reply
+  // links to one of its tasks, or by the title after it (task 1595). Absent
+  // for a turn that links no task number.
+  const usedTasks = useMemo(
+    () => (refs ? turnIndex(dedupedToolEvents, PROJECT_CARD_TOOLS) : undefined),
+    [refs, dedupedToolEvents],
+  );
   // A tool of this turn may have created the #234 that its answer, or a card,
   // names next. Ask the task lookup again, so a miss read before the write
   // does not stay text (owner report, 2026-10-19). Only this chat's answers
@@ -776,6 +787,10 @@ function MessageBubble({
         entityIndex={entityIndex ?? undefined}
         fences
         taskRefs={refs}
+        // The chat reply links `task 171` too, for a task it used (task
+        // 1595). The reply only: a card, the task card and the saved links
+        // keep the bare `#171`.
+        wordForm={usedTasks}
         linkChips={linkChips}
         evidenceFor={evidenceFor}
       />
@@ -832,6 +847,7 @@ function MessageBubble({
                   entityIndex={entityIndex ?? undefined}
                   fences
                   taskRefs={refs}
+                  wordForm={usedTasks}
                   linkChips={linkChips}
                   caret={!!message.streaming && flow!.indexOf(b) === lastTextIdx}
                 />
