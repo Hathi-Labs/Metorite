@@ -409,6 +409,7 @@ describe("accentInk and accentFill (UI-INK, task 4788)", () => {
     // `text-white` fails on a light accent. A dimmed count fails on a blue one.
     // The window reads the filled element and the lines of its children. A dim
     // class behind a condition (`on ? "ml-1" : "ml-1 opacity-70"`) passes.
+    // It does not read a `Button` that is primary by default.
     const solid = /(?<![\w/:[-])bg-(primary|accent)(?![\w/-])/;
     const white = /(?<![\w:-])text-white(?![\w/-])/;
     const dim = /(?<![\w:-])(opacity-(?!0\b|100\b)\d+|text-(primary-foreground|accent-foreground)\/\d+)/;
@@ -418,10 +419,17 @@ describe("accentInk and accentFill (UI-INK, task 4788)", () => {
       if (!name.endsWith(".tsx") || /\.test\./.test(name)) continue;
       const lines = readFileSync(join(src, name), "utf-8").split("\n");
       lines.forEach((line, i) => {
-        if (!solid.test(line)) return;
-        if (white.test(line)) found.push(`${name}:${i + 1} text-white`);
-        if (!/text-(primary|accent)-foreground/.test(line)) return;
-        for (let k = i; k < Math.min(lines.length, i + 14); k++) {
+        // A chip of the ink colour with an alpha moves the fill toward the ink.
+        if (/bg-(primary|accent)-foreground\/\d+/.test(line)) found.push(`${name}:${i + 1} ink chip`);
+        // A `Button` that turns `primary` on a condition is a filled accent too.
+        const button = /variant=\{[^}]*"primary"/.test(line);
+        if (!button) {
+          if (!solid.test(line)) return;
+          if (white.test(line)) found.push(`${name}:${i + 1} text-white`);
+          if (!/text-(primary|accent)-foreground/.test(line)) return;
+        }
+        // A `Button` holds its label further below its `variant` line.
+        for (let k = i; k < Math.min(lines.length, i + (button ? 24 : 14)); k++) {
           if (dim.test(lines[k]) && !/\? (undefined|"[^"]*") : "[^"]*opacity-/.test(lines[k])) {
             found.push(`${name}:${k + 1} dimmed`);
           }
