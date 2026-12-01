@@ -30,6 +30,13 @@ no flag and no migration.** Four card tools of the dark pack `notes` pay four
 rows (26 to 22). They create and delete a meeting, and they approve and reject
 an action item. §6.2 names them.
 
+**Task 4727 (P-4g, the AI question of Notes) is BUILT in part, 2026-12-01, with
+no flag and no migration.** One tool of the dark pack `notes` pays the `/ask`
+row (22 to 21). The `/context/deep` tool is not built: no owner-checked read
+shows the value of `deep_context` today. §6.2 names the four rows that stay.
+The ask shows one card before each question, and a marked chat keeps it (owner
+answer `1c674848`, 2026-12-01).
+
 **PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no
 flag and no migration.** Three tools that exist pay the four AI Studio rows, so the
 AI Studio ceiling goes from 4 to 0. `studio_delete_package` with `act` `keep`
@@ -1261,6 +1268,88 @@ a separate task.
 Fences: `tests/unit/test_notes_meeting_lifecycle_tools.py` and
 `tests/unit/test_notes_meeting_lifecycle_tools_r8.py`.
 
+**P-4g (task 4727) is BUILT in part, 2026-12-01, with no flag, in the dark pack
+`notes`.** One tool pays the `/ask` row (22 to 21). The module is
+`acb_skills/notes_ai_tools.py`. It uses the request helper of task 4117 and
+adds no second request path.
+
+| Tool | Gateway route | Gate |
+|---|---|---|
+| `notes_ask_meeting` | `POST /notes/meetings/{}/ask` | AGENT-SAFE, built |
+| none | `POST /notes/meetings/{}/context/deep` | AGENT-SAFE, not built |
+
+The ask route checks the owner with `core.load_owned_meeting` before it reads
+the transcript and before the model runs. A meeting of another member answers
+404. So no model runs, and no AI credit goes. The route writes no row.
+
+**The owner's decision** (Vijay, 2026-12-01, answer `1c674848`, question "How
+should the chat ask a question about a meeting?"): "One approval card before
+each question. The card names the meeting, the question and that it uses AI
+credits. The tool then also works in a marked chat." It replaces the first
+build, which ran with no card and which a marked chat dropped. A member must
+read the meeting list to get an id, and that read marks the chat. So the first
+build almost never ran.
+
+- **One card before each question, in each chat.** The tool reads the meeting
+  with `GET /notes/meetings/{}` first. That route checks the owner. A meeting
+  that the member cannot read answers 404, and the tool shows no card and
+  spends nothing. The card shows the title and the date from that read, never
+  from the model. It shows the exact question, line by line and whole, and a
+  row that says the question uses AI credits. The tool refuses a question with
+  « or », or with a hidden character, because the card could not show it as
+  sent.
+- **Only an approve spends.** After the approve, the tool sends exactly the
+  question of the card to the meeting of the card. A decline, a timeout, a
+  steer and a chat with no card send nothing.
+- **No person, no spend.** Before any request, the tool refuses a run with no
+  person present, a `no_egress` run, a delegated run and a run with no card
+  channel. A run with no member and a shared room get the refusal of task
+  4117. The card asks with `non_interactive_default="deny"`.
+- **A marked chat keeps it, through the existing seam.** The tool says
+  `card_write=True`, and `egress.HELD_CARD_WRITE_TOOLS` pins its two
+  parameters, as for the RX-1 writes (D169). So `egress.is_held_card_write`
+  keeps it in a chat that read outside text, where `HELD_CARD_WRITES_ORGS`
+  names the org. Production names each org (`*`). The annotation stays
+  `open_world=True`, as for the CRM writes. So with the switch off, a held
+  chat drops it as before, and a covered run always drops it.
+- **The narrow change.** This is the first tool on that list that spends AI
+  credits. `crm_rerun_analysis` (task 4001) stays off the list, because no
+  owner decision keeps it. The late approve (HRD-22) and the stored call
+  (RESUME-1a) read the same list. So where their dark switches are on, a late
+  approve of the card asks the question once, with the text of that card.
+- **Card text from rows.** The title and the dates pass `_shown` of task 4345:
+  no hidden character, one line, and no « or ».
+
+Fences (R7):
+
+- `tests/unit/test_held_card_writes.py` holds the table, and the card before
+  the request.
+- `tests/unit/test_notes_ai_tools.py` holds the pack path. A list read marks
+  the chat, the ask stays, one card shows, and the approve sends the question
+  of the card.
+- `tests/unit/test_notes_ai_tools_r8.py` holds the owner check with no card and
+  no model call, and a card that equals the sent question.
+
+The answer, the cited segment numbers and the note on a cut transcript come
+back in ONE untrusted frame, `MEETING ANSWER`. The tool marks the chat as one
+that read outside text. A 502 shows one fixed sentence: the AI model is not
+available, or the AI credits are used up. The tool never shows the error of a
+provider.
+
+**The deep context switch stays debt.** The tool must show ONE card with the
+old and the new value of `deep_context`, and it must read the value again after
+the approve. The live session read (`live_session.LiveSessionModel`) does not
+return `deep_context`, and no other owner-checked route does. So no card can
+show the old value. The next step is a gateway change that adds the field to
+that read. Then the tool is AGENT-SAFE to build.
+
+Three more rows stay debt, each for its reason:
+
+- `/summarize` is owner-gated (task 4728). It overwrites the member's edited
+  note, and its auto-dispatch can send mail to a real person.
+- `/agenda/chat` and `/identify-speakers` write what the model gives. No card
+  can show that row before the model runs.
+
 **PAR-10 part a (task 3970) is BUILT, 2026-11-26, dark.** The new pack
 `agent-registry` holds seven tools. PAR-10b-1 (task 4018) adds two writes, and
 §6.4 holds them. They pay 9 reads of the Agent Registry
@@ -1329,7 +1418,7 @@ took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and t
 to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40, and task 3952 took it from 40 to 31. Task 3956 took it from 31 to 22, and task 3957 took it from 22 to 16. Task 3958 took it from 16 to 9, and task 3959 took it from 9 to 0. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Tasks
-3963, 4117, 4271, 4345 and 4645 took notes to 45, 41, 33, 26 and 22. P-5b-5 took people to 5.
+3963, 4117, 4271, 4345, 4645 and 4727 took notes to 45, 41, 33, 26, 22 and 21. P-5b-5 took people to 5.
 PAR-11 part a took chat to 19, PAR-11 part b took it to 11, and PAR-11c
 took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
@@ -1337,11 +1426,10 @@ paragraph). PAR-12 took studio to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` was 100, the sum of its rows on
-2026-12-01 after task 4018 and the merge of `main` on that day. On that
-`main` the rows summed to 102, not to the 104 that this paragraph gave, and
-the two rows of PAR-10b-1 take 2 more. PAR-10b-2a (task 4834) took agents from
-9 to 6, so the total is 97. The "Today" column above does not show all of these changes.
+from 11 to 9. The total of `DEBT_CEILING` was 99, the sum of its rows on
+2026-12-01 after task 4727 and task 4018. Task 4727 left it at 101, and the
+two rows of PAR-10b-1 take 2 more. PAR-10b-2a (task 4834) took agents from
+9 to 6, so the total is 96. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
@@ -1844,6 +1932,13 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   `TOOL_PACKS` (§7, item 1).
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
+- **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner
+  adds `notes` to `TOOL_PACKS` and asks a question about one meeting in the
+  chat.
+
+  | Slice | Task | Tier | Rows | Rung | Demo | State |
+  |---|---|---|---|---|---|---|
+  | P-4g: ask one meeting, and the deep context switch | 4727 | HIGH (AI credit spend, the tool pack seam) | 1 paid: `POST /api/notes/meetings/{}/ask`. 1 stays: `POST /api/notes/meetings/{}/context/deep` | 6 | 3906 | BUILT in part, 2026-12-01. The ask tool is built, with one card before each question, and a marked chat keeps it (owner answer `1c674848`). The deep context switch waits for a gateway change (§6.2) |
 - **Rung 7.** The two actions are a people lookup and the end of a CRM task.
   Memory holds none. The CRM rows come from the CRM manifest, and not from the
   `DEBT` table, so the build of task 3678 confirms the row of the CRM task.

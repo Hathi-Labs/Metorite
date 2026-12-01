@@ -28,8 +28,8 @@ The order, for the run of *member* on *local_date*:
    no claim comes from a read that lost a source.
 7. One claim for each shown card (``gather.claims``), then at most 3 counts
    of the ``numbers`` section (``gather.number_claims``, BR-4c), only when a
-   line exists. Then ``gathered``, the template lead (``plan.brief_lead``),
-   and ``ready``. With the in-app
+   line exists. Then ``gathered``, the template lead (``_stored_lead``: the
+   date title and ``plan.brief_lead`` over the line claims, BR-4f), and ``ready``. With the in-app
    surface on (``flags.in_app``), the run then moves ``ready`` to
    ``delivered`` (guarded) and stamps ``delivered_at``. Off, it stays
    ``ready``. No card: ``empty``, no lead and no claims. The writes and
@@ -99,6 +99,7 @@ the seed hook and the prune hook.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
@@ -291,8 +292,9 @@ async def _gather(org: str, member: str, user: Any, run: store.Run, claim: queue
         claims, lead = await _closeout_reads(org, member, user, run, snap, now, slot_at)
     else:
         claims = gather.claims(snap.cards, now)
-        parts = plan.brief_parts(snap.cards, run.local_date, now=now)
-        lead = plan.brief_lead(parts) if parts is not None else None
+        # BR-4f: the lead counts the line claims, so its number is the lines
+        # that the member reads (not the cards past the cut, or with no href).
+        lead = _stored_lead(run, gather.line_claims(claims))
         if claims and lead is not None:
             # BR-4c: the counts go after the lines, and only with a line. So a
             # run with no line stays ``empty``.
@@ -413,12 +415,13 @@ async def _ready(db: Any, org: str, member: str, run_id: str, now: datetime,
     return await _deliver(db, org, member, run_id)
 
 
-def _stored_lead(run: store.Run, claims: list[store.Claim]) -> str | None:
+def _stored_lead(run: store.Run,
+                 claims: Sequence[store.Claim | store.ClaimIn]) -> str | None:
     """The template lead of a run from its stored claims, as
     ``chat_brief.stored_parts`` reads a stored run: the date title, one
     line for each claim, and no "more" count. A count of the ``numbers``
     section is not a line. None with no line."""
-    lines = [c.text for c in sorted(gather.line_claims(claims), key=lambda c: c.position)]
+    lines = [c.text for c in sorted(gather.line_claims(list(claims)), key=lambda c: c.position)]
     if not lines:
         return None
     title = f"Your day, {plan._date_words(run.local_date)}"

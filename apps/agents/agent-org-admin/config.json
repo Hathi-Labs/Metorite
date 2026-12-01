@@ -62,6 +62,7 @@
     "my_tasks_calendar_connection",
     "notes_add_glossary_term",
     "notes_approve_action",
+    "notes_ask_meeting",
     "notes_agenda_progress",
     "notes_bot_diagnostics",
     "notes_bot_status",
