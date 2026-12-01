@@ -604,18 +604,57 @@ async def refuse_run_of_another_org(
     session's (R5). Fences: ``tests/unit/test_run_control_tenant.py``,
     ``tests/unit/test_run_control_tenant_r8.py`` (R8).
     """
+    if not _an_unsaved_room(room, thread_id):
+        return
+    from orchestrator.run_liveness import run_control_verdict
+
+    _refuse_verdict(await run_control_verdict(thread_id, organization_id), thread_id)
+
+
+async def refuse_stream_of_another_org(
+    room: RoomAccess | None, thread_id: str | None, organization_id: str | None,
+) -> None:
+    """The READ door's form of :func:`refuse_run_of_another_org` (task 4838,
+    ``projects_ai_chat.md`` §21.19).
+
+    A door that replays the relay stream of a thread (``GET
+    /agent/run/{thread_id}/reconnect``) calls it after its room check. The
+    stream outlives its run by an hour (24 hours after a park), when no run
+    record is left. So ``run_liveness.stream_read_verdict`` adds the org mark
+    of the stream to the verdict of the live run. The answers are the
+    answers of the control guard: 404 "Session not found" for ``foreign``,
+    503 for ``unknown``. The route then sends no event.
+
+    A stream with no mark of the caller's org on a thread with no row fails
+    closed, for a member of every org. Streams of runs that ended before the
+    deploy have no mark, so for up to one hour after the deploy (24 hours
+    after a park) their reconnect answers 404. A saved room, a failed lookup
+    and ``None`` pass, as for the control guard. *organization_id* is the
+    session's (R5).
+    """
+    if not _an_unsaved_room(room, thread_id):
+        return
+    from orchestrator.run_liveness import stream_read_verdict
+
+    _refuse_verdict(await stream_read_verdict(thread_id, organization_id), thread_id)
+
+
+def _an_unsaved_room(room: RoomAccess | None, thread_id: str | None) -> bool:
+    """True for the room that the run guards decide: a thread with no row
+    (``unknown_session``) whose lookup did not fail."""
     if not thread_id or room is None:
-        return
-    if not getattr(room, "unknown_session", False) or getattr(room, "resolve_failed", False):
-        return
-    from fastapi import HTTPException
-    from orchestrator.run_liveness import (
-        RUN_FOREIGN,
-        RUN_UNKNOWN,
-        run_control_verdict,
+        return False
+    return bool(getattr(room, "unknown_session", False)) and not getattr(
+        room, "resolve_failed", False,
     )
 
-    verdict = await run_control_verdict(thread_id, organization_id)
+
+def _refuse_verdict(verdict: str, thread_id: str) -> None:
+    """The ONE answer of the run guards to a verdict of ``run_liveness``:
+    404 for ``foreign``, 503 for ``unknown``. ``own`` and ``idle`` pass."""
+    from fastapi import HTTPException
+    from orchestrator.run_liveness import RUN_FOREIGN, RUN_UNKNOWN
+
     if verdict == RUN_FOREIGN:
         _log.warning("rooms.run_of_another_org_refused", session_id=thread_id[:12])
         raise HTTPException(status_code=404, detail="Session not found")

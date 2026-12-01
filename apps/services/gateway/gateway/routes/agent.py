@@ -5269,6 +5269,14 @@ async def reconnect_agent_stream(
     )
     if not _room_readable(room):
         raise HTTPException(status_code=403, detail="Not your conversation")
+    # Task 4838: "a thread with no row is yours" is the ROOM's answer only.
+    # The stream of such a thread can hold a run of another org, live or
+    # ended. 404 or 503 here, before the response starts, so no event leaves.
+    from gateway.rooms import refuse_stream_of_another_org
+
+    await refuse_stream_of_another_org(
+        room, thread_id, getattr(user, "organization_id", None),
+    )
 
     _log.info(
         "agent.reconnect_request",

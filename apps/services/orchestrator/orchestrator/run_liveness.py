@@ -279,6 +279,45 @@ async def run_control_verdict(thread_id: str, organization_id: str | None) -> st
     return RUN_OWN if listed else RUN_FOREIGN
 
 
+async def stream_read_verdict(thread_id: str, organization_id: str | None) -> str:
+    """May a caller of *organization_id* read the relay stream of *thread_id*?
+
+    The read door's sibling of :func:`run_control_verdict` (task 4838). A
+    live run decides as it decides there. A stream outlives its run by
+    ``stream_relay._stream_ttl``, and then no run record is left. So for a
+    thread with no live run, the org mark of the stream decides
+    (``stream_relay.mark_stream_org``).
+
+    * :data:`RUN_IDLE`: no live run and no stream. Nothing can be read.
+    * :data:`RUN_OWN`: the live run is the caller's org's, or the caller's
+      org marked the stream that the thread holds now.
+    * :data:`RUN_FOREIGN`: a live run of another org, a stream with no mark
+      of the caller's org (another org's, or older than the mark), or a
+      caller with no org. Refuse it.
+    * :data:`RUN_UNKNOWN`: Redis did not answer. Refuse it too.
+
+    *organization_id* comes from the session (R5), never from the request.
+    Fences: ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    verdict = await run_control_verdict(thread_id, organization_id)
+    if verdict != RUN_IDLE:
+        return verdict
+    try:
+        head = await stream_relay.stream_head_ms(thread_id)
+        if head is None:
+            return RUN_IDLE
+        if not organization_id:
+            return RUN_FOREIGN
+        marked = await stream_relay.stream_marked_by(
+            str(organization_id), thread_id, head,
+        )
+    except Exception:
+        _log.warning("run_liveness.stream_verdict_read_failed", thread_id=thread_id[:12])
+        return RUN_UNKNOWN
+    return RUN_OWN if marked else RUN_FOREIGN
+
+
 async def _active_or_unknown(thread_id: str) -> bool:
     """True when a run is marked active on *thread_id*, or Redis did not say."""
     try:

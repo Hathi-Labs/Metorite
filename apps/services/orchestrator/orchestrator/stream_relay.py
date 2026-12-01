@@ -958,6 +958,73 @@ async def live_run_listed(organization_id: str, thread_id: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# The org mark of an ended run's stream (task 4838)
+# ---------------------------------------------------------------------------
+#
+# ``cc:stream:<thread>`` carries no tenant, and it lives ``_stream_ttl`` after
+# its run ends. Then no run record and no live-run entry is left, so
+# ``run_liveness.run_control_verdict`` answers ``idle``. The mark keeps the
+# org of the run for that time: ``cc:<org>:runstream:<thread>``, through the
+# tenant-prefix wrapper, so a key with no tenant cannot be built. Its value is
+# the id (ms) of the head entry of the stream, so a mark never covers a newer
+# run that reset the stream. ``run_liveness.stream_read_verdict`` reads it.
+# This is the narrow fix of the read leak. Task 4348 slice 2b moves the relay
+# keys themselves under the prefix.
+
+RUN_STREAM_NAMESPACE = "runstream"
+#: The mark outlives its stream by this margin, so the stream never reads as
+#: unmarked while it lives.
+STREAM_MARK_GRACE_SECONDS = 60
+
+
+async def mark_stream_org(thread_id: str, organization_id: str | None) -> bool:
+    """Mark the stream of *thread_id* as the stream of *organization_id*.
+    Returns True when the mark is written.
+
+    The drain task of :func:`start_detached` calls it while the run streams,
+    and again as the run ends, before :func:`mark_inactive`. The last call
+    sets the life of the mark from the life of the stream (24 hours after a
+    park). The org is the server-side org of the run (R5). With no org, or no
+    stream, nothing is written. Best-effort: a fault only logs, and the
+    stream then fails closed for every reader on a thread with no row.
+    """
+    if not organization_id or not thread_id:
+        return False
+    try:
+        head = await stream_head_ms(thread_id)
+        if head is None:
+            return False
+        from acb_common.tenant_redis import TenantKey, organization_scope
+
+        with organization_scope(organization_id):
+            r = await _tenant_client()
+            await r.set(
+                TenantKey(organization_id, RUN_STREAM_NAMESPACE, (thread_id,)),
+                str(head),
+                ex=_stream_ttl(thread_id) + STREAM_MARK_GRACE_SECONDS,
+            )
+    except Exception:  # never fail a run, or its finally
+        _log.warning("stream_relay.mark_stream_org_failed", thread_id=thread_id[:12])
+        return False
+    return True
+
+
+async def stream_marked_by(organization_id: str, thread_id: str, head: int) -> bool:
+    """True when *organization_id* marked the stream of *thread_id* whose
+    head entry is *head* (ms). One GET through the tenant-prefix wrapper.
+    Raises on a Redis error, so the caller can tell "not marked" from "could
+    not ask"."""
+    from acb_common.tenant_redis import TenantKey, organization_scope
+
+    with organization_scope(organization_id):
+        r = await _tenant_client()
+        mark = await r.get(TenantKey(organization_id, RUN_STREAM_NAMESPACE, (thread_id,)))
+    if isinstance(mark, bytes):
+        mark = mark.decode()
+    return mark is not None and str(mark) == str(head)
+
+
+# ---------------------------------------------------------------------------
 # The live step of a run (WS-51 S3)
 # ---------------------------------------------------------------------------
 #
@@ -1777,6 +1844,7 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 thread_id=thread_id[:12], source=source,
             )
         _live_refreshed = asyncio.get_running_loop().time()
+        _stream_marked, _mark_tried = False, float("-inf")
         try:
             async for line in gen:
                 # Keep the org's live-run index alive on a long run, at most
@@ -1785,6 +1853,13 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 if organization_id and _now - _live_refreshed >= 60:
                     _live_refreshed = _now
                     await refresh_live_runs(organization_id)
+                # Task 4838: mark the stream with the run's org while the run
+                # streams, so the short gap after the executor's own
+                # mark_inactive never reads as unmarked. Once a second until
+                # the head exists, then once a minute.
+                if organization_id and _now - _mark_tried >= (60 if _stream_marked else 1):
+                    _mark_tried = _now
+                    _stream_marked = await mark_stream_org(thread_id, organization_id)
                 if tee:
                     try:
                         await push_sse_event(thread_id, line)
@@ -1817,6 +1892,11 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # Task 4838: the org of the run stays on its stream after the run
+            # ends. Before mark_inactive, so the stream never reads as idle
+            # and unmarked while it lives.
+            with contextlib.suppress(BaseException):
+                await mark_stream_org(thread_id, organization_id)
             try:
                 await mark_inactive(thread_id)
             except Exception:  # noqa: BLE001
