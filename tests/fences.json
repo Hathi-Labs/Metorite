@@ -566,6 +566,7 @@
       "tests/unit/test_studio_skill_share_r8.py",
       "tests/unit/test_studio_skill_tests_r8.py",
       "tests/unit/test_studio_state_machine_r8.py",
+      "tests/unit/test_studio_code_right_r8.py",
       "tests/unit/test_studio_templates_r8.py",
       "tests/unit/test_studio_tree_door_r8.py",
       "tests/unit/test_studio_view_tool_r8.py",
