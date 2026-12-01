@@ -1,5 +1,5 @@
 -- ============================================================================
--- 562_studio_append_only.sql — the object options `append_only` and `writer`
+-- 568_studio_append_only.sql — the object options `append_only` and `writer`
 -- of a Studio object (WS-OPS OPM-1a, task 4608).
 --
 -- What: two expand-only columns on `studio_objects`, and one row trigger on
@@ -59,7 +59,7 @@
 -- tables, and neither new column holds a tenant id.
 --
 -- The number is taken at build time (R1). On 2026-11-30 origin/main held up
--- to 560, and the box ledger booked 562 for this slice. Check it again at
+-- to 560, and the box ledger booked 562 for this slice (renumbered to 568 before the merge, because main took 562). Check it again at
 -- merge (scripts/premerge.sh). Pinned by tests/unit/test_studio_append_only.py
 -- and tests/unit/test_studio_append_only_r8.py, which find this file by
 -- CONTENT, never by number (R1).
