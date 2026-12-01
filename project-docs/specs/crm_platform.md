@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
 > **Built 2026-11-29, task 4282:** a filter value keeps "+", "#" and a leading minus, and a no-break space no longer hides a record (§18.16.6).

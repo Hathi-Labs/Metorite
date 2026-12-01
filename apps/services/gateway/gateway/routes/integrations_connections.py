@@ -610,6 +610,11 @@ async def _disconnect_registry(org: str, provider: str, key: str, user: UserCont
         from gateway.routes.integrations_api_connect import disconnect_books
 
         after = await disconnect_books(org)
+    elif conn.provider == "api:salesforce" and conn.owning_app == "integrations":
+        # API-11: revoke the token at the SEALED host, then drop the blob.
+        from gateway.routes.integrations_api_connect import disconnect_salesforce
+
+        after = await disconnect_salesforce(org)
     else:
         async with tenant_session(org) as db:
             after = await store.disconnect(db, org, conn.id)
