@@ -6788,7 +6788,7 @@ This decision flips no flag. D241.18 takes the "My WhatsApp" pane off the naviga
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D241 entries exist. `tests/unit/test_doc_names_resolve.py` fails when the spec name does not resolve. `specs/front_office_apps.md` §2.7 and §9 name a planned test file for each rule. The rest is advisory until the rows of WS-FO build (R7).
 
-### D242 — The CRM, Email and Projects specialist assistants retire, and the one assistant keeps their tools as packs. It amends D99 items 2 and 3 and D117 items 7 and 8 (DECIDED for the direction, 2026-11-30. Questions RSA-Q1 to RSA-Q5 are OPEN)
+### D242 — The CRM, Email and Projects specialist assistants retire, and the one assistant keeps their tools as packs. It amends D99 items 2 and 3 and D117 items 7 and 8 (DECIDED, 2026-11-30. The owner answered RSA-Q1 to RSA-Q5 the same day)
 
 Owner directive, 2026-11-30, in chat. Board: **WS-67**, epic task 4547, audit task 4549 (RSA-1). Owning spec: **`specs/one_assistant_context.md`** §10.
 
@@ -6797,20 +6797,22 @@ The owner wrote: "specialist assistants like CRM projects email should be remove
 1. **The three specialists retire.** `crm-assistant`, `email-assistant` and `projects-assistant` leave the chat path. Their tools stay as the tool packs of the one assistant. This amends D99 item 2 ("Specialists are tools") for these three apps only.
 2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands.
 3. **D117 item 7 changes.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each caller to the orchestrator with packs, or keeps it with a written reason.
-4. **D117 item 8 changes.** The proposed eval rule of §10.6 takes the place of the OA-8e gate, when the owner answers RSA-Q4 with yes. Until then, D117 item 8 stands.
-5. **D99 item 3 changes, when the owner answers RSA-Q2.** An old chat with a retired specialist opens on the one assistant.
+4. **D117 item 8 changes.** The eval rule of §10.6 takes the place of the OA-8e gate (RSA-Q4).
+5. **D99 item 3 changes (RSA-Q2).** An old chat with a retired specialist opens on the one assistant, with the pack of its app pinned.
 6. **It ships dark.** The flag is `SPECIALISTS_RETIRED_ORGS`, and it is empty by default. RSA-2 and RSA-2a build behind it. The flip is an owner act (§6.1, the RSA entry).
 7. **It deletes nothing before 7 days.** RSA-4 deletes the three agents after 7 days at `*` with zero runs of them.
 
-**The open questions.** All five are OPEN. The recommendation of each is in `specs/one_assistant_context.md` §10.9. No agent may take a recommendation as an answer.
+**The answers.** The owner accepted all five recommendations of `specs/one_assistant_context.md` §10.9 on 2026-11-30. The owner answered on task 4549 at 17:59 UTC (answer 6fcaf171), and again in chat.
 
-| # | Question | Status |
+| # | Question | Answer |
 |---|---|---|
-| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | OPEN |
-| RSA-Q2 | What does an old chat with a retired specialist do? | OPEN |
-| RSA-Q3 | May a WhatsApp turn write through the packs? | OPEN |
-| RSA-Q4 | Does the eval rule of §10.6 take the place of the OA-8e gate? | OPEN |
-| RSA-Q5 | Does a covered org keep the Projects specialist? | OPEN |
+| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | Not in RSA. A later epic can retire them. |
+| RSA-Q2 | What does an old chat with a retired specialist do? | Its next turn runs on the one assistant, with the pack of its app pinned. The session keeps its `agent_name` (R6). |
+| RSA-Q3 | May a WhatsApp turn write through the packs? | Yes, for the acts that park today, and only those (row E of §10.4). |
+| RSA-Q4 | Does the eval rule of §10.6 take the place of the OA-8e gate? | Yes. |
+| RSA-Q5 | Does a covered org keep the Projects specialist? | Yes, until the owner decides the sandbox scope (gate `ws43-sandbox-flip`). |
+
+6a. **Workflows (owner, 2026-11-30, chat).** The owner asked to remove the specialists from the AI Studio workflows too. D223 already offers one AI step, Ask Mira. WFC-5 (task 4591) removes the retired names from the back end: validate, publish and the run refuse them. Production held no such step on 2026-11-30, so this ends the keep of row J of §10.4.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
 
