@@ -1539,6 +1539,7 @@ names (`bot_run.long_reads_on`). Every other org keeps 240 s and 300 s.
 | Native idle watchdog, a tool open | `orchestrator/watchdog.py:46` | 600 s | Holds |
 | Idle watchdog, a card waits | `orchestrator/watchdog.py:47` | 3600 s | Holds |
 | One tool call, Tier 1.5 and Tier 2 shim | `orchestrator/watchdog.py:49` | 300 s | Holds |
+| A `build_tool` or `run_tool` call (SBX-20a, task 3981, 2026-12-01) | `progress_notice.hold_alive`, `executor._HOLD_BEATS`, `executor._SHIM_LONG_TOOLS` | One `user_tool.held` beat each 60 s resets the native idle watchdog, and no relay keeps it. The shim does not cut the call, because the 600 s build and the 900 s run have their own deadlines. Fence: `tests/unit/test_long_tool_liveness.py` | Holds |
 | A delegated run | `acb_skills/agent_tools.py:65` | 900 s | Holds |
 | The relay subscriber read | `orchestrator/stream_relay.py:283` | 30 s, then it reads again | Holds |
 | The relay stream and the active flag | `orchestrator/stream_relay.py:86` | 3600 s, renewed on each event | Holds |

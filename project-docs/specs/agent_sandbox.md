@@ -28,7 +28,11 @@
   this spec is on `main` (read 2026-11-29 at `a34cbfba83`). The SBX-1
   audit (2026-11-26, §12.1) splits SBX-1 into SBX-1a and SBX-1b.
   **D233** (2026-11-26, §0d) unpauses AI Studio, and adds the build in the same
-  chat turn (SBX-20, SBX-21).
+  chat turn (SBX-20, SBX-21). SBX-20a (task 3981, 2026-12-01) is built,
+  with no flag and no migration: a long `build_tool` or `run_tool` call
+  sends one hold beat each minute, so the idle watchdog of the native run
+  does not stop it. The Tier 2 shim does not cut it either
+  (`chat_run_continuity.md` §4.11). The rest of SBX-20 is not built.
   No flip on production is recorded (read 2026-11-26).
 - **Verified against code on 2026-10-19** at `main` `daad004f9`. The anchors
   of D187 were read on 2026-11-07 at `main` `f2671c706`. The anchors of

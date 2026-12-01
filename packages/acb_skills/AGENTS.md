@@ -271,6 +271,7 @@ not write a second copy of that seam. A bare test file name is under
    - On WhatsApp, `bot_run` awaits `settle_channel` before the answer, so an early message never follows it.
    - `progress_notice_on` is the ONE reader of the flag. `orchestrator._tool_injection._apply_progress_notice` is the one seam, and it runs right before the number check.
    - Fence: `test_progress_notice.py`.
+   - SBX-20a (task 3981): `hold_alive` is the ONE beat of a long user-tool call. `build_tool` and `run_tool` wrap their long part in it. It puts one `user_tool.held` event on the run's own queue each `BEAT_EVERY_S`, and it stops on each exit path. A beat is no line, so no flag gates it. `executor._HOLD_BEATS` is the closed set of beats. Fence: `test_long_tool_liveness.py`.
 5l-1c. run_phase.py -- the phase of a streamed chat run (CS-3a, task 3438, spec `chat_failure_modes.md` §6 row CS-3). Dark behind `CHAT_RUN_PHASE_ORGS`.
    - `PHASES` is the closed set (`gathering`, `asking`). `phase_event` is the ONE builder of the CUSTOM `run_phase` event, and its value holds `phase` only. It refuses a name outside the set. Do not reuse the free-text `progress` event for a phase.
    - `run_phase_on` is the ONE reader of the flag, and it fails closed. `orchestrator.executor._RunPhases` is the one caller, and the executor yields each line itself (orchestrator contract 22c).
