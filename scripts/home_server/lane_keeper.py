@@ -145,7 +145,10 @@ no PC and no person. One pass:
     - A live session of the lane gets the ONE gated stop first. A refusal
       writes one NOTE and keeps the runs held.
     - A dead lane keeps its plain wake until two wakes in a row fail
-      (``_wake_fails``, mode ``on`` only). Then the wake stops.
+      (``_wake_fails``, mode ``on`` only). Then the wake stops. A dead lane
+      with no process gets no recovery before those two wakes. The count goes
+      when the lane is not dead. keeper-state.json is written through a temp
+      file and a rename.
     - Each release is saved at once. Each read run that the keeper or
       ``lane_release.sh`` (``release.log``) released gets one queue row, once,
       when the pass has time left. A row that waits goes in the next pass.
@@ -2210,8 +2213,13 @@ class LifePlan(NamedTuple):
 
 
 def _save_state(state: dict) -> None:
+    """Write keeper-state.json through a temp file and a rename, so a reader
+    (``orch_watch.py``) never sees half a file."""
     LANES_DIR.mkdir(parents=True, exist_ok=True)
-    (LANES_DIR / "keeper-state.json").write_text(json.dumps(state), encoding="utf-8")
+    path = LANES_DIR / "keeper-state.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _left(t0: float) -> float:
@@ -2266,6 +2274,10 @@ def life_plan(
         # gets no third one, and its recovery can run.
         fails = state.get("_wake_fails") if isinstance(state.get("_wake_fails"), dict) else {}
         out |= {lane for lane, _, _, _ in dead if int(fails.get(lane, 0)) >= EMPTY_WAKES_DEAD}
+        # A lane that is not dead (a person resumed it) loses its count, so a
+        # later dead spell gets its two wake tries again.
+        dead_names = {x[0] for x in dead}
+        state["_wake_fails"] = {k: v for k, v in fails.items() if k in dead_names}
     return LifePlan(mode, book, free, fresh, cands, out, tuple(dead))
 
 
@@ -2457,6 +2469,17 @@ def _dead_gate(
                 rec["recovery"] = "refused"
             _save_state(state)
             return False
+        return True
+    # No process: the plain wake tries a resume first. Only after two failed
+    # wakes in a row (§3.11.3) does the recovery take the runs of the lane.
+    fails = state.get("_wake_fails") if isinstance(state.get("_wake_fails"), dict) else {}
+    tries = int(fails.get(lane, 0))
+    if tries < EMPTY_WAKES_DEAD:
+        if rec.get("wait") != f"wakes {tries}":
+            rec["wait"] = f"wakes {tries}"
+            log(f"life-act dead {lane}: {tries} failed wakes, so the recovery waits for "
+                f"{EMPTY_WAKES_DEAD} (the plain wake tries a resume first)")
+        return False
     return True
 
 
@@ -2906,8 +2929,7 @@ def run_pass(
     )
     if not failed_forced:
         state["_account"] = email
-    LANES_DIR.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(state), encoding="utf-8")
+    _save_state(state)  # a temp file, then a rename
     if life is not None:
         # The acts run last: a slow release can never cost a lane its wake,
         # and keeper-state.json is on disk before each act.

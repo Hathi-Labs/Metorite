@@ -129,8 +129,10 @@ def env(tmp_path, monkeypatch):
     (lanes / "merge-bot-queue.tsv").write_text(
         "\t".join(("3401", "lane-a", "/wt/x", "branch", "a" * 40, "HIGH", "2026-12-01T00:00:00Z")) + "\n",
         encoding="utf-8")
-    # lane-a was woken in this half hour, so the plain wake leaves it alone.
-    (lanes / "keeper-state.json").write_text(json.dumps({"lane-a": NOW}), encoding="utf-8")
+    # lane-a was woken in this half hour, and two wakes in a row failed. So the
+    # plain wake leaves it alone, and the recovery may take its runs.
+    (lanes / "keeper-state.json").write_text(
+        json.dumps({"lane-a": NOW, "_wake_fails": {"lane-a": 2}}), encoding="utf-8")
     lk = _load("lane_keeper")
     lm = _load("lane_mcp")
     fake = FakeMcp()
@@ -544,3 +546,58 @@ def test_orch_watch_writes_no_idle_event_for_a_dead_lane_in_mode_on(env, monkeyp
     agents = [{"name": "lane-b", "sessionId": "s-b", "state": "done", "startedAt": 1, "status": "idle"}]
     kinds = [e[0] for e in ow.run_pass(agents=agents, now=NOW, child=lambda pid: False)]
     assert ("idle" in kinds) is idle
+
+
+def test_a_lane_killed_minutes_ago_gets_two_wakes_before_the_recovery(env, monkeypatch):
+    lk, _, fake, releases, home = env
+    (home / "lanes" / "keeper-state.json").write_text("{}", encoding="utf-8")
+    _write(home, "s-a", [PROMPT, TOOL], 300)  # killed 5 minutes ago
+    wakes: list[str] = []
+
+    def wake(name, sid, agent, note=None):
+        wakes.append(name)
+        return 1, " resume failed"
+
+    monkeypatch.setattr(lk, "_wake", wake)
+    agents = json.dumps([{**_agent(), "state": "done"}])
+    lk.run_pass(agents, now=NOW)  # the record is under 10 minutes old: no wake
+    assert wakes == [] and fake.calls == [] and releases == [] and _queue(home) == []
+    assert "0 failed wakes, so the recovery waits" in _log(home)
+    lk.run_pass(agents, now=NOW + 600)
+    lk.run_pass(agents, now=NOW + 1200)
+    assert wakes == ["lane-a", "lane-a"] and fake.calls == [] and releases == []
+    lk.run_pass(agents, now=NOW + 1800)
+    lk.run_pass(agents, now=NOW + 2400)
+    assert wakes == ["lane-a", "lane-a"]
+    assert len([c for c in fake.calls if c[0] == "release"]) == 1 and releases == ["lane-a"]
+    assert len(_queue(home)) == 1
+
+
+def test_the_failed_wake_count_resets_when_the_lane_leaves_dead(env):
+    lk, _, fake, _, home = env
+    # A person resumed lane-a: a live, busy session. It is not dead.
+    _write(home, "s-a", [PROMPT, TOOL], 60)
+    lk.run_pass(json.dumps([{**_agent(pid=os.getpid()), "status": "busy"}]), now=NOW)
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    assert "lane-a" not in state.get("_wake_fails", {})
+    # It dies again: the new spell waits for two wake tries.
+    _write(home, "s-a", [PROMPT, TOOL], 7200)
+    lk.run_pass(json.dumps([_agent()]), now=NOW + 600)
+    assert fake.calls == [] and "0 failed wakes, so the recovery waits" in _log(home)
+
+
+def test_keeper_state_is_written_through_a_temp_file_and_a_rename(env, monkeypatch):
+    lk, _, _, _, home = env
+    seen: list[tuple[str, str]] = []
+    real = os.replace
+
+    def replace(src, dst):
+        seen.append((Path(src).name, Path(dst).name))
+        assert json.loads(Path(src).read_text(encoding="utf-8")) == {"x": 1}
+        real(src, dst)
+
+    monkeypatch.setattr(lk.os, "replace", replace)
+    lk._save_state({"x": 1})
+    assert seen == [("keeper-state.json.tmp", "keeper-state.json")]
+    assert json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8")) == {"x": 1}
+    assert not (home / "lanes" / "keeper-state.json.tmp").exists()
