@@ -449,7 +449,7 @@ export function AgentLenses({
     [accountScope],
   );
   // AMR-7: All on the canvas is the whole map, from the tree read. Active keeps the summary.
-  const treeOn = mode === "all";
+  const treeOn = true;
   // The canvas draws the whole map. The phone draws it as the outline (AMR-7 item 10).
   const whole = treeOn && !phone;
   // AMR-21: List is the outline on the desktop, under All only. Active keeps its summary map.
@@ -605,7 +605,8 @@ export function AgentLenses({
   const ended = useMemo(() => ({ ids: endedSet, open: endedOpen && !doneFolded }), [endedSet, endedOpen, doneFolded]);
   /** AMR-7: "working now" of the scale group narrows the map, with the station filter. */
   const narrowed = useMemo(() => {
-    if (!whole || !model || (!workingOnly && !topologyOnly)) return only;
+    const live = mode === "active";
+    if (!whole || !model || (!workingOnly && !topologyOnly && !live)) return only;
     // AMR-8: the members of the teams of the picked topology, in the tree of the station filter.
     const teams = topologyOnly
       ? topologySessions(wholeTree(model, { person: scope, ended, pin: selected, starts: seenStarts, me: mine }), topologyOnly)
@@ -613,10 +614,10 @@ export function AgentLenses({
     // A topology with no team left filters nothing.
     const inTeam = teams && teams.size > 0 ? teams : null;
     const kept = model.sessions.filter(
-      (s) => (!workingOnly || s.state === "working") && (!only || only.has(s.id)) && (!inTeam || inTeam.has(s.id)),
+      (s) => (!live || isActive(s)) && (!workingOnly || s.state === "working") && (!only || only.has(s.id)) && (!inTeam || inTeam.has(s.id)),
     );
     return new Set(kept.map((s) => s.id));
-  }, [whole, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine]);
+  }, [whole, mode, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine]);
   const wholeInput = useMemo<WholeInput | null>(
     () => (whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed, byMachine } : null),
     [whole, treeFolds, treeSubs, treeFailed, byMachine],

@@ -3696,7 +3696,8 @@ export type MapDetail = "plain" | "summary" | "tree";
  */
 export function mapDetail(lenses: boolean, mode: "active" | "all"): MapDetail {
   if (!lenses) return "plain";
-  return mode === "all" ? "tree" : "summary";
+  void mode;
+  return "tree";
 }
 
 /** The query of one read of `detail`. Exactly one query, so one call for each refresh. */
