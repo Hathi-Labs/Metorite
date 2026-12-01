@@ -1794,8 +1794,10 @@ class FlagRegistry(BaseSettings):
     # one `wa_event` row and the message rows of each event, in one bound
     # transaction. A member number and the bot number never read it. The one
     # reader is `gateway.routes.whatsapp.org_events.bots_enabled`. A SIGHUP
-    # reload applies a change (`gateway/flag_reload.py`). A flip is gate
-    # `enforcement-flip`. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+    # reload applies a change (`gateway/flag_reload.py`). Only the owner
+    # flips it on production, because after WB-5 it sends to outside people
+    # (Q-WB-5, work_plan.md §6 D4). The §3a window does not open it.
+    # Fence: tests/unit/test_wa_event_pipeline_r8.py.
     whatsapp_bots_orgs: str = ""
 
     # STU-J1-3 (ai_studio.md section 14 J1-3): the orgs where a workflow write
@@ -1876,5 +1878,6 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     triage_verdict_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
+    whatsapp_bots_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
