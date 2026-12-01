@@ -942,6 +942,21 @@ async def list_live_runs(organization_id: str) -> list[dict[str, str]]:
     return out
 
 
+async def live_run_listed(organization_id: str, thread_id: str) -> bool:
+    """True when ONE organization's live-run index holds *thread_id*.
+
+    One HGET on ``cc:<org>:liveruns``, through the tenant-prefix wrapper.
+    It does not check ``cc:active``, and it prunes nothing. The caller
+    (``run_liveness.run_control_verdict``) checks liveness first. Raises on a
+    Redis error, so the caller can tell "not listed" from "could not ask".
+    """
+    from acb_common.tenant_redis import organization_scope  # noqa: PLC0415
+
+    with organization_scope(organization_id):
+        r = await _tenant_client()
+        return await r.hget(_live_runs_key(organization_id), thread_id) is not None
+
+
 # ---------------------------------------------------------------------------
 # The live step of a run (WS-51 S3)
 # ---------------------------------------------------------------------------
@@ -1920,7 +1935,12 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
     return task
 
 
-async def cancel_run(thread_id: str) -> bool:
+#: The default of ``cancel_run(organization_id=...)``: the caller checked
+#: the run itself, or acts for no member (the edit supersede, a bare stop).
+_ORG_UNCHECKED: Any = object()
+
+
+async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -> bool:
     """Cancel the in-flight detached agent run for *thread_id*.
 
     This actually stops backend execution (vs. merely disconnecting the SSE
@@ -1932,7 +1952,27 @@ async def cancel_run(thread_id: str) -> bool:
     cancellation was dispatched, False otherwise.  Safe to call when no run is
     active (idempotent) — it still marks the thread inactive and emits the
     terminal event so a stuck UI recovers.
+
+    *organization_id* (task 4831, defence in depth): the session's tenant.
+    When the caller gives it, a live run whose run record names another org,
+    or no org, is not touched, and the answer is False. So is a run whose
+    record Redis does not give (``run_liveness.run_control_verdict``). With
+    no *organization_id*, the function acts as before.
     """
+    if organization_id is not _ORG_UNCHECKED:
+        from orchestrator.run_liveness import (  # noqa: PLC0415
+            RUN_FOREIGN,
+            RUN_UNKNOWN,
+            run_control_verdict,
+        )
+
+        verdict = await run_control_verdict(thread_id, organization_id)
+        if verdict in (RUN_FOREIGN, RUN_UNKNOWN):
+            _log.warning(
+                "stream_relay.cancel_refused_other_org",
+                thread_id=thread_id[:12], verdict=verdict,
+            )
+            return False
     # A Stop asks for no follow-up, from any tab or member. Recorded FIRST:
     # the cancelled run's own end gives its unread steers back, maybe on
     # another worker and later than this (review of #920, round 2).

@@ -42,7 +42,8 @@ card of questions says why Submit is off) was built 2026-10-17, on a
 branch. §26 (a plan row with no owner is an unassigned task, and one card
 approves many tasks) was built 2026-10-17, on a branch. §20.9 (a reply
 never draws above its prompt, task 4146) was built 2026-11-28, on a
-branch.** §10 says which
+branch. §21.19 (a member of one org cannot control a live run of another
+org, task 4831) was built 2026-12-01, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -5115,6 +5116,53 @@ The `-rs` output must show no skip. On the code before this change, 17 of
 the 23 cases failed. The R8 fold case logged the exact error of the incident.
 Fix round 1 added 14 cases. On the code of the first round, 12 of them failed,
 and the other 2 are cases that must stay refused. The file now has 37 cases.
+
+### 21.19 A live run of another org is not yours (task 4831)
+
+**The defect.** `rooms._unsaved_thread` gives a thread with no
+`chat_session` row to the caller. §21.11 refuses a SAVED thread of another
+org. But a run can be live on a thread with no row anywhere, for example an
+automation run.
+
+The run keys of `stream_relay` (`cc:active`, `cc:runowner`, the stream)
+carry no tenant. So a member of org B could control such a run
+of org A, if the member knew its thread id. The member could stop it, steer
+it, answer its question, or start a run that superseded it. The 409 of `_refuse_if_another_run_is_active` also
+named the member of org A.
+
+**The rule.** "No row is yours" holds only in two cases. The thread has no
+live run, or the run record of the live run names the caller's org.
+
+1. `run_liveness.run_control_verdict(thread_id, organization_id)` reads the
+   org of a live run from its run record (`cc:instance-runs:{owner}`).
+   `start_detached` writes the `"org"` of that record from the session.
+   Nothing refreshes `cc:runowner` on a long run, so a record can be
+   missing. Then the run is the caller's only when the caller's own
+   live-run index (`cc:<org>:liveruns`) lists the thread. The answer is
+   `idle`, `own`, `foreign` or `unknown`. It adds no store.
+2. `routes/agent.py` `_refuse_run_of_another_org` runs only for a room with
+   `unknown_session` and no `resolve_failed`. It answers 404 "Session not
+   found" for `foreign`, the answer of a session of another tenant. It
+   answers 503 for `unknown`. A saved room keeps the room check of §21.11.
+3. Four doors call it before they act. They are the cancel route, the
+   stream door, `_guard_run_thread` (`/agent/run`, `/agent/run/async`) and
+   `/respond-input`. The stream door calls it before the mint and the turn
+   route.
+4. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
+   again. It does not touch a `foreign` or `unknown` run, and it answers
+   False. A call that gives no org acts as before.
+5. The org always comes from `UserContext.organization_id` (R5).
+
+**Fence (R7).** `tests/unit/test_run_control_tenant_r8.py` (R8, the real
+room check as the app role) and `tests/unit/test_run_control_tenant.py`.
+Before the fix, the R8 case of the cancel route failed: org B got
+`{'ok': True, 'cancelled': True}` on the live run of org A.
+
+**Not in this slice.** The reconnect route
+(`GET /agent/run/{thread_id}/reconnect`) replays the stream of a thread
+with no row to any caller. That is a read. The stream stays for one hour
+after the run ends, when no run record is left. The fix needs the org on
+the stream itself (the relay prefix of §21.11, H-201).
 
 ## 22. Chat attachments, read on the platform (H-229)
 

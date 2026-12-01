@@ -1416,6 +1416,48 @@ def _resolve_room(thread_id: str, email: str, organization_id: str | None):
         return None
 
 
+async def _refuse_run_of_another_org(
+    room: Any, thread_id: str | None, organization_id: str | None,
+) -> None:
+    """404 when *room* is a thread with no row and its live run is not the
+    caller's org's (task 4831, ``projects_ai_chat.md`` §21.19).
+
+    ``rooms._unsaved_thread`` gives a thread with no ``chat_session`` row to
+    the caller. A run can be live on such a thread, and the run keys carry no
+    tenant. So the fallback holds only for a thread with no live run, or for
+    a run that ``run_liveness.run_control_verdict`` places in the caller's
+    org. Else this answers 404, the answer of a session of another tenant
+    (:func:`_prepare_if_new_thread`), so the route says nothing of that org.
+    A Redis fault answers 503: the run may be somebody else's.
+
+    A room of a saved thread, a failed lookup and ``None`` (no rooms layer)
+    pass. The room check of the caller decides those. *organization_id* is
+    the session's (R5). Every route that controls a run on a thread named by
+    the request calls this before it acts. Fences:
+    ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    if not thread_id or room is None:
+        return
+    if not getattr(room, "unknown_session", False) or getattr(room, "resolve_failed", False):
+        return
+    from orchestrator.run_liveness import (  # noqa: PLC0415
+        RUN_FOREIGN,
+        RUN_UNKNOWN,
+        run_control_verdict,
+    )
+
+    verdict = await run_control_verdict(thread_id, organization_id)
+    if verdict == RUN_FOREIGN:
+        _log.warning("agent.run_of_another_org_refused", thread_id=thread_id[:12])
+        raise HTTPException(status_code=404, detail="Session not found")
+    if verdict == RUN_UNKNOWN:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="We could not check this conversation's run. Try again in a moment.",
+        )
+
+
 async def _prepare_if_new_thread(
     room: Any, thread_id: str | None, organization_id: str | None,
     user: Any, agent_name: str,
@@ -1530,6 +1572,8 @@ async def _guard_run_thread(
     )
     if room is not None and not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+    # Task 4831: a live run of another org on a thread with no row.
+    await _refuse_run_of_another_org(room, thread_id, org)
     await _refuse_forward_thread(thread_id, org)
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
 
@@ -3307,6 +3351,9 @@ async def run_agent_stream_endpoint(
     )
     if room is not None and not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+    # Task 4831: a live run of another org on a thread with no row. Before
+    # the mint, the turn route, a steer, a bare stop and a supersede.
+    await _refuse_run_of_another_org(room, req.thread_id, _room_org)
     # WS-WB WB-45: no web run in a thread that holds a forwarded WhatsApp turn.
     await _refuse_forward_thread(req.thread_id, _room_org)
 
@@ -4938,6 +4985,10 @@ async def respond_user_input(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You cannot answer a question in this conversation.",
         )
+    # Task 4831: a live run of another org on a thread with no row.
+    await _refuse_run_of_another_org(
+        room, req.thread_id, getattr(user, "organization_id", None),
+    )
 
     # Fast path: the run is parked on THIS worker — resolve its Future inline.
     # WS-53 CRM-Q33 fix round 2: the responder is the session's member, so a
@@ -5386,16 +5437,20 @@ def _thread_control_ok(
     Watching and stopping are different rights: a viewer sees the transcript
     but cannot end somebody else's work. Same fallbacks as
     :func:`_thread_owner_ok`, with the same split: an unsaved thread is yours,
-    a failed lookup is nobody's, and the ``except`` below only covers the rooms
-    module failing to import.
+    a failed lookup is nobody's, and no rooms layer (an import failure of
+    :func:`_thread_room`) is yours.
+
+    ⚠️ "An unsaved thread is yours" is the ROOM's answer only. A live run of
+    another org can sit on a thread with no row, so the cancel route also asks
+    :func:`_refuse_run_of_another_org` (task 4831).
     """
-    try:
-        from gateway.rooms import resolve_room_access
-        return resolve_room_access(
-            thread_id, user_id, organization_id=organization_id,
-        ).can_cancel
-    except Exception:  # noqa: BLE001 — rooms layer absent (import), not a DB error
-        return True
+    return _room_cancellable(_thread_room(thread_id, user_id, organization_id))
+
+
+def _room_cancellable(room: Any) -> bool:
+    """The answer of :func:`_thread_control_ok` for a room of
+    :func:`_thread_room`: True for no rooms layer, else ``can_cancel``."""
+    return room is None or bool(room.can_cancel)
 
 
 @router.post(
@@ -5429,22 +5484,26 @@ async def cancel_agent_run(
     # 403, so an outage can look like a permissions problem here — see
     # RoomAccess.resolve_failed, which carries the "try again" wording for the
     # paths that render a reason.
+    #
+    # Task 4831: "not found = yours" holds only for a thread with no live run,
+    # or a run that its run record places in the caller's org. A live run of
+    # another org answers 404, and `cancel_run` checks the org again.
     actor = getattr(user, "email", None) or "default"
-    if not await asyncio.to_thread(
-        _thread_control_ok, thread_id, actor,
-        getattr(user, "organization_id", None),
-    ):
+    org = getattr(user, "organization_id", None)
+    room = await asyncio.to_thread(_thread_room, thread_id, actor, org)
+    if not _room_cancellable(room):
         raise HTTPException(
             status_code=403,
             detail="You are watching this conversation and cannot stop its run.",
         )
+    await _refuse_run_of_another_org(room, thread_id, org)
 
     _log.info(
         "agent.cancel_request",
         thread_id=thread_id[:12],
         actor=actor[:20],
     )
-    cancelled = await cancel_run(thread_id)
+    cancelled = await cancel_run(thread_id, organization_id=org)
     return {"ok": True, "cancelled": cancelled, "threadId": thread_id}
 
 
