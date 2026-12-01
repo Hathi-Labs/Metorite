@@ -65,10 +65,12 @@ SYNC call first, which holds a thread lock. litellm then finds a fresh token
 and does not take its async lock.
 
 **The token step has a deadline** (AROH-4b, task 4376). One gate lets one
-thread into the refresh. A thread that cannot pass the gate in
-:data:`TOKEN_DEADLINE_S` gives up, and so does the caller. So a slow or
-failing token source holds at most one worker thread past the deadline, and
-the chain goes to its next step.
+thread into the refresh. The caller waits :data:`TOKEN_DEADLINE_S` at most,
+and then the chain goes to its next step. A thread that cannot pass the gate
+in :data:`TOKEN_DEADLINE_S` gives up by itself. Its wait starts when the
+thread starts, so a thread can outlive its caller by one more deadline. The
+pool has 4 threads, so a slow or failing token source holds at most 4
+threads, never one thread for each call.
 
 **The process too.** litellm reads a key file and a base URL from the process
 environment. Vertex is not served while one is set (``_FORBIDDEN_ENV``).
@@ -628,9 +630,10 @@ async def fresh_token(kwargs: Mapping[str, Any]) -> None:
 
     ⚠️ **The deadline (AROH-4b).** The call waits :data:`TOKEN_DEADLINE_S` at
     most. A thread cannot be stopped, so the thread also gives up at the
-    gate by itself. Only the one thread inside the refresh can outlive the
-    deadline, and google-auth ends its HTTP request in time. The threads come
-    from :data:`_TOKEN_POOL`, so ``asyncio.run`` does not wait for them.
+    gate by itself, one deadline after it starts. A thread that gets the gate
+    after its caller gave up still refreshes, and that only warms litellm's
+    cache. The threads come from :data:`_TOKEN_POOL` (4 threads), so
+    ``asyncio.run`` does not wait for them, and no more than 4 are held.
     """
     if not is_vertex(str(kwargs.get("model") or "")):
         return

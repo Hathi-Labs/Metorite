@@ -517,8 +517,8 @@ Router skips the step, and the chain tries the next one.
 
 **The token step has a deadline of 10 seconds** (task 4376). One thread at a
 time refreshes the token. A call that waits longer than the deadline skips
-the step. A token source that hangs then holds one thread, not one thread for
-each call.
+the step. The token step uses a pool of 4 threads. So a token source that
+hangs holds 4 threads at most, not one thread for each call.
 
 **Settings that stop Vertex.** Set none of these in the Console unit. Each one
 names a key file or sends the token to another host. While one is set, the
