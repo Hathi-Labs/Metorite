@@ -260,6 +260,8 @@ const ACTION_META: Record<string, { icon: string; label: string }> = {
   create_area: { icon: "Layers", label: "Area made" },
   triage_intake: { icon: "Inbox", label: "Intake decided" },
   mark_notifications_read: { icon: "BellOff", label: "Bell cleared" },
+  // WS-SF SF-7a: the one tool links a repository and clears the link.
+  set_project_github_repo: { icon: "GitBranch", label: "GitHub repository changed" },
 };
 
 /**

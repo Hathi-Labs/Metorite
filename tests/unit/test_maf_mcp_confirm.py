@@ -2155,3 +2155,75 @@ def test_after_an_untrusted_answer_a_read_only_key_server_waits_end_to_end(monke
     assert len(seen["cards"]) == 1, "an untrusted answer did not stop the read-only key"
     assert seen["calls_at_card"] == []
     assert srv.calls == []
+
+
+# ── API-4: an API tool through the same gate (api_connections.md §2.4, §4.2) ─
+
+
+def _api_double(hints: dict[str, Any]) -> tuple[Any, Any]:
+    """A write test double of an API tool, as API-9 would attach one. It has
+    no MCP marker: the gate finds it by identity only."""
+    from agent_framework import FunctionTool
+
+    fn = FunctionTool(name="api_write", func=lambda **_k: "ran", description="d")
+    api = _maf_mcp.ApiTool(function=fn, hints=hints, description="Write one record.",
+                           ops={"books": frozenset({"create_invoice"})})
+    return fn, api
+
+
+def _api_ctx(fn: Any) -> Any:
+    return SimpleNamespace(function=fn, result=None,
+                           arguments={"connection": "books", "op": "create_invoice"})
+
+
+async def test_api_4_the_gate_refuses_an_api_write_with_no_member() -> None:
+    """Acceptance 13 of API-4: an API tool with the write hints, in a run
+    with no member, is refused and shows no card."""
+    fn, api = _api_double({"readOnlyHint": False, "destructiveHint": True})
+    ctx, ran = _api_ctx(fn), _Ran()
+    gate = _maf_mcp.McpPermissionGate(tools=[], member_present=False, api_tools=[api])
+    with _card_channel() as queue, structlog.testing.capture_logs() as logs:
+        await _bounded(gate.process(ctx, ran))
+    assert ran.count == 0 and queue.empty()
+    assert ctx.result == _maf_mcp.NO_MEMBER_TEXT.format(tool="api_write")
+    (line,) = [e for e in logs if e["event"] == "mcp.call"]
+    assert (line["kind"], line["server"], line["tool"], line["outcome"]) == (
+        "api", "books", "create_invoice", "card_refused")
+
+
+@pytest.mark.parametrize("writes", [False, True], ids=["reads-only", "writes-on"])
+async def test_api_4_the_gate_refuses_an_api_write_in_a_whatsapp_run(writes) -> None:
+    """Acceptance 13 of API-4: a member's WhatsApp run is not a member's run
+    for the rule, so an API write is refused with ``no_card_channel``."""
+    fn, api = _api_double({"readOnlyHint": False, "destructiveHint": True})
+    ctx, ran = _api_ctx(fn), _Ran()
+    gate = _maf_mcp.McpPermissionGate(tools=[], member_present=True, api_tools=[api])
+    with _card_channel() as queue, wui.whatsapp_run("apis-config", writes=writes) as run:
+        await _bounded(gate.process(ctx, ran))
+    assert ran.count == 0 and queue.empty() and run.parked is None
+    assert ctx.result == _maf_mcp.NO_CARD_CHANNEL_TEXT.format(tool="api_write")
+
+
+async def test_api_4_a_member_s_api_write_runs_and_an_api_read_runs_with_no_member() -> None:
+    """The controls: the hints of the API tool decide, as for an MCP tool."""
+    fn, api = _api_double({"readOnlyHint": False, "destructiveHint": True})
+    ran = _Ran()
+    with _card_channel() as queue:
+        await _bounded(_maf_mcp.McpPermissionGate(
+            tools=[], member_present=True, api_tools=[api]).process(_api_ctx(fn), ran))
+        read_fn, read_api = _api_double({"readOnlyHint": True, "destructiveHint": False})
+        await _bounded(_maf_mcp.McpPermissionGate(
+            tools=[], member_present=False, api_tools=[read_api]).process(_api_ctx(read_fn), ran))
+    assert ran.count == 2 and queue.empty()
+
+
+async def test_api_4_a_function_that_is_not_an_api_tool_of_the_run_passes_as_before() -> None:
+    """The same function with no MCP marker, and not in the gate's list, is a
+    plain platform function: its own wrapper gates it, and no line logs."""
+    fn, _api = _api_double({"readOnlyHint": False, "destructiveHint": True})
+    ran = _Ran()
+    with structlog.testing.capture_logs() as logs:
+        await _bounded(_maf_mcp.McpPermissionGate(tools=[], member_present=False).process(
+            _api_ctx(fn), ran))
+    assert ran.count == 1
+    assert [e for e in logs if e["event"] == "mcp.call"] == []

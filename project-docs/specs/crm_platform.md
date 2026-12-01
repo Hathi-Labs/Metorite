@@ -9235,7 +9235,7 @@ means that the slice works in Mirror mode with no write-back (CRM-Z9).
 | **CRM-I2** Targets and the forecast by month | A target for each member, the forecast by month against it, "₹X to go", and a Home card | AGENT-SAFE (UX-Q2 answered) | M to L | Nothing | Y |
 | **CRM-X6 and CRM-X7** Win moments and streaks | A calm toast and a flash when a deal is won. A private count of working days with a logged call, meeting or note | AGENT-SAFE (UX-Q1 answered) | S and M | CRM-I2 for "% of target". CRM-S1 or CRM-X5 for the counts | Y |
 | **CRM-I3** Deal brief | A "Brief" button that writes 4 to 6 lines about one deal and suggests the next step | OWNER-GATE: UX-Q3 | M | The AI meter (H-171) | Y |
-| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
+| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts. ✅ Built 2026-12-01 (task 4601): the row cursor, Enter and the `?` sheet. The keys that compose in the sheet stay open | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
 | **CRM-X10** Mobile | One lane at a time with a lane picker, lists as cards on a phone, "Log this call" after a tap to call, and a composer that stays in view | AGENT-SAFE | M | CRM-X4 | Y |
 | **CRM-X11** Reports you can click | A period picker, a compare with the period before, charts on `LiveChart`, and a bar that opens the deals behind it | AGENT-SAFE. A scheduled send waits for UX-Q4 | M | CRM-X1 | Y |
 | **CRM-Q13** Tags, and Follow | Zoho tags as chips and as a filter. Follow a record, and its changes reach "Needs you" | AGENT-SAFE. A new Zoho scope is an owner act (§12) | M | CRM-I1 | Y |
@@ -13179,9 +13179,10 @@ review. A fence file below is new unless the row says so.
 |---|---|---|---|---|
 | **CRM-UX-1** Leads board | 4598 | LOW | The Leads board draws the search box. Each lead lane request carries the search and "Converted". A lane reads past 50 leads | `crmLeadBoard.test.ts` |
 | **CRM-UX-2** List polish | 4599 | LOW | An empty list offers a way out. "Default order" clears the sort. Deals sort by owner. Fixed mail and phone cells are links, as custom ones are | `crmListPolish.test.ts` |
+| **CRM-UX-3** Deals board rail | 4627 | STANDARD | ✅ Built 2026-12-01, the owner approved option A. On the Deals board the CRM rail starts folded, the title bar toggle opens it, and the browser keeps the choice for each member and organization | `crmUx3.test.ts` |
 | **CRM-UI-1a** Filter editors | 4600 | STANDARD | A member picks several picklist values. A date preset fills both ends | `crmUI1a.test.ts` |
 | **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
-| **CRM-X9** Keyboard | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
+| **CRM-X9** Keyboard ✅ built 2026-12-01 on `crm-x9-mt-4ec80d84`, not merged | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
 | **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a module list goes through the one filter builder (CRM-Q34-4, §18.17). It does not change a core list | The task names it |
 | **CRM-UI-1g** Core operators on custom fields | 4622 | HIGH | The core list, board, export and aggregate take `.has`, `.starts`, `.not`, `.empty`, `.from` and `.to` on `custom.<key>`, behind `CRM_CORE_FILTER_WORDS_ORGS`, with a real database test. The fixed columns are task 4639 | `test_crm_filter_ops_r8.py` |
 | **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |

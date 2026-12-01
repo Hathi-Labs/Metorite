@@ -198,6 +198,8 @@ async def _run_thread_list(*, thread_id, msg_row, att_rows):
         r = MagicMock()
         if "FROM email_attachments" in sql:
             r.fetchall.return_value = att_rows
+        elif "FROM email_thread_status" in sql:
+            r.fetchall.return_value = []          # EMR-1 reply states
         elif "GROUP BY thread_id" in sql:
             r.fetchall.return_value = []          # thread-count query
         elif "COUNT(*)" in sql:

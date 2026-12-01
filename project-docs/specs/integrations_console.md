@@ -6,6 +6,10 @@
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
+> 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
+> 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
+> one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
+> screen reads it in this change. Fence: `tests/unit/test_auth_me_shell.py`.
 >
 > IN-3, IN-5 and IN-6 are a 📝 PLAN, verified against code and
 > production on 2026-10-11 at `origin/main` `ba6bbb7b6`. The MAF MCP client
@@ -23,8 +27,8 @@
 > the Zoho connection (CRM-Z2). This file owns the registry as a whole, the
 > console, and the retirement of the old Integrations page.
 
-> **IN-13 (added 2026-12-01):** 📝 SPECIFIED. The catalog console of §3.10
-> (task 4698), dark behind `INTEGRATIONS_CATALOG_ORGS`.
+> **IN-13 (added 2026-12-01):** 🔨 BUILT, dark (2026-12-01, task 4698). The
+> catalog console of §3.10, behind `INTEGRATIONS_CATALOG_ORGS`. No migration.
 
 > **IN-8 (added 2026-10-12):** 📝 PLAN. MCP OAuth for an org connection, under
 > D98. The design is §3.6, and the slices are in §7.2. It ships dark behind
@@ -1455,7 +1459,7 @@ A No row follows the order of `members._explain_ruled`. When the code cannot rea
 
 ### 3.10 The catalog console (INT-UX, task 4698)
 
-> **Status: SPECIFIED (2026-12-01).** Folds task 4670 (the Salesforce card).
+> **Status: BUILT, dark (2026-12-01).** Folds task 4670 (the Salesforce card).
 > **Flag:** `INTEGRATIONS_CATALOG_ORGS`, default empty.
 
 **The flag.** The shell read answers `integrations_catalog` (`GET
@@ -1497,8 +1501,9 @@ carries an ask or a connect return opens Connected. Those queries are
 `viewHref("connections")` writes `?view=connections`. Else the rail entry
 Connected opens Browse. The shell job `review-integrations` changes its href to
 `/integrations?view=connections`. Inside the console, a link of a row to the
-bare `/integrations` also opens Connected. Edit
-`app_manifests/shell/integrations.json` and run
+bare `/integrations` also opens Connected.
+
+**The shell job.** Edit `app_manifests/shell/integrations.json` and run
 `uv run python scripts/gen_shell_manifests.py`, and update the two pinned rows
 of `test_shell_manifests.py`. With the flag off, that address still opens
 Connections.
@@ -1553,6 +1558,11 @@ backs does not ship. A vendor that accepts only its own listed clients does not
 ship either, because the connect would always fail. A URL that is made per
 customer does not ship in v1.
 
+**GitHub.** The GitHub MCP address is on `githubcopilot.com`. The AI vendor
+fence (D90, `test_no_direct_ai_vendor_calls_web.py`) refuses that host in a web
+file. So the catalog does not ship GitHub, and the custom server form takes it.
+An entry needs the owner's decision on the fence.
+
 **Zoho.** A generated Zoho MCP URL holds its key in the path. The registry keeps
 a URL in `provider_meta` in clear (§7.2, IN-4), so the catalog does not ship that
 URL. The fixed endpoints of Zoho Projects ship.
@@ -1587,6 +1597,19 @@ sign-in" for a way that is off (`personalization.md` §18.6 rule 5).
    holds `integrations:manage` means off, and the panel offers to remove the
    server.
 3. API: a 404 or a 403 of the status route means off.
+
+**Built as (2026-12-01).** The MCP servers page shows only the MCP way of a
+card, and the API connections page only the API way. A server that asked for a
+sign-in and never had one reads "Added", not "Needs reconnect". "Finish
+sign-in" shows only where something says that a sign-in is needed.
+
+**The panel.** A new add or a failed Test ends an earlier pass of that name. The panel asks before it removes
+a server, and it never removes one that it replaced. Fences: `catalog.test.ts`
+and `catalogViews.test.tsx`.
+
+**One URL page.** The two `sobject-all` addresses of Salesforce are on the
+sibling page `sobject-all.html`. The `docs_url` of the entry names the
+`sobject-reads` page.
 
 #### 3.10.5 Acceptance
 
@@ -1679,7 +1702,7 @@ IN-0 comes first and alone, because it closes live holes.
 | **IN-3** (task 3176) | **Per-run credentials for the integration resolvers.** `acb_skills` resolvers read the per-run context, filled from the per-org store, and the environment stops winning | 🔴 §6 gate (f) | A run in org A gets org A's key and a run in org B gets org B's, on one process at one time (R8) |
 | **IN-4** ✅ MERGED 2026-10-12 (#905), org scope only | **Move the org MCP servers into `integration_connections`, and repoint the WS-8c reader.** Owner direction, 2026-10-12: "get the organization-wide connectors done". **Non-goal:** a personal (member) MCP connection. That is a later ticket. **The key.** Each server is one org row: `provider = 'mcp:<name>'`, `owning_app = 'integrations'`, `scope_kind = 'org'`. The unique index `integration_connections_one_live_idx` (`245_integration_connections.sql:70`) includes the provider, so one org can hold many servers. The name rule of `POST /mcp` makes `mcp:<name>` unique, and no other provider starts with `mcp:`. **Encryption at rest.** The header map is a credential. `connections/store.py` seals it as `{"headers": {...}}` into `credentials_encrypted`, as Fernet ciphertext through `acb_llm.key_store` (`ACB_MASTER_KEY`). The url, label, description, transport and agent scope are not secret, so they go into `provider_meta`. `enabled` is the status, `connected` or `disconnected`. `env_vars` does not move, because Metorite runs no stdio server (D85). **One reader.** `connections/mcp.py` opens `tenant_session(org)` for each call. The org comes from the run binding or the caller's tenant, never from input (R5). The orchestrator and the routes read through it. A Copilot agent still gets no registry server. **Expand only (R6).** Writes go to the registry only. A read moves each old `mcp_servers` row of the org into the registry once, encrypted. A delete removes the old row too, so a removed server cannot come back. `mcp_servers` stays readable for one release. H-301 drops it. **H-300 (2026-10-12).** `provider_meta.always_confirm` holds the admin's "always confirm" switch. A new server gets `true`. A row with no key, and a moved row, read as `false` (`agent_architecture.md` §12.2 WS-8c, item 31). *Amended by MCP-NC1 (2026-11-16): a new server gets `false` (item 33).* No migration. **Paths at `713dc84ac`:** `connections/store.py` (`_seal` :232), `connections/mcp.py` (new), `_tool_injection._inject_mcp_servers` (:2139, `_MCP_ROWS_SQL` :2113), `routes/integrations.py` (:1808, :1821, :1862, :1885, :1959), `routes/integrations_connections.py` (`_registry_row` :137, `_mcp_rows` :224, the disconnect branch :496, the stored test :509-560) | 🟢 AGENT-SAFE | Rows A to H of §7.3 pass. The WS-8c fences pass against the new store |
 | **IN-5** | **Retire the old writes.** Remove the env-write code, `_persist_tokens`, the dead OAuth route, and `configure_integrations`'s copy into the environment for customer keys. Move `COPILOT_CHAT_MODEL` out of the deployment `.env` (IN-D17) | 🔴 §6 gate (f) | `os.environ[` with a customer key appears nowhere outside the operator plane (fence) |
-| **IN-6** | **Custom APIs and plugins.** Keep them with a reader and per-org keys, or retire them. D-API-6 answers Q2: they retire when T2 lands (`api_connections.md`). | 🔴 owner (Q2) | Per the answer |
+| **IN-6** | **Custom APIs and plugins.** Keep them with a reader and per-org keys, or retire them. D-API-6 answers Q2: they retire when T2 lands (`api_connections.md`). **Answered, amended 2026-12-01 (owner, task 3766):** AI Discovery stays the way to connect a new API. An admin approves each drafted read operation, and the old key-only rows retire (`api_connections.md` §2.14, API-8a). | ✅ answered (D-API-6, amended 2026-12-01) | `api_connections.md` §2.14 |
 | **IN-7** ✅ merged 2026-10-11 (#891) | **GitHub per org.** The device flow writes a member or org connection, not the deployment token. connect-cli goes. `GET /github/account` shows the org's own connection, never the operator's account (IN-D18). **Built as (2026-10-11):** The device poll saves an org connection (`github`, `integrations`) through `connections/store.py`. The login and the scopes sit in the row. `connections/github.py` is the one reader, `token_for_org(org)`. The agent config fetch reads it, and with no connection it sends no token. `GET /github/account` and `GET /test` read the org row only and run no `gh`. `DELETE /integrations/github` deletes the blob. GitHub cannot revoke a device-flow token without the client secret, so the answer says `revoked_at_github: false`. An old `provider_keys` `github:token` row moves into the store on the next read. That fallback read stays for one release. The slice adds no migration. The operator plane keeps `GITHUB_TOKEN`: the model list, the runtime check, the self-mutation PR, the LiteLLM route, the Copilot SDK runtime and the agent-repo clone in `loader.py`. A clone of a private customer repo waits for IN-3. A token that a member saves through configure or `PUT /keys` still lands in `provider_keys`, and the reader moves it. IN-5 retires that path. Fence: `tests/unit/test_github_per_org_r8.py`. | 🟢 AGENT-SAFE | Two orgs hold two tokens. The server's own `gh` token is never imported |
 | **IN-8** 📝 PLAN 2026-10-12 (D98) | **MCP OAuth for an org connection.** An admin connects an MCP server that needs an OAuth consent. The connection acts as that admin at the provider, and the console and each card say so. Dark behind `MCP_OAUTH_ENABLED`, default off. The design, the provider table and the acceptance are in §3.6. It needs IN-4 merged. A member connection over OAuth is out of scope (§1.3) | See IN-8a to IN-8e | Rows O1 to O14 of §3.6.11 pass, each red first. No R8 suite skips |
 | **IN-8a** 🔨 BUILT 2026-10-13, PR #931 | Discovery, CIMD and DCR, PKCE, the signed state, the callback and the store (§3.6.3 to §3.6.6), dark | 🟢 AGENT-SAFE | O1 to O6, O9 and O11 to O13 |
@@ -1691,7 +1714,7 @@ IN-0 comes first and alone, because it closes live holes.
 | **IN-10** (task 3173) | **Used by, and the disconnect preview** (§3.7 rule 2). The sheet lists the apps, workflows and skills that use a connection. A disconnect names them and asks once. The chat answers "what uses this connection?" The names of an app come from `package_host/resolve.connection_names` (`ai_studio.md` I1a). API-5 (task 3791) adds the used-by line and the disconnect words of an API connection, dark. Its list is empty, because no reader of an API connection exists before API-4 | 🟢 AGENT-SAFE. After `ai_studio.md` I1 | The sheet lists two apps and one workflow of a test connection. The disconnect dialog names them. A connection that nothing uses asks with no list |
 | **IN-11** (task 3174) | **The connector list** (§3.7 rule 3). One curated file of the providers that a member can connect. Studio checks each name of `connections` against it, and `ai_studio.md` I1a checks the grammar only | 🟢 AGENT-SAFE. 🔨 **BUILT (2026-11-14). Studio I8a (task 3168) is the first caller.** Fence: `tests/unit/test_connector_list.py`. Readers: §3.7 rule 3. The manifest validator still checks the grammar only | A test holds a row for each provider with a connect flow, and an owning app or the console for each row. The console, Studio and the result card read the one file |
 | **IN-12** (task 3175) | **A connection outlives its person** (§3.7 rule 4). The member removal names each org connection that acts as the leaver, with its apps | 🟢 AGENT-SAFE. HIGH tier | A removal of a member who owns one org connection lists it and its apps. After a reconnect, the row names the new person. R8: the list holds only the rows of the org |
-| **IN-13** (task 4698, folds 4670) 📝 SPECIFIED 2026-12-01 | **The catalog console** (§3.10). Browse, the MCP servers page and the card connect flow, dark behind `INTEGRATIONS_CATALOG_ORGS`. The catalog data is in the connector list. The flag reader is lane gcp-int | 🟢 AGENT-SAFE. STANDARD UI. The flip is the owner act | Rows C1 to C8 of §3.10.5 pass. **Demo** (`orchestration_playbook.md` §6d): after the flip, the owner searches "Salesforce" on production and connects one server from a card |
+| **IN-13** (task 4698, folds 4670) 🔨 BUILT 2026-12-01, dark | **The catalog console** (§3.10). Browse, the MCP servers page and the card connect flow, dark behind `INTEGRATIONS_CATALOG_ORGS`. The catalog data is in the connector list. The flag reader is lane gcp-int | 🟢 AGENT-SAFE. STANDARD UI. The flip is the owner act | Rows C1 to C8 of §3.10.5 pass. **Demo** (`orchestration_playbook.md` §6d): after the flip, the owner searches "Salesforce" on production and connects one server from a card |
 
 ### 7.3 IN-4 acceptance
 
@@ -1889,7 +1912,7 @@ today is where every hole of §2.2 lives.
 | Id | Question | Recommendation |
 |---|---|---|
 | **Q1** | Ship IN-0 now, although a key set on the page stops reaching agents until IN-3? | **Decided: yes** (orchestrator, 2026-10-11, a security fix inside the dev window). The startup copy is already inert on prod, so almost nothing stops working |
-| **Q2** | Custom APIs ("Add API" with a model-written schema) and plugins: keep, or retire? | Retire. 0 rows on prod, no reader, an unmetered model call. Bring them back on the registry when a customer asks |
+| **Q2** | Custom APIs ("Add API" with a model-written schema) and plugins: keep, or retire? | Retire. 0 rows on prod, no reader, an unmetered model call. Bring them back on the registry when a customer asks. **Answered 2026-12-01 (D-API-6, amended):** AI Discovery stays on the template seam. The key-only rows and the plugins retire (`api_connections.md` §2.14) |
 | **Q3** | Should a member see the console, read-only, for their own connections? | No. A member sees their connections in each app. The console is for admins |
 
 ### Local connector questions (WS-LNK, §3.8, 2026-11-17)

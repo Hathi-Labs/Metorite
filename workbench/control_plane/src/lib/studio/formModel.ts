@@ -8,7 +8,7 @@
  * authority. Its refusal of a field shows under that field.
  */
 import { invalidate } from "@/lib/dataCache";
-import { type Draft, draftToValue, emptyDraft, manyUnsupported, valueToDraft } from "./blocks";
+import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
 import { doorPrefix, type StudioDataDoor } from "./dataDoor";
 import { type FieldSpec, validateRecord } from "./fieldCheck";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
@@ -22,6 +22,32 @@ export function initialDrafts(
 ): Drafts {
   const out: Drafts = {};
   for (const f of fields) out[f.key] = initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
+  return out;
+}
+
+/** REL-R2. The stored links of one relation field of an edit form. */
+export interface StoredLinks {
+  /** The ids that the form names and never shows: those of the record at the open, and now. */
+  known: ReadonlySet<string>;
+  /** The ids of the stored record now. "Keep the current link" puts them back. */
+  stored: readonly string[];
+}
+
+/**
+ * REL-R2. The stored links of each relation field. `opened` is the record as the form opened
+ * on it: a later read can change a link while the draft still holds the old id. A field with
+ * no stored link has no entry, so its control is the plain one.
+ */
+export function storedLinks(
+  fields: readonly FieldSpec[], initial?: Record<string, unknown>, opened?: Record<string, unknown>,
+): Record<string, StoredLinks> {
+  const out: Record<string, StoredLinks> = {};
+  for (const f of fields) {
+    if (f.type !== "relation") continue;
+    const stored = relationIds(initial?.[f.key]);
+    const known = new Set([...relationIds(opened?.[f.key]), ...stored]);
+    if (known.size > 0) out[f.key] = { known, stored };
+  }
   return out;
 }
 

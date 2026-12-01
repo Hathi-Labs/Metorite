@@ -1,57 +1,62 @@
 "use client";
 
 /**
- * Projects · the `?` sheet (WS-27ab item 3).
+ * The `?` sheet of keyboard shortcuts. One sheet for every app that has keys.
  *
- * **Generated from the command registry, never written.** Every row here is a
- * `Command` from `lib/commands.ts` — its label, its section and the sequence
- * it actually answers to. There is no list of shortcuts in this file to fall
- * out of step with the keyboard, which is the failure mode of every hand-kept
- * help screen: the binding changes, the sheet does not, and the sheet is what
- * people believe.
+ * Projects drew it first (WS-27ab item 3), from its command registry. CRM-X9
+ * (WS-53, task 4601) moved it here, so the CRM list draws the same sheet and
+ * no app keeps a second one (`crm_platform.md` section 21.4 rule 6).
  *
- * A command with no sequence still appears, marked as palette-only. "Open ⌘K
- * and type it" is a real answer to *how do I do this*, and hiding those rows
- * would make the sheet look like the app can do a third of what it can.
+ * **The caller gives the rows.** The sheet names no app and holds no list of
+ * keys. Projects prints `shortcutSections()` from its registry, so `?` cannot
+ * drift from the keyboard. The CRM prints `CRM_SHORTCUTS` from
+ * `app/crm/lib/recordNav.ts`, beside the rules that read the keys.
  *
- * Fence: `commands.test.ts` — "the shortcuts sheet is generated, never
- * written" (every command printed exactly once, the keys are the command's
- * own, and a palette-only command prints no keys rather than an invented one).
+ * A row with no keys still appears, marked as palette-only. "Open ⌘K and type
+ * it" is a real answer to *how do I do this*.
+ *
+ * Fences: `app/projects/lib/commands.test.ts` ("the shortcuts sheet is
+ * generated, never written") and `app/crm/components/crmX9.test.ts`.
  */
+
+import type { ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import Modal from "@/components/ui/Modal";
 
-import { type ShortcutRow, shortcutSections } from "../lib/commands";
+/** One row: what it does, the keys in order (`""` for palette-only), an icon. */
+export interface ShortcutSheetRow {
+  label: string;
+  keys: string;
+  icon: string;
+}
 
-/** One titled block of rows. Projects' sections, or another app's own. */
+/** One titled block of rows. */
 export interface ShortcutSheetSection {
   section: string;
-  rows: readonly ShortcutRow[];
+  rows: readonly ShortcutSheetRow[];
 }
 
 /**
- * The `?` sheet. Projects passes nothing and gets its registry. My Tasks
- * passed its own sections until 2026-10-13, when the owner removed its
- * letter shortcuts and this sheet with them. `sections` stays for a caller
- * that prints a key map of its own.
+ * The `?` sheet. `intro` is the one line above the rows. Projects explains its
+ * key sequences there (`SequenceIntro`).
  */
 export function ShortcutsSheet({
   onClose,
-  sections = shortcutSections(),
+  sections,
+  intro,
 }: {
   onClose: () => void;
-  sections?: readonly ShortcutSheetSection[];
+  sections: readonly ShortcutSheetSection[];
+  intro?: ReactNode;
 }) {
-
   // WS-27ak — the hand-rolled overlay and its window-Escape listener are gone.
   //
   // That listener existed because the sheet is raised by a KEY rather than by a
   // click, so nothing inside it was focused and a handler on the dialog alone
   // could never see Escape. `Modal` moves focus into the popup on open, and its
   // substrate binds Escape at the document, so the case the listener was
-  // written for no longer exists — and one fewer window listener is one fewer
-  // racer against `page.tsx:1039`.
+  // written for no longer exists.
   return (
     <Modal
       open
@@ -68,11 +73,7 @@ export function ShortcutsSheet({
       className="max-h-[80vh]"
     >
       <div className="max-h-[68vh] overflow-y-auto px-3 py-3">
-        <p className="mb-3 text-[11px] text-muted-foreground">
-          Press the keys in order — <Keys keys="g p" /> is <em>g</em> then{" "}
-          <em>p</em>, not both together. Anything without keys is one{" "}
-          <Keys keys="⌘ K" /> away.
-        </p>
+        {intro ? <p className="mb-3 text-[11px] text-muted-foreground">{intro}</p> : null}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {sections.map((section) => (
             <section key={section.section}>
@@ -109,13 +110,28 @@ export function ShortcutsSheet({
 }
 
 /**
+ * The intro line of an app with key sequences. `example` is one of its
+ * sequences, such as "g p".
+ */
+export function SequenceIntro({ example }: { example: string }) {
+  const [first, second] = example.split(" ");
+  return (
+    <>
+      Press the keys in order — <Keys keys={example} /> is <em>{first}</em> then{" "}
+      <em>{second}</em>, not both together. Anything without keys is one{" "}
+      <Keys keys="⌘ K" /> away.
+    </>
+  );
+}
+
+/**
  * One key per `<kbd>`, so "g p" reads as two presses rather than one chord.
  *
  * `inline-flex`, not `flex`: this is used mid-sentence in the intro line as
  * well as at the end of a row, and a block-level flex there broke the sentence
  * across three lines.
  */
-function Keys({ keys }: { keys: string }) {
+export function Keys({ keys }: { keys: string }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-0.5 align-middle">
       {keys.split(" ").map((key, index) => (

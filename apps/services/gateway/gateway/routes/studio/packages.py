@@ -461,6 +461,8 @@ OWNER_ACTIVE = "owner_active"
 UNKNOWN_TEMPLATE = ("The template is not in the registry. Send an id that GET /studio/templates "
                     "lists.")
 
+TEMPLATE_OFF = ("This app is not open for your organization yet, so it was not published. "
+                "Ask an admin to turn it on.")
 CATALOG_DOWN = "The action catalog is not available now, so try the publish again later."
 BODY_OVER_CAP = "This body is too large, so send a smaller manifest."
 NOT_JSON = "The body must be a JSON object."
@@ -726,6 +728,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "rules_set": list(result.rules_set),
         # C8a: the objects whose grants changed.
         "access_set": list(result.access_set),
+        # OPM-1a: the objects whose options (append_only, writer) changed.
+        "options_set": list(result.options_set),
     }
 
 
@@ -761,6 +765,8 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         "rules": list(result.rules_set)[:MAX_AUDIT_NAMES],
         # C8a: a change of who reads what is a change that the audit names.
         "access": list(result.access_set)[:MAX_AUDIT_NAMES],
+        # OPM-1a: a change of who writes what, and of append_only, too.
+        "options": list(result.options_set)[:MAX_AUDIT_NAMES],
     }
 
 
@@ -828,12 +834,25 @@ async def create_package(
     return await _create_checked(user, manifest)
 
 
+def _template_served(template_id: object, organization_id: str | None) -> bool:
+    """True when the org may see and install *template_id* (WS-OPS OPM-1). A
+    listing of ``templates.OPS_TEMPLATE_IDS`` needs ``OPS_APPS_ORGS`` and, since
+    OPM-1c repair round 1, ``STUDIO_LOGIC_ORGS``: its posting action is a logic
+    module, so the app does nothing without that flag. Each other id is served
+    as before. The org comes from the session (R5)."""
+    if not isinstance(template_id, str) or template_id not in templates.OPS_TEMPLATE_IDS:
+        return True
+    return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
+
+
 @router.get("/templates")
 async def list_app_templates(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
-    """The Studio app templates of the code registry: id, name and purpose."""
+    """The Studio app templates of the code registry: id, name and purpose. An
+    org off ``OPS_APPS_ORGS`` does not see the Operations listings (OPM-1)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    return {"templates": [dict(t) for t in templates.list_templates()]}
+    return {"templates": [dict(t) for t in templates.list_templates()
+                          if _template_served(t["id"], user.organization_id)]}
 
 
 @router.post("/packages/from-template", status_code=201)
@@ -852,11 +871,17 @@ async def create_from_template(
     fails after the create, a draft stays, and a retry publishes that draft:
     the same id, no second package. Both sessions take the create lock of the
     member and the manifest id first, so of two parallel calls one publishes
-    and the other gets 409 ``package_exists``."""
+    and the other gets 409 ``package_exists``.
+
+    An Operations listing for an org off ``OPS_APPS_ORGS`` is an unknown
+    template: 422 before any read, so the answer does not show that it exists
+    (OPM-1)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     body = await _json_body(request)
-    manifest = templates.get_template(body.get("template"))
+    wanted = body.get("template")
+    served = _template_served(wanted, user.organization_id)
+    manifest = templates.get_template(wanted) if served else None
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
     # The catalog first: a catalog that is down answers 503 and writes nothing.
@@ -974,16 +999,25 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     lock, and a package that is live already is 409 ``package_exists``. So of
     two parallel template calls only one publishes. With *template_manifest*,
     the stored draft must still hash the same, or the answer is 409
-    ``package_exists`` and nothing is written."""
+    ``package_exists`` and nothing is written.
+
+    OPM-1: a draft whose manifest id is an Operations listing
+    (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
+    ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
+    any write. So the publish route is no second door to the listing."""
     if known is None:
         known = await _catalog()
     async with _tenant_session() as db:
         with _store_errors():
             if first_of is not None:
                 await store.lock_create(db, user.email, first_of)
-                current = await store.get_package(db, user.email, pid)
-                if current is None:
-                    raise _not_found()
+            current = await store.get_package(db, user.email, pid)
+            if current is None:
+                raise _not_found()
+            draft_id = current.manifest.get("id") if isinstance(current.manifest, dict) else None
+            if not _template_served(draft_id, user.organization_id):
+                raise _unprocessable(TEMPLATE_OFF, [{"path": "$.id", "message": TEMPLATE_OFF}])
+            if first_of is not None:
                 if current.live_version is not None:
                     raise _package_exists(pid)
                 if template_manifest is not None and (
