@@ -335,22 +335,68 @@ def test_a_graph_at_the_cap_still_calls_the_planner(monkeypatch) -> None:
     assert calls == [MAX_WALK_BLOCKS]
 
 
+#: A hang guard only. The test that uses it asserts the order and counts the
+#: work, and this bound only stops a hang.
+HANG_GUARD_S = 30.0
+
+
+class _CountedReads(dict):
+    """A ``succs`` map of the planner that counts each read of one block."""
+
+    def __init__(self, data: dict, counter: list[int]) -> None:
+        super().__init__(data)
+        self._counter = counter
+
+    def __getitem__(self, key: Any) -> Any:
+        self._counter[0] += 1
+        return super().__getitem__(key)
+
+
+def _walk_counted(monkeypatch: pytest.MonkeyPatch, graph: dict) -> tuple[list[str], int]:
+    """The walk order of *graph*, and the count of the planner's reads of
+    ``succs``. The count reads no clock, so load cannot move it."""
+    from acb_common import planning
+
+    real_build = planning._build
+    counter = [0]
+
+    def spy(*a: Any, **k: Any) -> Any:
+        g = real_build(*a, **k)
+        g.succs = _CountedReads(g.succs, counter)
+        return g
+
+    with monkeypatch.context() as m:
+        m.setattr(planning, "_build", spy)
+        order = human_step.walk_order(graph)
+    return order, counter[0]
+
+
 @pytest.mark.parametrize("loop", [False, True], ids=["chain", "cycle"])
-def test_a_graph_at_the_cap_orders_in_time(loop: bool) -> None:
-    """A generous bound, so that a slow path shows. A cycle plus a long tail is
-    the slow case of the planner."""
+def test_a_graph_at_the_cap_orders_in_time(loop: bool, monkeypatch) -> None:
+    """The order at the cap, a count of the planner's work, and a hang guard.
+    A cycle plus a long tail is the slow case of the planner: it strips the
+    tail one block per pass, so its reads grow as the square of the blocks.
+    A chain reads in linear time. A count replaces the wall-clock budget,
+    which measured the runner as much as the planner (#947). Mutation: make
+    the planner read ``succs`` of each block on each step -> red."""
     import time
 
     from gateway.routes.workflows.core import MAX_WALK_BLOCKS
 
+    from tests.unit._linear_time import assert_linear_count
+
     graph = _chain_graph(MAX_WALK_BLOCKS, loop=loop)
     started = time.perf_counter()
-    order = human_step.walk_order(graph)
+    order, reads = _walk_counted(monkeypatch, graph)
     took = time.perf_counter() - started
-    assert len(order) == MAX_WALK_BLOCKS
     if loop:
         assert order == [b["id"] for b in graph["blocks"]]
-    assert took < 2.0, took
+        assert reads <= MAX_WALK_BLOCKS ** 2, reads
+    else:
+        assert order == sorted(b["id"] for b in graph["blocks"])
+        assert_linear_count(
+            lambda size: _walk_counted(monkeypatch, _chain_graph(size))[1], MAX_WALK_BLOCKS)
+    assert took < HANG_GUARD_S, took
 
 
 def test_the_steps_are_the_human_steps_in_walk_order_with_the_literal_config() -> None:
