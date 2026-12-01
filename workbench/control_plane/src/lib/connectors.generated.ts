@@ -322,38 +322,6 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     "checked": "2026-12-01"
   },
   {
-    "id": "github",
-    "label": "GitHub",
-    "line": "Work with repositories, issues and pull requests.",
-    "aliases": [
-      "git",
-      "repository"
-    ],
-    "domain": "github.com",
-    "connector": "github",
-    "signin": "key",
-    "variants": [
-      {
-        "id": "default",
-        "label": "Read and write",
-        "url": "https://api.githubcopilot.com/mcp/"
-      },
-      {
-        "id": "readonly",
-        "label": "Read only",
-        "url": "https://api.githubcopilot.com/mcp/readonly"
-      }
-    ],
-    "note": "",
-    "docs_url": "https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md",
-    "checked": "2026-12-01",
-    "header": {
-      "name": "Authorization",
-      "prefix": "Bearer ",
-      "hint": "A personal access token of GitHub."
-    }
-  },
-  {
     "id": "slack",
     "label": "Slack",
     "line": "Search and act in your Slack workspace.",

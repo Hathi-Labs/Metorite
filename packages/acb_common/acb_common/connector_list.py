@@ -44,7 +44,7 @@ def mcp_catalog() -> tuple[dict[str, Any], ...]:
     """The MCP server cards of the console, in file order (§3.10.3).
 
     It is data of the one curated list, never a second registry. A connection
-    still lives in ``integration_connections``.
+    still lives in the one connection registry (§3.2).
     """
     doc = json.loads(PATH.read_text(encoding="utf-8"))
     return tuple(doc["mcp_catalog"])

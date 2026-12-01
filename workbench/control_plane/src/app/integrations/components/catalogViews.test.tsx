@@ -185,12 +185,13 @@ describe("the connect panel (C4 and C5)", () => {
     const sandbox = drawForm("salesforce", { variantId: "sandbox-reads" });
     expect(sandbox).toContain("Sandbox, read only");
     expect(sandbox).toContain("/v1/sandbox/platform/sobject-reads");
-    const gh = drawForm("github");
+    const gh = drawForm("intercom");
     expect(gh).toContain('type="password"');
-    expect(gh).toContain("A personal access token of GitHub.");
+    expect(gh).toContain("An access token of Intercom.");
+    expect(gh).toContain("United States");
     // No token yet: the add stays off.
     expect(gh).toMatch(/<button type="submit"[^>]* disabled=""/);
-    expect(drawForm("github", { token: "t0k" })).not.toMatch(/<button type="submit"[^>]* disabled=""/);
+    expect(drawForm("intercom", { token: "t0k" })).not.toMatch(/<button type="submit"[^>]* disabled=""/);
   });
 
   it("asks before it replaces a server of the same name", () => {

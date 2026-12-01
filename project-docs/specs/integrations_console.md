@@ -1554,6 +1554,11 @@ backs does not ship. A vendor that accepts only its own listed clients does not
 ship either, because the connect would always fail. A URL that is made per
 customer does not ship in v1.
 
+**GitHub.** The GitHub MCP address is on `githubcopilot.com`. The AI vendor
+fence (D90, `test_no_direct_ai_vendor_calls_web.py`) refuses that host in a web
+file. So the catalog does not ship GitHub, and the custom server form takes it.
+An entry needs the owner's decision on the fence.
+
 **Zoho.** A generated Zoho MCP URL holds its key in the path. The registry keeps
 a URL in `provider_meta` in clear (§7.2, IN-4), so the catalog does not ship that
 URL. The fixed endpoints of Zoho Projects ship.

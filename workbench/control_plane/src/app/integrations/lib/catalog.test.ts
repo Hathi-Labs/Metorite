@@ -74,9 +74,10 @@ describe("one card for one provider (C2)", () => {
     expect(searchCards(cards, "Linear")[0].label).toBe("Linear");
   });
 
-  it("joins GitHub with its key row, and never draws the generic MCP row", () => {
+  it("keeps the GitHub row with its Keys way, and never draws the generic MCP row", () => {
+    // The GitHub MCP address is not in the catalog: the AI vendor fence (D90) refuses its host.
     const github = card("GitHub");
-    expect(github.mcp?.id).toBe("github");
+    expect(github.mcp).toBeNull();
     expect(github.app?.id).toBe("github");
     expect(cards.some((c) => c.label === "Another system")).toBe(false);
   });
@@ -125,14 +126,14 @@ describe("the state of a card (C7)", () => {
   });
 
   it("drops an old pass after a new add or a failed Test", () => {
-    const github = card("GitHub");
-    const rows = [mcp("github")];
-    const passed = withTest(new Set(), "github", true);
-    expect(cardState(github, rows, passed)).toBe("connected");
-    const failed = withTest(passed, "github", false);
-    expect(cardState(github, rows, failed)).toBe("added");
+    const monday = card("monday.com");
+    const rows = [mcp("monday")];
+    const passed = withTest(new Set(), "monday", true);
+    expect(cardState(monday, rows, passed)).toBe("connected");
+    const failed = withTest(passed, "monday", false);
+    expect(cardState(monday, rows, failed)).toBe("added");
     expect(serverState(rows[0], failed)).toBe("added");
-    expect([...passed]).toEqual(["github"]);
+    expect([...passed]).toEqual(["monday"]);
   });
 
   it("asks for a sign-in only where something says that one is needed", () => {
@@ -141,12 +142,12 @@ describe("the state of a card (C7)", () => {
     expect(serverState(custom)).toBe("added");
     expect(waitsForSignin(mcp("my-server", { can_connect: true, last_error: "needs_signin" }))).toBe(true);
     expect(waitsForSignin(mcp("notion", { can_connect: true }))).toBe(true);
-    expect(waitsForSignin(mcp("github", { can_connect: true }))).toBe(false);
+    expect(waitsForSignin(mcp("monday", { can_connect: true }))).toBe(false);
   });
 
   it("reads a tested key server as Connected in Your servers too", () => {
-    expect(serverState(mcp("github"), new Set(["github"]))).toBe("connected");
-    expect(serverState(mcp("github"))).toBe("added");
+    expect(serverState(mcp("monday"), new Set(["monday"]))).toBe("connected");
+    expect(serverState(mcp("monday"))).toBe("added");
     expect(usesOwnApp("salesforce-sandbox-reads")).toBe(true);
     expect(usesOwnApp("notion")).toBe(false);
   });
@@ -165,14 +166,14 @@ describe("the state of a card (C7)", () => {
     const api = narrowCard(sf, "apis");
     expect(api.mcp).toBeNull();
     expect(api.line).toBe(sf.api!.unlocks);
-    expect(narrowCard(card("GitHub"), "mcp").app).toBeNull();
+    expect(narrowCard(card("Salesforce"), "mcp").app).toBeNull();
   });
 
   it("reads a key server as Connected only after a Test that passed here", () => {
-    const github = card("GitHub");
-    const rows = [mcp("github")];
-    expect(cardState(github, rows)).toBe("added");
-    expect(cardState(github, rows, new Set(["github"]))).toBe("connected");
+    const monday = card("monday.com");
+    const rows = [mcp("monday")];
+    expect(cardState(monday, rows)).toBe("added");
+    expect(cardState(monday, rows, new Set(["monday"]))).toBe("connected");
   });
 
   it("matches the server name of each variant, and no other server", () => {
@@ -266,12 +267,12 @@ describe("the form that a card fills in (C4)", () => {
   });
 
   it("puts the token in the header once, with the prefix once", () => {
-    const github = entry("github");
+    const monday = entry("monday");
     for (const pasted of ["abc123", "  abc123  ", "Bearer abc123", "bearer abc123"]) {
-      const body = mcpBody(cardForm(github, github.variants[0], pasted)) as { headers: Record<string, string> };
+      const body = mcpBody(cardForm(monday, monday.variants[0], pasted)) as { headers: Record<string, string> };
       expect(body.headers.Authorization.toLowerCase(), pasted).toBe("bearer abc123");
     }
-    expect((mcpBody(cardForm(github, github.variants[0], "")) as { headers: object }).headers).toEqual({});
+    expect((mcpBody(cardForm(monday, monday.variants[0], "")) as { headers: object }).headers).toEqual({});
   });
 
   it("sends no token for an OAuth card", () => {
