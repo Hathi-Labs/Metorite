@@ -36,6 +36,9 @@ the phase-4 rehearsal (no superuser, no BYPASSRLS), with two organizations:
     newer ``ai`` draft before an approved row (B1b, B2). It gives None for
     another hash, another connection, another org and the flag off (B3).
     A second profiler run of one shape ends ``same`` with no row (case 11).
+14. (SEM-13e-2) ``read_model_row`` gives one version with its body, or the
+    highest version. It gives None for a missing version, another
+    connection, another org and the flag off (B3).
 
 A hermetic fake agrees with any SQL that it gets, so none of this could be
 proved without the database.
@@ -841,3 +844,44 @@ async def test_13_b3_read_shape_gives_the_highest_row_of_its_hash_and_none_else(
     # The flag off for org A.
     monkeypatch.setattr(get_settings(), "connection_model_orgs", db.org_b, raising=False)
     assert await _call(db, db.org_a, "read_shape", cid, _HASH) is None
+
+
+# ── 14. read_model_row (SEM-13e-2, §10.10) ──────────────────────────────────
+
+
+def _row(row: Any) -> tuple | None:
+    return None if row is None else (row.version, row.state, row.made_by, row.shape_hash)
+
+
+async def test_14_b3_read_model_row_gives_one_version_with_its_body_and_none_else(
+        db, monkeypatch) -> None:
+    """B3 for the read of a body, as the app role. Mutations: drop the
+    connection, the version or the flag check of the read, and its case
+    fails. The ``_BOUND_ORG`` filter and a bad id or version have their
+    source cases in ``test_semantic_shape_only.py``."""
+    from acb_common import get_settings
+
+    cid = _connection(db, db.org_a)
+    other = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _ai_body(), _HASH_B, False)
+    await _call(db, db.org_a, "approve", cid, 2, "admin")
+    # One version, in any state, with its body.
+    first = await _call(db, db.org_a, "read_model_row", cid, 1)
+    assert _row(first) == (1, "draft", "code", _HASH) and first.body == _body()
+    # The highest version, with no version.
+    top = await _call(db, db.org_a, "read_model_row", cid)
+    assert _row(top) == (2, "approved", "ai", _HASH_B) and top.body == _ai_body()
+    # A missing version.
+    assert await _call(db, db.org_a, "read_model_row", cid, 3) is None
+    # Another connection of the same org, by version and with no version.
+    assert await _call(db, db.org_a, "read_model_row", other, 1) is None
+    assert await _call(db, db.org_a, "read_model_row", other) is None
+    # Another org.
+    assert await _call(db, db.org_b, "read_model_row", cid, 1) is None
+    assert await _call(db, db.org_b, "read_model_row", cid) is None
+    # The flag off for org A.
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", db.org_b, raising=False)
+    assert await _call(db, db.org_a, "read_model_row", cid) is None
+    assert await _call(db, db.org_a, "read_model_row", cid, 1) is None
+

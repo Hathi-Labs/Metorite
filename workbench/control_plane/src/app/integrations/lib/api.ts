@@ -170,6 +170,20 @@ export async function getMcpOAuthClient(name: string): Promise<McpOAuthClient | 
   return parseMcpOAuthClient(await res.json().catch(() => null));
 }
 
+/**
+ * INT-UX (§3.10.4): true when the company's own app is off for the org. The
+ * form route answers `not_available` then. Any other answer means on, also
+ * `no_server` for a server that is not added yet.
+ */
+export async function mcpOwnAppOff(name: string): Promise<boolean> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/oauth/client`, {
+    cache: "no-store",
+  });
+  if (res.ok) return false;
+  const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
+  return body.detail === "not_available";
+}
+
 // ── Zoho Books, the first API connection (API-5) ──────────────────────────
 //
 // The gateway route answers 404 for an org that `API_CONNECTIONS_ORGS` does

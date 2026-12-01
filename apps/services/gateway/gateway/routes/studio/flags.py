@@ -56,6 +56,12 @@ the history read, the repair route and the approve route, and the two chat
 tools of the pack ``studio-repair``. With it empty, each route answers 404.
 The flag alone does not offer the tools: the owner pack list must name the pack too.
 
+``OPS_APPS_ORGS`` (WS-OPS OPM-1) has the same grammar and the same default.
+It opens the listings of the Operations apps (``studio_templates.OPS_TEMPLATE_IDS``)
+in the template list and the one-step install. An org off it does not see
+them, and an install of one answers 422 ``unknown_template``.
+:func:`ops_apps_allowed` is its one reader.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -118,6 +124,16 @@ def documents_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_documents_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def ops_apps_allowed(organization_id: str | None) -> bool:
+    """True when ``OPS_APPS_ORGS`` holds the org, or holds ``*`` (WS-OPS
+    OPM-1). Default OFF. The one reader of the setting. The org comes from the
+    session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "ops_apps_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

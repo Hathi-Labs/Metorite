@@ -1641,6 +1641,9 @@ class SyncProblem:
     field: str | None = None
     rule: str | None = None
     message: str = ""
+    #: OPM-1b. True when the store refused at a cap (:class:`BudgetExceeded`).
+    #: The message names the cap. A retry does not help, so a caller says so.
+    budget: bool = False
 
 
 class ObjectsOutOfSync(ObjectStoreError):
@@ -2070,7 +2073,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
             message=exc.message)]) from None
     except ObjectStoreError as exc:
         raise ObjectsOutOfSync([SyncProblem(
-            STORE_REFUSED, done.where, field=done.field, message=str(exc))]) from None
+            STORE_REFUSED, done.where, field=done.field, message=str(exc),
+            budget=isinstance(exc, BudgetExceeded))]) from None
     return SyncResult(
         tuple(done.created), tuple(done.added), tuple(done.heated), tuple(done.ruled),
         tuple(done.accessed), tuple(done.optioned))
