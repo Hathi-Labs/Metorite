@@ -50,6 +50,7 @@ import {
   numberFilterValue,
   optionsOf,
   ownerOptions,
+  pickInOptionOrder,
   picklistDefs,
   searchBoxStart,
   searchBoxSync,
@@ -58,7 +59,6 @@ import {
   searchCommitter,
   setCustom,
   setRange,
-  toggleCustom,
   type CrmOwner,
   type CustomFilter,
 } from "../lib/filterBar";
@@ -567,6 +567,10 @@ function FieldEditor({
             onChange={(e) => onChange(setRange(view, range.to, e.target.value))}
           />
         </label>
+        {/* The gateway reads a day in the CRM zone, not the member's (task 4638). */}
+        <p className="text-xs text-muted-foreground">
+          Days count in the CRM&apos;s time zone.
+        </p>
         <Button size="sm" onClick={onDone}>
           Done
         </Button>
@@ -630,7 +634,11 @@ function FieldEditor({
             .filter((c) => !options.some((o) => o.value === c))
             .map((c) => ({ value: c, label: c })),
         ]}
-        onToggle={(next) => onChange(toggleCustom(view, def.key, next))}
+        onToggle={(next) =>
+          onChange(
+            pickInOptionOrder(view, def.key, next, options.map((o) => o.value)),
+          )
+        }
       />
       <div className="flex items-center justify-between gap-2">
         {chosen.length > 0 ? (
@@ -657,7 +665,9 @@ function FieldEditor({
  * A record that holds any ticked option is found.
  *
  * ⚠️ The values travel joined by commas, so an option with a comma cannot
- * be one of several. Its box is off, and its tip says why.
+ * be one of several. Its box is off, and the row says why in muted text. A
+ * ticked comma value (an old saved view) keeps its box on, so the member can
+ * untick it (task 4638).
  */
 function PickMany({
   label,
@@ -678,21 +688,31 @@ function PickMany({
     >
       {options.map((option) => {
         const comma = option.value.includes(",");
+        const ticked = chosen.includes(option.value);
+        const off = comma && !ticked;
         return (
           <label
             key={option.value}
-            className={`flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground ${
-              comma ? "opacity-60" : "cursor-pointer hover:bg-muted"
+            className={`flex items-start gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground ${
+              off ? "" : "cursor-pointer hover:bg-muted"
             }`}
-            title={comma ? "A value with a comma cannot be a filter." : undefined}
           >
             <Checkbox
               size="sm"
-              checked={chosen.includes(option.value)}
-              disabled={comma}
+              checked={ticked}
+              disabled={comma && !ticked}
               onChange={() => onToggle(option.value)}
             />
-            <span className="truncate">{option.label}</span>
+            <span className="flex min-w-0 flex-col">
+              <span className={`truncate ${off ? "text-muted-foreground" : ""}`}>
+                {option.label}
+              </span>
+              {comma ? (
+                <span className="text-muted-foreground">
+                  A value with a comma cannot be a filter.
+                </span>
+              ) : null}
+            </span>
           </label>
         );
       })}

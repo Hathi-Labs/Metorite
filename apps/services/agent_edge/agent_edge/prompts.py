@@ -541,7 +541,14 @@ DISPATCH_RULE = (
     " own role on your claim: builder, verifier, reviewer or merger. When you"
     " hand a task to another agent, you are an orchestrator. Send role"
     " orchestrator on your claim. Hold an open run on a coordination task of"
-    " your own, so that you show on the map. Put that run id in each"
+    " your own, so that you show on the map. Before the hand-off, call"
+    " dispatch_task for each task that you give out, with the agent_label of"
+    " the lane when you know it. So the link exists when a lane forgets"
+    " dispatched_by. The claim of the lane takes the link from that record"
+    " when the label matches, or when the record has no label and the lane"
+    " sends no dispatched_by. The tool works only where the organization"
+    " turned on dispatch records. Where it is off, the tool is not listed,"
+    " and the lane still needs dispatched_by. Put that run id in each"
     " hand-off. Before a quiet stretch, post a waiting line with on agent."
     " Park, do not end: do not finish your run while a lane runs.")
 

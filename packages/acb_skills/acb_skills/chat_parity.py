@@ -1161,9 +1161,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "secret",
         "Gives a box a new token and shows it once. A secret never goes through the chat.",
     ),
+    "GET /api/integrations/api/salesforce": (
+        "oauth",
+        "API-11. Reads whether the org's Salesforce connection is set up, for the admin's form.",
+    ),
     "GET /api/integrations/api/zoho_books": (
         "oauth",
         "API-5. Reads the state of the Zoho Books consent and the choices of the admin's own pending pick.",
+    ),
+    "POST /api/integrations/api/salesforce/connect": (
+        "secret",
+        "API-11. The admin gives the app's key and secret. A secret never goes through the chat.",
     ),
     "POST /api/integrations/api/zoho_books/cancel": (
         "oauth",

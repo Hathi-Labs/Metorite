@@ -439,7 +439,8 @@ def _registry_writers() -> dict[str, set[str]]:
 
     return {
         "apps/services/gateway/gateway/connections/github.py": {gh.PROVIDER},
-        "apps/services/gateway/gateway/routes/integrations_api_connect.py": {api_connect.PROVIDER},
+        "apps/services/gateway/gateway/routes/integrations_api_connect.py": {
+            api_connect.PROVIDER, api_connect.SALESFORCE_PROVIDER},
         "apps/services/gateway/gateway/connections/mcp.py": {mcp_registry.PREFIX},
         "apps/services/gateway/gateway/routes/crm/connection.py": {crm.PROVIDER},
         "apps/services/gateway/gateway/routes/knowledge/sources.py": {drive.GOOGLE_DRIVE},
