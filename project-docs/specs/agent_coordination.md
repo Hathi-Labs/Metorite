@@ -298,6 +298,8 @@ The delegate (SW-29a) stores this reference. It names the member and the stamp, 
 
 **Amendment, 2026-11-26 (owner directive "land before build", `engineering_practice.md` §7b.2, task 4041).** One module may read `agent_label` for a decision: `gateway/routes/projects/claim_gate.py`. It may refuse an agent's own new claim while that label holds an old open PR. It never opens, grants or shows anything. A lane that changes its label escapes it, so it guides agents that cooperate, and it is not a security control. The label still reaches no authorization check. Fence: `tests/unit/test_agent_label_fence.py` names this one module as the allowed decision reader.
 
+**Amendment, 2026-12-01 (LIMIT-1b, task 4703, §3.12.20).** One more read names the label after a `WHERE`: the one SQL match of a paused run in `gateway/routes/projects/limit_pause.py`. It fills the display field `paused_limit`. It picks the task of a limit bell. It skips the `agent_quiet` nudge of a paused run. It grants nothing, opens nothing and shows no row that the viewer could not see. A lane that changes its label only loses the mark. Fence: `tests/unit/test_agent_label_fence.py` names this one statement, word for word.
+
 ### 3.8 Metorite and Linear, side by side
 
 The source is the Linear research of 2026-10-30, the comment on epic 321. Appendix B holds the full table.
@@ -1537,9 +1539,11 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 2. **Two kinds.** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
 3. **No secret leaves the machine.** The state holds the kind, the times, the lane names and a masked account such as `a***@example.com`. It holds no raw address, no token and no error text.
 4. **A paused run is derived.** A read computes it from the machine record. The owner brief asks for the stranded reason `usage_limit` or `credits_out`, and the wire field `paused_limit` carries that reason. It is never a row in `pm_agent_run_strands`, which keeps its one writer and its two reasons. So a recovery clears it at the next report.
-5. **The match** is rule 4 of §3.12.19. The organization and the member are the same. `agent_host` equals `host_label` after a trim and a case fold. The `agent_label` equals one of the lanes of the limit after the same trim and fold. A lane sends its lane name as `agent_label`, because its start prompt says so. A run with another label is not marked. Only open runs (`in_progress`, `awaiting`) match.
-6. **A stale state pauses no run.** The match reads a limit only when `limits_at` is at most 30 minutes old. An absent `limits` field means unknown. It changes nothing and it sends no bell.
-7. **Display only.** No gate, holder rule, lease, visibility helper or session key reads the paused state. A viewer who sees a run of a member learns that the member's machine hit a limit.
+5. **The match** is rule 4 of §3.12.19. The organization and the member are the same. `agent_host` equals `host_label` after a trim and a case fold. The `agent_label` equals one of the lanes of the limit after the same trim and fold. Only open runs (`in_progress`, `awaiting`) match.
+   - One SQL helper holds the server match: `limit_pause.limit_match_sql`. The runs wire, the map, the sweep and the bell all use it. The TS match of MCAP rule 4 stays the host-chip match, and it never reads lanes. A shared list of label pairs in both tests holds the same trim and fold.
+   - The two names come from one place. A session notice sends `METORITE_HOST` of `~/.config/metorite/machine.env` as `host`. The reporter uses the same value when `MACHINE_LABEL` is absent. `scripts/home_server/lanes/lane-rules.md` tells a lane to send that `host` and its lane name as `agent_label`.
+6. **A stale state shows nothing.** The paused match and the machine read show a limit only when `limits_at` is at most 30 minutes old. An absent `limits` field means unknown. It changes nothing and it sends no bell.
+7. **Display only.** No gate, holder rule, lease, visibility helper or session key reads the paused state. The one exception is the sweep skip of rule 8. A viewer who sees a run of a member learns that the member's machine hit a limit.
 8. **One bell, never two.** The sweep of SW-10a skips a run that reads paused, so it sends no `agent_quiet` bell for that run.
 9. **Dark.** `AGENT_LIMIT_ALERTS_ORGS` (default empty) gates the limit state, the paused field, the sweep skip and the notification. `AGENT_BOX_HEALTH_ORGS` still gates the whole route. The flag goes in `flag_registry.py` with the flag fences.
 
@@ -1556,24 +1560,29 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 **LIMIT-1b: report (task 4703, a write path and tenancy). Starts on MCAP-1 and merges after it.**
 
-- `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them.
+- `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The limit flag does not mask `quota_state`, because it is a true MCAP value. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them. The host label is `MACHINE_LABEL`, else `METORITE_HOST` of `machine.env`, else the MCAP-1 fallback.
 - The edge schema of `report_box_health` and `BoxHealthIn` take `limits`, with these bounds. Any other key or value gets 422.
   - At most 2 items, each with a distinct kind.
   - At most 32 lanes of at most 40 characters. Each lane follows the character rule of `host_label`.
   - `since` and `resets_at` are times, and `resets_at` can be null.
   - `account_masked` is one character, then `***@`, then a domain, or null.
-- One expand-only migration (R6) adds three nullable columns to `agent_box_health`: `limits` (JSONB), `limits_at` (timestamptz) and `limits_notified` (JSONB, the kinds that sent a bell). The builder takes the number at build time (R1).
+- One expand-only migration (R6) adds three nullable columns to `agent_box_health`. The builder takes the number at build time (R1).
+  - `limits` (JSONB).
+  - `limits_at` (timestamptz).
+  - `limits_notified` (JSONB): a map from each kind that sent a bell to its `since`.
 - A report with `limits` stores it and sets `limits_at`. A report without it keeps all three. While the flag does not hold the org, each write sets the three columns to NULL.
+- The slice changes `scripts/home_server/lanes/lane-rules.md`, so a lane sends the notice `host` and its lane name as `agent_label`.
+- The slice changes `tests/unit/test_agent_label_fence.py` so that it accepts the one match statement.
 - The runs wire, the map session node and `GET /agent-machines` carry the state. A run reads `paused_limit` (`usage_limit`, `credits_out` or null). A machine reads `limits`. With the flag off, each field is absent or null. The MCP read `list_agent_machines` returns `limits` too.
 - **The write order.** The write inserts the row with `ON CONFLICT DO NOTHING`, locks it with `SELECT ... FOR UPDATE`, compares, and then updates. So two first reports cannot both send a bell. The write and the bell are one transaction.
-- **One bell for each incident.** An open kind that is not in `limits_notified` is due. The recipients are the active owners and admins of the organization and the member of the box. The actor is `agent:box-health`, so no recipient drops out as the actor. The bell uses `notifications.notify` and the kind `nudge`. The text names the machine and the masked account.
-- **The task of the bell.** The matched open runs go newest first. Each recipient gets the bell on the first of these tasks that the recipient can see. A recipient who can see none gets no bell, and the log holds the count. The kind goes into `limits_notified` only when at least one recipient got it. So a later report sends a bell that found no run.
+- **One bell for each incident.** An incident is a kind with its `since`. An open kind is due when `limits_notified` does not hold the same `since` for it. The recipients are the member of the box and the admins from `gateway.provider_alerts.recipients(org)`. That helper opens its own sessions, so the route calls it before the write that locks the row. The route calls it only when the report or the stored row holds a limit. The actor is `agent:box-health`, so no recipient drops out as the actor. The bell uses `notifications.notify` and the kind `nudge`. The text names the machine and the masked account.
+- **The task of the bell.** The matched open runs go newest first. Each recipient gets the bell on the first of these tasks that the recipient can see. A recipient who can see none gets no bell, and the log holds the count. The kind and its `since` go into `limits_notified` only when at least one recipient got it. So a later report sends a bell that found no run.
 - **The recovery.** A kind in `limits_notified` that a new `limits` list lacks sends one "back" bell to the same recipients, and leaves `limits_notified`. Its task comes from the newest run of the old lanes, open or ended in the last 24 hours.
 
 **LIMIT-1c: show (task 4704, UI).**
 
-- The Machines panel row and the machine node of the map show a red badge. It reads "Claude limit reached, resets 09:30" or "API credits out". It names the masked account. With no reset time it reads "Claude limit reached".
-- A paused run card shows "Paused: limit". Each colour comes from `statusAccent.ts`.
+- The Machines panel row (`MachinesPanel.tsx`) and the machine node of the map (`AgentMapView.tsx`) show a red badge. It reads "Claude limit reached, resets 09:30" or "API credits out". It names the masked account. With no reset time it reads "Claude limit reached". The reset time shows in the local time of the viewer.
+- A paused run shows "Paused: limit" on its session card (`AgentSessionCard.tsx`) and on its map node. Each colour comes from `statusAccent.ts`.
 - With no field from the server, the surface shows no badge and no chip.
 
 **Done when.** On a local stack on aroh-dev-1, a test lane with a fixture usage error shows the badge and the "Paused: limit" run within 10 minutes. The owner gets exactly one notification. A recovery clears the badge and the chip, and sends one "back".
@@ -1585,7 +1594,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 | LIMIT-1a | 4702 | STANDARD | AGENT-SAFE | M4 | LIMIT-D | none | The state file shows both kinds, keeps `since`, clears on a good reply, and never holds a raw address | `tests/unit/test_lane_keeper.py` |
 | LIMIT-1b | 4703 | HIGH | AGENT-SAFE, dark | M4 | LIMIT-D | LIMIT-1a, MCAP-1 | The bounds refuse bad input. The paused field is right for two organizations and two members. One bell for each incident, also on the owner's own box and under two concurrent first reports | `tests/unit/test_agent_limit_alerts_r8.py` (new, R8), `test_agent_box_health_r8.py`, `test_machine_health_report.py`, `test_agent_run_sweep_r8.py` |
 | LIMIT-1c | 4704 | STANDARD UI | AGENT-SAFE, dark | M4 | LIMIT-D | LIMIT-1b wire | The badge and the chip show the words above, and nothing shows with no field | `MachinesPanel.test.ts`, `AgentMapNodes.test.ts`, captures at 1440 light and dark and on a phone |
-| LIMIT-D | with MCAP-5 | LOW | OWNER-GATE | M4 | itself | 1a, 1b, 1c, MCAP-5 | The owner sees the badge on production | The evidence in a task comment |
+| LIMIT-D | 4712, with MCAP-5 | LOW | OWNER-GATE | M4 | itself | 1a, 1b, 1c, MCAP-5 | The owner sees the badge on production | The evidence in a task comment |
 
 **Verify commands.**
 
