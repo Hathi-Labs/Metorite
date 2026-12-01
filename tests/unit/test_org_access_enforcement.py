@@ -213,6 +213,10 @@ GATED_ROUTERS: dict[str, set[str]] = {
     # route also needs `integrations:manage`. No exemption: the callback runs
     # behind the member session through the CRM BFF callback.
     "gateway.routes.integrations_api_connect": set(),
+    # MIR-1b — the three routes of the Salesforce mirror. Gated on
+    # `feature:integrations` after the two flag 404s, and each route also
+    # needs `integrations:manage`. No exemption.
+    "gateway.routes.integrations_salesforce_mirror": set(),
     "gateway.routes.workflows": {
         "/workflows/hooks/{hook_token}",
     },

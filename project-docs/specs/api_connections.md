@@ -1413,6 +1413,7 @@ The R8 files must show no skip.
 | The books connectors | Task 3749 (D-SEM-8) | The Zoho Books template |
 | The Zoho hosts and client | `crm_sources/zoho/auth.py` (`ZOHO_DATA_CENTRES`) | The one list of Zoho hosts |
 | The call limiter | `connections/mcp_tools.py` `_spend` (Studio live read) | The limits, with counters of its own |
+| The mirror read tools | `crm_connectors.md` §7.4 | The attach rules of §2.4 and `granted` |
 
 ## 7. Prior art
 
