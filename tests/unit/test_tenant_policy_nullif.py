@@ -1,7 +1,7 @@
 """AROH-1e (task 4420): every NEW tenant policy reads an empty setting as no tenant.
 
 The live policies read ``app.tenant_id`` as
-``NULLIF(current_setting('app.tenant_id', true), '')::uuid``. Migration 576
+``NULLIF(current_setting('app.tenant_id', true), '')::uuid``. Migration 584
 moved the old ones. These fences keep a new one from bringing the old form
 back:
 
@@ -9,9 +9,9 @@ back:
   NULL. ``''::uuid`` raises 22P02, so an old-form policy breaks an unbound read
   on a reused connection, and the whole R8 template build on Cloud SQL, where
   FORCE RLS binds the owner.
-* A file with a LOWER number than 576 that merges after it still runs after
-  576 on production (the runner's ledger applies each new file once). So the
-  fence is not "files above 576". It is "every file that is not on the frozen
+* A file with a LOWER number than 584 that merges after it still runs after
+  584 on production (the runner's ledger applies each new file once). So the
+  fence is not "files above 584". It is "every file that is not on the frozen
   list below".
 
 Hermetic: it reads files only. The R8 half is
@@ -33,7 +33,8 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 _LADDER = _ROOT / "infra" / "postgres"
 _GENERATED = _LADDER / "generated"
-_MIGRATION_576 = _LADDER / "576_tenant_policy_nullif.sql"
+#: Found by name: the number changes when a merge renumbers it (R1).
+_NULLIF_MIGRATION = next(_LADDER.glob("[0-9]*_tenant_policy_nullif.sql"))
 
 _COMMENT = re.compile(r"--[^\n]*")
 #: One policy statement: from CREATE/ALTER POLICY to the next semicolon. Inside
@@ -50,12 +51,12 @@ _ANY_READ = re.compile(r"current_setting\(\s*'+app\.tenant_id", re.I)
 _NAME = re.compile(
     r"\bCREATE\s+POLICY\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?(\w+)\"?\s+ON\s+"
     r"(?:public\.)?\"?(\w+)", re.I)
-_LISTED = re.compile(r"acb_576_policy_nullif\('(\w+)', '(\w+)'\)")
+_LISTED = re.compile(r"acb_tenant_policy_nullif\('(\w+)', '(\w+)'\)")
 
-#: The files that held an old-form policy when 576 merged (2026-12-01). They
+#: The files that held an old-form policy when 584 merged (2026-12-01). They
 #: are history: the runner runs them again only when their checksum changes,
-#: and each one guards its policy, so a rerun keeps 576's form (the diff
-#: review re-ran all of them after 576). 576 moves what they made. Many tests
+#: and each one guards its policy, so a rerun keeps 584's form (the diff
+#: review re-ran all of them after 584). 584 moves what they made. Many tests
 #: pin their text, so they stay as they are. NEVER add a file here: write the
 #: new policy in the NULLIF form.
 _FROZEN_OLD_FORM = frozenset({
@@ -203,14 +204,14 @@ def test_the_generator_writes_the_nullif_form() -> None:
     assert not _old_form_statements(out)
 
 
-def test_576_lists_every_literal_old_form_policy() -> None:
-    """A policy that 576 does not name keeps the old form on production.
+def test_the_nullif_migration_lists_every_literal_old_form_policy() -> None:
+    """A policy that 584 does not name keeps the old form on production.
 
     The policies that ``EXECUTE format(...)`` makes have no literal name. The
-    list of 576 came from a full build, so it holds them, and its last block
+    list of 584 came from a full build, so it holds them, and its last block
     WARNs about any that it missed.
     """
-    listed = {(t, p) for t, p in _LISTED.findall(_MIGRATION_576.read_text(encoding="utf-8"))}
+    listed = {(t, p) for t, p in _LISTED.findall(_NULLIF_MIGRATION.read_text(encoding="utf-8"))}
     missing = set()
     for name in sorted(_FROZEN_OLD_FORM):
         for stmt in _old_form_statements((_LADDER / name).read_text(encoding="utf-8")):
@@ -220,19 +221,19 @@ def test_576_lists_every_literal_old_form_policy() -> None:
     assert not missing, sorted(missing)
 
 
-def test_576_lists_every_generated_policy() -> None:
+def test_the_nullif_migration_lists_every_generated_policy() -> None:
     sql = (_GENERATED / "04_policies.sql").read_text(encoding="utf-8")
     made = {(t, p) for p, t in _NAME.findall(sql)}
-    listed = set(_LISTED.findall(_MIGRATION_576.read_text(encoding="utf-8")))
+    listed = set(_LISTED.findall(_NULLIF_MIGRATION.read_text(encoding="utf-8")))
     assert made and made <= listed, sorted(made - listed)
 
 
-def test_576_takes_one_table_lock_at_a_time() -> None:
+def test_the_nullif_migration_takes_one_table_lock_at_a_time() -> None:
     """Each policy is one top-level SELECT, so psql commits each alone (491)."""
-    sql = _MIGRATION_576.read_text(encoding="utf-8")
+    sql = _NULLIF_MIGRATION.read_text(encoding="utf-8")
     body = _COMMENT.sub("", sql)
     assert not re.search(r"^\s*BEGIN\s*;", body, re.M | re.I)
-    assert "pg_temp.acb_576_policy_nullif" in body
+    assert "pg_temp.acb_tenant_policy_nullif" in body
     assert len(_LISTED.findall(body)) == len(set(_LISTED.findall(body))) == 271
     assert "CREATE OR REPLACE FUNCTION pg_temp." in body
-    assert "public.acb_576" not in body
+    assert "public.acb_tenant_policy_nullif" not in body

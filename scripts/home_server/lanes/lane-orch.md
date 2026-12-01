@@ -29,6 +29,7 @@ event. The fields have tabs between them:
 |---|---|---|
 | `back`, `hold`, `red` | The pull request | A new `BACK`, `HOLD` or `RED` line is in `~/lanes/merge-queue.log`, or a new `BACK` or `RED` line is in `~/lanes/merge-bot.log`. |
 | `idle` | The lane | The lane is idle for more than 30 minutes, or active for more than 60. |
+| `dead` | The lane | The lane is `dead` in `~/lanes/state.tsv`. The detail names the tasks, the PRs and the cause. LANE-LIFE-4 (task 4632). |
 | `merger-silent` | `lane-merge` | Lane-merge wrote no NOTE line and no transcript record for 90 minutes. |
 | `answered` | The lane | A person answered a question of that lane, or queued work on its run. The detail is `run <run id> task <task id>`. The answer watcher writes it (task 4062). |
 
@@ -49,7 +50,8 @@ your cursor. Only events wake you.
      has the task URL. Find the lane that owns the task. Wake that lane, or
      send it a message (`docs/home_box.md` §3.5). Then write one NOTE line
      with the event and your act.
-   - **`idle`.** Read the last turn of the lane. When it has work, resume it
+   - **`idle`.** Do not resume a lane that state.tsv marks dead. The keeper
+     recovers it. Read the last turn of the lane. When it has work, resume it
      (§3.5). When it rests on purpose, add its name and the reason to
      `~/lanes/orch_resting.txt`. Then the watch leaves it alone.
    - **`answered`.** Resume the lane of the subject (§3.5) with this message:
@@ -61,6 +63,26 @@ your cursor. Only events wake you.
      still waits 2 hours later, the watcher writes the event again. It
      writes it 3 times at most.
      Then write one NOTE line with the run id and your act.
+   - **`dead`.** The keeper recovers a dead lane by itself
+     (`docs/home_box.md` §3.11.7). It releases each held run with a
+     handoff. It comments each open PR on its task. It adds one `*` queue
+     row for each released task. Then it writes one NOTE line. You re-queue
+     only what the keeper did not:
+     1. Find the NOTE of the keeper for the lane in `~/lanes/merge-queue.log`.
+        No NOTE yet means the recovery waits. Do nothing. The watch writes a
+        second `dead` event after the NOTE, with `recovery done`,
+        `recovery unfinished` or `recovery refused` in the detail.
+     2. When the NOTE says the gated stop refused, do nothing. A person
+        decides. Its runs stay held, so no other lane gets a 409.
+     3. Find each task in the NOTE with no queue row. Check that the run
+        of that task is released: the NOTE names it under `Released runs`.
+        Only then add the task back with
+        `bash scripts/home_server/queue.sh add --task <n> --tier <tier> --model <model> --brief -`.
+        Take the tier and the model from the task. Never add a row for a run
+        that is still held.
+     4. The keeper adds each row with the tier `HIGH`. When the task is
+        `LOW` or `STANDARD`, leave the row. Say so in your NOTE line.
+     Then write one NOTE line with the lane and your act.
    - **`merger-silent`.** Check lane-merge: its session, its last turn, and
      `~/lanes/merge-bot.log`. Wake it when it stopped. Then write one NOTE
      line with what you found.

@@ -220,6 +220,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "intake_queue": [{"project_id": UUID}],
     # WS-SF SF-2: the tasks most like a report, by text and by a capture.
     "find_similar_tasks": [{"text": "Pump leaks at plant 7"}, {"task_id": UUID}],
+    # WS-SF SF-5b: the stored verdicts, of the queue and of one item.
+    "triage_verdict": [{}, {"project_id": UUID}, {"task_id": UUID}],
     "notifications": [{}],
     # S7a — team intelligence
     "team_capacity": [{"project_id": UUID, "horizon_days": 21}, {}],

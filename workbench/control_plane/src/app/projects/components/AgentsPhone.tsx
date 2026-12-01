@@ -375,9 +375,9 @@ export function AgentsPhone(props: AgentsPhoneProps) {
                     <Icon name="Bot" size={16} aria-hidden />
                   </span>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm font-semibold text-foreground" title={g.orch ? undefined : STARTED_DIRECTLY_TIP}>
-                      {groupName(g)}
-                    </span>
+                    <span className="truncate text-sm font-semibold text-foreground">{groupName(g)}</span>
+                    {/* AMR-5c: a phone has no hover, so the tip of the group reads as a line. */}
+                    {g.orch ? null : <span className="text-[11px] text-muted-foreground">{STARTED_DIRECTLY_TIP}</span>}
                     <TileCounts counts={c} />
                   </span>
                 </>

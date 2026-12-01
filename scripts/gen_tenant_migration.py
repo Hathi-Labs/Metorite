@@ -126,6 +126,20 @@ EXEMPT: dict[str, str] = {
     # anything else. It holds a SHA-256 of each token, never the token. The
     # file revokes every privilege from PUBLIC and the Supabase roles.
     "sandbox_capabilities":    "looked up by token hash before the tenant is known; returns organization_id so the door can bind it",
+    # WS-LNK LNK-2 (integrations_console.md §3.8.4, rule h, migration 582).
+    # A program on a customer's machine starts and polls a pairing before any
+    # tenant exists for it, and the start names no org. Before the approval a
+    # row holds two hashes and display fields, and no tenant data. The
+    # approval adds the org id and the connection id only. A miss row names
+    # the org of the admin who typed a wrong code, and nothing else. The file
+    # revokes every privilege from PUBLIC and the Supabase roles.
+    "connector_pairing":       "a pairing is started and polled before any tenant exists; it holds hashes and display fields until an admin's session adds the org",
+    # WS-LNK LNK-2 (migration 582). The door finds a link credential by its
+    # hash before it knows the tenant, as for agent_token. The row carries
+    # organization_id with a foreign key, and the lookup returns it, so the
+    # caller binds that tenant before it reads anything else. It holds a
+    # SHA-256 of each credential, never the credential.
+    "connector_link_credential": "looked up by credential hash before the tenant is known; returns organization_id so the door can bind it",
     # ── Catalogs: identical for every tenant, no customer data ─────────────
     "feature_catalog":         "a catalog of product surfaces, not tenant data",
     "schema_migrations":       "migration bookkeeping",
@@ -391,7 +405,7 @@ def gen_constraints(tables: list[str]) -> str:
 #: an UNSET setting read NULL. ``NULLIF(..., '')`` makes an EMPTY one read NULL
 #: too: a connection that bound a tenant once reads ``''`` after its commit, for
 #: the rest of its life, and ``''::uuid`` raises 22P02. Either way the policy
-#: matches no row. Migration 576 moves the live policies to this form, and
+#: matches no row. Migration 584 moves the live policies to this form, and
 #: ``tests/unit/test_tenant_policy_nullif.py`` holds every new policy to it.
 TENANT_PREDICATE_RHS = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
 
