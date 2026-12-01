@@ -16,9 +16,9 @@ report count, of the reports that the reader can open (§3.4).
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
 
-SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
-half of SF-10 (task 4318) is BUILT (§5.3). Apart from the slices below,
-nothing else in §3 to §8 is built.
+SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
+first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
+(§5.3). Apart from the slices below, nothing else in §3 to §8 is built.
 
 **SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
 `kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
@@ -1740,8 +1740,12 @@ adds no second team rule.
 ### 6.2 The capacity advisor (SF-12, task 4321)
 
 **Built 2026-11-29: `packages/acb_common/acb_common/capacity_advice.py`.**
-No route, tool or screen calls it yet. SF-14 and the map slices add the
-callers.
+The map read of AMR-18 is the first caller. SF-14 and the other map slices
+add more callers.
+
+**Callers: AMR-18 is the first** (task 4301, `agent_coordination.md` §5.12).
+The map read passes the person waits of an admin only, so only rule 3 can
+fire there.
 
 `advise_capacity(scope)` is one pure function with no model call. It returns at
 most ONE suggestion, with its reason and its numbers. The first rule that
@@ -2084,7 +2088,7 @@ the gaps as "not found", not "does not exist".
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
 | SF-10c | F3 | A review record from a person | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
-| SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
+| SF-12 | F4 | The capacity advisor (BUILT, pure module; AMR-18 is its first caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
 | SF-14 | F4 | "Set up my factory" in chat and over the MCP | STANDARD | 4323 |
 | SF-15 | F5 | The report page | HIGH | 4325 |
