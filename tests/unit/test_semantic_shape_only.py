@@ -643,7 +643,7 @@ def test_no_write_function_takes_an_org_or_a_version_to_insert() -> None:
     of a new draft."""
     import inspect
 
-    for fn in (sm.save_draft, sm.accept_part, sm.approve, sm.read_approved):
+    for fn in (sm.save_draft, sm.accept_part, sm.approve, sm.read_approved, sm.read_shape):
         params = set(inspect.signature(fn).parameters)
         assert not params & {"org", "organization_id", "org_id", "tenant"}, fn.__name__
     assert "version" not in inspect.signature(sm.save_draft).parameters
@@ -705,8 +705,67 @@ async def test_with_the_flag_off_a_write_refuses_off_and_sends_no_table_sql(
                             "ab" * 16, False)
     assert str(err.value) == "off"
     assert await sm.read_approved(db, "22222222-2222-2222-2222-222222222222") is None
+    assert await sm.read_shape(db, "22222222-2222-2222-2222-222222222222", "ab" * 32) is None
     assert not any("connection_semantic_models" in s or "integration_connections" in s
                    for s in db.sql)
+
+
+async def test_read_shape_with_a_bad_id_or_hash_sends_no_table_sql(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    db = _Fake("11111111-1111-1111-1111-111111111111")
+    assert await sm.read_shape(db, "not-a-uuid", "ab" * 32) is None
+    for bad in ("not a hash", "AB" * 32, None, 7):
+        assert await sm.read_shape(db, "22222222-2222-2222-2222-222222222222", bad) is None
+    assert not any("connection_semantic_models" in s for s in db.sql)
+
+
+# ── SEM-13e-1: the reads (§10.10, B3 and B4) ───────────────────────────────
+
+#: The reads of the table, and the one module that may call each. SEM-13e-2
+#: adds ``read_row``. SEM-16 edits this map if it needs a read.
+_READ_CALLERS = {"read_shape": {"connections/profiler.py"}}
+
+
+def test_only_the_profiler_calls_read_shape() -> None:
+    """B4 (D-SEM-11): no read of a draft reaches the chat. Mutation: call
+    ``read_shape`` from another module under ``apps/`` or ``packages/``,
+    and this fails."""
+    for name, allowed in _READ_CALLERS.items():
+        word = re.compile(rf"\b{name}\b")
+        hits: set[str] = set()
+        for top in (_ROOT / "apps", _ROOT / "packages"):
+            for path in top.rglob("*.py"):
+                if path == _WRITER:
+                    continue
+                if word.search(path.read_text(encoding="utf-8")):
+                    hits.add(path.relative_to(_GATEWAY).as_posix()
+                             if path.is_relative_to(_GATEWAY) else str(path))
+        assert hits == allowed, (name, hits)
+
+
+def test_each_read_statement_names_the_bound_org() -> None:
+    """B3. FORCE RLS keeps a read to the bound org, so the R8 case of
+    another org stays green with no ``_BOUND_ORG`` filter. This case fences
+    the filter. Mutation: drop it from ``_SHAPE_SQL`` or ``_READ_SQL``, and
+    this fails."""
+    reads = {"_READ_SQL": sm._READ_SQL, "_SHAPE_SQL": sm._SHAPE_SQL}
+    for name, sql in reads.items():
+        assert f"WHERE organization_id = {sm._BOUND_ORG}" in sql, name
+        assert "connection_id = CAST(:cid AS uuid)" in sql, name
+    # Each statement of the module that names the table names the bound org.
+    for name in dir(sm):
+        sql = getattr(sm, name)
+        if name.endswith("_SQL") and isinstance(sql, str) and sm.TABLE in sql:
+            assert f"organization_id = {sm._BOUND_ORG}" in sql, name
+
+
+def test_read_shape_reads_no_body_and_any_state() -> None:
+    """§10.10: ``read_shape`` gives the version, the state and ``made_by``,
+    never a body, of the highest version of the hash in any state."""
+    sql = sm._SHAPE_SQL
+    assert "body" not in sql and "state =" not in sql
+    assert "shape_hash = :hash" in sql and "ORDER BY version DESC LIMIT 1" in sql
+    assert set(sm.ShapeRow.__dataclass_fields__) == {"version", "state", "made_by"}
 
 
 async def test_a_body_that_is_not_shape_only_is_refused_before_any_table_sql(
@@ -747,7 +806,15 @@ def test_the_migration_holds_the_shape_of_section_10_4() -> None:
     assert "UNIQUE (organization_id, connection_id, version)" in sql
     for name in ("approval_pair", "draft_unapproved", "approved_set"):
         assert f"connection_semantic_models_{name} CHECK" in sql
-    assert "FORCE  ROW LEVEL SECURITY" in sql and "WITH CHECK" in sql
+    # Comment lines are out, so a comment cannot satisfy the next asserts.
+    code = re.sub(r"(?m)^\s*--.*$", "", sql)
+    assert "FORCE  ROW LEVEL SECURITY" in code
+    # The one fence of the policy. The R8 template replays generated/04, so
+    # a policy dropped from this file turns no R8 case red. Mutation: delete
+    # the CREATE POLICY statement, or one of its two clauses.
+    own = r"\(organization_id = current_setting\(''app\.tenant_id'', true\)::uuid\)"
+    assert re.search(r"EXECUTE format\(\s*'CREATE POLICY %I ON %I '\s*"
+                     rf"'USING\s+{own} '\s*'WITH CHECK {own}',", code)
     assert "DROP TABLE" not in sql.upper().replace("DROP POLICY", "")
 
 
