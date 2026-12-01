@@ -128,13 +128,19 @@ def _dotted(node: ast.expr) -> list[str]:
 
 
 def _walk_now(node: ast.AST):
-    """``ast.walk``, but it does not go into a ``lambda``: its body runs at
-    call time, so a clock read there is no instant fixed at import."""
+    """``ast.walk``, but it does not go into the body of a ``lambda``: the
+    body runs at call time, so a clock read there is no instant fixed at
+    import. The default values of its arguments run at import, so they are
+    read."""
     todo = [node]
     while todo:
         sub = todo.pop()
         yield sub
-        todo.extend(c for c in ast.iter_child_nodes(sub) if not isinstance(c, ast.Lambda))
+        if isinstance(sub, ast.Lambda):
+            todo.extend(sub.args.defaults)
+            todo.extend(d for d in sub.args.kw_defaults if d is not None)
+        else:
+            todo.extend(ast.iter_child_nodes(sub))
 
 
 def _calls(node: ast.AST, names: frozenset[str], roots: frozenset[str] | None,
@@ -269,6 +275,7 @@ def test_the_rules_find_the_shapes_they_name() -> None:
         "    LATER = datetime.now(UTC)\n"
         "ROWS = (lambda: {'at': datetime.now(UTC)},)\n"
         "MIXED = (datetime.now(UTC), lambda: date.today())\n"
+        "DEFAULT = (lambda t=datetime.now(UTC): t)()\n"
         "def test_x():\n"
         "    started = time.monotonic()\n"
         "    took = time.monotonic() - started\n"
@@ -280,5 +287,5 @@ def test_the_rules_find_the_shapes_they_name() -> None:
     path = _UNIT / "test_shape.py"
     assert _module_instants(path, bad) == {
         "test_shape.py::NOW", "test_shape.py::TODAY", "test_shape.py::LATER",
-        "test_shape.py::MIXED"}
+        "test_shape.py::MIXED", "test_shape.py::DEFAULT"}
     assert _budgets(path, bad) == {"test_shape.py::test_x::took"}
