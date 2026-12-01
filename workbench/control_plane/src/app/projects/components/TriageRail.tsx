@@ -355,7 +355,7 @@ export function TriageRail({
             const from = describeSource(item.intake);
             const acting = busy === item.id;
             return (
-              <li key={item.id} className="px-3 py-2">
+              <li key={item.id} className="px-3 py-2 max-sm:px-2">
                 {/* TRG-1: on a phone the acts wrap below the title. A group that cannot
                     wrap leaves the title no width. */}
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -378,7 +378,8 @@ export function TriageRail({
                       snoozed
                     </Badge>
                   ) : null}
-                  <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
+                  {/* No gap on a phone, so the four acts stay on one line at 390 px. */}
+                  <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1 max-sm:gap-0">
                     <Button
                       variant="ghost"
                       size="sm"
