@@ -748,9 +748,8 @@ async def _custom_key_services() -> dict[str, str]:
                 "integrations.custom_row_reserved_id", service_id=row.get("service_id"),
             )
             continue
-        for var in row.get("env_vars") or []:
-            if isinstance(var, dict) and isinstance(var.get("key"), str):
-                services.setdefault(var["key"], str(row.get("service_id", "")))
+        for var in _keyed_entries(row.get("env_vars")):
+            services.setdefault(var["key"], str(row.get("service_id", "")))
     return services
 
 
@@ -981,6 +980,17 @@ def _has_key_name(entry: Any) -> bool:
     return isinstance(key, str) and bool(key.strip())
 
 
+def _keyed_entries(stored: Any) -> list[dict[str, Any]]:
+    """The entries of a stored ``env_vars`` value that name a key.
+
+    A stored value that is not a list has no entry. So one bad row raises no
+    error in a reader.
+    """
+    if not isinstance(stored, list):
+        return []
+    return [entry for entry in stored if _has_key_name(entry)]
+
+
 def _custom_status_row(
     row: dict[str, Any], custom_keys_by_service: dict[str, list[str]],
 ) -> dict[str, Any]:
@@ -1000,7 +1010,7 @@ def _custom_status_row(
     stored = row.get("env_vars") or []
     # A stored entry with no key name is skipped, so one bad entry removes no
     # row from the list. A row with only bad entries is not set up.
-    env_vars = [v for v in stored if _has_key_name(v)] if isinstance(stored, list) else []
+    env_vars = _keyed_entries(stored)
     custom_db = custom_keys_by_service.get(svc, [])
 
     def _held(key: str) -> bool:
@@ -1687,9 +1697,9 @@ async def _key_of_another_custom_api(req: CustomApiDef) -> tuple[str, str] | Non
         # A row with a built-in id owns no key (`_custom_key_services`).
         if other == req.service_id or other in RESERVED_SERVICE_IDS:
             continue
-        for var in row.get("env_vars") or []:
-            if isinstance(var, dict) and var.get("key") in keys:
-                return str(var["key"]), other
+        for var in _keyed_entries(row.get("env_vars")):
+            if var["key"] in keys:
+                return var["key"], other
     return None
 
 

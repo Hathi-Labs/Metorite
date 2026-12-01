@@ -108,6 +108,47 @@ async def test_a_bad_stored_entry_removes_no_row_from_the_list(
         assert custom[service]["missing_keys"] == []
 
 
+#: Stored values that cannot go in a set or cannot be walked (finding F2).
+BAD_STORED = [
+    [{"key": ["l"]}],
+    [{"key": {"a": 1}}],
+    [{"label": "x"}, "junk", None],
+    7,
+    True,
+]
+
+
+@pytest.mark.parametrize("stored", BAD_STORED)
+async def test_a_bad_stored_row_stops_no_later_save(
+    stored: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A TypeError here made every later create answer a raw 500."""
+    rows = [
+        {"service_id": "bad", "env_vars": stored},
+        {"service_id": "fine", "env_vars": [GOOD]},
+    ]
+    inserts: list[str] = []
+
+    async def _sql(sql: str, **params: Any) -> list[dict[str, Any]]:
+        if sql.strip().upper().startswith("INSERT"):
+            inserts.append(params["service_id"])
+            return []
+        return rows
+
+    monkeypatch.setattr(integrations, "_custom_api_sql", _sql)
+    new = integrations.CustomApiDef(
+        service_id="globex", label="Globex", env_vars=[{"key": "GLOBEX_API_KEY"}])
+    assert (await integrations.create_custom_api(new, user=USER))["ok"] is True
+    assert inserts == ["globex"]
+    # A good entry of another row still counts.
+    clash = integrations.CustomApiDef(service_id="two", label="Two", env_vars=[GOOD])
+    with pytest.raises(HTTPException) as caught:
+        await integrations.create_custom_api(clash, user=USER)
+    assert caught.value.status_code == 409
+    # The configure check reads the same rows.
+    assert await integrations._custom_key_services() == {"ACME_API_KEY": "fine"}
+
+
 async def test_the_prompt_asks_for_an_empty_list_for_a_public_api(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
