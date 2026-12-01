@@ -187,7 +187,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         </p>
         {/* P3 of the API-5 review: a Zoho Books return never lands in silence. */}
         <ApiConnectReturn onConnected={invalidateConnections} />
-        <ApiKeysView />
+        <ApiKeysView canRead canManage={canManage} />
       </div>
     );
   }

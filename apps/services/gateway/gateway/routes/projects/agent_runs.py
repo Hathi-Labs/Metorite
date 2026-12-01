@@ -6304,6 +6304,105 @@ async def bump_cleared(user: UserContext, recipients: list[str]) -> None:
     await _bump_cleared(user, recipients)
 
 
+# ── The run that a request for changes wakes (SW-18b) ─────────────────────
+
+#: SW-18b (G1, option A, decided 2026-11-30, task 349, answer f5d51cda). The
+#: run of a task that a request for changes wakes: the open run of the task,
+#: whoever started it, else the newest run that an agent wrote on. The index
+#: ``pm_agent_runs_one_open_per_task`` allows one open run that is not a
+#: child, so the first arm is unique. The read names its subject, so it never
+#: finds a child run or an app run. It does not read ``started_by``: a run of
+#: a member start (EA-12d) holds the member's email there, and an agent works
+#: on it. The org arm is defence in depth beside FORCE RLS.
+_REVIEW_RUN_SQL = (
+    "SELECT r.id FROM pm_agent_runs r"
+    " WHERE r.task_id = CAST(:tid AS uuid) AND r.task_id IS NOT NULL"
+    f"   AND r.organization_id = {BOUND_ORG_SQL}"
+    "   AND (r.status = ANY(:open) OR r.last_agent_activity_at IS NOT NULL)"
+    " ORDER BY (r.status = ANY(:open)) DESC, r.created_at DESC, r.id DESC LIMIT 1"
+)
+
+#: SW-18b (G2). The codes of the state of the run of G1. Each one is the
+#: ``wake_skipped`` of the answer, or the ``error`` of a 409.
+REVIEW_RUN_QUEUED = "run_queued"
+REVIEW_RUN_STOPPING = "run_stopping"
+REVIEW_RUN_ENDED = "run_ended"
+REVIEW_CONNECTION_GONE = "connection_gone"
+REVIEW_QUESTION_OPEN = "question_open"
+REVIEW_ARCHIVE_PENDING = "archive_pending"
+#: SW-18b (G2). The states that refuse the request with 409. Nothing changes.
+REVIEW_WAKE_REFUSALS: frozenset[str] = frozenset({
+    REVIEW_RUN_QUEUED, REVIEW_RUN_STOPPING, REVIEW_QUESTION_OPEN, REVIEW_ARCHIVE_PENDING,
+})
+
+
+async def lock_review_run(db: Any, task_id: str) -> Any | None:
+    """The run of G1 for *task_id*, locked for the caller's transaction, or
+    ``None`` (SW-18b). A request for changes calls it BEFORE its write of the
+    task row, so the lock order is the order of the approve: the run first,
+    then the task row. The row is read again after the lock, so the state
+    that :func:`review_wake_skip` reads is the state that the wake moves."""
+    found = (await db.execute(text(_REVIEW_RUN_SQL), {
+        "tid": task_id, "open": list(AGENT_RUN_OPEN_STATUSES),
+    })).fetchone()
+    if found is None:
+        return None
+    return await _lock_run(db, str(found.id))
+
+
+async def review_wake_skip(db: Any, run: Any) -> str | None:
+    """The G2 code of *run*, a row of :func:`lock_review_run`, or ``None``
+    when the request wakes it (SW-18b). The rows go in order of precedence,
+    and the first match wins:
+
+    * A revoked or expired connection (``connection_gone``): no wake.
+    * ``created`` and ``stopping``: the status machine takes no member prompt
+      there (:data:`_MOVES`), so 409.
+    * Any other status that takes no member prompt (``run_ended``): no wake.
+    * Q, the newest open question (:func:`_newest_open_question`), is a plain
+      question: a member prompt would answer it (:func:`_answer`), so 409.
+    * Q is an archive request that :func:`_answer` refuses a prompt for: the
+      run is ``awaiting`` and the request has not expired. 409.
+    * Else ``None``: the prompt answers no question, and the run wakes.
+    """
+    if getattr(run, "connection_gone", False) is True:
+        return REVIEW_CONNECTION_GONE
+    if run.status == "created":
+        return REVIEW_RUN_QUEUED
+    if run.status == "stopping":
+        return REVIEW_RUN_STOPPING
+    if run.status not in _MOVES["member_prompt"]:
+        return REVIEW_RUN_ENDED
+    question = await _newest_open_question(db, str(run.id))
+    if question is None:
+        return None
+    request = archive_request_of(question)
+    if request is None:
+        return REVIEW_QUESTION_OPEN
+    if run.status == "awaiting" and not _request_expired(request, await _clock(db)):
+        return REVIEW_ARCHIVE_PENDING
+    return None
+
+
+async def wake_for_changes(db: Any, run: Any, user: UserContext, body: str) -> list[str]:
+    """Wake *run* with the request for changes of a person (SW-18b), in the
+    caller's transaction. *run* is a row of :func:`lock_review_run`, and
+    :func:`review_wake_skip` returned ``None`` for it.
+
+    ONE member ``prompt`` through :func:`_write_activity`, the one write path
+    of an activity, with ``content.review_changes``. It is quiet: the timeline
+    keeps the comment, and no bell goes out. A ``completed`` run opens again
+    (:func:`_clear_for_reopen`), and the run then reads ``needs_agent``
+    ``answered``. It returns the members whose question rows the move marked
+    read, for :func:`bump_cleared` after the commit: an ``awaiting`` run with
+    an expired archive request leaves ``awaiting``."""
+    written = await _write_activity(
+        db, run, user, kind="prompt", key=None, body=body, quiet=True,
+        extra={"review_changes": True},
+    )
+    return written.cleared
+
+
 async def _server_closed(db: Any, run_id: str) -> bool:
     found = (await db.execute(text(_SERVER_CLOSED_SQL), {"rid": run_id})).fetchone()
     return found is not None and bool(found.closed)

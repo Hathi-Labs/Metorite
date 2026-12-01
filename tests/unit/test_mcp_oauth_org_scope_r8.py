@@ -329,13 +329,14 @@ async def test_the_test_button_sends_the_stored_bearer(ns, world, monkeypatch) -
     """P2 3: the Test of an OAuth server sends the header that a run sends."""
     from acb_common import get_settings
 
+    world.speaks_mcp = True  # task 4625: the Test is an MCP handshake
     name = _name("test")
     await _seed(ns.org_a, name)
     assert (await _connect(world, f.user(ADMIN_A, ns.org_a), name, TOKEN_A)).status_code == 302
     admin = f.user(ADMIN_A, ns.org_a)
     res = await _call(admin, "POST", f"/integrations/mcp/{name}/test")
     assert res.status_code == 200 and res.json()["ok"] is True, res.text
-    sent = [r for r in world.requests if r.url.path == "/mcp"][-1]
+    sent = [r for r in world.requests if r.url.path == "/mcp" and r.method == "POST"][-1]
     assert sent.headers["authorization"] == f"Bearer {TOKEN_A}"
     assert TOKEN_A not in res.text
     # The flag off: no bearer, as before this slice.
@@ -365,6 +366,7 @@ async def test_the_test_button_refreshes_a_token_that_is_due(ns, world) -> None:
     """IN-8c: a Test after a 401 that ended the stored token (or near its end)
     refreshes it under the row lock, sends the new bearer, and stores it, so
     the next run sends the same token."""
+    world.speaks_mcp = True  # task 4625: the Test is an MCP handshake
     name = _name("due")
     await _seed(ns.org_a, name)
     world.expires_in = 30
@@ -374,7 +376,7 @@ async def test_the_test_button_refreshes_a_token_that_is_due(ns, world) -> None:
     res = await _call(f.user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{name}/test")
     assert res.status_code == 200 and res.json()["ok"] is True, res.text
     fresh = f"{f.SENTINEL_ACCESS}-refreshed-1"
-    sent = [r for r in world.requests if r.url.path == "/mcp"][-1]
+    sent = [r for r in world.requests if r.url.path == "/mcp" and r.method == "POST"][-1]
     assert sent.headers["authorization"] == f"Bearer {fresh}"
     assert fresh not in res.text
     after = _registry(ns, ns.org_a)[name]

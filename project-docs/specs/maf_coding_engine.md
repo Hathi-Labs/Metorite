@@ -38,6 +38,11 @@ the dep files of the first-party source, not of the copy that the gate read.
 A run that withholds the shell tools also loses a platform host shell tool
 under another name. The pack count does not hold an own shell tool.
 
+**Task 4619 is built (2026-11-30, §7.9).** A covered run also loses an own
+tool that wraps a host shell callable under any name. A covered tenant run
+gets no host `install_dependency`. A fault of the record of the host
+callables logs a line, and the test of identity still refuses.
+
 **WS-43h (app-builder on the MAF harness, task 2280) is built and dark
 (2026-11-08).** With `app_builder:<org>` in `MAF_CODING_SCOPE`, the factory
 builds a MAF harness agent on the one factory of `code_task`. Every other
@@ -1507,8 +1512,11 @@ owner kept delegation (§16.3).
 - **The install reads what the gate read.** The gate compares the dep files
   of the working copy with the first-party source. No lock holds the copy
   after that. So `_install_agent_deps` reads the dep files of the source
-  (`dep_dir`), which `ProtectSystem=strict` makes read-only. A write to the
-  copy after the gate does not reach uv.
+  (`dep_dir`). A write to the copy after the gate does not reach uv. The
+  source is read-only to the gateway only on the production unit, where BH-2
+  sets `ProtectSystem=strict`. The BH-2 rollback drop-in
+  (`acb-gateway-90-bh2-off.conf`) sets `ProtectSystem=no`, and a dev box has
+  no unit. There, the gateway can write the source too (task 4619).
 - **A renamed host shell tool.** `_tool_injection._own_shell_refusal` also
   refuses an own tool of any name whose callable is a platform host shell
   callable (`egress._platform_owned`). So `tool(install_dependency,
@@ -1524,9 +1532,46 @@ What these do not reach, and who owns it:
 - A repo's stdio MCP server runs as a process on the host. SBX owns it.
 - The loader imports the `agents.py` of a tenant repo in the gateway. SBX
   owns it.
-- An own tool can wrap a host shell callable in a new function. That
-  function is not the platform's callable, so the identity test does not
-  see it. The name test and SBX still apply.
+- The identity test does not see an own tool that wraps a host shell
+  callable in one of these shapes. The test of the name still applies, and SBX
+  closes each of them:
+  - a new function that calls the host callable
+  - a callable object, which is a class with `__call__`
+  - a Copilot SDK tool, which keeps its callable in `.handler`
+  - a `functools.partial` inside another wrapper (the test sees a bare
+    partial through `.func`)
+  - a repo that loads its own copy of `acb_skills.code_tools` by file path
+
+**Task 4619 (2026-11-30) closes three more gaps.**
+
+- **A covered run.** A cover empties `_withheld_shell_tools`, and the broker
+  takes a shell tool by its name only. So an own `tool(run_script,
+  name="runner")` stayed in a covered run and ran on the host. Now the
+  identity test of `_own_shell_refusal` holds for each run that
+  `_d85_leaves_alone` does not leave alone, a covered run too. The broker's
+  own `run_command` is no host callable, so it stays. The platform injects
+  its `run_script` and `code_task` after the drop, so they stay too.
+- **No host install in a covered run.** `_host_install_withheld` withholds
+  the injected `install_dependency` from each run but the root `metorite`
+  run. That is the rule of `executor._run_may_install_dependency`. The scope,
+  the skill bodies and the pack count read the same answer
+  (`_injection_withheld_shell`). The `shell_tools_withheld` binding does not
+  change.
+- **A fault of the record.** A fault in `_register_host_shell_callables`, or
+  an `acb_skills.egress` that does not import, logs
+  `executor.host_shell_record_failed` once in a process. Then the test
+  imports each host callable on its own, and compares each own tool with
+  the callables that load. For a callable that does not load, it refuses
+  each own tool with that name. A process that cannot import a callable
+  cannot give it to a repo, so the other own tools stay, `crm_*` too. The
+  platform tools come after the drop, so they stay.
+
+⚠️ **What a covered run still runs on the host.** Task 4619 does not move
+the injected `run_script` to the broker. It does not move `code_task` on
+the Copilot path either, which is a run with no `code_task` engine scope,
+app-builder for example. In a covered run, both still run ON THE HOST.
+WS-43f done-when 1 must route them to the broker before
+`lifts_shell_block` becomes true for any target.
 
 **Fence.** WS43-F23, `tests/unit/test_shared_agent_shell_tools.py`.
 
@@ -2083,7 +2128,7 @@ a full disk. The reaper stops idle containers.
 | WS43-F20 | `tests/unit/test_native_session_persistence.py` | §15.9. A case of §15.9 fails: the two-turn probe, org A's session for org B, agent X's session for agent Y in the same org and thread, one thread's session for another, a duplicated history, a stale session after a regenerate, an agent switch, an edited or deleted message or a new clearance, stored system context or memory, a session left after the chat is deleted, a session for a run with no thread or a delegated run, or the flag OFF that changes today's behaviour |
 | WS43-F21 | `tests/unit/test_projects_sandbox_tools.py` | §16.3. The projects-assistant factory gives the sandbox tools to an organization that the scope does not name, attaches them to a shared agent object, or gives back `code_task`, `run_script` or `install_dependency` when `covers()` is true. WS-43u: the system text of a covered run lacks the sandbox section, or a run without `run_command` reads it |
 | WS43-F22 | `tests/unit/test_run_data_hygiene.py` | §16.3. A run-data dir lies under the tenant dir, shows in the container of another thread, outlives its run, reaches the blob store, `agent-data/` or `skills/`, or survives the startup sweep. Or a member of the same organization, with another session or another thread, can list or read the sandbox output folder of a thread, through the workspace routes or from that thread's container |
-| WS43-F23 | `tests/unit/test_shared_agent_shell_tools.py` | §7.9, D85. A shared or personal agent gets a `SHELL_TOOLS` member with no cover (D129), or a shell tool goes from the root `metorite` agent. A cover in one organization reaches another, or a run with no org gets a cover. The addendum or the skill bodies name a withheld tool, or the no-match fallback restores one. An executor call site passes no `agent_config`. The Copilot permission handler approves a shell request of a shared or personal agent in any mode, with any factory handler, or under a cover. A frame with no flag allows the shell, or an artifact-context site binds no `shell_tools_withheld` or `host_shell_refused`. A sub-agent takes its parent's answer. Tier 2 drops `--deny-tool shell`. A CLI write or read outside the workspace is approved. A Metorite session loads file hooks. The task-manager probe refuses a `my_tasks_*` tool. A withheld run installs a missing module, or an unbound frame lets it. A covered run installs a module on the host (task 3856). A withheld run keeps an own tool named like a shell tool, or app-builder loses the broker's `run_command` |
+| WS43-F23 | `tests/unit/test_shared_agent_shell_tools.py` | §7.9, D85. A shared or personal agent gets a `SHELL_TOOLS` member with no cover (D129), or a shell tool goes from the root `metorite` agent. A cover in one organization reaches another, or a run with no org gets a cover. The addendum or the skill bodies name a withheld tool, or the no-match fallback restores one. An executor call site passes no `agent_config`. The Copilot permission handler approves a shell request of a shared or personal agent in any mode, with any factory handler, or under a cover. A frame with no flag allows the shell, or an artifact-context site binds no `shell_tools_withheld` or `host_shell_refused`. A sub-agent takes its parent's answer. Tier 2 drops `--deny-tool shell`. A CLI write or read outside the workspace is approved. A Metorite session loads file hooks. The task-manager probe refuses a `my_tasks_*` tool. A withheld run installs a missing module, or an unbound frame lets it. A covered run installs a module on the host (task 3856). A withheld run keeps an own tool named like a shell tool, or app-builder loses the broker's `run_command`. A covered tenant run keeps an own host shell callable under any name, or gets the host `install_dependency` (task 4619). A fault of the record of the host callables fails open |
 | WS43-F24 | `tests/unit/test_delegation_no_egress.py` | §16.3, H-236. A run that a covered run delegates to, at any depth, gets an egress tool in its request or runs one, on the MAF path or the Copilot path. A child, its payload or a bad value clears `no_egress`. A health probe clears it. The delegation of an uncovered parent changes at all. A real egress tool loses `open_world`, or a new one joins with no review. A run site binds no `no_egress`, or a run boundary passes no answer to the injection. The follow-up: a tool of another repo that borrows a delegation name stays or runs, the control trusts a foreign wrapper of a platform tool, or a chain tool loses its trust. A module outside `acb_skills` and `orchestrator` registers a platform callable. The unmount save has its own fence, `workbench/control_plane/src/lib/chatMemorySave.test.ts` |
 | WS43-F26 | `tests/unit/test_data_engine.py` | §7.10, WS-43y1. On the host Python, the engine misses a header, total or type rule on its fixture. It accepts a second statement, or a query that reads a file, attaches, copies, installs, loads or sets. A cap fails to set `truncated`, or a zip or XML bomb reaches the parse. The DuckDB pin of the host lock and the image lock differ. Its `sandbox_docker` half runs each verb in the image as uid 1000, with no network |
 | WS43-F27 | `tests/unit/test_data_tools.py` | §7.10, WS-43y2. A tool runs with no cover, puts text from the model in the command, stages bytes outside the run-data dir, or reads an attachment of another member. A dataset id of another thread resolves. An answer lacks a field of the envelope or its token markers, or passes 16,000 characters. A dataset outlives its lifetime or its chat, or a restart deletes one inside its lifetime |
@@ -2899,9 +2944,13 @@ gave GO-NARROWED. These facts change or add to the text above:
 **Done when:**
 
 1. For an agent that `covers()` names, `run_script` runs its script through
-   `broker.exec()`, with no credential and no network.
+   `broker.exec()`, with no credential and no network. Its `code_task` takes
+   the MAF path in the broker. It never takes the Copilot path on the host
+   (task 4619).
 2. For the same agent, `install_dependency` installs into the thread's
    `.local` in the container, and the gateway's interpreter does not change.
+   `_host_install_withheld` gives a covered run the broker's
+   `install_dependency` (task 4619).
 3. An agent that declares an integration is not covered, and its
    `run_script` stays on the host (§7.7).
 4. `covers()` returns `True` only when the four conditions of §7.7 hold, and
