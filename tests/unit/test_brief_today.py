@@ -271,6 +271,8 @@ def test_stored_parts_are_the_claims_in_order_and_the_template_title() -> None:
 
 
 def test_stored_parts_count_the_rest_from_the_template_lead() -> None:
+    """The parse of a run stored before BR-4f: its lead counted every brief item.
+    A run stored now counts the line claims, so its ``rest`` is 0."""
     run = _run(lead="Your day, Tue 10 Mar. 9 things need you.")
     claims = [_claim(i, f"line {i}") for i in range(plan.BRIEF_LINES)]
     got = chat_brief.stored_parts(run, claims)

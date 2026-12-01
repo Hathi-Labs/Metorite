@@ -801,6 +801,21 @@ Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 
+`LINK_CONNECTOR_ORGS` opens the pairing of a local connector
+(`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
+the console answers 404 for its admins. With the list empty, the two public
+routes of the agent edge, `/connectors/pair/start` and `/connectors/pair/poll`,
+answer 404 too. `*` lists every org, and the default is empty.
+
+Its two readers are `acb_auth.connector_pairing.link_connector_allowed` and
+`link_connector_any`. Each request asks them, so a reload applies at once in
+the gateway. The edge reads its env file at start only. So the key is in
+`EDGE_FLAGS`, and `scripts/flag_flip.py` writes it into the root `.env` and
+`apps/services/agent_edge/.env`. Then it sends SIGHUP to the gateway and
+restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
+Only the owner flips it (`--owner-approved`), because a pairing gives a
+program on a customer's machine read access to the books.
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the
