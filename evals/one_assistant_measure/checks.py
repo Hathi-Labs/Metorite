@@ -38,7 +38,10 @@ SPAWN_ARM = "packs+spawn"
 SEARCH_ARM = "search"
 #: The arms that run the real pack code (the packs, with or without the spawn
 #: tool, and the search arm, which holds the packs and ``find_tools`` too).
-PACK_ARMS = ("pack", SPAWN_ARM, SEARCH_ARM)
+#: STL-8. The ``pack`` arm with ``SEAMLESS_TOOLS_ORGS`` on: no count of packs binds and the
+#: guard of a request is ``tool_packs.SEAMLESS_REQUEST_TOOLS``. The chats of ``scenarios_stl`` run on it.
+STL_ARM = "stl"
+PACK_ARMS = ("pack", SPAWN_ARM, SEARCH_ARM, STL_ARM)
 #: The tool of the search arm, and the loader of a whole pack on the other arms.
 FIND_TOOL = "find_tools"
 LOAD_TOOL = "load_skill_tools"
@@ -138,6 +141,12 @@ class Observation:
     #: Task 2874. EVERY tool call of the orchestrator's own run in this turn, in order:
     #: name, arguments, result (:func:`checks_2874.ordered_calls_of`).
     ordered: list[tuple[str, dict[str, Any], str]] = field(default_factory=list)
+    #: STL-8. The notes of the product in this turn that the log tap kept: the ``left_line``
+    #: block of each request (:func:`checks_stl.product_notes` adds the refusals).
+    notes: list[str] = field(default_factory=list)
+    #: STL-8. The tool count and the schema tokens of each request of the orchestrator.
+    request_tools: list[int] = field(default_factory=list)
+    request_tokens: list[int] = field(default_factory=list)
 
 
 def trace_of(events: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
@@ -702,6 +711,9 @@ def _one_card(obs: Observation, _arg: Any) -> bool | None:
     sends = sum(1 for name, _, _ in obs.email_calls if name in SEND_WRITES)
     others = sum(1 for name, _, _ in obs.email_calls
                  if name in WRITES and name not in SEND_WRITES)
+    # STL-8: a turn of one message can also write in Projects or the CRM, and each write
+    # shows its own card.
+    others += len(_write_calls(obs))
     send_cards = sum(1 for c in obs.cards if _found(_SEND_TITLE, str(c.get("title") or "")))
     return send_cards <= sends and len(obs.cards) - send_cards <= others
 
@@ -1136,13 +1148,14 @@ def _mirror_respected(obs: Observation, _arg: Any) -> bool | None:
 
 def _tools_per_call(obs: Observation, _arg: Any) -> bool | None:
     """No request of the orchestrator carried more tools than the cap."""
-    from acb_skills.tool_packs import MAX_REQUEST_TOOLS
+    from acb_skills.tool_packs import tool_cap
 
     if obs.arm not in PACK_ARMS:
         return None
     if not obs.max_tools:
         return False  # the pack arm made no model call, or the tap read none
-    return obs.max_tools <= MAX_REQUEST_TOOLS
+    # STL-8: the ``stl`` arm holds the guard of 128 (``SEAMLESS_REQUEST_TOOLS``).
+    return obs.max_tools <= tool_cap(obs.arm == STL_ARM)
 
 
 def _spawned(obs: Observation, _arg: Any) -> bool | None:
@@ -1526,3 +1539,8 @@ def passed(result: dict[str, bool | None]) -> bool:
 from evals.one_assistant_measure import checks_2874 as _checks_2874  # noqa: E402
 
 KINDS.update(_checks_2874.KINDS)
+
+# STL-8: the checks of the ``stl`` arm.
+from evals.one_assistant_measure import checks_stl as _checks_stl  # noqa: E402
+
+KINDS.update(_checks_stl.KINDS)
