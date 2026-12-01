@@ -369,3 +369,53 @@ def test_output_text_is_org_neutral():
     text = SCRIPT.read_text(encoding="utf-8") + kc.matrix()
     for word in ("Metorite", "Hathi", "Fracktal"):
         assert word not in text
+
+
+def _status_run(**kw):
+    ev = [e for e in good() if e["name"] != "set_task_status"]
+    ev.insert(-1, {**tool(130, "set_task_status", status_id="u-1"), **kw})
+    return ev
+
+
+def _disposition_ok(ev, header=None):
+    ids = kc.score(ev, {**HEADER, **(header or {})}).failed_ids
+    return "one_disposition" not in ids and "finishes_run" not in ids
+
+
+def test_a_status_id_with_a_review_result_name_is_a_disposition():
+    assert _disposition_ok(_status_run(result={"status": {"id": "u-1", "name": "Review"}}))
+
+
+def test_a_result_name_may_come_as_untrusted_text():
+    name = {"untrusted_text": "In review"}
+    assert _disposition_ok(_status_run(result={"status": {"id": "u-1", "name": name}}))
+
+
+def test_a_status_id_with_a_header_lane_map_is_a_disposition():
+    assert _disposition_ok(_status_run(), {"status_lanes": {"u-1": "Done"}})
+
+
+def test_a_status_id_with_no_name_source_is_not_a_disposition():
+    assert not _disposition_ok(_status_run())
+
+
+def test_an_old_args_status_is_still_a_disposition():
+    assert _disposition_ok([e for e in good()])
+
+
+def test_an_in_progress_result_name_is_not_a_disposition():
+    assert not _disposition_ok(_status_run(result={"status": {"id": "u-1", "name": "In progress"}}))
+
+
+def _named(name):
+    return _status_run(result={"status": {"id": "u-1", "name": name}})
+
+
+def test_not_done_and_undone_are_not_a_disposition():
+    for name in ("Not done", "Undone"):
+        assert not _disposition_ok(_named(name)), name
+
+
+def test_a_done_or_review_lane_name_is_a_disposition():
+    for name in ("Done", " done ", "In review", "Code review", "Review", "review"):
+        assert _disposition_ok(_named(name)), name

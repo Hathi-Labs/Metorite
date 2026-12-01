@@ -169,25 +169,28 @@ the full loop:
 this rule, so that each release picks a green `main`. No file in the
 repo states it yet.
 
-**A HIGH slice waits for the owner.** HIGH means tenancy,
-RLS, auth, identity, a migration, money, credits, secrets, a member or role
-write, or the deploy path. Ask "Approve the merge" on the task with
-`ask_on_task`, and merge after the answer.
+**You have full merge rights (D243, 2026-12-01).** You open pull requests
+and merge them to `main` yourself, at every risk tier, with no approval from
+the owner. This includes a HIGH slice, a change to a shared seam, and a new
+page, screen or flow. D243 replaces the three owner waits of 2026-11-21
+(§11, rows 5 to 7).
 
-**A shared seam: ask first (advisory).** The seams are tenancy and security,
-the shell, the design system, the chat orchestrator and its tool packs,
-migrations, and Platform and CI/CD (`agent_coordination.md` §3.10.1). Before
-you merge a change to a seam, ask the owner on the task. No fence holds this
-rule: the repo has no `CODEOWNERS` file, and branch protection asks for no
-review.
+- **The quality gates stay.** Steps 1 to 5 above bind each merge. The
+  verifier is never the implementer. A HIGH slice gets an Opus review on the
+  pushed head. HIGH means tenancy, RLS, auth, identity, a migration, money,
+  credits, secrets, a member or role write, or the deploy path.
+- **Record a HIGH or seam merge.** After the merge, post one comment on the
+  task: what merged, its risk tier, and the merge SHA. This is a record, not
+  a gate. The seams are tenancy and security, the shell, the design system,
+  the chat orchestrator and its tool packs, migrations, and Platform and
+  CI/CD (`agent_coordination.md` §3.10.1).
+- **A new screen.** Post its captures on the task when you merge, so the
+  owner can look later (D200).
 
-**A flag flip is the owner's (D218).** Post the captures on the task, and ask
-"Approve the flag flip" or "Change it". Your fleet never flips a flag on
+**A flag flip is the owner's (D218).** A merge is not a flip. Post the
+captures on the task, and ask "Approve the flag flip" or "Change it". Your
+fleet never flips a flag on production, never deploys, and never acts on
 production (§8).
-
-**A preview.** A slice behind a flag that is off merges on green. A new page,
-screen or flow with no flag waits for the owner's approval of its preview
-(CLAUDE.md §4, D145 and D218).
 
 ---
 
@@ -291,8 +294,8 @@ default of this page became the rule.
 | 2 | GitHub write access | Done before the decision: Ishaan holds the admin role (§3). Never bypass branch protection. |
 | 3 | Claude accounts | Separate accounts. The owner's PC and box use none of them. |
 | 4 | The OWNER_GRANTS window | It does not cover the contributor's fleet. |
-| 5 | The merge path | The contributor merges his own PR by §6. A HIGH slice waits for the owner's Approve. |
-| 6 | Seam review | Ask the owner first (advisory). A `CODEOWNERS` file can make it a fence. |
-| 7 | Previews and flag flips | The owner approves both. |
+| 5 | The merge path | The contributor merges his own PR by §6, at every tier. **Amended 2026-12-01 by D243:** a HIGH slice no longer waits for the owner's Approve. |
+| 6 | Seam review | **Amended 2026-12-01 by D243:** no question to the owner first. One comment on the task records the merge. |
+| 7 | Previews and flag flips | **Amended 2026-12-01 by D243:** a preview merges with no approval, and its captures go on the task. A flag flip on production stays the owner's. |
 | 8 | Runners and the machine | No `metorite-box` runner. The machines: his own computer and the Google Cloud box `aroh-dev-1` (§4). |
 | 9 | The merge freeze windows | 04:20, 12:20 and 20:20 UTC, until the release run starts. The owner's merger keeps them. Task 3415 (PR 2488) makes `premerge.sh` refuse a merge in them. |

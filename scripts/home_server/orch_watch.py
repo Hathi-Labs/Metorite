@@ -37,10 +37,10 @@ The watch writes it once, and keeps the signature in
 same, it writes nothing. When the condition clears, the key goes. When the
 signature changes, it writes a new event.
 
-**The idle state** mirrors ``~/lanes/idle_check.sh`` (the PC loop's helper):
-the last meaningful transcript record ``turn_duration`` or
-``stop_hook_summary`` means the turn ended. A meaningful record has the type
-user, assistant or system. The read walks back past bookkeeping records. Then a ``bash -c`` child of the session process means
+**The idle state** comes from ``lane_keeper.idle_state``, the ONE copy of the
+rule (LANE-LIFE-1, task 4629). The keeper's classifier calls it too. The last
+meaningful transcript record ``turn_duration`` or ``stop_hook_summary`` means
+the turn ended. Then a ``bash -c`` child of the session process means
 ``waiting`` (it wakes by itself), and no child means ``idle``. Any other last
 record means ``active``. A ``waiting`` lane makes no event.
 
@@ -71,7 +71,7 @@ from pathlib import Path
 # Reuse the pure readers of the lane keeper. The timer runs an installed copy,
 # and orch_watch.sh installs lane_keeper.py beside this file.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lane_keeper import newest_per_lane
+from lane_keeper import has_shell_child, idle_state, last_kind, newest_per_lane, read_tail
 
 HOME = Path(os.environ.get("HOME", "~")).expanduser()
 LANES_DIR = Path(os.environ.get("KEEPER_LANES_DIR", HOME / "lanes"))
@@ -83,17 +83,12 @@ ACTIVE_MIN = 60
 MERGER_MIN = 90
 ORCH_LANE = "lane-orch"
 MERGE_LANE = "lane-merge"
-ENDED_RECORDS = ("turn_duration", "stop_hook_summary")
 QUEUE_RE = re.compile(r"^(BACK|HOLD|RED)\b\s*(.*)$")
 NOTE_RE = re.compile(r"^NOTE\s+lane-merge\S*(\s|$)")
 # The kinds that are events in each log (rule b).
 QUEUE_KINDS = frozenset({"BACK", "HOLD", "RED"})
 BOT_KINDS = frozenset({"BACK", "RED"})
 DETAIL_MAX = 300
-# The record types that say what a turn did. Any other type is bookkeeping
-# (tools-used, cost-state, queue-operation, bridge-session, last-prompt, ...).
-MEANINGFUL_TYPES = frozenset({"user", "assistant", "system"})
-TAIL_BYTES = 262144
 WITHHELD = "<detail withheld: no secret_shapes.py to scrub it>"
 # The ONE credential list (task 1272): packages/acb_common/acb_common/secret_shapes.py.
 # The timer runs /usr/bin/python3 outside the venv, so it loads the file by path.
@@ -206,42 +201,9 @@ def transcript(sid: str) -> Path | None:
 def last_record(path: Path) -> str:
     """The subtype or type of the last meaningful record of a transcript.
 
-    It walks back past bookkeeping records, whose type is not user, assistant or
-    system. A real tail ends ``turn_duration, tools-used, tools-used``. Empty when
-    no meaningful record is in the tail."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - TAIL_BYTES))
-            tail = f.read().decode("utf-8", errors="replace")
-    except OSError:
-        return ""
-    for ln in reversed(tail.splitlines()):
-        try:
-            rec = json.loads(ln)
-        except ValueError:
-            continue  # a blank line, or the cut first line of the tail
-        if isinstance(rec, dict) and rec.get("type") in MEANINGFUL_TYPES:
-            return str(rec.get("subtype") or rec.get("type"))
-    return ""
-
-
-def has_shell_child(pid: int | None) -> bool:
-    """True when a ``bash -c`` process is a child of ``pid``. Reads /proc."""
-    if not pid:
-        return False
-    for d in Path("/proc").glob("[0-9]*"):
-        try:
-            stat = (d / "stat").read_text(encoding="utf-8", errors="replace")
-            ppid = int(stat.rsplit(")", 1)[1].split()[1])
-            if ppid != int(pid):
-                continue
-            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
-        except (OSError, ValueError, IndexError):
-            continue
-        if "bash -c" in cmd:
-            return True
-    return False
+    ``lane_keeper.last_kind`` reads the tail: it walks back past bookkeeping
+    records. Empty when no meaningful record is in the tail."""
+    return last_kind(read_tail(path))
 
 
 def idle_conditions(
@@ -262,12 +224,11 @@ def idle_conditions(
             continue
         mtime = path.stat().st_mtime
         age_min = int((now - mtime) // 60)
-        if last_record(path) in ENDED_RECORDS:
-            if child(a.get("pid")):
-                continue  # waiting: a shell child wakes it
-            state, limit = "idle", IDLE_MIN
-        else:
-            state, limit = "active", ACTIVE_MIN
+        # The ONE idle rule (LANE-LIFE-1): lane_keeper.idle_state.
+        state = idle_state(last_record(path), lambda a=a: child(a.get("pid")))
+        if state == "waiting":
+            continue  # a shell child wakes it
+        limit = IDLE_MIN if state == "idle" else ACTIVE_MIN
         if age_min <= limit:
             continue
         detail = f"{state} {age_min} min, session {sid[:8]}"
