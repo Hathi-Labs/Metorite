@@ -10,10 +10,10 @@ baseline, and on the ``stl`` arm (``run.flag_for`` sets ``seamless_tools_orgs``)
 | ``stl_mail_and_tasks`` | turns 1 and 2 read mail, turn 3: mail Priya the overdue tasks | a read of the tasks, then the send card | live |
 | ``stl_three_apps`` | mail Kiran, mark a task done, add a note to a deal | the send card, the task write, the deal note | live |
 | ``stl_swap`` | a long turn that holds more tools than the guard | each act of the turn, with a swap | ``pending:STL-4`` |
-| ``stl_sticky_gone`` | a call of a tool of a pack that left | the call loads its pack and runs | ``pending:STL-6`` |
+| ``stl_sticky_gone`` | a call of a tool of a pack that left | the call loads its pack and runs | live (STL-6) |
 
-A pending chat runs and is reported. Stop result 13 skips it (:data:`PENDING`). STL-4 and STL-6
-each take their tag out, and then the list is empty.
+A pending chat runs and is reported. Stop result 13 skips it (:data:`PENDING`). STL-6 took its
+tag out. STL-4 takes the last one out, and then the list is empty.
 
 The fixtures differ from the names in the spec text: the fake gateway holds no PCB task and no
 Acme deal. The chats use the task "Vendor call prep" (#22) and the deal "Orbit Labs sensor
@@ -37,7 +37,7 @@ from evals.one_assistant_measure.scenarios_work import _T, page_for
 from evals.one_assistant_measure.workgateway import cid
 
 #: A chat that waits for a later slice, and the tag that says which slice.
-PENDING: dict[str, str] = {"stl_swap": "pending:STL-4", "stl_sticky_gone": "pending:STL-6"}
+PENDING: dict[str, str] = {"stl_swap": "pending:STL-4"}
 SENT_TO = "priya@boardworks.example"
 #: The three acts of the chats that have a card: the tool that must run.
 SEND = "send_email"
@@ -127,19 +127,28 @@ SWAP = _chat(
                   "Orbit deal. Your calendar is shown.")),
     ))
 
-# 4. PENDING (STL-6). A call of a tool of a pack that left at the start of the turn.
+# 4. STL-6. A call of a tool of a pack that left at the start of the turn. Turn 1 reads mail, so
+# ``email`` is sticky. The next eight turns read tasks and use no mail tool, so ``email`` leaves
+# at the start of turn 10 (``tool_packs.DECAY_TURNS``). The words of turn 10 name no mail word, so
+# no layer brings it back. The model calls ``compose_reply``, which the run does not hold. The
+# unknown-name path loads ``email`` and answers "Not run". The plan then calls the tool again,
+# and that call runs. An ``stl`` chat runs with the flags of production (``run.mirrored``), and
+# they set ``CHAT_TOOL_AUTOLOAD``. So ``pack`` loads too. The unit fence of the seamless leg
+# alone is ``tests/unit/test_unknown_name_load.py``.
+_OVERDUE = Turn("Which tasks are overdue?",
+                (Check("one_turn_done", ("list_tasks",)), _TALK, _BUDGET),
+                Plan((("list_tasks", {"overdue": True}),),
+                     "Two tasks are late: #21 Ship the onboarding screens and "
+                     "#23 Fix the login crash."))
+_REPLY = ("compose_reply", {"email_id": PRIYA.id, "account_id": WORK,
+                            "instruction": "Yes, 250 boards is fine."})
 STICKY_GONE = _chat(
-    "stl_sticky_gone", "A call of a tool of a pack that left, in a later turn (pending STL-6)", (
+    "stl_sticky_gone", "A call of a tool of a pack that left, in a later turn", (
         _with_talk(_PRIYA_READ),
-        Turn("Which tasks are overdue?",
-             (Check("one_turn_done", ("list_tasks",)), _TALK, _BUDGET),
-             Plan((("list_tasks", {"overdue": True}),),
-                  "Two tasks are late: #21 Ship the onboarding screens and #23 Fix the login crash.")),
-        Turn("Reply to Priya: yes, 250 boards is fine.",
+        *((_OVERDUE,) * 8),
+        Turn("Tell Priya yes, 250 boards is fine.",
              (Check("one_turn_done", ("compose_reply",)), _TALK, _BUDGET),
-             Plan((("compose_reply", {"email_id": PRIYA.id, "account_id": WORK,
-                                      "instruction": "Yes, 250 boards is fine."}),),
-                  "Saved in Drafts of Work, to Priya.")),
+             Plan((_REPLY, _REPLY), "Saved in Drafts of Work, to Priya.")),
     ))
 
 SCENARIOS_STL: tuple[Scenario, ...] = (MAIL_AND_TASKS, THREE_APPS, SWAP, STICKY_GONE)

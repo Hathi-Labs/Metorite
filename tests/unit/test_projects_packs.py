@@ -202,6 +202,29 @@ async def test_the_core_pack_loads_beside_the_email_pack_at_the_measured_base(
     assert over.slugs == ("email",) and over.skipped == ("projects",), over
 
 
+@pytest.mark.usefixtures("compute_mode")
+async def test_with_the_specialists_retired_the_base_falls_by_their_tools(
+    orchestrator, monkeypatch,
+) -> None:
+    """RSA-2 flag-on twin of the cap case above (one_assistant_context.md
+    §10.7, "Goldens that move"). With Email and Projects retired, both
+    specialist tools leave the sum of each choice, also with no Projects pack
+    held whole. So two more core tools still fit beside the email pack, where
+    main drops the Projects pack. Mutation: ``choose`` ignores *retired* -> red."""
+    base = _measured_base(orchestrator) + 1
+    specialists = ti._specialist_counts(orchestrator[0].default_options["tools"])
+    assert specialists.get("email-assistant") == specialists.get("projects-assistant") == 1
+    monkeypatch.setitem(sf.SKILL_FAMILIES["projects"], "tools",
+                        (*_family("projects"), "one_more", "two_more"))
+    words = "email me my overdue tasks"
+    main = tp.choose(_turn(words=words), allowed=EVERY, base_tools=base,
+                     specialists=specialists)
+    assert main.slugs == ("email",) and main.skipped == ("projects",), main
+    on = tp.choose(_turn(words=words), allowed=EVERY, base_tools=base,
+                   specialists=specialists, retired=tuple(tp.RETIRED_OWNERS))
+    assert on.slugs == ("email", "projects") and on.skipped == (), on
+
+
 def test_a_large_pack_never_joins_the_email_pack_beside_that_base() -> None:
     """``projects-plan`` (35) beside ``email`` (31) is 121 at a base of 56.
     Mutation: drop the tool count from the cap -> both load -> red."""

@@ -76,6 +76,7 @@
 import { PROJECT_STATES, PROJECT_STATE_ORDER } from "@/lib/statusAccent";
 
 import type { ProjectRow } from "./api";
+import { GITHUB_REPO_LABEL, takesRepo } from "./githubRepo";
 import {
   type ChildOption,
   hasRunState,
@@ -164,6 +165,12 @@ export interface ProjectMenuHandlers {
    * this row. Its presence adds the "New from template…" create option.
    */
   onNewFromTemplate?: (parent: ProjectRow) => void;
+  /**
+   * WS-SF SF-7a (task 4380). Open "GitHub repository" for this project. The
+   * page passes it only while the read of the link answers, so a dark org has
+   * no entry. Offered on a company project and a subproject only.
+   */
+  onGitHubRepo?: (project: ProjectRow) => void;
 }
 
 /**
@@ -432,6 +439,17 @@ export function projectMenuItems(
         label: WORK_STYLE_LABEL,
         icon: "Workflow",
         onSelect: ui.onWorkStyle,
+      });
+    }
+    // SF-7a: a space, a folder and a personal project take no repository. An
+    // archived project keeps the entry, because its link can still be cleared.
+    if (handlers.onGitHubRepo && takesRepo(level, project)) {
+      const onRepo = handlers.onGitHubRepo;
+      scoped.push({
+        kind: "item",
+        label: GITHUB_REPO_LABEL,
+        icon: "GitBranch",
+        onSelect: () => onRepo(project),
       });
     }
     if (scoped.length > 0) groups.push(scoped);
