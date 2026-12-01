@@ -341,6 +341,7 @@ test.describe("desktop", () => {
     await page.goto("/settings/appearance");
     const pills = sidebar(page).locator("[data-rail-corner]");
     const failures: string[] = [];
+    const fills = new Set<string>();
     for (const accent of ACCENTS) {
       await useAccent(page, accent);
       // My Day, Email and Projects each carry a count.
@@ -358,23 +359,36 @@ test.describe("desktop", () => {
                 return { hex: "#" + [r, g, b].map((n) => n.toString(16).padStart(2, "0")).join(""), alpha: a };
               };
               const style = getComputedStyle(el);
-              return { text: el.textContent ?? "", ink: hex(style.color), fill: hex(style.backgroundColor) };
+              // The fill must be the live accent's, not any colour that reads.
+              const probe = document.createElement("div");
+              probe.className = "bg-primary";
+              document.body.appendChild(probe);
+              const token = hex(getComputedStyle(probe).backgroundColor);
+              probe.remove();
+              const plain = style.opacity === "1" && style.filter === "none" && style.backgroundImage === "none";
+              return { text: el.textContent ?? "", ink: hex(style.color), fill: hex(style.backgroundColor), token, plain };
             }),
           );
           for (const got of painted) {
             const ratio = contrast(got.ink.hex, got.fill.hex) ?? 0;
             const where = `accent=${accent ?? "default"} brand=${brand ?? "metorite"} ${light ? "light" : "dark"} pill ${got.text}`;
-            if (got.fill.alpha !== 255 || ratio < 4.5) {
-              failures.push(`${where}: ${got.ink.hex} on ${got.fill.hex} = ${ratio.toFixed(2)} (alpha ${got.fill.alpha})`);
+            if (got.fill.alpha !== 255 || got.ink.alpha !== 255 || !got.plain || ratio < 4.5) {
+              failures.push(
+                `${where}: ${got.ink.hex} on ${got.fill.hex} = ${ratio.toFixed(2)} (alpha ${got.ink.alpha}/${got.fill.alpha}, plain ${got.plain})`,
+              );
             }
+            if (got.fill.hex !== got.token.hex) failures.push(`${where}: fill ${got.fill.hex}, the accent fill is ${got.token.hex}`);
+            fills.add(got.fill.hex);
             // The owner's rule: a blue accent draws white.
-            const blue = accent === "hsl(206 100% 42%)" || (accent === null && brand === null);
+            const blue = accent === "hsl(206 100% 42%)" || accent === "#0a84ff" || (accent === null && brand === null);
             if (blue && got.ink.hex !== "#ffffff") failures.push(`${where}: ink ${got.ink.hex}`);
           }
         }
       }
     }
     expect(failures).toEqual([]);
+    // The accents reached the pills: they did not all paint one fill.
+    expect(fills.size).toBeGreaterThanOrEqual(6);
   });
 
   test("a Done in My Day takes the task out of the Tasks count at once", async ({ page }) => {

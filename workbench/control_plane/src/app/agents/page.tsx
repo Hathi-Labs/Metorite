@@ -188,7 +188,7 @@ function PendingCommits({ agentName }: { agentName: string }) {
       <Button variant="text" size="none" layout="flex items-center" onClick={toggle} className="gap-2 text-xs w-full text-left">
         <span className="font-medium">Self-mutation commits</span>
         {pendingCount > 0 && (
-          <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white">
+          <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
             {pendingCount}
           </span>
         )}
@@ -1160,7 +1160,7 @@ function AddAgentModal({
                   onAdded(addedAgent);
                   onClose();
                 }}
-                className="w-full rounded-lg bg-primary px-5 py-2 text-sm font-medium text-white hover:bg-primary-hover transition-colors"
+                className="w-full rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover transition-colors"
               >
                 Done
               </button>

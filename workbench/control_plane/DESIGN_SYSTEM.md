@@ -122,6 +122,10 @@ only. Do not use `hover:opacity-90`, `hover:brightness-90` or
 that keeps the page text colour takes `hover:bg-muted`, never `hover:bg-accent`.
 Fence: `src/lib/theme/contrast.test.ts`.
 
+A count or a label on a filled accent takes the ink at full strength. Do not
+fade it with `opacity-*` or with an ink that has an alpha. Do not use
+`text-white` there. Fence: `src/lib/theme/contrast.test.ts`.
+
 **Text on a coloured fill takes the `-foreground` partner**, not white.
 `text-white` on `bg-warning` is invisible on a theme with a pale warning colour —
 which is not hypothetical, it was a real bug in the sandbox stylesheet.

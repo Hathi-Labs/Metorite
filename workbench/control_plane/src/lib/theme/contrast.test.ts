@@ -405,6 +405,32 @@ describe("accentInk and accentFill (UI-INK, task 4788)", () => {
     expect(found).toEqual([]);
   });
 
+  it("draws text on a filled accent in the accent ink, at full strength", () => {
+    // `text-white` fails on a light accent. A dimmed count fails on a blue one.
+    // The window reads the filled element and the lines of its children. A dim
+    // class behind a condition (`on ? "ml-1" : "ml-1 opacity-70"`) passes.
+    const solid = /(?<![\w/:[-])bg-(primary|accent)(?![\w/-])/;
+    const white = /(?<![\w:-])text-white(?![\w/-])/;
+    const dim = /(?<![\w:-])(opacity-(?!0\b|100\b)\d+|text-(primary-foreground|accent-foreground)\/\d+)/;
+    const src = join(__dirname, "../..");
+    const found: string[] = [];
+    for (const name of readdirSync(src, { recursive: true }) as string[]) {
+      if (!name.endsWith(".tsx") || /\.test\./.test(name)) continue;
+      const lines = readFileSync(join(src, name), "utf-8").split("\n");
+      lines.forEach((line, i) => {
+        if (!solid.test(line)) return;
+        if (white.test(line)) found.push(`${name}:${i + 1} text-white`);
+        if (!/text-(primary|accent)-foreground/.test(line)) return;
+        for (let k = i; k < Math.min(lines.length, i + 14); k++) {
+          if (dim.test(lines[k]) && !/\? (undefined|"[^"]*") : "[^"]*opacity-/.test(lines[k])) {
+            found.push(`${name}:${k + 1} dimmed`);
+          }
+        }
+      });
+    }
+    expect(found).toEqual([]);
+  });
+
   it("matches the glass dark default of globals.css", () => {
     const css = readFileSync(join(__dirname, "../../app/globals.css"), "utf-8");
     const dark = css.slice(css.indexOf('html[data-look="glass"] {\n  /* SF Pro'));

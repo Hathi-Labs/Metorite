@@ -797,7 +797,7 @@ export function FilterBar({
                   }`}
                 >
                   {tag.name}
-                  <span className="ml-1 opacity-70">{tag.task_count ?? 0}</span>
+                  <span className={on ? "ml-1" : "ml-1 opacity-70"}>{tag.task_count ?? 0}</span>
                 </button>
               );
             })}
