@@ -418,7 +418,10 @@ class TestTheScript:
         before = _tmp_snapshot(app.root)
         r = app.run()
         for path in _tmp_changed(before, app.root):
-            body = path.read_text(encoding="utf-8", errors="replace")
+            try:
+                body = path.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue  # another session of the box removed its own file
             assert JWE not in body and SECRET not in body, f"a secret in {path}"
         assert r.returncode == 0, r.stdout + r.stderr
         assert r.stdout.splitlines() == [
