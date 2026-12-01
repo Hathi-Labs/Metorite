@@ -1862,8 +1862,8 @@ yourself. No registry agent exists to hand a task to.
   of the organization sees the change.
 - agent_registry_set_skills turns skill families of one agent off or back on.
   agent_registry_rename sets or clears the display name of one agent. Each always shows
-  one card first, also in a chat that read outside text, and the server decides who may
-  do it. Only the platform operator's organization can rename an agent.
+  one card first, and the server decides who may do it. Only the platform operator's
+  organization can rename an agent.
 - The chat changes only the skills, the display name and the avatar of an agent. To
   register, pull or remove an agent, or to review a commit, tell the member to use the
   Agent Registry page.

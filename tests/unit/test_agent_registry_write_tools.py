@@ -27,9 +27,10 @@ The fences (R7), each named by its acceptance criterion:
 * A6. The rename card shows the old and the new name, and who sees it.
 * A7. Before any card the rename refuses a hidden character, a credential
   shape and a name over 64 characters.
-* A8. A held chat keeps both writes behind their one card (D169): each is on
-  ``egress.HELD_CARD_WRITE_TOOLS``. A run with no person sends nothing. A read
-  of the same pack marks the chat, and the writes still work after it.
+* A8. With ``HELD_CARD_WRITES_ORGS`` on, a held chat drops both writes, as it
+  drops the avatar write (D169). Neither is on ``egress.HELD_CARD_WRITE_TOOLS``.
+  With the switch off, a read of the pack does not block them. A run with no
+  person sends nothing.
 
 Run: ``uv run pytest tests/unit/test_agent_registry_write_tools.py -q``.
 """
@@ -485,17 +486,26 @@ async def test_no_capability_list_fails_closed(gw: WriteGateway, card: Card) -> 
     assert card.cards == []
 
 
-@pytest.mark.parametrize("status", [500, 502, 503])
+@pytest.mark.parametrize(("status", "words"), [(500, "_SAVE_FAILED"),
+                                               (501, "_SAVE_FAILED"),
+                                               (502, "_SAVE_UNREACHED"),
+                                               (503, "_SAVE_UNREACHED"),
+                                               (504, "_SAVE_UNREACHED")])
 async def test_a_server_fault_of_the_put_says_where_to_go(gw: WriteGateway, card: Card,
-                                                          status: int) -> None:
-    """A 5xx of the PUT is the key of a row that another org holds. A new try
-    fails the same way. Mutation: say "Try again" -> red."""
+                                                          status: int, words: str) -> None:
+    """A 500 of the PUT is the key of a row that another org holds. A new try
+    and the Skills panel fail the same way, so the answer names the operator.
+    A 502, 503 or 504 is a fault of the way there, so one later request may
+    work. Mutation: name the panel, or say "try again" -> red."""
     gw.force["set_agent_skills"] = (status, {"detail": "Internal Server Error"})
     with _run():
         out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
-    assert out == {"ok": False, "error": ar._SAVE_FAILED, "status": status,
+    assert out == {"ok": False, "error": getattr(ar, words), "status": status,
                    "decision": "approved"}
     assert "try again" not in out["error"].lower()
+    assert "panel" not in out["error"].lower()
+    if status == 500:
+        assert "platform operator" in out["error"]
 
 
 async def test_a_failed_read_of_the_rights_fails_closed(gw: WriteGateway, card: Card) -> None:
@@ -517,14 +527,27 @@ async def test_a_refusal_of_the_route_comes_back_in_plain_words(gw: WriteGateway
     with _run():
         skills = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
         rename = await ar.agent_registry_rename("sales", "Sales Bot")
-    for out in (skills, rename):
-        assert out["ok"] is False and out["status"] == 403
-        assert out["error"].startswith(ar._NO_RIGHT)
+    assert skills["ok"] is False and skills["status"] == 403
+    assert skills["error"].startswith(ar._NO_RIGHT)
     assert OPENAI_KEY not in skills["error"]
-    assert "platform operator" in rename["error"]
+    assert rename == {"ok": False, "error": f"{ar.OPERATOR_ONLY} Nothing changed.",
+                      "status": 403, "decision": "approved"}
+
+
+async def test_a_403_of_the_rename_names_the_operator_and_not_an_admin(
+        gw: WriteGateway, card: Card) -> None:
+    """The tool read ``agents:manage`` first, so a 403 is the org gate of the
+    route. An admin of the org cannot open it. Mutation: answer with
+    ``_NO_RIGHT`` -> red."""
+    gw.force["patch_agent"] = (403, {"detail": "Forbidden"})
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert ar.OPERATOR_ONLY in out["error"]
+    assert "Ask an admin" not in out["error"]
 
 
 @pytest.mark.parametrize("reason", ["a​b", f"key {OPENAI_KEY}", "TOKEN=abc123xyz",
+                                    "budget » Turn off: core", "«x»",
                                     "x" * (ar.MAX_REASON_CHARS + 1), "two\nlines"])
 async def test_a_bad_reason_shows_no_card(gw: WriteGateway, card: Card, reason: str) -> None:
     """The reason goes to the table and to other admins. Mutation: drop the
@@ -646,7 +669,7 @@ async def test_the_same_name_shows_no_card(gw: WriteGateway, card: Card) -> None
 @pytest.mark.parametrize("name", [
     "Sales​Bot", "Sales‮Bot", "Sales\nBot", "Sales\tBot",
     OPENAI_KEY, f"bot {GH_TOKEN}", "password=hunter2abc", "api_key: zzzzzzzz",
-    "a" * (ar.MAX_DISPLAY_NAME_CHARS + 1),
+    "a" * (ar.MAX_DISPLAY_NAME_CHARS + 1), "Sales «Bot»", "»", "«",
 ])
 async def test_a_bad_name_shows_no_card_and_sends_nothing(gw: WriteGateway, card: Card,
                                                           name: str) -> None:
@@ -666,26 +689,22 @@ def _switch(monkeypatch: pytest.MonkeyPatch, orgs: str) -> None:
 
 
 @pytest.mark.parametrize("owner", [None, "org-admin"])
-def test_a_held_chat_keeps_both_writes_behind_their_card(monkeypatch,
-                                                         owner: str | None) -> None:
-    """A8. Both writes pass the three tests of a held card write: the list,
-    the ``card_write`` mark and the pinned parameters. So a held chat keeps
-    them. Mutation: take a write off ``HELD_CARD_WRITE_TOOLS``, drop its
-    ``card_write`` mark, or add a parameter -> red."""
+def test_a_held_chat_drops_both_writes_as_it_drops_the_avatar(monkeypatch,
+                                                              owner: str | None) -> None:
+    """A8 (D169). Neither write is on ``HELD_CARD_WRITE_TOOLS``. A skills write
+    can turn an access family back on, and D169 keeps a change of access off.
+    So with the switch on, a held chat drops both. Mutation: put a write on the
+    list -> red."""
     _switch(monkeypatch, "*")
     assert "org-admin" in egress.HELD_WRITE_OWNERS
     tools = {fn.__name__: fn for fn in ar.AGENT_REGISTRY_TOOLS}
-    for name in WRITES:
-        assert egress.HELD_CARD_WRITE_TOOLS[name] == frozenset(
-            inspect.signature(tools[name]).parameters), name
-        assert get_annotations(name)[egress.CARD_WRITE_KEY] is True, name
+    for name in (*WRITES, "agent_registry_set_avatar"):
+        assert name not in egress.HELD_CARD_WRITE_TOOLS, name
+        assert egress.CARD_WRITE_KEY not in (get_annotations(name) or {}), name
         for item in (tools[name], name):
-            assert egress.is_held_card_write(item) is True, name
-            assert egress.is_egress_tool(item) is False, name
-            assert egress.is_held_off_write(item, owner=owner) is False, name
-            assert egress.is_held_chat_off(item, owner=owner) is False, name
-    # The avatar write is not on the list, so a held chat drops it as before.
-    assert egress.is_held_chat_off(tools["agent_registry_set_avatar"], owner=owner) is True
+            assert egress.is_held_card_write(item) is False, name
+            assert egress.is_held_off_write(item, owner=owner) is True, name
+            assert egress.is_held_chat_off(item, owner=owner) is True, name
 
 
 def test_with_the_switch_off_no_write_passes_as_a_held_card_write(monkeypatch) -> None:
@@ -742,15 +761,13 @@ async def _call_in_session(tool: Any, **kwargs: Any) -> Any:
         return await getattr(tool, "func", tool)(**kwargs)
 
 
-@pytest.mark.parametrize("switch", ["", "*"])
 async def test_a_read_then_each_write_shows_its_card_and_writes(
-        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch, switch: str) -> None:
-    """THE finding of the review. The rules say "read agent_registry_list
-    first", and that read marks the chat. Each write must still show its card
-    and write after the approve. ``*`` is the held path of D169. Mutation: put
-    a refusal of a marked chat back in a write, or take a write off
-    ``HELD_CARD_WRITE_TOOLS`` -> red."""
-    _switch(monkeypatch, switch)
+        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch) -> None:
+    """THE finding of review round 1. The rules say "read agent_registry_list
+    first", and that read marks the chat. With ``HELD_CARD_WRITES_ORGS`` off
+    (the default), each write must still show its card and write after the
+    approve. Mutation: put a refusal of a marked chat back in a write -> red."""
+    _switch(monkeypatch, "")
     tools = await _pack_session(("agent_registry_list", "agent_registry_rename",
                                  "agent_registry_set_skills"))
     assert tools["held"] is False
@@ -768,10 +785,11 @@ async def test_a_read_then_each_write_shows_its_card_and_writes(
     assert [w["handler"] for w in pack_gw.writes()] == ["patch_agent", "set_agent_skills"]
 
 
-async def test_a_held_build_keeps_both_writes(mark_store: Any, pack_gw: WriteGateway,
+async def test_a_held_build_drops_both_writes(mark_store: Any, pack_gw: WriteGateway,
                                               monkeypatch) -> None:
-    """A pack built in a chat that read mail keeps both writes, and drops the
-    avatar write. Mutation: take a write off the list -> it goes -> red."""
+    """A8. With the switch on, a pack built in a chat that read outside text
+    drops both writes, as it drops the avatar write, and keeps the reads.
+    Mutation: put a write on ``HELD_CARD_WRITE_TOOLS`` -> it stays -> red."""
     from tests.unit.test_tool_packs_choice import _bound, _run_ctx, _tenant
 
     _switch(monkeypatch, "*")
@@ -784,8 +802,9 @@ async def test_a_held_build_keeps_both_writes(mark_store: Any, pack_gw: WriteGat
         build = await ti._pack_tools("agent-registry", ctx, holds=())
     names = {ti._tool_name(t) for t in build.tools}
     assert build.held is True
-    assert set(WRITES) <= names
+    assert not set(WRITES) & names
     assert "agent_registry_set_avatar" not in names
+    assert {"agent_registry_list", "agent_registry_skills"} <= names, names
 
 
 async def test_a_run_with_no_card_channel_sends_nothing(gw: WriteGateway) -> None:

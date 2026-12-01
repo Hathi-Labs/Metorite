@@ -1804,8 +1804,11 @@ in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
 - **Finding: the key of `agent_skill_setting` (a separate migration slice).**
   The primary key is `(agent_name, instance, family)`, with no org. So org A
   cannot turn off a family that org B holds for the same agent. The PUT then
-  fails with a 5xx, and nothing changes in either org. The tool answers in
-  plain words and never says "try again". A migration that keys the table by
+  fails with a 500, and nothing changes in either org. The Skills panel fails
+  the same way. So the tool answers "The Agent Registry could not save this
+  change. Ask the platform operator." A 502, 503 or 504 gets an answer that
+  says one later request may work. A 403 of the rename names the operator
+  gate, and not an admin of the org. A migration that keys the table by
   tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
   this case, and the test fails when that migration lands.
 
@@ -1833,11 +1836,11 @@ The acceptance criteria. Each has a test in
   tool reads again after the approve, and sends nothing when the name changed.
 - **A7.** Before any card, the rename tool refuses a hidden character, a
   credential shape and a name of more than 64 characters.
-- **A8.** A held chat keeps both writes behind their one card (D169). A run
-  with no person sends nothing. Both writes are on
-  `egress.HELD_CARD_WRITE_TOOLS` with their pinned parameters and the
-  `card_write` mark. A read of the same pack marks the chat, and each write
-  still shows its card and writes after the approve. The annotations are
+- **A8.** With `HELD_CARD_WRITES_ORGS` on, a held chat drops both writes
+  (D169, as the avatar write). With the switch off, a read of the pack does
+  not block them. A run with no person sends nothing. Neither write is on
+  `egress.HELD_CARD_WRITE_TOOLS`, because a skills write can turn an access
+  family back on, and D169 keeps a change of access off. The annotations are
   `read_only=False` and `open_world=False`.
 - **A9.** `test_chat_parity.py` passes. The two rows move from DEBT to
   COVERED, and `DEBT_CEILING["agents"]` goes from 11 to 9.

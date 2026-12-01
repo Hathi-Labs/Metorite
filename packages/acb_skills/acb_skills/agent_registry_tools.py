@@ -77,9 +77,11 @@ The rules:
   go off, the families that come back on, the reason and the off list after
   the save, each from ``GET /agent/{name}/skills`` of the same call. The
   rename card shows the old name and the new name. After the approve each tool
-  reads again, and sends nothing when the stored state changed. Each is on
-  ``egress.HELD_CARD_WRITE_TOOLS`` (D169), so a held chat keeps it behind its
-  one card. A run with no person sends nothing. The rename sends
+  reads again, and sends nothing when the stored state changed. Neither is on
+  ``egress.HELD_CARD_WRITE_TOOLS``. So with ``HELD_CARD_WRITES_ORGS`` on, a
+  held chat drops both, as it drops the avatar write (D169). With the switch
+  off, a read of the pack does not block them. A run with no person sends
+  nothing. The rename sends
   ``display_name`` only: never a description, tags, integrations or a status,
   because a status away from ``live`` deletes the workspace of the agent.
   The chat registers, pulls and removes no agent, and reviews no commit.
@@ -1130,11 +1132,16 @@ _SAME_NAME = "The agent already has that name. Nothing changed."
 #: The route of the rename also needs the org of the platform operator
 #: (``AGENT_REGISTRY_ORGS``). No route reads that gate, so the card says it.
 OPERATOR_ONLY = "Only the platform operator's organization can rename an agent."
-#: A 5xx of the skills PUT. ``agent_skill_setting`` keys a row with no org, so a
-#: family that another org holds for the same agent fails on the key. A new try
-#: fails the same way, so the answer never says "try again".
-_SAVE_FAILED = ("The Agent Registry could not save this change. Use the Skills panel of "
-                "the Agents page, or ask the operator.")
+#: A 500 of the skills PUT. ``agent_skill_setting`` keys a row with no org, so a
+#: family that another org holds for the same agent fails on the key. A new try,
+#: and the Skills panel, fail the same way. So the answer names the operator.
+_SAVE_FAILED = "The Agent Registry could not save this change. Ask the platform operator."
+#: A 502, 503 or 504: the gateway or a proxy did not answer in time.
+_SAVE_UNREACHED = ("The Agent Registry did not answer, and nothing changed. One later "
+                   "request may work.")
+_GATEWAY_FAULTS = (502, 503, 504)
+#: A guillemet would let a name or a reason fake the frame of a card value.
+_GUILLEMET = "{field}: Remove « and ». Nothing changed."
 _NAME_CHANGED = ("The name of the agent changed after the card showed, so nothing was sent. "
                  "Read agent_registry_list again, then ask again.")
 _NOT_LISTED_NOW = ("The agent is not in your Agent Registry now, so nothing was sent. Read "
@@ -1152,6 +1159,8 @@ def _text_refusal(value: str, field: str, limit: int) -> dict[str, Any] | None:
         return _refusal(_BAD_TEXT.format(field=field))
     if _scrub_line(value) != value:
         return _refusal(_SECRET_TEXT.format(field=field))
+    if "«" in value or "»" in value:
+        return _refusal(_GUILLEMET.format(field=field))
     if len(value) > limit:
         return _refusal(_TOO_LONG.format(field=field, limit=limit))
     return None
@@ -1279,7 +1288,7 @@ def _skills_card(name: str, plan: dict[str, Any]) -> tuple[str, str]:
     return detail, "\n".join(lines)
 
 
-@annotate(read_only=False, idempotent=True, open_world=False, card_write=True)
+@annotate(read_only=False, idempotent=True, open_world=False)
 async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = None,
                                     turn_on: list[str] | None = None,
                                     reason: str = "") -> dict[str, Any]:
@@ -1320,9 +1329,8 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
     detail, context = _skills_card(name, plan)
     if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
         return _refusal(_CARD_TOO_LONG)
-    # The card is the door of a held card write (``egress.HELD_CARD_WRITE_TOOLS``).
-    # It is called in this body, so the fence of a stored call sees it before
-    # the write (``test_resume_stored_call.py``).
+    # The card is called in this body, before the one send of the write.
+    # ``test_each_write_awaits_its_card_before_its_send`` holds the order.
     from acb_skills import ask_tools
 
     answer = await ask_tools.request_confirmation(
@@ -1337,6 +1345,8 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
     code, body = await _send("PUT", f"/agent/{_q(name)}/skills", member,
                              body={"settings": plan["settings"]})
     _log.info("agent_registry_tool.skills_sent", status=code)
+    if code in _GATEWAY_FAULTS:
+        return _refusal(_SAVE_UNREACHED, status=code, decision="approved")
     if code >= 500:
         return _refusal(_SAVE_FAILED, status=code, decision="approved")
     if code != 200:
@@ -1363,7 +1373,7 @@ async def _display_name(member: str, name: str,
     return str(found.get("display_name") or "").strip(), None
 
 
-@annotate(read_only=False, idempotent=True, open_world=False, card_write=True)
+@annotate(read_only=False, idempotent=True, open_world=False)
 async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]:
     """Set or clear the display name of one agent, as the name field of the Agent Registry does. It always shows one card first.
 
@@ -1402,7 +1412,7 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
         detail = (f"The agent {name} shows as {was} now. The change clears the name, so it "
                   f"shows as {name}.")
     detail += f" Each member of your organization sees the change. {OPERATOR_ONLY}"
-    # The card is the door of a held card write, in this body (see above).
+    # The card is called in this body, before the one send (see above).
     from acb_skills import ask_tools
 
     answer = await ask_tools.request_confirmation(
@@ -1419,6 +1429,11 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     code, body = await _send("PATCH", f"/agent/{_q(name)}", member,
                              body={"display_name": new})
     _log.info("agent_registry_tool.rename_sent", status=code)
+    if code == 403:
+        # The tool read agents:manage before the card, so a 403 here is the
+        # org gate of the route (``_require_registry_operator``).
+        return _refusal(f"{OPERATOR_ONLY} Nothing changed.", status=403,
+                        decision="approved")
     if code != 200:
         return _fail(code, body, member)
     shown = f"«{new}»" if new else f"its name {name}"
