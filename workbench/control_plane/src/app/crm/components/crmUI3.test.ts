@@ -288,6 +288,18 @@ describe("the count targets of one list", () => {
     expect(input([deals({})]).map((t) => t.id)).toEqual([null]);
   });
 
+  it("gives no number on a related list: no chip is the list on screen", () => {
+    const linkedView = {
+      ...DEFAULT_VIEW,
+      tab: "leads" as const,
+      layout: "list" as const,
+      linked: { company_id: "7" },
+    };
+    expect(input(many(2), { view: linkedView })).toEqual([]);
+    // The same list with no relation still counts.
+    expect(input(many(2)).map((t) => t.id)).toEqual([null, "v0", "v1"]);
+  });
+
   it("keys a count by the member, the organization, the module and the filters", () => {
     const [a] = input([]);
     const [b] = input([], { memberScope: "ann@x.test|org-b" });

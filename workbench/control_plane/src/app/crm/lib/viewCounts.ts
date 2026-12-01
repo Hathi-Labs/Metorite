@@ -39,7 +39,14 @@ import {
   type ViewEntity,
 } from "./savedViews";
 import type { DealPipeline, EntitySlug } from "./types";
-import { isBoardView, isEntity, parseView, serializeView, type CrmView } from "./urlState";
+import {
+  hasLinked,
+  isBoardView,
+  isEntity,
+  parseView,
+  serializeView,
+  type CrmView,
+} from "./urlState";
 import { defaultViewOf } from "./useViewActions";
 
 /**
@@ -181,6 +188,10 @@ export function countTargets(input: CountTargetsInput): CountTarget[] {
     ? view.tab === "module" && view.module === moduleOfScope(scope)
     : view.tab === scope;
   if (!onScreen) return [];
+  // CRM-UI-4: a related list (the address names a record) is not the list that
+  // a chip counts, and no chip is the list on screen. So no chip shows a number
+  // until the member removes the relation chip.
+  if (hasLinked(view)) return [];
   const target = (id: string | null, request: CountRequest): CountTarget => ({
     id,
     key: countKey(memberScope, request),
