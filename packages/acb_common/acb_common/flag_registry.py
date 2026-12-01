@@ -1379,8 +1379,9 @@ class FlagRegistry(BaseSettings):
     # Default empty means NO organization (fail closed): `GET /studio/templates`
     # leaves out each id of `studio_templates.OPS_TEMPLATE_IDS`, and
     # `POST /studio/packages/from-template` answers 422 `unknown_template` for
-    # it. A publish of a draft with that id answers 422 too. Do not turn it on
-    # before OPM-1c registers `ops_post_stock` in `MODULES`. The one reader is
+    # it. A publish of a draft with that id answers 422 too. OPM-1c: the routes
+    # serve the listing only to an org on this AND `studio_logic_orgs`, so a
+    # flip turns on both. The one reader is
     # `gateway.routes.studio.flags.ops_apps_allowed`. A
     # name in the list spends nothing, so a flip on a box is gate
     # `enforcement-flip`. Fences: tests/unit/test_ops_listings.py,
