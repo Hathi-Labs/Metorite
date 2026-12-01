@@ -635,12 +635,16 @@ _ACCOUNT_MASKED = re.compile(ACCOUNT_MASKED_PATTERN)
 
 
 def _limit_time(value: Any) -> float | None:
-    """An ISO time of the state file as epoch seconds, else ``None``."""
+    """An ISO time of the state file as epoch seconds, else ``None``. A time
+    near the edge of the calendar has no UTC time, so the server refuses it
+    (``agent_oauth.box_limit_time``). It gives ``None`` too, so its item
+    drops out and the report still goes."""
     if not isinstance(value, str) or not _LIMIT_TIME.fullmatch(value):
         return None
     try:
-        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+        when = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return when.astimezone(datetime.timezone.utc).timestamp()  # noqa: UP017 (old Python on a box)
+    except (ValueError, OverflowError):
         return None
 
 
@@ -713,10 +717,11 @@ def limit_state_path(settings: Mapping[str, str], environ: Mapping[str, str] = o
 
 def read_limits(path: Path, now: float) -> list[dict[str, Any]] | None:
     """The ``limits`` of *path*, by :func:`clean_limits`. A file that is
-    absent or damaged gives ``None``, and so no field."""
+    absent or damaged gives ``None``, and so no field. A file that nests too
+    deep for the parser (``RecursionError``) is damaged too."""
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
     return clean_limits(state, now)
 

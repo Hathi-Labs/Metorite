@@ -172,9 +172,12 @@ def _stranded_sql(skip_paused: bool = False) -> str:
     tick runs, because :func:`filters.stranded_clause` reads the lease then.
 
     LIMIT-1b (§3.12.20 rule 8): with *skip_paused*, a run that reads paused
-    (``limit_pause.paused_limit_sql``) is left out, so it gets no
-    ``agent_quiet`` nudge. Its machine waits on a Claude limit, and the limit
-    bell already told the member. The sweep writes no strand for it. The skip
+    (``limit_pause.paused_limit_sql``) and whose reason is ``agent_quiet`` is
+    left out, so it gets no ``agent_quiet`` nudge. Its machine waits on a
+    Claude limit, and the limit bell already told the member. The sweep
+    writes no ``agent_quiet`` strand for it. Rule 8 names ``agent_quiet``
+    only, so an ``answer_unread`` strand of a paused run is still written
+    (review P2 b). The skip
     holds only while the limit is young (``limit_pause.YOUNG_SQL``). After
     that, the normal ``agent_quiet`` path runs again.
 
@@ -200,7 +203,8 @@ def _stranded_sql(skip_paused: bool = False) -> str:
         f" WHERE {stranded_clause()}"
         "   AND r.task_id IS NOT NULL"
         "   AND (s.id IS NULL OR s.recovered_at IS NULL)"
-        + (f"   AND {paused_limit_sql('r', young=True)} IS NULL" if skip_paused else "")
+        + (f"   AND ({STRAND_REASON_SQL} <> 'agent_quiet'"
+           f"        OR {paused_limit_sql('r', young=True)} IS NULL)" if skip_paused else "")
         + f" ORDER BY {_LIFE}, r.id"
         " LIMIT :n"
     )
@@ -359,7 +363,8 @@ async def run_org(org: str, result: TickResult) -> None:
        and whose lease ended. The task is never touched (H-409 item 1).
     3. Clear each open strand that no longer fits its run.
     4. The first or the second miss of each stranded run. LIMIT-1b: while
-       ``AGENT_LIMIT_ALERTS_ORGS`` holds the org, a paused run is skipped.
+       ``AGENT_LIMIT_ALERTS_ORGS`` holds the org, the ``agent_quiet`` miss
+       of a paused run is skipped.
     """
     async with tenant_session(org) as db:
 

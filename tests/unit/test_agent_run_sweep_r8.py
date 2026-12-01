@@ -93,6 +93,8 @@ The last round (2026-10-25):
 * W32. ``S`` ``paused_limit_sql``: the skip has no young rule, or the start
   of a limit reads the ``since`` of the box alone.
   ``test_the_skip_holds_only_while_the_limit_is_young``.
+* W33. ``S`` ``_stranded_sql``: the skip hides an ``answer_unread`` miss too.
+  ``test_an_unread_answer_of_a_paused_run_still_gets_its_strand``.
 
 Two guards hold twice on purpose: the read of the open strand and the
 unique index (W6, W7), and ``_one_run`` and the guarded ``UPDATE`` (W8). The
@@ -1224,6 +1226,32 @@ class TestTheLimitSkip:
             # A stale limit pauses nothing: the nudge goes again.
             self._paused_box(w, rid, fresh=False)
             assert (await _sweep_org(w)).nudged == 1
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    async def test_an_unread_answer_of_a_paused_run_still_gets_its_strand(
+            self, w, monkeypatch):
+        """Review P2 b. Rule 8 names ``agent_quiet`` only. A paused run whose
+        newest activity is an answer that no agent read still gets its
+        ``answer_unread`` strand and its one bell."""
+        task = _fresh(w)
+        rid = _insert_run(w, task, answer_waits=True)
+        self._paused_box(w, rid)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+        try:
+            result = await _sweep_org(w)
+            assert result.nudged == 1
+            [strand] = _strands(w, rid)
+            assert strand.reason == "answer_unread"
+            [bell] = _nudges(w, task)
+            assert "did not read your answer" in bell.excerpt
+            # The run still reads paused, so the skip was in force.
+            with w.p.admin_engine.connect() as c:
+                word = c.execute(text(
+                    f"SELECT {limit_pause_sql()} FROM pm_agent_runs r"
+                    " WHERE r.id = CAST(:r AS uuid)"), {"r": rid}).scalar()
+            assert word == "usage_limit"
         finally:
             with w.p.admin_engine.begin() as c:
                 c.execute(text("DELETE FROM agent_box_health"))

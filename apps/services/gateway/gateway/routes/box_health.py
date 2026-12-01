@@ -70,8 +70,10 @@ The write order holds it under two concurrent first reports: the upsert,
 then ``SELECT ... FOR UPDATE``, then the compare, then the UPDATE, and the
 bell in the same transaction. The recipients are the member of the box and
 the admins of ``gateway.provider_alerts.recipients``. That helper opens its
-own sessions, so the route calls it BEFORE the write session, and only when
-the report or the stored row holds a limit. The actor is
+own sessions, so the route calls it BEFORE the write session. It calls it
+only when a bell may be due (:func:`bells_due`, from a read with no lock): a
+kind is new, gone or has a new ``since``, or a kind waits on its "back" bell.
+A repeat report calls it zero times. The actor is
 :data:`LIMIT_ACTOR`, so no recipient drops out as the actor. Each recipient
 gets the bell on the first task of the matched runs that the recipient can
 see (``notifications.deliverable``). A kind goes into ``limits_notified``
@@ -153,16 +155,14 @@ class IdleCount(BaseModel):
     would: _Count
 
 
-_LIMIT_TIME = re.compile(agent_oauth.BOX_LIMIT_TIME_PATTERN)
 _ACCOUNT_MASKED = re.compile(agent_oauth.BOX_ACCOUNT_MASKED_PATTERN)
 
 
 def limit_time(value: str) -> datetime:
-    """LIMIT-1b. The time of a limit in UTC, else ``ValueError``. The shape
-    of :data:`agent_oauth.BOX_LIMIT_TIME_PATTERN`, and a real date."""
-    if not _LIMIT_TIME.fullmatch(value):
-        raise ValueError("a limit time is not an ISO time with a zone")
-    return datetime.fromisoformat(value).astimezone(UTC)
+    """LIMIT-1b. The time of a limit in UTC, else ``ValueError`` (a 422 in
+    the model). ``agent_oauth.box_limit_time`` holds the rule, and a time
+    with no UTC time near the edge of the calendar is a 422 too."""
+    return agent_oauth.box_limit_time(value)
 
 
 class BoxLimitIn(BaseModel):
@@ -484,8 +484,22 @@ def _held_lanes(value: Any) -> dict[str, list[str]]:
             if k in agent_oauth.BOX_LIMIT_KINDS and isinstance(v, list)}
 
 
+def bells_due(notified: dict[str, str], limits: list[dict[str, Any]]) -> bool:
+    """LIMIT-1b (review P2 a). True when a report may send a bell: a kind of
+    *limits* is not in *notified* or has a new ``since``, or a kind of
+    *notified* is not in *limits*. That last case is a kind that is gone, and
+    also a kind that still waits on its "back" bell (F3). False on a repeat
+    report, so the route asks for no recipients."""
+    open_now = {item["kind"]: item["since"] for item in limits}
+    if any(notified.get(kind) != since for kind, since in open_now.items()):
+        return True
+    return bool(set(notified) - set(open_now))
+
+
 async def _stored_notified(org: str, connection_id: str) -> dict[str, str]:
-    """The ``limits_notified`` of the stored row, in a session of its own."""
+    """The ``limits_notified`` of the stored row, in a session of its own and
+    with no lock. Only :func:`bells_due` reads it. The locked read of
+    :func:`_store_limits` still decides each bell."""
     async with _tenant_session() as db:
         row = (await db.execute(text(_STORED_LIMITS_SQL), {
             "org": org, "connection_id": connection_id})).fetchone()
@@ -610,8 +624,10 @@ async def report_box_health(
     # `provider_alerts.recipients` opens sessions of its own.
     limits_on = agent_oauth.limit_alerts_allowed(org)
     limits = _limits_of(payload) if limits_on else None
-    need = bool(limits) or (limits is not None
-                            and bool(await _stored_notified(org, connection_id)))
+    # Review P2 a: a repeat report (the same kinds with the same `since`, and
+    # no kind that waits on a "back" bell) asks for no recipients.
+    need = limits is not None and bells_due(
+        await _stored_notified(org, connection_id), limits)
     admins = await _limit_admins(org) if need else []
     async with _tenant_session() as db:
         row = (await db.execute(text(_UPSERT_SQL), {

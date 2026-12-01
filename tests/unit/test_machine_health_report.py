@@ -1636,6 +1636,49 @@ class TestTheLimits:
             {mhr.LIMIT_STATE_ENV: "/e/s.json"}, {mhr.LIMIT_STATE_ENV: "/x/s.json"}
         ) == Path("/e/s.json")
 
+    def test_a_time_at_the_calendar_edge_drops_its_item(self) -> None:
+        """Review P2 c. A time that the calendar takes and UTC does not never
+        stops the reporter. Its ``since`` drops the item, its ``resets_at``
+        goes as null, and its ``updated_at`` drops the whole file."""
+        edge, high = "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"
+        limits = mhr.clean_limits(
+            _state(_item(since=edge), _item("api_credits", resets_at=edge)), NOW
+        )
+        assert limits == [_item("api_credits", resets_at=None)]
+        assert mhr.clean_limits(_state(_item(), updated_at=edge), NOW) is None
+        assert mhr.clean_limits(_state(_item(), updated_at=high), NOW) is None
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            json.dumps(_state(_item(), updated_at="0001-01-01T00:00:00+01:00")),
+            "[" * 200_000 + "]" * 200_000,
+            '{"a":' * 200_000 + "1" + "}" * 200_000,
+        ],
+    )
+    def test_a_bad_state_file_still_sends_the_report(self, tmp_path: Path, body: str) -> None:
+        """Review P2 c. A state file that nests too deep for the parser, or
+        holds a time at the calendar edge, gives no ``limits``. The report
+        still goes."""
+        state = tmp_path / "limit-state.json"
+        state.write_text(body, encoding="utf-8")
+        assert mhr.read_limits(state, NOW) is None
+        sent: list[Any] = []
+        env = _env_file(tmp_path / "cfg", extra=f"{mhr.LIMIT_STATE_ENV}={state}\n")
+        code = mhr.run(
+            word="linux",
+            env=env,
+            state_file=tmp_path / "state" / "s.json",
+            clock=lambda: NOW,
+            reader=lambda word: _reading(),
+            env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+            sender=lambda url, token, payload: sent.append(payload) or "now",
+            host_reader=lambda: "aroh-dev-1",
+        )
+        assert code == mhr.EXIT_OK
+        (payload,) = sent
+        assert "limits" not in payload and "quota_state" not in payload
+
     def test_a_run_sends_the_limits_and_the_declared_host(self, tmp_path: Path) -> None:
         state = tmp_path / "limit-state.json"
         state.write_text(json.dumps(_state(_item())), encoding="utf-8")

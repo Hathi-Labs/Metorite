@@ -13569,7 +13569,8 @@ def box_limits_ok(limits: Any) -> bool:
     """LIMIT-1b. The rules of ``limits`` that the schema cannot hold: each
     kind once, each lane by the whole rule of ``host_label`` (above U+FFFF
     too) and with no ``@`` (``agent_oauth.box_lane_refused``), and each time
-    a real date. The gateway checks them again."""
+    a real date with a UTC time (``agent_oauth.box_limit_time``). The
+    gateway checks them again."""
     if not isinstance(limits, list):
         return True
     kinds = [item.get("kind") for item in limits if isinstance(item, dict)]
@@ -13585,7 +13586,7 @@ def box_limits_ok(limits: Any) -> bool:
             value = item.get(key)
             if isinstance(value, str):
                 try:
-                    datetime.fromisoformat(value)
+                    agent_oauth.box_limit_time(value)
                 except ValueError:
                     return False
     return True

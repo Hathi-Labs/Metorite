@@ -196,7 +196,12 @@ BAD_LIMITS: list[Any] = [
     [{k: v for k, v in _limit().items() if k != "lanes"}],
     [{**_limit(), "error": "Your credit balance is too low"}],
     [{**_limit(), "account": "alice@example.com"}],
+    # Review P2 c: a time near the edge of the calendar has no UTC time.
+    [{**_limit(), "since": "0001-01-01T00:00:00+01:00"}],
+    [{**_limit(), "resets_at": "9999-12-31T23:59:59-01:00"}],
 ]
+#: Review P2 c. The two times that the calendar takes and UTC does not.
+EDGE_TIMES: list[Any] = BAD_LIMITS[-2:]
 
 
 @pytest.mark.parametrize("bad", BAD_LIMITS)
@@ -600,6 +605,17 @@ class TestTheWrite:
         with live.admin.connect() as c:
             assert c.execute(text("SELECT count(*) FROM agent_box_health")).scalar() == 0
 
+    @pytest.mark.parametrize("bad", EDGE_TIMES)
+    async def test_a_time_at_the_calendar_edge_is_422_never_500(self, live, bad):
+        """Review P2 c. The route answers 422 and writes nothing, and the
+        real edge refuses the same time with its tool error."""
+        r = await bh._post(live, "box_a", {"limits": bad})
+        assert r.status_code == 422, r.text
+        with live.admin.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM agent_box_health")).scalar() == 0
+        msg = bh._error(await bh._call(live, "box_a", limits=bad))
+        assert msg == tools.TEXT_BOX_LIMITS_REFUSED
+
     async def test_a_report_through_the_real_edge_stores_the_limits(self, live):
         bh._ok(await bh._call(live, "box_a", host_label=HOST, limits=[_limit()]))
         assert [i["kind"] for i in _box(live, "box_a").limits] == ["subscription"]
@@ -898,6 +914,71 @@ class TestOneBell:
         await _report(live, "box_a", [])
         backs = [b for b in _bells(live) if "again" in b.excerpt]
         assert sorted(b.recipient for b in backs) == [ADMIN_A, OWNER_A]
+        assert _box(live, "box_a").limits_notified == {}
+
+    async def test_a_repeat_report_asks_for_no_recipients(self, live, monkeypatch):
+        """Review P2 a. The route asks ``provider_alerts.recipients`` only
+        when a bell may be due: a new kind, a new ``since``, or a kind that
+        left or waits on its "back" bell. A repeat report asks zero times."""
+        from gateway import provider_alerts
+
+        real = provider_alerts.recipients
+        calls: list[str] = []
+
+        async def counted(org: str) -> list[str]:
+            calls.append(org)
+            return await real(org)
+
+        monkeypatch.setattr(provider_alerts, "recipients", counted)
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        assert len(calls) == 1 and len(_bells(live)) == 2
+        for _ in range(3):
+            await _report(live, "box_a", [_limit()])
+        assert len(calls) == 1 and len(_bells(live)) == 2
+        # No limit before and none now: no recipients either.
+        await _report(live, "box_a2", [])
+        assert len(calls) == 1
+        # A new `since` is a new incident, so the route asks again.
+        await _report(live, "box_a", [_limit(since="2026-12-01T12:00:00Z")])
+        assert len(calls) == 2 and len(_bells(live)) == 4
+        # The kind leaves: the route asks once, and sends the "back" bell.
+        await _report(live, "box_a", [])
+        assert len(calls) == 3
+        assert len([b for b in _bells(live) if "again" in b.excerpt]) == 2
+        await _report(live, "box_a", [])
+        assert len(calls) == 3
+
+    async def test_a_kind_that_waits_on_its_back_bell_asks_for_recipients(self, live, monkeypatch):
+        """Review P2 a with F3. A notified kind that left with no "back" bell
+        stays in ``limits_notified``. Each later report asks for recipients
+        until the "back" bell goes, also a report with the same open kinds."""
+        from gateway import provider_alerts
+
+        real = provider_alerts.recipients
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        # A fault of the recipient read keeps the kind, with its lanes.
+        broken = AsyncMock(side_effect=RuntimeError("down"))
+        monkeypatch.setattr(provider_alerts, "recipients", broken)
+        await _report(live, "box_a", [])
+        assert broken.await_count == 1
+        assert _box(live, "box_a").limits_notified[box_health.LIMIT_HELD_LANES_KEY] == {
+            "subscription": [LANE]
+        }
+        calls: list[str] = []
+
+        async def counted(org: str) -> list[str]:
+            calls.append(org)
+            return await real(org)
+
+        monkeypatch.setattr(provider_alerts, "recipients", counted)
+        await _report(live, "box_a", [])
+        assert len(calls) == 1
+        assert sorted(b.recipient for b in _bells(live) if "again" in b.excerpt) == [
+            ADMIN_A,
+            OWNER_A,
+        ]
         assert _box(live, "box_a").limits_notified == {}
 
     async def test_the_bell_holds_no_raw_address_and_no_error_text(self, live):

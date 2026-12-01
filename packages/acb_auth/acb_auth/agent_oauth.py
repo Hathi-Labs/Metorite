@@ -67,6 +67,7 @@ Fences: ``tests/unit/test_agent_oauth_server.py``,
 from __future__ import annotations
 
 import base64
+import datetime as _dt
 import functools
 import hashlib
 import hmac
@@ -988,6 +989,21 @@ def box_lane_refused(value: str) -> bool:
 BOX_LIMIT_TIME_PATTERN = (
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
     r"(?:Z|[+-][0-9]{2}:[0-9]{2})")
+_BOX_LIMIT_TIME = re.compile(BOX_LIMIT_TIME_PATTERN)
+
+
+def box_limit_time(value: str) -> _dt.datetime:
+    """LIMIT-1b. The limit time *value* in UTC, else ``ValueError``. The shape
+    of :data:`BOX_LIMIT_TIME_PATTERN` and a real date. A time near the edge
+    of the calendar (``0001-01-01T00:00:00+01:00``) has no UTC time, and it
+    is a ``ValueError`` too, never an ``OverflowError``. The one rule for the
+    route and the edge."""
+    if not _BOX_LIMIT_TIME.fullmatch(value):
+        raise ValueError("a limit time is not an ISO time with a zone")
+    try:
+        return _dt.datetime.fromisoformat(value).astimezone(_dt.UTC)
+    except OverflowError as exc:
+        raise ValueError("a limit time is outside the calendar") from exc
 #: ``account_masked``: one character, then ``***@``, then a domain (rule 3).
 #: ASCII only, so it reads the same in Python and in ECMAScript.
 BOX_ACCOUNT_MASKED_PATTERN = (
