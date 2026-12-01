@@ -55,6 +55,12 @@ contact with no phone:
   ``UNIQUE (account_id, provider_user_id)``, so a second message makes no
   second row.
 
+WS-WB WB-1c (task 4635, §14.3) adds the early status. Each status of a batch
+takes the outbound lock of its message before the batch writes. A status
+with no message row stays ``received`` with ``error_code`` ``no_message``,
+and the send of ``org_send.py`` applies it after its INSERT, under the same
+lock (:func:`apply_early_statuses`).
+
 The ledger holds no message text, and no log line here holds one.
 """
 
@@ -205,7 +211,6 @@ async def ingest(
     """
     from whatsapp_ingestion.persist import persist_sync_result
     from whatsapp_ingestion.providers.base import SyncResult
-    from whatsapp_ingestion.providers.webhook import normalize_delivery_status
 
     history = sum(1 for m in result.messages if m.from_history)
     if not bots_enabled(organization_id):
@@ -214,7 +219,12 @@ async def ingest(
         return None
 
     counts = {"messages": 0, "echoes": 0, "statuses": 0, "repeats": 0,
-              "ignored": 0}
+              "ignored": 0, "early": 0}
+    # WB-1c: the outbound lock of each status, BEFORE the first write of the
+    # batch. So a send that holds one lock never waits on a row that this
+    # batch wrote, and two batches take their locks in one order.
+    await lock_outbound(db, account_id,
+                        [s.wa_message_id for s in result.statuses])
     messages: list[Any] = []
     for msg in result.messages:
         if msg.from_history or not msg.wa_message_id:
@@ -241,25 +251,8 @@ async def ingest(
         else:
             counts["repeats"] += 1
 
-    statuses: list[Any] = []
-    for status in result.statuses:
-        if not status.wa_message_id:
-            continue
-        value = normalize_delivery_status(status.status)
-        word = value or (str(status.status or "").strip().lower()[:32] or "unknown")
-        event_id = status_event_id(phone_number_id, status.wa_message_id, word)
-        if value is None:
-            if await _record(db, account_id, event_id, "status", "ignored",
-                             "unknown_status"):
-                counts["ignored"] += 1
-            else:
-                counts["repeats"] += 1
-            continue
-        if await _record(db, account_id, event_id, "status", "done"):
-            statuses.append(status)
-            counts["statuses"] += 1
-        else:
-            counts["repeats"] += 1
+    statuses = await _record_statuses(
+        db, account_id, phone_number_id, result.statuses, counts)
 
     # The one persist path. A status moves forward only there. The batch
     # holds no history, no address-book change and no import progress.
@@ -276,6 +269,142 @@ async def ingest(
                   contact_changes=len(result.contact_changes),
                   history_progress=len(result.history_progress))
     return counts
+
+
+# ── The early status (WB-1c, §14.3) ─────────────────────────────────────────
+#
+# Meta can send the status of a message before the send commits its
+# `wa_messages` row. `persist.apply_status` then changes nothing, in silence.
+# So the webhook and the send take one transaction lock for each message:
+# `hashtextextended('wa_out:' || account_id || ':' || wamid, 0)`. Under it the
+# webhook checks for the row. With no row it keeps the status as a `received`
+# ledger row with `EARLY_STATUS_CODE`, and the send applies that row after its
+# INSERT, under the same lock. Each order applies the status once.
+
+#: The `error_code` of a status that came before its message row.
+EARLY_STATUS_CODE = "no_message"
+
+_LOCK_IDS_SQL = """SELECT DISTINCT hashtextextended(k, 0) AS h
+  FROM unnest(CAST(:keys AS text[])) AS k"""
+_LOCK_SQL = "SELECT pg_advisory_xact_lock(CAST(:h AS bigint))"
+_MESSAGE_EXISTS_SQL = """SELECT 1 FROM wa_messages
+  WHERE account_id = :account_id AND wa_message_id = :wamid LIMIT 1"""
+
+
+def outbound_lock_key(account_id: Any, wamid: str) -> str:
+    """``wa_out:<account_id>:<wamid>``, the text of one outbound lock. Pure."""
+    return f"wa_out:{str(account_id).strip().lower()}:{wamid}"
+
+
+async def lock_outbound(db: Any, account_id: Any, wamids: Any) -> int:
+    """Take the outbound lock of each message id, in the order of the lock
+    number. Returns the count of distinct locks.
+
+    The order is the order of the 64-bit lock number, never of the text, so
+    two keys that hash to one number cannot make two batches wait on each
+    other. Each lock ends with the transaction of *db*.
+    """
+    keys = sorted({outbound_lock_key(account_id, w) for w in wamids or () if w})
+    if not keys:
+        return 0
+    rows = (await db.execute(text(_LOCK_IDS_SQL), {"keys": keys})).fetchall()
+    numbers = sorted(int(r.h) for r in rows)
+    for number in numbers:
+        await db.execute(text(_LOCK_SQL), {"h": number})
+    return len(numbers)
+
+
+async def _message_exists(db: Any, account_id: str, wamid: str) -> bool:
+    row = (await db.execute(text(_MESSAGE_EXISTS_SQL),
+                            {"account_id": account_id, "wamid": wamid})).fetchone()
+    return row is not None
+
+
+def status_words() -> frozenset[str]:
+    """Each ``delivery_status`` word that the webhook writes in a status
+    event id. The send looks for exactly these ids."""
+    from whatsapp_ingestion.providers.webhook import _DELIVERY_STATUSES
+
+    return frozenset(_DELIVERY_STATUSES.values())
+
+
+_EARLY_SQL = """SELECT id, event_id FROM wa_event
+  WHERE provider = :provider AND account_id = :account_id
+    AND event_id = ANY(CAST(:ids AS text[]))
+    AND kind = 'status' AND state = 'received' AND error_code = :code
+  ORDER BY received_at, id
+  FOR UPDATE"""
+_EARLY_DONE_SQL = """UPDATE wa_event SET state = 'done', error_code = NULL,
+    updated_at = now()
+  WHERE id = :id"""
+
+
+async def apply_early_statuses(
+    db: Any, *, account_id: str, phone_number_id: str, wamid: str,
+) -> int:
+    """Apply each status that came before the row of *wamid*. Returns the count.
+
+    The caller holds the outbound lock of *wamid* and has written its row in
+    the transaction of *db*. The ids are exact (``status_event_id``), with no
+    ``LIKE``. Each status moves forward only, in the order it came.
+    """
+    from whatsapp_ingestion.persist import apply_status
+    from whatsapp_ingestion.providers.base import WhatsAppStatus
+
+    words = {status_event_id(phone_number_id, wamid, w): w for w in status_words()}
+    rows = (await db.execute(text(_EARLY_SQL), {
+        "provider": PROVIDER, "account_id": account_id,
+        "ids": sorted(words), "code": EARLY_STATUS_CODE,
+    })).fetchall()
+    for row in rows:
+        await apply_status(db, account_id, WhatsAppStatus(
+            wa_message_id=wamid, status=words[row.event_id]))
+        await db.execute(text(_EARLY_DONE_SQL), {"id": row.id})
+    return len(rows)
+
+
+async def _record_statuses(
+    db: Any, account_id: str, phone_number_id: str, batch: Any,
+    counts: dict[str, int],
+) -> list[Any]:
+    """Write the ledger row of each status. Returns the statuses to apply.
+
+    The caller holds the outbound lock of each one (WB-1c). A status of a
+    message with no row yet stays ``received`` with ``no_message``.
+    """
+    from whatsapp_ingestion.providers.webhook import normalize_delivery_status
+
+    statuses: list[Any] = []
+    for status in batch:
+        if not status.wa_message_id:
+            continue
+        value = normalize_delivery_status(status.status)
+        word = value or (str(status.status or "").strip().lower()[:32] or "unknown")
+        event_id = status_event_id(phone_number_id, status.wa_message_id, word)
+        if value is None:
+            if await _record(db, account_id, event_id, "status", "ignored",
+                             "unknown_status"):
+                counts["ignored"] += 1
+            else:
+                counts["repeats"] += 1
+            continue
+        if not await _message_exists(db, account_id, status.wa_message_id):
+            # WB-1c: the send has not committed its row yet. The status
+            # waits in the ledger, and the send applies it after its INSERT.
+            # A row count is no test here: `_STATUS_UPDATE` also matches no
+            # row for a status that moves back.
+            if await _record(db, account_id, event_id, "status", "received",
+                             EARLY_STATUS_CODE):
+                counts["early"] += 1
+            else:
+                counts["repeats"] += 1
+            continue
+        if await _record(db, account_id, event_id, "status", "done"):
+            statuses.append(status)
+            counts["statuses"] += 1
+        else:
+            counts["repeats"] += 1
+    return statuses
 
 
 # ── A contact with no phone (WB-1b) ─────────────────────────────────────────
@@ -330,8 +459,8 @@ ACCOUNT_FIELDS: dict[str, str] = {
 #: other event sets no status. LOCKED stops an edit, not a send. UNARCHIVED
 #: "restores the previous status", and the event does not say which one, so
 #: it sets none: the row stays `archived` until the template sync of WB-3
-#: reads the status from Meta (WB-1b F6). ⚠️ `transport/send.py` reads no
-#: `meta_status` today, so no status refuses a send yet. WB-1c adds that.
+#: reads the status from Meta (WB-1b F6). The org send function
+#: (`org_send.py`, WB-1c) sends a template only when its status is `approved`.
 TEMPLATE_STATUS: dict[str, str] = {
     "APPROVED": "approved", "REINSTATED": "approved",
     "PENDING": "pending", "IN_APPEAL": "pending",

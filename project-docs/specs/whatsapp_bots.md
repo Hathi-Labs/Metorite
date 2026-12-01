@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b is built dark behind the same flag (task 4634, migration 564). It adds the account events, the resolver by account id, the verified org connect and the contact with no phone. No other slice is built.** Verified against code on 2026-11-30 at `origin/main` `6077e312b`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 564) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. Both are dark behind the same flag, and no other slice is built.** Verified against code on 2026-11-30 at `origin/main` `6077e312b`.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -559,7 +559,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-45 | 1 | A forwarded message reaches the run as another person's words. It is done-when 1 of CH-TEAM-4 | none | AGENT-SAFE build, dark behind `WHATSAPP_FORWARD_GUARD_ORGS`. The flip is an owner act (D115 point 3, Q-CHT-2) | 4559 |
 | WB-1a | 2 | ✅ Built dark: `wa_event`, the org number record, the org branch of the webhook and the other readers | WB-0, Q-WB-1 (answered) | AGENT-SAFE. The flag flip is an owner act | 2652 |
 | WB-1b | 2 | ✅ Built dark. Account events: the resolver by account id, the verified org connect under a global advisory lock, the state order by event time, `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` | WB-1a | AGENT-SAFE. OWNER-GATE: the test number connect | 4634 |
-| WB-1c | 2 | The send function: the closed window, the dead number and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
+| WB-1c | 2 | ✅ Built dark. The send function: the closed window, the dead number, the template state, the early status and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
 | WB-1d | 2 | Media: the fetch inside 5 minutes, the Files seam, the plan cap and the voice transcript | WB-1a | AGENT-SAFE | 4636 |
 | WB-5 | 2 | The hand-over: one task in a named project, and the fixed reply | WB-1a, WB-1c | AGENT-SAFE | 2656 |
 | O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
@@ -674,7 +674,7 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 
 **The Meta field names.** The builder reads each name of §9.7 in Meta's webhook reference, and marks it [V] in §17 with its source. A name that Meta's pages do not confirm stays [GAP]. The parser reads such a name defensively and writes no state from an unknown shape.
 
-**WB-1c. The send function.** Task 4635. Tier HIGH, because it sends to outside people. Files: `routes/whatsapp/org_send.py` (new), `org_events.py`, `providers/base.py`, `providers/cloud_api.py` and `providers/bridge.py`. No migration, no route, no agent tool and no new flag.
+**WB-1c. The send function.** ✅ Built dark, task 4635. Tier HIGH, because it sends to outside people. Files: `routes/whatsapp/org_send.py` (new), `org_events.py`, `providers/base.py`, `providers/cloud_api.py`, `providers/bridge.py` and `providers/factory.py`. No migration, no route, no agent tool and no new flag.
 
 **The one function.** `send_from_org_number(db, *, chat_id, text=None, template=None, reply_to=None)` runs on the org-bound session of the caller. It never raises `HTTPException`. It returns a result with a reason code, and it runs these steps in order:
 
@@ -683,7 +683,7 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 3. Choose the regime. A text needs an open window (`window_is_open` of `transport/send.py`). A template needs an approved row (the template rule below).
 4. Build the driver through `core._provider_for_account`. Its 404 and each other error give `driver_unavailable`. A driver that is not the Cloud API driver gives `driver_unsupported`.
 5. Call the driver. A failure gives the code of `reach/whatsapp.send_failure`: `send_retry`, `send_refused` or `send_unsure`. The function never sends again by itself.
-6. In a new short transaction of the same org: take the outbound lock, write the `wa_messages` row (`direction` `out`, `send_regime`, `template_name`), apply the early statuses, and commit.
+6. Open a new short transaction of the same org. Take the outbound lock, write the outbound `wa_messages` row, apply the early statuses, and commit.
 
 **The dead rule.** The function refuses, and it calls no driver, when:
 
@@ -710,10 +710,16 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 - **The webhook.** `org_events.ingest` takes the lock of each status of the batch, before its first write. It takes them in the order of the lock number, so two batches cannot wait on each other. Under the lock it checks that a `wa_messages` row exists. With a row, the ledger row ends `done`, and the status applies. With no row, the ledger row stays `received` with `error_code` `no_message`, and nothing applies.
 - **The send.** After Meta answers, the send opens its own transaction, takes the one lock of its `wamid`, and writes the row. Then it reads each `received` ledger row with `no_message` whose `event_id` equals `status_event_id(phone_number_id, wamid, word)`, for each known word. The ids are exact, with no `LIKE`. It applies each status, and it marks the row `done`.
 - **Why it holds.** A status that comes first waits for no lock, and the send then finds its ledger row. A status that comes second waits for the commit of the send, and then sees the row. So each order applies the status once. The 14-day prune deletes a `no_message` row that never matches.
-- **No deadlock.** The send holds one lock and no other lock of the webhook. The webhook takes its locks before it writes a chat or a message, so the send never waits on a row that a waiting webhook holds.
+- **No deadlock.** The send holds one lock and no other lock of the webhook. The webhook takes its locks before it writes a chat or a message. So the send never waits on a row that a waiting webhook holds.
 - A row count is not the test of "a row exists". `_STATUS_UPDATE` also matches no row for a status that moves back.
 
 **No transaction across the Meta call.** The function takes no row lock and no advisory lock before the call. The write runs in a new short transaction after the call. So a slow Meta answer holds no lock that the webhook needs. A rollback of the caller also keeps the record of a message that Meta has.
+
+**The rule for a caller.** The write runs on another connection than the caller's.
+
+- Do not hold a `FOR UPDATE` or `FOR SHARE` lock on the chat or its account when you call the function. The foreign key check of the write waits on such a lock.
+- The write waits 10 seconds at most for a lock. Then the result says `record_failed`, and nothing hangs.
+- A plain UPDATE of the chat by the caller is safe. The write changes `last_message_at` only when no other transaction holds the chat row (`SKIP LOCKED`).
 
 **Meta accepted, and the write failed.** The message is out, and no row records it. The function returns `sent` with `recorded` false and the reason `record_failed`. It never sends again by itself, because a second send reaches the person twice. The statuses of that message stay `no_message` rows until the prune.
 
