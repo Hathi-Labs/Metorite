@@ -1048,9 +1048,11 @@ class _StreamOrgMark:
     :meth:`tick` runs at each line of the run. It marks once a second until
     the stream has a head, then once a minute. :meth:`end` marks once more
     as the run ends, so the mark lives as long as the stream (24 hours after
-    a park). Both write only while *owns* says this drain is still the run
-    of the thread, and only the head that the drain marked first. So a drain
-    that outlives a reset never puts its org on the next run's stream.
+    a park). Both write only while *owns* says this drain still holds the
+    thread (its token in ``_RUN_TOKENS``), and only the head that the drain
+    marked first. So a drain that outlives a reset never puts its org on the
+    next run's stream. Fences: ``tests/unit/test_run_control_tenant.py``
+    (``test_a_drain_that_lost_its_thread_*``).
     """
 
     def __init__(
@@ -1595,6 +1597,12 @@ async def _stop_control_listener_wait(thread_id: str) -> None:
 # Prevents garbage collection and enforces one run per thread.
 _DETACHED_TASKS: dict[str, asyncio.Task[None]] = {}
 
+#: The run that holds each thread for the org mark of its stream (task 4838,
+#: review round 2). A start sets a new token BEFORE it cancels the run before
+#: it, and ``_DETACHED_TASKS`` changes only after the reset. So a drain that
+#: still runs in that window never marks the stream of the next run.
+_RUN_TOKENS: dict[str, object] = {}
+
 # Background sub-agent tasks spawned during a run (call_agent_background),
 # keyed by the PARENT thread_id.  Cancelling the run cascades to these so a
 # stopped parent doesn't leave orphaned sub-agents burning tokens.
@@ -1811,6 +1819,10 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
             raise SupersedeRefused(thread_id, "a run in flight", actor or "")
 
+    # Task 4838: from here this start holds the thread for the org mark.
+    _run_token = object()
+    _RUN_TOKENS[thread_id] = _run_token
+
     # One run per thread: cancel any stale run still attached to this thread.
     prev = _DETACHED_TASKS.get(thread_id)
     if prev is not None and not prev.done():
@@ -1920,7 +1932,7 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
         # Task 4838: the org mark of this run's stream.
         _org_mark = _StreamOrgMark(
             thread_id, organization_id,
-            lambda: _DETACHED_TASKS.get(thread_id) is task,
+            lambda: _RUN_TOKENS.get(thread_id) is _run_token,
         )
         try:
             async for line in gen:
@@ -2019,6 +2031,8 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                     release_tenant(_tenant_token)
             if _DETACHED_TASKS.get(thread_id) is task:
                 _DETACHED_TASKS.pop(thread_id, None)
+            if _RUN_TOKENS.get(thread_id) is _run_token:
+                _RUN_TOKENS.pop(thread_id, None)
 
     task = asyncio.create_task(_drain(), name=f"cc-run-{thread_id[:24]}")
     _DETACHED_TASKS[thread_id] = task

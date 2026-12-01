@@ -613,7 +613,7 @@ async def refuse_run_of_another_org(
 
 async def refuse_stream_of_another_org(
     room: RoomAccess | None, thread_id: str | None, organization_id: str | None,
-) -> tuple[str, int | None] | None:
+) -> tuple[str, int | None, str | None] | None:
     """The READ door's form of :func:`refuse_run_of_another_org` (task 4838,
     ``projects_ai_chat.md`` §21.19).
 
@@ -633,9 +633,10 @@ async def refuse_stream_of_another_org(
     session's (R5).
 
     Returns None when the guard does not apply (the room check decides).
-    Else it returns the verdict that passed, ``idle`` or ``own``, and the
-    head (ms) of the stream that the verdict covers
-    (``run_liveness.stream_read_check``). The route must hold to it
+    Else it returns the verdict that passed, ``idle`` or ``own``, the head
+    (ms) of the stream that the verdict covers
+    (``run_liveness.stream_read_check``), and the org that it checked. The
+    route must hold to it
     (review of task 4838, P1): for ``idle`` it reads no stream, and for
     ``own`` it stops when the stream holds another run.
     """
@@ -645,7 +646,7 @@ async def refuse_stream_of_another_org(
 
     verdict, head = await stream_read_check(thread_id, organization_id)
     _refuse_verdict(verdict, thread_id)
-    return verdict, head
+    return verdict, head, organization_id
 
 
 def _an_unsaved_room(room: RoomAccess | None, thread_id: str | None) -> bool:

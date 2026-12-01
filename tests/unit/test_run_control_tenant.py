@@ -481,7 +481,7 @@ def _read_guard(room, org, monkeypatch, verdict, head=None):
 def test_the_read_guard_passes_an_idle_or_own_stream(monkeypatch, verdict):
     """It passes, and hands the verdict and the head to the route."""
     got = _read_guard(_room(unknown_session=True), _ORG_B, monkeypatch, verdict, head=7)
-    assert got == (verdict, 7)
+    assert got == (verdict, 7, _ORG_B)
 
 
 def test_the_read_guard_refuses_a_foreign_stream_as_not_found(monkeypatch):
@@ -632,8 +632,10 @@ def test_the_replay_binding_tells_a_trim_from_a_reset(fake_redis):  # noqa: F811
         # A reset: the new head is newer than every entry read.
         await _reset_by_another_run(fake_redis)
         out["reset"] = await b.holds()
-        # A head of None at the check binds to the first head seen.
-        b2 = _StreamBinding(_TID, None)
+        # A head of None at the check binds to the first head seen, when the
+        # live run is the binding's org's.
+        await _live(fake_redis, record={"org": _ORG_A, "runId": "next"})
+        b2 = _StreamBinding(_TID, None, organization_id=_ORG_A)
         out["bind"] = (await b2.holds(), b2.head == await stream_relay.stream_head_ms(_TID))
         await fake_redis.delete(stream_relay._stream_key(_TID))
         out["gone"] = await _StreamBinding(_TID, head).holds()
@@ -642,3 +644,101 @@ def test_the_replay_binding_tells_a_trim_from_a_reset(fake_redis):  # noqa: F811
     out = asyncio.run(_go())
     assert out == {"same": True, "trim": True, "reset": False,
                    "bind": (True, True), "gone": False}, out
+
+
+# ---------------------------------------------------------------------------
+# Task 4838, review round 2
+# ---------------------------------------------------------------------------
+
+def test_an_own_check_runs_the_verdict_again_after_the_head_read(fake_redis, monkeypatch):  # noqa: F811
+    """The live run of org A ends, and a run of org B takes the thread,
+    between the verdict and the head read. The head is then B's, so the
+    check must not answer own with it."""
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A, "runId": "r1"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
+        real = stream_relay.stream_head_ms
+
+        async def _head_after_a_takeover(tid):
+            await _live(fake_redis, record={"org": _ORG_B, "runId": "r2"})
+            return await real(tid)
+
+        monkeypatch.setattr(stream_relay, "stream_head_ms", _head_after_a_takeover)
+        return await run_liveness.stream_read_check(_TID, _ORG_A)
+
+    assert asyncio.run(_go()) == (run_liveness.RUN_FOREIGN, None)
+
+
+def test_an_own_check_of_a_run_that_ended_leaves_the_mark_to_decide(fake_redis, monkeypatch):  # noqa: F811
+    """The run of org A ends between the verdict and the head read. Its end
+    mark covers the head, so the check still answers own with it."""
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A, "runId": "r1"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r1"})
+        real = stream_relay.stream_head_ms
+
+        async def _head_after_the_end(tid):
+            await stream_relay.mark_stream_org(_TID, _ORG_A)
+            await fake_redis.delete(stream_relay._active_key(_TID))
+            return await real(tid)
+
+        monkeypatch.setattr(stream_relay, "stream_head_ms", _head_after_the_end)
+        got = await run_liveness.stream_read_check(_TID, _ORG_A)
+        monkeypatch.setattr(stream_relay, "stream_head_ms", real)
+        return got, await real(_TID)
+
+    (verdict, head), real_head = asyncio.run(_go())
+    assert (verdict, head) == (run_liveness.RUN_OWN, real_head)
+
+
+def test_a_binding_never_takes_a_first_head_of_another_org(fake_redis):  # noqa: F811
+    """The check said own for a live run of org A with no entry yet. When
+    the first read sees a head, the live run is org B's. The binding refuses
+    it, and the replay stops."""
+    from gateway.routes.agent import _StreamBinding
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_B, "runId": "r2"})
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "r2"})
+        b = _StreamBinding(_TID, None, organization_id=_ORG_A)
+        return await b.holds(), b.stopped
+
+    assert asyncio.run(_go()) == (False, True)
+
+
+def test_a_drain_with_no_head_that_lost_its_thread_writes_no_mark(fake_redis):  # noqa: F811
+    """The run token check of ``_StreamOrgMark``. The drain had no entry at
+    its first tick, so it holds no head, and ``only_head`` cannot refuse.
+    Then a new start takes the thread, and the next run writes its head. The
+    old drain must write no mark at all."""
+
+    async def _gen():
+        # tee=False and no push: the first tick finds no head.
+        yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
+        # A new start holds the thread (it sets its token before it cancels
+        # this run), and its run writes the first entry of the new stream.
+        stream_relay._RUN_TOKENS[_TID] = object()
+        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "next"})
+        yield 'data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}\n\n'
+
+    async def _go():
+        task = await stream_relay.start_detached(
+            _TID, _gen(), tee=False, actor="alice@a.test", source="workflow",
+            organization_id=_ORG_A, record={"runId": "r1"},
+        )
+        await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(_go())
+    assert _mark_of(fake_redis, _ORG_A) is None
+    assert _read_verdict(_ORG_A) == run_liveness.RUN_FOREIGN
+
+
+def test_a_start_takes_the_thread_before_it_cancels_the_run_before_it(fake_redis):  # noqa: F811
+    """The token of a new start is set before the cancel and its wait, so an
+    old drain in that window no longer holds the thread."""
+    import inspect
+
+    src = inspect.getsource(stream_relay.start_detached)
+    assert src.index("_RUN_TOKENS[thread_id] = _run_token") < src.index("prev.cancel()")

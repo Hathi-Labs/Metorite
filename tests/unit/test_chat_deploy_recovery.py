@@ -237,6 +237,7 @@ def fake_redis(monkeypatch):
 
     monkeypatch.setattr(stream_relay, "_get_client", _get_client)
     monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_RUN_TOKENS", {})
     monkeypatch.setattr(stream_relay, "_LOCAL_CONTROL_HANDLERS", {})
     monkeypatch.setattr(stream_relay, "_CONTROL_LISTENERS", {})
     # No real sleep in the zero-subscriber retry.

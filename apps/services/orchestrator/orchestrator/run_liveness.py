@@ -322,12 +322,24 @@ async def stream_read_check(
     # tenant-prefix wrapper), so this adds no raw Redis site.
     try:
         head = await stream_relay.stream_head_ms(thread_id)
+    except Exception:
+        _log.warning("run_liveness.stream_verdict_read_failed", thread_id=thread_id[:12])
+        return RUN_UNKNOWN, None
+    if verdict == RUN_OWN:
+        # Review round 2: the head must be the head of the live run that the
+        # verdict placed. So the verdict runs again AFTER the head read. A
+        # run of another org that took the thread in between answers foreign
+        # here. A run that ended in between leaves the mark to decide.
+        verdict = await run_control_verdict(thread_id, organization_id)
         if verdict == RUN_OWN:
             return RUN_OWN, head
-        if head is None:
-            return RUN_IDLE, None
-        if not organization_id:
-            return RUN_FOREIGN, None
+        if verdict != RUN_IDLE:
+            return verdict, None
+    if head is None:
+        return RUN_IDLE, None
+    if not organization_id:
+        return RUN_FOREIGN, None
+    try:
         marked = await stream_relay.stream_marked_by(
             str(organization_id), thread_id, head,
         )

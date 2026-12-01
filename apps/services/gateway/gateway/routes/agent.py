@@ -5141,7 +5141,9 @@ class _StreamBinding:
     covered.
 
     * A head of None at the check (a live run of the caller's org whose
-      stream had no entry yet) binds to the first head that a read sees.
+      stream had no entry yet) binds to the first head that a read sees,
+      only when the verdict, run again, still places it in the caller's
+      org (:meth:`_own_head`).
     * A head that moved to an entry this reader has already read is a trim
       of ``STREAM_MAXLEN`` behind the reader, not a reset. A reset makes a
       head newer than every entry read. Only ids that this reader read
@@ -5160,22 +5162,27 @@ class _StreamBinding:
 
     def __init__(
         self, thread_id: str, head: int | None, *, checks: bool = True,
+        organization_id: str | None = None,
     ) -> None:
         self.thread_id = thread_id
         self.head = head
         self.checks = checks
+        self.organization_id = organization_id
         self.idle = False
         self.last_seen: int | None = None
         self.stopped = False
 
     @classmethod
-    def of(cls, thread_id: str, checked: tuple[str, int | None] | None) -> _StreamBinding:
-        """The binding of the read guard's answer. ``idle`` reads nothing."""
+    def of(
+        cls, thread_id: str, checked: tuple[str, int | None, str | None] | None,
+    ) -> _StreamBinding:
+        """The binding of the read guard's answer (verdict, head, org).
+        ``idle`` reads nothing."""
         from orchestrator.run_liveness import RUN_IDLE
 
         if checked is None:
             return cls(thread_id, None, checks=False)
-        out = cls(thread_id, checked[1])
+        out = cls(thread_id, checked[1], organization_id=checked[2])
         out.idle = checked[0] == RUN_IDLE
         return out
 
@@ -5195,6 +5202,16 @@ class _StreamBinding:
             return batch
         return []
 
+    async def _own_head(self, now: int) -> int | None:
+        """*now*, when the verdict, run again, still places the run of the
+        head *now* in the checked org (review round 2). Else None, and the
+        replay stops. The check said ``own`` for a live run whose stream had
+        no entry yet, so the first head that a read sees is checked here."""
+        from orchestrator.run_liveness import RUN_OWN, stream_read_check
+
+        verdict, head = await stream_read_check(self.thread_id, self.organization_id)
+        return now if (verdict, head) == (RUN_OWN, now) else None
+
     async def holds(self, _cursor: str | None = None) -> bool:
         from orchestrator.stream_relay import stream_head_ms
 
@@ -5205,7 +5222,9 @@ class _StreamBinding:
         trimmed = (
             now is not None and self.last_seen is not None and now <= self.last_seen
         )
-        if now is not None and (self.head is None or trimmed):
+        if now is not None and self.head is None:
+            self.head = await self._own_head(now)
+        elif trimmed:
             self.head = now
         if now is None or now != self.head:
             _log.warning("agent.reconnect_stream_changed", thread_id=self.thread_id[:12])
@@ -5235,7 +5254,7 @@ async def _close_if_dead(thread_id: str) -> None:
 
 async def _replay_run_events(
     thread_id: str, since: str = "0-0", *, expect_run_id: str | None = None,
-    room: Any = None, checked: tuple[str, int | None] | None = None,
+    room: Any = None, checked: tuple[str, int | None, str | None] | None = None,
 ) -> AsyncIterator[str]:
     """The SSE lines of the thread's run: the replay, then the live tail.
 

@@ -5197,8 +5197,10 @@ live-run entry is left. So `run_control_verdict` answers `idle`.
    stream, and a parked stream lives 24 hours. The end write comes before
    `mark_inactive`.
 2. A drain marks only the head that it marked first. It marks only while
-   it is still the task of the thread (`stream_relay._StreamOrgMark`). So
-   a drain that outlives a reset never marks the stream of the next run.
+   it still holds the thread (`stream_relay._StreamOrgMark`). A start puts
+   a new token in `_RUN_TOKENS` before it cancels the last run. So a
+   drain that outlives a reset never marks the stream of the next run. This
+   is true also while the start waits for the last run to stop.
    The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
    A run that long keeps its first mark. After it ends, its stream fails
    closed on a thread with no row.
@@ -5207,7 +5209,10 @@ live-run entry is left. So `run_control_verdict` answers `idle`.
    decides. The caller's org must have marked the stream. The mark must
    name the head entry that the stream holds now. So a mark never covers a
    newer run that reset the stream. No stream answers `idle`. The check
-   also gives the head that its verdict covers.
+   also gives the head that its verdict covers. For a live run, it runs
+   the verdict again after it reads the head. A run of another org that
+   took the thread in between gives `foreign`. A run that ended in between
+   leaves the mark to decide.
 4. `gateway/rooms.py` `refuse_stream_of_another_org` is the read door's
    form of the ONE guard. It shares the room test and the answer of
    `refuse_run_of_another_org`: 404 "Session not found" for `foreign`, 503
@@ -5218,11 +5223,16 @@ live-run entry is left. So `run_control_verdict` answers `idle`.
    frame. A run that starts after the check is not covered by it. For
    `own`, the replay reads the stream head again after each read. When the
    head is another run's, it stops with the end frame and sends no event
-   of that run.
+   of that run. The check can give no head, for a live run with no entry
+   yet. Then the replay takes the first head that it reads. It takes it
+   only when the check gives `own` with that head again.
 6. The replay accepts a moved head only when it moved to an entry that
    this reader has read. That is a trim behind the reader. The `since` of
    the request never counts. A reset inside the same millisecond as the
    last entry read is not seen. Task 4348 slice 2b closes it.
+   The cost: a trim before the first read moves the head past the head
+   that the check saw. On a live run of more than 50000 events, an own
+   reconnect can then get the end frame early. This fails closed.
 7. A stream with no mark of the caller's org fails closed (404), for a
    member of every org. The cost at the deploy: a stream of a run that
    ended before the deploy has no mark. A reconnect to such a stream on a
@@ -5254,7 +5264,8 @@ made a no-op, six cases fail.
 
 The hermetic cases of `tests/unit/test_run_control_tenant.py` fence the
 verdict: own, foreign, no mark, a mark of an older head, and unknown. They
-also fence the binding of item 6 and the marks of items 2 and 8.
+also fence the binding of items 5 and 6, the second verdict of item 3, and
+the marks of items 2 and 8.
 
 **The other read doors (task 4838).** These read the stream or the run
 state of a thread, and none leaks another org's run:
