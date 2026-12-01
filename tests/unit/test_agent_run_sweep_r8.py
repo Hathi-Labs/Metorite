@@ -88,6 +88,8 @@ The last round (2026-10-25):
   ``test_s11_a_late_summary_after_the_sweep_closed_the_run_is_kept``.
 * W30. ``R`` ``_closed_task_runs_sql``: the lease measured on
   ``last_agent_activity_at``. ``test_s10_a_fresh_answer_on_a_closed_task_keeps_the_run``.
+* W31. ``S`` ``run_org``: no skip of a paused run (LIMIT-1b, §3.12.20 rule 8).
+  ``test_a_paused_run_gets_no_nudge_while_the_flag_holds_the_org``.
 
 Two guards hold twice on purpose: the read of the open strand and the
 unique index (W6, W7), and ``_one_run`` and the guarded ``UPDATE`` (W8). The
@@ -1124,3 +1126,63 @@ class TestLinkedEvents:
             with w.p.admin_engine.begin() as c:
                 c.execute(text("DELETE FROM pm_task_refs WHERE task_id = CAST(:t AS uuid)"),
                           {"t": task})
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# LIMIT-1b (agent_coordination.md §3.12.20 rule 8): a paused run gets no nudge
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class TestTheLimitSkip:
+    """A run whose machine reported a Claude limit reads paused. The sweep
+    skips it, so it sends no ``agent_quiet`` bell, and the limit bell of
+    ``box_health`` is the one bell. Only while ``AGENT_LIMIT_ALERTS_ORGS``
+    holds the org. The sweep never writes a strand for it."""
+
+    def _paused_box(self, w: Any, rid: str, *, fresh: bool = True) -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET agent_host = 'VJ PC',"
+                           " agent_label = 'lane-1' WHERE id = CAST(:r AS uuid)"), {"r": rid})
+            c.execute(text("DELETE FROM agent_box_health"))
+            c.execute(text(
+                "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+                " host_label, limits, limits_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid),"
+                " :m, 'vj pc', CAST(:l AS jsonb),"
+                " now() - make_interval(secs => :age))"),
+                {"o": w.a, "c": w.conn_alice, "m": ALICE, "age": 60 if fresh else 3600,
+                 "l": '[{"kind": "subscription", "since": "2026-12-01T05:55:00+00:00",'
+                      ' "resets_at": null, "account_masked": null, "lanes": ["Lane-1"]}]'})
+
+    async def test_a_paused_run_gets_no_nudge_while_the_flag_holds_the_org(
+            self, w, monkeypatch):
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        self._paused_box(w, rid)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+        try:
+            result = await _sweep_org(w)
+            assert result.nudged == 0 and _strands(w, rid) == [] and _nudges(w, task) == []
+            # A stale limit pauses nothing: the nudge goes again.
+            self._paused_box(w, rid, fresh=False)
+            assert (await _sweep_org(w)).nudged == 1
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    async def test_the_flag_off_keeps_the_nudge(self, w, monkeypatch):
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        self._paused_box(w, rid)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.b)
+        try:
+            result = await _sweep_org(w)
+            assert result.nudged == 1 and len(_nudges(w, task)) == 1
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    def test_the_skip_reads_the_one_match(self) -> None:
+        from gateway.routes.projects import limit_pause
+
+        assert limit_pause.paused_limit_sql("r") in sweep._stranded_sql(True)
+        assert "agent_box_health" not in sweep._stranded_sql(False)

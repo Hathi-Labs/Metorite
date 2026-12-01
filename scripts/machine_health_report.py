@@ -10,9 +10,12 @@ tool ``report_box_health``, the one channel of SW-77a. The Agents map then
 shows how much room each machine has.
 
 **What leaves the machine.** Numbers, the closed OS word, the display label
-and the version of this file. Nothing else: no process list, no command
-line, no file name and no user name. :func:`collect` is pure, and it is the
-one place that builds the call, so a test reads exactly what leaves.
+and the version of this file. LIMIT-1b (§3.12.20) adds the open Claude
+limits of the lanes: the closed kind, two times, a masked account such as
+``a***@example.com`` and the lane names. Nothing else: no process list, no
+command line, no file name, no user name, no raw address, no token and no
+error text. :func:`collect` is pure, and it is the one place that builds the
+call, so a test reads exactly what leaves.
 
 **The env file.** On Linux and macOS it is
 ``~/.config/metorite/machine-health.env``. On Windows it is
@@ -34,10 +37,19 @@ token is a box token with the scope ``box:runner`` only. The owner mints it
    token never goes to a second address. The script tries at most once in
    each minute of the clock, also after a failure.
 
-**The label.** ``MACHINE_LABEL`` from the env file. With none, the host name
-of the system, but only when it holds no ``\\``, ``/`` or ``@``. Otherwise
-the OS word (§3.12.19, "The label"). A label refuses a control character
-(Cc) and a format character (Cf), such as a bidi override.
+**The label.** ``MACHINE_LABEL`` from the env file. With none,
+``METORITE_HOST`` of ``~/.config/metorite/machine.env``, the name that a
+session notice sends as ``host`` (LIMIT-1b, §3.12.20 rule 5). With none, the
+host name of the system, but only when it holds no ``\\``, ``/`` or ``@``.
+Otherwise the OS word (§3.12.19, "The label"). A label refuses a control
+character (Cc) and a format character (Cf), such as a bidi override.
+
+**The limits (LIMIT-1b).** The lane keeper writes ``~/lanes/limit-state.json``
+(``MACHINE_LIMIT_STATE`` names another place). The script adds its
+``limits`` to the report. A file that is absent, damaged or older than 30
+minutes adds no field, and the server then keeps what it has. An open limit
+also sets ``quota_state`` to ``limited``. An item that the server bounds
+would refuse drops out, so one bad item never fails the whole report.
 
 **Sessions.** The count of the processes named ``claude`` or ``claude.exe``.
 The Claude desktop app does not count: a process under its install folder,
@@ -76,6 +88,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import functools
 import json
 import logging
@@ -141,6 +154,25 @@ REPORTER_VERSION_MAX = 20
 TEXT_REFUSED_CATEGORIES: tuple[str, ...] = ("Cc", "Cf")
 #: A host name with one of these is not a label (§3.12.19, "The label").
 _NOT_IN_A_HOST_LABEL = ("\\", "/", "@")
+#: LIMIT-1b (§3.12.20). Copies of ``agent_oauth.BOX_LIMIT_*``: the kinds, the
+#: most items, the most lanes, the longest lane, and the shapes of a time and
+#: of a masked account.
+LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
+LIMITS_MAX = 2
+LIMIT_LANES_MAX = 32
+LIMIT_LANE_MAX = 40
+LIMIT_TIME_PATTERN = (
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+    r"(?:Z|[+-][0-9]{2}:[0-9]{2})"
+)
+ACCOUNT_MASKED_PATTERN = r"[A-Za-z0-9._%+-][*]{3}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"
+#: A limit state file older than this adds no field (30 minutes).
+LIMIT_STATE_MAX_AGE_S = 1800
+#: The state file of the lane keeper (LIMIT-1a), and the env key that moves it.
+LIMIT_STATE_ENV = "MACHINE_LIMIT_STATE"
+LIMIT_STATE_DEFAULT = Path("lanes") / "limit-state.json"
+#: The machine file of a session notice (``.claude/hooks/machine-notice.mjs``).
+MACHINE_ENV = Path(".config") / "metorite" / "machine.env"
 
 #: The process names that count as one agent session each. Only the count
 #: leaves the machine. A name is compared after a trim and a case fold.
@@ -160,7 +192,12 @@ DESKTOP_APP_NAMES: tuple[str, ...] = ("Claude",)
 ELECTRON_CHILD_FLAG = "--type="
 
 #: The keys of the env file that the script reads. It ignores any other key.
-ENV_KEYS: tuple[str, ...] = ("METORITE_MCP_URL", "METORITE_BOX_TOKEN", "MACHINE_LABEL")
+ENV_KEYS: tuple[str, ...] = (
+    "METORITE_MCP_URL",
+    "METORITE_BOX_TOKEN",
+    "MACHINE_LABEL",
+    "MACHINE_LIMIT_STATE",
+)
 #: Hosts where a plain ``http`` address is allowed: the local dev stack only.
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
@@ -535,9 +572,12 @@ def _good_label(value: str) -> bool:
     return 1 <= len(value) <= HOST_LABEL_MAX and not text_refused(value)
 
 
-def choose_label(setting: str | None, host_name: str, word: str) -> str:
-    """``MACHINE_LABEL``, else the host name when it holds no ``\\``, ``/``
-    or ``@``, else the OS word."""
+def choose_label(
+    setting: str | None, host_name: str, word: str, declared: str | None = None
+) -> str:
+    """``MACHINE_LABEL``, else *declared* (``METORITE_HOST`` of
+    ``machine.env``, LIMIT-1b), else the host name when it holds no ``\\``,
+    ``/`` or ``@``, else the OS word."""
     label = (setting or "").strip()
     if label:
         if _good_label(label):
@@ -546,10 +586,132 @@ def choose_label(setting: str | None, host_name: str, word: str) -> str:
             logging.WARNING,
             "MACHINE_LABEL is not a valid label. The script uses the host name or the OS word.",
         )
+    host = (declared or "").strip()
+    if host and _good_label(host):
+        return host
     host = (host_name or "").strip()
     if host and _good_label(host) and not any(c in host for c in _NOT_IN_A_HOST_LABEL):
         return host
     return word
+
+
+def machine_host(text: str, environ: Mapping[str, str] = os.environ) -> str | None:
+    """``METORITE_HOST`` as the session notice reads it
+    (``.claude/hooks/machine-notice.mjs``): the environment wins over the
+    file text, a control character drops out, and the name stops at 60
+    characters. ``None`` when neither holds one. Pure."""
+    found = environ.get("METORITE_HOST") or ""
+    if not found:
+        for raw in text.splitlines():
+            line = re.sub(r"\s+#.*$", "", raw).strip()
+            if not line or line.startswith("#"):
+                continue
+            match = re.fullmatch(r"(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*)", line)
+            if match and match.group(1) == "METORITE_HOST":
+                found = re.sub(r"^(['\"])(.*)\1$", r"\2", match.group(2)).strip()
+    clean = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", found).strip()
+    return clean[:HOST_LABEL_MAX] or None
+
+
+def read_machine_host(environ: Mapping[str, str] = os.environ) -> str | None:
+    """``METORITE_HOST`` of ``~/.config/metorite/machine.env``, the name that
+    a session sends as ``host``. ``None`` when the file and the environment
+    name none. A file that cannot be read counts as absent."""
+    home = Path(environ.get("HOME") or environ.get("USERPROFILE") or str(Path.home()))
+    try:
+        text = (home / MACHINE_ENV).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    return machine_host(text, environ)
+
+
+# ── The limits (LIMIT-1b, agent_coordination.md §3.12.20) ───────────────────
+
+_LIMIT_TIME = re.compile(LIMIT_TIME_PATTERN)
+_ACCOUNT_MASKED = re.compile(ACCOUNT_MASKED_PATTERN)
+
+
+def _limit_time(value: Any) -> float | None:
+    """An ISO time of the state file as epoch seconds, else ``None``."""
+    if not isinstance(value, str) or not _LIMIT_TIME.fullmatch(value):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
+    """The ``limits`` of the report from the state file of the lane keeper,
+    or ``None`` for no field. Pure.
+
+    ``None`` when the state is not version 1, has no list, or its
+    ``updated_at`` is older than 30 minutes or not a time. An item that the
+    server bounds would refuse drops out: a kind outside the list, a second
+    item of one kind, or a ``since`` that is not a time. A bad ``resets_at``
+    or ``account_masked`` goes as null, and a bad lane drops out. At most
+    2 items and 32 lanes in each."""
+    if not isinstance(state, dict) or state.get("version") != 1:
+        return None
+    updated = _limit_time(state.get("updated_at"))
+    if updated is None or not 0 <= now - updated <= LIMIT_STATE_MAX_AGE_S:
+        return None
+    items = state.get("limits")
+    if not isinstance(items, list):
+        return None
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        since = item.get("since")
+        if kind not in LIMIT_KINDS or any(o["kind"] == kind for o in out):
+            continue
+        if _limit_time(since) is None:
+            continue
+        resets = item.get("resets_at")
+        masked = item.get("account_masked")
+        found = item.get("lanes")
+        lanes: list[Any] = found if isinstance(found, list) else []
+        good = [
+            lane
+            for lane in lanes
+            if isinstance(lane, str) and 1 <= len(lane) <= LIMIT_LANE_MAX and not text_refused(lane)
+        ]
+        out.append(
+            {
+                "kind": kind,
+                "since": since,
+                "resets_at": resets if _limit_time(resets) is not None else None,
+                "account_masked": (
+                    masked
+                    if isinstance(masked, str) and _ACCOUNT_MASKED.fullmatch(masked)
+                    else None
+                ),
+                "lanes": list(dict.fromkeys(good))[:LIMIT_LANES_MAX],
+            }
+        )
+    return out[:LIMITS_MAX]
+
+
+def limit_state_path(settings: Mapping[str, str], environ: Mapping[str, str] = os.environ) -> Path:
+    """The state file of the lane keeper: ``MACHINE_LIMIT_STATE`` of the env
+    file or of the environment, else ``~/lanes/limit-state.json``."""
+    named = settings.get(LIMIT_STATE_ENV) or environ.get(LIMIT_STATE_ENV)
+    if named:
+        return Path(named).expanduser()
+    home = Path(environ.get("HOME") or environ.get("USERPROFILE") or str(Path.home()))
+    return home / LIMIT_STATE_DEFAULT
+
+
+def read_limits(path: Path, now: float) -> list[dict[str, Any]] | None:
+    """The ``limits`` of *path*, by :func:`clean_limits`. A file that is
+    absent or damaged gives ``None``, and so no field."""
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return clean_limits(state, now)
 
 
 # ── The readings ────────────────────────────────────────────────────────────
@@ -724,12 +886,20 @@ def _window(state: Mapping[str, Any], now: float) -> list[tuple[float, int | Non
 
 
 def collect(
-    reading: Reading, state: Mapping[str, Any], *, now: float, label: str
+    reading: Reading,
+    state: Mapping[str, Any],
+    *,
+    now: float,
+    label: str,
+    limits: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The arguments of ``report_box_health``: the ONE dict that leaves the
     machine. Pure: no I/O and no clock. Each value is a number in its server
     bound, a closed word, the label or the version. A value out of its bound
-    goes as null, so one bad reading never fails the whole report."""
+    goes as null, so one bad reading never fails the whole report.
+
+    LIMIT-1b: *limits* of :func:`clean_limits` go as ``limits``, and an open
+    limit sets ``quota_state`` to ``limited``. ``None`` adds no field."""
     word = reading.os_word if reading.os_word in OS_WORDS else None
     mem_free = _mb(reading.mem_free_bytes)
     cpu_pct = _cpu_pct(reading, state, now)
@@ -739,7 +909,7 @@ def collect(
     load = _finite(reading.load_1m)
     if word == "windows" or load is None or not 0 <= load <= LOAD_MAX:
         load = None
-    return {
+    payload: dict[str, Any] = {
         "mem_free_mb": mem_free,
         "disk_free_mb": _mb(reading.disk_free_bytes),
         "load_1m": None if load is None else round(load, 2),
@@ -755,6 +925,11 @@ def collect(
         "host_label": label if _good_label(label) else word,
         "reporter_version": REPORTER_VERSION,
     }
+    if limits is not None:
+        payload["limits"] = limits
+        if limits:
+            payload["quota_state"] = "limited"
+    return payload
 
 
 def remember(
@@ -1227,6 +1402,7 @@ def run(
     reader: Callable[[str], Reading] = read_machine,
     env_reader: Callable[[Path, str], dict[str, str]] = read_env,
     sender: Callable[..., str] = send,
+    host_reader: Callable[[], str | None] | None = None,
 ) -> int:
     """One run. Each argument after *dry_run* is for a test."""
     word = word or os_word()
@@ -1249,8 +1425,14 @@ def run(
         _say(logging.INFO, "A try went out in this minute. The script sends nothing.")
         return EXIT_OK
     reading = reader(word)
-    label = choose_label(settings.get("MACHINE_LABEL"), reading.host_name, word)
-    payload = collect(reading, state, now=now, label=label)
+    label = choose_label(
+        settings.get("MACHINE_LABEL"),
+        reading.host_name,
+        word,
+        declared=(host_reader or read_machine_host)(),
+    )
+    limits = read_limits(limit_state_path(settings), now)
+    payload = collect(reading, state, now=now, label=label, limits=limits)
     if dry_run:
         print(json.dumps(rpc_body(payload)["params"]["arguments"], indent=2, sort_keys=True))
         return EXIT_OK
