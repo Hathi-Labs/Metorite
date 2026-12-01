@@ -28,7 +28,11 @@ MEMBER = auth.MEMBER
 OTHER = auth.OTHER
 READER = auth.READER
 
-NOW = datetime.now(UTC)
+#: The test's 'now'. The ``board`` fixture pins it when it seeds, never at
+#: import: CI runs a file up to 30 minutes after import (the clock-flake
+#: fence, #951). The code under test reads SQL now() and has no _now() seam, so a
+#: fixed instant cannot work. A pin at run time keeps the import gap out.
+NOW: datetime
 
 
 def _ago(days: float) -> str:
@@ -63,6 +67,8 @@ def board(world):
     personal project holds ``PRIVATE of other``. Organization B holds
     ``CRM-Z10a org B``.
     """
+    global NOW
+    NOW = datetime.now(UTC)
     a = world.seeder_a
     b = auth._Seeder(world.admin, world.org_b)
     audit = a.project("Audit", grant_to=MEMBER)
