@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from acb_auth import (
@@ -1550,11 +1551,66 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
     if not isinstance(parsed, list):
         return []
     return [
-        item for item in parsed
+        _without_unsafe_links(item) for item in parsed
         if isinstance(item, dict)
         and item.get("service_id") and item.get("label")
         and isinstance(item.get("env_vars"), list)
     ]
+
+
+# ---------------------------------------------------------------------------
+# The links of a definition (bug 3766, S1c)
+# ---------------------------------------------------------------------------
+# A model writes `setup_url`, `docs_url` and `domain`. The console puts the two
+# URLs in `href`, and it puts the domain in the logo URLs.
+
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_BARE_HOST_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+
+
+def _is_https_url(value: str) -> bool:
+    """True for an ``https://`` URL with a host, no space and no backslash."""
+    if "\\" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        return parts.scheme == "https" and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
+def _is_bare_host(value: str) -> bool:
+    """True for a host name only: no scheme, port, path, query or user."""
+    return len(value) <= 253 and _BARE_HOST_RE.fullmatch(value) is not None
+
+
+#: Each link field, its check, and the words of the 400. Empty is always legal.
+_LINK_FIELDS: tuple[tuple[str, Any, str], ...] = (
+    ("setup_url", _is_https_url,
+     "The setup URL must start with https://. Type a full https address, or "
+     "leave the field empty."),
+    ("docs_url", _is_https_url,
+     "The documentation URL must start with https://. Type a full https "
+     "address, or leave the field empty."),
+    ("domain", _is_bare_host,
+     "The domain must be a host name only, such as notion.so. Remove https://, "
+     "each path and each port, or leave the field empty."),
+)
+
+
+def _without_unsafe_links(item: dict[str, Any]) -> dict[str, Any]:
+    """A discovered definition with each unsafe link field set to empty.
+
+    So the console never draws an unsafe link, and the save of a discovered
+    definition does not fail on a link that the model wrote badly.
+    """
+    clean = dict(item)
+    for field, is_safe, _words in _LINK_FIELDS:
+        if field in clean:
+            value = clean[field]
+            value = value.strip() if isinstance(value, str) else ""
+            clean[field] = value if value and is_safe(value) else ""
+    return clean
 
 
 # ---------------------------------------------------------------------------
@@ -1617,6 +1673,9 @@ async def create_custom_api(
     🔒 A ``service_id`` that is a built-in id (``RESERVED_SERVICE_IDS``) is 400
     (round 2). A custom ``github`` with the key ``TOKEN`` used to take the
     slot ``github:token`` of the built-in GitHub token.
+
+    🔒 ``setup_url`` and ``docs_url`` are empty or ``https://``, and ``domain``
+    is empty or a bare host. Each other value is 400 (bug 3766).
     """
     import json as _json  # noqa: PLC0415
 
@@ -1633,6 +1692,11 @@ async def create_custom_api(
             400,
             f"{req.service_id!r} is a built-in integration. Choose another service_id.",
         )
+    links: dict[str, str] = {}
+    for field, is_safe, words in _LINK_FIELDS:
+        links[field] = str(getattr(req, field)).strip()
+        if links[field] and not is_safe(links[field]):
+            raise HTTPException(400, words)
     _refuse_unsafe_env_writes(
         ((str(v["key"]), "") for v in req.env_vars if v.get("key") is not None),
         actor=user.email,
@@ -1667,9 +1731,9 @@ async def create_custom_api(
             label=req.label,
             category=req.category,
             description=req.description,
-            domain=req.domain or "",
-            setup_url=req.setup_url,
-            docs_url=req.docs_url,
+            domain=links["domain"],
+            setup_url=links["setup_url"],
+            docs_url=links["docs_url"],
             instructions=req.instructions,
             env_vars=_json.dumps(req.env_vars),
         )
