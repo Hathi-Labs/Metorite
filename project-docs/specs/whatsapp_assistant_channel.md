@@ -2441,6 +2441,8 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 
 **Amended by WB-0 (2026-11-30).** Done-when 1 moves to WB-45 (`whatsapp_bots.md` §14, task 4559), which builds it first. This slice keeps half B and done-when 6, and it gains done-when 9. A task that a member asks from a forwarded message in the 1:1 chat parks for the member. The card says that it comes from a forward.
 
+**WB-45 and done-when 9.** WB-45 runs a forwarded turn with writes off and no egress, so it parks no act (`whatsapp_bots.md` §14.3). Done-when 9 (task 4468) relaxes that zero-proposal rule for its own card only. The card parks for the member, and nothing writes before the member confirms. Every other write and each egress call stay off on a forwarded turn.
+
 **Fence.** `tests/unit/test_wac_group_tag.py` (planned), R8 for the group table and the link lookup.
 
 #### CH-TEAM-5. Metorite's own number and Mira's email address (task 2446)

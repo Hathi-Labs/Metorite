@@ -620,9 +620,11 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # which passes it on to each ``apply_writes`` call. The loop above checks
     # that this call passes it too. C5a adds the search reader. D13b adds the file
     # serve route: it reads one record with the viewer, so a file never leaves for
-    # a member who may not read its record.
+    # a member who may not read its record. OPM-1b adds the catalog product of the
+    # CRM: its list and its create pass a Viewer of the session member.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
+                       "apps/services/gateway/gateway/routes/crm/products.py",
                        "apps/services/gateway/gateway/studio/batch_store.py",
                        "apps/services/gateway/gateway/studio/search.py"}
 

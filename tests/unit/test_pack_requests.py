@@ -227,6 +227,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "my_led_projects": ("which projects do I lead?",),
     "nudge_task": ("nudge the assignee of the quote task",),
     "revert_activity": ("undo that change",),
+    # WS-SF SF-7a: the GitHub repository of a project.
+    "set_project_github_repo": ("link the github repo acme/widgets to this project",),
     "unarchive_project": ("unarchive the project Website Relaunch",),
     "unarchive_task": ("restore the archived task",),
     "watch": ("watch this task",),
@@ -388,6 +390,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "disconnect_integration": ("disconnect the zoho integration", "remove the plugin weather",
                                "disconnect github"),
     "set_mcp_server": ("turn on always confirm for the MCP server tools-a",),
+    # WS-SF SF-7a: the issues of a GitHub repository.
+    "set_github_repo_issues": ("turn on the github issues of acme/widgets",),
     # -- people: four reads of the People app and of Reach (P-5b-1, task 3114) --
     "people_directory": ("search the people directory for Priya",
                          "who works here in sales?"),
@@ -445,6 +449,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_set_meeting_agenda": ("replace the meeting agenda of the board review",),
     "notes_set_meeting_attendees": ("add Dev to the meeting attendees of the sales sync",),
     "notes_name_meeting_speakers": ("name the speakers of the meeting transcript",),
+    # -- notes: the create, the delete and the action decisions (task 4645) --
+    "notes_create_meeting": ("add a meeting to my meeting library for the board review",),
+    "notes_delete_meeting": ("delete my meeting notes of the old sales sync",),
+    "notes_approve_action": ("approve the meeting action items of the sales sync",),
+    "notes_reject_action": ("reject a meeting action item of the sales sync",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.

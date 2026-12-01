@@ -122,6 +122,7 @@ from gateway.routes.workflows.core import (
     parse_jsonb,
     publish_workflow_activity,
 )
+from gateway.routes.workflows.engine.graph import RETIRED_AGENT_MESSAGE, is_retired_agent
 from gateway.routes.workflows.engine.handlers import (
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
@@ -316,10 +317,32 @@ async def _workflow_billing_member(workflow_id: str) -> str | None:
     return str(row.ambient_email or row.owner_email)
 
 
+def _refuse_retired_agent(agent: str) -> None:
+    """Raise :class:`NodeExecutionError` when *agent* names a retired
+    assistant (WFC-5, D242 item 6a).
+
+    A stored version can hold such a step from before WFC-5, so the run checks
+    the resolved name too. The check reads the static registry, never the
+    dynamic agents, so it needs no tenant. A registry that does not load fails
+    the step (fail closed).
+    """
+    try:
+        from gateway.routes.workflows.catalog import retired_agent_names
+
+        retired = retired_agent_names()
+    except Exception as exc:
+        raise NodeExecutionError("the agent list did not load") from exc
+    if is_retired_agent(agent, retired):
+        raise NodeExecutionError(RETIRED_AGENT_MESSAGE)
+
+
 def _agent_runner(workflow_id: str) -> Any:
     """The agent node's seam, with this workflow's billing member bound in."""
 
     async def _run_agent_node(agent: str, message: str, model: str | None) -> str:
+        # WFC-5: first, before the billing member read and `run_agent`, so a
+        # retired assistant never runs and no member is resolved for it.
+        _refuse_retired_agent(agent)
         try:
             from orchestrator.executor import AgentRunError, run_agent
         except Exception as exc:  # pragma: no cover - orchestrator is a dep

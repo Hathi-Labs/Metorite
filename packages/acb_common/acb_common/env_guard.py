@@ -260,10 +260,18 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
     "API_CONNECTIONS_ORGS",
+    # api_connections.md API-4: the orgs whose chat holds the API tools. It
+    # opens an egress path for the chat of the org, so only the operator
+    # writes it.
+    "API_CHAT_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
     "INTEGRATION_ACCESS_ORGS",
+    # Task 4701: the orgs whose console draws the new integrations catalog.
+    # It changes what each member of the org sees, so only the operator writes
+    # it.
+    "INTEGRATIONS_CATALOG_ORGS",
     # projects_ai_chat.md §32 EAC-1: the orgs whose chat shows the card of a
     # new task as a form that the member edits. It changes what a card writes,
     # so only the operator writes it.
@@ -341,6 +349,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # SW-68a: MY_WORK_PLAN_ORDER_ORGS turns on the plan order of `my_work`. It
     # changes which task an agent takes first, so only the operator writes it.
     "MY_WORK_PLAN_ORDER_ORGS",
+    # WS-OPS OPM-1: OPS_APPS_ORGS opens the Operations listings for an org. A
+    # tenant that set it could open them for every org on the box.
+    "OPS_APPS_ORGS",
     # SW-45: AGENT_CLAIM_SCOPE_MODES warns on or refuses an agent claim outside
     # the member's own apps. A tenant that set it would change the claims of
     # every org, so only the operator writes it.
@@ -589,6 +600,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # tar reads TAR_OPTIONS as extra flags, so it could add or drop files in
     # the off-box copy (H-123).
     "GNUPGHOME", "TAR_OPTIONS",
+    # MCAP-1 (task 4489): the machine health reporter finds its env file, its
+    # state file and its log folder on Windows from these. It runs on a
+    # member's machine, never on a box. The match upper-cases a name, so the
+    # reporter's SystemDrive is listed as SYSTEMDRIVE.
+    "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
