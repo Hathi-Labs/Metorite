@@ -8,7 +8,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 ## The tools
 
-- `studio_describe` reads the live manifest schema, the field types or the block tokens.
+- `studio_describe` reads the live manifest schema, the field types or the block tokens. Its part `frame` reads the rules of pages, headers, sections and the rail.
 - `studio_draft` makes a small valid manifest from a short brief.
 - `studio_patch` applies `add`, `replace` and `remove` ops, then checks the result.
 - `studio_validate` checks a manifest and its actions.

@@ -855,6 +855,20 @@ read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
 
+`OPS_APPS_ORGS` turns on the listings of the Operations apps
+(`operations_apps.md` §11 and §13, OPM-1). For each listed org,
+`GET /studio/templates` lists the `operations` listing, and
+`POST /studio/packages/from-template` installs it. `*` lists every org, and the
+default is empty. Empty leaves the listing out of the list, and an install of
+it answers 422 `unknown_template`. A publish of a draft with its id answers 422
+too. **A flip needs both flags.** The list, the install and the publish serve
+the listing only to an org on `OPS_APPS_ORGS` and on `STUDIO_LOGIC_ORGS`
+(OPM-1c). Its posting action is the logic module `ops_post_stock`.
+
+Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
+asks it on each call. A reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`.
+
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs
 (PKG-10b). A reload that widens it to `*` widens the delete to every org at
@@ -941,6 +955,13 @@ Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
+Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
+§10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
+asks it at the start of each run, so a reload applies to the next run. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.
@@ -1001,6 +1022,15 @@ default is empty. Empty means the door answer stays the same as before REL-R4a.
 Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
+(`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
+action makes a PDF of one record and puts it in a `file` field of that record.
+`*` lists every org, and the default is empty. Empty means each render gets
+`source_not_open`, and the catalog lists no render row. Its one reader is
+`gateway.routes.studio.flags.documents_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`
