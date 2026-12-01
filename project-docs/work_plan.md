@@ -738,6 +738,15 @@ by D15/D16) — read their banners before citing either.
     retry, batch and image-edit verbs, and a `getattr` call. R8 fence:
     `tests/unit/test_provider_key_r8.py`. ⚠️ Before BYOK turns on, an operator must
     still delete the `llm` rows that the old seed and migration 158 wrote.
+    🆕 **Status 2026-12-01 (task 4569, H-43d): the verb fence covers the submodule
+    routes and a verb passed as a value.** A call through any `litellm.*` module is
+    seen, such as `litellm.anthropic.messages.acreate` or `import litellm.main as lm`.
+    Each litellm entry is a request API or not, with its reason. Each function on
+    the face of a request API is a verb or a named non-verb. A verb passed to
+    another call, such as `asyncify(litellm.completion)`, takes its key where it is
+    passed. Fence: `tests/unit/test_llm_call_credentials.py`. ADVISORY (R7), with no
+    fence: a verb in a dict or a list, a verb that a function returns, a module that
+    `importlib` loads, and a direct call into `litellm.llms` or `litellm_core_utils`.
   - **D58.3 — do NOT adopt LiteLLM Proxy as the billing or entitlement plane.** Its
     headline features — virtual keys, team budgets, spend logs, rate limits — **duplicate
     `llm_api_key`, `credit_ledger`, `usage_event`, `model_rate_card` and
