@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. Both are dark behind the same flag, and no other slice is built.** Verified against code on 2026-11-30 at `origin/main` `6077e312b`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. Both are dark behind the same flag. WB-45 (task 4559, no migration) is built dark behind its own flag `WHATSAPP_FORWARD_GUARD_ORGS`: a forwarded message runs as the words of another person. No other slice is built.** Verified against code on 2026-11-30 at `origin/main` `6077e312b`.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -556,7 +556,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 
 | Id | Rung | What | Depends on | Gate | Task |
 |---|---|---|---|---|---|
-| WB-45 | 1 | A forwarded message reaches the run as another person's words. It is done-when 1 of CH-TEAM-4 | none | AGENT-SAFE build, dark behind `WHATSAPP_FORWARD_GUARD_ORGS`. The flip is an owner act (D115 point 3, Q-CHT-2) | 4559 |
+| WB-45 | 1 | ✅ Built dark. A forwarded message reaches the run as another person's words. It is done-when 1 of CH-TEAM-4 | none | AGENT-SAFE build, dark behind `WHATSAPP_FORWARD_GUARD_ORGS`. The flip is an owner act (D115 point 3, Q-CHT-2) | 4559 |
 | WB-1a | 2 | ✅ Built dark: `wa_event`, the org number record, the org branch of the webhook and the other readers | WB-0, Q-WB-1 (answered) | AGENT-SAFE. The flag flip is an owner act | 2652 |
 | WB-1b | 2 | ✅ Built dark. Account events: the resolver by account id, the verified org connect under a global advisory lock, the state order by event time, `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` | WB-1a | AGENT-SAFE. OWNER-GATE: the test number connect | 4634 |
 | WB-1c | 2 | ✅ Built dark. The send function: the closed window, the dead number, the template state, the early status and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
@@ -586,7 +586,7 @@ Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and t
 
 ### 14.3 Done when, files and fences
 
-**WB-45. A forward is not an order.** Tier HIGH (untrusted input, a shared seam). Files: `routes/whatsapp_channel/inbound.py`, `bot_run.py`, `flags.py`, `acb_common/flag_registry.py`, `acb_skills/untrusted.py` (the label `FORWARDED MESSAGE` in `FRAME_LABELS`), `tests/unit/test_flag_reload.py` (one `_READERS` line) and `tests/unit/test_wac_bot_run_r8.py` (the history read). The flag is in `OWNER_ONLY_FLAGS`.
+**WB-45. A forward is not an order.** ✅ Built dark, task 4559, no migration. Tier HIGH (untrusted input, a shared seam). Files: `routes/whatsapp_channel/inbound.py`, `bot_run.py`, `flags.py`, `acb_common/flag_registry.py`, `acb_skills/untrusted.py` (the label `FORWARDED MESSAGE` in `FRAME_LABELS`), `tests/unit/test_flag_reload.py` (one `_READERS` line) and `tests/unit/test_wac_bot_run_r8.py` (the history read). The flag is in `OWNER_ONLY_FLAGS`.
 
 - A new per-org flag `WHATSAPP_FORWARD_GUARD_ORGS`, default empty, has one reader in `flags.py`: `forward_guard_on(org)`. It reads the settings on each call, so a reload applies. No org reads as off.
 - With the flag off, the turn record, the payload and the `run_agent` arguments are the same, byte for byte, as today. No artifact context is bound. A test proves it.
@@ -971,6 +971,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 ## Changelog
 
+- 2026-12-01: WB-45 is built dark (task 4559). §14.3 holds its done-when after the audit, and §14.4 names its fences.
 - 2026-11-30: written (WB-0, task 2651).
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
 - 2026-11-30: the verifier returned FAIL with 18 findings, and a second pass left two slips. This text repairs them.
