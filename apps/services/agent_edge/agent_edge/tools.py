@@ -3395,9 +3395,20 @@ _IDEMPOTENCY_PATTERN = "^[A-Za-z0-9._:-]{1,128}$"
 _RUNS_CURSOR_PATTERN = "^[0-9]{1,9}$"
 _RUNS_CURSOR_RE = re.compile(r"[0-9]{1,9}")
 
-#: The two authors of an activity. A person writes a ``prompt`` only.
+#: The authors of an activity. A person writes a ``prompt`` only. SW-123
+#: (``agent_coordination.md`` §5.13, FM 9): the server writes a line of its
+#: own, such as "Taken over by", with ``content.system``. It reads
+#: ``system``, never ``person``, so no agent takes it as a member's prompt.
 AUTHOR_AGENT = "agent"
 AUTHOR_PERSON = "person"
+AUTHOR_SYSTEM = "system"
+#: SW-123. Why a run waits for an agent: the gateway's ``needs_agent``
+#: (``agent_runs._NEEDS_AGENT_REASON_SQL``). A pin test holds the copy.
+NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stranded")
+#: SW-123. The ``content`` key of a question that names the member it waits
+#: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
+#: compares the two.
+ASK_FOR_KEY = "for"
 
 _OPTION_ID_SCHEMA: dict[str, Any] = {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA]}
 _OPTION_SCHEMA = _object({
@@ -3411,6 +3422,9 @@ _QUESTION_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "body": _UNTRUSTED_OR_NULL,
     "options": _OPTIONS_OR_NULL, "allow_multiple": {"type": "boolean"},
     "created_at": _NULLABLE_STRING,
+    # SW-123. The member that the question waits on (AP-16), or null for the
+    # run's own member. An address, never free text.
+    "for": _SHAPED_OR_NULL,
 })
 _LINE_SCHEMA = _object({
     "type": {"type": "string"}, "body": _UNTRUSTED_OR_NULL,
@@ -3481,6 +3495,12 @@ _RUN_SCHEMA = _object({
     "dispatched_by_run_id": _NULLABLE_STRING,
     "waiting": {"anyOf": [_WAITING_SCHEMA, {"type": "null"}]},
     "plan": _PLAN_SCHEMA,
+    # SW-123. Why the run waits for an agent, or null. One of the gateway's
+    # reasons, so (S).
+    "needs_agent": {"type": ["string", "null"], "enum": [*NEEDS_AGENT_REASONS, None]},
+    # SW-123. The lease answer of the claim gate (SW-4): true when the next
+    # claim may take the task. Read this, never state, for the lease.
+    "holder_free": {"type": ["boolean", "null"]},
 })
 #: SW-43. The answer of the member that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
@@ -3488,9 +3508,13 @@ _RUN_SCHEMA = _object({
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "changeable": {"type": "boolean"},
 }), {"type": "null"}]}
+#: SW-123. Whether the reader may answer the open question (EA-18b). It is
+#: OPTIONAL: the gateway sends it only on a person's read with the questions
+#: flag on, so it is not in ``required`` and not in ``RUN_KEYS``.
+_RUN_SCHEMA["properties"]["can_answer"] = {"type": "boolean"}
 _RUN_ACTIVITY_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "type": {"type": "string"},
-    "author": {"type": "string", "enum": [AUTHOR_AGENT, AUTHOR_PERSON]},
+    "author": {"type": "string", "enum": [AUTHOR_AGENT, AUTHOR_PERSON, AUTHOR_SYSTEM]},
     "member": _SHAPED_OR_NULL, "client_via": _NULLABLE_STRING,
     "body": _UNTRUSTED_OR_NULL, "signal": _NULLABLE_STRING,
     "options": _OPTIONS_OR_NULL, "allow_multiple": {"type": ["boolean", "null"]},
@@ -3498,7 +3522,10 @@ _RUN_ACTIVITY_SCHEMA = _object({
     "labels": {"type": "array", "items": _UNTRUSTED_SCHEMA},
     "action": _SHAPED_OR_NULL,
     "parameters": {"type": ["object", "null"], "additionalProperties": _UNTRUSTED_SCHEMA},
-    "in_reply_to": _NULLABLE_STRING, "created_at": _NULLABLE_STRING,
+    "in_reply_to": _NULLABLE_STRING,
+    # SW-123. The member that a question waits on (AP-16), or null.
+    "for": _SHAPED_OR_NULL,
+    "created_at": _NULLABLE_STRING,
     # MCP-G4. True only for the prompt that a member's Resume wrote.
     "resume": {"type": "boolean"},
     "archived": {"type": ["boolean", "null"]},
@@ -3556,6 +3583,7 @@ def _question(row: Any) -> dict[str, Any] | None:
         "options": _options(meta),
         "allow_multiple": _bool(meta.get("allow_multiple")),
         "created_at": _str_or_none(row.get("created_at")),
+        "for": _member_of(content.get(ASK_FOR_KEY)),
     }
 
 
@@ -3685,10 +3713,25 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "dispatched_by_run_id": _id(row.get("dispatched_by_run_id")),
         "waiting": _waiting(row.get("waiting")),
         "plan": _plan(row.get("plan")),
+        "needs_agent": reason if (reason := row.get("needs_agent")) in NEEDS_AGENT_REASONS
+        else None,
+        "holder_free": free if isinstance(free := row.get("holder_free"), bool) else None,
     }
     if "answer" in row:  # only a gateway with SW-43 on sends it
         out["answer"] = _answer(row.get("answer"))
+    if isinstance(row.get("can_answer"), bool):  # only a person's read (EA-18b)
+        out["can_answer"] = row["can_answer"]
     return out
+
+
+def _author(row: Mapping[str, Any], content: Mapping[str, Any]) -> str:
+    """SW-123. ``system`` for a line that the server wrote
+    (``agent_runs._system_activity`` sets ``content.system``), also when an
+    agent's takeover stamped its via on it. Else ``agent`` with a client
+    stamp, and ``person`` without one."""
+    if content.get("system") is True:
+        return AUTHOR_SYSTEM
+    return AUTHOR_AGENT if row.get("actor_via") is not None else AUTHOR_PERSON
 
 
 def _selected(value: Any) -> list[str | dict[str, str] | None]:
@@ -3719,7 +3762,7 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "id": str(row.get("id")),
         "seq": _int_or_none(row.get("seq")),
         "type": kind if isinstance(kind, str) else "",
-        "author": AUTHOR_AGENT if row.get("actor_via") is not None else AUTHOR_PERSON,
+        "author": _author(row, content),
         "member": _member_of(row.get("actor")),
         "client_via": _via(row.get("actor_via")),
         "body": untrusted(content.get("body")),
@@ -3731,6 +3774,7 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "action": shaped(content.get("action"), _ACTION_RE),
         "parameters": _parameters(content.get("parameters")),
         "in_reply_to": _id(row.get("in_reply_to")),
+        "for": _member_of(content.get(ASK_FOR_KEY)),
         "created_at": _str_or_none(row.get("created_at")),
         "resume": kind == "prompt" and content.get("resume") is True,
         # EA-6g: the member's answer to an archive request says whether the
@@ -12521,7 +12565,11 @@ GET_AGENT_RUN = Tool(
         " you wait for an answer, call it with wait_seconds 20 again and again."
         " A member's answer is an activity of type prompt with the author"
         " person. Its selected holds the chosen option ids, labels holds their"
-        " labels, and body holds any text the member wrote. The state is"
+        " labels, and body holds any text the member wrote. A line with the"
+        " author system is a record that the server wrote, never a member's"
+        " answer. The for of a question names the member that it waits on."
+        " holder_free is true when the next claim may take the task. Read it"
+        " for the lease, and never read state for it. The state is"
         " answered until your next activity, which tells the member that you"
         " have the answer. Before you act on the answer, post a thought that"
         " names its id. If the state is stopping, a person asked you to"
@@ -12617,7 +12665,8 @@ LIST_AGENT_RUNS = Tool(
         " member answered (state answered, or stale after five minutes), a run"
         " that a member asked to stop (state stopping), and a run that went"
         " quiet past its lease after one nudge to its member (stranded is set,"
-        " and its note says why). For a queued or stranded run, or a run that"
+        " and its note says why). needs_agent names the reason of each run:"
+        " queued, stopping, answered or stranded. For a queued or stranded run, or a run that"
         " is yours, read it with get_agent_run and go on with the work, or give"
         " the task back with release_task. For an answered run, call this tool"
         " with mine_only true. A run that it lists then is yours. A row of"
@@ -15196,6 +15245,7 @@ __all__ = [
     "APP_WRITE_ANNOTATIONS",
     "APP_WRITE_TIMEOUT_S",
     "ARCHIVE_REQUEST_ROUTE",
+    "ASK_FOR_KEY",
     "ASK_ON_TASK",
     "ASSIGNEES_ROUTE",
     "ASSIGNEE_PERSONAL_CODE",
@@ -15216,6 +15266,7 @@ __all__ = [
     "AUDIENCE_WIDER",
     "AUTHOR_AGENT",
     "AUTHOR_PERSON",
+    "AUTHOR_SYSTEM",
     "BOARD_STATS",
     "BOX_HEALTH_BODY_KEYS",
     "BULK_START_BUDGET_S",
@@ -15381,6 +15432,7 @@ __all__ = [
     "MY_WORK_ROW_KEYS",
     "MY_WORK_RUNS_PAGES",
     "NAMES_ROUTE",
+    "NEEDS_AGENT_REASONS",
     "NODES_ROUTE",
     "NOTE_IMAGE",
     "NOTE_MISMATCH",
