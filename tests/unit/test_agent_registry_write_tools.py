@@ -932,6 +932,42 @@ async def test_two_agents_with_one_display_name_get_no_card(gw: WriteGateway, ca
     assert card.cards == [] and gw.writes() == []
 
 
+@pytest.mark.parametrize(("raw", "agents"), [
+    # The slug of one agent and the display name of another: two agents.
+    ("Sales", [("sales", ""), ("sales-v2", "Sales")]),
+    # U+212A (KELVIN SIGN) casefolds to "k", so it names the slug "kpi" too.
+    ("KPI", [("kpi", ""), ("kpi-old", "\u212aPI")]),
+])
+@pytest.mark.parametrize("name", WRITES)
+async def test_a_slug_and_another_display_name_get_no_card(
+        gw: WriteGateway, card: Card, name: str, raw: str,
+        agents: list[tuple[str, str]]) -> None:
+    """``_resolve`` takes the slug match and the display-name matches together.
+    Two different agents refuse. Mutation: let the slug win -> red."""
+    gw.agents = [base._agent(slug, display_name=shown) for slug, shown in agents]
+    with _run():
+        out = (await ar.agent_registry_rename(raw, "New") if name == WRITES[1]
+               else await ar.agent_registry_set_skills(raw, turn_off=["memory"]))
+    assert out == {"ok": False, "error": ar._TWO_AGENTS}
+    assert card.cards == [] and gw.writes() == []
+
+
+async def test_a_slug_that_is_also_its_own_display_name_passes(gw: WriteGateway,
+                                                               card: Card) -> None:
+    """One agent that matches twice is still one agent."""
+    gw.agents[0]["display_name"] = "Sales"
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert out["ok"] is True and len(card.cards) == 1
+
+
+async def test_a_rename_server_fault_keeps_the_decision(gw: WriteGateway, card: Card) -> None:
+    gw.force["patch_agent"] = (500, {"detail": "Internal Server Error"})
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert out["ok"] is False and out["status"] == 500 and out["decision"] == "approved"
+
+
 def _write_texts() -> list[str]:
     """Each string that a write path can return: the constants and f-string
     parts inside the two writes and each helper of the module that they call,
@@ -981,7 +1017,7 @@ def test_no_refusal_of_a_write_names_a_tool() -> None:
     holds the writes. Mutation: put "Read agent_registry_list" back in a text
     that a write returns -> red."""
     texts = _write_texts()
-    assert any("Ask the member for the name" in t for t in texts), "non-vacuity"
+    assert any("Ask the member for the short" in t for t in texts), "non-vacuity"
     tools = {t for fam in sf.SKILL_FAMILIES.values() for t in fam["tools"]}
     named = sorted({(w, t) for t in texts for w in re.findall(r"[a-z]+(?:_[a-z]+)+", t)
                     if w in tools})

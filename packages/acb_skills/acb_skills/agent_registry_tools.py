@@ -1135,10 +1135,12 @@ _SKILLS_CHANGED = ("The skill switches of the agent changed after the card showe
                    "change.")
 #: The agent of a write, when no name and no display name matches one agent.
 #: The text names no tool, because a read of this pack holds the writes.
-_ASK_AGENT = ("No agent of your Agent Registry has that name. Ask the member for the name "
-              "of the agent as the Agents page shows it. Nothing changed.")
-_TWO_AGENTS = ("Two or more agents of your Agent Registry show that name. Ask the member "
-               "for the name of the agent as the Agents page shows it. Nothing changed.")
+_ASK_AGENT = ("No agent of your Agent Registry has that name. Ask the member for the short "
+              "name that the panel of the agent on the Agents page shows in grey under its "
+              "display name. Nothing changed.")
+_TWO_AGENTS = ("Two or more agents of your Agent Registry match that name. Ask the member "
+               "for the short name that the panel of the agent on the Agents page shows in "
+               "grey under its display name. Nothing changed.")
 _CARD_TOO_LONG = ("The change does not fit whole on one card, so nothing was sent. Change "
                   "fewer families at a time, or give a shorter reason.")
 _BAD_TEXT = "{field}: This text holds a character that cannot show. Remove it. Nothing changed."
@@ -1182,19 +1184,20 @@ async def _resolve(member: str, raw: Any) -> tuple[str, str, dict[str, Any] | No
     """``(slug, display name, None)`` of the ONE agent of the member's list
     that *raw* names, or ``("", "", the refusal)``.
 
-    The member often says the display name ("Sales Bot"). So a name that is no
-    slug of the list matches a display name, after strip and casefold. Only a
-    unique match passes. The one list read is ``_agents``, which marks nothing,
-    and the refusal names no tool."""
+    The member often says the display name ("Sales Bot"). So *raw* matches a
+    slug of the list and each display name, after strip and casefold, at the
+    same time. Only ONE agent may match: a slug ``sales`` and the display name
+    "Sales" of ``sales-v2`` are two agents, and the write refuses. The one list
+    read is ``_agents``, which marks nothing, and the refusal names no tool."""
     agents, refused = await _agents(member)
     if agents is None:
         return "", "", refused
     slug = _agent_name(raw)
-    found = [a for a in agents if slug and a.get("name") == slug]
-    if not found:
-        key = str(raw or "").strip().casefold()
-        found = [a for a in agents
-                 if key and str(a.get("display_name") or "").strip().casefold() == key]
+    key = str(raw or "").strip().casefold()
+    hits = {str(a["name"]): a for a in agents
+            if (slug and a.get("name") == slug)
+            or (key and str(a.get("display_name") or "").strip().casefold() == key)}
+    found = list(hits.values())
     if len(found) > 1:
         return "", "", _refusal(_TWO_AGENTS)
     if not found:
@@ -1465,7 +1468,7 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     Call it at once with the name that the member gave. Do not read the list first: the tool checks the agent itself.
 
     Args:
-        agent: the name or the display name of the agent, as the member gave it. The name never changes.
+        agent: the name or display name that the member gave. The name never changes.
         display_name: the new display name. Empty clears it, so the agent shows its name.
 
     Only the platform operator's organization can rename an agent. The route refuses each other org.
@@ -1514,6 +1517,13 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     code, body = await _send("PATCH", f"/agent/{_q(name)}", member,
                              body={"display_name": new})
     _log.info("agent_registry_tool.rename_sent", status=code)
+    return await _rename_answer(code, body, member, name, new)
+
+
+async def _rename_answer(code: int, body: Any, member: str, name: str,
+                         new: str) -> dict[str, Any]:
+    """The answer of the rename PATCH. With no answer, or a 502, 503 or 504,
+    it reads again: the route can have saved."""
     if code in _UNCONFIRMED:
         # The list read marks nothing (``_display_name`` never calls ``_framed``).
         # A failed read of the aliases gives "" for each agent
@@ -1532,6 +1542,9 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
             return {**_fail(code, body, member), "decision": "approved"}
         return _refusal(f"{OPERATOR_ONLY} Nothing changed. {detail}".strip(), status=403,
                         decision="approved")
+    if code >= 500:
+        # The member approved the card, as for the skills write.
+        return {**_fail(code, body, member), "decision": "approved"}
     if code != 200:
         return _fail(code, body, member)
     shown = f"«{new}»" if new else f"its name {name}"

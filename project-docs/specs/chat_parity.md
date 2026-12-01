@@ -1806,17 +1806,21 @@ in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
   cannot turn off a family that org B holds for the same agent. The PUT then
   fails with a 500, and nothing changes in either org. The Skills panel fails
   the same way. So the tool answers "The Agent Registry could not save this
-  change. Ask the platform operator."
+  change. Ask the platform operator." A migration that keys the table by
+  tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
+  this case, and the test fails when that migration lands.
 - **A lost answer.** A 503 of a busy database can come after the COMMIT, and a
   timeout does not stop the route. So after no answer, or a 502, 503 or 504,
   each write reads again. When the stored state matches the change, the tool
   answers the success. Else it tells the model to read the state before it
   asks again. It never says that nothing changed. A failed read of the aliases
   gives "" for each agent, so an empty name never proves that a clear saved.
-  A 403 of the rename names the operator gate, then the words of the route.
-  When the route names a missing right, the words of the route stand alone. A migration that keys the table by
-  tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
-  this case, and the test fails when that migration lands.
+  That read marks the chat, so with `HELD_CARD_WRITES_ORGS` on, a later write
+  in the same chat drops. This occurs only after a gateway fault, and it fails
+  closed.
+- **A 403 of the rename.** It names the operator gate, then the words of the
+  route. When the route names a missing right, the tool gives the plain
+  sentence for a missing right, then the words of the route.
 
 The acceptance criteria. Each has a test in
 `tests/unit/test_agent_registry_write_tools.py`, and A10 has its own R8 file.

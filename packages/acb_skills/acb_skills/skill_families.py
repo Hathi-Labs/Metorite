@@ -1556,7 +1556,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
             "self-mutation queue, the office roster, the AI cost, the activity and the run "
-            "history. Give an agent an avatar, turn its skill families off or on, and set "
+            "history, and give an agent an avatar, turn its skill families off or on, or set "
             "its display name."
         ),
         "description": (
