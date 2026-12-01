@@ -12,6 +12,18 @@ Gate: AGENT-SAFE. The owner approved the run-time part on 2026-11-30 (D242 item 
 
 The owner wrote: "I had earlier seen them in the AI Studio workflows as well. I think you can remove them from there as well." A read-only check of production on 2026-11-30 found 2 workflows, 0 published versions and no `agent` node. No graph names a retired assistant. So the "Upgrade to Ask Mira" action and the run-time wait of the first text are not needed. This row ends the keep of row J of `one_assistant_context.md` §10.4.
 
+## Narrowed by the owner, 2026-11-30 (task 4591)
+
+The owner wrote: "I had earlier seen them in the AI Studio workflows as well. I think you can remove them from there as well." A read-only check of production on 2026-11-30 found 2 workflows, 0 published versions and no `agent` node. No graph names a retired assistant. So the "Upgrade to Ask Mira" action and the run-time wait below are not needed.
+
+**The narrowed slice:**
+- A workflow accepts only Ask Mira (`catalog.OFFERED_AGENTS`) and the org's own dynamic agents. `known_agent_names()` holds no name of `RETIRED_AGENT_NAMES`.
+- Validate and publish refuse a node that names a retired assistant, with the words "Use Ask Mira: Metorite retired this assistant."
+- The run path refuses such a node with a failed step, and never hands it to a specialist.
+- The inspector keeps its read-only "retired" label.
+
+Tier HIGH, because of the run path. Fences: a validate test, a publish test, an R8 run test, and a test that `known_agent_names()` holds no retired name. This ends the keep of row J of `one_assistant_context.md` §10.4.
+
 ## What
 
 **The retired assistants leave the AI Studio workflows.** The retired names are `catalog.retired_agent_names()`: the names of `_AGENT_REGISTRY` less `catalog.OFFERED_AGENTS`. The code derives the names, and a test pins them. Today they are `apis-config`, `app-builder`, `crm-assistant`, `email-assistant`, `projects-assistant`, `task-manager` and `whatsapp-assistant`.

@@ -405,3 +405,17 @@ def test_an_old_args_status_is_still_a_disposition():
 
 def test_an_in_progress_result_name_is_not_a_disposition():
     assert not _disposition_ok(_status_run(result={"status": {"id": "u-1", "name": "In progress"}}))
+
+
+def _named(name):
+    return _status_run(result={"status": {"id": "u-1", "name": name}})
+
+
+def test_not_done_and_undone_are_not_a_disposition():
+    for name in ("Not done", "Undone"):
+        assert not _disposition_ok(_named(name)), name
+
+
+def test_a_done_or_review_lane_name_is_a_disposition():
+    for name in ("Done", " done ", "In review", "Code review", "Review", "review"):
+        assert _disposition_ok(_named(name)), name

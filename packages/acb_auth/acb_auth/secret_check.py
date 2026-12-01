@@ -122,8 +122,10 @@ REQUIRED: tuple[Need, ...] = (
 
 #: Each secret-like setting that no service needs at start, and why.
 OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
-    # Provider keys: deprecated, the key store holds them (acb_llm.key_store).
-    **{name: "deprecated bootstrap key; the key store holds provider keys"
+    # Provider keys: the operator's PLATFORM keys. With BYOK off, every direct
+    # call sends the env key. With BYOK on, an organization's stored key wins
+    # (acb_llm.key_store.provider_key). Not needed at start.
+    **{name: "platform provider key; a model call needs it unless the org brings its own (BYOK)"
        for name in ("gemini_api_key", "openai_api_key", "anthropic_api_key",
                     "openrouter_api_key", "deepseek_api_key", "groq_api_key",
                     "mistral_api_key", "together_api_key")},
