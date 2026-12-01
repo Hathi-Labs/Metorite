@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/chat_parity.md``, wave P-6. The Agent Registry
 (``/agents``) lists the agents, shows the skill switches and the self-mutation
 queue of an agent, and picks the avatar of an agent. Its office view
 (``/observability``) shows the roster, the runs, the cost and the activity.
-Seven tools do the same from the chat:
+Nine tools do the same from the chat:
 
 * :func:`agent_registry_list` reads the agents (``GET /agent``).
 * :func:`agent_registry_skills` reads the skill switches of one agent
@@ -13,13 +13,19 @@ Seven tools do the same from the chat:
   repository on GitHub, as the Add Agent form does (``GET /agent/config``).
 * :func:`agent_registry_mutations` reads the self-mutation queue
   (``GET /agent/mutations``). It shows no diff: no pattern can prove that a
-  code diff holds no secret, so the diff stays on the page (task 4018).
+  code diff holds no secret, so the diff stays on the page (task 4818).
 * :func:`agent_registry_office` reads the roster, the cost, the recent
   activity or the avatars (``GET /observability/...``).
 * :func:`agent_registry_runs` reads the run history (``GET /observability/runs``).
 * :func:`agent_registry_set_avatar` gives an agent a character of the library
   (``PUT /observability/avatars/{name}``), with the body that the avatar
   picker sends.
+* :func:`agent_registry_set_skills` turns skill families of one agent off or
+  back on (``PUT /agent/{name}/skills``), with the body that the Skills panel
+  sends (PAR-10b-1, task 4018).
+* :func:`agent_registry_rename` sets or clears the display name of one agent
+  (``PATCH /agent/{name}``), with ``display_name`` and no other key
+  (PAR-10b-1, task 4018).
 
 The rules:
 
@@ -66,6 +72,16 @@ The rules:
   says so, and always when the agent has a custom picture that the write
   removes. Only an approve sends. After the approve the tool reads the avatars
   again, and sends nothing when the avatar changed.
+* **The skills write and the rename (PAR-10b-1, task 4018).** Each ALWAYS
+  shows ONE card, bound to the member. The skills card shows the families that
+  go off, the families that come back on, the reason and the off list after
+  the save, each from ``GET /agent/{name}/skills`` of the same call. The
+  rename card shows the old name and the new name. After the approve each tool
+  reads again, and sends nothing when the stored state changed. A held chat or
+  a ``no_egress`` run gets a refusal and no request. The rename sends
+  ``display_name`` only: never a description, tags, integrations or a status,
+  because a status away from ``live`` deletes the workspace of the agent.
+  The chat registers, pulls and removes no agent, and reviews no commit.
 * **Dark.** The tools are the pack ``agent-registry``, owned by ``org-admin``.
   It is in no ``FOLLOWS`` entry, so it is off until the owner names it in the
   pack list of the box (``tool_packs.packs_on``).
@@ -97,7 +113,7 @@ from acb_common.tool_refusals import safe_detail, scrub_text
 
 from acb_skills import chat_pin_tools as _pin
 from acb_skills.company_search_tools import _gateway_url
-from acb_skills.hidden_text import strip_hidden
+from acb_skills.hidden_text import hidden_problem, strip_hidden
 from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import annotate
 
@@ -107,8 +123,10 @@ __all__ = [
     "agent_registry_list",
     "agent_registry_mutations",
     "agent_registry_office",
+    "agent_registry_rename",
     "agent_registry_runs",
     "agent_registry_set_avatar",
+    "agent_registry_set_skills",
     "agent_registry_skills",
 ]
 
@@ -234,7 +252,7 @@ _CONFIG_NOTE = ("The block holds only the fields of the Add Agent form from the 
 _QUEUE_NOTE = ("The block holds the self-mutation queue. An agent wrote each commit message "
                "and each test summary.")
 #: The chat shows no diff: no pattern can prove that a code diff holds no
-#: secret. Task 4018 owns the diff row.
+#: secret. Task 4818 owns the diff row.
 _DIFF_ON_PAGE = ("The chat shows no diff of a pending commit. Read the diff on the Agent "
                  "Registry page.")
 _OFFICE_NOTE = ("The block holds the office view of your organization. A person who "
@@ -984,20 +1002,21 @@ def _snapshot(entry: Any) -> tuple[Any, ...]:
     return (json.dumps(cfg, sort_keys=True, default=str), bool(entry.get("sprite")))
 
 
-async def _approved(detail: str, member: str) -> bool:
+async def _approved(detail: str, member: str, title: str = _CARD_TITLE,
+                    context: str = "") -> bool:
     """Show ONE card, bound to *member*, and wait. True only on an approve."""
     from acb_skills import ask_tools
 
     answer = await ask_tools.request_confirmation(
-        _CARD_TITLE, detail, non_interactive_default="deny", responder=member)
+        title, detail, context, non_interactive_default="deny", responder=member)
     return answer is True
 
 
-def _not_done() -> dict[str, Any]:
+def _not_done(act: str = _NOT_DONE) -> dict[str, Any]:
     """The answer of a card that did nothing, from the one outcome table."""
     from acb_skills import ask_tools
 
-    return _refusal(ask_tools.card_not_done_text(_NOT_DONE))
+    return _refusal(ask_tools.card_not_done_text(act))
 
 
 @annotate(read_only=False, idempotent=True, open_world=False)
@@ -1052,9 +1071,338 @@ async def agent_registry_set_avatar(agent: str, character: str) -> dict[str, Any
             "answer": f"The agent {name} has the character {pick} now." + _RELOAD}
 
 
+# ── The skills write and the rename (PAR-10b-1, task 4018) ─────────────────
+
+
+#: The families that the route refuses, a copy of ``agent_skills.NON_TOGGLEABLE``.
+#: The fence holds the two equal. The tool also reads the server's own list
+#: from ``GET /agent/{name}/skills`` in the same call.
+NON_TOGGLEABLE: tuple[str, ...] = ("core", "apps")
+#: The longest reason of a skills write, and the longest display name. The
+#: route reads an alias in a 64-character field of the page.
+MAX_REASON_CHARS = 200
+MAX_DISPLAY_NAME_CHARS = 64
+#: The longest text of one card, as ``ask_tools.request_confirmation`` cuts it.
+#: A plan that does not fit whole gets a sentence and no card.
+CARD_DETAIL_MAX = 500
+CARD_CONTEXT_MAX = 4000
+
+_SKILLS_TITLE = "Change the skills of this agent?"
+_SKILLS_NOT_DONE = "The agent keeps its skills."
+_RENAME_TITLE = "Change the name of this agent?"
+_RENAME_NOT_DONE = "The agent keeps its name."
+
+_HELD = ("Nothing was done. This chat read text from outside Metorite, so it does not "
+         "change the Agent Registry. Use the Agent Registry page, or ask in a new chat.")
+_NO_FAMILY = ("Name at least one skill family to turn off or to turn back on. Read "
+              "agent_registry_skills for the families. Nothing changed.")
+_ALWAYS_ON = ("The family {family} is always on: {why} The chat cannot turn it off. "
+              "Nothing changed.")
+_UNKNOWN_FAMILY = ("No skill family is called {family}. Read agent_registry_skills for the "
+                   "families. Nothing changed.")
+_TWICE = ("The family {family} is in both lists. Name it once: to turn off or to turn "
+          "back on. Nothing changed.")
+_SAME_SKILLS = ("The agent already has these skills, so nothing changes. Read "
+                "agent_registry_skills for its switches.")
+_SKILLS_CHANGED = ("The skill switches of the agent changed after the card showed, so "
+                   "nothing was sent. Read them again, then ask again.")
+_CARD_TOO_LONG = ("The change does not fit whole on one card, so nothing was sent. Change "
+                  "fewer families at a time, or give a shorter reason.")
+_BAD_TEXT = "{field}: This text holds a character that cannot show. Remove it. Nothing changed."
+_SECRET_TEXT = ("{field}: This text looks like a password or a key. Never put a secret in "
+                "the Agent Registry. Nothing changed.")
+_TOO_LONG = "{field}: Use at most {limit} characters. Nothing changed."
+_SAME_NAME = "The agent already has that name. Nothing changed."
+_NAME_CHANGED = ("The name of the agent changed after the card showed, so nothing was sent. "
+                 "Read agent_registry_list again, then ask again.")
+_NOT_LISTED_NOW = ("The agent is not in your Agent Registry now, so nothing was sent. Read "
+                   "agent_registry_list again.")
+
+
+def _held_refusal() -> dict[str, Any] | None:
+    """The refusal of a held chat or a ``no_egress`` run, or None.
+
+    The pack builder binds ``no_egress`` for a held chat
+    (``tool_packs.owner_scope``), and ``egress.no_egress_for_this_run`` is the
+    ONE reader. It fails closed. ``egress.is_held_off_write`` also drops these
+    writes from a held chat. This check holds when the drop does not."""
+    from acb_skills import egress
+
+    return _refusal(_HELD) if egress.no_egress_for_this_run() else None
+
+
+def _text_refusal(value: str, field: str, limit: int) -> dict[str, Any] | None:
+    """The refusal of a text that the member gives, or None. A hidden
+    character, a character that cannot show, a credential shape and a text
+    over *limit* characters each refuse, before any card."""
+    hidden = hidden_problem(value, field)
+    if hidden:
+        return _refusal(f"{hidden} Nothing changed.")
+    if any(not ch.isprintable() for ch in value):
+        return _refusal(_BAD_TEXT.format(field=field))
+    if _scrub_line(value) != value:
+        return _refusal(_SECRET_TEXT.format(field=field))
+    if len(value) > limit:
+        return _refusal(_TOO_LONG.format(field=field, limit=limit))
+    return None
+
+
+def _families(raw: Any) -> list[str]:
+    """The family slugs of one list argument, each once, in the order given."""
+    if raw is None or raw == "":
+        return []
+    items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+    out: list[str] = []
+    for item in items:
+        slug = str(item if item is not None else "").strip().lower()
+        if slug and slug not in out:
+            out.append(slug)
+    return out
+
+
+def _family_refusal(off: list[str], on: list[str]) -> dict[str, Any] | None:
+    """The refusal of a family that the route refuses, or None. ``core`` and
+    ``apps`` stay on, and an unknown slug is no family (the rules of
+    ``agent_skills.set_agent_skills``). A family in both lists refuses."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    if not off and not on:
+        return _refusal(_NO_FAMILY)
+    for slug in off + on:
+        if hidden_problem(slug, "family") or not slug.isprintable():
+            return _refusal(_BAD_TEXT.format(field="family"))
+        if slug in NON_TOGGLEABLE:
+            return _refusal(_ALWAYS_ON.format(family=slug, why=_ALWAYS_ON_WHY[slug]))
+        if slug not in SKILL_FAMILIES:
+            return _refusal(_UNKNOWN_FAMILY.format(family=_line(slug, 64)))
+    for slug in off:
+        if slug in on:
+            return _refusal(_TWICE.format(family=slug))
+    return None
+
+
+#: Why ``core`` and ``apps`` stay on, in the words of the page.
+_ALWAYS_ON_WHY = {
+    "core": "it is the floor that every agent keeps.",
+    "apps": "an App grant on the Custom Apps page manages it.",
+}
+
+
+async def _skills_state(member: str, name: str) -> tuple[dict[str, Any] | None,
+                                                         dict[str, Any] | None]:
+    """The stored switches of the agent (``GET /agent/{name}/skills``), or
+    ``(None, the refusal)``."""
+    status, body = await _send("GET", f"/agent/{_q(name)}/skills", member)
+    if status == 404:
+        return None, _refusal(_NOT_LISTED, status=404)
+    if status != 200:
+        return None, _fail(status, body, member)
+    if (not isinstance(body, dict) or not isinstance(body.get("settings"), list)
+            or not isinstance(body.get("disabled_families"), list)):
+        return None, _refusal(_SHAPE)
+    return body, None
+
+
+def _skills_snapshot(state: dict[str, Any]) -> tuple[Any, ...]:
+    """What the skills card must still match when the member answers: each
+    stored row, and the off list."""
+    rows = sorted(json.dumps(r, sort_keys=True, default=str)
+                  for r in state.get("settings") or [] if isinstance(r, dict))
+    return (tuple(rows), tuple(sorted(str(f) for f in state.get("disabled_families") or [])))
+
+
+def skills_plan(state: dict[str, Any], off: list[str], on: list[str],
+                reason: str) -> dict[str, Any]:
+    """The write that the Skills panel sends for this choice, from the stored state.
+
+    It is the body of ``AgentSkillsPanel.save`` in ``app/agents/page.tsx``. The
+    panel sends one row for each family of the catalog that is off after the
+    choice, in the order of the catalog (``SKILL_FAMILIES``), less the families
+    that the server does not let a person turn. Each row holds the reason that
+    the member typed, or the stored reason of the family, or "". So a family
+    that stays off keeps its stored reason when the member gives no reason.
+    Each part comes from *state*, the read of this call."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    locked = set(NON_TOGGLEABLE)
+    if isinstance(state.get("non_toggleable"), dict):
+        locked |= {str(k) for k in state["non_toggleable"]}
+    stored_off = {str(f) for f in state.get("disabled_families") or []} & set(SKILL_FAMILIES)
+    stored_off -= locked
+    reasons = {str(r.get("family")): str(r.get("reason") or "")
+               for r in state.get("settings") or []
+               if isinstance(r, dict) and r.get("reason")}
+    going_off = [f for f in off if f not in stored_off]
+    coming_on = [f for f in on if f in stored_off]
+    after = (stored_off - set(coming_on)) | set(going_off)
+    typed = reason.strip()
+    settings = [{"family": slug, "enabled": False, "reason": typed or reasons.get(slug, "")}
+                for slug in SKILL_FAMILIES if slug in after and slug not in locked]
+    # With a typed reason, the panel puts it on each family that is off. The
+    # card names each family that stays off and loses another stored reason.
+    replaced = [s["family"] for s in settings
+                if typed and s["family"] not in going_off
+                and reasons.get(s["family"], "") != typed]
+    return {"going_off": going_off, "coming_on": coming_on,
+            "after": [s["family"] for s in settings], "settings": settings,
+            "reason": typed, "replaced": replaced, "locked": sorted(locked)}
+
+
+def _skills_card(name: str, plan: dict[str, Any]) -> tuple[str, str]:
+    """``(detail, context)`` of the skills card. The context holds the whole plan."""
+    going, coming = plan["going_off"], plan["coming_on"]
+    detail = (f"The agent {name} changes its skills: {len(going)} "
+              f"{'family goes' if len(going) == 1 else 'families go'} off and {len(coming)} "
+              f"{'comes' if len(coming) == 1 else 'come'} back on. The change applies from "
+              "its next run, for each member of your organization.")
+    lines = [f"Turn off: {', '.join(going) if going else 'none'}",
+             f"Turn back on: {', '.join(coming) if coming else 'none'}"]
+    if plan["reason"]:
+        lines.append(f"Reason: «{_line(plan['reason'], MAX_REASON_CHARS)}»")
+        if plan["replaced"]:
+            lines.append("The reason also replaces the stored reason of: "
+                         + ", ".join(plan["replaced"]))
+    else:
+        lines.append("Reason: none. A family that stays off keeps its stored reason.")
+    after = plan["after"]
+    lines.append(f"Off after the save: {', '.join(after) if after else 'none'}")
+    return detail, "\n".join(lines)
+
+
+@annotate(read_only=False, idempotent=True, open_world=False)
+async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = None,
+                                    turn_on: list[str] | None = None,
+                                    reason: str = "") -> dict[str, Any]:
+    """Turn skill families of one agent off or back on, as the Skills panel of the Agent Registry does. It always shows one card first.
+
+    Args:
+        agent: the name of the agent, as agent_registry_list shows it.
+        turn_off: the skill families to turn off, as agent_registry_skills shows them.
+        turn_on: the skill families to turn back on.
+        reason: why, in a few words. Empty keeps the stored reason of each family.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    off, on = _families(turn_off), _families(turn_on)
+    why = str(reason or "").strip()
+    bad = (_held_refusal() or _family_refusal(off, on)
+           or (_text_refusal(why, "reason", MAX_REASON_CHARS) if why else None))
+    if bad is not None:
+        return bad
+    # Only the Skills panel of the Agent Registry page writes a switch.
+    no_page = await _feature_refusal(member, REGISTRY_FEATURE)
+    if no_page is not None:
+        return no_page
+    name, missing = await _listed(member, agent)
+    if missing is not None:
+        return missing
+    state, failed = await _skills_state(member, name)
+    if state is None:
+        return failed or _refusal(_NO_ANSWER)
+    plan = skills_plan(state, off, on, why)
+    locked = [slug for slug in off if slug in plan["locked"]]
+    if locked:
+        return _refusal(_ALWAYS_ON.format(family=locked[0], why="the server keeps it on."))
+    if not plan["going_off"] and not plan["coming_on"]:
+        return _refusal(_SAME_SKILLS)
+    detail, context = _skills_card(name, plan)
+    if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
+        return _refusal(_CARD_TOO_LONG)
+    if not await _approved(detail, member, _SKILLS_TITLE, context):
+        return _not_done(_SKILLS_NOT_DONE)
+    again, failed = await _skills_state(member, name)
+    if again is None:
+        return {**(failed or _refusal(_NO_ANSWER)), "decision": "approved"}
+    if _skills_snapshot(again) != _skills_snapshot(state):
+        return _refusal(_SKILLS_CHANGED, decision="approved")
+    code, body = await _send("PUT", f"/agent/{_q(name)}/skills", member,
+                             body={"settings": plan["settings"]})
+    _log.info("agent_registry_tool.skills_sent", status=code)
+    if code != 200:
+        return _fail(code, body, member)
+    now_off = body.get("disabled_families") if isinstance(body, dict) else None
+    shown = [_line(f, 64) for f in now_off] if isinstance(now_off, list) else plan["after"]
+    return {"ok": True, "agent": name, "turned_off": plan["going_off"],
+            "turned_on": plan["coming_on"], "off_now": shown,
+            "answer": (f"The skills of the agent {name} changed. Off now: "
+                       f"{', '.join(shown) if shown else 'none'}. It applies from the next "
+                       "run." + _RELOAD)}
+
+
+async def _display_name(member: str, name: str,
+                        missing: str = _NOT_LISTED) -> tuple[str | None, dict[str, Any] | None]:
+    """The display name of the agent in the member's own list, or ``(None, the
+    refusal)``. An agent that the list does not hold gives *missing*."""
+    agents, refused = await _agents(member)
+    if agents is None:
+        return None, refused
+    found = next((a for a in agents if a.get("name") == name), None)
+    if found is None:
+        return None, _refusal(missing)
+    return str(found.get("display_name") or "").strip(), None
+
+
+@annotate(read_only=False, idempotent=True, open_world=False)
+async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]:
+    """Set or clear the display name of one agent, as the name field of the Agent Registry does. It always shows one card first.
+
+    Args:
+        agent: the name of the agent, as agent_registry_list shows it. It never changes.
+        display_name: the new display name. Empty clears it, so the agent shows its name.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    held = _held_refusal()
+    if held is not None:
+        return held
+    new = str(display_name if display_name is not None else "").strip()
+    bad = _text_refusal(new, "display_name", MAX_DISPLAY_NAME_CHARS)
+    if bad is not None:
+        return bad
+    # Only the name field of the Agent Registry page sets a display name.
+    no_page = await _feature_refusal(member, REGISTRY_FEATURE)
+    if no_page is not None:
+        return no_page
+    name = _agent_name(agent)
+    if not name:
+        return _refusal(_BAD_AGENT)
+    # The one read of the list finds the agent and its name now.
+    old, failed = await _display_name(member, name)
+    if old is None:
+        return failed or _refusal(_NO_ANSWER)
+    if old == new:
+        return _refusal(_SAME_NAME)
+    was = f"«{_line(old, MAX_DISPLAY_NAME_CHARS)}»" if old else f"its name {name}"
+    if new:
+        detail = f"The agent {name} shows as {was} now. After the change it shows as «{new}»."
+    else:
+        detail = (f"The agent {name} shows as {was} now. The change clears the name, so it "
+                  f"shows as {name}.")
+    detail += " Each member of your organization sees the change."
+    if not await _approved(detail, member, _RENAME_TITLE):
+        return _not_done(_RENAME_NOT_DONE)
+    again, failed = await _display_name(member, name, _NOT_LISTED_NOW)
+    if again is None:
+        return {**(failed or _refusal(_NO_ANSWER)), "decision": "approved"}
+    if again != old:
+        return _refusal(_NAME_CHANGED, decision="approved")
+    # The body holds the display name ONLY. A status away from "live" deletes
+    # the workspace of the agent (``agent.patch_agent``), so no other key goes.
+    code, body = await _send("PATCH", f"/agent/{_q(name)}", member,
+                             body={"display_name": new})
+    _log.info("agent_registry_tool.rename_sent", status=code)
+    if code != 200:
+        return _fail(code, body, member)
+    shown = f"«{new}»" if new else f"its name {name}"
+    return {"ok": True, "agent": name, "display_name": new,
+            "answer": f"The agent {name} shows as {shown} now." + _RELOAD}
+
+
 #: Each tool of the ``agent-registry`` pack, in the order of its skill family.
 AGENT_REGISTRY_TOOLS = (
     agent_registry_list, agent_registry_skills, agent_registry_config,
     agent_registry_mutations, agent_registry_office, agent_registry_runs,
-    agent_registry_set_avatar,
+    agent_registry_set_avatar, agent_registry_set_skills, agent_registry_rename,
 )

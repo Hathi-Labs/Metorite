@@ -1,0 +1,672 @@
+"""PAR-10b-1 (task 4018): the skills write and the rename of the Agent Registry, from the chat.
+
+Spec: ``project-docs/specs/chat_parity.md`` §6.4, the block "PAR-10b (task
+4018)". Module: ``packages/acb_skills/acb_skills/agent_registry_tools.py``.
+Two tools join the dark pack ``agent-registry``: ``agent_registry_set_skills``
+sends ``PUT /agent/{name}/skills``, and ``agent_registry_rename`` sends
+``PATCH /agent/{name}`` with ``display_name`` only.
+
+Hermetic. The fake gateway of ``test_agent_registry_read_tools.py`` checks
+each verb and path against the REAL routers. ``test_agent_registry_write_tools_r8.py``
+runs the skills write through the real route on a real database.
+
+The fences (R7), each named by its acceptance criterion:
+
+* A1. Each tool sends its route as the verified member: the internal bearer
+  and ``X-User-Email``, and no org. The skills body equals the body of the
+  Skills panel for the same choice.
+* A2. The skills write shows ONE card on every call. The card shows the
+  families that go off and come back on, the reason and the off list after
+  the save, from the read of the same call.
+* A3. A deny, a timeout and a run with no person send nothing. A change after
+  the approve sends nothing.
+* A4. Before any card the skills write refuses an agent outside the list,
+  ``core``, ``apps``, an unknown family and a member without the page. A 403
+  of the route comes back in plain words.
+* A5. The rename sends ``{"display_name": ...}`` and no other key.
+* A6. The rename card shows the old and the new name, and who sees it.
+* A7. Before any card the rename refuses a hidden character, a credential
+  shape and a name over 64 characters.
+* A8. A held chat and a ``no_egress`` run hold both tools off.
+
+Run: ``uv run pytest tests/unit/test_agent_registry_write_tools.py -q``.
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+import inspect
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from acb_common import get_settings
+from acb_skills import agent_registry_tools as ar
+from acb_skills import ask_tools, egress
+from acb_skills import chat_parity as cp
+from acb_skills import chat_pin_tools as cpt
+from acb_skills import skill_families as sf
+from acb_skills import tool_packs as tp
+from acb_skills.tool_annotations import get_annotations
+from gateway.routes import agent_skills as skills_routes
+
+from tests.unit import test_agent_registry_read_tools as base
+from tests.unit.test_agent_registry_read_tools import (
+    GH_TOKEN,
+    HTTPX_OWN,
+    MEMBER,
+    OPENAI_KEY,
+    PLANTED,
+    TOKEN,
+    _async,
+    _run,
+)
+
+REPO = Path(__file__).resolve().parents[2]
+WRITES = ("agent_registry_set_skills", "agent_registry_rename")
+PAGE = REPO / "workbench/control_plane/src/app/agents/page.tsx"
+STORED_REASON = f"Too noisy {PLANTED}"
+
+
+class Card(base.Card):
+    """The card seam of the read tests, which also keeps the context of a card."""
+
+    async def __call__(self, title: str, detail: str = "", context: str = "",
+                       **kw: Any) -> Any:
+        self.cards.append({"title": title, "detail": detail, "context": context, **kw})
+        return self.answer
+
+
+class WriteGateway(base.Gateway):
+    """The fake gateway of the read tools, with the skills write and the rename.
+
+    The skills of the agent ``sales`` are a store: the PUT replaces them, as
+    the route does, and the GET reads them back."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.settings: list[dict[str, Any]] = [
+            {"family": "email", "enabled": False, "reason": STORED_REASON,
+             "set_by": "bo@par10.test", "set_at": "2026-11-20T10:00:00"}]
+        self.locked: dict[str, str] = dict(skills_routes.NON_TOGGLEABLE)
+        #: handler -> (the call number, a hook that runs after that call).
+        self.after: dict[str, tuple[int, Callable[[WriteGateway], None]]] = {}
+
+    @staticmethod
+    def _pick(names: set[str], path: str) -> str:
+        for want in ("set_agent_skills", "patch_agent"):
+            if want in names:
+                return want
+        return base.Gateway._pick(names, path)
+
+    def _skills(self) -> dict[str, Any]:
+        return {"agent": "sales", "instance": "", "settings": copy.deepcopy(self.settings),
+                "disabled_families": sorted(s["family"] for s in self.settings
+                                            if not s["enabled"]),
+                "non_toggleable": dict(self.locked)}
+
+    def _answer(self, name: str, request: httpx.Request, body: Any) -> httpx.Response:
+        if name == "get_agent_skills":
+            answer = httpx.Response(200, json=self._skills())
+        elif name == "set_agent_skills":
+            self.settings = [{**s, "set_by": MEMBER, "set_at": "2026-12-01T09:00:00"}
+                             for s in body["settings"]]
+            answer = httpx.Response(200, json=self._skills())
+        elif name == "patch_agent":
+            agent = request.url.path.rsplit("/", 1)[1]
+            for a in self.agents:
+                if a["name"] == agent:
+                    a["display_name"] = body["display_name"]
+            answer = httpx.Response(200, json={"name": agent,
+                                               "display_name": body["display_name"]})
+        else:
+            answer = super()._answer(name, request, body)
+        count = sum(1 for c in self.calls if c["handler"] == name)
+        hook = self.after.get(name)
+        if hook is not None and hook[0] == count:
+            hook[1](self)
+        return answer
+
+
+@pytest.fixture
+def gw(monkeypatch: pytest.MonkeyPatch) -> WriteGateway:
+    g = WriteGateway()
+
+    async def mark(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(egress, "mark_untrusted_answer", mark)
+    monkeypatch.setattr(ar, "_transport", lambda: httpx.MockTransport(g.handler))
+    monkeypatch.setattr(get_settings(), "gateway_internal_token", TOKEN, raising=False)
+    # A clear chat: no rule asks for a card. The two writes show one anyway.
+    monkeypatch.setattr(egress, "write_must_show_card", _async(False))
+    return g
+
+
+@pytest.fixture
+def card(monkeypatch: pytest.MonkeyPatch) -> Card:
+    c = Card()
+    monkeypatch.setattr(ask_tools, "request_confirmation", c)
+    return c
+
+
+def _headers_ok(calls: list[dict[str, Any]]) -> None:
+    for c in calls:
+        assert c["headers"]["x-user-email"] == MEMBER
+        assert c["headers"]["authorization"] == f"Bearer {TOKEN}"
+        assert set(c["headers"]) <= HTTPX_OWN | {"authorization", "x-user-email",
+                                                 "content-type"}, c["headers"]
+
+
+# ── The shape of the two tools ───────────────────────────────────────────────
+
+
+def test_the_two_writes_join_the_pack_and_say_what_they_do() -> None:
+    """A8 (annotations) and the pack. Mutation: say a write only reads, or that
+    it leaves Metorite, or drop it from the pack -> red."""
+    names = tuple(fn.__name__ for fn in ar.AGENT_REGISTRY_TOOLS)
+    assert names[-2:] == WRITES
+    assert tuple(sf.SKILL_FAMILIES["agent-registry"]["tools"]) == names
+    for name in WRITES:
+        hints = get_annotations(name)
+        assert hints and hints["read_only"] is False and hints["open_world"] is False, name
+        assert hints["destructive"] is False, name
+    assert "agent-registry" not in tp.FOLLOWS
+
+
+def test_the_tools_take_no_identity_no_org_and_no_other_field() -> None:
+    """R5 and A5. Mutation: add an org, a status or a description argument -> red."""
+    params = {fn.__name__: tuple(inspect.signature(fn).parameters)
+              for fn in ar.AGENT_REGISTRY_TOOLS}
+    assert params["agent_registry_set_skills"] == ("agent", "turn_off", "turn_on", "reason")
+    assert params["agent_registry_rename"] == ("agent", "display_name")
+
+
+def test_the_locked_families_equal_the_route() -> None:
+    """Mutation: drop ``apps`` from the copy -> red."""
+    assert set(ar.NON_TOGGLEABLE) == set(skills_routes.NON_TOGGLEABLE)
+
+
+def test_the_two_rows_are_covered_by_the_two_tools() -> None:
+    """A9. Mutation: leave a row in DEBT -> red."""
+    assert cp.COVERED["PUT /api/agent/{}/skills"] == "agent_registry_set_skills"
+    assert cp.COVERED["PATCH /api/agent/{}"] == "agent_registry_rename"
+    for row in ("PUT /api/agent/{}/skills", "PATCH /api/agent/{}"):
+        assert row not in cp.DEBT and row not in cp.EXEMPT
+    assert cp.DEBT_CEILING["agents"] == 9
+    assert 4018 in cp.WAVES["P-6"][2]
+
+
+# ── A1: each tool sends its route as the member ──────────────────────────────
+
+
+async def test_the_skills_write_sends_the_put_as_the_member(gw: WriteGateway,
+                                                            card: Card) -> None:
+    """A1. Mutation: send another path, add an org header, or skip the read
+    after the approve -> red."""
+    with _run():
+        out = await ar.agent_registry_set_skills("Sales", turn_off=["memory"])
+    assert out["ok"] is True, out
+    assert gw.handled() == ["get_me", "list_agents", "get_agent_skills", "get_agent_skills",
+                            "set_agent_skills"]
+    _headers_ok(gw.calls)
+    put = gw.writes()[0]
+    assert put["method"] == "PUT" and put["path"] == "/agent/sales/skills"
+    # The order of the catalog: memory before email. Email keeps its stored reason.
+    assert put["body"] == {"settings": [
+        {"family": "memory", "enabled": False, "reason": ""},
+        {"family": "email", "enabled": False, "reason": STORED_REASON}]}
+    assert out["off_now"] == ["email", "memory"]
+
+
+async def test_the_rename_sends_the_patch_as_the_member(gw: WriteGateway, card: Card) -> None:
+    """A1. Mutation: send another verb or path, or an org header -> red."""
+    with _run():
+        out = await ar.agent_registry_rename("Sales", "  Sales Bot  ")
+    assert out["ok"] is True, out
+    assert gw.handled() == ["get_me", "list_agents", "list_agents", "patch_agent"]
+    _headers_ok(gw.calls)
+    patch = gw.writes()[0]
+    assert patch["method"] == "PATCH" and patch["path"] == "/agent/sales"
+    assert patch["body"] == {"display_name": "Sales Bot"}
+
+
+def _ui_body(catalog: list[str], state: dict[str, Any], enabled: dict[str, bool],
+             reason: str) -> dict[str, Any]:
+    """The body of ``save`` in ``AgentSkillsPanel`` (``app/agents/page.tsx``),
+    line by line. ``test_the_ui_lines_are_the_lines_of_the_page`` holds the
+    page to these lines."""
+    non_toggleable = state.get("non_toggleable") or {}
+    stored_reasons = {r["family"]: r["reason"] for r in state["settings"] if r["reason"]}
+    settings = [{"family": f, "enabled": False,
+                 "reason": reason.strip() or stored_reasons.get(f) or ""}
+                for f in catalog if f not in non_toggleable and enabled.get(f) is False]
+    return {"settings": settings}
+
+
+def test_the_ui_lines_are_the_lines_of_the_page() -> None:
+    """The mirror above copies these lines. Mutation: the page changes its
+    body -> red, and the mirror must change with it."""
+    src = PAGE.read_text(encoding="utf-8")
+    assert "for (const f of fams) map[f.slug] = !s.disabled_families.includes(f.slug);" in src
+    assert "for (const row of s.settings) if (row.reason) reasons[row.family] = row.reason;" in src
+    assert ('.filter((f) => !(f.slug in nonToggleable) && enabled[f.slug] === false)'
+            in src)
+    assert ('.map((f) => ({ family: f.slug, enabled: false, reason: reason.trim() || '
+            'storedReasons[f.slug] || "" }));') in src
+    assert "body: JSON.stringify({ settings })," in src
+
+
+CHOICES = [
+    # (stored off with reasons, turn off, turn on, reason)
+    ({"email": "Too noisy"}, ["memory"], [], ""),
+    ({"email": "Too noisy"}, ["memory"], [], "context budget"),
+    ({"email": "Too noisy", "crm": ""}, [], ["email"], ""),
+    ({"email": "Too noisy", "crm": "old"}, ["documents", "coding"], ["crm"], "  why  "),
+    ({}, ["memory", "documents"], [], ""),
+    ({"memory": "a", "documents": "b"}, [], ["memory", "documents"], ""),
+]
+
+
+@pytest.mark.parametrize(("stored", "off", "on", "reason"), CHOICES)
+def test_the_skills_body_equals_the_body_of_the_panel(stored: dict[str, str], off: list[str],
+                                                      on: list[str], reason: str) -> None:
+    """A1. For the same choice, the tool sends the body that the panel sends.
+    Mutation: put the typed reason only on the new families, or sort the rows
+    -> red."""
+    catalog = list(sf.SKILL_FAMILIES)
+    state = {"settings": [{"family": f, "enabled": False, "reason": r, "set_by": "x",
+                           "set_at": "t"} for f, r in stored.items()],
+             "disabled_families": sorted(stored), "non_toggleable": dict(skills_routes.NON_TOGGLEABLE)}
+    enabled = {f: f not in stored for f in catalog}
+    for f in off:
+        enabled[f] = False
+    for f in on:
+        enabled[f] = True
+    plan = ar.skills_plan(state, off, on, reason)
+    assert {"settings": plan["settings"]} == _ui_body(catalog, state, enabled, reason)
+
+
+# ── A2: ONE card on every call, from the read of the same call ──────────────
+
+
+async def test_the_skills_write_always_shows_one_card(gw: WriteGateway, card: Card,
+                                                      monkeypatch) -> None:
+    """A2. The chat is clear (``write_must_show_card`` is False), and the card
+    still shows. Mutation: ask only where ``_must_ask`` says so -> red."""
+    assert await cpt._must_ask() is False
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory", "documents"],
+                                                 turn_on=["email"], reason="Context budget")
+    assert out["ok"] is True
+    assert len(card.cards) == 1
+    shown = card.cards[0]
+    assert shown["title"] == ar._SKILLS_TITLE and shown["responder"] == MEMBER
+    assert shown["non_interactive_default"] == "deny"
+    text = shown["detail"] + "\n" + shown.get("context", "")
+    assert "Turn off: memory, documents" in text
+    assert "Turn back on: email" in text
+    assert "Reason: «Context budget»" in text
+    assert "Off after the save: memory, documents" in text
+    assert gw.writes()[0]["body"] == {"settings": [
+        {"family": "memory", "enabled": False, "reason": "Context budget"},
+        {"family": "documents", "enabled": False, "reason": "Context budget"}]}
+
+
+async def test_the_card_shows_the_row_that_the_route_writes(gw: WriteGateway,
+                                                            card: Card) -> None:
+    """A2. The off list of the card is the server's pick: a stored family that
+    the catalog does not hold, and a family that the server keeps on, go, as
+    in the panel. Mutation: build the off list from the model's words alone
+    -> red."""
+    gw.settings.append({"family": "zz-gone", "enabled": False, "reason": "",
+                        "set_by": "x", "set_at": "t"})
+    gw.settings.append({"family": "crm", "enabled": False, "reason": "",
+                        "set_by": "x", "set_at": "t"})
+    gw.locked["crm"] = "The server keeps it on."
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+    assert out["ok"] is True
+    context = card.cards[0]["context"]
+    off_line = next(line for line in context.splitlines()
+                    if line.startswith("Off after the save: "))
+    sent = [s["family"] for s in gw.writes()[0]["body"]["settings"]]
+    assert off_line == "Off after the save: " + ", ".join(sent) == \
+        "Off after the save: memory, email"
+
+
+async def test_a_typed_reason_names_each_family_whose_reason_it_replaces(
+        gw: WriteGateway, card: Card) -> None:
+    """A2. As on the page, a typed reason goes on each family that is off. The
+    card names the family that loses its stored reason. Mutation: drop the
+    line -> red."""
+    with _run():
+        await ar.agent_registry_set_skills("sales", turn_off=["memory"], reason="Budget")
+    assert "replaces the stored reason of: email" in card.cards[0]["context"]
+    with _run():
+        await ar.agent_registry_set_skills("sales", turn_off=["documents"])
+    assert "keeps its stored reason" in card.cards[1]["context"]
+
+
+# ── A3: only an approve sends, and only on the same state ───────────────────
+
+
+@pytest.mark.parametrize("answer", [False, None])
+async def test_a_deny_or_a_timeout_sends_nothing(gw: WriteGateway, card: Card,
+                                                 answer: Any) -> None:
+    """A3. Mutation: send on any answer but True -> red."""
+    card.answer = answer
+    with _run():
+        skills = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+        rename = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert skills["ok"] is False and rename["ok"] is False
+    assert gw.writes() == [] and len(card.cards) == 2
+    assert "keeps its skills" in skills["error"] and "keeps its name" in rename["error"]
+
+
+async def test_a_run_with_no_person_sends_nothing(gw: WriteGateway) -> None:
+    """A3. The real card seam in a run with no person denies first. Mutation:
+    pass ``non_interactive_default="approve"`` -> red."""
+    from acb_common.no_person import no_person_scope
+
+    with _run(), no_person_scope():
+        skills = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+        rename = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert skills["ok"] is False and rename["ok"] is False
+    assert gw.writes() == []
+
+
+async def test_skills_that_changed_after_the_card_get_no_write(gw: WriteGateway,
+                                                               card: Card) -> None:
+    """A3. Mutation: drop the read after the approve -> red."""
+    def change(g: WriteGateway) -> None:
+        g.settings.append({"family": "memory", "enabled": False, "reason": "other admin",
+                           "set_by": "cy@par10.test", "set_at": "t2"})
+
+    gw.after["get_agent_skills"] = (1, change)
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["documents"])
+    assert out == {"ok": False, "error": ar._SKILLS_CHANGED, "decision": "approved"}
+    assert gw.writes() == []
+    assert gw.handled() == ["get_me", "list_agents", "get_agent_skills", "get_agent_skills"]
+
+
+async def test_a_name_that_changed_after_the_card_gets_no_write(gw: WriteGateway,
+                                                                card: Card) -> None:
+    """A6. Mutation: drop the read after the approve -> red."""
+    def change(g: WriteGateway) -> None:
+        g.agents[0]["display_name"] = "Renamed by Cy"
+
+    gw.after["list_agents"] = (1, change)
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert out == {"ok": False, "error": ar._NAME_CHANGED, "decision": "approved"}
+    assert gw.writes() == []
+
+
+# ── A4: the refusals of the skills write ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(("off", "on", "says"), [
+    (["core"], [], "always on"),
+    (["apps"], [], "always on"),
+    (["Core"], [], "always on"),
+    (["dragons"], [], "No skill family is called dragons"),
+    ([], ["no-such"], "No skill family"),
+    (["memory"], ["memory"], "in both lists"),
+    ([], [], "Name at least one"),
+])
+async def test_a_family_that_the_route_refuses_shows_no_card(gw: WriteGateway, card: Card,
+                                                             off: list[str], on: list[str],
+                                                             says: str) -> None:
+    """A4. Mutation: let ``core`` or an unknown family reach the card -> red."""
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=off, turn_on=on)
+    assert out["ok"] is False and says in out["error"], out
+    assert gw.calls == [] and card.cards == []
+
+
+async def test_an_agent_outside_the_list_shows_no_card(gw: WriteGateway, card: Card) -> None:
+    """A4. Mutation: skip the list -> red."""
+    with _run():
+        skills = await ar.agent_registry_set_skills("ghost", turn_off=["memory"])
+        rename = await ar.agent_registry_rename("ghost", "Ghost")
+    assert skills == {"ok": False, "error": ar._NOT_LISTED}
+    assert rename == {"ok": False, "error": ar._NOT_LISTED}
+    assert gw.handled() == ["get_me", "list_agents", "get_me", "list_agents"]
+    assert card.cards == []
+
+
+async def test_a_member_without_the_page_shows_no_card(gw: WriteGateway, card: Card) -> None:
+    """A4. Mutation: drop the feature check -> red."""
+    gw.features = ["observability"]
+    with _run():
+        skills = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+        rename = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert skills["status"] == 403 and rename["status"] == 403
+    assert gw.handled() == ["get_me", "get_me"] and card.cards == []
+
+
+async def test_a_failed_read_of_the_rights_fails_closed(gw: WriteGateway, card: Card) -> None:
+    """A4. Mutation: go on when ``/auth/me`` fails -> red."""
+    gw.force["get_me"] = (500, {"detail": "down"})
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+    assert out == {"ok": False, "error": ar._RIGHTS_UNREAD}
+    assert card.cards == [] and gw.writes() == []
+
+
+async def test_a_refusal_of_the_route_comes_back_in_plain_words(gw: WriteGateway,
+                                                                card: Card) -> None:
+    """A4. The route needs ``admin:access:manage``. Mutation: hand the raw body
+    to the model -> red."""
+    gw.force["set_agent_skills"] = (403, {"detail": f"Missing admin:access:manage {OPENAI_KEY}"})
+    gw.force["patch_agent"] = (403, {"detail": "Only the platform operator can change the "
+                                               "agent registry."})
+    with _run():
+        skills = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+        rename = await ar.agent_registry_rename("sales", "Sales Bot")
+    for out in (skills, rename):
+        assert out["ok"] is False and out["status"] == 403
+        assert out["error"].startswith(ar._NO_RIGHT)
+    assert OPENAI_KEY not in skills["error"]
+    assert "platform operator" in rename["error"]
+
+
+@pytest.mark.parametrize("reason", ["a​b", f"key {OPENAI_KEY}", "TOKEN=abc123xyz",
+                                    "x" * (ar.MAX_REASON_CHARS + 1), "two\nlines"])
+async def test_a_bad_reason_shows_no_card(gw: WriteGateway, card: Card, reason: str) -> None:
+    """The reason goes to the table and to other admins. Mutation: drop the
+    text check -> red."""
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"], reason=reason)
+    assert out["ok"] is False
+    assert gw.calls == [] and card.cards == []
+
+
+async def test_a_switch_that_changes_nothing_shows_no_card(gw: WriteGateway,
+                                                           card: Card) -> None:
+    """Email is off already, and memory is on already."""
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["email"],
+                                                 turn_on=["memory"])
+    assert out == {"ok": False, "error": ar._SAME_SKILLS}
+    assert card.cards == [] and gw.writes() == []
+
+
+async def test_a_long_plan_that_does_not_fit_shows_no_card(gw: WriteGateway, card: Card,
+                                                           monkeypatch) -> None:
+    """The card seam cuts a long text. A cut card would not show the row that
+    the route writes. Mutation: drop the size check -> red."""
+    monkeypatch.setattr(ar, "CARD_CONTEXT_MAX", 40)
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+    assert out == {"ok": False, "error": ar._CARD_TOO_LONG}
+    assert card.cards == [] and gw.writes() == []
+
+
+# ── A5 and A6: the rename ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["Sales Bot", "", "   ", 'x", "status": "paused',
+                                  "Ünïcödé Agent", "a" * ar.MAX_DISPLAY_NAME_CHARS])
+async def test_the_rename_sends_the_display_name_and_no_other_key(gw: WriteGateway,
+                                                                  card: Card,
+                                                                  name: str) -> None:
+    """A5. Mutation: add a description, a status or tags to the body -> red."""
+    gw.agents[0]["display_name"] = "Old Name"
+    with _run():
+        out = await ar.agent_registry_rename("sales", name)
+    assert out["ok"] is True, out
+    (patch,) = gw.writes()
+    assert set(patch["body"]) == {"display_name"}
+    assert patch["body"]["display_name"] == name.strip()
+
+
+def test_the_source_sends_one_patch_with_one_key() -> None:
+    """A5. The AST of the module: the one PATCH sends a dict literal with the
+    one key ``display_name``. Mutation: add a key, or a second PATCH -> red."""
+    tree = ast.parse((REPO / "packages/acb_skills/acb_skills/agent_registry_tools.py")
+                     .read_text(encoding="utf-8"))
+    patches = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+               and getattr(n.func, "id", "") == "_send" and n.args
+               and isinstance(n.args[0], ast.Constant) and n.args[0].value == "PATCH"]
+    assert len(patches) == 1
+    body = next(k.value for k in patches[0].keywords if k.arg == "body")
+    assert isinstance(body, ast.Dict)
+    assert [k.value for k in body.keys if isinstance(k, ast.Constant)] == ["display_name"]
+    assert len(body.keys) == 1
+
+
+async def test_the_rename_card_shows_the_old_and_the_new_name(gw: WriteGateway,
+                                                              card: Card) -> None:
+    """A6. Mutation: drop the old name or who sees it -> red."""
+    gw.agents[0]["display_name"] = "Old Name"
+    with _run():
+        await ar.agent_registry_rename("sales", "Sales Bot")
+        await ar.agent_registry_rename("sales", "")
+    first, second = card.cards
+    assert first["title"] == ar._RENAME_TITLE and first["responder"] == MEMBER
+    assert "«Old Name»" in first["detail"] and "«Sales Bot»" in first["detail"]
+    assert "Each member of your organization sees the change." in first["detail"]
+    assert "clears the name" in second["detail"] and "«Sales Bot»" in second["detail"]
+
+
+async def test_the_rename_always_shows_one_card(gw: WriteGateway, card: Card) -> None:
+    """A6. A clear chat still shows the card. Mutation: ask only where
+    ``_must_ask`` says so -> red."""
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert out["ok"] is True and len(card.cards) == 1
+
+
+async def test_the_same_name_shows_no_card(gw: WriteGateway, card: Card) -> None:
+    gw.agents[0]["display_name"] = "Sales Bot"
+    with _run():
+        out = await ar.agent_registry_rename("sales", " Sales Bot ")
+    assert out == {"ok": False, "error": ar._SAME_NAME}
+    assert card.cards == [] and gw.writes() == []
+
+
+# ── A7: the rename refuses a bad name before any card ───────────────────────
+
+
+@pytest.mark.parametrize("name", [
+    "Sales​Bot", "Sales‮Bot", "Sales\nBot", "Sales\tBot",
+    OPENAI_KEY, f"bot {GH_TOKEN}", "password=hunter2abc", "api_key: zzzzzzzz",
+    "a" * (ar.MAX_DISPLAY_NAME_CHARS + 1),
+])
+async def test_a_bad_name_shows_no_card_and_sends_nothing(gw: WriteGateway, card: Card,
+                                                          name: str) -> None:
+    """A7. Mutation: drop the hidden, the credential or the length check -> red."""
+    with _run():
+        out = await ar.agent_registry_rename("sales", name)
+    assert out["ok"] is False, out
+    assert gw.calls == [] and card.cards == []
+    assert OPENAI_KEY not in out["error"] and GH_TOKEN not in out["error"]
+
+
+# ── A8: a held chat and a no_egress run ──────────────────────────────────────
+
+
+def _switch(monkeypatch: pytest.MonkeyPatch, orgs: str) -> None:
+    monkeypatch.setattr(get_settings(), "held_card_writes_orgs", orgs)
+
+
+@pytest.mark.parametrize("owner", [None, "org-admin"])
+def test_a_held_chat_holds_off_both_writes(monkeypatch, owner: str | None) -> None:
+    """A8. ``org-admin`` is in ``HELD_WRITE_OWNERS``, so a held chat and a
+    ``no_egress`` run (``EgressGuardProvider``) drop both writes. The reads stay.
+    Mutation: take ``org-admin`` out of ``HELD_WRITE_OWNERS``, or say a write
+    only reads -> red."""
+    _switch(monkeypatch, "*")
+    assert "org-admin" in egress.HELD_WRITE_OWNERS
+    assert set(WRITES) <= egress._owner_tool_names()
+    assert not set(WRITES) & set(egress.HELD_CARD_WRITE_TOOLS)
+    tools = {fn.__name__: fn for fn in ar.AGENT_REGISTRY_TOOLS}
+    for name in WRITES:
+        for item in (tools[name], name):
+            assert egress.is_held_off_write(item, owner=owner) is True, name
+            assert egress.is_held_chat_off(item, owner=owner) is True, name
+    for item in (tools["agent_registry_list"], "agent_registry_list"):
+        assert egress.is_held_chat_off(item, owner=owner) is False
+
+
+@pytest.mark.parametrize("held", [True, None])
+async def test_a_held_pack_call_sends_nothing(gw: WriteGateway, card: Card,
+                                              held: Any) -> None:
+    """A8. The tool refuses too, also with ``HELD_CARD_WRITES_ORGS`` empty. The
+    pack builder binds ``no_egress`` for any value of *held* but False.
+    Mutation: drop ``_held_refusal`` -> red."""
+    _ = held
+    with _run(), tp.owner_scope("org-admin", held):
+        skills = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+        rename = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert skills == {"ok": False, "error": ar._HELD}
+    assert rename == {"ok": False, "error": ar._HELD}
+    assert gw.calls == [] and card.cards == []
+
+
+async def test_a_clear_pack_call_writes(gw: WriteGateway, card: Card) -> None:
+    """Non-vacuity of the case above: ``held=False`` writes after the card."""
+    with _run(), tp.owner_scope("org-admin", False):
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+    assert out["ok"] is True and len(gw.writes()) == 1
+
+
+# ── The runs that may not use the tools ──────────────────────────────────────
+
+
+@pytest.mark.parametrize("kwargs", [{"user": ""}, {"verified": False},
+                                    {"memory": "room:par10-thread"}])
+async def test_a_run_that_may_not_use_the_tools_sends_nothing(gw: WriteGateway, card: Card,
+                                                              kwargs: dict[str, Any]) -> None:
+    with _run(**kwargs):
+        skills = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+        rename = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert skills["ok"] is False and rename["ok"] is False
+    assert gw.calls == [] and card.cards == []
+
+
+async def test_a_whatsapp_run_sends_nothing(gw: WriteGateway, card: Card, monkeypatch) -> None:
+    monkeypatch.setattr(cpt, "_on_whatsapp", lambda: True)
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+    assert out["ok"] is False and "web app" in out["error"]
+    assert gw.calls == [] and card.cards == []
+
+
+def test_the_pack_rules_name_the_two_writes_and_nothing_more() -> None:
+    """The rules say what the chat can change, and send the rest to the page.
+    Mutation: say the chat registers an agent -> red."""
+    rules = tp.PACKS["agent-registry"].rules
+    for name in WRITES:
+        assert name in rules
+    assert "have no tool yet" not in rules
+    assert re.search(r"register, pull or remove an agent, or to review a commit", rules)
+    text = sf.SKILL_FAMILIES["agent-registry"]["description"]
+    assert "No tool registers, pulls or removes an agent" in text
