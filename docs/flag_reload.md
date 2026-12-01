@@ -956,6 +956,19 @@ drops `studio_record_create`. Then each of the five create-only templates fails
 with `tool_absent` and gives no pack. They are `expense_claims`, `hiring`,
 `purchase_requests`, `spares` and `support_desk`.
 
+`STUDIO_APP_SKILL_VIEWER_ORGS` opens the skill of an installed Studio app in
+the chat of a member who does not own the app (`ai_studio_rows/F10.md`,
+F10b-3). The member must see an approved org install of the app. The pack then
+reads only: the chat holds `studio_record_list` and no write tool of the app.
+`*` lists every org, and the default is empty, so no turn reads the skill of an
+install. Its one reader is
+`gateway.routes.studio.flags.app_skill_viewer_allowed`, and each turn of a
+member with Studio asks it once.
+
+The read of `STUDIO_APP_SKILL_VIEWER_ORGS` also needs `STUDIO_APP_SKILLS_ORGS`,
+`PACKAGE_HOST_ORGS`, `STUDIO_ORGS` and the tool pack switches. A reload applies
+a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
