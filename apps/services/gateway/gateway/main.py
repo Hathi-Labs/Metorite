@@ -954,6 +954,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # WS-WB WB-1c: wait for each org send write that outlived a cancel of its
+    # caller. Meta already has those messages. Bounded to 2 s with the grace
+    # for each cancel, and a write that does not end logs `record_failed`
+    # (whatsapp_bots.md §14.3 WB-1c). The restart gap counts the 2 s
+    # (test_gateway_drain.py).
+    try:
+        from gateway.routes.whatsapp.org_send import drain_pending_writes
+        await drain_pending_writes()
+    except Exception:
+        pass
+
     # Flush audit writes that are still on worker threads. `acb_audit.record`
     # is non-blocking on the event loop (BO-10), which means an event recorded
     # moments before shutdown is in flight rather than committed; exiting here
@@ -2007,6 +2018,18 @@ try:
     from gateway.routes.integrations_connections import router as _connections_router
 
     app.include_router(_connections_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # WS-LNK LNK-2 — the approve form of a local connector
+    # (integrations_console.md §3.8.4). Dark: while LINK_CONNECTOR_ORGS does
+    # not hold the org, each route answers 404. Behind the member session, so
+    # it is NOT in PUBLIC_ROUTES. The two public routes of the pairing live
+    # on the agent edge.
+    from gateway.routes.integrations_connectors import router as _connectors_router
+
+    app.include_router(_connectors_router)
 except Exception:  # pragma: no cover
     pass
 

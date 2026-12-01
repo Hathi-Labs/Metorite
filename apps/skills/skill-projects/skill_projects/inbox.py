@@ -14,6 +14,7 @@ the bell refills).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date, timedelta
 from typing import Any
@@ -31,6 +32,7 @@ from skill_projects.reads import _day, _task_line, legend
 from skill_projects.writes import (
     MAX_BATCH,
     _access_lines,
+    _bind_card_facts,
     _confirm,
     _fields_block,
     _held_chat,
@@ -868,6 +870,181 @@ async def triage_intake(
     if verb == "undo_duplicate":
         head.append(_undo_link_line(row))
     return "\n".join([*head, *_task_line(merged)])
+
+
+# ── SF-5b: the triage verdict in chat (software_factory.md §3.5) ────────────
+
+#: The longest wait for the verdict of one item, in seconds. A job computes the
+#: verdict after the capture, so ``check_known_bug`` reads it again and again.
+VERDICT_WAIT_SECONDS = 45.0
+#: The pause between two reads of the verdict, in seconds.
+VERDICT_POLL_SECONDS = 3.0
+#: The answer when no verdict comes back. The route answers the same empty
+#: list for each cause (the flag, no job yet, a hidden row), so it names none.
+NO_VERDICT = "No verdict is available yet."
+#: The three words of a verdict, as the route sends them.
+VERDICT_WORDS = {"duplicate_of": "duplicate of", "related_to": "related to", "new": "new"}
+#: The verdict row of the card. The card names the known bug in its own row.
+CARD_VERDICT_WORDS = {"duplicate_of": "duplicate", "new": "new bug"}
+
+
+async def _sleep(seconds: float) -> None:
+    """The pause between two reads. A test replaces it, so no test waits."""
+    await asyncio.sleep(seconds)
+
+
+def _verdict_line(row: dict[str, Any]) -> str:
+    """One verdict as one line: ids, the verdict word and the fenced reason."""
+    word = VERDICT_WORDS.get(str(row.get("verdict") or ""), "unknown")
+    parts = [f"task {row.get('task_id')}: {word}"]
+    if row.get("target_task_id"):
+        parts[0] += f" {row.get('target_task_id')}"
+    if row.get("reason"):
+        parts.append(f"reason {data(row.get('reason'))}")
+    suggested = row.get("suggested") or {}
+    if suggested.get("project_id"):
+        parts.append(f"suggested project {suggested.get('project_id')}")
+    if suggested.get("epic_id"):
+        parts.append(f"suggested epic {suggested.get('epic_id')}")
+    if suggested.get("rung") is not None:
+        parts.append(f"suggested rung {suggested.get('rung')}")
+    return "- " + " · ".join(parts)
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def triage_verdict(project_id: str = "", task_id: str = "", offset: int = 0) -> str:
+    """The stored triage verdicts of the intake queue: duplicate of a known
+    task, related to a task, or new. project_id narrows it to a project.
+    task_id reads the verdict of one intake item. The verdicts are of 50 queue
+    items a page: offset reads the next. check_known_bug acts on a verdict."""
+    start, size = _page(offset)
+    params: dict[str, Any] = {"page": start // size + 1, "page_size": size}
+    if project_id.strip():
+        params["project_id"] = uuid_of(project_id, "project_id")
+    if task_id.strip():
+        params["task_id"] = uuid_of(task_id, "task_id")
+    rows = ((await get("/projects/intake/verdicts", params)) or {}).get("rows") or []
+    if not rows:
+        return NO_VERDICT
+    out = [f"Triage verdicts ({len(rows)}):", *(_verdict_line(r) for r in rows)]
+    if "task_id" not in params:
+        out.append(f"These are the verdicts of the queue items from {start + 1} to "
+                   f"{start + size}. offset={start + size} reads the next items.")
+    return "\n".join(out)
+
+
+async def _verdict_of(tid: str) -> tuple[dict[str, Any] | None, bool]:
+    """``(verdict, waiting)`` of the item *tid*. The last row of the item
+    wins, as on the Triage rail. ``waiting`` is False when the route says no
+    verdict can still come. A missing key counts as True, for an old gateway
+    during a deploy."""
+    payload = (await get("/projects/intake/verdicts", {"task_id": tid})) or {}
+    found = None
+    for row in payload.get("rows") or []:
+        if str(row.get("task_id") or "").lower() == tid.lower():
+            found = row
+    return found, payload.get("waiting", True) is not False
+
+
+async def _await_verdict(tid: str) -> dict[str, Any] | None:
+    """The verdict of *tid*, read again and again for at most
+    :data:`VERDICT_WAIT_SECONDS`. None when no verdict comes in that time, or
+    at once when the route says that no verdict can come. A refusal of the
+    gateway is not caught, so it reaches the member."""
+
+    async def poll() -> dict[str, Any] | None:
+        tries = max(1, int(VERDICT_WAIT_SECONDS // max(VERDICT_POLL_SECONDS, 0.001)))
+        for n in range(tries + 1):
+            found, waiting = await _verdict_of(tid)
+            if found is not None:
+                return found
+            if not waiting:
+                return None
+            if n < tries:
+                await _sleep(VERDICT_POLL_SECONDS)
+        return None
+
+    try:
+        return await asyncio.wait_for(poll(), timeout=VERDICT_WAIT_SECONDS)
+    except TimeoutError:
+        return None
+
+
+async def _readable_task(task_id: str) -> tuple[str, dict[str, Any]] | None:
+    """``(id, row)`` of a task the member can open, or None. A target the
+    member cannot open hides the verdict, as on the Triage rail (D12)."""
+    try:
+        return await _task(task_id)
+    except GatewayRefusal:
+        return None
+
+
+@_annotate(read_only=False, destructive=False, idempotent=False, open_world=False, card_write=True)
+async def check_known_bug(task_id: str) -> str:
+    """Is this intake item a known bug? Reads the stored verdict of the item
+    (wait up to 45 seconds after capture_intake), then shows one card. A
+    duplicate: Approve attaches the item to the known bug. A new bug: Approve
+    accepts it into the default lane. A related task shows no card. Reject
+    writes nothing. task_id is the intake item, from capture_intake."""
+    tid = uuid_of(task_id, "task_id")
+    verdict = await _await_verdict(tid)
+    if verdict is None:
+        return NO_VERDICT
+    word = str(verdict.get("verdict") or "")
+    target_id = str(verdict.get("target_task_id") or "")
+    if word not in VERDICT_WORDS or target_id.lower() == tid.lower():
+        return NO_VERDICT
+    if word in ("duplicate_of", "related_to"):
+        if not target_id:
+            return NO_VERDICT
+        target = await _readable_task(target_id)
+        if target is None:
+            return NO_VERDICT
+        oid, other = target
+    if word == "related_to":
+        # §3.4 rule 21: a related task is a suggestion, with no Accept and no card.
+        return "\n".join([
+            f"Verdict: related to #{other.get('task_number')} {data(other.get('title'))} "
+            f"(task_id {oid}).",
+            "A related task is a suggestion. Open it, then rule on this item with "
+            "triage_intake.",
+        ])
+    _, item = await _task(tid)
+    named = f"#{item.get('task_number')} {data(item.get('title'))}"
+    card: dict[str, Any] = {"task": named, "verdict": CARD_VERDICT_WORDS[word]}
+    if verdict.get("reason"):
+        card["reason"] = data(verdict.get("reason"))
+    if word == "duplicate_of":
+        card["duplicate of"] = f"#{other.get('task_number')} {data(other.get('title'))}"
+        card["if you approve"] = (
+            "mark this item a duplicate of the known bug, archive it, and attach it "
+            "as a report. An undo puts it back in the queue"
+        )
+        title = "Attach this report to the known bug?"
+        path = f"/projects/intake/{tid}/duplicate"
+        body: dict[str, Any] = {"duplicate_of_task_id": oid, "attach": True}
+    else:
+        card["if you approve"] = "accept this item onto the board, in the default lane of its project"
+        title = "Accept this item as a new bug?"
+        path = f"/projects/intake/{tid}/accept"
+        body = {}
+    if await _held_chat():
+        # RX-1: the item can hold the text of a mail, as in capture_intake.
+        pid, node = await _node(str(item.get("project_id")))
+        card["mailbox"] = mailbox_line(data(node.get("name")))
+        card.update(await _access_lines(pid))
+    card["if you reject"] = "nothing is written. The item stays in the queue"
+    if word == "duplicate_of":
+        # WS-47 WAC-4: the card names the known bug by number and title. It
+        # binds its id, so a Confirm never attaches to another task.
+        _bind_card_facts(target=oid)
+    if not await _confirm(title=title, detail=named, context=_fields_block(card)):
+        return _not_confirmed()
+    row = (await post(path, body)) or {}
+    merged = {**item, **(row.get("task") if isinstance(row.get("task"), dict) else {})}
+    head = "Attached as a report to the known bug." if word == "duplicate_of" else (
+        "Accepted onto the board.")
+    return "\n".join([head, *_task_line(merged)])
 
 
 def _undo_link_line(row: dict[str, Any]) -> str:

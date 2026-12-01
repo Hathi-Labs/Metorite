@@ -36,6 +36,7 @@ holds a stored rule clears it, also when the service has left the list.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -285,6 +286,23 @@ async def _read_body(request: Request) -> RuleIn:
         ) from exc
 
 
+def parse_rule(raw: Any) -> tuple[str, list[str], list[str]]:
+    """``(mode, group slugs, addresses)`` of a rule body, or a 422.
+
+    The rule of the PUT body, for a caller that holds the rule inside a
+    larger body: the approval of a local connector (LNK-2, ``access``).
+    """
+    try:
+        rule = RuleIn.model_validate(raw)
+    except ValidationError as exc:
+        raise _unprocessable(
+            "The rule is {\"mode\": \"everyone\"|\"chosen\"|\"admins\", "
+            "\"groups\": [], \"people\": []}."
+        ) from exc
+    slugs, people = _clean_subjects(rule)
+    return rule.mode, slugs, people
+
+
 @router.put(
     "/integration-access/{service}", summary="Set who can use one integration",
     dependencies=[Depends(require_integration_access_flag)],
@@ -305,49 +323,80 @@ async def set_integration_access(
     if service == "org" or not service_name_ok(service):
         raise _unprocessable(f"Unknown service '{service}'.")
     slugs, people = _clean_subjects(rule)
-    subjects = [f"group:{s}" for s in slugs] + people
 
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
-        # ACC-1 fix round 1: the row lock first, before the checks that the
-        # groups and the people exist. A member write to a group, a group
-        # delete and a member purge each lock the same row first
-        # (`_common.ORG_RULE_LOCKS`). So none of them can run between the
-        # check and the write below.
-        stored, _readable = parse_rules(
-            await org_integration_rules(db, org_id, lock="update"))
-        services = await closed_list(db, org_id)
-        clearing_stale = rule.mode == "everyone" and service in stored
-        if service not in services and not clearing_stale:
-            raise _unprocessable(f"Unknown service '{service}'.")
-        await _check_known(db, org_id, slugs, people)
-
-        if rule.mode == "everyone":
-            result = await db.execute(text(REMOVE_RULE_SQL), {"svc": service, "org": org_id})
-        else:
-            value = rule_value(subjects, set_by=(admin.email or "").lower(),
-                               set_at=datetime.now(UTC).isoformat())
-            result = await db.execute(
-                text(SET_RULE_SQL),
-                {"svc": service, "rule": json.dumps(value), "org": org_id},
-            )
-        if getattr(result, "rowcount", 0) != 1:
-            raise HTTPException(status_code=500, detail="The rule was not saved.")
-
-        raw = await org_integration_rules(db, org_id)
-        after, readable = parse_rules(raw)
-        want = None if rule.mode == "everyone" else frozenset(subjects)
-        if not readable or after.get(service) != want:
-            raise HTTPException(status_code=500, detail="The rule did not read back.")
+        written = await write_rule(db, org_id, service, mode=rule.mode, slugs=slugs,
+                                   people=people, set_by=admin.email or "")
 
     record_admin_change(
         admin.email, "org.integration_access_set", f"integration:{service}",
-        mode=rule.mode, subjects=subjects,
+        mode=rule.mode, subjects=written.subjects,
     )
     invalidate_access()
     _log.info("integration_access_set", service=service, mode=rule.mode, by=admin.email)
-    return _item(service, services.get(service, ""), _decoded(raw).get(service),
-                 after.get(service), listed=service in services, readable=True)
+    return written.item
+
+
+@dataclass(frozen=True)
+class WrittenRule:
+    """What :func:`write_rule` wrote: the subjects, and the row of the answer."""
+
+    subjects: list[str]
+    item: dict[str, Any]
+
+
+async def write_rule(
+    db: Any, org_id: str, service: str, *, mode: str, slugs: list[str],
+    people: list[str], set_by: str,
+) -> WrittenRule:
+    """The ONE write of a rule, in the caller's session *db* (ACC-1).
+
+    The PUT above and the approval of a local connector
+    (``routes/integrations_connectors.py``, LNK-2) call it. It takes the org
+    row lock first (``_common.ORG_RULE_LOCKS``), checks the service against
+    the closed list and the groups and the people against the org, writes,
+    and reads the rule back. ``everyone`` deletes the key. ``admins`` stores
+    a rule with no subject. ``chosen`` stores the groups and the people.
+    *slugs* and *people* are the folded values of :func:`_clean_subjects`.
+    It raises ``HTTPException`` 422 or 500, so the caller's transaction rolls
+    back. The caller writes the audit line and clears the access cache after
+    its commit.
+    """
+    subjects = [f"group:{s}" for s in slugs] + people
+    # ACC-1 fix round 1: the row lock first, before the checks that the
+    # groups and the people exist. A member write to a group, a group
+    # delete and a member purge each lock the same row first
+    # (`_common.ORG_RULE_LOCKS`). So none of them can run between the
+    # check and the write below.
+    stored, _readable = parse_rules(
+        await org_integration_rules(db, org_id, lock="update"))
+    services = await closed_list(db, org_id)
+    clearing_stale = mode == "everyone" and service in stored
+    if service not in services and not clearing_stale:
+        raise _unprocessable(f"Unknown service '{service}'.")
+    await _check_known(db, org_id, slugs, people)
+
+    if mode == "everyone":
+        result = await db.execute(text(REMOVE_RULE_SQL), {"svc": service, "org": org_id})
+    else:
+        value = rule_value(subjects, set_by=(set_by or "").lower(),
+                           set_at=datetime.now(UTC).isoformat())
+        result = await db.execute(
+            text(SET_RULE_SQL),
+            {"svc": service, "rule": json.dumps(value), "org": org_id},
+        )
+    if getattr(result, "rowcount", 0) != 1:
+        raise HTTPException(status_code=500, detail="The rule was not saved.")
+
+    raw = await org_integration_rules(db, org_id)
+    after, readable = parse_rules(raw)
+    want = None if mode == "everyone" else frozenset(subjects)
+    if not readable or after.get(service) != want:
+        raise HTTPException(status_code=500, detail="The rule did not read back.")
+    return WrittenRule(subjects=subjects, item=_item(
+        service, services.get(service, ""), _decoded(raw).get(service),
+        after.get(service), listed=service in services, readable=True))
 
 
 async def scrub_member_rules(db: Any, org_id: str, email: str) -> int:

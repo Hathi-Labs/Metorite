@@ -19,6 +19,15 @@ R7 fences named here:
 * ``wa-out-early-status``: a status that comes before the commit applies
   exactly once, in both orders, on two real connections. Two mutations prove
   that the lock and the pickup each carry the result.
+* ``wa-send-read-failed-r8``: a bad tenant and a full pool give
+  ``read_failed``, and nothing raises.
+* ``wa-send-lock-wait``: a send waits behind a webhook batch of 15000
+  statuses that holds the outbound lock, and it still records. ``pg_locks``
+  shows the wait, and no wall clock decides the result (task 4664). With a
+  wait shorter than the hold, the result is ``record_failed`` (the mutation).
+* ``wa-send-drain-stall``: a write on a database link that stops (a local
+  TCP proxy that holds each byte) still lets the drain return. The drain
+  logs ``record_failed`` with ``drain_timeout``, and nothing says ``sent``.
 
 Run (real Postgres)::
 
@@ -726,3 +735,231 @@ async def test_an_early_batch_ends_as_the_live_path_ends(granted, meta, monkeypa
         [row] = _out_rows(p.admin_engine, acct)
         ends.append(row.delivery_status)
     assert ends == [_fold(words)] * 2, ends
+
+
+# ── wa-send-read-failed-r8: a database fault in the read ────────────────────
+
+async def test_a_bad_tenant_gives_read_failed_and_no_raise(granted, meta, monkeypatch):
+    """The bound tenant is not a UUID. The policy cast fails in Postgres."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    acct, _ = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+
+    result = await _send(p.app_url, "not-a-tenant", chat, text=_TEXT)
+
+    assert (result.sent, result.reason) == (False, "read_failed")
+    assert meta["payloads"] == [] and _out_rows(p.admin_engine, acct) == []
+
+
+async def test_a_full_pool_gives_read_failed_and_no_raise(granted, meta, monkeypatch):
+    """A pool of one connection, which another holder keeps. The read waits
+    one second for a connection, and then it gives a code."""
+    from acb_common.db import get_session_factory
+
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    s = get_settings()
+    monkeypatch.setattr(s, "db_pool_size", 1, raising=False)
+    monkeypatch.setattr(s, "db_max_overflow", 0, raising=False)
+    monkeypatch.setattr(s, "db_pool_timeout", 1, raising=False)
+    acct, _ = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+
+    url = p.app_url.render_as_string(hide_password=False)
+    async with tenant_engine_scope(url), get_session_factory()() as holder:
+        await holder.execute(text("SELECT 1"))  # it holds the one connection
+        result = await asyncio.wait_for(_send_bound(p.org_a, chat, text=_TEXT),
+                                        timeout=20)
+
+    assert (result.sent, result.reason) == (False, "read_failed")
+    assert meta["payloads"] == [] and _out_rows(p.admin_engine, acct) == []
+
+
+# ── wa-send-lock-wait: a send behind a very large batch ─────────────────────
+
+async def _advisory(admin_engine, *, granted: bool = True) -> int:
+    """The count of advisory locks in this database: held, or waited on."""
+    with admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+            "AND granted = :g AND database = (SELECT oid FROM pg_database "
+            "WHERE datname = current_database())"), {"g": granted}).scalar_one()
+
+
+async def _send_behind_a_large_batch(p, meta, monkeypatch):
+    """Meta accepts the send. Before the send writes, a webhook batch of
+    15000 statuses of the same account takes the outbound lock. The send
+    then waits on that lock. Returns the result and whether ``pg_locks``
+    showed the send waiting on the lock while the batch held it. Events and
+    counts, never a wall clock (task 4664). Each wait has a hang guard."""
+    _flag(monkeypatch, p.org_a)
+    acct, pnid = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+    statuses = [{"id": f"wamid.wait{i}", "status": "unknown_word",
+                 "timestamp": "1790000100", "recipient_id": "919990000001"}
+                for i in range(15000)]
+    raw = json.dumps({"object": "whatsapp_business_account", "entry": [{
+        "id": "1", "changes": [{"field": "messages", "value": {
+            "metadata": {"display_phone_number": "919876543210",
+                         "phone_number_id": pnid},
+            "statuses": statuses}}]}]}).encode("utf-8")
+    hooks: dict = {}
+
+    async def _watch_the_wait() -> None:
+        # While the batch holds the lock, the write of the send waits on it.
+        while not hooks["task"].done():
+            if await _advisory(p.admin_engine, granted=False):
+                hooks["waited"] = True
+                return
+            await asyncio.sleep(0.02)
+
+    async def _batch_takes_the_lock(_pnid: str, _wamid: str) -> None:
+        hooks["task"] = asyncio.create_task(_post_bound(raw))
+        deadline = time.monotonic() + 30  # a hang guard, not a budget
+        while time.monotonic() < deadline and not hooks["task"].done():
+            if await _advisory(p.admin_engine):
+                hooks["locked"] = True
+                hooks["watch"] = asyncio.create_task(_watch_the_wait())
+                return
+            await asyncio.sleep(0.02)
+
+    meta["before"] = _batch_takes_the_lock
+    async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+        result = await asyncio.wait_for(_send_bound(p.org_a, chat, text=_TEXT),
+                                        timeout=120)
+        resp = await asyncio.wait_for(hooks["task"], timeout=120)
+        if "watch" in hooks:
+            await asyncio.wait_for(hooks["watch"], timeout=120)
+    assert resp.status_code == 200, resp.text[:200]
+    assert "locked" in hooks, "the batch never held the lock before the send wrote"
+    return acct, result, hooks.get("waited", False)
+
+
+async def test_a_send_behind_a_large_batch_still_records(granted, meta, monkeypatch):
+    """F8: no wall-clock budget. The send waits on the lock of the batch (an
+    event in ``pg_locks``), and it records one row (a count). The margin of
+    ``WRITE_LOCK_TIMEOUT`` over the measured hold of about 6.5 s is in §14.3."""
+    acct, result, waited = await _send_behind_a_large_batch(granted, meta, monkeypatch)
+
+    assert waited, "the send never waited on the lock of the batch"
+    assert (result.sent, result.recorded, result.reason) == (True, True, None), result
+    assert len(_out_rows(granted.admin_engine, acct)) == 1
+
+
+async def test_a_wait_shorter_than_the_hold_gives_record_failed(granted, meta, monkeypatch):
+    """The mutation of the test above: the send really waits on the batch."""
+    from gateway.routes.whatsapp import org_send
+
+    monkeypatch.setattr(org_send, "WRITE_LOCK_TIMEOUT", "200ms")
+    acct, result, waited = await _send_behind_a_large_batch(granted, meta, monkeypatch)
+
+    assert waited, "the send never waited on the lock of the batch"
+
+    assert (result.sent, result.recorded, result.reason) == (True, False, "record_failed")
+    assert _out_rows(granted.admin_engine, acct) == []
+
+
+# ── wa-send-drain-stall (F1): a database link that stops ────────────────────
+
+class _StallProxy:
+    """A local TCP proxy in front of the test database. ``stall()`` makes it
+    hold each byte, so each open link and each new link stops, with no error.
+    ``cut()`` resets each link. It reaches only the test database."""
+
+    def __init__(self, host: str, port: int) -> None:
+        self.host, self.port = host, port
+        self.flowing = asyncio.Event()
+        self.flowing.set()
+        self.writers: list[asyncio.StreamWriter] = []
+        self.server: asyncio.base_events.Server | None = None
+        self.listen_port = 0
+
+    async def start(self) -> None:
+        self.server = await asyncio.start_server(self._client, "127.0.0.1", 0)
+        self.listen_port = self.server.sockets[0].getsockname()[1]
+
+    async def _client(self, reader, writer) -> None:
+        self.writers.append(writer)
+        try:
+            up_reader, up_writer = await asyncio.open_connection(self.host, self.port)
+        except OSError:
+            writer.transport.abort()
+            return
+        self.writers.append(up_writer)
+        await asyncio.gather(self._pipe(reader, up_writer), self._pipe(up_reader, writer),
+                             return_exceptions=True)
+
+    async def _pipe(self, reader, writer) -> None:
+        while data := await reader.read(65536):
+            await self.flowing.wait()
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    def stall(self) -> None:
+        self.flowing.clear()
+
+    def cut(self) -> None:
+        for w in self.writers:
+            w.transport.abort()
+        if self.server is not None:
+            self.server.close()
+
+
+async def test_a_write_on_a_stalled_link_still_lets_the_drain_return(
+    granted, meta, monkeypatch,
+):
+    """Meta accepts, and then the database link stops. The caller is
+    cancelled, and the write waits on the link. Its cancel waits too, on the
+    rollback. The drain still returns inside its bound, and it logs
+    ``record_failed`` with ``drain_timeout``. Mutation: await
+    ``gather(*late)`` with no bound, and the ``wait_for`` guard fires."""
+    from gateway.routes.whatsapp import org_send
+
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    acct, _ = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+    proxy = _StallProxy(p.app_url.host or "127.0.0.1", int(p.app_url.port or 5432))
+    await proxy.start()
+
+    async def _stall_after_meta(_pnid: str, _wamid: str) -> None:
+        proxy.stall()
+
+    meta["before"] = _stall_after_meta
+    url = p.app_url.set(host="127.0.0.1", port=proxy.listen_port)
+    try:
+        with structlog.testing.capture_logs() as events:
+            async with tenant_engine_scope(url.render_as_string(hide_password=False)):
+                call = asyncio.ensure_future(_send_bound(p.org_a, chat, text=_TEXT))
+                while not org_send._PENDING_WRITES and not call.done():
+                    await asyncio.wait_for(asyncio.sleep(0.01), timeout=20)
+                [stuck] = list(org_send._PENDING_WRITES)
+                await asyncio.sleep(0.2)  # the write now waits on the link
+                call.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(call, timeout=20)
+                late = await asyncio.wait_for(
+                    org_send.drain_pending_writes(timeout=0.3, grace=0.3), timeout=20)
+                left_behind = not stuck.done()
+                # The final cancel of `asyncio.run` at loop shutdown.
+                stuck.cancel()
+                await asyncio.wait([stuck], timeout=10)
+                second_cancel_ended_it = stuck.done()
+                proxy.cut()
+                await asyncio.wait([stuck], timeout=20)
+    finally:
+        proxy.cut()
+
+    assert late == 1
+    names = [e.get("event") for e in events]
+    assert "whatsapp.org_send.sent" not in names
+    lines = [e for e in events if e.get("event") == "whatsapp.org_send.record_failed"]
+    assert [(e["reason"], e["account_id"], e["chat_id"]) for e in lines] == [
+        ("drain_timeout", acct, chat)]
+    # The case of F1: the cancel itself waits on the stalled link.
+    assert left_behind and lines[0]["error_class"] == "cancel_not_done"
+    assert second_cancel_ended_it, "a second cancel did not end the write"
+    assert len(meta["payloads"]) == 1
+    assert _out_rows(p.admin_engine, acct) == []

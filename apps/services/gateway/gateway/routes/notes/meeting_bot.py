@@ -42,16 +42,17 @@ from urllib.parse import urlparse
 
 import httpx
 from acb_auth import UserContext, UserRole, get_current_user, require_role
+from acb_common.db import bind_tenant, release_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
-    _get_db,
     _log,
     _tenant_session,
     load_owned_meeting,
     media_dir,
     router,
 )
+from gateway.routes.notes.live import job_meeting_org
 from gateway.routes.notes.pipeline import run_transcription
 from pydantic import BaseModel
 from sqlalchemy import bindparam, text
@@ -474,15 +475,11 @@ async def _bot_session(bound: bool):
     ``bound=True`` is a member request that already checked the owner
     (``GET /meetings/{id}/bot``, ``GET /bots/active``). It opens
     ``_tenant_session()`` in the tenant of that request. ``bound=False`` is
-    the background poller ``_poll_bot``, which keeps its unbound session.
+    the background poller ``_poll_bot``. ``_refresh_bot`` binds the tenant of
+    the meeting at its entry for it (task 4778). So both open
+    ``_tenant_session()``, and the flag only names the caller.
     """
-    if bound:
-        async with _tenant_session() as db:
-            yield db
-        return
-    # H4: the background poller (`_poll_bot`) reaches the refresh and the
-    # ingest with no ambient tenant; derive it from the meeting_bot row.
-    async with await _get_db() as db:
+    async with _tenant_session() as db:
         yield db
 
 
@@ -545,26 +542,48 @@ async def _ingest_recording(
     _log.info("notes.bot_ingested", meeting_id=meeting_id, bytes=len(audio), mime=mime)
 
 
-async def _refresh_bot(bot_row_id: str, *, bound: bool = False) -> None:
+def _bot_row_query(bot_row_id: str, meeting_id: str | None) -> tuple[str, dict]:
+    """The read of one bot row. With a ``meeting_id`` (the poller, task 4778)
+    the row must belong to that meeting, so the org that the job bound is
+    the org of the bot."""
+    sql = (
+        "SELECT id, meeting_id, provider_bot_id, status, "
+        "requested_by FROM meeting_bot WHERE id = :id"
+    )
+    params = {"id": bot_row_id}
+    if meeting_id is not None:
+        sql += " AND meeting_id = CAST(:mid AS uuid)"
+        params["mid"] = str(meeting_id)
+    return sql, params
+
+
+async def _refresh_bot(
+    bot_row_id: str, *, bound: bool = False, meeting_id: str | None = None,
+) -> None:
     """Poll the provider once and advance the bot's state; ingest on completion.
     Idempotent + safe to call from both the background poller and poll-on-read;
     ingestion is claimed atomically so it happens exactly once. Never raises.
 
     ``bound=True`` is the poll-on-read of a member request: every step runs
-    in the tenant of that request (task 3966). The poller passes nothing."""
+    in the tenant of that request (task 3966). The poller passes
+    ``bound=False`` and the ``meeting_id`` of the bot. Task 4778: the refresh
+    then binds the tenant of that meeting at its entry, and reads the bot row
+    only when it belongs to that meeting. No meeting id, a meeting that does
+    not resolve, or an ambient tenant of another org: it writes nothing."""
     provider = resolve_bot_provider()
     if provider is None:
         return
+    sql, params = _bot_row_query(bot_row_id, None if bound else meeting_id)
+    token = None
+    if not bound:
+        org = await job_meeting_org(meeting_id or "", "bot_refresh")
+        if org is None:
+            return
+        token = bind_tenant(org)
     try:
         # Dual-entry: see `_bot_session` for which caller binds the tenant.
         async with _bot_session(bound) as db:
-            row = (
-                await db.execute(
-                    text("SELECT id, meeting_id, provider_bot_id, status, "
-                         "requested_by FROM meeting_bot WHERE id = :id"),
-                    {"id": bot_row_id},
-                )
-            ).fetchone()
+            row = (await db.execute(text(sql), params)).fetchone()
         if row is None or row.status not in ACTIVE_STATUSES or not row.provider_bot_id:
             return
 
@@ -659,26 +678,40 @@ async def _refresh_bot(bot_row_id: str, *, bound: bool = False) -> None:
                 await db.commit()
     except Exception as exc:
         _log.warning("notes.bot_refresh_failed", bot=bot_row_id, error=str(exc)[:200])
+    finally:
+        release_tenant(token)
 
 
-async def _poll_bot(bot_row_id: str) -> None:
+async def _poll_bot(bot_row_id: str, *, meeting_id: str) -> None:
     """Background loop: refresh a bot until it leaves the active set. Best-effort
     — a gateway restart drops it, but poll-on-read (`GET /notes/bots/active`)
-    keeps the DB state advancing and still triggers ingest."""
-    # ~4h ceiling at 15s cadence — long enough for any real meeting.
-    for _ in range(960):
-        await _refresh_bot(bot_row_id)
-        # H4: background poller loop — no ambient tenant; see `_refresh_bot`.
-        async with await _get_db() as db:
-            row = (
-                await db.execute(
-                    text("SELECT status FROM meeting_bot WHERE id=:id"),
-                    {"id": bot_row_id},
-                )
-            ).fetchone()
-        if row is None or row.status not in ACTIVE_STATUSES:
-            return
-        await asyncio.sleep(15)
+    keeps the DB state advancing and still triggers ingest.
+
+    Task 4778: the loop binds the tenant of ``meeting_id`` at its entry, and
+    releases it when it ends. The two routes that spawn it pass the meeting
+    of the bot. A meeting that does not resolve, or an ambient tenant of
+    another org, ends the loop at once and writes nothing."""
+    org = await job_meeting_org(meeting_id, "bot_poll")
+    if org is None:
+        return
+    token = bind_tenant(org)
+    try:
+        # ~4h ceiling at 15s cadence — long enough for any real meeting.
+        for _ in range(960):
+            await _refresh_bot(bot_row_id, meeting_id=meeting_id)
+            async with _tenant_session() as db:
+                row = (
+                    await db.execute(
+                        text("SELECT status FROM meeting_bot WHERE id=:id "
+                             "AND meeting_id = CAST(:mid AS uuid)"),
+                        {"id": bot_row_id, "mid": meeting_id},
+                    )
+                ).fetchone()
+            if row is None or row.status not in ACTIVE_STATUSES:
+                return
+            await asyncio.sleep(15)
+    finally:
+        release_tenant(token)
 
 
 # ── API models ───────────────────────────────────────────────────────────────
@@ -877,7 +910,7 @@ async def bot_join(
 
     await live_session.begin(meeting_id, "bot", user.email)
     _log.info("notes.bot_joined", meeting_id=meeting_id, platform=platform)
-    _spawn(_poll_bot(bot_row_id))
+    _spawn(_poll_bot(bot_row_id, meeting_id=meeting_id))
 
     return MeetingBotModel(
         id=bot_row_id, meeting_id=meeting_id, status="joining",
@@ -1063,7 +1096,7 @@ async def stop_meeting_bot(
     async with _tenant_session() as db:
         await _set_bot(db, str(r.id), status="processing")
     # Kick one refresh so ingest happens promptly once the recording finalizes.
-    _spawn(_poll_bot(str(r.id)))
+    _spawn(_poll_bot(str(r.id), meeting_id=meeting_id))
     return {"ok": True, "status": "processing"}
 
 
