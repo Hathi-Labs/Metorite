@@ -122,6 +122,10 @@ OFF_CRM = frozenset({
     "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
     "crm_map_conversion_field",
     "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+    # P-3g (task 3957): a record delete is class C, the removal of a deal
+    # contact is a DELETE, and no owner decision keeps the other two.
+    "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+    "crm_remove_deal_contact",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but

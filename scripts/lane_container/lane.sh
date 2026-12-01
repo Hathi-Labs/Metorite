@@ -4,7 +4,9 @@
 #
 #   bash scripts/lane_container/lane.sh build
 #   bash scripts/lane_container/lane.sh start <lane> <worktree> [--note F] [--model M] [--memory 6g] [--cpus 4]
-#   bash scripts/lane_container/lane.sh run   <lane> <worktree> [caps] -- <command...>   # one command, foreground
+#   bash scripts/lane_container/lane.sh run   <lane> <worktree> [caps] [--keep] -- <command...>   # one command, foreground
+#       --keep leaves the exited container for `status` (OOM, exit code). `stop` removes it.
+#   bash scripts/lane_container/lane.sh status [<lane>]   # state, restarts, OOM kill, memory against the cap
 #   bash scripts/lane_container/lane.sh stats [<lane>]
 #   bash scripts/lane_container/lane.sh logs  <lane>
 #   bash scripts/lane_container/lane.sh stop  <lane>
@@ -57,13 +59,14 @@ cmd_build() {
 
 # Parse caps and options. Sets NOTE, MODEL, MEMORY, CPUS and REST (after --).
 parse_opts() {
-    NOTE=""; REST=()
+    NOTE=""; REST=(); KEEP=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --note) NOTE="$2"; shift 2 ;;
             --model) MODEL="$2"; shift 2 ;;
             --memory) MEMORY="$2"; shift 2 ;;
             --cpus) CPUS="$2"; shift 2 ;;
+            --keep) KEEP=1; shift ;;
             --) shift; REST=("$@"); return 0 ;;
             *) die "unknown option '$1'" ;;
         esac
@@ -146,7 +149,38 @@ cmd_run() {
     [ ${#REST[@]} -gt 0 ] || die "run needs -- <command...>"
     [ -z "$(lane_id "$lane")" ] || die "lane $lane already has a container: $(lane_id "$lane")"
     run_args "$lane" "$wt"
-    docker run --rm "${ARGS[@]}" "$IMAGE" "${REST[@]}"
+    local rm=(--rm)
+    [ "$KEEP" = 1 ] && rm=()
+    docker run "${rm[@]}" "${ARGS[@]}" "$IMAGE" "${REST[@]}"
+}
+
+# One row per container of this user (running or not). OOM=true means the
+# kernel killed the lane at its memory cap: raise --memory or split the work.
+cmd_status() {
+    local ids id
+    if [ $# -gt 0 ]; then
+        valid_lane "$1"
+        ids="$(lane_id "$1")"
+    else
+        ids="$(docker ps -aq --filter label=metorite.lane --filter "label=metorite.lane.user=$ME")"
+    fi
+    [ -n "$ids" ] || { say "no lane container of $ME"; return 0; }
+    printf '%-24s %-12s %-10s %-20s %-8s %-5s %-4s %-22s %s\n' \
+        LANE ID STATE STARTED RESTARTS OOM EXIT MEMORY CPUS
+    for id in $ids; do
+        local f mem
+        f="$(docker inspect -f '{{index .Config.Labels "metorite.lane"}}|{{.State.Status}}|{{.State.StartedAt}}|{{.RestartCount}}|{{.State.OOMKilled}}|{{.State.ExitCode}}|{{.HostConfig.Memory}}|{{.HostConfig.NanoCpus}}' "$id")"
+        IFS='|' read -r lane state started restarts oom code memcap nanocpus <<<"$f"
+        mem="-"
+        if [ "$state" = running ]; then
+            mem="$(docker stats --no-stream --format '{{.MemUsage}}' "$id" | tr -d ' ')"
+        else
+            mem="-/$(( memcap / 1048576 ))MiB"
+        fi
+        printf '%-24s %-12s %-10s %-20s %-8s %-5s %-4s %-22s %s\n' \
+            "$lane" "${id:0:12}" "$state" "${started:0:19}" "$restarts" "$oom" "$code" "$mem" \
+            "$(awk "BEGIN { printf \"%g\", $nanocpus / 1e9 }")"
+    done
 }
 
 cmd_stats() {
@@ -177,12 +211,13 @@ cmd_stop() {
     say "stopped and removed $id (lane $1)"
 }
 
-[ $# -gt 0 ] || die "usage: lane.sh build|start|run|stats|logs|stop ..."
+[ $# -gt 0 ] || die "usage: lane.sh build|start|run|status|stats|logs|stop ..."
 sub="$1"; shift
 case "$sub" in
     build) cmd_build ;;
     start) [ $# -ge 2 ] || die "usage: lane.sh start <lane> <worktree> [options]"; cmd_start "$@" ;;
     run)   [ $# -ge 2 ] || die "usage: lane.sh run <lane> <worktree> [caps] -- <command...>"; cmd_run "$@" ;;
+    status) cmd_status "$@" ;;
     stats) cmd_stats "$@" ;;
     logs)  [ $# -eq 1 ] || die "usage: lane.sh logs <lane>"; cmd_logs "$1" ;;
     stop)  [ $# -eq 1 ] || die "usage: lane.sh stop <lane>"; cmd_stop "$1" ;;
