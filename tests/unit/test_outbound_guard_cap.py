@@ -28,7 +28,6 @@ from typing import Any
 
 import httpx
 import pytest
-
 from gateway import outbound_guard as g
 
 ROOT = Path(__file__).resolve().parents[2]
