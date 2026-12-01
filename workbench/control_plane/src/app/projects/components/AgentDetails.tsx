@@ -71,7 +71,7 @@ import { workPath } from "../lib/agentWorkPath";
 import { AgentJobs } from "./AgentJobs";
 import { AgentRunPanel } from "./AgentRunPanel";
 import { AgentSessionRelease } from "./AgentSessionRelease";
-import { STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
+import { PausedLimitChip, STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
 import { AgentWorkPath } from "./AgentWorkPath";
 
@@ -231,6 +231,7 @@ function SessionList({
                 <span className="truncate text-sm font-medium text-foreground">{s.name}</span>
                 <span className="truncate text-xs text-muted-foreground">{sessionLine(s, nowMs)}</span>
               </span>
+              <PausedLimitChip limit={s.pausedLimit} />
               <span className="shrink-0 text-[11px] text-muted-foreground">{relativeTime(s.lastAt, nowMs)}</span>
             </div>
           </li>
@@ -399,6 +400,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
     <div className="flex flex-col gap-3" data-agent-details="session">
       <div className="flex flex-wrap items-center gap-1.5">
         <StatePill state={session.state} />
+        <PausedLimitChip limit={session.pausedLimit} />
         <span className="text-xs text-muted-foreground">
           {nameOf(session.person)} · {session.client}
         </span>

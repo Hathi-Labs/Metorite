@@ -598,6 +598,19 @@ export function agentStateVisual(value?: string | null): AgentStateVisual | null
   return (key && AGENT_STATES[key]) || null;
 }
 
+/**
+ * LIMIT-1c (`agent_coordination.md` §3.12.20): a run or a session that waits
+ * on the Claude limit of its machine. It is a mark beside the agent state,
+ * never a state of `AGENT_STATES`. Red, because only a person can fix it. The
+ * glyph and the words say it too.
+ */
+export const AGENT_PAUSED_LIMIT: AgentStateVisual = { hue: "red", icon: "CirclePause" };
+
+/** The class pair (fill and ink) of the "Paused: limit" chip. */
+export function agentPausedLimitChip(): string {
+  return ACCENTS[AGENT_PAUSED_LIMIT.hue].chip;
+}
+
 /** The pill's class pair (fill and ink) for an agent state. Unknown is gray. */
 export function agentStateChip(value?: string | null): string {
   const visual = agentStateVisual(value);

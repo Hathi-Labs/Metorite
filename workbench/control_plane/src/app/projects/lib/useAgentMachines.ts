@@ -7,6 +7,9 @@
  * A 404 means `AGENT_BOX_HEALTH_ORGS` is off for the organization. The kind is
  * "off", and the map hides every machine part with no error. Any other failure
  * is "error", and the map shows its calm failure line.
+ *
+ * LIMIT-1c (task 4704): the read repeats while the tab shows, so a limit badge
+ * appears and clears with no reload. An "off" read never repeats.
  */
 import { useCallback, useEffect, useState } from "react";
 
@@ -21,6 +24,19 @@ export type MachinesRead =
 /** The proxy route. Same origin: the Next server holds the session. */
 export const MACHINES_URL = "/api/agent-machines";
 
+/** How often the hook reads the record again. A box reports once a minute or less. */
+export const MACHINES_REREAD_MS = 60_000;
+
+/**
+ * The answer that stands after a new read. A failed read keeps the rows of the
+ * last good one, with no limit: an old limit is unknown, and unknown shows no
+ * badge (§3.12.20 rule 6).
+ */
+export function afterRead(prev: MachinesRead, next: MachinesRead): MachinesRead {
+  if (next.kind !== "error" || prev.kind !== "ready") return next;
+  return { kind: "ready", data: { ...prev.data, machines: prev.data.machines.map((m) => ({ ...m, limits: null })) } };
+}
+
 /** Reads once. A 404 is "off". A failure, an odd answer or a thrown fetch is "error". */
 export async function readAgentMachines(fetcher: typeof fetch = fetch): Promise<MachinesRead> {
   try {
@@ -34,7 +50,10 @@ export async function readAgentMachines(fetcher: typeof fetch = fetch): Promise<
   }
 }
 
-/** The machine read, and `reload` to read it again. Off by default with `enabled` false. */
+/**
+ * The machine read, and `reload` to read it again. Off by default with
+ * `enabled` false. It reads again each `MACHINES_REREAD_MS`.
+ */
 export function useAgentMachines(enabled = true): { read: MachinesRead; reload: () => void } {
   const [read, setRead] = useState<MachinesRead>({ kind: "loading" });
   const [tick, setTick] = useState(0);
@@ -42,12 +61,20 @@ export function useAgentMachines(enabled = true): { read: MachinesRead; reload: 
     if (!enabled) return undefined;
     let live = true;
     void readAgentMachines().then((next) => {
-      if (live) setRead(next);
+      if (live) setRead((prev) => afterRead(prev, next));
     });
     return () => {
       live = false;
     };
   }, [enabled, tick]);
   const reload = useCallback(() => setTick((n) => n + 1), []);
+  const repeats = enabled && (read.kind === "ready" || read.kind === "error");
+  useEffect(() => {
+    if (!repeats) return undefined;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") reload();
+    }, MACHINES_REREAD_MS);
+    return () => window.clearInterval(timer);
+  }, [repeats, reload]);
   return { read, reload };
 }

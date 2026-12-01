@@ -58,6 +58,7 @@ import {
   cardQuestion,
   type AgentActivity,
   type AgentRun,
+  pausedLimitOf,
   type AgentStartResult,
   type AgentState,
   ARE_YOU_SURE,
@@ -102,6 +103,7 @@ import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from ".
 import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
+import { PausedLimitChip } from "./AgentSessionCard";
 import { AGENT_SUBMIT_HINT, AgentQuestionCard } from "./AgentQuestionCard";
 import AgentRunPlan from "./AgentRunPlan";
 import { AskAgentDialog } from "./AskAgentDialog";
@@ -633,6 +635,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           </Button>
         ) : null}
       </div>
+
+      {/* LIMIT-1c: a run that waits on the Claude limit of its machine. Its
+          own row, so the narrow panel clips neither the name nor the pill. */}
+      {pausedLimitOf(run.paused_limit) ? (
+        <div className="flex" data-agent-run-paused="">
+          <PausedLimitChip limit={pausedLimitOf(run.paused_limit)} />
+        </div>
+      ) : null}
 
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release

@@ -29,6 +29,9 @@
  * machine card in the dock. The switch "Group by machine" puts the machine
  * level back, and "N machines" of the scale group turns it on.
  *
+ * LIMIT-1c (task 4704): the machine record also gives each machine node of
+ * "Group by machine" its Claude limit badge (`limitsOfSessions`).
+ *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
  * panel, of the question card or of the session details ("Release all runs",
  * SW-62 item 4), and each keeps its own route.
@@ -129,7 +132,7 @@ import { AgentsOutline } from "./AgentsOutline";
 import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
-import { type AgentMachine, machinesButtonText } from "../lib/agentMachines";
+import { type AgentMachine, limitsOfSessions, machinesButtonText } from "../lib/agentMachines";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
 const MODES: readonly ModeOption<MapMode>[] = [
@@ -511,6 +514,12 @@ export function AgentLenses({
     );
     return new Set(kept.map((s) => s.id));
   }, [whole, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine]);
+  // LIMIT-1c: the records, for the limit badge of a machine node. None while dark.
+  const records = machines.read.kind === "ready" ? machines.read.data.machines : null;
+  const limitsOf = useMemo(
+    () => (records ? (on: readonly LensSession[]) => limitsOfSessions(records, on) : undefined),
+    [records],
+  );
   const wholeInput = useMemo<WholeInput | null>(
     () => (whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed, byMachine } : null),
     [whole, treeFolds, treeSubs, treeFailed, byMachine],
@@ -529,8 +538,9 @@ export function AgentLenses({
       ended,
       rail: board ? { board, picked: only ? station : null } : null,
       whole: wholeInput,
+      limitsOf,
     }),
-    [view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput],
+    [view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput, limitsOf],
   );
   /** AMR-7: the options of the tree of the whole map as the member scoped it. */
   const shapeOptions = useMemo(
