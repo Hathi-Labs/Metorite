@@ -12,9 +12,12 @@ the daily cap holds the embed (§3.3, §3.3b).
 
 SF-4 (task 4310) is BUILT and dark (§3.4). SF-4b (task 4415) is BUILT: one
 report count, of the reports that the reader can open (§3.4).
+SF-4c (task 4606) is BUILT: an index serves the ruling arm of the count, so
+no step reads all the rulings of the organization (§3.4).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
+Pull request 1 of SF-7a (task 4380) is BUILT, dark, with no screen (§4.2.1).
 
 SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
 first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
@@ -493,8 +496,8 @@ no job.
    one root, so the verdict does not call it.
 9. `triage_verdict` takes `default_project_id`, None today. It serves only
    for `new`, when the model names no visible project, and only when the
-   member can see it. SF-7a (task 4380) passes the project that links to the
-   repository. SF-7a is not built here.
+   member can see it. SF-7a (task 4380) gives the read of the project that
+   links to the repository (§4.2.1). The job of SF-3b passes it.
 10. The finder is `similar.find_similar_tasks` (§3.2). `default_finder` and
     `default_query_vector` import it lazily. With no `similar.py`, the verdict
     gets no candidate and no vector.
@@ -552,7 +555,8 @@ row for each intake item. An edit runs it again. The rail (SF-4) and chat
 
 - **Accept a duplicate:** this writes the `duplicates` link, adds the reporter
   to the known bug, raises its report count, and closes the intake item.
-- **Accept a new bug:** this files the task where the verdict suggests.
+- **Accept a new bug:** this files the task. Today it takes the default lane
+  only (rule 16).
 - **Dismiss:** the item stays as it is.
 - An undone attach is remembered, so the same pair is never suggested again.
 
@@ -644,16 +648,26 @@ this row and its label.
 
 **Cost of the count:** each step of the walk reads only the rows that point
 at the task of that step. `idx_pm_tasks_merged_into` serves the merges, and
-`idx_pm_task_links_target_task_id` serves the links. No index holds
-`pm_intake.duplicate_of_task_id`. So the statement reads the rulings once,
-and each step reads that set. On tables with no statistics, the planner can
-take the organization index for a step. The R8 plan test runs ANALYZE first.
+`idx_pm_task_links_target_task_id` serves the links. On tables with no
+statistics, the planner can take the organization index for a step. The R8
+plan test runs ANALYZE first.
 
-For that one read of the rulings, the planner takes one of two
-indexes. `pm_intake_org_idx` reads each intake row of the organization.
-`idx_pm_intake_status` reads each duplicate ruling of every organization, and
-the organization filter then drops the rows of the other organizations. Task
-4606 holds the index that removes this read.
+**SF-4c (task 4606) removed the read of all the rulings.** Before SF-4c, no
+index held `pm_intake.duplicate_of_task_id`. So the statement read each
+ruling of the organization into a CTE, and each step of the walk scanned that
+CTE. Migration 565 adds the partial index `idx_pm_intake_duplicate_of` on
+`duplicate_of_task_id`, for the rows with the status `duplicate`. The ruling
+arm is now a third step arm of the walk, like the merge arm and the link arm.
+
+The count does not change: the same visibility, the same depth and the same
+dedupe. The R8 plan test proves that each arm looks up by the step value. The
+old form of the statement fails the same test. An R8 test compares the old
+and the new counts on one graph.
+
+**Follow-up (not in SF-4c):** SF-2 search still reads all the rulings of the
+organization once for each search. `POINTER_EDGES_SQL` of `relations.py`, which `similar.py` uses, holds
+that read, and the new index does not serve it. A later slice can make that
+walk a lateral walk too.
 
 **Verify:**
 
@@ -726,9 +740,9 @@ answers no rows until the owner adds an org to `TRIAGE_VERDICT_ORGS`.
 ### 3.5 In chat and over the MCP (SF-5, task 4311)
 
 A member pastes a report or forwards an email and asks "is this a known bug?"
-The assistant captures it, runs the verdict and draws one card with Accept and
-Dismiss. These call the same act as the rail. An agent gets the same verdict
-over the MCP.
+The assistant captures it, reads the verdict and draws a card for the ruling.
+Approve calls the same act as the rail. No MCP tool reads the verdict. The
+owner kept D11 on 2026-12-01 (SF-5c below).
 
 The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
 name only a route that is on main. `test_projects_chat_coverage.py` and
@@ -736,33 +750,63 @@ name only a route that is on main. `test_projects_chat_coverage.py` and
 
 **The similar-search doors are in SF-2 (task 4308).** SF-2 ships the route GET
 /projects/search/similar, the chat tool `find_similar_tasks` (pack
-`projects-reminders`) and the MCP tool `find_similar_tasks`. SF-5 builds none
+`projects-authority`) and the MCP tool `find_similar_tasks`. SF-5 builds none
 of them.
 
-**SF-5b: the verdict card (task 4385).** It starts when SF-3b and SF-4 merge.
+**SF-5b: the verdict card in chat (task 4385). STANDARD.** SF-3b, SF-4 and
+SF-4d are on main, so it can start. The spec audit of 2026-12-01 replaced the
+first text of this slice, because that text could not be built.
 
-- The chat tool `check_known_bug` captures the text through `capture_intake`,
-  reads the stored verdict, and shows one held `_confirm` card. Accept calls the
-  Accept route of SF-4. Dismiss calls the Dismiss route of SF-4. The card is
-  "needs the member" (`projects_ai_chat.md` §24.2), never a second answer card.
-- The MCP tool `triage_verdict` reads the same stored verdict.
-- It reads the stored verdict through one route over `read_triage_finding`
-  (§3.3b). §3.3b ships the read and the flag `TRIAGE_VERDICT_ORGS`, and no
-  route. SF-4d (task 4649) adds `GET /projects/intake/verdicts`, because the
-  Triage rail needs it first.
-  SF-5b's chat tool and MCP tool name that route, so no second route exists.
-- It needs the Accept and Dismiss routes of SF-4, with the F3 row of the new
-  `intakeApi` method in `manifest.UI_ACTIONS`
-  (`tests/unit/test_projects_ui_actions.py`).
-- Done when the scripted case passes, the vitest of the card passes, and the F3
-  row maps the SF-4 method to `check_known_bug`.
-- The owner preview of the card gates the flip of its flag (D218). The captures
-  show the duplicate verdict and the new verdict. Each is in `/chat` and in the
-  Projects rail chat, in dark and light, at 1440 and 390 px.
+- **Two steps and two cards.** A write tool shows exactly one card, and only
+  reads come before it (`tests/unit/test_projects_agent_writes.py`). So
+  `capture_intake` captures the text with its own card. Then
+  `check_known_bug(task_id)` reads the verdict of that item and shows one held
+  `_confirm` card. The card is "needs the member" (`projects_ai_chat.md`
+  §24.2), never a second answer card.
+- **The wait (PROPOSED).** A job computes the verdict after the capture. So the
+  route gets one optional `task_id` filter, with the same read rules and no
+  second route. The tool reads it again and again, for at most 45 seconds.
+- **No verdict.** The tool shows no card. It says "No verdict is available
+  yet." It names no cause, because the route answers the same empty list for
+  each cause.
+- **Approve and Reject.** `duplicate_of`: Approve calls the duplicate route of
+  SF-4 with `attach: true`. `new`: Approve calls the accept route, and the item
+  goes to the default lane (§3.4 rule 16). `related_to`: no Accept and no card
+  (§3.4 rule 21). Reject writes nothing. No server route dismisses a verdict
+  (§3.4 rule 15).
+- **Tools.** `check_known_bug` is class B. The read tool `triage_verdict` is
+  class A. It moves the verdict route from class X to class A. The route row
+  leaves `PENDING_TOOL` in `test_projects_chat_x_pin.py`. The F3 row maps
+  `intakeApi.verdicts` to `check_known_bug` in `manifest.UI_ACTIONS`.
+- **Non-goals.** No MCP tool, no new route, no Dismiss route, no suggested
+  project or epic on Accept, and no change to `TOOL_PACKS`.
+- **Done when** the new ops eval case PO-29 passes, the card vitests pass, and
+  the F3 row is in place.
+- **Preview before the merge (D218).** The two tools show in chat while
+  `TRIAGE_VERDICT_ORGS` is off. So this slice waits for the owner preview
+  before it merges. The captures show the duplicate verdict and the new
+  verdict. Each is in `/chat` and in the Projects rail chat, in dark and light,
+  at 1440 and 390 px.
+
+**Files.** `apps/skills/skill-projects/skill_projects/` (`inbox.py`,
+`manifest.py`, `__init__.py`), `routes/projects/intake.py` (the filter),
+`packages/acb_common/acb_common/app_manifests/projects.py`,
+`apps/agents/agent-projects/config.json`, `skill_families.py`, the egress pin,
+the pack `projects-authority`, `chatPlacement.ts`, `ProjectToolCards.tsx` and
+`evals/projects_ops/`.
+
+**SF-5c: the MCP read (task 4660). CLOSED: not built.** D11 says that a
+connected agent sees no task that waits in triage (§3.2 rule 7). Each subject
+of a verdict waits in triage. So an MCP tool `triage_verdict` needs D11 relaxed
+for verdicts.
+
+The owner ruled on task 4660 on 2026-12-01: keep D11, and build no MCP verdict
+tool. A person reads the verdict in chat (SF-5b) or in the Triage rail (SF-4).
+A new MCP verdict read needs a new owner ruling first.
 
 **Fences.** Run them for SF-5b:
 
-    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py -q
+    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_chat_x_pin.py tests/unit/test_projects_door_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py tests/unit/test_projects_agent.py tests/unit/test_projects_agent_writes.py tests/unit/test_projects_packs.py tests/unit/test_pack_guards.py tests/unit/test_pack_requests.py tests/unit/test_delegation_no_egress.py -q
     cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts src/lib/chatCardConformance.test.ts src/lib/cardFields.test.ts
 
 **Gates.** The build is AGENT-SAFE. Each flag flip is OWNER-GATE after the owner
@@ -792,7 +836,10 @@ its enqueue, its gate, the shared daily cap and the read
 `read_triage_finding`.
 
 **Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 adds the
-UI, SF-4d (task 4649) adds the route, and SF-5b adds the tools. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+UI, SF-4d (task 4649) adds the route, and SF-5b adds the chat tools. SF-5c
+(no MCP read) closed by the owner's D11 ruling.
+
+No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
 index. No change to `align.check` or to its dedupe key. No change to
 `verdict.py`.
 
@@ -887,7 +934,8 @@ entries: `project_id`, `subject_id`, `rule_id`, `target_task_id`,
 **The purges.** `answered_by` is the only person column. SF-4 sets the purge
 rule for the values that it writes: the accept and the dismiss of a triage
 verdict. ALN-7 sets the purge rule for the values that it writes: the answer
-to a rule finding. Until each slice lands, no code writes `answered_by`. So
+to a rule finding. Until each slice lands, no code writes `answered_by`. No
+code writes the state `accepted` or `dismissed` yet (§3.4 rule 15, §3.5). So
 the member purge (`routes/admin/members.py` `_PURGE_DELETES`) has nothing to
 delete, and this slice adds no entry.
 
@@ -992,8 +1040,8 @@ the mode `off`, the job still writes a `shadow` row for an exact hit. This is sa
 job makes no model call and spends no credit, and a `shadow` row reaches no
 one.
 
-**A dismissal, an edit and a revert.** A member dismisses the verdict of
-hash H. Then an edit makes hash H2, and the job writes an open row for H2.
+**A dismissal, an edit and a revert.** This is the rule for a later slice that
+writes a dismissal. A member dismisses the verdict of hash H. Then an edit makes hash H2, and the job writes an open row for H2.
 Then a revert makes H again. Step 5 stops the job, because the H row is
 dismissed. The open H2 row stays, and read rule 4 hides it, because its hash
 is stale.
@@ -1020,6 +1068,10 @@ R8 test needs it. It returns the open `triage_verdict` row of the task, or
    or an eval passes it.
 
 SF-4 and SF-5 call this read. They make no model call of their own.
+
+**The default project (§4.2.1).** Before it closes its session, the job calls
+`github_issues.default_project_for_task(db, org, task_id)`. It passes the
+answer to `triage_verdict` as `default_project_id` (`align/verdict.py`).
 
 **Choices of this spec.** The audit did not record these four, so this spec
 takes them. None of them changes who may see a row.
@@ -1092,7 +1144,8 @@ credential.
 
 **Status: BUILT (task 4314), backend only, dark.** The record is below the
 verify command. The repo list screen, the project picker, the Issues filter and
-the link write are SF-7a (§4.2.1). No verdict code exists (SF-3, SF-3b).
+the link write are SF-7a (§4.2.1). SF-7 has no verdict code. SF-3b queues the
+verdict job on capture. A GitHub item has no payer until task 4585.
 
 **Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
 `GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
@@ -1238,33 +1291,135 @@ Optionally, we can connect a particular project with the associated GitHub
 repository."
 ```
 
+**Status: PULL REQUEST 1 BUILT (task 4380), backend and chat, dark.** Checks 1
+to 8 have an R8 test. Pull request 2 holds the screens, their parity rows and
+the captures, and it is not built. The record is below the amendment.
+
+**Gate:** AGENT-SAFE to build. It is dark behind `GITHUB_APP_ENABLED` and
+`GITHUB_APP_ORGS`. With either one off, each route answers 404 and the screens
+show nothing new. No new flag and no new migration exist.
+
+**The link** (`pm_github_repos.linked_project_id`):
+
 - An admin with `integrations:manage` links a project that the admin can open to
-  one repo of the installation. A sub-project is a project too. A repo links to
-  one project at most, and a project to one repo at most.
-- The linked project is the DEFAULT place of the verdict (SF-3). A person still
-  accepts (D237.3). A repo with no intake project takes the linked one.
-- The project gets an **Issues** filter: the tasks of its repo. It is a filter
-  of the one task list, so a task in triage stays on the Triage rail.
-- A member who cannot open the project sees nothing of the link. A refusal for
-  a taken repo names no project.
-- An unlink and a project delete keep the tasks. They stop only the default.
-- With no installation, the picker shows the Connect GitHub button.
-- The chat can link a project, with a card.
+  one repo of the installation. A sub-project is a project too. The project must
+  hold tasks, and it cannot be personal, archived or sealed.
+- A repo links to one project at most, and a project to one repo at most. A
+  second link answers 409, and the refusal names no project and no repo.
+- A link does not turn on the issues of the repo. A link of a repo with no
+  intake project sets the intake project to the linked one, but only when the
+  issues of the repo are off.
+- With the issues on, only the opt-in picks the intake project. A repo whose
+  intake project was deleted makes no task until an admin picks one. So a link
+  never moves the issue text.
+- An unlink keeps each task and the intake project, so issues still arrive. It
+  stops only the default.
+- A delete of the linked project clears the link. Tasks in other projects stay.
+- Only `github_issues.py` writes the table.
 
-This slice also builds the repo list of the connection page for the opt-in of
-§4.2. The verdict default waits for SF-3 (task 4309) on `main`.
+**The routes:**
 
-**Done when** an R8 test shows these facts:
+- `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` read, set and
+  clear the link of one project. A member who can open the project reads it. Any
+  other member gets 404. The write needs `integrations:manage` too.
+- An unlink calls no GitHub route. A link of an old installation never blocks
+  it.
+- The repo list of the connection page (`GET /integrations/github/app/repos`)
+  says that a repo is linked. It names the project only to a caller who can open
+  it, also when the project is archived.
 
-- one repo for each project
-- a refusal for the project of another org
-- a hidden link for a member with no access
+**The default.** The linked project is the DEFAULT place of the verdict (SF-3).
+A person still accepts (D237.3). `github_issues.py` gives one read,
+`default_project_for_task`. The verdict job of SF-3b calls it for a GitHub item
+and passes the value as `default_project_id`. A GitHub item has no payer yet, so
+no verdict runs for it until task 4585.
 
-A screen capture shows the picker and the filter in dark, light and 390.
+**The Issues filter.** The task list of a project takes one more filter. It
+keeps the tasks that came from the linked repo of that project. It is a filter
+of the one task list, so the visibility and triage rules of that list stay. A
+project with no link shows no filter.
+
+**The screens:**
+
+- The connection page lists the repos of the installation, beside the GitHub
+  account badge. Each row turns the issues on or off, picks the intake project
+  and shows the link.
+- The Manage menu of a project holds **GitHub repository**, which opens a
+  dialog with the picker. With no installation, it shows the Connect GitHub
+  button of Integrations. It never says that a sign-in is needed.
+- A member with no `integrations:manage` sees the linked repo and no picker.
+- The filter shows only for a project with a link. It filters the list and the
+  board. The calendar and the export do not take it in this slice.
+
+**The chat** can list the repos, turn the issues of a repo on or off, and link
+or unlink a project. Each write shows a card.
+
+**Two pull requests.** The first holds the routes, the read of the default, the
+filter on the server, the chat tools and the R8 test. The second holds the
+screens, their parity rows and the captures.
+
+**Done when** an R8 test on a real database shows these facts:
+
+1. One repo links to one project and one project to one repo, also with two
+   writers at once.
+2. Another org cannot read or write the link, and the project of another org is
+   refused.
+3. The write needs `integrations:manage` and a project that the member can open.
+4. A member who cannot open the project gets 404 on its link, and no answer
+   names the project.
+5. An unlink keeps each task and the intake project. A delete of the linked
+   project clears the link and keeps the tasks of other projects.
+6. The filter returns only the tasks of the linked repo that the member can see.
+7. The default read gives the linked project of an issue task, and nothing for
+   any other task.
+8. With the flag off, each new route answers 404.
+
+A screen capture shows the repo list, the picker and the filter in dark, light,
+compact, a changed accent and 390. Fences: `tests/unit/test_github_repo_link_r8.py` (new),
+`tests/unit/test_chat_parity.py` and the vitest files of each screen.
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_github_repo_link_r8.py tests/unit/test_github_issues_r8.py -rs
+    uv run python scripts/affected_tests.py --run
 
 **Amended 2026-11-29 (owner, task 4380):** an admin may link a project to one
 repository. Its issues default to that project when triage has no better
 place. The project gets an Issues filter.
+
+**What pull request 1 built:**
+
+| Part | Where |
+|---|---|
+| The link, the unlink, the default read and the filter clause. The one writer stays | `gateway/github_issues.py` |
+| `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` | `gateway/routes/projects/github_repo.py` |
+| `linked` on each repo of the list | `gateway/routes/github/connect.py` |
+| The filter `from_issues=true` of `GET /projects/tasks`, with `project_id` | `gateway/routes/projects/tasks.py` |
+| `set_project_github_repo`, pack `projects-bulk` | `skill_projects/writes.py` |
+| `read_integrations` kind `github_repos`, and `set_github_repo_issues`, pack `org-admin` | `acb_skills/integrations_admin_tools.py` |
+| Fence | `tests/unit/test_github_repo_link_r8.py` (R8) |
+
+**The rules that the build added:**
+1. A link counts only while its row names the live installation of the org. The
+   list, the read, the filter and the default follow this rule. An unlink
+   clears the link of any installation.
+2. A link on a row of an older installation moves the row, and turns its issues
+   off. An opt-in under a new installation drops the old link.
+3. `PUT` takes `repo_id` or `full_name`, not both. The chat sends the name, so
+   its card shows what goes on the wire.
+4. An admin can unlink an archived project. It cannot take a new link.
+5. A sealed project opens for nobody (D63). So no person can unlink it, and its
+   repository keeps the link until a new installation. This gap is open.
+6. The filter with no `project_id` answers 422.
+7. The link tool is in `projects-bulk`, not in `projects-structure`. With one
+   more tool, `projects-structure` and `projects-plan` pass the 110 tools of one
+   request. So one of them steps aside.
+8. The link tool is a class B card write. So a held chat keeps it (D169). A
+   held chat holds off `set_github_repo_issues`, as each write of
+   `org-admin`.
+9. Pull request 2 adds the receipt label of the link tool in
+   `ProjectToolCards.tsx`, with the screens.
 
 ### 4.3 Write-back (SF-8, task 4315)
 
@@ -2075,8 +2230,10 @@ the gaps as "not found", not "does not exist".
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
 | SF-4d | F1 | The verdict route for the Triage rail (dark) | HIGH | 4649 |
 | SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
+| SF-4c | F1 | An index on the ruling pointer, so each step of the report count is an index lookup and reads no set of the organization (BUILT) | HIGH | 4606 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
-| SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
+| SF-5b | F1 | The verdict card in chat (after SF-4d, with the owner preview before the merge) | STANDARD | 4385 |
+| SF-5c | F1 | `triage_verdict` over the MCP (CLOSED, not built: the owner kept D11 on 2026-12-01) | HIGH | 4660 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
@@ -2132,6 +2289,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | A report link points from the intake item to the known bug. Search, the relations read and the attach give one count, of the reports that the reader can open (SF-4b) | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
+| Each arm of the report count, and the task of each step, looks up by the step value on the inner side of a Nested Loop over the walk. The ruling arm reads `idx_pm_intake_duplicate_of`, and no `rulings` CTE exists (SF-4c) | `test_no_step_of_the_count_scans_every_link` and `test_the_new_count_equals_the_old_count` in `tests/unit/test_projects_intake_attach_r8.py`, `tests/unit/test_projects_intake_attach.py` | Binds now |
 | A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
 | A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
 | The first-review share counts only whole, visible round-1 records, and never shows that a hidden one exists in a count | `tests/unit/test_agent_review_read_r8.py` | Binds now |

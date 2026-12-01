@@ -29,6 +29,11 @@ the member, through the internal bearer. It proves on Postgres:
   open the hidden item reads 5, and its owner reads 6. A cycle of links
   ends. Two organizations never meet. A signed agent's pin hides a report,
   and the walk does not go on behind it. "Reported again" stores no number.
+* SF-4c (task 4606): the plan of the count reads no set of the org. Each arm
+  (merge, link, ruling) and the task of each step look up by the step value,
+  on the inner side of a Nested Loop over the walk. The ruling arm reads
+  ``idx_pm_intake_duplicate_of`` (migration 565). The old statement and the
+  new one give the same counts.
 
 Run, on a PRIVATE database::
 
@@ -57,6 +62,12 @@ not a pass.
 * M7. ``R``: the link arm of a step reads the links of the org and not
   ``l.target_task_id = v.id``. ``test_no_step_of_the_count_scans_every_link``
   goes red.
+* M8. ``R``: the ruling arm reads the rulings of the org in a CTE (the form
+  before SF-4c). ``test_no_step_of_the_count_scans_every_link`` runs this
+  mutation itself (``_old_report_counts_sql``) and needs its plan faults.
+* M9. Drop the index of migration 565.
+  ``test_no_step_of_the_count_scans_every_link`` goes red: ``pm_intake`` is
+  not on ``idx_pm_intake_duplicate_of``.
 """
 from __future__ import annotations
 
@@ -591,8 +602,9 @@ class TestTheAttachOnARealDatabase:
         assert (await _search(live, ref, signed="sf4b_pinned")).get(bug) == 2
 
     async def test_no_step_of_the_count_scans_every_link(self, live):
-        """SF-4b fix round (P2-1). The relations read runs on each open of a
-        task, so the count must cost by the reports, not by the org.
+        """SF-4b fix round (P2-1), and SF-4c (task 4606). The relations read
+        runs on each open of a task, so the count must cost by the reports,
+        not by the org.
 
         On fresh tables with no statistics, Postgres guesses one row for each
         org, and the org index looks as cheap as any (the first CI run). So
@@ -600,20 +612,21 @@ class TestTheAttachOnARealDatabase:
         8,000 links over many targets, and 1,000 rulings. Then ANALYZE. These
         tables are smaller than the ANALYZE sample (30,000 rows), so the
         statistics are exact and the same on each run. At this size a read of
-        the whole org, or of all its merges or links, costs many times a
-        lookup by the step value, so the plan does not sit near a tie. EXPLAIN runs as the
-        app role with the tenant set, so the plan holds the RLS filter too.
-        It plans the statement and runs nothing.
+        the whole org, or of all its merges, links or rulings, costs many times
+        a lookup by the step value, so the plan does not sit near a tie.
+        EXPLAIN runs as the app role with the tenant set, so the plan holds the
+        RLS filter too. It plans the statement and runs nothing.
 
-        Each step must look up by the step value, in an index condition: the
-        merge arm (m) by ``merged_into_task_id``, the link arm (l) by
-        ``target_task_id``, and the task of the step (c) by its id. No arm
-        may read the org and filter the step value out of it."""
-        import json
+        :func:`_plan_faults` holds the rules. Each arm (m, l, i) and the task
+        of the step (c) look up by the step value, in an index condition, on
+        the inner side of a Nested Loop over the walk. No set of the org is
+        read before the walk.
 
+        The mutation is in the test: the pre-SF-4c statement, with its
+        ``rulings`` CTE, must show faults on the same data. So a plan rule that
+        cannot fail does not pass here."""
         from gateway.routes.projects.core import Visibility
         from gateway.routes.projects.relations import REPORT_HOPS, report_counts_sql
-        from sqlalchemy.engine import make_url
 
         s = live.seeder
         project = s.project(f"SF4b plan {uuid.uuid4().hex[:6]}", in_space=True)
@@ -656,47 +669,205 @@ class TestTheAttachOnARealDatabase:
 
         vis = Visibility(unrestricted=False, email=w.MEMBER, groups=("org",),
                          organization_id=live.org)
-        app_role = make_url(live.app_dsn).username
+        params = {**vis.params, "report_ids": [bug], "report_hops": REPORT_HOPS}
         try:
             with live.admin.begin() as c:
                 for table in ("pm_tasks", "pm_task_links", "pm_intake"):
                     c.execute(text(f"ANALYZE {table}"))
-            with live.admin.begin() as c:
-                superuser = c.execute(text(
-                    "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).scalar()
-                if superuser:
-                    c.execute(text(f'SET LOCAL ROLE "{app_role}"'))
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
-                raw = c.execute(
-                    text("EXPLAIN (FORMAT JSON) " + report_counts_sql(vis)),
-                    {**vis.params, "report_ids": [bug], "report_hops": REPORT_HOPS},
-                ).scalar()
+            new = _as_app(live, live.org, "EXPLAIN (FORMAT JSON) " + report_counts_sql(vis),
+                          params)[0][0]
+            old = _as_app(live, live.org, "EXPLAIN (FORMAT JSON) " + _old_report_counts_sql(vis),
+                          params)[0][0]
         finally:
             s.one("DELETE FROM pm_tasks WHERE project_id = CAST(:p AS uuid) RETURNING id",
                   p=project)
 
-        plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
-        shown = json.dumps(plan, indent=1)
+        plan, shown = _plan(new)
+        assert _plan_faults(plan) == [], shown
+        # The mutation (R7): the pre-SF-4c form reads every ruling of the org.
+        old_plan, old_shown = _plan(old)
+        old_faults = _plan_faults(old_plan)
+        assert "a rulings CTE" in old_faults, old_shown
+        assert any(f.startswith("pm_intake not on idx_pm_intake_duplicate_of")
+                   for f in old_faults), old_shown
 
-        def walk(node: dict[str, Any]):
-            yield node
-            for child in node.get("Plans", []):
-                yield from walk(child)
+    async def test_the_new_count_equals_the_old_count(self, live):
+        """SF-4c (task 4606). The ruling arm moved, and the count did not
+        change. The old statement (with its ``rulings`` CTE) and the new one
+        give the same counts, for each reader, on one graph: plain rulings, an
+        attach (a ruling and a link), hand links, a merge, a ruling deeper in
+        the walk, a report that the member cannot open, a cycle, and a second
+        org with its own ruling, merge and link."""
+        from gateway.routes.projects.core import Visibility
+        from gateway.routes.projects.relations import REPORT_HOPS, report_counts_sql
 
-        def conds(node: dict[str, Any]) -> str:
-            return " ".join(n.get("Index Cond", "") for n in walk(node))
+        bug = _bug(live, "sf4c eq bug")
+        ruled = await _capture(live, "sf4c eq ruled")
+        assert (await _attach(live, ruled, bug, attach=False)).status_code == 200
+        attached = await _capture(live, "sf4c eq attached")
+        assert (await _attach(live, attached, bug)).status_code == 200
+        near = _bug(live, "sf4c eq near")
+        _hand_link(live, near, bug)
+        deep = await _capture(live, "sf4c eq deep")
+        assert (await _attach(live, deep, near, attach=False)).status_code == 200
+        merged = _bug(live, "sf4c eq merged")
+        _merge(live, merged, near)
+        private = _ann_only(live)
+        hidden = live.seeder.task(private, live.seeder.status(private, "To do", "todo", 0),
+                                  "sf4c eq hidden")
+        _hand_link(live, hidden, bug)
+        loop_a, loop_b = _bug(live, "sf4c eq loop a"), _bug(live, "sf4c eq loop b")
+        _hand_link(live, loop_a, loop_b)
+        _hand_link(live, loop_b, loop_a)
+        _hand_link(live, loop_a, bug)
+        mine = [bug, ruled, attached, near, deep, merged, hidden, loop_a, loop_b]
 
-        def scans(alias: str) -> list[dict[str, Any]]:
-            return [n for n in walk(plan) if str(n.get("Alias", "")).split("_")[0] == alias
-                    and "Scan" in n.get("Node Type", "")]
+        (org2,) = [r.organization_id for r in _q(
+            live, "SELECT organization_id::text AS organization_id FROM app_user"
+                  " WHERE email = :e", e=EVE)]
+        other = w._Seeder(live.admin, org2)
+        other.number = 970_000
+        project = other.project(f"SF4c org two {uuid.uuid4().hex[:6]}", in_space=True)
+        other.one("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                  " organization_id) VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid))"
+                  " RETURNING project_id", p=project, s=EVE, a=w.OWNER, o=org2)
+        todo = other.status(project, "To do", "todo", 0)
+        bug2, ruled2, linked2, merged2 = (other.task(project, todo, f"sf4c org two {n}")
+                                          for n in ("bug", "ruled", "linked", "merged"))
+        other.one("INSERT INTO pm_intake (task_id, status, duplicate_of_task_id, created_by)"
+                  " VALUES (CAST(:t AS uuid), 'duplicate', CAST(:d AS uuid), :a) RETURNING id",
+                  t=ruled2, d=bug2, a=w.OWNER)
+        other.one("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"
+                  " RETURNING id", t=ruled2)
+        other.one("INSERT INTO pm_task_links (source_task_id, target_task_id, link_type,"
+                  " created_by) VALUES (CAST(:s AS uuid), CAST(:t AS uuid), 'duplicates', :a)"
+                  " RETURNING id", s=linked2, t=bug2, a=w.OWNER)
+        other.one("UPDATE pm_tasks SET merged_into_task_id = CAST(:b AS uuid),"
+                  " archived_at = now() WHERE id = CAST(:t AS uuid) RETURNING id",
+                  b=bug2, t=merged2)
+        theirs = [bug2, ruled2, linked2, merged2]
 
-        for alias, step in (("m", "merged_into_task_id = v.id"),
-                            ("l", "target_task_id = v.id")):
-            found = scans(alias)
-            assert found, (alias, shown)
-            for node in found:
-                assert step in conds(node), (alias, shown)
-                # The step value is never a filter over a wider read.
-                assert step not in node.get("Filter", ""), (alias, shown)
-        for node in scans("c"):
-            assert "(id = " in conds(node), ("c", shown)
+        def counts(build: Any, org: str, who: str) -> dict[str, int]:
+            vis = Visibility(unrestricted=False, email=who, groups=("org",),
+                             organization_id=org)
+            rows = _as_app(live, org, build(vis), {
+                **vis.params, "report_ids": mine + theirs, "report_hops": REPORT_HOPS})
+            return {r.report_root: int(r.reports) for r in rows}
+
+        got = {}
+        for org, who in ((live.org, w.MEMBER), (live.org, ANN), (org2, EVE)):
+            got[who] = counts(report_counts_sql, org, who)
+            assert got[who] == counts(_old_report_counts_sql, org, who), (who, got[who])
+        # The graph is not trivial. Two rulings, the attach, two links, the
+        # deep ruling, the merge and the cycle reach the bug: 8 with itself.
+        # The hidden report counts for Ann only. No org sees the other.
+        assert got[w.MEMBER][bug] == 8, got
+        assert hidden not in got[w.MEMBER]
+        assert got[ANN][bug] == 9, got
+        assert got[EVE][bug2] == 4, got
+        assert not set(got[w.MEMBER]) & set(theirs)
+        assert not set(got[EVE]) & set(mine)
+
+
+def _old_report_counts_sql(vis: Any) -> str:
+    """The report count BEFORE SF-4c (task 4606): the rulings of the whole org
+    in a MATERIALIZED CTE, which each step of the walk scans. Built from the
+    new statement, so the two differ only in the ruling arm. The mutation of
+    the plan test and the base of the equality test."""
+    from gateway.routes.projects import relations
+
+    new = relations.report_counts_sql(vis)
+    head = "WITH RECURSIVE rev (root, id, depth) AS ("
+    assert new.count(head) == 1 and new.count(relations._RULING_STEP_SQL) == 1
+    return new.replace(
+        head, "WITH RECURSIVE rulings (child, parent) AS MATERIALIZED ("
+              f"{relations._RULING_EDGES_SQL}), {head[len('WITH RECURSIVE '):]}",
+    ).replace(relations._RULING_STEP_SQL,
+              "SELECT ru.child FROM rulings ru WHERE ru.parent = v.id")
+
+
+def _as_app(live, org: str, sql: str, params: dict[str, Any]) -> list[Any]:
+    """Run *sql* as the app role with the tenant of *org* set, so RLS holds."""
+    from sqlalchemy.engine import make_url
+
+    app_role = make_url(live.app_dsn).username
+    with live.admin.begin() as c:
+        superuser = c.execute(text(
+            "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).scalar()
+        if superuser:
+            c.execute(text(f'SET LOCAL ROLE "{app_role}"'))
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+        return list(c.execute(text(sql), params))
+
+
+def _plan(raw: Any) -> tuple[dict[str, Any], str]:
+    import json
+
+    plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+    return plan, json.dumps(plan, indent=1)
+
+
+#: The step value of each arm, in the Index Cond of its scan (SF-4b, SF-4c).
+#: m: a merge. l: a ``duplicates`` link. i: a duplicate ruling. t: the task
+#: of the ruling. c: the task of the step.
+_STEPS = (("m", "merged_into_task_id = v.id"), ("l", "target_task_id = v.id"),
+          ("i", "duplicate_of_task_id = v.id"), ("t", "(id = "), ("c", "(id = "))
+
+
+def _walk(node: dict[str, Any], path: tuple[dict[str, Any], ...] = ()):
+    yield node, path
+    for child in node.get("Plans", []):
+        yield from _walk(child, (*path, node))
+
+
+def _subtree(node: dict[str, Any]) -> list[dict[str, Any]]:
+    return [n for n, _ in _walk(node)]
+
+
+def _under_the_walk(node: dict[str, Any], path: tuple[dict[str, Any], ...]) -> bool:
+    """*node* sits on the inner side of a Nested Loop whose outer side holds
+    the walk (the ``WorkTable Scan`` of ``rev``)."""
+    chain = (*path, node)
+    return any(
+        up.get("Node Type") == "Nested Loop"
+        and chain[k + 1].get("Parent Relationship") == "Inner"
+        and any(n.get("Node Type") == "WorkTable Scan" for n in _subtree(up["Plans"][0]))
+        for k, up in enumerate(path))
+
+
+def _arm_faults(nodes: list[Any], alias: str, step: str) -> list[str]:
+    found = [(n, p) for n, p in nodes
+             if str(n.get("Alias", "")).split("_")[0] == alias
+             and "Scan" in n.get("Node Type", "")]
+    faults = [] if found else [f"no scan of {alias}"]
+    for node, path in found:
+        if step not in " ".join(n.get("Index Cond", "") for n in _subtree(node)):
+            faults.append(f"{alias} not by {step}")
+        if step in node.get("Filter", ""):
+            faults.append(f"{alias} filters {step}")
+        if not _under_the_walk(node, path):
+            faults.append(f"{alias} not inner of a Nested Loop over the walk")
+    return faults
+
+
+def _plan_faults(plan: dict[str, Any]) -> list[str]:
+    """Each way the plan of the count reads more than the reports.
+
+    * An alias of :data:`_STEPS` with no scan, or a scan of it with no Index
+      Cond on the step value, or with the step value in a Filter.
+    * A scan of an arm that is not on the inner side of a Nested Loop over
+      the walk.
+    * A scan of ``pm_intake`` on any index but ``idx_pm_intake_duplicate_of``
+      (migration 565), or on no index.
+    * A ``rulings`` CTE: a set of the org read before the walk."""
+    nodes = list(_walk(plan))
+    faults = [f for alias, step in _STEPS for f in _arm_faults(nodes, alias, step)]
+    for node, _ in nodes:
+        if node.get("Relation Name") == "pm_intake":
+            names = {n["Index Name"] for n in _subtree(node) if "Index Name" in n}
+            if names != {"idx_pm_intake_duplicate_of"}:
+                faults.append(f"pm_intake not on idx_pm_intake_duplicate_of: {sorted(names)}")
+        if node.get("CTE Name") == "rulings" or str(
+                node.get("Subplan Name", "")).startswith("CTE rulings"):
+            faults.append("a rulings CTE")
+    return sorted(set(faults))

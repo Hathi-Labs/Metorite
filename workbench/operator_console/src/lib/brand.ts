@@ -68,6 +68,22 @@ export function brandFor(raw: string | undefined | null): Brand {
 }
 
 /**
+ * The attribute on <html> that names the brand (AROH-3d, task 4568). The
+ * brand block of `globals.css` keys off it to set the brand's accent.
+ */
+export const BRAND_ATTRIBUTE = "data-brand";
+
+/**
+ * The <html> attributes of brand `b`. The default brand gets none, so the
+ * markup of a Metorite page does not change. Another brand gets
+ * `data-brand="<key>"`. Fences: `src/lib/brand.test.ts`, and
+ * `brandLayer.test.ts` in the control plane.
+ */
+export function brandAttributes(b: Brand = brand()): Record<string, string> {
+  return b.key === DEFAULT_BRAND ? {} : { [BRAND_ATTRIBUTE]: b.key };
+}
+
+/**
  * The brand of this build. `process.env.NEXT_PUBLIC_BRAND` must be spelled
  * whole here: Next inlines only a literal `process.env.NEXT_PUBLIC_*` read.
  */

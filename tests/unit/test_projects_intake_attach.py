@@ -501,10 +501,32 @@ def test_the_count_binds_each_step_and_each_arm() -> None:
     # step, on the indexed column. No arm of a step reads the whole org.
     assert "m.merged_into_task_id = v.id" in sql
     assert "l.target_task_id = v.id AND l.link_type = 'duplicates'" in sql
-    assert "ru.parent = v.id" in sql
-    assert "rulings (child, parent) AS MATERIALIZED (" in sql
+    # SF-4c (task 4606). The ruling arm is a step arm too, on the partial
+    # index of migration 565. No set of the org is read before the walk.
+    assert "i.duplicate_of_task_id = v.id AND i.status = 'duplicate'" in sql
+    assert "MATERIALIZED" not in sql and "rulings" not in sql
+    assert sql.startswith("WITH RECURSIVE rev (root, id, depth) AS (")
     assert "edges" not in sql
     assert pm_relations.REPORT_HOPS == similar.MAX_HOPS == 5
     # The ruling arm keeps its conditions.
     assert "i.status = 'duplicate'" in sql and "t.archived_at IS NOT NULL" in sql
     assert "t.merged_into_task_id IS NULL" in sql
+
+
+def test_the_ruling_index_matches_the_ruling_arm() -> None:
+    """SF-4c (task 4606). The migration that holds the index of the ruling
+    arm, found by CONTENT (R1). Its predicate is the status condition of the
+    arm, so the planner can use the partial index. Expand only (R6)."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "infra" / "postgres"
+    found = [f for f in root.glob("[0-9]*_*.sql")
+             if "idx_pm_intake_duplicate_of" in f.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    body = found[0].read_text(encoding="utf-8")
+    assert "SET lock_timeout = '5s';" in body
+    assert ("CREATE INDEX IF NOT EXISTS idx_pm_intake_duplicate_of\n"
+            "    ON pm_intake (duplicate_of_task_id)\n"
+            "    WHERE status = 'duplicate';") in body
+    assert "CONCURRENTLY" not in body.split("SET lock_timeout", 1)[1]
+    assert "i.status = 'duplicate'" in pm_relations._RULING_STEP_SQL

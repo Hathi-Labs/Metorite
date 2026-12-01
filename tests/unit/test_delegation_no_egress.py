@@ -146,6 +146,11 @@ EXPECTED_OPEN_WORLD = frozenset({
     # saved view. They never queue for Zoho, and say open_world as each CRM
     # write does.
     "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+    # crm-assistant, P-3g (task 3957): the record delete can queue a Zoho delete.
+    # The module edit and the deal contact writes say open_world as each CRM
+    # write does.
+    "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+    "crm_remove_deal_contact",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })
@@ -936,6 +941,8 @@ COVERED_PROJECTS_TOOLS = frozenset({
     # WS-39 TPL-1a: the templates. Each act is the member's own, through the
     # gateway, and says open_world=False.
     "list_templates", "save_as_template", "create_project_from_template",
+    # WS-SF SF-7a: the repository of a project. A gateway call as the member.
+    "set_project_github_repo",
 })
 
 

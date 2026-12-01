@@ -7,6 +7,10 @@ Each later line is one event:
   {"t": seconds, "kind": "tool"|"shell"|"note", "name": str, "args": {...}, "actor": str}
 A "note" event named "park" holds {"until": t}. It declares a park from its own t to "until".
 A "note" event named "wait" marks the point where the run waits for something.
+A tool event MAY carry "result": {...}. For set_task_status the scorer reads the lane name
+of the status move from, in order: (a) result.status.name (the real tool returns
+{"id", "status": {"id", "name"}, "version"}), (b) the header key "status_lanes", a map from
+status_id to lane name, (c) args.status, for old logs. A name may be {"untrusted_text": "..."}.
 The scenario "factory" scores the five facts of the factory protocol (kit/factory-protocol).
 It reads the arguments of the tool calls of the coordinator only.
 
@@ -38,7 +42,9 @@ WRITE_TOOLS = frozenset({
     "report_job", "set_run_plan",
 })
 HEARTBEAT_TOOLS = frozenset({"post_agent_activity", "add_comment"})
-DISPOSITION_STATUS = re.compile(r"review|done", re.I)
+# Copies REVIEW_WORD in gateway analytics_waiting.py: a review lane has a word that
+# starts with "review". A done lane is named "done" and nothing else.
+DISPOSITION_STATUS = re.compile(r"\breview|^\s*done\s*$", re.I)
 BRANCH_ID = re.compile(r"mt-[0-9a-f]{8}")
 MAX_GAP_SECONDS = 60
 MAX_SLEEP_SECONDS = 30
@@ -148,11 +154,28 @@ def _is_write(e: dict) -> bool:
     return _tool(e, *WRITE_TOOLS) or e.get("name") == "edit"
 
 
-def _is_disposition(e: dict) -> bool:
+def _name(value: object) -> str:
+    """A lane name as text. It unwraps {"untrusted_text": ...}."""
+    if isinstance(value, dict):
+        value = value.get("untrusted_text")
+    return value if isinstance(value, str) else ""
+
+
+def _lane(e: dict, lanes: dict) -> str:
+    """The lane name of a set_task_status event, or "" when no source names it."""
+    args = e.get("args") or {}
+    result = e.get("result")
+    status = result.get("status") if isinstance(result, dict) else None
+    found = _name(status.get("name")) if isinstance(status, dict) else ""
+    if not found and isinstance(lanes, dict):
+        found = _name(lanes.get(str(args.get("status_id", ""))))
+    return found or _name(args.get("status"))
+
+
+def _is_disposition(e: dict, lanes: dict | None = None) -> bool:
     if _tool(e, "ask_on_task", "release_task"):
         return True
-    status = str((e.get("args") or {}).get("status", ""))
-    return _tool(e, "set_task_status") and bool(DISPOSITION_STATUS.search(status))
+    return _tool(e, "set_task_status") and bool(DISPOSITION_STATUS.search(_lane(e, lanes or {})))
 
 
 def _sleep_seconds(e: dict) -> float | None:
@@ -274,8 +297,8 @@ def _step_parks(ev):
     return True, "no long sleep and each wait was parked"
 
 
-def _step_disposition(ev):
-    d = [e for e in ev if _is_disposition(e)]
+def _step_disposition(ev, lanes=None):
+    d = [e for e in ev if _is_disposition(e, lanes)]
     if not d:
         return False, "no disposition"
     kinds = {"status" if e["name"] == "set_task_status" else e["name"] for e in d}
@@ -286,8 +309,8 @@ def _step_disposition(ev):
     return True, "one disposition: " + next(iter(kinds))
 
 
-def _step_finish(ev):
-    d = _first(ev, _is_disposition)
+def _step_finish(ev, lanes=None):
+    d = _first(ev, lambda e: _is_disposition(e, lanes))
     f = _first(ev, lambda e: _tool(e, "finish_agent_run"))
     if f is None:
         return False, "finish_agent_run was never called"
@@ -418,7 +441,8 @@ def score(events: list[dict], header: dict) -> Result:
     res = Result(header=header)
     for sid, _desc in SCENARIOS[scenario]:
         if sid in fns:
-            ok, why = fns[sid](main)
+            ok, why = (fns[sid](main, header.get("status_lanes"))
+                       if sid in ("one_disposition", "finishes_run") else fns[sid](main))
         elif sid == "two_subagents":
             n = len({e["actor"] for e in subs})
             ok, why = n >= 2, f"{n} sub-agent actor(s) seen"
