@@ -16,6 +16,8 @@ import {
   LIST_ROW_ATTR,
   keepCursor,
   listKey,
+  listListens,
+  listShortcuts,
   moveCursor,
   type ListKeyEvent,
 } from "../lib/recordNav";
@@ -204,7 +206,30 @@ describe("the list draws the cursor", () => {
   });
 
   it("leaves j and k to the record sheet while a record is open", () => {
-    expect(list).toMatch(/if \(selectedId !== null\) return;/);
+    expect(list).toMatch(/if \(!listListens\(selectedId, otherCardOpen\)\) return;/);
+    expect(listListens(null, false)).toBe(true);
+    expect(listListens("a", false)).toBe(false);
+  });
+
+  it("listens for nothing while a card of the other kind is open", () => {
+    expect(listListens(null, true)).toBe(false);
+    const page = read("../page.tsx");
+    expect(page).toMatch(/otherCardOpen=\{Boolean\(view\.record\)\}/);
+    expect(page).toMatch(/otherCardOpen=\{Boolean\(view\.moduleRecord\)\}/);
+    const moduleList = read("./ModuleList.tsx");
+    expect(moduleList).toMatch(/otherCardOpen=\{otherCardOpen\}/);
+    expect(moduleList).toMatch(/recordKeys=\{false\}/);
+  });
+
+  it("leaves a key that another handler used", () => {
+    const used = { key: "Enter", target: null, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+    expect(listKey(used, false)).toBe("open");
+    expect(listKey({ ...used, defaultPrevented: true }, false)).toBeNull();
+  });
+
+  it("shows no record keys on a module list", () => {
+    expect(listShortcuts(true).map((s) => s.section)).toEqual(["List", "Record"]);
+    expect(listShortcuts(false).map((s) => s.section)).toEqual(["List"]);
   });
 
   it("scrolls the cursor row into view below the sticky header", () => {

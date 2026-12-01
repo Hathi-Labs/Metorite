@@ -77,11 +77,12 @@ import { COLUMNS, shownColumns } from "../lib/columns";
 import { SORTS } from "../lib/filters";
 import { money, shortDate, shortEmail } from "../lib/format";
 import {
-  CRM_SHORTCUTS,
   LIST_OVERLAY,
   LIST_ROW_ATTR,
   keepCursor,
   listKey,
+  listListens,
+  listShortcuts,
   moveCursor,
 } from "../lib/recordNav";
 import type { EntitySlug, Status } from "../lib/types";
@@ -212,6 +213,8 @@ export default function RecordList({
   direction,
   onSort,
   selectedId = null,
+  otherCardOpen = false,
+  recordKeys = true,
   onOpen,
   fieldDefs = null,
   columnKeys,
@@ -241,6 +244,10 @@ export default function RecordList({
   onSort: (key: string) => void;
   /** The record that the card shows. Its row is marked (ORC-1, D181). */
   selectedId?: string | null;
+  /** A record card of the other kind is open (core beside module). */
+  otherCardOpen?: boolean;
+  /** False when the open record of this list has no `j` and `k` keys. */
+  recordKeys?: boolean;
   onOpen: (id: string) => void;
   /** What each custom field means (CRM-Q4). The member may show up to five as columns. */
   fieldDefs?: FieldDef[] | null;
@@ -360,8 +367,9 @@ export default function RecordList({
     focusRow(selectedId);
   }, [selectedId]);
   useEffect(() => {
-    // An open record: the record sheet owns `j` and `k` (CRM-X4).
-    if (selectedId !== null) return;
+    // An open record: the record sheet owns `j` and `k` (CRM-X4), and no
+    // list key may replace the card that is on screen.
+    if (!listListens(selectedId, otherCardOpen)) return;
     const onKey = (event: KeyboardEvent) => {
       const overlayOpen = document.querySelector(LIST_OVERLAY) !== null;
       const action = listKey(event, overlayOpen);
@@ -388,13 +396,13 @@ export default function RecordList({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedId]);
+  }, [selectedId, otherCardOpen]);
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       {showingKeys && (
         <ShortcutsSheet
-          sections={CRM_SHORTCUTS}
+          sections={listShortcuts(recordKeys)}
           intro="The keys work in a list when no field has focus. Anything without keys is one ⌘K away."
           onClose={() => setShowingKeys(false)}
         />

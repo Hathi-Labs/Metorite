@@ -109,6 +109,8 @@ export type ListKeyEvent = NavKeyEvent & {
   shiftKey: boolean;
   /** True while an IME composes a character. */
   isComposing?: boolean;
+  /** True when another handler already used the key. */
+  defaultPrevented?: boolean;
   /** 229 while an IME composes, on browsers that do not set `isComposing`. */
   keyCode?: number;
 };
@@ -145,7 +147,7 @@ function onControl(target: unknown): boolean {
 export function listKey(e: ListKeyEvent, overlayOpen: boolean): ListKey | null {
   if (e.metaKey || e.ctrlKey || e.altKey) return null;
   if (e.isComposing === true || e.keyCode === 229) return null;
-  if (overlayOpen) return null;
+  if (overlayOpen || e.defaultPrevented === true) return null;
   if (isTypingTarget(e.target as Parameters<typeof isTypingTarget>[0])) return null;
   if (onOtherWidget(e.target)) return null;
   if (e.key === "?") return "help";
@@ -154,6 +156,23 @@ export function listKey(e: ListKeyEvent, overlayOpen: boolean): ListKey | null {
   if (e.key === "k") return "prev";
   if (e.key === "Enter" && !onControl(e.target)) return "open";
   return null;
+}
+
+/**
+ * Does a list listen for its keys? Not while a record card is open, of its own
+ * kind (`selectedId`) or of the other kind: a lookup link on a module record
+ * opens a core card beside the module list, and the reverse is possible too.
+ */
+export function listListens(selectedId: string | null, otherCardOpen: boolean): boolean {
+  return selectedId === null && !otherCardOpen;
+}
+
+/**
+ * The `?` sheet of one list. A module record answers to no `j` or `k`, so its
+ * list shows no "Record" section.
+ */
+export function listShortcuts(recordKeys: boolean) {
+  return recordKeys ? CRM_SHORTCUTS : CRM_SHORTCUTS.filter((s) => s.section !== "Record");
 }
 
 /**
