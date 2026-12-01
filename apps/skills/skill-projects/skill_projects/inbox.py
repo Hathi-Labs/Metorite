@@ -884,6 +884,8 @@ VERDICT_POLL_SECONDS = 3.0
 NO_VERDICT = "No verdict is available yet."
 #: The three words of a verdict, as the route sends them.
 VERDICT_WORDS = {"duplicate_of": "duplicate of", "related_to": "related to", "new": "new"}
+#: The verdict row of the card. The card names the known bug in its own row.
+CARD_VERDICT_WORDS = {"duplicate_of": "duplicate", "new": "new bug"}
 
 
 async def _sleep(seconds: float) -> None:
@@ -1009,14 +1011,14 @@ async def check_known_bug(task_id: str) -> str:
         ])
     _, item = await _task(tid)
     named = f"#{item.get('task_number')} {data(item.get('title'))}"
-    card: dict[str, Any] = {"task": named, "verdict": VERDICT_WORDS[word]}
+    card: dict[str, Any] = {"task": named, "verdict": CARD_VERDICT_WORDS[word]}
     if verdict.get("reason"):
         card["reason"] = data(verdict.get("reason"))
     if word == "duplicate_of":
         card["duplicate of"] = f"#{other.get('task_number')} {data(other.get('title'))}"
         card["if you approve"] = (
             "mark this item a duplicate of the known bug, archive it, and attach it "
-            "as a report. undo_duplicate puts it back in the queue"
+            "as a report. an undo puts it back in the queue"
         )
         title = "Attach this report to the known bug?"
         path = f"/projects/intake/{tid}/duplicate"
