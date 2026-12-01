@@ -966,6 +966,21 @@ CUSTOM_ROW_CHAT_USE: dict[str, Any] = {
 }
 
 
+#: Bug 3766 (S1f): the 400 of a definition with an entry that names no key.
+CUSTOM_API_ENTRY_WITHOUT_KEY = (
+    "Each entry of env_vars must have a key name, such as ACME_API_KEY. Add the "
+    "key name, or remove the entry."
+)
+
+
+def _has_key_name(entry: Any) -> bool:
+    """True when one ``env_vars`` entry names a key."""
+    if not isinstance(entry, dict):
+        return False
+    key = entry.get("key")
+    return isinstance(key, str) and bool(key.strip())
+
+
 def _custom_status_row(
     row: dict[str, Any], custom_keys_by_service: dict[str, list[str]],
 ) -> dict[str, Any]:
@@ -982,14 +997,17 @@ def _custom_status_row(
     true never reads as usable in the chat (bug 3766).
     """
     svc = row["service_id"]
-    env_vars = row.get("env_vars") or []
+    stored = row.get("env_vars") or []
+    # A stored entry with no key name is skipped, so one bad entry removes no
+    # row from the list. A row with only bad entries is not set up.
+    env_vars = [v for v in stored if _has_key_name(v)] if isinstance(stored, list) else []
     custom_db = custom_keys_by_service.get(svc, [])
 
     def _held(key: str) -> bool:
         return key.lower() in custom_db or bool(os.getenv(key, ""))
 
-    configured = all(_held(v.get("key", "")) for v in env_vars if v.get("key"))
-    missing = [v["key"] for v in env_vars if not _held(v.get("key", ""))]
+    configured = bool(env_vars or not stored) and all(_held(v["key"]) for v in env_vars)
+    missing = [v["key"] for v in env_vars if not _held(v["key"])]
     in_env = bool(env_vars) and configured
     storage = "encrypted-db" if custom_db else ("env-file" if in_env else "none")
     return {
@@ -1459,6 +1477,7 @@ Each item in the array must have EXACTLY these fields:
 }
 
 - env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, GOOGLE_SHEETS_SA_JSON_PATH
+- env_vars: use [] for a public API that needs no key
 - sensitive=true for secrets/tokens; sensitive=false for plain URLs/IDs
 - domain: base domain only, no https://, used for logo fetching
 - Return ONLY the JSON array, no markdown fences, no extra text"""
@@ -1537,7 +1556,8 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
     The model may wrap the JSON in a markdown fence, and it may answer one
     object in place of an array. An item without ``service_id`` and ``label``
     is dropped, and so is an item with no ``env_vars`` list. An empty list is
-    legal: a public API needs no key.
+    legal: a public API needs no key. An entry with no key name is dropped. An
+    item whose entries are all dropped goes too, so it does not read as public.
     """
     body = "\n".join(
         ln for ln in (content or "").splitlines() if not ln.strip().startswith("```")
@@ -1550,12 +1570,18 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
         parsed = [parsed]
     if not isinstance(parsed, list):
         return []
-    return [
-        _without_unsafe_links(item) for item in parsed
-        if isinstance(item, dict)
-        and item.get("service_id") and item.get("label")
-        and isinstance(item.get("env_vars"), list)
-    ]
+    found: list[dict[str, Any]] = []
+    for item in parsed:
+        if not (
+            isinstance(item, dict)
+            and item.get("service_id") and item.get("label")
+            and isinstance(item.get("env_vars"), list)
+        ):
+            continue
+        entries = [v for v in item["env_vars"] if _has_key_name(v)]
+        if entries or not item["env_vars"]:
+            found.append(_without_unsafe_links({**item, "env_vars": entries}))
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -1638,7 +1664,7 @@ async def _key_of_another_custom_api(req: CustomApiDef) -> tuple[str, str] | Non
     of the first one. A failed read answers the fixed store message, and
     nothing is saved.
     """
-    keys = {str(v["key"]) for v in req.env_vars if v.get("key") is not None}
+    keys = {v["key"] for v in req.env_vars}
     if not keys:
         return None
     try:
@@ -1729,9 +1755,10 @@ async def create_custom_api(
         links[field] = str(getattr(req, field)).strip()
         if links[field] and not is_safe(links[field]):
             raise HTTPException(400, words)
+    if not all(_has_key_name(v) for v in req.env_vars):
+        raise HTTPException(400, CUSTOM_API_ENTRY_WITHOUT_KEY)
     _refuse_unsafe_env_writes(
-        ((str(v["key"]), "") for v in req.env_vars if v.get("key") is not None),
-        actor=user.email,
+        ((v["key"], "") for v in req.env_vars), actor=user.email,
     )
     clash = await _key_of_another_custom_api(req)
     if clash:
