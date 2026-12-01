@@ -159,7 +159,8 @@ def test_the_person_ask_turn_passes_after_the_model_loads_the_pack() -> None:
     card. The words load no waiting pack, so the model loads it (layer b).
     Mutation: drop the ``/asks`` route of the fake → the write route has no
     fixture → red."""
-    rows, problems = run.run_scripted((scenario("pm_ask"),))
+    rows, problems = run.run_scripted(
+        (scenario("pm_ask"),), tuple(a for a in run.ALL_ARMS if a != run.RETIRED_ARM))
     assert problems == [], problems
     by_arm = {r["arm"]: r for r in rows}
     assert set(by_arm) == {"delegation", "pack"}
