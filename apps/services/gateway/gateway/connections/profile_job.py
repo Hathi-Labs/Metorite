@@ -7,10 +7,10 @@ One job kind, :data:`KIND`, on the one queue (``docs/job_queue.md``) runs
 ``profiler.profile`` for one connection. Four starts queue it:
 
 1. **A connect.** The register route and the OAuth callback call
-   :func:`after_save` with :data:`CONNECT`. The job is due
-   :data:`SETTLE` (90 s) later.
-2. **An approval.** The approve route calls :func:`after_save` with
-   :data:`APPROVE`. The job is due 90 s later.
+   ``profile_trigger.queue_profile`` with :data:`CONNECT`, and it calls
+   :func:`after_save`. The job is due :data:`SETTLE` (90 s) later.
+2. **An approval.** The approve route does the same with :data:`APPROVE`.
+   The job is due 90 s later.
 3. **The week.** :func:`seed_week` is a hook of ``worker.seed_hooks``. It
    queues one :data:`WEEK` job for each connected ``mcp:`` org row and ISO
    week, at the slot of the connection.
@@ -50,8 +50,10 @@ seed cache is a dict in memory.
 
 **The producers.** :func:`after_save` runs only on the success path of a
 route, after the write of the member committed. It opens its own session.
-It never raises, and it logs the class of a fault only. So a fault never
-changes the answer of the member.
+A route reaches it only through ``connections/profile_trigger.py``. That
+module imports this one and calls :func:`after_save` inside ONE guard that
+logs the class of a fault only. So neither a fault nor a failed import of
+this module changes the answer of the member.
 
 Fences: ``tests/unit/test_connection_profile_job.py`` and
 ``tests/unit/test_connection_profile_job_r8.py`` (R8).
@@ -195,28 +197,23 @@ async def after_save(org: Any, server: str, reason: str) -> bool:
     """Queue a profile of the MCP server *server* of *org*, due
     :data:`SETTLE` later. True when a new job was queued.
 
-    A route calls it after the write of the member committed. *org* comes
-    from the session of the member. It never raises: a fault logs its class
-    only, so the answer of the route does not change. A second start while
-    a job of the key is live adds no job."""
-    try:
-        if reason not in (CONNECT, APPROVE):
-            raise ValueError("a producer queues connect or approve")
-        if not _allowed(org):
-            return False
-        at = _now()
-        async with tenant_session(str(org)) as db:
-            row = await store.get(db, str(org), mcp_registry.provider_for(server),
-                                  mcp_registry.OWNING_APP)
-            if row is None:
-                return False
-            done = await _enqueue(db, row.id, reason, 1, event_key(row.id), at + SETTLE,
-                                  now=at)
-        return done.created
-    except Exception as exc:
-        _log.warning("connections.profile_job.queue_failed", reason=reason,
-                     error=type(exc).__name__)
+    *org* comes from the session of the member. A second start while a job
+    of the key is live adds no job. ⚠️ A fault raises here. A route never
+    calls this function itself. It calls ``profile_trigger.queue_profile``,
+    which imports this module and calls it inside ONE guard."""
+    if reason not in (CONNECT, APPROVE):
+        raise ValueError("a producer queues connect or approve")
+    if not _allowed(org):
         return False
+    at = _now()
+    async with tenant_session(str(org)) as db:
+        row = await store.get(db, str(org), mcp_registry.provider_for(server),
+                              mcp_registry.OWNING_APP)
+        if row is None:
+            return False
+        done = await _enqueue(db, row.id, reason, 1, event_key(row.id), at + SETTLE,
+                              now=at)
+    return done.created
 
 
 async def request(org: str, connection_id: Any, reason: str = ADMIN, *,

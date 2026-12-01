@@ -16,8 +16,10 @@ index of the ``jobs`` table does. The R8 suite proves that index.
 * B8b: drop the flag check of ``_settle``.
 * B9: retry at once after ``refused:model:*``. Queue an ``admin``
   follow-up with another reason.
-* B10: drop the dedupe key of ``after_save``. Drop the fault guard of
-  ``after_save``, and the route raises (a 500).
+* B10: drop the dedupe key of ``after_save``. Drop the guard of
+  ``profile_trigger.queue_profile``, and each route raises (a 500) on a
+  fault and on a failed import of ``profile_job``. Import ``profile_job`` at
+  the top of ``profile_trigger.py``, and its fresh load fails (B10b).
 * B11b: drop the slot check of ``seed_week``. Use ``%Y-W%W`` in
   ``week_label``.
 * B12: compare the approvals of every server. B12b: keep the reason
@@ -397,8 +399,8 @@ async def _fault(*a: Any, **kw: Any) -> Any:
 
 async def test_b10_a_producer_fault_keeps_the_register_answer(w, register,
                                                               monkeypatch) -> None:
-    """Mutation: drop the fault guard of ``after_save``, and the route
-    raises (a 500)."""
+    """Mutation: drop the guard of ``profile_trigger.queue_profile``, and
+    the route raises (a 500)."""
     monkeypatch.setattr(store, "get", _fault)
     assert await register.call() == {"ok": True, "name": SERVER}
     assert w.q.jobs == []
@@ -491,6 +493,113 @@ async def test_b10_a_producer_fault_keeps_the_oauth_answer(w, oauth, monkeypatch
     monkeypatch.setattr(store, "get", _fault)
     res = await oauth.call()
     assert res.status_code == 302 and w.q.jobs == []
+
+
+# ── H9: a failed import of profile_job keeps each answer ────────────────────
+
+
+@pytest.fixture
+def broken_import(monkeypatch) -> None:
+    """``profile_job`` cannot import: ``None`` in ``sys.modules`` makes
+    ``importlib.import_module`` raise, as a broken import chain does. The
+    attribute of the package goes too, so ``from gateway.connections import
+    profile_job`` raises as well."""
+    import sys
+
+    from gateway import connections
+
+    monkeypatch.setitem(sys.modules, "gateway.connections.profile_job", None)
+    monkeypatch.delattr(connections, "profile_job", raising=False)
+
+
+def _http_user() -> Any:
+    from tests.unit import _mcp_oauth_fakes as f
+
+    return f.user("admin@a.test", ORG, ["feature:integrations", "integrations:manage",
+                                        "feature:studio"])
+
+
+async def test_h9_a_failed_import_keeps_the_register_answer(w, register, broken_import) -> None:
+    """Mutation: drop the guard of ``queue_profile``, and the route answers 500."""
+    import json
+
+    from gateway.routes import integrations
+
+    from tests.unit import _mcp_oauth_fakes as f
+
+    body = {"name": SERVER, "transport": "http-sse", "url": "https://mcp.example.com/mcp",
+            "agent_scope": ["*"]}
+    res = await f.call(_http_user(), "POST", "/integrations/mcp",
+                       routers=(integrations.router,), content=json.dumps(body).encode())
+    assert res.status_code == 201, res.text
+    assert res.json() == {"ok": True, "name": SERVER}
+    assert register.saved == [SERVER] and w.q.jobs == []
+
+
+async def test_h9_a_failed_import_keeps_the_oauth_answer(w, oauth, broken_import) -> None:
+    res = await oauth.call()
+    assert res.status_code == 302, res.text
+    assert len(oauth.reg.attached) == 1 and w.q.jobs == []
+
+
+async def test_h9_a_failed_import_keeps_the_approve_answer(w, approve, broken_import) -> None:
+    from gateway.routes.studio import actions
+
+    from tests.unit import _mcp_oauth_fakes as f
+
+    res = await f.call(_http_user(), "POST", f"/studio/mcp/{SERVER}/tools/get_page/approve",
+                       routers=(actions.router,), content=b"{}")
+    assert res.status_code == 200, res.text
+    assert res.json()["class"] == "A" and w.q.jobs == []
+
+
+def test_the_trigger_words_match_the_job_words() -> None:
+    from gateway.connections import profile_trigger
+
+    assert profile_trigger.CONNECT == profile_job.CONNECT
+    assert profile_trigger.APPROVE == profile_job.APPROVE
+
+
+def test_no_route_imports_profile_job() -> None:
+    """A route reaches ``profile_job`` only through the guarded trigger."""
+    import re
+
+    named = re.compile(r"connections(?:\.|\s+import\s+(?:\([^)]*|[^\n]*)\b)profile_job\b")
+    routes = _ROOT / "apps/services/gateway/gateway/routes"
+    hits = [p.name for p in routes.rglob("*.py") if named.search(p.read_text(encoding="utf-8"))]
+    assert hits == []
+    assert named.search("from gateway.connections import mcp, profile_job")
+    assert named.search("from gateway.connections import (\n    mcp,\n    profile_job,\n)")
+    assert named.search("import gateway.connections.profile_job")
+    assert not named.search("from gateway.connections import profile_trigger")
+
+
+def test_the_trigger_imports_when_profile_job_cannot(broken_import) -> None:
+    """The guard module cannot fail on the fault that it guards. A fresh
+    copy of ``profile_trigger.py`` loads while ``profile_job`` cannot import.
+
+    Mutation: import ``profile_job`` at the top of ``profile_trigger.py``,
+    and the load raises ``ImportError``."""
+    import importlib.util
+
+    path = _ROOT / "apps/services/gateway/gateway/connections/profile_trigger.py"
+    spec = importlib.util.spec_from_file_location("_profile_trigger_probe", path)
+    assert spec is not None and spec.loader is not None
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    assert probe.CONNECT == profile_job.CONNECT
+
+
+async def test_the_trigger_logs_the_class_of_a_failed_import_only(broken_import,
+                                                                  monkeypatch) -> None:
+    from gateway.connections import profile_trigger
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(profile_trigger._log, "warning",
+                        lambda event, **kw: seen.append((event, kw)))
+    assert await profile_trigger.queue_profile(ORG, SERVER, profile_trigger.CONNECT) is False
+    assert seen == [("connections.profile_job.queue_failed",
+                     {"reason": "connect", "error": "ModuleNotFoundError"})]
 
 
 # ── B11b: the week ──────────────────────────────────────────────────────────

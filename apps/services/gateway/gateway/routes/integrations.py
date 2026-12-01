@@ -41,6 +41,7 @@ from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
 from gateway.connections import github as github_connection
+from gateway.connections import profile_trigger
 from gateway.connections import store as connection_store
 from gateway.db import current_tenant, tenant_session
 from pydantic import BaseModel, Field, StrictBool, StrictStr, field_validator, model_validator
@@ -2290,11 +2291,10 @@ async def register_mcp_server(
     _log.info("mcp.registered", name=req.name, actor=user.email,
               always_confirm=always_saved, read_only_key=req.read_only_key)
     # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
-    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session, and a
-    # fault never changes this answer (``after_save`` logs it).
-    from gateway.connections import profile_job
-
-    await profile_job.after_save(org, req.name, profile_job.CONNECT)
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    # trigger guards the import and the call, so a fault never changes this
+    # answer.
+    await profile_trigger.queue_profile(org, req.name, profile_trigger.CONNECT)
     return {"ok": True, "name": req.name}
 
 

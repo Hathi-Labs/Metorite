@@ -2144,7 +2144,10 @@ shape that has a saved row.
    (`docs/job_queue.md`). It adds no table, no lock and no registry.
 2. **One try for each job.** The kind is `detached`, `idempotent=False`, with
    `max_attempts=1`. A worker that dies after the decide step spent credits.
-   A retry of that job would spend again (`jobs/worker.py:386-391`).
+   A retry of that job would spend again. With one try, the next claim after
+   a lost lease sets the job `failed` with `lease expired`
+   (`jobs/queue.py:193-198` and `339-345`). The not-idempotent guard of
+   `jobs/worker.py:386-391` is a second guard, for a try above 1.
 3. **A follow-up job, not a queue retry.** The handler runs `hold`, `complete`
    and `enqueue` in one session, in that order. So the new job does not meet
    the dedupe key of the running row.
@@ -2176,29 +2179,33 @@ shape that has a saved row.
 9. **The producers (audit of 2026-12-01, H8 and H9).** Each enqueue of the
    module goes through ONE helper, `profile_job._enqueue`, with
    `max_attempts=1`. Each producer runs only on the success path of its
-   route, so a refused 4xx queues nothing. `profile_job.after_save` catches
-   each fault and logs its class only, so a producer never changes the
-   answer of the member.
+   route, so a refused 4xx queues nothing. A route never imports
+   `profile_job`. It calls `profile_trigger.queue_profile`, which imports
+   `profile_job` and calls `after_save` inside ONE guard. The guard logs
+   the class of the error only. A fault does not change the answer of the
+   member. A failed import of the chain under `profile_job` does not change
+   it either (review repair of 2026-12-01).
 
 **Each start and its code anchor.**
 
 | Start | Code anchor | What SEM-13e-3 does |
 |---|---|---|
-| Register or update a server | `routes/integrations.py:2189-2298`, the save at `2243-2250`, the audit at `2284-2291` | After the audit, `profile_job.after_save` queues `connect`, due 90 s later. A new server ends `refused:no_approval` before any network step (`connections/profiler.py:569-571`) |
-| OAuth connect or reconnect | `routes/integrations_mcp_oauth.py:357-422`, the save at `398-404`, the refusal at `405-408` | The same, after the audit at `413-414` and before the redirect |
-| Approve a tool | `routes/studio/actions.py:446-507`, into `connections/mcp_tools.py:797-844` (`approve_tool`) | After the audit at `498-500`, queues `approve`, due 90 s later. For a new server, this start profiles |
+| Register or update a server | `routes/integrations.py:2190-2298`, the save at `2244-2251`, the audit at `2285-2292` | After the audit, `profile_trigger.queue_profile` queues `connect`, due 90 s later. A new server ends `refused:no_approval` before any network step (`connections/profiler.py:569-571`) |
+| OAuth connect or reconnect | `routes/integrations_mcp_oauth.py:358-422`, the save at `400-405`, the refusal at `406-409` | The same, after the audit at `414-415` and before the redirect |
+| Approve a tool | `routes/studio/actions.py:446-506`, into `connections/mcp_tools.py:797-844` (`approve_tool`) | After the audit at `498-500`, queues `approve`, due 90 s later. For a new server, this start profiles |
 | A changed tool list | No handler. Each MCP client lives for one call (`connections/mcp_tools.py:397-432`, `_pinned`). `apps/services/orchestrator/orchestrator/_maf_mcp.py:691` (`_record_tool_list`) reads a later list inside one chat run only | A changed text gets no call until an admin approves it again (B1b-3), and that approval starts a job. A new or removed tool waits for the week |
 | Weekly | The form copied is `kb_entities/graph_connections.py:364-382` (`seed`) and `385-391` (`register_jobs`) | `profile_job.seed_week`, a hook of `worker.seed_hooks` (`jobs/worker.py:457`), queues one job for each connected `mcp:` row (`connections/store.py:1000`, `list_by_prefix`) |
 | "Read it again" | No route (SEM-16) | `profile_job.request(org, connection_id, reason="admin")` queues a job now. SEM-16 owns the route and the button |
 
-- **The producers.** `profile_job.after_save` finds the row with
+- **The producers.** Each route calls `profile_trigger.queue_profile`, the
+  guard of decision 9. Then `profile_job.after_save` finds the row with
   `store.get` (`connections/store.py:609`) and `mcp.provider_for`
   (`connections/mcp.py:219`). It needs the flag and `worker.worker_enabled()`.
   It uses its own `tenant_session(org)` after the member's write committed.
   The org comes from the session: `current_tenant()` in the register route,
   `_organization(user)` in the OAuth callback and `user.organization_id` in
-  the approve route. It logs and drops a fault, so the member's answer does
-  not change.
+  the approve route. The guard logs and drops a fault, so the member's
+  answer does not change.
 - **An approval during a run.** The dedupe key drops it. So the handler reads
   the approval hashes of THIS server before the run. It reads them again
   after `complete`, in the settle session, with
@@ -2377,7 +2384,8 @@ requests take 120 s (`ON_BOUND_S` 10, `decide_features.py:422`). The total,
   `evals/semantic/profiler/world.py`. It returns None, so the SEM-13c
   baselines do not move.
 - SEM-13e-3: `connections/profile_job.py` (new: the kind, the handler, the
-  seed, `after_save` and `request`) and the three routes above. Also
+  seed, `after_save` and `request`), `connections/profile_trigger.py` (new:
+  the guarded door of the routes) and the three routes above. Also
   `main.py` (one import in its own try, as at `627-634`) and
   `docs/job_queue.md` §5c. `tests/unit/test_job_effects_fence.py` names the
   module in `_MODULES`. It changes nothing in `profiler.py`.
@@ -2424,9 +2432,17 @@ a run and 40 an org and day.
   shape comes (audit of 2026-12-01, decision (b)). SEM-13e-3 changes
   nothing in `profiler.py`.
 - A release cancels a running job. `stop_job_worker` waits 30 s, and a
-  `CancelledError` is not an `Exception`. So the lease passes, and the next
-  claim sets the job `failed` (`NOT_IDEMPOTENT`). A run that spent before
-  the release spends again at the next start (H4).
+  `CancelledError` is not an `Exception`. So the lease passes. The job has
+  one try, so the next claim sets it `failed` with `lease expired`
+  (`jobs/queue.py:193-198` and `339-345`), and no handler runs again. A run
+  that spent before the release spends again at the next start (H4).
+- `CONNECTION_MODEL_ORGS` can turn on for an org in the middle of a week.
+  The seed hooks run on the first tick of each 15-minute bucket
+  (`jobs/worker.py:526`). That tick queues a job due now for each connected
+  row whose slot passed. The worker runs up to `worker.BATCH` (20) jobs of
+  the org in that tick (`jobs/worker.py:127` and `528`), and the rest in the
+  next ticks. Each run can take up to 240 s, so that tick can hold the
+  other orgs for a long time (H5, the next item).
 - `run_tick` runs the orgs in order (`jobs/worker.py:550-558`). So one run of
   up to 240 s holds the tick of every org (H5).
 - A register update during a run meets the dedupe key of the running job,
@@ -2515,6 +2531,14 @@ SEM-13e-3: B8 to B15. The hermetic checks are in
   answer. A refused register (422 or 409) and a refused approval (404) queue
   no job. Mutations: drop the dedupe key, and a second job shows. Drop the
   guard of the fault, and the route answers 500.
+- **B10b (H9).** When `profile_job` cannot import, the register route
+  answers 201, the OAuth callback 302 and the approve route 200. No route
+  queues a job. A source case refuses an import of `profile_job` in
+  `routes/`. A fresh load of `profile_trigger.py` passes while `profile_job`
+  cannot import, and the guard logs the error class only. Mutations: drop
+  the guard of `profile_trigger.queue_profile`, and each route answers 500.
+  Import `profile_job` at the top of `profile_trigger.py`, and the load
+  fails.
 - **B11 (R8).** The seed queues one job for each connection and week. A
   restart with an empty cache queues no second job. Mutation: drop `seen_key`.
 - **B11b.** A slot after now queues nothing. Mutation: drop the slot check.
@@ -3152,6 +3176,9 @@ names the mutation that must turn it red.
   Queue an `admin` follow-up with another reason, and the case fails.
 - B10: drop the dedupe key, and a second job shows. Drop the guard of the
   fault, and the route answers 500.
+- B10b: drop the guard of `profile_trigger.queue_profile`, and a failed
+  import of `profile_job` makes each route answer 500. Import `profile_job`
+  at the top of `profile_trigger.py`, and its fresh load fails.
 - B11: drop `seen_key`, and a restart queues a second job.
 - B12: compare the approvals of every server, and an approval on another
   server queues a follow-up.
