@@ -25,6 +25,8 @@ Mutations that turn this file red (R7):
 5. A send with no token file, or a nonzero exit then:
    ``test_no_token_file_skips_quietly``.
 6. A send past a refusal of the helper: ``test_a_loose_mode_sends_nothing``.
+7. A temp folder that stays after the send (a ``local tmp`` that the EXIT
+   trap cannot read): ``test_the_record_goes_to_the_edge_with_the_bearer_from_the_file``.
 """
 
 from __future__ import annotations
@@ -93,6 +95,7 @@ def box(tmp_path: Path):
     curl.chmod(0o755)
     cap = tmp_path / "cap"
     cap.mkdir()
+    (tmp_path / "tmpdir").mkdir()
     env = {
         "PATH": os.environ["PATH"], "HOME": str(home), "LC_ALL": "C",
         "BOX_HEALTH_OUT": str(tmp_path / "health.tsv"),
@@ -101,7 +104,7 @@ def box(tmp_path: Path):
         "BOX_HEALTH_KEEPER_LOG": str(tmp_path / "keeper.log"),
         "BOX_HEALTH_IDLE_REPORT": str(tmp_path / "idle-work.tsv"),
         "BOX_HEALTH_HELPER": str(HELPER), "BOX_HEALTH_CURL": str(curl),
-        "METORITE_MCP_URL": URL, "CAP": str(cap),
+        "METORITE_MCP_URL": URL, "CAP": str(cap), "TMPDIR": str(tmp_path / "tmpdir"),
     }
     return tmp_path, home, cap, env
 
@@ -174,6 +177,8 @@ def test_the_record_goes_to_the_edge_with_the_bearer_from_the_file(box) -> None:
     assert args["quota_state"] == "ok"
     from gateway.routes.box_health import BoxHealthIn
     BoxHealthIn.model_validate(args)  # the route takes the body as it is
+    # The temp folder of the send (body, answer, helper errors) is gone.
+    assert list((tmp / "tmpdir").iterdir()) == []
     # The TSV line is as before: 15 fields.
     [row] = (tmp / "health.tsv").read_text(encoding="utf-8").splitlines()
     assert len(row.split("\t")) == 15

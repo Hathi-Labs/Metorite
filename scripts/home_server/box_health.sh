@@ -154,7 +154,8 @@ send_record() { # <memavail_mb> <load1> <lanes_live> <quota>
     log "no runner token file at $RUNNER_ENV. The machine record is not sent."
     return 0
   fi
-  local tmp hdr tok code rc
+  local hdr tok code rc
+  # tmp is not local: the EXIT trap reads it after the function returns.
   tmp="$(mktemp -d)" || { log "could not make a temp folder. The record is not sent."; return 0; }
   # send_record runs in a subshell, so its EXIT is the end of the send.
   trap 'rm -rf "$tmp"' EXIT
