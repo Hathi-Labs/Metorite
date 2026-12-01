@@ -84,3 +84,4 @@ ALLOW-UNTIL 2026-12-30 enforcement-flip — dev phase: flip feature flags
 ALLOW-UNTIL 2026-12-30 guard-write — dev phase: repair guard false positives
 CADDY-AUTH-APPROVED 3c8217ffb4fa3fc9d049ee170ec057c7f65fee739ba9a167573a96aaba5dce21
 CADDY-AUTH-APPROVED c660e124038d896ac654adee14cd45cacb90f282e736c4d5dc6b5643f1779c24
+ALLOW-UNTIL 2026-12-15 deploy-write — Aroh production deploy config (AROH-7, task 4257)
