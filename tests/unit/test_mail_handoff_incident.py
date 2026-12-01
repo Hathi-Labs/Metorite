@@ -84,6 +84,10 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "Content: an address that address_problem refuses. The same answer on "
         "every channel."),
     # ── Other refusals of content ──
+    ("packages/acb_skills/acb_skills/notes_meeting_lifecycle_tools.py",
+     "The text of this action item cannot show as it is on a card"): (
+        "Content: a task title or task notes with a line break, a hidden "
+        "character or a guillemet (task 4645). The same answer on every channel."),
     ("apps/services/gateway/gateway/app_requests.py",
      "The change holds a value that the card cannot show exactly"): (
         "Content: a 422 bad_args of an app request. The same answer on every "

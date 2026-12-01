@@ -23,6 +23,11 @@ export interface Problem {
 
 export const PANEL_NOTE = "These are quick checks in your browser. The full check runs when Mira saves and when you publish.";
 const ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+/**
+ * A relation to an object of another app, `<app>.<object>`. It is the twin of
+ * `RELATION_TO_PATTERN` in `studio_fields.py`, which `_check_to` accepts.
+ */
+export const OTHER_APP_TARGET_RE = /^[a-z]{1,32}\.[a-z][a-z0-9_]{0,47}$/;
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
   "checklist", "map", "markdown", "tree",
@@ -77,7 +82,7 @@ export function checkDraft(manifest: unknown): Problem[] {
   // A relation may point at an object later in the list, so check after all names are known.
   objects.forEach((o, i) => list(o.fields).forEach((f, j) => {
     const to = text(f.to);
-    if (text(f.type) === "relation" && to && !names.has(to)) {
+    if (text(f.type) === "relation" && to && !names.has(to) && !OTHER_APP_TARGET_RE.test(to)) {
       err(`$.objects[${i}].fields[${j}].to`, `The field links to ${to}, and the app has no such object.`);
     }
   }));

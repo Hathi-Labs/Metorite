@@ -118,7 +118,8 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
                 <span className="shrink-0 text-xs text-muted-foreground">{p.id}</span>
               </div>
               <div className="flex flex-nowrap items-center gap-2">
-                <SelectButton label={`Columns of the ${p.id} page`} value={String(p.cols)} widthClass="w-20" disabled={locked}
+                <SelectButton label={`Columns of the ${p.id} page`} value={String(p.cols)} widthClass="w-20"
+                  disabled={locked || p.colsWhy !== null} describedBy={p.colsWhy ? `pages-tab-${p.id}-cols-why` : undefined}
                   options={colsOptions(p.floor)} onChange={(v) => act((m) => setPageCols(m, p.id, Number(v)))} />
                 <Button size="icon-sm" variant="ghost" icon="ChevronUp" aria-label={`Move the ${p.id} page up`}
                   disabled={locked || i === 0} onClick={() => act((m) => movePage(m, p.id, -1))} />
@@ -128,6 +129,7 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
                   onClick={() => setAsk({ kind: "page", id: p.id })} />
               </div>
             </div>
+            {p.colsWhy ? <p id={`pages-tab-${p.id}-cols-why`} className="text-xs text-muted-foreground">{p.colsWhy}</p> : null}
             {p.parts.length && !open.has(p.id) ? <p className="break-words text-xs text-muted-foreground">{p.parts.join(" · ")}</p> : null}
             <CellsEditor page={{ ...layoutView(manifest, p.id, choices), id: p.id, title: p.title }} views={choices} manifest={manifest} act={act}
               locked={locked} open={open.has(p.id)} onToggle={() => toggleOpen(p.id)}
