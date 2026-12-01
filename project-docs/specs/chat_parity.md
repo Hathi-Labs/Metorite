@@ -1175,6 +1175,10 @@ waits on the PAR-6b decision (task 3932). Task 3990 pays the two rows.
 AP-2a raised shell from 7 to 9, and SBX-1b raised studio from 3 to 4. PAR-11c
 (task 4014) took chat from 11 to 3.
 
+J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent screen is a
+click of the member, and no kind of exemption fits it. The consent read is a `stream`
+exemption. Task 3115 pays the install row with a chat card that shows the same terms.
+
 ### 6.3 Rungs 0 to 3, slice by slice
 
 Take the slices of the lowest open rung first. Inside a rung, take them in the
