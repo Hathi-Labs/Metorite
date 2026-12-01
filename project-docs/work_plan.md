@@ -730,6 +730,14 @@ by D15/D16) — read their banners before citing either.
     Fence: `tests/unit/test_llm_call_credentials.py`. ⚠️ This does not close §6 (f). The
     `/v1` door still binds no tenant, and its credential scope is task 569, an owner
     decision.
+    🆕 **Status 2026-11-30 (task 4382, H-43b): the three review items of task 625 are
+    built.** The first-boot seed is gone. It copied the env provider keys into the store
+    of the sole organization, so with BYOK on a rotated platform key did not reach that
+    organization. `provider_key` keeps a miss for 60 s per `(org, provider)`, and a
+    `put` or `delete` clears it. The litellm verb fence covers rerank, moderation, the
+    retry, batch and image-edit verbs, and a `getattr` call. R8 fence:
+    `tests/unit/test_provider_key_r8.py`. ⚠️ Before BYOK turns on, an operator must
+    still delete the `llm` rows that the old seed and migration 158 wrote.
   - **D58.3 — do NOT adopt LiteLLM Proxy as the billing or entitlement plane.** Its
     headline features — virtual keys, team budgets, spend logs, rate limits — **duplicate
     `llm_api_key`, `credit_ledger`, `usage_event`, `model_rate_card` and
@@ -6805,6 +6813,27 @@ The owner wrote: "specialist assistants like CRM projects email should be remove
 | RSA-Q5 | Does a covered org keep the Projects specialist? | OPEN |
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
+
+### D243 — Ishaan has full merge rights: he opens pull requests and merges them to main at every risk tier, with no approval from the owner (DECIDED, 2026-12-01)
+
+Owner directive, 2026-12-01, in chat with the orchestrator metorite-78, on task 4666:
+
+```text
+"I've just come to know that Ishan doesn't have any permissions to create pull requests or merge to main. I want to actually flip the decision so that he also has full permissions to be able to do that."
+```
+
+**The fact behind it (read 2026-12-01).** GitHub did not block him. He holds the admin role on `Hathi-Labs/Metorite` and on the `Hathi-Labs` organization. Branch protection on `main` asks for no review and restricts nobody. `scripts/premerge.sh` needs no status that only the owner's machine posts.
+
+The block was a written rule: `docs/contributor_playbook.md` §11, rows 5 to 7, decided on 2026-11-21. A HIGH slice, a seam change and a preview each waited for the owner. So his agents left questions open, and his pull requests waited.
+
+1. **D243.1: full merge rights.** Ishaan and his agent fleet open pull requests and merge them to `main` themselves. This applies at every risk tier, with no owner approval. It includes a HIGH slice, a change to a shared seam, and a new page, screen or flow. It replaces rows 5, 6 and 7 of the playbook's §11 for the contributor.
+2. **D243.2: the quality gates stay.** The merge path of the playbook's §6 binds each merge. The verifier is never the implementer. A HIGH slice gets an Opus review. `pr-check` and `premerge.sh` pass, and the freeze windows hold. Never `--admin`, never `--auto`, never a force-push.
+3. **D243.3: a record, not a gate.** After a HIGH or seam merge, his fleet posts one comment on the task. The comment names what merged, its risk tier and the merge SHA. A new screen posts its captures on the task (D200).
+4. **D243.4: production stays the owner's.** A merge is not a flag flip, a deploy or a production act. D218 holds for flag flips. Playbook decision 4 holds: the `OWNER_GRANTS.md` window does not cover the contributor's fleet.
+
+This decision amends `docs/contributor_playbook.md` §6 and §11 rows 5 to 7, and nothing else. D145, D200 and D218 hold for the owner's fleet. GitHub needs no change.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D243 entries exist. The rest is advisory (R7): no file in the repo can tell whose agent merges a pull request. **Re-check this number at merge.** The first merge wins a D-number. On 2026-12-01, main held D242, and PR 3201 amends D242.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
