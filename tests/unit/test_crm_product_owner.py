@@ -378,3 +378,20 @@ def test_a_full_budget_is_409_with_the_cap_and_never_a_retry() -> None:
     other = objects_store.ObjectsOutOfSync([objects_store.SyncProblem(
         objects_store.FIELD_CHANGED, "product", field="unit", message="changed")])
     assert routes._store_error(other).status_code == 503
+
+
+#: A body that is not UTF-8. ``json.loads`` raises ``UnicodeDecodeError`` on it.
+NOT_UTF8 = b'{"sku":"\xc3"}'
+
+
+def test_a_lit_org_answers_422_for_a_body_that_is_not_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _client(monkeypatch, "*").post("/crm/products", content=NOT_UTF8,
+                                       headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["type"] == "json_invalid"
+
+
+def test_a_dark_org_answers_404_for_a_body_that_is_not_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _client(monkeypatch, "").post("/crm/products", content=NOT_UTF8,
+                                      headers={"content-type": "application/json"})
+    assert r.status_code == 404, r.text

@@ -202,14 +202,15 @@ def product_data(body: ProductIn) -> dict[str, Any]:
 
 async def _read_body(request: Request) -> ProductIn:
     """The body of a new product, read after the gates. A body past
-    :data:`MAX_BODY_BYTES` is 413. A body that is not JSON, or not the shape
+    :data:`MAX_BODY_BYTES` is 413. A body that is not UTF-8 JSON, or not the shape
     of :class:`ProductIn`, is 422 in the shape of FastAPI, with no input."""
     raw = await request.body()
     if len(raw) > MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="The body is too large.")
     try:
         return ProductIn.model_validate(json.loads(raw or b"null"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # A body that is not UTF-8 is bad JSON too: the same 422, never a 500.
         raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
                                        "msg": "The body is not JSON."}]) from None
     except ValidationError as exc:
