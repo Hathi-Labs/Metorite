@@ -451,6 +451,19 @@ _DISPOSITION_RUNS_OFF = (
     " comment is evidence, never a disposition.")
 
 
+#: Task 4594 (MCP-HOST). The host rule of the server instructions. It goes right
+#: after :data:`LANE_RULE`, so it moves no safety or lane sentence. It holds no
+#: repo path, because the instructions go to each tenant. It agrees with
+#: :data:`_PLACE_HINT`. Owner, 2026-11-30: it names ``agent_label``, which
+#: the task-1803 decision kept out. It ENDS before character 4096 with the
+#: answer-change flag off (the default). With the flag on, Claude Code cuts
+#: it, and the SessionStart hook and the claim tool text carry the rule.
+#: Fence: ``test_release_lane_pins.py``.
+HOST_RULE = (
+    " Send agent_label, host, host_kind and model on each claim_task,"
+    " start_agent_run and ask_on_task."
+)
+
 #: CIV-14a. One sentence at the claim step, not in ``instructions()``.
 _LINK_HINT = (
     " When you have a link to your session, such as the Remote Control URL,"
@@ -528,7 +541,14 @@ DISPATCH_RULE = (
     " own role on your claim: builder, verifier, reviewer or merger. When you"
     " hand a task to another agent, you are an orchestrator. Send role"
     " orchestrator on your claim. Hold an open run on a coordination task of"
-    " your own, so that you show on the map. Put that run id in each"
+    " your own, so that you show on the map. Before the hand-off, call"
+    " dispatch_task for each task that you give out, with the agent_label of"
+    " the lane when you know it. So the link exists when a lane forgets"
+    " dispatched_by. The claim of the lane takes the link from that record"
+    " when the label matches, or when the record has no label and the lane"
+    " sends no dispatched_by. The tool works only where the organization"
+    " turned on dispatch records. Where it is off, the tool is not listed,"
+    " and the lane still needs dispatched_by. Put that run id in each"
     " hand-off. Before a quiet stretch, post a waiting line with on agent."
     " Park, do not end: do not finish your run while a lane runs.")
 

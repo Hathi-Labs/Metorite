@@ -1,7 +1,8 @@
 """The switches of Projects: the focus-session log (WS-MDC CC-5a), the task
 vectors (WS-SF SF-1, :func:`task_vectors_allowed`), the similar-tasks
 route (WS-SF SF-2, :func:`similar_tasks_allowed`) and the stored triage
-verdict (WS-SF SF-3b, :func:`triage_verdict_allowed`).
+verdict (WS-SF SF-3b, :func:`triage_verdict_allowed`), and its route
+(SF-4d).
 
 Spec: ``project-docs/specs/my_day_command_centre.md`` §9.3.
 
@@ -69,7 +70,9 @@ def triage_verdict_allowed(organization_id: str | None) -> bool:
     """True when ``TRIAGE_VERDICT_ORGS`` holds the org, or holds ``*``.
     Default OFF (WS-SF SF-3b, ``software_factory.md`` §3.3b). The one reader
     of the flag. Off, ``align.trigger.enqueue_triage`` sends no SQL and
-    enqueues no job, and the job makes no model call. The org comes from the
+    enqueues no job, and the job makes no model call. Off, the route
+    ``GET /projects/intake/verdicts`` (SF-4d, task 4649) answers
+    ``{"rows": []}`` with no session and no SQL. The org comes from the
     session, never from request input (R5). A flip is OWNER-ONLY, because the
     job spends credits."""
     if not organization_id:

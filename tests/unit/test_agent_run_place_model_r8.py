@@ -31,6 +31,10 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
   ``test_a_person_body_with_a_place_is_refused``.
 * P5. ``G`` ``_box_place``: keep the agent's host.
   ``test_a_box_token_names_its_machine_and_sets_server``.
+* P7 (task 4594). ``G`` ``_session_place``: return ``place, label`` at once.
+  ``TestTheSessionInherit``.
+* P8 (task 4594). ``G`` ``_SESSION_PLACE_SQL``: drop the ``connection_id`` test.
+  ``test_another_connection_does_not_inherit``.
 * P6. ``G`` ``_runs_out``: drop ``agent_model``.
   ``test_a_claim_with_all_three_values_stores_them``.
 """
@@ -69,6 +73,8 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 
 ALICE = "sw104-alice@place.test"
+BOB = "sw104-bob@place.test"
+CARA_B = "sw104-cara-b@place.test"
 BOX_NAME = "metorite-home"
 
 _PLACE_SQL = ("SELECT agent_host, agent_model, agent_host_kind FROM pm_agent_runs"
@@ -99,6 +105,17 @@ def world(promoted):  # noqa: F811
     ns.conn_alice = _connection(promoted, org, ALICE, CLIENT_ID, "Claude Code")
     ns.alice = _agent(ALICE, org, ns.conn_alice, R8_VIA)
     ns.alice_person = _person(ALICE, org)
+    # Task 4594: a second member of org A, and a member of org B.
+    with promoted.admin_engine.begin() as c:
+        _member_row(c, org, BOB, "Bob Place")
+        _member_row(c, promoted.org_b, CARA_B, "Cara Place")
+    ns.org_b = promoted.org_b
+    ns.conn_alice2 = _connection(promoted, org, ALICE, CLIENT_ID, "Claude Code")
+    ns.alice2 = _agent(ALICE, org, ns.conn_alice2, R8_VIA)
+    ns.conn_bob = _connection(promoted, org, BOB, CLIENT_ID, "Claude Code")
+    ns.bob = _agent(BOB, org, ns.conn_bob, R8_VIA)
+    ns.conn_cara = _connection(promoted, promoted.org_b, CARA_B, CLIENT_ID, "Claude Code")
+    ns.cara = _agent(CARA_B, promoted.org_b, ns.conn_cara, R8_VIA)
     ns.conn_box = _box_connection(promoted, org, ALICE, BOX_NAME)
     box_via = agent_oauth.actor_via_for(
         None, client_id=agent_oauth.BOX_CLIENT_ID, credential=agent_oauth.BOX_CREDENTIAL,
@@ -286,6 +303,8 @@ class TestThePlaceOnARealDatabase:
                                  {"idempotency_key": _key()})
             assert started.status_code == 201, started.text
         assert _place(w, claimed.json()["agent_run_id"]) == (BOX_NAME, "Sonnet 5.5", "server")
+        # Task 4594: a box token is one connection for many lanes. The start
+        # is of another session, so it takes no model of that claim.
         assert _wire(started.json()["run"]) == (BOX_NAME, None, "server")
 
     async def test_a_reopen_clears_the_place_with_the_label(self, w):
@@ -320,3 +339,187 @@ class TestThePlaceOnARealDatabase:
         assert a.status_code == 200, a.text
         assert b.status_code == 409 and b.json()["detail"]["error"] == "task_held", b.text
         assert _place(w, a.json()["agent_run_id"]) == ("VJ laptop", "Sonnet 5.5", "computer")
+
+
+_LABELLED = {**FULL, "agent_label": "lane-A"}
+
+
+def _full(w: Any, run_id: str) -> tuple[Any, ...]:
+    [row] = _rows(w.p, "SELECT agent_host, agent_host_kind, agent_label, agent_model"
+                       " FROM pm_agent_runs WHERE id = CAST(:i AS uuid)", i=run_id)
+    return row.agent_host, row.agent_host_kind, row.agent_label, row.agent_model
+
+
+@_DB_GATE
+class TestTheSessionInherit:
+    """Task 4594 (MCP-HOST, owner 2026-11-30). A new run with no host takes
+    the host, the kind and the model of the newest other run of the
+    same connection. The label is never inherited, because the claim gate reads
+    it. ``ask_on_task`` opens its run through ``start_agent_run``,
+    so a start with no place is its path."""
+
+    async def _claim(self, call: Any, user: Any, task: str, body: Any = _LABELLED) -> str:
+        done = await call(user, "POST", f"/projects/tasks/{task}/claim", body)
+        assert done.status_code == 200, done.text
+        return str(done.json()["agent_run_id"])
+
+    async def test_a_start_with_no_place_inherits_from_the_claim_of_the_session(self, w):
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            await self._claim(call, session, one)
+            started = await call(session, "POST", f"/projects/tasks/{two}/agent-runs",
+                                 {"idempotency_key": _key()})
+        assert started.status_code == 201, started.text
+        assert _full(w, started.json()["run"]["id"]) == (
+            "VJ laptop", "computer", None, "Sonnet 5.5")
+        assert _wire(started.json()["run"]) == ("VJ laptop", "Sonnet 5.5", "computer")
+
+    async def test_a_claim_with_no_place_inherits_too(self, w):
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            await self._claim(call, session, one)
+            second = await self._claim(call, session, two, None)
+        assert _full(w, second) == ("VJ laptop", "computer", None, "Sonnet 5.5")  # one session
+
+    async def test_another_connection_does_not_inherit(self, w):
+        one, two = _fresh(w), _fresh(w)
+        key = _key()
+        async with _session(w.p) as call:
+            await self._claim(call, _in_session(w.alice, key), one)
+            started = await call(_in_session(w.alice2, key), "POST",
+                                 f"/projects/tasks/{two}/agent-runs", {"idempotency_key": _key()})
+        assert started.status_code == 201, started.text
+        assert _full(w, started.json()["run"]["id"]) == (None, None, None, None)
+
+    async def test_a_finished_run_still_gives_its_host(self, w):
+        """A terminal move clears the session key. The read uses the
+        connection, so claim B finds the host of the finished run A."""
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            run_a = await self._claim(call, session, one)
+            fin = await call(session, "POST", f"/projects/agent-runs/{run_a}/finish", {})
+            assert fin.status_code == 200, fin.text
+            run_b = await self._claim(call, session, two, None)
+        assert _full(w, run_a)[:2] == ("VJ laptop", "computer")
+        # The key of run A is cleared, so the model does not follow.
+        assert _full(w, run_b) == ("VJ laptop", "computer", None, None)
+
+    async def test_another_session_gets_the_host_and_never_the_model(self, w):
+        one, two = _fresh(w), _fresh(w)
+        async with _session(w.p) as call:
+            await self._claim(call, _in_session(w.alice, _key()), one)
+            started = await call(_in_session(w.alice, _key()), "POST",
+                                 f"/projects/tasks/{two}/agent-runs", {"idempotency_key": _key()})
+        assert started.status_code == 201, started.text
+        assert _full(w, started.json()["run"]["id"]) == ("VJ laptop", "computer", None, None)
+
+    async def test_the_same_session_gives_its_model_to_the_next_run(self, w):
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            await self._claim(call, session, one)
+            started = await call(session, "POST", f"/projects/tasks/{two}/agent-runs",
+                                 {"idempotency_key": _key()})
+        assert _full(w, started.json()["run"]["id"])[3] == "Sonnet 5.5"
+
+    async def test_another_member_does_not_inherit(self, w):
+        one, two = _fresh(w), _fresh(w)
+        key = _key()
+        async with _session(w.p) as call:
+            await self._claim(call, _in_session(w.alice, key), one)
+            started = await call(_in_session(w.bob, key), "POST",
+                                 f"/projects/tasks/{two}/agent-runs", {"idempotency_key": _key()})
+        assert started.status_code == 201, started.text
+        assert _full(w, started.json()["run"]["id"]) == (None, None, None, None)
+
+    async def test_another_org_does_not_inherit(self, w):
+        one = _fresh(w)
+        two = _seed_task(w.p, w.org_b, CARA_B, n=next(_numbers))
+        key = _key()
+        async with _session(w.p) as call:
+            await self._claim(call, _in_session(w.alice, key), one)
+            started = await call(_in_session(w.cara, key), "POST",
+                                 f"/projects/tasks/{two}/agent-runs", {"idempotency_key": _key()})
+        assert started.status_code == 201, started.text
+        assert _full(w, started.json()["run"]["id"]) == (None, None, None, None)
+
+    async def test_a_body_host_wins_and_fills_only_the_null_fields(self, w):
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            await self._claim(call, session, one)
+            started = await call(session, "POST", f"/projects/tasks/{two}/agent-runs", {
+                "idempotency_key": _key(), "host": "VJ desktop", "host_kind": "cloud",
+                "agent_label": "lane-B"})
+        assert started.status_code == 201, started.text
+        # The host and the kind of the body stay. The model was null: it fills
+        # from the run of the same session.
+        assert _full(w, started.json()["run"]["id"]) == (
+            "VJ desktop", "cloud", "lane-B", "Sonnet 5.5")  # the label is the body's
+
+    async def test_a_box_name_wins_over_the_inherit(self, w):
+        one, two = _fresh(w), _fresh(w)
+        session = _in_session(w.box, _key())
+        async with _session(w.p) as call:
+            await self._claim(call, session, one, {"host": "x", "host_kind": "computer"})
+            started = await call(session, "POST", f"/projects/tasks/{two}/agent-runs",
+                                 {"idempotency_key": _key()})
+        assert _full(w, started.json()["run"]["id"])[:2] == (BOX_NAME, "server")
+
+    async def test_the_newest_other_run_wins(self, w):
+        one, two, three = _fresh(w), _fresh(w), _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            await self._claim(call, session, one, {"host": "old", "host_kind": "cloud"})
+            await self._claim(call, session, two, {"host": "new", "host_kind": "server"})
+            third = await self._claim(call, session, three, None)
+        assert _full(w, third)[:2] == ("new", "server")
+
+    async def test_a_cleared_value_is_not_read_back_by_its_own_run(self, w):
+        """A reopen clears the run. The run is not its own source, and a run
+        with no host is never a source."""
+        task = _fresh(w)
+        first = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            run_id = await self._claim(call, first, task)
+            await call(first, "POST", f"/projects/agent-runs/{run_id}/finish", {})
+            prompt = await call(w.alice_person, "POST",
+                                f"/projects/agent-runs/{run_id}/activities",
+                                {"type": "prompt", "body": "More", "idempotency_key": _key()})
+            assert prompt.status_code == 201, prompt.text
+        assert _full(w, run_id) == (None, None, None, None)
+
+    async def test_with_no_session_key_only_a_run_of_the_connection_in_12_hours(self, w):
+        one, two, three = _fresh(w), _fresh(w), _fresh(w)
+        async with _session(w.p) as call:
+            run_one = await self._claim(call, w.alice, one)
+            second = await self._claim(call, w.alice, two, None)
+            assert _full(w, second)[:2] == ("VJ laptop", "computer")
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET created_at = now() - interval '13 hours'"))
+            third = await self._claim(call, w.alice, three, None)
+        assert run_one != third
+        assert _full(w, third) == (None, None, None, None)
+
+    async def test_a_child_inherits_the_host_only(self, w, monkeypatch):
+        # SW-114: the child writes are dark behind AGENT_MAP_ORGS.
+        monkeypatch.setattr(get_settings(), "agent_map_orgs", "*")
+        task = _fresh(w)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            parent = await self._claim(call, session, task)
+            child = await call(session, "POST", f"/projects/agent-runs/{parent}/children",
+                               {"agent_id": "sub-1", "agent_label": "reviewer"})
+            labelled = await call(session, "POST", f"/projects/agent-runs/{parent}/children",
+                                  {"agent_id": "sub-2", "agent_label": "implementer"})
+        assert child.status_code == 201 and labelled.status_code == 201, (child.text, labelled.text)
+        rows = {r.agent_label: (r.agent_host, r.agent_host_kind, r.agent_model) for r in _rows(
+            w.p, "SELECT agent_label, agent_host, agent_host_kind, agent_model FROM pm_agent_runs"
+                 " WHERE parent_run_id = CAST(:par AS uuid)", par=parent)}
+        # The label is the child's own, never the label "lane-A" of the parent.
+        # The child takes the host and the kind, and never the model.
+        assert rows == {"reviewer": ("VJ laptop", "computer", None),
+                        "implementer": ("VJ laptop", "computer", None)}

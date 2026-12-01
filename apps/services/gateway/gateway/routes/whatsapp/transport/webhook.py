@@ -22,6 +22,12 @@ number (``whatsapp_channel.flags.bot_phone_number_id``) goes to
 ``whatsapp_channel.inbound`` and never reaches :func:`_ingest_number`. Every
 other group takes the path above, unchanged. The bot's replies go out after
 the 200, as a background task.
+
+WS-WB WB-1a (``whatsapp_bots.md`` §8). After the bind, the route reads
+``owner_kind`` of the account. An org number goes to
+:func:`gateway.routes.whatsapp.org_events.ingest` in the same transaction,
+behind ``WHATSAPP_BOTS_ORGS``, and runs no post-sync hook. A member number
+takes the path above, unchanged.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from fastapi import Request, Response
 from gateway.db import bind_tenant, release_tenant
+from gateway.routes.whatsapp import org_events
 from gateway.routes.whatsapp.core import (
     _get_db,
     _tenant_session,
@@ -318,8 +325,25 @@ async def _ingest_number(phone_number_id: str, sub_payload: dict[str, Any]) -> N
     # hooks' own `_tenant_session()` reads this binding.
     token = bind_tenant(organization_id)
     try:
+        # WS-WB WB-1a: the owner of the number comes from the bound row,
+        # never from the body. An org number writes its ledger rows and its
+        # messages in this ONE transaction, so a failed write loses neither.
+        org_counts: dict[str, int] | None = None
         async with _tenant_session() as db:
-            counts = await persist_sync_result(db, account_id, result)
+            org_number = await org_events.is_org_account(db, account_id)
+            if org_number:
+                org_counts = await org_events.ingest(
+                    db, account_id=account_id, organization_id=organization_id,
+                    phone_number_id=phone_number_id, result=result)
+            else:
+                counts = await persist_sync_result(db, account_id, result)
+        if org_number:
+            # An org number runs no post-sync hook: no reply state, intent or
+            # digest job of the member inbox (whatsapp_bots.md §6.3).
+            if org_counts is not None:
+                _log.info("whatsapp.webhook.org_number_ingested",
+                          account_id=account_id, **org_counts)
+            return
 
         # Fire the shared post-sync pipeline (same brain the whatsmeow bridge uses).
         # A batch of history alone counts no `messages`, so it does not fire

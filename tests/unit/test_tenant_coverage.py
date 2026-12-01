@@ -433,6 +433,21 @@ def test_the_github_writeback_ledger_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_github_writeback FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_dispatch_record_is_tenant_scoped() -> None:
+    """WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10, migration 559).
+    ``pm_agent_dispatches`` holds the tasks that the orchestrators of one
+    organization gave out. It must never be exempt, and the committed policy
+    phase must carry it (R5)."""
+    gen = _generator()
+    assert "pm_agent_dispatches" in gen.discover_tables()
+    assert "pm_agent_dispatches" not in gen.EXEMPT
+    assert "pm_agent_dispatches" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_agent_dispatches FORCE  ROW LEVEL SECURITY" in policies
+
+
 @pytest.mark.parametrize("table", ["pm_agent_runs", "pm_agent_run_activities",
                                    "pm_agent_run_strands", "pm_project_sequences",
                                    "pm_sequence_reservations"])

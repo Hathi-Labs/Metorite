@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   type AgentMap,
+  adviceOf,
   CHILD_STEP,
   CHILD_OFFSET,
   CHILD_GAP,
@@ -1067,6 +1068,38 @@ describe("groupMachines (AMR-7): the one machine grouping", () => {
     expect(viaGeneric).toEqual(viaMap);
     expect(viaMap.map(([key]) => key)).toEqual(["computer|lap|checked", "server|box|reported", NO_MACHINE_KEY]);
     expect(machineKey({ host: null, kind: null, source: null })).toBe(NO_MACHINE_KEY);
+  });
+});
+
+describe("AMR-18: the advice of the map read", () => {
+  const good = {
+    kind: "route_approvals",
+    subject_kind: "person",
+    subject: "ann@x.test",
+    subject_label: "ann@x.test",
+    reason: "One person holds 5 of the 5 open approvals of this project.",
+    action: "Route the approvals for this app to a second person.",
+    numbers: { held: 5, total: 5, share: 1, bad: "x", inf: Infinity },
+    tone: "neutral",
+  };
+  const body = (extra: Record<string, unknown>) => ({ sessions: [], runs: [], ...extra });
+  it("a bad or absent advice parses to null", () => {
+    expect(parseAgentMap(body({}))?.advice).toBeUndefined();
+    expect(parseAgentMap(body({ advice: null }))?.advice).toBeNull();
+    for (const bad of [
+      "x",
+      [],
+      { ...good, kind: "start_now" },
+      { ...good, subject_kind: "team" },
+      { ...good, tone: "red" },
+      { ...good, action: "" },
+      { ...good, reason: 5 },
+      { ...good, subject: "  " },
+    ]) {
+      expect(parseAgentMap(body({ advice: bad }))?.advice).toBeNull();
+      expect(adviceOf(bad)).toBeNull();
+    }
+    expect(parseAgentMap(body({ advice: good }))?.advice).toEqual({ ...good, numbers: { held: 5, total: 5, share: 1 } });
   });
 });
 

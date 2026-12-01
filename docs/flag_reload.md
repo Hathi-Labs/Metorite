@@ -45,6 +45,15 @@ default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
 The policy store does not read it until SW-46 (`agent_policies.FLAGS_NOT_YET`).
 A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_DISPATCH_RECORD_ORGS` turns on the dispatch record of SW-108b-1 for
+each org: the MCP tool `dispatch_task` and its route
+`POST /projects/agent-runs/{run_id}/dispatches`. `*` lists every org, and the
+default is empty. Empty means the edge does not list the tool and the route
+answers 404. The route also needs `AGENT_MAP_ORGS`. Its one reader is
+`acb_auth.agent_oauth.dispatch_record_allowed`. A reload applies a change on
+the gateway, and the edge restarts through `scripts/flag_flip.py`
+(`EDGE_FLAGS`). The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
 with a process spawn whose `env=` is off the allowlist (task 691,
 `box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the
@@ -512,6 +521,20 @@ default is empty. Its one reader is `gateway.core_events.core_events_allowed`,
 and each emit asks it. A
 workflow that listens still needs its org on `WORKFLOW_UNATTENDED_ORGS`. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`CRM_CORE_FILTER_WORDS_ORGS` turns on the filter words of the core CRM lists
+(`crm_platform.md` §21, CRM-UI-1g, task 4622). For each listed org, the lists
+of leads, deals, contacts and organizations take `custom.<key>.has`,
+`.starts`, `.not`, `.empty`, `.from` and `.to`. The boards, the export, the
+aggregate and the spreadsheet tool take them too. `*` lists every org, and the
+default is empty. Empty keeps the 422 of a word and the SQL of every other
+filter, byte for byte. A saved view then leaves out each word and names it in
+`skipped_filters`.
+
+Its one reader is `gateway.routes.crm.flags.core_filter_words_allowed`. The
+list filters and the read of the saved views ask it on each call. A reload
+applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`.
 
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
