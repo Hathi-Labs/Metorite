@@ -32,7 +32,9 @@ and the pending flow in Redis under the nonce of the state, through
 and deleted in ONE command, so a replayed state finds nothing. Then ``iss``
 (RFC 9207), then a provider ``error``, then the code for tokens through the
 guard, then the save on the registry row under its row lock, then the revoke
-of the old refresh token, best effort, after the commit.
+of the old refresh token, best effort, after the commit. Last, a dark producer
+queues a profile of the server through the guard of
+``connections/profile_trigger.py`` (SEM-13e-3).
 
 **The admin's own client (IN-8e, §3.6.12).** For an org on
 ``MCP_OAUTH_OWN_CLIENT_ORGS``, the start reads an optional raw body of at most
@@ -62,7 +64,7 @@ from acb_common import get_logger, tenant_redis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from gateway.connections import mcp as mcp_registry
-from gateway.connections import mcp_oauth, store
+from gateway.connections import mcp_oauth, profile_trigger, store
 from gateway.connections.mcp_oauth import OAuthFailed
 from gateway.db import tenant_session
 from gateway.routes.email.transport.signing import (
@@ -412,6 +414,11 @@ async def mcp_oauth_callback(
     _audit(user, org, pending.name, registration=pending.registration,
            issuer=pending.issuer)
     _log.info("mcp.oauth_connected", name=pending.name, registration=pending.registration)
+    # 8. SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    #    CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    #    trigger guards the import and the call, so a fault never changes
+    #    this answer.
+    await profile_trigger.queue_profile(org, pending.name, profile_trigger.CONNECT)
     return RedirectResponse(f"{RETURN_OK}{pending.name}", status_code=302)
 
 

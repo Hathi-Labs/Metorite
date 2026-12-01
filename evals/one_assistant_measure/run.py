@@ -539,7 +539,10 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
 #: The events of the pack code that the report reads (OA-7h duties 4 and 5):
 #: the turn-kind request with its time, and each load of a pack, with the
 #: number of model calls that came before it in the turn.
-WATCHED = ("ai_route.turn_kind", "tool_packs.", "executor.pack")
+WATCHED = ("ai_route.turn_kind", "tool_packs.", "executor.pack", "unknown_tool.")
+#: STL-6. The event of the unknown-name path. Its ``loaded`` field names the pack that the
+#: path loaded, so stop result 5 counts the load beside the model's own loads.
+UNKNOWN_EVENT = "unknown_tool.answered"
 #: The event that the measure itself adds: the time of layer (a) in ms.
 LAYER_A_EVENT = "measure.layer_a"
 #: STL-8. The event that the measure adds for each ``left_line`` block that a request carried.
@@ -587,11 +590,11 @@ class LogTap:
 
     def install(self, mp: Any) -> None:
         """Wrap the logger of each module that logs a watched event."""
-        from acb_skills import tool_packs
+        from acb_skills import tool_packs, unknown_tool
         from orchestrator import _tool_injection as ti
         from orchestrator import executor
 
-        for module in (executor, ti, tool_packs):
+        for module in (executor, ti, tool_packs, unknown_tool):
             mp.setattr(module, "_log", _TappedLog(module._log, self))
         real = ti._apply_tool_packs
         tap = self
@@ -1134,6 +1137,8 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                 "specialist_handoffs": {k: len(v) for k, v in obs.handoffs.items()},
                 "handoffs_refused": {k: len(v) for k, v in obs.handoffs_refused.items()},
                 "loaded_by_model": obs.loaded,
+                # STL-6: each pack that the unknown-name path loaded in this turn.
+                "unknown_loads": unknown_loads_of(events),
                 "handoff_reasons": {
                     owner: ck.handoff_reason(owner, obs.needs, obs.reachable)
                     for owner in obs.handoffs} if arm in PACK_ARMS and obs.owners else {},
@@ -1425,6 +1430,17 @@ def _layers_of(row: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def unknown_loads_of(events: list[dict[str, Any]]) -> list[str]:
+    """STL-6: the pack of each load of the unknown-name path, from the tapped events."""
+    return [str(e["loaded"]) for e in events if e["event"] == UNKNOWN_EVENT and e.get("loaded")]
+
+
+def _layer_b(row: dict[str, Any]) -> bool:
+    """A turn with a load in the middle of the turn: the model's own load (layer (b)), or a
+    load of the unknown-name path (STL-6, ``one_assistant_context.md`` §11.7)."""
+    return bool(row.get("loaded_by_model") or row.get("unknown_loads"))
+
+
 def _unused_pack(row: dict[str, Any]) -> bool:
     """True when a pack loaded before the model and no tool of it ran."""
     from acb_skills import tool_packs
@@ -1442,7 +1458,7 @@ def _is_app_turn(row: dict[str, Any]) -> bool:
 def extra_summary(rs: list[dict[str, Any]]) -> dict[str, Any]:
     """The columns that OA-8e adds to the summary of one arm."""
     app = [r for r in rs if _is_app_turn(r)]
-    layer_b = [r for r in app if r.get("loaded_by_model")]
+    layer_b = [r for r in app if _layer_b(r)]
     packed = [r for r in rs if _layers_of(r)]
     load_ms = [e["ms"] for r in rs for e in r.get("pack_events") or []
                if e["event"] == LAYER_A_EVENT]
@@ -1488,6 +1504,7 @@ def extra_summary(rs: list[dict[str, Any]]) -> dict[str, Any]:
         "schema_tokens_max": max(tokens, default=None),
         "schema_tokens_mean": _mean([float(n) for n in tokens]),
         "layer_b_turns": len(layer_b),
+        "unknown_name_loads": sum(len(r.get("unknown_loads") or []) for r in rs),
         "layer_b_share_pct": _pct(len(layer_b), len(app)),
         "pack_turns": len(packed),
         "unused_pack_turns": sum(1 for r in packed if _unused_pack(r)),
@@ -1620,7 +1637,8 @@ def stop_results(summary: dict[str, Any]) -> list[tuple[int, str, str]]:
     if packs:
         share = packs.get("layer_b_share_pct")
         out.append((5, "n/a" if share is None else ("STOP" if share > 15 else "ok"),
-                    f"layer (b) on {share}% of app turns"))
+                    f"layer (b) on {share}% of app turns, "
+                    f"{packs.get('unknown_name_loads', 0)} by the unknown-name path"))
         unused = packs.get("unused_pack_share_pct")
         out.append((6, "n/a" if unused is None else ("STOP" if unused > 20 else "ok"),
                     f"an unused pack on {unused}% of turns"))
@@ -1794,8 +1812,9 @@ def report(data: dict[str, Any]) -> str:
                   "|---" + "|---" * len(arms) + "|"]
         for label, key in (
                 ("Turns that needed a pack", "app_turns"),
-                ("Layer (b) turns (the model loaded a pack)", "layer_b_turns"),
+                ("Layer (b) turns (a load in the turn)", "layer_b_turns"),
                 ("Layer (b), percent of those turns", "layer_b_share_pct"),
+                ("Loads by the unknown-name path (STL-6)", "unknown_name_loads"),
                 ("Turns with a pack loaded before the model", "pack_turns"),
                 ("Of them, a pack no tool of which ran", "unused_pack_turns"),
                 ("Layer (a) time, mean ms", "layer_a_ms_mean"),
