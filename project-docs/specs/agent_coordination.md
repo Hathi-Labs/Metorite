@@ -3371,11 +3371,12 @@ The owner decided Q23 on 2026-11-30: build the table. The audit of 2026-11-30 sp
 #### SW-108c · The orchestrator rule in the kit and the lane rules
 
 - **Metorite task.** 4153.
-- **Scope.** §3.12.10, "The orchestrator rule" and "The kit". `kit/team-setup.md` of `acb_playbook`, `scripts/home_server/lanes/lane-rules.md`, `.claude/commands/next-ticket.md` and the `DISPATCH_RULE` step of `work_on_task` say the five points. `dispatch_task` enters the text only after SW-108b is built.
+- **Scope.** §3.12.10, "The orchestrator rule" and "The kit". `kit/team-setup.md` of `acb_playbook`, `scripts/home_server/lanes/lane-rules.md`, `.claude/commands/next-ticket.md` and the `DISPATCH_RULE` step of `work_on_task` say the five points. `dispatch_task` entered the text in SW-108c-3, after SW-108b was built.
 - **Done when.** The four texts say the same five points.
 - **Fence.** Advisory (R7). The fence of `orchestration_playbook.md` §4 keeps HathiLabs rules out of the product text.
 - **Risk.** LOW. **Gate.** AGENT-SAFE. **Depends on.** SW-108.
 - **As built (task 4153), 2026-11-30.** The four texts say points 1, 2, 4 and 5: `kit/team-setup.md` (version 9), `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Point 3 (`dispatch_task`) is not in them. It waits for SW-108b. The owner decided Q23 on 2026-11-30, so SW-108b no longer waits. Point 3 is a LOW row after SW-108b-2. SW-108b-2 is built (task 4579, 2026-11-30), so point 3 is the next LOW row. The fence is `test_mcp_edge_prompts.py` `TestTheDispatchRule`.
+- **As built (SW-108c-3, task 4643), 2026-12-01.** Point 3 is in the four texts: `kit/team-setup.md` (version 11), `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Each says that the orchestrator calls `dispatch_task` before the hand-off, with the `agent_label` of the lane. Each says that the claim takes the link from the record. Each says that the tool works only where the organization turned on dispatch records, and that the lane still needs `dispatched_by` where it is off. The product texts hold no organization rule (D186.2). The `dispatch_task` description in `tools.py` now says that the claim takes the link from the record. SW-108c is done. Fences: `TestTheDispatchRule` and `test_the_description_names_the_rule`.
 
 #### SW-115 · Kinds of lines, and the topology record
 
@@ -3936,4 +3937,5 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-30.** SW-108c for task 4153. It puts points 1, 2, 4 and 5 of the orchestrator rule in the kit, `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Point 3 waits for SW-108b.
 - **2026-11-30.** SW-108b-1 for task 4152. The owner decided Q23: build the table. The audit split SW-108b into SW-108b-1 (task 4152) and SW-108b-2 (task 4579). SW-108b-1 adds migration 559 (`pm_agent_dispatches`), the route `POST /projects/agent-runs/{run_id}/dispatches`, the edge tool `dispatch_task` and their fences. It repairs the status lines of SW-115, SW-107c, SW-107d and SW-108c, which merged.
 - **2026-11-30.** SW-108b-1 review fix for task 4152. A new org flag `AGENT_DISPATCH_RECORD_ORGS` (default off) gates the route and `dispatch_task`, because `AGENT_MAP_ORGS` is `*` on production. A `stopping` run is 409. SW-108b-2 reads the same flag.
+- **2026-12-01.** SW-108c-3 for task 4643. It puts point 3 of the orchestrator rule (`dispatch_task`) in the four texts of SW-108c and corrects the `dispatch_task` description. SW-108c is done. It adds no code path and no flag.
 - **2026-11-30.** SW-108b-2 for task 4579. The claim and the start take the dispatcher from an open dispatch record, behind the same two flags. It adds the code `replaced` and the label exemption of `_DISPATCH_PICK_SQL`. It adds no migration and no input. SW-108c point 3 is the next LOW row.
