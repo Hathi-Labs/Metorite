@@ -6478,6 +6478,10 @@ The owner answered in chat on 2026-11-19, on task 3562 (answer `97b5d6ce`). `spe
 8. **D-API-8.** The flag is `API_CONNECTIONS_ORGS`. It goes to all orgs after the rung 1 demo.
 9. **D-API-9.** An API answer does not mark the chat as untrusted, the same as an MCP answer today. The open risk of `api_connections.md` §2.5 stays: text in an answer can try to steer another tool of the chat.
 
+**Amendment, 2026-12-01 (owner, task 3766, answered 13:06 UTC, "Yes, keep and build it").** This amends D-API-6 and D-API-1. AI Discovery of "Add API" stays the way to connect a new API. It finds the OpenAPI document, or it drafts read-only operations. An admin approves each operation, and Metorite saves no operation that the admin did not approve.
+
+The old key-only rows retire. T3 comes forward, read-only. `api_connections.md` §2.14 (API-8a) holds the design.
+
 Fence: none new, so this entry is advisory. `tests/unit/test_decision_ids.py` fails when two D228 entries merge. **Re-check this number at merge.** On 2026-11-19, main held D227 at most.
 
 ### D229 — Google Cloud resources take the name aroh, not Metorite (DECIDED, 2026-11-19)
