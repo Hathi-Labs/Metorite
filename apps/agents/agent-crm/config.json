@@ -109,6 +109,11 @@
     "crm_sync_status",
     "crm_sync_health",
     "crm_sync_now",
-    "crm_set_module_sync"
+    "crm_set_module_sync",
+    "crm_cutover_preview",
+    "crm_cutover_status",
+    "crm_settings",
+    "crm_record_counts",
+    "crm_rename_records"
   ]
 }

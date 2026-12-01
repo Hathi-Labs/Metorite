@@ -1520,6 +1520,10 @@ CARD_WRITE_KEY = "card_write"
 #: the dismissal of one setup question (task 3955): ``crm_answer_setup_question``
 #: and ``crm_dismiss_question``. One field and one section of a form of a
 #: Native CRM (task 3952): ``crm_edit_field`` and ``crm_edit_field_section``.
+#: The AI question of the ``notes`` pack (P-4g, task 4727): ``notes_ask_meeting``.
+#: It writes no row, and it spends AI credits only after its one card. The owner
+#: chose this on 2026-12-01 (answer ``1c674848``). Its pack owner is
+#: ``org-admin``, so this list is the one way that a held chat keeps it.
 #:
 #: **What is not here, on purpose** (:func:`is_held_off_write` holds them off).
 #: The class C Projects tools. Each is hard to undo or acts on many rows, so a
@@ -1552,7 +1556,9 @@ CARD_WRITE_KEY = "card_write"
 #: ``crm_update_module_record`` or ``crm_add_deal_contact``. So a held chat
 #: drops all four. Task 3958 (P-3h): ``crm_sync_now`` starts a Zoho run that
 #: spends the Zoho API credits of the org, and no owner decision keeps
-#: ``crm_set_module_sync``. So a held chat drops both. ``nudge_task`` tells another
+#: ``crm_set_module_sync``. So a held chat drops both. Task 3959 (P-3i): no
+#: owner decision keeps ``crm_rename_records``, so a held chat drops it.
+#: ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write
@@ -1676,6 +1682,10 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     "set_epic_contract": _pin(
         "task_id acceptance outcome out_of_scope risk_tier appetite_credits "
         "appetite_review_hours workstream spec_link"),
+    # WS-SF SF-5b (task 4385): the verdict card of one intake item. Its card
+    # says what Approve does. In a held chat, it also carries the mailbox line
+    # and who sees the project of the item, as capture_intake does.
+    "check_known_bug": _pin("task_id"),
     # The CRM record writes.
     "create_lead": _pin("lead_name email phone organization_name description"),
     "update_deal_status": _pin("deal_id stage lost_reason"),
@@ -1721,6 +1731,13 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
         "entity action label new_label field_type options required hidden "
         "help_text section lookup_target"),
     "crm_edit_field_section": _pin("entity action label new_label"),
+    # P-4g (task 4727, owner answer 1c674848 of 2026-12-01): one question about
+    # one meeting of the member. It spends AI credits, so each question shows
+    # ONE card first: the meeting and its date from the owner-checked read, the
+    # exact question, and the cost. It refuses a run with no person before the
+    # card. The owner chose that it also works in a marked chat, so it is here,
+    # unlike crm_rerun_analysis (task 4001). It says open_world=True.
+    "notes_ask_meeting": _pin("meeting_id question"),
 }
 
 #: The class C writes that a held chat keeps, each with its whole parameter
