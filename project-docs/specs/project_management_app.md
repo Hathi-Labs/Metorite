@@ -982,6 +982,35 @@ guarantee.
 > Fences: `tests/unit/test_projects_agent_dispatch_run.py` (the real sink and
 > the real executor, on the R8 database) and `tests/unit/test_projects_automation.py`.
 
+> **Gap 5, the build (task 4696, AGENT-SAFE, D-PM-9).** One signal carries
+> the agent of a dispatched run to the gateway. It has three shared names, and
+> gap 4 (task 4692) reuses them:
+>
+> - the ContextVar `acb_common.settings.RUN_AGENT`, bound only by the sink
+>   `agent_dispatch._run_and_record` around its `run_agent` call.
+> - the header `X-Run-Agent: <name>`, which `internal_auth_headers()` adds
+>   only while the ContextVar is bound.
+> - the field `UserContext.run_agent`, which only branch 1a of
+>   `get_current_user` sets.
+>
+> The header does not use the `X-Agent-` prefix, because branch 0 takes each
+> such header. Branch 1a reads the header only when the internal bearer
+> checks. A valid name matches `[a-z0-9][a-z0-9._-]{0,54}`, so the value
+> `dispatch:<name>` fits `ACTOR_VIA_PATTERN`. Each other branch, and each other
+> value, ignores the header.
+>
+> **Done when:** a write of a dispatched run has `created_by` set to
+> `agent:<name>`. Its `meta.via` is `dispatch:<name>`, and its
+> `meta.on_behalf_of` is the assigner. `capture_actor_via` binds that value and
+> ignores the `X-Actor-Via` header, as it does for a sandbox call. A run that
+> is not a dispatch keeps the member and `chat:projects-assistant`. A forged
+> `X-Run-Agent` with no valid bearer, or on a member request, changes nothing.
+>
+> **Fence:** `tests/unit/test_projects_agent_dispatch_actor_r8.py` (R8, the
+> real `get_current_user`). Verify with
+> `uv run pytest tests/unit/test_projects_agent_dispatch_actor_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_actor_via.py -q -rs`,
+> with 0 skipped.
+
 ### 6.5 Email / WhatsApp / Notes
 Bind at the activity spine: email-to-task capture (`capture_email.py`) gains a `pm_tasks`
 target beside `gtd_items`; Notes' action-item HITL (`actions.py`) gains "create as project
