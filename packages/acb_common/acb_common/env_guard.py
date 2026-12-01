@@ -260,10 +260,18 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
     "API_CONNECTIONS_ORGS",
+    # api_connections.md API-4: the orgs whose chat holds the API tools. It
+    # opens an egress path for the chat of the org, so only the operator
+    # writes it.
+    "API_CHAT_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
     "INTEGRATION_ACCESS_ORGS",
+    # Task 4701: the orgs whose console draws the new integrations catalog.
+    # It changes what each member of the org sees, so only the operator writes
+    # it.
+    "INTEGRATIONS_CATALOG_ORGS",
     # projects_ai_chat.md §32 EAC-1: the orgs whose chat shows the card of a
     # new task as a form that the member edits. It changes what a card writes,
     # so only the operator writes it.
@@ -589,6 +597,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # tar reads TAR_OPTIONS as extra flags, so it could add or drop files in
     # the off-box copy (H-123).
     "GNUPGHOME", "TAR_OPTIONS",
+    # MCAP-1 (task 4489): the machine health reporter finds its env file, its
+    # state file and its log folder on Windows from these. It runs on a
+    # member's machine, never on a box. The match upper-cases a name, so the
+    # reporter's SystemDrive is listed as SYSTEMDRIVE.
+    "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
