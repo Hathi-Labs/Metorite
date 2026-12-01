@@ -39,7 +39,7 @@
         ],
         "icon": "Plug",
         "app": "/integrations",
-        "href": "/integrations",
+        "href": "/integrations?view=connections",
         "meaning": "review the connections the company has made and their health",
         "feature": "integrations",
         "bar_feature": "integrations",
