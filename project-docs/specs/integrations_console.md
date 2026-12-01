@@ -23,8 +23,8 @@
 > the Zoho connection (CRM-Z2). This file owns the registry as a whole, the
 > console, and the retirement of the old Integrations page.
 
-> **IN-13 (added 2026-12-01):** 📝 SPECIFIED. The catalog console of §3.10
-> (task 4698), dark behind `INTEGRATIONS_CATALOG_ORGS`.
+> **IN-13 (added 2026-12-01):** 🔨 BUILT, dark (2026-12-01, task 4698). The
+> catalog console of §3.10, behind `INTEGRATIONS_CATALOG_ORGS`. No migration.
 
 > **IN-8 (added 2026-10-12):** 📝 PLAN. MCP OAuth for an org connection, under
 > D98. The design is §3.6, and the slices are in §7.2. It ships dark behind
@@ -1455,7 +1455,7 @@ A No row follows the order of `members._explain_ruled`. When the code cannot rea
 
 ### 3.10 The catalog console (INT-UX, task 4698)
 
-> **Status: SPECIFIED (2026-12-01).** Folds task 4670 (the Salesforce card).
+> **Status: BUILT, dark (2026-12-01).** Folds task 4670 (the Salesforce card).
 > **Flag:** `INTEGRATIONS_CATALOG_ORGS`, default empty.
 
 **The flag.** The shell read answers `integrations_catalog` (`GET
@@ -1588,6 +1588,18 @@ sign-in" for a way that is off (`personalization.md` §18.6 rule 5).
    server.
 3. API: a 404 or a 403 of the status route means off.
 
+**Built as (2026-12-01).** The MCP servers page shows only the MCP way of a
+card, and the API connections page only the API way. A server that asked for a
+sign-in and never had one reads "Added", not "Needs reconnect". "Finish
+sign-in" shows only where something says that a sign-in is needed. A new add or
+a failed Test ends an earlier pass of that name. The panel asks before it removes
+a server, and it never removes one that it replaced. Fences: `catalog.test.ts`
+and `catalogViews.test.tsx`.
+
+**One URL page.** The two `sobject-all` addresses of Salesforce are on the
+sibling page `sobject-all.html`. The `docs_url` of the entry names the
+`sobject-reads` page.
+
 #### 3.10.5 Acceptance
 
 | # | Done when | Fence |
@@ -1691,7 +1703,7 @@ IN-0 comes first and alone, because it closes live holes.
 | **IN-10** (task 3173) | **Used by, and the disconnect preview** (§3.7 rule 2). The sheet lists the apps, workflows and skills that use a connection. A disconnect names them and asks once. The chat answers "what uses this connection?" The names of an app come from `package_host/resolve.connection_names` (`ai_studio.md` I1a). API-5 (task 3791) adds the used-by line and the disconnect words of an API connection, dark. Its list is empty, because no reader of an API connection exists before API-4 | 🟢 AGENT-SAFE. After `ai_studio.md` I1 | The sheet lists two apps and one workflow of a test connection. The disconnect dialog names them. A connection that nothing uses asks with no list |
 | **IN-11** (task 3174) | **The connector list** (§3.7 rule 3). One curated file of the providers that a member can connect. Studio checks each name of `connections` against it, and `ai_studio.md` I1a checks the grammar only | 🟢 AGENT-SAFE. 🔨 **BUILT (2026-11-14). Studio I8a (task 3168) is the first caller.** Fence: `tests/unit/test_connector_list.py`. Readers: §3.7 rule 3. The manifest validator still checks the grammar only | A test holds a row for each provider with a connect flow, and an owning app or the console for each row. The console, Studio and the result card read the one file |
 | **IN-12** (task 3175) | **A connection outlives its person** (§3.7 rule 4). The member removal names each org connection that acts as the leaver, with its apps | 🟢 AGENT-SAFE. HIGH tier | A removal of a member who owns one org connection lists it and its apps. After a reconnect, the row names the new person. R8: the list holds only the rows of the org |
-| **IN-13** (task 4698, folds 4670) 📝 SPECIFIED 2026-12-01 | **The catalog console** (§3.10). Browse, the MCP servers page and the card connect flow, dark behind `INTEGRATIONS_CATALOG_ORGS`. The catalog data is in the connector list. The flag reader is lane gcp-int | 🟢 AGENT-SAFE. STANDARD UI. The flip is the owner act | Rows C1 to C8 of §3.10.5 pass. **Demo** (`orchestration_playbook.md` §6d): after the flip, the owner searches "Salesforce" on production and connects one server from a card |
+| **IN-13** (task 4698, folds 4670) 🔨 BUILT 2026-12-01, dark | **The catalog console** (§3.10). Browse, the MCP servers page and the card connect flow, dark behind `INTEGRATIONS_CATALOG_ORGS`. The catalog data is in the connector list. The flag reader is lane gcp-int | 🟢 AGENT-SAFE. STANDARD UI. The flip is the owner act | Rows C1 to C8 of §3.10.5 pass. **Demo** (`orchestration_playbook.md` §6d): after the flip, the owner searches "Salesforce" on production and connects one server from a card |
 
 ### 7.3 IN-4 acceptance
 
