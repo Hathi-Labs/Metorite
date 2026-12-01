@@ -37,12 +37,13 @@ export const BOX_OFF_MESSAGE = "Box tokens are not turned on for your organizati
  * The connect command. EA-19e builds the script. It asks for the token in a
  * hidden prompt. The script defaults to the Metorite MCP address, so another
  * brand passes its own address (task 4808). Without it, an Aroh box token
- * would go to the Metorite server. Fence: `brandMcp.test.ts`.
+ * would go to the Metorite server. A brand with no MCP host gets a
+ * placeholder, never the default. Fence: `brandMcp.test.ts`.
  */
 export const BOX_CONNECT_COMMAND =
-  brand().key === DEFAULT_BRAND || !mcpUrl()
+  brand().key === DEFAULT_BRAND
     ? "bash scripts/box_connect.sh"
-    : `bash scripts/box_connect.sh --url ${mcpUrl()}`;
+    : `bash scripts/box_connect.sh --url ${mcpUrl() || "https://<your-mcp-address>/mcp"}`;
 export const BOX_CONNECT_HINT = "The script asks for the token in a hidden prompt. Paste the token there.";
 export const BOX_TOKEN_WARNING = "Copy the token now. It cannot be shown again.";
 
