@@ -781,10 +781,12 @@ async def _read_objects(run: _Run) -> None:
     from gateway.crm_sources.salesforce.client import SalesforceObjectSkipped
 
     discovered = await run.source.discover()
+    # The check runs before the summary takes any name of the answer, so a
+    # run that it stops keeps no object name of another org.
+    _check_source(run)
     names = sorted(str(o["name"]) for o in discovered.get("objects") or [])
     run.objects = len(names)
     run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
-    _check_source(run)
     await _write_run(run, STATUS_RUNNING, None, final=False)
     await _owners(run)
     _check_source(run)

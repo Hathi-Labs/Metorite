@@ -663,12 +663,14 @@ async def test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more(
     assert OTHER_HOST not in o.lookups
 
 
-@pytest.mark.parametrize("where", ["describe", "page"])
+@pytest.mark.parametrize("where", ["discover", "describe", "page"])
 async def test_the_second_layer_stops_the_run_without_the_guarded_refresh(
         sf, app_engine, monkeypatch, where) -> None:
     """MS2, review C: with ``_same_host`` out of the way, ``_check_source``
     alone stops the run. The answer of host B arrives, and nothing of it is
-    written. Mutation: remove the calls of ``_check_source``."""
+    written. In the ``discover`` case the summary keeps no object name of B
+    (review round 3). Mutations: remove the calls of ``_check_source``, or
+    run the check after ``run.skipped.update``."""
     from gateway.crm_sources.salesforce import client as sf_client
     from gateway.crm_sync import salesforce_mirror
 
@@ -677,7 +679,18 @@ async def test_the_second_layer_stops_the_run_without_the_guarded_refresh(
     await _connect(sf, sf.org_a)
     _refresh_to_the_other_host(monkeypatch)
     o = sf.sf
-    if where == "page":
+    if where == "discover":
+        _answer_on_the_other_host(o)
+        calls = {"n": 0}
+
+        def _expire(request: httpx.Request) -> httpx.Response | None:
+            if request.url.path.endswith("/sobjects"):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID",
+                                                      "message": "x"}])
+            return None
+    elif where == "page":
         o.objects["Account"].rows = _account_rows(5)
         monkeypatch.setattr(sf_client, "PAGE_ROWS", 2)
         _answer_on_the_other_host(o)
@@ -714,6 +727,12 @@ async def test_the_second_layer_stops_the_run_without_the_guarded_refresh(
     last = _cursor(sf, sf.org_a, "salesforce:run")
     assert last["code"] == "source_changed" and last["source_host"] == ORIGIN
     assert OTHER_HOST in o.lookups, "the second layer, not the guarded refresh, stopped it"
+    if where == "discover":
+        # Host B answered the object list (LoginHistory is denied there), and
+        # the summary keeps no name of it.
+        assert last["skipped"] == {} and last["objects"] == 0
+        assert _object_cursors(sf, sf.org_a) == {} and _sf_counts(sf, sf.org_a) == {}
+        return
     assert set(_object_cursors(sf, sf.org_a)) == {"salesforce:obj:Account"}
     assert "Contact" not in last["skipped"]
     if where == "page":

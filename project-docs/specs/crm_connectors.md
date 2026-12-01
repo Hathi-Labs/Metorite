@@ -181,9 +181,14 @@ mirror selects each field except:
     `signing`, `encryption`, `session`, `shared`, `ssh` or `hmac`, in two
     parts or in one. Also `session id` and `auth code`.
   - A part that holds `secret`, but not `secretary`.
-  - A part that holds `token`. The part `token` stays when a part beside it
-    is `amount`, `money`, `fee`, `deposit`, `price`, `value`, `count`,
-    `number` or `ring` (a booking deposit is a "token amount").
+  - The part `token` alone (`Token__c`), or beside an auth word: `access`,
+    `refresh`, `bearer`, `auth`, `api`, `id`, `session`, `oauth`, `personal`,
+    `security`, `csrf`, `jwt`, `verification`, `reset`, `login`, `secret`,
+    `private`, `client`, `github`, `slack`, `webhook`, `service`, `app`,
+    `device` or `sso`. Also a part that starts with such a word and then
+    `token` (`accesstoken`). Each other token field stays, because in an
+    Indian real estate CRM a "token" is the booking deposit
+    (`Booking_Token__c`, `Token_Date__c`, `Token_Paid__c`).
   - The part `pin` or `pass`. `pin` stays beside a postal word (`code`,
     `postal`, `zip`, `area`, `city`, `shipping`, `billing`, `mailing`,
     `other`), because an Indian postal code is a PIN. `pass` stays beside

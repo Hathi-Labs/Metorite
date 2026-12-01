@@ -19,7 +19,8 @@ it. A bare ``'salesforce'`` is no filter.
 
 **Which files (MS5).** The scan reads every ``.py`` file under ``apps/`` and
 ``packages/`` that names ``crm_module_records`` or ``crm_field_defs`` in any
-case. It has no closed list. The two named exceptions are
+case, or that names a table constant such as ``MODULE_TABLE`` (by import or
+by name, review round 3). It has no closed list. The two named exceptions are
 :data:`EXCEPTIONS`: the runner of the mirror and the reader of MIR-4. Each
 other statement that the rule cannot prove is in :data:`CALLER_WHERE`,
 :data:`ID_JOIN`, :data:`SALESFORCE_READS`, :data:`FIELD_NATIVE` or
@@ -47,8 +48,8 @@ statement.
   filter with an alias (``m.ext_source``) counts only for the alias of the
   mirror table.
 * A constant whose value is a table name (``MODULE_TABLE``) that an
-  f-string, ``+``, ``.format`` or ``%`` uses fails, unless
-  :data:`TABLE_CONST_USES` names the statement.
+  f-string, ``+``, ``.format`` or ``%`` uses reads as that table. So the use
+  needs a filter, or an entry of :data:`TABLE_CONST_USES`.
 
 **The limit of the scan.** A table name that the code takes from a variable
 at run time (``for table in RESET_TABLES: f"FROM {table}"``) is out of its
@@ -67,7 +68,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -216,8 +217,7 @@ def _key(path: Path, base: Path) -> str:
         return path.as_posix()
 
 
-def reader_files(roots: tuple[Path, ...] = SCAN_ROOTS,
-                 exceptions: frozenset[Path] = EXCEPTIONS) -> list[Path]:
+def _naming_files(roots: tuple[Path, ...], exceptions: frozenset[Path]) -> list[Path]:
     """Each ``.py`` file under *roots* that names a table of :data:`TABLES`
     in any case, but the files of *exceptions*."""
     found: list[Path] = []
@@ -231,6 +231,27 @@ def reader_files(roots: tuple[Path, ...] = SCAN_ROOTS,
     return found
 
 
+def reader_files(roots: tuple[Path, ...] = SCAN_ROOTS,
+                 exceptions: frozenset[Path] = EXCEPTIONS,
+                 consts: Mapping[str, str] | None = None) -> list[Path]:
+    """Each ``.py`` file under *roots* that names a table of :data:`TABLES`
+    in any case, or that names a table constant (review round 3: a file that
+    imports ``MODULE_TABLE`` names no table). The files of *exceptions* stay
+    out. *consts* defaults to the constants of the files that name a table."""
+    naming = _naming_files(roots, frozenset())
+    names = table_constants(naming) if consts is None else consts
+    found = [p for p in naming if p not in exceptions]
+    if names:
+        word = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
+        for root in roots:
+            for path in sorted(root.rglob("*.py")):
+                if _NOT_SOURCE.intersection(path.parts) or path in exceptions or path in found:
+                    continue
+                if word.search(path.read_text(encoding="utf-8")):
+                    found.append(path)
+    return sorted(found)
+
+
 def fold(text: str) -> str:
     """*text* in lower case, with one space for each run of white space."""
     return re.sub(r"\s+", " ", text).lower()
@@ -242,32 +263,56 @@ def _name_only(value: str) -> str | None:
     return bare if bare in TABLES else None
 
 
-def _pieces(node: ast.AST) -> Iterator[str]:
+def _pieces(node: ast.AST, consts: Mapping[str, str]) -> Iterator[str]:
     """The string literals of *node*, in the order of the source. An f-string
-    part shows as ``{name}``, with each sign of its expression made ``_``."""
+    part shows as ``{name}``, with each sign of its expression made ``_``.
+    A table constant that an f-string, ``+``, ``%`` or ``.format`` puts into
+    the text shows as its table name, so the rule of a reference reads it."""
     if isinstance(node, ast.JoinedStr):
         out = []
         for value in node.values:
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 out.append(value.value)
             elif isinstance(value, ast.FormattedValue):
-                out.append("{" + re.sub(r"\W", "_", ast.unparse(value.value)) + "}")
+                if _is_const(value.value, consts):
+                    out.append(_const_table(value.value, consts))
+                else:
+                    out.append("{" + re.sub(r"\W", "_", ast.unparse(value.value)) + "}")
         yield "".join(out)
         return
     if isinstance(node, ast.Constant):
         if isinstance(node.value, str) and _name_only(node.value) is None:
             yield node.value
         return
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mod):
+        sides = [node.left, *(node.right.elts if isinstance(node.op, ast.Mod)
+                              and isinstance(node.right, ast.Tuple) else [node.right])]
+        for side in sides:
+            if _is_const(side, consts):
+                yield _const_table(side, consts)
+            else:
+                yield from _pieces(side, consts)
+        return
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+            and node.func.attr == "format":
+        yield from _pieces(node.func.value, consts)
+        for arg in [*node.args, *(k.value for k in node.keywords)]:
+            if _is_const(arg, consts):
+                yield _const_table(arg, consts)
+            else:
+                yield from _pieces(arg, consts)
+        return
     for child in ast.iter_child_nodes(node):
-        yield from _pieces(child)
+        yield from _pieces(child, consts)
 
 
 _COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
 
 
-def sql_text(nodes: list[ast.AST]) -> str:
+def sql_text(nodes: list[ast.AST], consts: Mapping[str, str] | None = None) -> str:
     """The folded SQL text of *nodes*, with no SQL comment."""
-    raw = "\n".join(p for node in nodes for p in _pieces(node))
+    names = {} if consts is None else consts
+    raw = "\n".join(p for node in nodes for p in _pieces(node, names))
     return fold(_COMMENTS.sub(" ", raw))
 
 
@@ -317,9 +362,10 @@ def units(tree: ast.AST) -> Iterator[tuple[int, list[ast.AST]]]:
             yield node.lineno, heads
 
 
-def table_constants(paths: list[Path]) -> frozenset[str]:
-    """Each name that an assignment of *paths* binds to a table name."""
-    names: set[str] = set()
+def table_constants(paths: list[Path]) -> dict[str, str]:
+    """Each name that an assignment of *paths* binds to a table name, with
+    that table."""
+    names: dict[str, str] = {}
     for path in paths:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             targets: list[ast.expr] = []
@@ -329,18 +375,24 @@ def table_constants(paths: list[Path]) -> frozenset[str]:
                 targets, value = [node.target], node.value
             else:
                 continue
-            if isinstance(value, ast.Constant) and isinstance(value.value, str) \
-                    and _name_only(value.value) is not None:
-                names.update(t.id for t in targets if isinstance(t, ast.Name))
-    return frozenset(names)
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                table = _name_only(value.value)
+                if table is not None:
+                    names.update({t.id: table for t in targets if isinstance(t, ast.Name)})
+    return names
 
 
-def _is_const(node: ast.AST, consts: frozenset[str]) -> bool:
+def _is_const(node: ast.AST, consts: Mapping[str, str]) -> bool:
     return (isinstance(node, ast.Name) and node.id in consts) or (
         isinstance(node, ast.Attribute) and node.attr in consts)
 
 
-def builds_with_constant(nodes: list[ast.AST], consts: frozenset[str]) -> bool:
+def _const_table(node: ast.AST, consts: Mapping[str, str]) -> str:
+    name = node.id if isinstance(node, ast.Name) else node.attr  # type: ignore[attr-defined]
+    return consts[name]
+
+
+def builds_with_constant(nodes: list[ast.AST], consts: Mapping[str, str]) -> bool:
     """True when *nodes* put a table constant into SQL: an f-string part,
     ``+``, ``%`` or ``.format``."""
     for root in nodes:
@@ -454,24 +506,27 @@ def _bad(key: str, sql: str, code: str, table: str) -> bool:
         if table == "crm_module_records" and (
                 _listed(CALLER_WHERE, key, code) or _listed(ID_JOIN, key, code)):
             continue
+        if _listed(TABLE_CONST_USES, key, code):
+            continue
         if table == "crm_field_defs" and _listed(FIELD_NATIVE, key, code):
             continue
         return True
     return False
 
 
-_CONSTS: frozenset[str] | None = None
+_CONSTS: dict[str, str] | None = None
 
 
-def _constants() -> frozenset[str]:
+def _constants() -> dict[str, str]:
+    """The table constants of the repository."""
     global _CONSTS
     if _CONSTS is None:
-        _CONSTS = table_constants(reader_files(exceptions=frozenset()))
+        _CONSTS = table_constants(_naming_files(SCAN_ROOTS, frozenset()))
     return _CONSTS
 
 
 def unfiltered(path: Path, base: Path = GATEWAY,
-               consts: frozenset[str] | None = None) -> list[str]:
+               consts: Mapping[str, str] | None = None) -> list[str]:
     """Each unit of *path* with a reference to a store of the mirror that
     names no filter at its level, that reads the copy with no entry of
     :data:`SALESFORCE_READS`, or that builds SQL from a table constant with
@@ -481,11 +536,8 @@ def unfiltered(path: Path, base: Path = GATEWAY,
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
     for line, nodes in units(tree):
-        sql, code = sql_text(nodes), code_text(nodes)
-        bad = any(_bad(key, sql, code, table) for table in TABLES)
-        if not bad and builds_with_constant(nodes, names):
-            bad = not _listed(TABLE_CONST_USES, key, code)
-        if bad:
+        sql, code = sql_text(nodes, names), code_text(nodes)
+        if any(_bad(key, sql, code, table) for table in TABLES):
             found.append(f"{key}:{line}")
     return found
 
@@ -499,7 +551,7 @@ def reader_problems(path: Path, base: Path = GATEWAY) -> list[str]:
     names = table_constants([path]) | _constants()
     found: list[str] = []
     for line, nodes in units(tree):
-        sql = sql_text(nodes)
+        sql = sql_text(nodes, names)
         bad = builds_with_constant(nodes, names)
         for table in TABLES:
             reads = RULES[table][1]
@@ -537,7 +589,7 @@ def test_the_scan_reads_more_than_the_old_closed_list() -> None:
             "routes/crm/views.py", "routes/crm/convert_mapping.py"} <= names
     for path in EXCEPTIONS:
         assert path not in FILES
-    assert {"MODULE_TABLE"} <= _constants()
+    assert _constants().get("MODULE_TABLE") == "crm_module_records"
 
 
 def test_the_exceptions_are_the_runner_and_the_reader_of_mir_4() -> None:
@@ -553,8 +605,8 @@ def _plant(tmp_path: Path, body: str, name: str = "plant.py") -> Path:
     return path
 
 
-def _lines(path: Path, base: Path, consts: frozenset[str] = frozenset()) -> list[int]:
-    return sorted(int(f.rsplit(":", 1)[1]) for f in unfiltered(path, base, consts))
+def _lines(path: Path, base: Path, consts: Mapping[str, str] | None = None) -> list[int]:
+    return sorted(int(f.rsplit(":", 1)[1]) for f in unfiltered(path, base, consts or {}))
 
 
 def test_a_planted_file_fails_the_scan(tmp_path: Path) -> None:
@@ -584,8 +636,15 @@ def test_a_planted_file_fails_the_scan(tmp_path: Path) -> None:
     skipped = tmp_path / "apps" / "allowed.py"
     skipped.write_text('_SQL = "SELECT id FROM crm_module_records"\n', encoding="utf-8")
 
-    found = reader_files((tmp_path / "apps", tmp_path / "packages"), frozenset({skipped}))
-    assert found == [plant, fields_only, upper]
+    importer = tmp_path / "apps" / "importer.py"
+    importer.write_text('from gateway.routes.crm.aggregate import MODULE_TABLE\n'
+                        '_SQL = f"SELECT id FROM {MODULE_TABLE} WHERE module = :m"\n',
+                        encoding="utf-8")
+    found = reader_files((tmp_path / "apps", tmp_path / "packages"), frozenset({skipped}),
+                         consts=_constants())
+    # Review round 3: a file that imports a table constant joins the scan.
+    assert found == sorted([plant, fields_only, upper, importer])
+    assert _lines(importer, tmp_path, _constants()) == [2]
     assert _lines(plant, tmp_path) == [1, 3, 4, 6]
     assert _lines(fields_only, tmp_path) == [1]
     assert _lines(upper, tmp_path) == [1]
@@ -640,18 +699,25 @@ PLANTED_FORMS = {
         '        "/* AND ext_source <> \'salesforce\' */")\n'),
     "native_or_bound_entity": (
         '_SQL = "SELECT key FROM crm_field_defs WHERE entity = \'deal\' OR entity = :e"\n'),
+    # A table constant reads as its table, so it needs a filter (round 3).
     "constant_in_an_f_string": (
         'T = "crm_module_records"\n'
-        '_SQL = f"SELECT id FROM {T} WHERE ext_source <> \'salesforce\'"\n'),
+        '_SQL = f"SELECT id FROM {T} WHERE module = :m"\n'),
     "constant_with_plus": (
         'T = "crm_module_records"\n'
-        '_SQL = "SELECT id FROM " + T + " WHERE ext_source <> \'salesforce\'"\n'),
+        '_SQL = "SELECT id FROM " + T + " WHERE module = :m"\n'),
     "constant_with_format": (
         'T = "crm_module_records"\n'
-        '_SQL = "SELECT id FROM {} WHERE ext_source <> \'salesforce\'".format(T)\n'),
+        '_SQL = "SELECT id FROM {} WHERE module = :m".format(T)\n'),
     "constant_with_percent": (
         'T = "crm_module_records"\n'
-        '_SQL = "SELECT id FROM %s WHERE ext_source <> \'salesforce\'" % T\n'),
+        '_SQL = "SELECT id FROM %s WHERE module = :m" % (T,)\n'),
+    "constant_by_import": (
+        'from gateway.routes.crm.aggregate import MODULE_TABLE\n'
+        '_SQL = f"SELECT id FROM {MODULE_TABLE} WHERE module = :m"\n'),
+    "constant_by_module_attribute": (
+        'from gateway.routes.crm import aggregate\n'
+        '_SQL = f"SELECT id FROM {aggregate.MODULE_TABLE} WHERE module = :m"\n'),
 }
 
 
@@ -663,7 +729,7 @@ def test_each_planted_form_fails_the_scan(tmp_path: Path, form: str) -> None:
     check."""
     body = PLANTED_FORMS[form]
     plant = _plant(tmp_path, body)
-    consts = table_constants([plant])
+    consts = table_constants([plant]) | _constants()
     found = unfiltered(plant, tmp_path, consts)
     assert len(found) == 1, (form, found)
 
@@ -680,7 +746,11 @@ def test_a_filter_at_the_level_of_its_read_passes(tmp_path: Path) -> None:
         '_U = ("INSERT INTO crm_field_defs (key) VALUES (:k) ON CONFLICT (key) DO UPDATE "\n'
         '      "SET label = :l WHERE crm_field_defs.source = \'zoho\'")\n'
         'guard(db, "crm_field_defs")\n'
-        'TABLES = ("crm_module_records", "crm_field_defs")\n')
+        'TABLES = ("crm_module_records", "crm_field_defs")\n'
+        'T = "crm_module_records"\n'
+        '_C = f"SELECT id FROM {T} WHERE ext_source <> \'salesforce\'"\n'
+        '_P = "SELECT id FROM " + T + " WHERE ext_source = \'zoho\'"\n'
+        'same = table == T\n')
     assert unfiltered(plant, tmp_path, table_constants([plant])) == []
 
 

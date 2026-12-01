@@ -118,8 +118,12 @@ CUSTOM_METADATA_SUFFIX = "__mdt"
 #: * :data:`KEY_OWNERS` + ``key``: two parts in a row, or one part that holds
 #:   both words (``apikey``). :data:`SECRET_PAIRS` adds two more pairs.
 #: * ``secret``: a part that holds it, but not ``secretary``.
-#: * ``token``: a part that holds it, unless the part IS ``token`` and a
-#:   part beside it is one of :data:`TOKEN_SAFE` (a booking deposit).
+#: * ``token`` (review round 3): in an Indian real estate CRM a "token" is
+#:   the booking deposit, so most token fields are data. The part ``token``
+#:   drops only alone (``Token__c``), or beside a word of
+#:   :data:`TOKEN_AUTH` (``Access_Token``, ``GitHub_Token``). A part that
+#:   starts with such a word and then ``token`` drops too (``accesstoken``).
+#:   Each other token field stays (``Booking_Token``, ``Tokenized``).
 #: * ``pin`` and ``pass``: a part that IS the word, unless a part beside it
 #:   is one of :data:`PIN_SAFE` (an Indian postal PIN) or :data:`PASS_SAFE`.
 #: * ``salt``: a part that IS the word. ``refresh``: only with ``token``.
@@ -132,8 +136,10 @@ KEY_OWNERS: frozenset[str] = frozenset({
     "session", "shared", "ssh", "hmac"})
 SECRET_PAIRS: frozenset[tuple[str, str]] = frozenset({
     *((owner, "key") for owner in KEY_OWNERS), ("session", "id"), ("auth", "code")})
-TOKEN_SAFE: frozenset[str] = frozenset({
-    "amount", "money", "fee", "deposit", "price", "value", "count", "number", "ring"})
+TOKEN_AUTH: frozenset[str] = frozenset({
+    "access", "refresh", "bearer", "auth", "api", "id", "session", "oauth", "personal",
+    "security", "csrf", "jwt", "verification", "reset", "login", "secret", "private",
+    "client", "github", "slack", "webhook", "service", "app", "device", "sso"})
 PIN_SAFE: frozenset[str] = frozenset({
     "code", "postal", "zip", "area", "city", "shipping", "billing", "mailing", "other"})
 PASS_SAFE: frozenset[str] = frozenset({
@@ -161,6 +167,17 @@ def _beside(parts: list[str], at: int) -> set[str]:
     return {parts[i] for i in (at - 1, at + 1) if 0 <= i < len(parts)}
 
 
+def _near(parts: list[str], at: int) -> set[str]:
+    """The parts beside *at*, and the two parts on each side joined, so
+    ``GitHub_Token`` gives ``github`` and ``O_Auth`` gives ``oauth``."""
+    near = _beside(parts, at)
+    if at >= 2:
+        near.add(parts[at - 2] + parts[at - 1])
+    if at + 2 < len(parts):
+        near.add(parts[at + 1] + parts[at + 2])
+    return near
+
+
 def _secret_parts(parts: list[str]) -> bool:
     """True when *parts* name a secret (the rules above)."""
     for at, part in enumerate(parts):
@@ -170,7 +187,9 @@ def _secret_parts(parts: list[str]) -> bool:
             return True
         if "secret" in part and "secretar" not in part:
             return True
-        if "token" in part and not (part == "token" and _beside(parts, at) & TOKEN_SAFE):
+        if part == "token" and (len(parts) == 1 or _near(parts, at) & TOKEN_AUTH):
+            return True
+        if any(part.startswith(f"{word}token") for word in TOKEN_AUTH):
             return True
         if part == "pin" and not _beside(parts, at) & PIN_SAFE:
             return True
@@ -296,7 +315,8 @@ def secret_field(field: Mapping[str, Any]) -> bool:
     name = field.get("name")
     if not isinstance(name, str):
         return True
-    return _secret_parts(name_parts(name))
+    # The suffix of a custom name (``__c``, ``__s``) is no part of its words.
+    return _secret_parts(name_parts(re.sub(r"(?i)__(?:c|s|r|x|b|e|mdt|kav)$", "", name)))
 
 
 def field_kept(field: Mapping[str, Any]) -> bool:
@@ -343,7 +363,7 @@ __all__ = [
     "SECRET_WORDS",
     "SKIPPED_FIELD_TYPES",
     "SKIP_SUFFIXES",
-    "TOKEN_SAFE",
+    "TOKEN_AUTH",
     "field_kept",
     "is_name",
     "keyset_field",

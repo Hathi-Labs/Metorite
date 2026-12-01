@@ -639,14 +639,30 @@ SECRET_NAMES = (
     "OTP__c", "Otp_Code__c", "Jwt__c", "BearerHeader__c", "Credential__c", "Credentials__c",
     "Secret__c", "Secrets__c", "Client_Secret__c", "ClientSecret__c", "CLIENTSECRET__c",
     "Token__c", "Tokens__c", "Access_Token__c", "AccessToken__c", "Refresh_Token__c",
-    "Tokenless_Note__c", "Pin__c", "Pins__c", "Salt__c",
+    "Pin__c", "Pins__c", "Salt__c",
+    # Review round 3: a token beside an auth word, or a joined auth token.
+    "Bearer_Token__c", "Auth_Token__c", "Api_Token__c", "API_TOKEN__c", "Id_Token__c",
+    "IdToken__c", "Session_Token__c", "SessionToken__c", "OAuth_Token__c", "Personal_Token__c",
+    "Security_Token__c", "SecurityToken__c", "CSRF_Token__c", "Jwt_Token__c",
+    "Verification_Token__c", "Reset_Token__c", "Login_Token__c", "Secret_Token__c",
+    "Private_Token__c", "Client_Token__c", "GitHub_Token__c", "Github_Token__c",
+    "Slack_Token__c", "Webhook_Token__c", "WebHook_Token__c", "Service_Token__c",
+    "App_Token__c", "Device_Token__c", "SSO_Token__c", "Access_Tokens__c",
+    "refreshtoken__c", "BEARERTOKEN__c", "authtoken__c", "APITOKEN__c", "csrftoken__c",
+    "idtoken__c", "oauthtoken__c", "secrettoken__c", "sessiontoken__c",
 )
 
 #: MS4: each name that a CRM must keep, near a secret word. An Indian postal
 #: PIN, a booking deposit ("token amount"), a company secretary, a refresh
-#: date and a pass rate are data, not secrets.
+#: date and a pass rate are data, not secrets. Review round 3: in an Indian
+#: real estate CRM a "token" is the booking deposit, so each token field that
+#: names no auth word stays. ``Tokenless_Note__c`` holds no token, so it
+#: stays too: round 2 dropped it, and that was wrong.
 NOT_SECRET_NAMES = (
     "PinCode__c", "Pin_Code__c", "Postal_PIN__c", "Shipping_Pin__c", "Billing_Pin__c",
+    "Booking_Token__c", "Token_Date__c", "Token_Received__c", "Token_Paid__c",
+    "Token_Status__c", "Token_Cheque_No__c", "Token_Amt__c", "Token_Number__c",
+    "Tokenized__c", "Tokenless_Note__c",
     "Token_Amount__c", "TokenRing__c", "Company_Secretary__c", "Secretary__c",
     "Last_Refresh_Date__c", "Refreshments__c", "Saltwater__c", "Pass_Rate__c",
     "Shipping_Street__c", "Opinion__c", "Spinner__c", "Compass__c", "Passenger__c",
@@ -690,10 +706,10 @@ async def test_a_field_with_a_secret_name_is_never_selected_and_is_counted(org: 
     assert "Industry" in defs and not defs & set(SECRET_NAMES)
     assert set(NOT_SECRET_NAMES) <= defs
     described = await src.described("Account")
-    # "Tokenless_Note__c" holds a token word, so it drops: the rule fails closed.
     assert described.secret_fields == len(SECRET_NAMES)
     assert described.secret_field_names == tuple(sorted(SECRET_NAMES))
-    assert "Tokenless_Note__c" not in described.fields
+    # Review round 3: "Tokenless_Note__c" holds no token, so it is selected.
+    assert "Tokenless_Note__c" in described.fields
 
 
 # ── SA3: the keyset read ────────────────────────────────────────────────────
