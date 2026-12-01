@@ -314,6 +314,13 @@ _RUN_TIMEOUT_SECONDS = 60.0
 #: that timed out. The daemon can make it after the CLI died.
 _LATE_START_WINDOW_SECONDS = 600.0
 _SMALL_TIMEOUT_SECONDS = 30.0
+#: Task 4003: a container of ``docker run --rm`` that stopped is in removal
+#: by the daemon, so an ``rm -f`` answers "already in progress". The broker
+#: polls for that much time, in steps of :data:`_REMOVAL_POLL_SECONDS`, until
+#: the daemon reports the container gone. Only then is the name free again.
+_REMOVAL_WAIT_SECONDS = 10.0
+_REMOVAL_POLL_SECONDS = 0.2
+_REMOVAL_IN_PROGRESS = "is already in progress"
 _STDERR_KEEP = 8192
 _READ_CHUNK = 65536
 
@@ -4108,9 +4115,36 @@ class SandboxBroker:
         if not ids:
             return
         result = await self._docker.run(["rm", "-f", *ids], timeout=_SMALL_TIMEOUT_SECONDS)
-        if result.rc != 0 and "No such container" not in result.stderr:
-            _log.warning("sandbox_broker.remove_failed", ids=ids, error=result.stderr[-300:])
-            self._note_orphans(ids)
+        if result.rc == 0:
+            return
+        if _REMOVAL_IN_PROGRESS in result.stderr:
+            # Task 4003: the daemon already removes it (``--rm``). A gone
+            # container is a success. Only one that stays is an orphan.
+            if await self._removal_done(ids):
+                return
+        elif "No such container" in result.stderr:
+            return
+        _log.warning("sandbox_broker.remove_failed", ids=ids, error=result.stderr[-300:])
+        self._note_orphans(ids)
+
+    async def _removal_done(self, ids: Sequence[str]) -> bool:
+        """Task 4003: wait until the daemon reports each container in *ids* gone.
+
+        Polls ``docker ps -aq`` by id, never by name, for at most
+        :data:`_REMOVAL_WAIT_SECONDS`. Returns ``False`` when a container
+        stays, or when Docker gives no clean answer, within that time.
+        """
+        argv = ["ps", "-aq"]
+        for container_id in ids:
+            argv += ["--filter", f"id={container_id}"]
+        attempts = max(1, int(_REMOVAL_WAIT_SECONDS / max(_REMOVAL_POLL_SECONDS, 0.001)))
+        for attempt in range(attempts):
+            found = await self._docker.run(argv, timeout=_SMALL_TIMEOUT_SECONDS)
+            if found.rc == 0 and not found.stdout.strip():
+                return True
+            if attempt + 1 < attempts:
+                await asyncio.sleep(_REMOVAL_POLL_SECONDS)
+        return False
 
     def _is_remote(self) -> bool:
         try:
