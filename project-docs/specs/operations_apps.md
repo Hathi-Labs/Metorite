@@ -98,7 +98,7 @@ Each module is a projection over the blocks of `building_blocks.md` §2. The sta
 | Files | `artifacts`, and the record files of migration 523 | V |
 | Knowledge | SOP pages in Knowledge (`knowledge_base.md` §5) | V |
 | The product | The CRM product catalog (CRX-3a, D205.7): a Studio object `product` of the system package `crm` (OPS-Q4, decided) | OPM-1b, task 4609 (§13) |
-| Party GST fields | `contributes.fields` on a CRM company, stored in `package_field_value` (`package_host.md` §8.3, D238.3 rule 2) | V dark |
+| Party GST fields | `contributes.fields` on a CRM company, stored in `package_field_value` (`package_host.md` §8.3, D238.3 rule 2) | V dark, back end only. No screen shows them until PKG-14b (task 2321) |
 | A panel on a host record | `record.panel` (`package_host.md` §8.5) | P (PKG-14b, task 2321) |
 
 ### 3.2 The gaps, each a contribution point for every app (D207.8)
@@ -115,7 +115,7 @@ A standard app gets no private table or hook. So each gap below becomes a part o
 | A module cannot create a task | A proposed write of kind `task`, which the apply step sends through the Projects create path as the member, in the same transaction | OPM-5 |
 | `MODULES` is empty | The first first-party logic modules: `ops_post_stock`, then `ops_bom_rollup` and `ops_mrp` | OPM-1c, OPM-4, OPM-6 |
 | A write batch holds 50 records at most (B4a) | The module counts writes, not lines. A receipt line writes 3 rows (entry, balance, valuation), and a transfer line writes 4 or 5. A posting whose writes pass 50 refuses with `posting_too_large`, until the B4a cap decision. That is 12 transfer lines or 16 receipt lines | OPM-1c, B4c |
-| A hot field budget of 8 for each object and 24 for each org | The objects of Rungs 1 to 3 use 16 hot fields (§5.9). An org that also runs other Studio apps can pass 24. C10c (task 3094) raises the budget after a measure | C10c |
+| A hot field budget of 8 for each object and 24 for each org | The objects of Rungs 1 to 3 use 17 hot fields (§5.9). An org that also runs other Studio apps can pass 24. C10c (task 3094) raises the budget after a measure | C10c |
 | One exclusive lock for each org, with a 1 s `store_busy` limit | OPM-1c measures the time of a posting of 50 writes under the lock, and records it on C10c | OPM-1c |
 | No catalog product | OPS-Q4 decides who builds it, and when | OPM-1b |
 
@@ -165,7 +165,7 @@ A logic module reads and writes only the objects of its own package (B4a). A goo
 
 ### 5.1 The item: the catalog product and its stock facet
 
-The catalog product holds what a sale needs: name, SKU, HSN or SAC code, GST rate, sale unit and price. OPS-Q4 decides where it lives. This spec reads it through one relation field, `product`, and one hot text key, `product_key`, that the module fills with the product id.
+The catalog product holds what a sale needs: name, SKU, HSN or SAC code, GST rate, sale unit and price. It is the Studio object `product` of the system package `crm` (OPM-1b). This spec reads it through one relation field, `product` (target `crm.product`), and one hot text key, `product_key`, with the product id. The member picks the product in the form, and the form fills both fields. The store does not resolve a relation to another package, so `product_key` carries the `unique` rule.
 
 The stock facet `item_stock` holds what stock needs. One `item_stock` record exists for each stockable product (rule `unique` on `product_key`, because `unique` takes a key type, not a relation).
 
@@ -187,7 +187,11 @@ A person edits `item_stock`. The totals of an item over all own locations live i
 
 ### 5.2 The party
 
-A party is a CRM company (`crm_companies`, `infra/postgres/144_crm.sql:76`). The Foundation adds these fields to it with `contributes.fields` (D238.3 rule 2): `gstin`, `state_code`, `party_roles` (customer, vendor, job worker), `payment_terms_days`. A GSTIN check (15 characters, the state code in the first two) runs in the save action of the party fields. A contact stays a CRM contact. A document that names a party holds its id in a text field, `party_id`. Its submit action checks the id through the CRM door, because the store does not resolve a relation to a CRM company.
+A party is a CRM company (`crm_companies`, `infra/postgres/144_crm.sql:76`). The Foundation adds these fields to it with `contributes.fields` (D238.3 rule 2): `gstin`, `state_code`, `party_roles` (customer, vendor, job worker), `payment_terms_days`. 
+
+The party fields have no save hook. So the GSTIN check runs in the submit action of the first document that names a party (OPM-3). A GSTIN has 15 characters, and its first two are the state code. Until PKG-14b, no screen shows the fields, and a private install shows them only to its installer.
+
+A contact stays a CRM contact. A document that names a party holds its id in a text field, `party_id`. Its submit action checks the id through the CRM door, because the store does not resolve a relation to a CRM company.
 
 ### 5.3 The location
 
@@ -261,14 +265,14 @@ The pilot loads its items and its opening stock from a CSV file. Until C11 (the 
 | `stock_balance` | balance_key, item_key, location_key | 3 |
 | `item_stock` | product_key | 1 |
 | `item_valuation` | item_key | 1 |
-| `location` | location_key | 1 |
+| `location` | location_key, parent (C18 needs it hot) | 2 |
 | `serial` | item_serial | 1 |
 | `purchase_request` | status | 1 |
 | `purchase_order` | status, party_id | 2 |
 | `bom` | product_key | 1 |
 | `work_order` | status | 1 |
 | The catalog product (OPS-Q4) | sku | 1 |
-| **Total** | | **16 of 24** |
+| **Total** | | **17 of 24** |
 
 ---
 
@@ -524,7 +528,7 @@ The apps mount no palette, bell, assistant rail or ⌘K listener. **Fences:** `s
 | OPM-0 | OPS 1 | LOW | This spec, its INDEX row, the K3 and K4 pointers | D207 | AGENT-SAFE | The doc fences pass. The spec-auditor returns GO for OPM-1 | `test_index_completeness.py`, `test_doc_names_resolve.py` | 2824 |
 | OPM-1a | OPS 1 | HIGH | **Built, dark, in PR 3228 (migration 562).** The object options `append_only` and `writer`: the manifest keys, the column, the store refusals, and the trigger in a new migration (§3.2) | none | AGENT-SAFE. Shared seam: the owner approves the merge | An update or a delete of a record of an append-only object fails at the store and at the database, as the app role. An uninstall still purges its records, and an org removal still cascades. `drop_object` refuses an append-only object that holds records. After a purge, a direct DELETE in the same transaction still fails. `sync_objects` refuses to turn the option off. A create from a form or the chat on an object with a `writer` fails, and the same create from that module's apply step passes. Other objects keep update and delete. Company B reads no row of company A | `test_studio_append_only.py` and `test_studio_append_only_r8.py` (new), `test_tenant_coverage.py`, `test_studio_manifest.py` | 4608 |
 | OPM-1b | OPS 1 | HIGH | **Built, dark, in the PR stacked on PR 3228. No migration.** The catalog product: a Studio object `product` of the system package `crm` (D205.5, D205.7). `ensure_system_package(db, "crm")` makes one `apps` row per org, owned by `system:crm`, as the anchor of its Studio objects. The admin list, admin delete and pause leave out `system:` owners, and no member path may create one. Dark `GET` and `POST /crm/products` behind `CRM_PRODUCTS_ORGS`, gated by the CRM chain, not by `feature:studio`. Fields: `sku` (hot, unique), `name`, `hsn_sac` (coded, 4, 6 or 8 digits), `gst_rate` and `unit` (pinned lists, verify on gst.gov.in). No price (FO-30, CRX-3a). In Mirror mode the create refuses with 409. v1 has no edit, no delete, and `POST /crm/reset` keeps products | OPS-Q4 (decided: option a) | AGENT-SAFE. Shared seam: the owner approves the merge | A product saves. A second product with the same SKU is refused. Two `ensure` calls give one `apps` row and one object. An admin cannot list, delete or pause the crm package. A static test fails when any repo manifest other than crm declares `product`. Company B reads no product of company A. With the flag off, the routes answer 404 before any check of the request. A CRM member without `feature:studio` lists products | `test_crm_product_r8.py`, `test_crm_product_owner.py`, `test_crm_mirror_readonly.py`, `test_tenant_coverage.py` | 4609 |
-| OPM-1 | OPS 1 | HIGH | The `operations` listing, Foundation pages: `item_stock`, `item_valuation`, `unit_conversion`, `location`, `stock_ledger`, `stock_balance`, `batch`, `serial`, the party fields, the views (§5) | OPM-1a, OPM-1b | AGENT-SAFE | The listing passes `validate_manifest` and installs with `create_from_template`. The hot fields stay within §5.9. A ledger row that takes stock below zero is refused. A form cannot write a ledger or balance row. A row rule on the ledger, balance or valuation object fails the listing test | `test_studio_templates.py`, `test_ops_listings.py` (new), `test_package_field_values.py` | 2825 |
+| OPM-1 | OPS 1 | HIGH | The `operations` listing in `studio_templates/` (`operations.json`, `TEMPLATE_IDS`), Foundation part: the 8 objects of §5.1 to §5.5. `stock_ledger` is `append_only`. `stock_ledger`, `stock_balance` and `item_valuation` have the writer `ops_post_stock` and no `access` rule. The action `post_stock` is `logic:ops_post_stock`. The rules `group_sum_min` and `unique`, and the hierarchy on `location`. `product` is a relation to `crm.product`, and `product_key` is hot text. `contributes.fields` on `crm.company`. The views: a table of `stock_balance` with a location filter, a detail of `item_stock` with a table of its ledger, and a form for each object that a person edits. The movement form moves to OPM-1c. A new flag `OPS_APPS_ORGS` filters the listing in `list_app_templates` and `create_from_template`. No migration | OPM-1a, OPM-1b | AGENT-SAFE | `validate_manifest` passes with a catalog that holds `logic:ops_post_stock`. With a test module of that name, an R8 install with `create_from_template` passes. With the real, empty `MODULES`, the publish refuses until OPM-1c, so no real org installs early. The hot count stays at §5.9. A write that takes a group below zero is refused. A form create of a ledger, balance or valuation row is refused. A copy of the listing with `access` on those objects fails the listing test. The party claims show on `crm.company`. With the flag off, the list leaves out `operations`, and the install answers 422 | `test_ops_listings.py` and `test_ops_listings_r8.py` (new, in `r8.must_run`), `test_studio_templates.py` (amended: its catalog, its `uses` check and its route list must accept a listing with a logic action), `test_package_field_values.py` | 2825 |
 | OPM-1c | OPS 1 | HIGH | `ops_post_stock` in `MODULES`, and the module option `lock: "org"`: the posting kinds, moving average, rounding, the balance cache, reversal (§5.6, §8.2) | OPM-1 | AGENT-SAFE. Shared seam (the apply step): the owner approves the merge | A receipt of 10 at ₹100 and 10 at ₹110 gives a rate of ₹105. An issue of 5 posts −₹525. Two postings at once give the right sum. Each balance row equals the ledger sum. A reversal returns the qty and the value to the old state. A posting of 50 writes passes, and one of 51 refuses. A module past its 2 s deadline refuses | `test_ops_stock_post.py` (pure math) and `test_ops_stock_post_r8.py` (new) | 4610 |
 | OPM-1d | OPS 1 | STANDARD | The CSV loader for items and opening stock, with a dry run (§5.8) | OPM-1c | AGENT-SAFE for the loader. OWNER-GATE for a load into the pilot org on production | A dry run of a test file lists each product, facet and opening entry, and writes nothing. A real run writes them once. A second run writes nothing new | `test_ops_opening_load_r8.py` (new) | 4611 |
 | OPM-2 | OPS 2 | STANDARD | The Inventory listing: transfers, adjustments with approval, stock counts, the stock views (§6.1) | OPM-1c | AGENT-SAFE | A transfer posts two entries of equal value. An adjustment waits in "Needs you" and posts after the approval. A count posts only the difference | `test_ops_inventory_r8.py` (new), `test_waiting_seam_r8.py` | 2826 |
@@ -648,6 +652,7 @@ Two records hold the research of 2026-11-11: `project-docs/research/2026-11-epic
 ## Changelog
 
 - **2026-11-30, OPM-0 (task 2824).** First version, by the contributor lane `ishaan-ops`. It maps the folded tasks to their ids, adds the append-only ledger and the posting module as core contribution points, and asks OPS-Q4.
+- **2026-12-01, OPM-1 audit (task 2825).** The OPM-1 row is narrowed: no migration, a test module until OPM-1c, the flag filter. `location` takes 2 hot fields (17 of 24). The form fills `product_key`. The GSTIN check moves to OPM-3, because the party fields have no save hook.
 - **2026-12-01, OPM-1b (task 4609).** The owner decided OPS-Q4: option (a). The OPM-1b row now holds the design of its spec audit. The OPM-1a and OPM-1b states are recorded. Two corrections: the product row of §3.1 named no task, and no shared C24a unit table exists.
 - **2026-11-30, during the OPM-1a build.** The module names use `_` (`ops_post_stock`), because the manifest name grammar has no dot.
 - **2026-11-30, after the spec audit (NO-GO for OPM-1a and OPM-1).** Hot text keys for the rules, because a relation is not a key type. No negative stock in v1. The trigger lets a cascade and a purge through. New: a `writer` option, the `stock_balance` and `item_valuation` caches, and the module lock. Also one package for Rungs 1 to 3 and the `task` write kind. The install uses `create_from_template`, `spares` is decided, and OPS-Q4 asks who and when.
