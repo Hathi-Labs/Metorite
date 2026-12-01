@@ -19,13 +19,13 @@ def _flat(text: str) -> str:
 def test_email_names_the_mailbox_in_each_answer() -> None:
     """Mutation: drop "Name the mailbox in each answer" -> red."""
     rules = _flat(tp.rules_for("email"))
-    assert "Name the mailbox ([label · address]) in each answer about mail." in rules
+    assert "Name the mailbox ([label · address]) in each answer." in rules
 
 
 def test_email_never_merges_two_mailboxes() -> None:
     """Mutation: drop the D-EM-18 sentence -> red."""
     rules = _flat(tp.rules_for("email"))
-    assert "Never merge two mailboxes in one summary or draft (D-EM-18): one part each." in rules
+    assert "Never merge two mailboxes in a summary or draft (D-EM-18)." in rules
 
 
 def test_email_not_shown() -> None:
@@ -34,8 +34,8 @@ def test_email_not_shown() -> None:
     rules = _flat(tp.rules_for("email"))
     # Review: a "Not shown" answer of compose_reply names edit_draft and
     # send_draft, so the rule follows the text and never says "no other tool".
-    assert 'On a "Not shown" answer, follow its text.' in rules
-    assert "Do not try another tool to do the same act." in rules
+    assert 'On "Not shown", follow its text.' in rules
+    assert "Use no other tool for that act." in rules
     assert "Try no other tool" not in rules
 
 
