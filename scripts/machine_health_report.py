@@ -161,6 +161,9 @@ LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
 LIMITS_MAX = 2
 LIMIT_LANES_MAX = 32
 LIMIT_LANE_MAX = 40
+#: A lane with one of these drops out. A copy of
+#: ``agent_oauth.BOX_LIMIT_LANE_REFUSED``: an ``@`` could carry an address.
+LIMIT_LANE_REFUSED = "@"
 LIMIT_TIME_PATTERN = (
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
     r"(?:Z|[+-][0-9]{2}:[0-9]{2})"
@@ -632,12 +635,16 @@ _ACCOUNT_MASKED = re.compile(ACCOUNT_MASKED_PATTERN)
 
 
 def _limit_time(value: Any) -> float | None:
-    """An ISO time of the state file as epoch seconds, else ``None``."""
+    """An ISO time of the state file as epoch seconds, else ``None``. A time
+    near the edge of the calendar has no UTC time, so the server refuses it
+    (``agent_oauth.box_limit_time``). It gives ``None`` too, so its item
+    drops out and the report still goes."""
     if not isinstance(value, str) or not _LIMIT_TIME.fullmatch(value):
         return None
     try:
-        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+        when = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return when.astimezone(datetime.timezone.utc).timestamp()  # noqa: UP017 (old Python on a box)
+    except (ValueError, OverflowError):
         return None
 
 
@@ -649,7 +656,8 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
     ``updated_at`` is older than 30 minutes or not a time. An item that the
     server bounds would refuse drops out: a kind outside the list, a second
     item of one kind, or a ``since`` that is not a time. A bad ``resets_at``
-    or ``account_masked`` goes as null, and a bad lane drops out. At most
+    or ``account_masked`` goes as null, and a bad lane (one with an ``@``
+    too) drops out. At most
     2 items and 32 lanes in each."""
     if not isinstance(state, dict) or state.get("version") != 1:
         return None
@@ -676,7 +684,10 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
         good = [
             lane
             for lane in lanes
-            if isinstance(lane, str) and 1 <= len(lane) <= LIMIT_LANE_MAX and not text_refused(lane)
+            if isinstance(lane, str)
+            and 1 <= len(lane) <= LIMIT_LANE_MAX
+            and not text_refused(lane)
+            and not any(c in lane for c in LIMIT_LANE_REFUSED)
         ]
         out.append(
             {
@@ -706,10 +717,11 @@ def limit_state_path(settings: Mapping[str, str], environ: Mapping[str, str] = o
 
 def read_limits(path: Path, now: float) -> list[dict[str, Any]] | None:
     """The ``limits`` of *path*, by :func:`clean_limits`. A file that is
-    absent or damaged gives ``None``, and so no field."""
+    absent or damaged gives ``None``, and so no field. A file that nests too
+    deep for the parser (``RecursionError``) is damaged too."""
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
     return clean_limits(state, now)
 

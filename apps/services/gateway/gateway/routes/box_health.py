@@ -70,8 +70,10 @@ The write order holds it under two concurrent first reports: the upsert,
 then ``SELECT ... FOR UPDATE``, then the compare, then the UPDATE, and the
 bell in the same transaction. The recipients are the member of the box and
 the admins of ``gateway.provider_alerts.recipients``. That helper opens its
-own sessions, so the route calls it BEFORE the write session, and only when
-the report or the stored row holds a limit. The actor is
+own sessions, so the route calls it BEFORE the write session. It calls it
+only when a bell may be due (:func:`bells_due`, from a read with no lock): a
+kind is new, gone or has a new ``since``, or a kind waits on its "back" bell.
+A repeat report calls it zero times. The actor is
 :data:`LIMIT_ACTOR`, so no recipient drops out as the actor. Each recipient
 gets the bell on the first task of the matched runs that the recipient can
 see (``notifications.deliverable``). A kind goes into ``limits_notified``
@@ -153,16 +155,14 @@ class IdleCount(BaseModel):
     would: _Count
 
 
-_LIMIT_TIME = re.compile(agent_oauth.BOX_LIMIT_TIME_PATTERN)
 _ACCOUNT_MASKED = re.compile(agent_oauth.BOX_ACCOUNT_MASKED_PATTERN)
 
 
 def limit_time(value: str) -> datetime:
-    """LIMIT-1b. The time of a limit in UTC, else ``ValueError``. The shape
-    of :data:`agent_oauth.BOX_LIMIT_TIME_PATTERN`, and a real date."""
-    if not _LIMIT_TIME.fullmatch(value):
-        raise ValueError("a limit time is not an ISO time with a zone")
-    return datetime.fromisoformat(value).astimezone(UTC)
+    """LIMIT-1b. The time of a limit in UTC, else ``ValueError`` (a 422 in
+    the model). ``agent_oauth.box_limit_time`` holds the rule, and a time
+    with no UTC time near the edge of the calendar is a 422 too."""
+    return agent_oauth.box_limit_time(value)
 
 
 class BoxLimitIn(BaseModel):
@@ -199,10 +199,11 @@ class BoxLimitIn(BaseModel):
     @classmethod
     def _lanes(cls, value: list[str]) -> list[str]:
         """Each lane takes the rule of ``host_label``: 1 to 40 characters and
-        no control or format character."""
+        no control or format character. A lane also refuses ``@``
+        (``agent_oauth.box_lane_refused``)."""
         for lane in value:
             if (not 1 <= len(lane) <= agent_oauth.BOX_LIMIT_LANE_MAX
-                    or agent_oauth.box_text_refused(lane)):
+                    or agent_oauth.box_lane_refused(lane)):
                 raise ValueError("a lane is not a valid label")
         return value
 
@@ -400,8 +401,9 @@ SELECT limits, limits_notified
 
 #: LIMIT-1b. The lock of the row after the upsert. A second first report
 #: waits here, then reads the ``limits_notified`` that the first one wrote.
+#: ``db_now`` is the clock of the database, for ``seen_at``.
 _LOCK_LIMITS_SQL = """
-SELECT limits, limits_notified
+SELECT limits, limits_notified, now() AS db_now
   FROM agent_box_health
  WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:connection_id AS uuid)
    FOR UPDATE
@@ -438,6 +440,26 @@ def _limits_of(payload: BoxHealthIn) -> list[dict[str, Any]] | None:
     return out
 
 
+#: LIMIT-1b. The server key of a stored limit item: when the server first
+#: stored that kind, by its own clock. The read never shows it
+#: (:func:`_limits_out` keeps ``BOX_LIMIT_KEYS`` only). The sweep reads it,
+#: so a bad or future ``since`` of the box cannot stretch the skip of rule 8
+#: (``limit_pause.paused_limit_sql``).
+LIMIT_SEEN_KEY = "seen_at"
+
+
+def _seen_at(old: Any, now: datetime) -> str:
+    """The ``seen_at`` of one kind: the stored one when it is a good time,
+    else *now*. The key is the kind alone, so a box that moves ``since``
+    on each report keeps the first time that the server saw."""
+    if isinstance(old, str):
+        try:
+            return limit_time(old).isoformat()
+        except ValueError:
+            pass
+    return now.astimezone(UTC).isoformat()
+
+
 def _notified_of(value: Any) -> dict[str, str]:
     """``limits_notified`` as ``{kind: since}``, with the known kinds only."""
     if not isinstance(value, dict):
@@ -446,8 +468,38 @@ def _notified_of(value: Any) -> dict[str, str]:
             if k in agent_oauth.BOX_LIMIT_KINDS and isinstance(v, str)}
 
 
+#: LIMIT-1b (F3). The key of ``limits_notified`` that holds the lanes of a
+#: kind that left with no "back" bell yet, as ``{kind: [lane, ...]}``. The
+#: stored ``limits`` no longer holds that kind, so the later "back" bell
+#: reads its lanes here. It is not a kind, so :func:`_notified_of` skips it.
+LIMIT_HELD_LANES_KEY = "held_lanes"
+
+
+def _held_lanes(value: Any) -> dict[str, list[str]]:
+    """The held lanes of ``limits_notified``, with the known kinds only."""
+    held = value.get(LIMIT_HELD_LANES_KEY) if isinstance(value, dict) else None
+    if not isinstance(held, dict):
+        return {}
+    return {k: [lane for lane in v if isinstance(lane, str)] for k, v in held.items()
+            if k in agent_oauth.BOX_LIMIT_KINDS and isinstance(v, list)}
+
+
+def bells_due(notified: dict[str, str], limits: list[dict[str, Any]]) -> bool:
+    """LIMIT-1b (review P2 a). True when a report may send a bell: a kind of
+    *limits* is not in *notified* or has a new ``since``, or a kind of
+    *notified* is not in *limits*. That last case is a kind that is gone, and
+    also a kind that still waits on its "back" bell (F3). False on a repeat
+    report, so the route asks for no recipients."""
+    open_now = {item["kind"]: item["since"] for item in limits}
+    if any(notified.get(kind) != since for kind, since in open_now.items()):
+        return True
+    return bool(set(notified) - set(open_now))
+
+
 async def _stored_notified(org: str, connection_id: str) -> dict[str, str]:
-    """The ``limits_notified`` of the stored row, in a session of its own."""
+    """The ``limits_notified`` of the stored row, in a session of its own and
+    with no lock. Only :func:`bells_due` reads it. The locked read of
+    :func:`_store_limits` still decides each bell."""
     async with _tenant_session() as db:
         row = (await db.execute(text(_STORED_LIMITS_SQL), {
             "org": org, "connection_id": connection_id})).fetchone()
@@ -512,12 +564,22 @@ async def _store_limits(
     keys = {"org": org, "connection_id": connection_id}
     locked = (await db.execute(text(_LOCK_LIMITS_SQL), keys)).one()
     old = _notified_of(locked.limits_notified)
+    held = _held_lanes(locked.limits_notified)
     old_limits = {i.get("kind"): i for i in (locked.limits or []) if isinstance(i, dict)}
+
+    def lanes_of(kind: str) -> list[str]:
+        # The lanes of a kind that leaves: the stored limit, else the held lanes.
+        return list(old_limits.get(kind, {}).get("lanes") or held.get(kind) or [])
+
     now_open = {item["kind"]: item for item in limits}
     notified = {k: v for k, v in old.items() if k in now_open}
-    if need and admins is None:
+    if not need or admins is None:
+        # F3: `need` comes from a read with no lock, so a parallel report may
+        # have written `limits_notified` after it. With no recipients, each
+        # kind stays, also a kind that leaves. A later report then sends its
+        # "back" bell. A fault of the recipient read keeps it the same way.
         notified = dict(old)
-    elif need and admins is not None:
+    else:
         people = sorted({member, *(a.strip().lower() for a in admins)})
         machine = host or "a machine"
         for kind, item in now_open.items():
@@ -532,14 +594,21 @@ async def _store_limits(
             else:
                 _log.info("box_health.limit_bell_unsent", kind=kind, tasks=len(tasks))
         for kind in sorted(set(old) - set(now_open)):
-            lanes = old_limits.get(kind, {}).get("lanes") or []
+            lanes = lanes_of(kind)
             tasks = await limit_pause.limit_runs(
                 db, org=org, member=member, host=host,
                 lanes_json=json.dumps(lanes), recent=True)
             got = await _bell(db, people, tasks, _back_text(kind, machine))
             _log.info("box_health.limit_back", kind=kind, notified=got)
+    # A kind that stays notified with no open limit keeps its lanes for its
+    # later "back" bell (F3).
+    keep: dict[str, Any] = {k: lanes_of(k) for k in sorted(set(notified) - set(now_open))}
+    out: dict[str, Any] = {**notified, LIMIT_HELD_LANES_KEY: keep} if keep else dict(notified)
+    stored = [{**item, LIMIT_SEEN_KEY: _seen_at(
+        old_limits.get(item["kind"], {}).get(LIMIT_SEEN_KEY), locked.db_now)}
+        for item in limits]
     await db.execute(text(_SET_LIMITS_SQL), {
-        **keys, "limits": json.dumps(limits), "notified": json.dumps(notified)})
+        **keys, "limits": json.dumps(stored), "notified": json.dumps(out)})
 
 
 @router.post("", status_code=200)
@@ -555,8 +624,10 @@ async def report_box_health(
     # `provider_alerts.recipients` opens sessions of its own.
     limits_on = agent_oauth.limit_alerts_allowed(org)
     limits = _limits_of(payload) if limits_on else None
-    need = bool(limits) or (limits is not None
-                            and bool(await _stored_notified(org, connection_id)))
+    # Review P2 a: a repeat report (the same kinds with the same `since`, and
+    # no kind that waits on a "back" bell) asks for no recipients.
+    need = limits is not None and bells_due(
+        await _stored_notified(org, connection_id), limits)
     admins = await _limit_admins(org) if need else []
     async with _tenant_session() as db:
         row = (await db.execute(text(_UPSERT_SQL), {
@@ -637,13 +708,15 @@ def _limits_out(value: Any) -> list[dict[str, Any]] | None:
             for item in value if isinstance(item, dict)]
 
 
-def _machine(row: Any) -> dict[str, Any]:
+def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     """One row of the read. Each value is untrusted display data of the box.
     ``account_note`` stays out (see the module text). MCAP-1 adds the
     capacity fields, and each is ``None`` when the box sent none. LIMIT-1b
-    adds ``limits``: the fresh open limits while ``AGENT_LIMIT_ALERTS_ORGS``
-    holds the org, else ``None``. An empty list means no limit."""
-    return {
+    adds ``limits`` only while ``AGENT_LIMIT_ALERTS_ORGS`` holds the org
+    (*limits_on*): the fresh open limits, or ``None`` for no fresh state. An
+    empty list means no limit. Off, the key is absent, so a flag-off wire is
+    unchanged."""
+    out = {
         "connection_id": row.connection_id,
         "member_email": row.member_email,
         "reported_at": row.reported_at.isoformat(),
@@ -668,8 +741,10 @@ def _machine(row: Any) -> dict[str, Any]:
         "os": row.os,
         "host_label": row.host_label,
         "reporter_version": row.reporter_version,
-        "limits": _limits_out(getattr(row, "limits", None)),
     }
+    if limits_on:
+        out["limits"] = _limits_out(getattr(row, "limits", None))
+    return out
 
 
 @machines_router.get("")
@@ -687,10 +762,11 @@ async def list_agent_machines(
                 "truncated": False}
     cap = agent_oauth.BOX_MACHINES_MAX
     org = str(current_tenant())
+    limits_on = agent_oauth.limit_alerts_allowed(org)
     async with _tenant_session() as db:
         rows = (await db.execute(text(_MACHINES_SQL), {
             "org": org,
-            "limits_on": agent_oauth.limit_alerts_allowed(org),
+            "limits_on": limits_on,
             "fresh_s": agent_oauth.BOX_LIMIT_FRESH_S,
             "all": everyone,
             "member": member,
@@ -699,7 +775,7 @@ async def list_agent_machines(
             "cap": cap + 1,
         })).all()
     return {
-        "machines": [_machine(r) for r in rows[:cap]],
+        "machines": [_machine(r, limits_on) for r in rows[:cap]],
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": len(rows) > cap,
     }

@@ -66,12 +66,37 @@ def limit_match_sql(run: str, lanes: str, host: str) -> str:
     )
 
 
-def paused_limit_sql(run: str = "r") -> str:
+#: Rule 8 (§3.12.20). The sweep skips a paused run only while its limit is
+#: young. The start of a limit is the earliest of the ``since`` of the box,
+#: the ``seen_at`` of the server and now. So a bad or future ``since`` never
+#: stretches the skip. With ``resets_at``, the limit is young until the later
+#: of ``resets_at`` + 2 hours and the start + 24 hours. With no ``resets_at``,
+#: until the start + 24 hours. Never past the start + 8 days. ``GREATEST``
+#: and ``LEAST`` skip a NULL, so a missing time drops out.
+SKIP_AFTER_RESET = "2 hours"
+SKIP_FROM_START = "24 hours"
+SKIP_MAX = "8 days"
+_LIMIT_START_SQL = (
+    "LEAST(CAST(m.lim ->> 'since' AS timestamptz),"
+    " CAST(m.lim ->> 'seen_at' AS timestamptz), now())"
+)
+YOUNG_SQL = (
+    f"now() < LEAST({_LIMIT_START_SQL} + interval '{SKIP_MAX}',"
+    f" GREATEST({_LIMIT_START_SQL} + interval '{SKIP_FROM_START}',"
+    f" CAST(m.lim ->> 'resets_at' AS timestamptz) + interval '{SKIP_AFTER_RESET}'))"
+)
+
+
+def paused_limit_sql(run: str = "r", *, young: bool = False) -> str:
     """A scalar subquery: the wire word of the newest fresh limit of the
     member's machines that matches the open run *run*, else NULL. The
     organization and the member of the record are those of the run, and the
     record is at most ``BOX_LIMIT_FRESH_S`` old (rule 6). ``credits_out``
-    wins over ``usage_limit`` when both match."""
+    wins over ``usage_limit`` when both match.
+
+    With *young* (the sweep only), a limit counts only while
+    :data:`YOUNG_SQL` holds. So a stranded run that a limit stopped for
+    good gets the ``agent_quiet`` nudge again. The display never passes it."""
     match = limit_match_sql(run, "m.lim -> 'lanes'", "h.host_label")
     return (
         "(SELECT CASE m.lim ->> 'kind' WHEN 'api_credits' THEN 'credits_out'"
@@ -84,7 +109,8 @@ def paused_limit_sql(run: str = "r") -> str:
         "   AND h.limits_at >= now()"
         f"       - make_interval(secs => {int(agent_oauth.BOX_LIMIT_FRESH_S)})"
         f"   AND {match}"
-        "  ORDER BY (m.lim ->> 'kind') = 'api_credits' DESC, h.limits_at DESC"
+        + (f"   AND {YOUNG_SQL}" if young else "")
+        + "  ORDER BY (m.lim ->> 'kind') = 'api_credits' DESC, h.limits_at DESC"
         "  LIMIT 1)"
     )
 
@@ -164,6 +190,7 @@ async def limit_runs(
 
 __all__ = [
     "LIMIT_RUNS_MAX",
+    "YOUNG_SQL",
     "limit_match_sql",
     "limit_runs",
     "limits_on",
