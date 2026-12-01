@@ -481,7 +481,7 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "DELETE /api/notes/meetings/{}": "notes_delete_meeting",
     "POST /api/notes/actions/{}/approve": "notes_approve_action",
     "POST /api/notes/actions/{}/reject": "notes_reject_action",
-    # Task 4727 (P-4g): one question about one meeting of the member, with no card in a clear chat. The route checks the owner before the model runs, and binds the tenant. A held chat drops the tool, because the model run spends AI credits (D169, task 4001).
+    # Task 4727 (P-4g): one question about one meeting of the member, after one card that names the meeting, the question and the AI credits (owner answer 1c674848, 2026-12-01). The route checks the owner before the model runs, and binds the tenant. A held chat keeps the tool through egress.HELD_CARD_WRITE_TOOLS.
     "POST /api/notes/meetings/{}/ask": "notes_ask_meeting",
     # P-4a (task 3960): the read tools of the WhatsApp settings, rules, calls and link.
     "GET /api/me/whatsapp-link": "whatsapp_link_status",

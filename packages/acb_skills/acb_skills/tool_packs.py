@@ -1651,7 +1651,9 @@ _CALENDAR_CONNECTIONS_DELEGATION_REFUSED = (
 #: setup, the seven meeting writes of task 4345, the four lifecycle writes of
 #: task 4645 and the AI question of task 4727. The
 #: owner (``org-admin``) has no persona text, and it never runs as an agent. The
-#: routes decide what each member sees, so the rules claim no right.
+#: routes decide what each member sees, so the rules claim no right. The AI
+#: question shows one card before each question, and a chat that read outside
+#: text keeps it (owner decision of 2026-12-01, answer 1c674848).
 _NOTES_RULES = """NOTES TOOLS. You hold fourteen reads of the Notes app, four writes of the
 member's own Note Taker setup, seven writes of one meeting of the member, four
 lifecycle writes and one AI question. Use them yourself. No notes agent exists
@@ -1699,9 +1701,12 @@ to hand a task to.
   or writes a document.
 - Each write shows one card first, and saves only when the member approves.
 - notes_ask_meeting asks the AI one question about one meeting, and the AI
-  answers from the transcript only. It shows no card, and it uses AI credits
-  for each question. Use it only when the member asks a question about that
-  meeting. The answer names the segment numbers that it used. When it says
+  answers from the transcript only. Each question uses AI credits, so it shows
+  one card first with the meeting, the exact question and the cost, and it
+  asks only when the member approves (owner decision of 2026-12-01, answer
+  1c674848). Use it only when the member asks a question about that meeting,
+  and send the question in the member's words. The answer names the segment
+  numbers that it used. When it says
   the transcript was cut, tell the member that the answer can be in another
   part.
 - No tool shares a meeting, sends an action, approves all actions, joins a call

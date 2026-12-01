@@ -1408,7 +1408,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # the create and the delete of one meeting and the approve and reject of one
     # action item, each after one card (notes_meeting_lifecycle_tools). Task 4727
     # adds one question about one meeting, which the AI answers from the
-    # transcript and which spends AI credits (notes_ai_tools). The pack
+    # transcript and which spends AI credits, after one card (notes_ai_tools,
+    # owner answer 1c674848 of 2026-12-01). The pack
     # follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
@@ -1433,7 +1434,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "reject one of its action items. An approved item becomes a task in your "
             "own task list. Each write shows one card first. One more tool asks the AI "
             "one question about one of your meetings, and the AI answers from the "
-            "transcript. It uses AI credits and changes nothing. No tool shares a "
+            "transcript. It shows one card first, uses AI credits and changes nothing. "
+            "No tool shares a "
             "meeting, sends an action, joins a meeting or starts a bot. A run loads a "
             "pack only "
             "where tool packs are "
