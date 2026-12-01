@@ -6,13 +6,21 @@ Gate: AGENT-SAFE. **The owner decided on 2026-11-11 (task 1201, the recommended 
 
 ## Status
 
+**J3c-1: 🔨 BUILT, dark (2026-12-01, task 4845).** The engine check and the resume refusal ship behind `WORKFLOW_STOP_ORGS`, empty at ship. A flip is `enforcement-flip`. Fences: `tests/unit/test_workflow_stop_r8.py` (R8) and the stop cases of `tests/unit/test_workflows_engine.py`. **J3c-2: open** (task 4847).
+
 Verified against `origin/main` `612425002` on 2026-12-01 (audit, task 4845). **Part is built:**
 
 - **The workflow stop.** `POST /api/workflows/{id}/disable` and `/enable` (`routes/workflows/publish.py`) need `workflows:publish`. They set `workflows.status='disabled'` with `disabled_reason` and `disabled_at`. Each start door refuses a disabled workflow (`runs.py`, `hooks.py`, `triggers.py`, `scheduler.py`, `service.py`).
 - **The skill pause.** `studio_skills.state` holds `paused`. `PATCH /studio/skills/{id}/state` pauses a skill of its owner. `list_loadable` loads only `published` skills and has no cache, so the next chat turn drops a paused skill.
 - **App skills.** J3a drops the skill of a paused package (`packages_store.list_app_skills`).
 
-**Not built:** (a) a run that is running ignores a disable, because `engine/runner.py` has no stop check. (b) `service.resume_run` does not read `workflows.status`, so an approval or an elapsed wait resumes a run of a disabled workflow. (c) No admin path exists: a holder of `studio:publish` cannot stop the workflow or skill of another member. (d) A stop writes no `app_audit` row.
+**Built by J3c-1 (dark):** (a) the runner asks `NodeServices.is_stopped()` before each node that it does not replay. (b) `service.resume_run` reads `workflows.status` and refuses a disabled workflow. With the flag empty, both behave as before.
+
+**Open points of J3c-1 (decide before the flip).** (1) The draft door (`runs.run_workflow` with `draft: true`) accepts a disabled workflow. With the flag on, the check cancels that test run at its first node. So an author cannot test a fix of an auto-disabled workflow before the enable.
+
+(2) A stop read that fails logs `workflows.stop_check_failed` and answers "not stopped", so the run goes on as with the flag off. (3) The flag is read once, when a run starts or resumes. A run that started before a flip keeps the old behaviour.
+
+**Not built:** (c) No admin path exists: a holder of `studio:publish` cannot stop the workflow or skill of another member. (d) A stop writes no `app_audit` row.
 
 ## What
 

@@ -1168,6 +1168,13 @@ job spends credits.
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
+(`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts
+no new node after a disable, and the run ends `cancelled`. A resume of a paused
+run of a disabled workflow starts nothing. `*` is not a wildcard. Its one
+reader is `gateway.routes.workflows.stop_flag.stop_on`, and each run asks it.
+A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `WORKFLOW_STUDIO_GATE_ORGS` turns on the authoring gate of `/workflows`
 (`ai_studio.md` §14 J1-3). For each listed org, a workflow write needs
 `feature:studio` on top of `feature:workflows`. `*` lists every org. Its one
