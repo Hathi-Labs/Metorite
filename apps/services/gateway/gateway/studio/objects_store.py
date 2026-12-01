@@ -491,6 +491,13 @@ _PACKAGE_SQL = (
     "AND format = 'manifest'"
 )
 
+#: D13c. The ``apps`` row of the package, ``FOR KEY SHARE``, as the FIRST lock
+#: of :func:`lock_record`. A ``studio_record_files`` row has a foreign key to
+#: ``apps``, so its INSERT takes this lock too. A publish holds the row ``FOR
+#: UPDATE`` and then waits for the org lock, so a render that took the org lock
+#: first would wait for the row: a deadlock. This lock comes before the org lock.
+_SHARE_PACKAGE_SQL = _PACKAGE_SQL + " FOR KEY SHARE"
+
 _OBJECT_COUNTS_SQL = (
     "SELECT count(*) FILTER (WHERE package_id = CAST(:pid AS uuid)), count(*) "
     f"FROM studio_objects WHERE organization_id = {_BOUND_ORG}"
@@ -953,6 +960,27 @@ class WriterOnly(AccessDenied):
     code = "writer_only"
 
 
+class RecordChanged(ObjectStoreError):
+    """D13c. The record changed after the caller read it: its ``updated_at``
+    is not the value that the caller read. :func:`lock_record` raises it under
+    the lock, before any write. The door answers 409."""
+
+    code = "record_changed"
+
+
+def option_refusal(obj: StudioObject) -> AccessDenied | None:
+    """OPM-1a, for D13c. The error that an update of a record of *obj* gets
+    when no logic module sends it, or None. The texts are those of the batch.
+    A ``writer`` comes first, as in :func:`_lock_objects`. The door asks it
+    before a render, so no child process starts for a write that the store
+    refuses. The batch checks again under the lock."""
+    if obj.writer is not None:
+        return WriterOnly(_writer_text(obj.writer, obj.name))
+    if obj.append_only:
+        return AppendOnly(_append_only_text(obj.name))
+    return None
+
+
 class NoTree(ObjectStoreError):
     """D18-2a. The object holds no hierarchy rule, or its parent field is not
     hot, so it has no tree to read. The door answers 422 for it."""
@@ -1122,7 +1150,7 @@ def _sqlstate(exc: DBAPIError) -> str | None:
     return None if code is None else str(code)
 
 
-async def _lock_org(db: Any) -> None:
+async def _lock_org(db: Any, share_package: str | None = None) -> bool:
     """Take the advisory lock of the org, and wait at most
     :data:`ORG_LOCK_WAIT_MS`. Each write and each registry change comes here.
 
@@ -1145,18 +1173,30 @@ async def _lock_org(db: Any) -> None:
     that row already. Fence:
     ``test_r8_two_deletes_and_a_publish_in_one_org_never_deadlock`` in
     ``test_studio_package_delete_r8.py``.
+
+    D13c: the render puts a file row, and its foreign key reads the ``apps``
+    row ``FOR KEY SHARE``. So :func:`lock_record` takes that row FIRST, with
+    the same bound: it passes *share_package*, and this function then runs
+    ``_SHARE_PACKAGE_SQL`` in place of the org lock and answers True when the
+    row is there. The bounded wait stays in this one function.
     """
     wait = await db.execute(text(_LOCK_WAIT_SQL), {"ms": str(ORG_LOCK_WAIT_MS)})
     old = str(wait.one()[0])
+    found = True
     try:
         async with db.begin_nested():
-            await db.execute(text(_ORG_LOCK_SQL))
+            if share_package is None:
+                await db.execute(text(_ORG_LOCK_SQL))
+            else:
+                found = (await db.execute(text(_SHARE_PACKAGE_SQL),
+                                          {"pid": share_package})).first() is not None
     except DBAPIError as exc:
         if _sqlstate(exc) in _BUSY_SQLSTATES:
             raise StoreBusy(_BUSY_MESSAGE) from None
         raise
     finally:
         await db.execute(text(_LOCK_WAIT_BACK_SQL), {"ms": old})
+    return found
 
 
 async def _org_hot(db: Any) -> int:
@@ -2465,6 +2505,51 @@ async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: s
     sql = _scoped(_GET_RECORD_SQL, _GET_RECORD_SCOPED_SQL, view.scope, binds)
     row = (await db.execute(text(sql), binds)).first()
     return view, None if row is None else _record(row)
+
+
+async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: str,
+                      viewer: Viewer, updated_at: datetime) -> Record | None:
+    """D13c. Lock the record *record_id* of the object *object_id* for a
+    write, and check that it did not change. A twin of :func:`_read_record`.
+
+    ⚠️ **The one lock order:** the ``apps`` row ``FOR KEY SHARE``, then the
+    org lock (:func:`_lock_org`), then the object row (``_SHARE_OBJECT_SQL``),
+    then the record row ``FOR NO KEY UPDATE`` with the row rule of *viewer*.
+    The render puts a ``studio_record_files`` row, whose foreign key takes the
+    ``apps`` row ``FOR KEY SHARE``. A publish holds that row ``FOR UPDATE`` and
+    then takes the org lock. So the ``apps`` row comes first here, and the
+    render waits at it while a publish runs. Fence:
+    ``test_studio_document_render_r8.py``
+    (``test_r8_a_holder_of_the_apps_row_takes_the_org_lock_while_a_render_waits``).
+
+    Answers None when the package, the object or the record is not there, or
+    when *viewer* cannot read the record now. Raises :class:`RecordChanged`
+    when the ``updated_at`` of the record is not *updated_at*, the value that
+    the caller read before it. Raises :class:`StoreBusy` past the bound of a
+    lock wait. The locks hold to the end of the caller's transaction, and the
+    caller's batch takes them again with no wait."""
+    who = _check_viewer(viewer)
+    oid = _uuid(object_id, "object_id")
+    binds = {"oid": oid, "rid": _uuid(record_id, "record_id"),
+             "pid": _uuid(package_id, "package_id")}
+    # The apps row first, with the bound of the org lock (a publish may hold it).
+    if not await _lock_org(db, share_package=binds["pid"]):
+        return None
+    await _lock_org(db)
+    if (await db.execute(text(_SHARE_OBJECT_SQL),
+                         {"oid": oid, "pid": binds["pid"]})).first() is None:
+        return None
+    view = await _view(db, oid, binds["pid"], who)
+    if view is None or not view.scope.reads:
+        return None
+    sql = _scoped(_LOCK_RECORD_SQL, _LOCK_RECORD_SCOPED_SQL, view.scope, binds)
+    row = (await db.execute(text(sql), binds)).first()
+    if row is None:
+        return None
+    rec = _record(row)
+    if rec.updated_at != updated_at:
+        raise RecordChanged("This record changed after it was read. Make the PDF again.")
+    return rec
 
 
 @dataclass(frozen=True)
@@ -4097,12 +4182,16 @@ def _append_only_text(name: str) -> str:
             "Post a new record that corrects it.")
 
 
+def _writer_text(writer: str, name: str) -> str:
+    """OPM-1a. The one text of a write of an object that a logic module writes."""
+    return f"Only the logic module `{writer}` writes records of `{name}`, so use its action."
+
+
 def _check_writer(batch: _Batch, name: str, writer: str | None) -> None:
     """OPM-1a. A record of an object with a ``writer`` is written only by the
     apply step of that module. The batch names its module in ``logic_module``."""
     if writer is not None and batch.logic_module != writer:
-        raise WriterOnly(f"Only the logic module `{writer}` writes records of `{name}`, "
-                         "so use its action.")
+        raise WriterOnly(_writer_text(writer, name))
 
 
 def _block_children(batch: _Batch) -> None:

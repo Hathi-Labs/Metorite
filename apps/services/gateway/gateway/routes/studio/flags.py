@@ -17,6 +17,13 @@ one reader.
 opens the logic module of the action door: a ``logic:<name>`` action runs a
 first-party module. :func:`logic_allowed` is its one reader.
 
+``STUDIO_DOCUMENTS_ORGS`` (D13c) has the same grammar and the same default.
+It opens the render of the action door: an ``object:<name>.render`` action
+makes a PDF of one record and puts it in a ``file`` field of that record.
+With the org off the list, the catalog lists no render row.
+:func:`documents_allowed` is its one reader. A flip in production is the
+gate ``enforcement-flip``.
+
 ``STUDIO_CHAT_TOOLS_ORGS`` (TOF-1a) has the same grammar and the same
 default. It opens the catalog source ``tool``: one ``tool:<name>`` row for
 each chat tool of the CRM, Email, Projects and Calendar packs.
@@ -101,6 +108,16 @@ def logic_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_logic_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def documents_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_DOCUMENTS_ORGS`` holds the org, or holds ``*``
+    (D13c). Default OFF. The one reader of the setting. The org comes from the
+    session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_documents_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

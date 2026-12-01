@@ -83,7 +83,7 @@ from acb_common import get_logger
 from acb_common.app_manifests import door_ops, every_app
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, parse_uses
+from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, RENDER_OP, parse_uses
 from acb_skills.skill_packs import action_tool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from gateway.connections import mcp_tools
@@ -275,13 +275,17 @@ def _object_row(package_id: str, name: str, op: str) -> dict[str, Any]:
 
 
 def _named_row(package_id: str, found: tuple[str, str, str | None],
-               catalog: dict[str, str]) -> dict[str, Any] | None:
+               catalog: dict[str, str], *, documents: bool = False) -> dict[str, Any] | None:
     """The row of a named action, or None when its target is class X or the
     catalog does not serve it. An object target takes its class from
-    ``OBJECT_OP_CLASSES``. Each other target takes the class of the catalog."""
+    ``OBJECT_OP_CLASSES``. Each other target takes the class of the catalog.
+    D13c: a target ``object:<name>.render`` gives a row only with *documents*,
+    the switch ``STUDIO_DOCUMENTS_ORGS`` of the bound org."""
     action_id, uses, title = found
     ref = parse_uses(uses)
     if ref is None:
+        return None
+    if ref.source == "object" and ref.op == RENDER_OP and not documents:
         return None
     cls = OBJECT_OP_CLASSES.get(str(ref.op)) if ref.source == "object" else catalog.get(uses)
     if cls not in ("A", "B", "C"):
@@ -309,7 +313,13 @@ async def package_rows(
     reads every package. ``routes/studio/actions.py`` is the only caller.
 
     ⚠️ It opens its own ``_tenant_session()``. The caller runs it after
-    ``catalog_rows`` has closed its session."""
+    ``catalog_rows`` has closed its session.
+
+    D13c: while ``STUDIO_DOCUMENTS_ORGS`` does not hold the bound org, no row
+    names the render (``object:<name>.render``). Fences:
+    ``test_studio_catalog.py`` and ``test_studio_catalog_r8.py``."""
+    documents = flags.documents_allowed(current_tenant())
+    ops = OBJECT_OPS if documents else tuple(op for op in OBJECT_OPS if op != RENDER_OP)
     async with _tenant_session() as db:
         found = await packages_store.list_package_actions(db, member, package_id=app)
     rows: list[dict[str, Any]] = []
@@ -317,9 +327,9 @@ async def package_rows(
         for name in package.objects:
             if not _OBJECT_NAME.fullmatch(name):
                 continue
-            rows.extend(_object_row(package.id, name, op) for op in OBJECT_OPS)
+            rows.extend(_object_row(package.id, name, op) for op in ops)
         for named in package.actions:
-            row = _named_row(package.id, named, catalog)
+            row = _named_row(package.id, named, catalog, documents=documents)
             if row is not None:
                 rows.append(row)
     return rows

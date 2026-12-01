@@ -1609,6 +1609,15 @@ class FlagRegistry(BaseSettings):
     # section 14 B4a.
     studio_logic_orgs: str = ""
 
+    # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
+    # door runs the render of one record into a PDF in its `file` field
+    # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
+    # door answers `source_not_open` for each render. Reader:
+    # `gateway.routes.studio.flags.documents_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/D13c.md.
+    studio_documents_orgs: str = ""
+
     # STU-C2c: STUDIO_NUM_F8_ORGS lists the org ids where a number filter of
     # the Studio object query adds a float8 test on `studio_record_hot.
     # v_num_f8`, so the app role can use its index (`numeric` comparisons are
