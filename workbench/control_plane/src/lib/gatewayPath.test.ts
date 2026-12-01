@@ -215,6 +215,7 @@ const SHAPED: Record<string, { param: string; regex: string }> = {
 /** The routes that guard their one param with `refuseBadSegment` (`^[\w.:@-]+$`). */
 const SEGMENT = new Set([
   "/integrations/connections/[id]/disconnect/route.ts",
+  "/integrations/mcp/[name]/oauth/client/route.ts",
   "/integrations/mcp/[name]/oauth/start/route.ts",
   "/integrations/mcp/[name]/route.ts",
   "/integrations/mcp/[name]/test/route.ts",

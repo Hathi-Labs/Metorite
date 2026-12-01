@@ -10,9 +10,13 @@
  *
  * The rules, each with a case in `route.test.ts`:
  *
- * 1. **No body goes upstream.** The org and the member come from the session
- *    at the gateway (R5, R11). The request names the server in the path
- *    only, through `refuseBadSegment`.
+ * 1. **Only the client goes upstream** (IN-8e, §3.6.12). The org and the
+ *    member come from the session at the gateway (R5, R11). The request
+ *    names the server in the path only, through `refuseBadSegment`. A body
+ *    passes on only its keys `client_id`, `client_secret` and `token_host`,
+ *    and a body with none of them sends no body. A body over 4096 bytes, or
+ *    one that is not a JSON object, gets 400 `bad_client`. The gateway
+ *    checks each value.
  * 2. **Same origin only.** A start that another site sends gets 403
  *    (`sameOrigin`, as the agent-connection DELETE routes do).
  * 3. **The URL comes from the gateway, whole.** This route builds no URL and
@@ -23,7 +27,8 @@
  * 4. **A refusal carries a short code.** The gateway's `detail` passes when it
  *    looks like a code, and a 404 that does not (the flag is off) reads
  *    `not_available`. A gateway 3xx is a 502.
- * 5. **Nothing logs the answer.** The consent URL holds the state.
+ * 5. **Nothing logs the answer or the body.** The consent URL holds the
+ *    state, and the body can hold a client secret.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { refuseBadSegment } from "@/app/api/integrations/safeSegment";
@@ -36,6 +41,10 @@ const START_TIMEOUT_MS = 30_000;
 const NO_STORE = { "Cache-Control": "no-store" };
 const CODE = /^[a-z0-9_]{1,40}$/;
 const MAX_URL_CHARS = 4096;
+/** IN-8e: the most bytes of a body, as the gateway reads it. */
+const MAX_BODY_BYTES = 4096;
+/** IN-8e: the only keys that go upstream. */
+const CLIENT_KEYS = ["client_id", "client_secret", "token_host"] as const;
 
 function refuse(detail: string, status: number): NextResponse {
   return NextResponse.json({ detail }, { status, headers: NO_STORE });
@@ -52,6 +61,31 @@ function safeConsentUrl(raw: unknown): string | null {
   }
   if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null;
   return url.toString();
+}
+
+/**
+ * IN-8e: the upstream body, from the three client keys only. `null` sends no
+ * body. A string is the refusal code of a body that this route cannot pass.
+ */
+async function clientBody(req: NextRequest): Promise<string | null | { refused: string }> {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (declared > MAX_BODY_BYTES) return { refused: "bad_client" };
+  const raw = await req.text().catch(() => "");
+  if (!raw) return null;
+  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) return { refused: "bad_client" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { refused: "bad_client" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { refused: "bad_client" };
+  const source = parsed as Record<string, unknown>;
+  const picked: Record<string, unknown> = {};
+  for (const key of CLIENT_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) picked[key] = source[key];
+  }
+  return Object.keys(picked).length ? JSON.stringify(picked) : null;
 }
 
 /** The short code of a gateway refusal. */
@@ -72,14 +106,19 @@ export async function POST(
   const { name } = await params;
   const bad = refuseBadSegment(name);
   if (bad) return bad;
+  const client = await clientBody(req);
+  if (client !== null && typeof client === "object") return refuse(client.refused, 400);
 
   let res: Response;
   try {
+    const headers: Record<string, string> = { ...(await gatewayHeaders()) };
+    if (client !== null) headers["Content-Type"] = "application/json";
     res = await gatewayFetch(
       `${GATEWAY_URL}/integrations/mcp/${encodeURIComponent(name)}/oauth/start`,
       {
         method: "POST",
-        headers: await gatewayHeaders(),
+        headers,
+        ...(client !== null ? { body: client } : {}),
         redirect: "manual",
         cache: "no-store",
         signal: AbortSignal.timeout(START_TIMEOUT_MS),
