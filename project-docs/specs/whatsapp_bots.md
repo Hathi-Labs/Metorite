@@ -1,12 +1,12 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). Nothing of WS-WB is built.** Verified against code on 2026-11-30 at `origin/main` `eb074e817f`.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650). WB-1a is built dark behind `WHATSAPP_BOTS_ORGS` (task 2652, migration 562): the org number record, `wa_event` and the org branch of the webhook. No other slice is built.** Verified against code on 2026-11-30 at `origin/main` `6077e312b`.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
 **Board.** Epic task 2650 in the WhatsApp project. §14 holds the slices and their tasks.
 
-**Gate before the first build of an org number.** §16 holds Q-WB-1, the D115 freeze. WB-1 and each later row wait on it.
+**Gate.** The owner answered Q-WB-1 and Q-WB-2 on 2026-11-30 (§16). A WS-WB slice builds dark on the Meta test number. A live number, a live send and each flag flip stay owner acts.
 
 ---
 
@@ -72,7 +72,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | D241.14 | WhatsApp is the channel of the org, never of a person |
 | D241.15 | One internal trial of an unofficial client, for the team of Hathi Labs only |
 | D241.16, D241.17 | One number may serve many purposes, or one number serves each purpose. §7 holds the defaults |
-| D115, D122.3 | A freeze on new WhatsApp work. §16 Q-WB-1 asks if it still binds this spec |
+| D115, D122.3 | A freeze on new WhatsApp work. The owner lifted point 1 for the dark WS-WB build on 2026-11-30 (§16 Q-WB-1) |
 
 **One change to a stored story.** Story 8 of epic 2650 says that a bot answers only with records that every group member can open. D241.6 replaces that test with the admin's channel policy, inside the read of the bound group. `front_office_apps.md` §2.7 holds the rules and their tests. This spec does not copy them.
 
@@ -88,7 +88,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | M2 | A Cloud API number connects once on the platform, by a partial unique index | `infra/postgres/230_wa_accounts_cloud_number_owner.sql` |
 | M3 | The SECURITY DEFINER function `wa_account_for_phone_number_id` returns `(account_id, organization_id)` | the same file, and `infra/postgres/550_acb_definer_lookups.sql` |
 | M4 | `POST /whatsapp/webhook` checks the HMAC, splits the batch by number, sends the bot number to the member channel, and persists the rest | `routes/whatsapp/transport/webhook.py`, `receive_webhook` and `_ingest_number` |
-| M5 | The persist path writes `wa_chats` and `wa_messages` for every other account, and then runs the inbox hooks (reply state, intent) | `webhook.py`, `fire_post_sync_hooks` |
+| M5 | The persist path writes `wa_chats` and `wa_messages` for every other account, and then runs the inbox hooks (reply state, intent) | `webhook.py` calls `fire_post_sync_hooks` of `routes/whatsapp/core.py` |
 | M6 | The transport interface exists: `send_text`, `send_template`, `download_media`, `mark_read`. The Cloud API driver adds `send_interactive` | `apps/services/whatsapp_ingestion/whatsapp_ingestion/providers/base.py`, `cloud_api.py` |
 | M7 | `wa_templates` exists, one row for each account, name and language | `infra/postgres/103_whatsapp_templates.sql` |
 | M8 | The claim registry allows 13 points, in the database CHECK and in code. `channels` is not one | `infra/postgres/324_package_registry.sql`, `acb_common/studio_manifest.py` `CONTRIBUTION_POINTS` |
@@ -190,10 +190,10 @@ A number connects once on the platform (migration 230). So one number is a membe
 |---|---|---|
 | `routes/whatsapp/scheduler.py` | The enrichment sweep: summaries, transcription, embeddings | Skip an org row |
 | `routes/whatsapp/automation/groups.py` | A model call as the account owner | Skip an org row |
-| `kb_entities/graph.py` | Graph edges from every `wa_messages` row of the org | Exclude org accounts |
+| `kb_entities/graph.py` | Three WhatsApp reads: the `origin` form, the sender phones of the `participant` forms, and `_ORG_NUMBERS_SQL` | The two edge forms exclude org accounts. `_ORG_NUMBERS_SQL` keeps every number, because it gives the org's calling code |
 | `routes/integrations_connections.py` | Lists a row as scope `member` | Show an org row as scope `org` |
 | `routes/admin/members.py` | The account cascade list | Add `wa_event` |
-| `fire_post_sync_hooks` in `webhook.py` | Reply state and intent | Skip an org row |
+| `fire_post_sync_hooks` in `core.py`, called by `webhook.py` | Reply state and intent | The webhook does not call it for an org row |
 
 An org number never calls `smb_app_data`, because D205.3 holds the ingest on hold.
 
@@ -555,8 +555,11 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | Id | Rung | What | Depends on | Gate | Task |
 |---|---|---|---|---|---|
 | WB-45 | 1 | A forwarded message reaches the run as another person's words. It is done-when 1 of CH-TEAM-4 | none | AGENT-SAFE build, dark behind `WHATSAPP_FORWARD_GUARD_ORGS`. The flip is an owner act (D115 point 3, Q-CHT-2) | 4559 |
-| WB-1 | 2 | The driver widening, `wa_event`, the org number record, the org branch of the webhook, the send function and the other readers | WB-0, Q-WB-1 | AGENT-SAFE after Q-WB-1. OWNER-GATE: the test number connect | 2652 |
-| WB-5 | 2 | The hand-over: one task in a named project, and the fixed reply | WB-1 | AGENT-SAFE | 2656 |
+| WB-1a | 2 | ✅ Built dark: `wa_event`, the org number record, the org branch of the webhook and the other readers | WB-0, Q-WB-1 (answered) | AGENT-SAFE. The flag flip is an owner act | 2652 |
+| WB-1b | 2 | Account events: the resolver by account id, the verified org connect under a global advisory lock, the state order by event time, `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` | WB-1a | AGENT-SAFE. OWNER-GATE: the test number connect | 4634 |
+| WB-1c | 2 | The send function: the closed window, the dead number and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
+| WB-1d | 2 | Media: the fetch inside 5 minutes, the Files seam, the plan cap and the voice transcript | WB-1a | AGENT-SAFE | 4636 |
+| WB-5 | 2 | The hand-over: one task in a named project, and the fixed reply | WB-1a, WB-1c | AGENT-SAFE | 2656 |
 | O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
 | WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
@@ -593,19 +596,40 @@ Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and t
 
 The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468).
 
-**WB-1. The driver and the event pipeline.** Files: `transport/webhook.py`, `providers/`, the six readers of §6.2, a migration (expand).
+**WB-1. The driver and the event pipeline.** Four slices: WB-1a, WB-1b, WB-1c and WB-1d. Files: `transport/webhook.py`, `providers/`, the six readers of §6.2, a migration (expand).
+
+**WB-1a. The org number record and the event ledger.** ✅ Built dark, task 2652, migration 562. Files: `routes/whatsapp/org_events.py` (new), `transport/webhook.py`, the readers of §6.2, `acb_common/flag_registry.py`.
 
 - An org-number message writes one `wa_event` row and one message. A replay adds no row. One `wamid` on two numbers makes two events.
 - A two-org R8 test shows that each org sees only its own events.
 - The enrichment sweep, the group job and the graph forms skip an org account. The connection list shows it as org scope. No member inbox lists it.
-- The send function refuses a closed window and a dead number.
-- Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
 - A status moves forward only. A staff echo writes no message row.
 - The member cascade list holds `wa_event`, and an org account runs no post-sync hook.
+- A member number and the bot number work as before.
+- Dark: with the flag off, an org-number batch writes no row and answers 200.
+- Fence: `tests/unit/test_wa_event_pipeline_r8.py`, as a role that is not a superuser and has no BYPASSRLS.
+
+The decisions of the WB-1a build:
+
+1. **No consumer yet.** A message row of the ledger stays `received`, and WB-5 takes it. A status row and an echo row end `done`, because they apply at once. WB-1a adds no O7 emitter and no router.
+2. **No import on an org number.** A `history` or `smb_app_state_sync` change of an org number writes no message, no contact and no ledger row. It logs one line with no message text. FO-37 owns coexistence.
+3. **A sender with no phone.** A message that names only a business-scoped user id (`from_user_id` or `user_id`) keys its chat on that id. It writes no contact row, so a second message makes no second contact. A message that names no sender gets an `ignored` ledger row with `error_code` `no_sender`, and no message. The batch goes on. WB-1b adds `provider_user_id`.
+4. **Retention.** An hourly sweep lists every org from the `organization` table, binds each one in turn and deletes the rows older than 14 days. So a `*` value, or an org that left the flag, keeps no row for ever. It needs no SECURITY DEFINER function.
+5. **An org row is a Cloud API row.** The CHECK `wa_accounts_owner_shape` also holds `provider = 'cloud_api'` for an org row. So the whatsmeow routes (the bridge and the calls) cannot reach an org row.
+
+**WB-1b. Account events.** Task 4634.
+
 - An account event reaches the right org by its account id. R8 tests prove that a second org cannot claim that account, also when two connects run at once.
 - An unverified account id never resolves. An event that comes late changes no newer state.
-- A member number and the bot number work as before.
-- Fence: `tests/unit/test_wa_event_pipeline_r8.py` (planned).
+- `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` land (§6.3).
+
+**WB-1c. The send function.** Task 4635.
+
+- The send function refuses a closed window and a dead number. The driver names the capabilities of a number (§5).
+
+**WB-1d. Media.** Task 4636.
+
+- Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
 
 **WB-5. The hand-over.** Files: `routes/whatsapp/`, the org settings.
 
@@ -747,9 +771,9 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 | # | Question | Recommendation |
 |---|---|---|
-| **Q-WB-1** | D115 freezes new WhatsApp work. D205.3 and D241.14 move WhatsApp forward. Does the freeze still stop the WS-WB build, dark, on Meta's test number? | No. Lift D115 point 1 for WS-WB slices. A live number and a live send stay owner acts |
-| **Q-WB-2** | On the board, task 666 blocks task 1511 (O6). The O6 build on the test number needs no Tech Provider step. Remove that link? | Yes. Task 666 stays the gate of WB-3 and each live number |
-| Asked | Q-WB-1 and Q-WB-2 are asked on task 2652 (WB-1), 2026-11-30 | The answer goes into this table |
+| **Q-WB-1** | D115 freezes new WhatsApp work. D205.3 and D241.14 move WhatsApp forward. Does the freeze still stop the WS-WB build, dark, on Meta's test number? | **Answered 2026-11-30, 19:50 UTC, task 2652: "Yes, build."** The freeze no longer stops a dark WS-WB slice on the test number. A live number, a live send and each flag flip stay owner acts. `work_plan.md` D115 holds the dated note |
+| **Q-WB-2** | On the board, task 666 blocks task 1511 (O6). The O6 build on the test number needs no Tech Provider step. Remove that link? | **Answered 2026-11-30, 19:50 UTC, task 2652: "Yes, remove the link."** The board link is gone. Task 666 stays the gate of WB-3 and each live number |
+| Asked | Q-WB-1 and Q-WB-2 were asked on task 2652 (WB-1), 2026-11-30 | The owner answered both on the same day |
 | **QW-4** | The "My WhatsApp" pane against D241.14 | Decided (D241.18): the pane is `preview`. `front_office_apps.md` §8.2 holds the answer |
 
 **Decided here (proposed for review, the owner may correct each one).**
@@ -805,3 +829,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
 - 2026-11-30: the verifier returned FAIL with 18 findings, and a second pass left two slips. This text repairs them.
 - 2026-11-30: the second spec audit returned NO-GO with two must-fix items on WB-45 and the account id. This text repairs them.
+- 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).

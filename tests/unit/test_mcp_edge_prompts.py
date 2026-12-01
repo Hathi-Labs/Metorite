@@ -888,7 +888,9 @@ class TestTheDispatchRule:
         assert prompts.DISPATCH_RULE in flat
         for needle in ("dispatched_by on claim_task", "header of your notes",
                        "Hold an open run on a coordination task of your own",
-                       "Put that run id in each hand-off", "waiting line with on agent",
+                       "Put that run id in each hand-off",
+                       "call dispatch_task for each task that you give out",
+                       "the lane still needs dispatched_by", "waiting line with on agent",
                        "Send role orchestrator on your claim",
                        "builder, verifier, reviewer or merger",
                        "do not finish your run while a lane runs"):
@@ -1069,6 +1071,9 @@ class TestTheAnswerRule:
     #: follows the PR rule, after every safety sentence, so it moves no kept
     #: sentence. The 40 characters stay for everything else.
     LANE_TAIL = max(len(prompts.LANE_RULE), len(prompts.LANE_RULE_NO_RUNS))
+    #: Task 4594. The host rule follows the lane rule, before the routine. It is
+    #: the one growth that the owner asked for, and it moves no kept sentence.
+    HOST_TAIL = len(prompts.HOST_RULE)
     #: The sentences of main that end before the cut, in either state.
     KEPT = ("never yours", "So do not write on a run of another session.",
             "the heartbeat of your hold.", "If you stop and will not finish, call release_task.")
@@ -1079,7 +1084,8 @@ class TestTheAnswerRule:
         monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
         text = await _instructions()
         assert text.endswith(" " + prompts.IMAGE_RULE), text[-120:]
-        assert len(text) <= self.MAIN_LENGTH[on] + 40 + self.IMG3_TAIL + self.LANE_TAIL, len(text)
+        assert len(text) <= self.MAIN_LENGTH[on] + 40 + self.IMG3_TAIL + self.LANE_TAIL \
+            + self.HOST_TAIL, len(text)
         pointer = prompts.answer_pointer().strip()
         assert text.find(pointer) != -1 and text.find(pointer) < self.CUT
         for sentence in self.KEPT:
@@ -1248,11 +1254,12 @@ class TestTheOpenSessionRule:
 # PB-2 (D186): the playbook prompts
 # ═══════════════════════════════════════════════════════════════════════════
 
-PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro", "choose_topology"]
+PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro",
+                  "choose_topology", "factory_protocol"]
 
 
 class TestThePlaybookPrompts:
-    """The six playbook prompts. Dark behind ``playbook_orgs``, read scope only.
+    """The seven playbook prompts. Dark behind ``playbook_orgs``, read scope only.
 
     Mutations (R7), each turned the named test red:
 
@@ -1285,11 +1292,11 @@ class TestThePlaybookPrompts:
         monkeypatch.setattr(get_settings(), "playbook_orgs", "00000000-0000-4000-8000-000000000001")
         assert await _listed(READ_ONLY) == []
 
-    async def test_a_read_only_token_lists_the_six_in_order(self, on):
+    async def test_a_read_only_token_lists_the_seven_in_order(self, on):
         listed = await _listed(READ_ONLY)
         assert [p["name"] for p in listed] == PLAYBOOK_NAMES
 
-    async def test_a_writer_lists_work_on_task_and_the_six(self, on):
+    async def test_a_writer_lists_work_on_task_and_the_seven(self, on):
         assert [p["name"] for p in await _listed()] == ["work_on_task", *PLAYBOOK_NAMES]
 
     async def test_the_writes_flag_does_not_hide_a_read_prompt(self, on, monkeypatch):

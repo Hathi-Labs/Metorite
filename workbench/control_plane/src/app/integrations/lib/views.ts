@@ -51,6 +51,13 @@ export function parseView(value: string | null | undefined, hasFeature: boolean 
   return visibleViews(hasFeature).find((v) => v.id === value)?.id ?? homeView(hasFeature);
 }
 
+/**
+ * The query key of `?view=keys` that names one service tile. The view opens the
+ * panel of that tile. The gateway sends it with the link of a WhatsApp number
+ * (`_SETUP_HREF` in `routes/integrations_connections.py`).
+ */
+export const SERVICE_PARAM = "service";
+
 export function viewHref(view: ViewId, extra: Record<string, string> = {}): string {
   const q = new URLSearchParams(extra);
   if (view !== "connections") q.set("view", view);
