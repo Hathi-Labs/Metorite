@@ -1406,7 +1406,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # (notes_write_tools). Task 4345 adds seven writes of one meeting of the
     # member, each after one card (notes_meeting_write_tools). Task 4645 adds
     # the create and the delete of one meeting and the approve and reject of one
-    # action item, each after one card (notes_meeting_lifecycle_tools). The pack
+    # action item, each after one card (notes_meeting_lifecycle_tools). Task 4727
+    # adds one question about one meeting, which the AI answers from the
+    # transcript and which spends AI credits (notes_ai_tools). The pack
     # follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
@@ -1429,8 +1431,11 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "rough notes, the brief, the agenda, the attendees and the speaker names. "
             "Four writes create or delete one of your own meetings, and approve or "
             "reject one of its action items. An approved item becomes a task in your "
-            "own task list. Each write shows one card first. No tool shares a meeting, "
-            "sends an action, joins a meeting or starts a bot. A run loads a pack only "
+            "own task list. Each write shows one card first. One more tool asks the AI "
+            "one question about one of your meetings, and the AI answers from the "
+            "transcript. It uses AI credits and changes nothing. No tool shares a "
+            "meeting, sends an action, joins a meeting or starts a bot. A run loads a "
+            "pack only "
             "where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1464,6 +1469,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_delete_meeting",
             "notes_approve_action",
             "notes_reject_action",
+            "notes_ask_meeting",
         ),
         "owner": "org-admin",
         "core": False,

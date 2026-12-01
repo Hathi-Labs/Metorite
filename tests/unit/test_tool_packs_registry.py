@@ -1643,7 +1643,9 @@ PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
 #: The six reads of the notes pack (task 3963), the eight reads of task 4271,
 #: the four writes (task 4117), the seven meeting writes (task 4345) and the
-#: four lifecycle writes (task 4645), in the order of the family.
+#: four lifecycle writes (task 4645), in the order of the family. The AI question
+#: of task 4727 comes last. It says ``open_world=True``, as ``crm_rerun_analysis``
+#: does, because a model run spends AI credits (D169).
 NOTES_READS = (
     "notes_meetings", "notes_meeting", "notes_settings",
     "notes_templates", "notes_glossary", "notes_copilot_instructions",
@@ -1657,7 +1659,8 @@ NOTES_WRITES = (
     "notes_set_meeting_brief", "notes_set_meeting_agenda", "notes_set_meeting_attendees",
     "notes_name_meeting_speakers", "notes_create_meeting", "notes_delete_meeting",
     "notes_approve_action", "notes_reject_action")
-NOTES_TOOLS = NOTES_READS + NOTES_WRITES
+NOTES_AI = ("notes_ask_meeting",)
+NOTES_TOOLS = NOTES_READS + NOTES_WRITES + NOTES_AI
 
 #: The one read and the three writes of the chat-files pack (PAR-11c, task
 #: 4014), in the order of the family.
@@ -1773,7 +1776,7 @@ def test_the_pack_loader_builds_the_notes_tools_with_their_hints() -> None:
     assert all(inspect.iscoroutinefunction(fn) for fn in tools)
     for name in NOTES_TOOLS:
         hints = get_annotations(name)
-        assert hints and hints["open_world"] is False, name
+        assert hints and hints["open_world"] is (name in NOTES_AI), name
         assert hints["read_only"] is (name in NOTES_READS), name
 
 
@@ -1798,7 +1801,7 @@ def test_no_notes_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("notes", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(NOTES_TOOLS) == 29
+    assert len(tools) == len(NOTES_TOOLS) == 30
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

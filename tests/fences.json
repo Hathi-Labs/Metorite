@@ -422,6 +422,7 @@
       "tests/unit/test_memory_isolation_r8.py",
       "tests/unit/test_my_day_loop_r8.py",
       "tests/unit/test_no_person_present_r8.py",
+      "tests/unit/test_notes_ai_tools_r8.py",
       "tests/unit/test_notes_fk_same_org_r8.py",
       "tests/unit/test_notes_keys_per_org_r8.py",
       "tests/unit/test_notes_live_wanted_r8.py",

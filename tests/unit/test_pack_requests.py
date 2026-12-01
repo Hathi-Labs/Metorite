@@ -450,6 +450,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_delete_meeting": ("delete my meeting notes of the old sales sync",),
     "notes_approve_action": ("approve the meeting action items of the sales sync",),
     "notes_reject_action": ("reject a meeting action item of the sales sync",),
+    # -- notes: the AI question about one meeting (task 4727) --
+    "notes_ask_meeting": ("ask the meeting transcript of the sales sync who owns the quote",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
