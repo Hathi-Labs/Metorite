@@ -121,7 +121,7 @@ class FakeRedis:
             del rows[: len(rows) - maxlen]
         return entry
 
-    async def xrange(self, key: str, min: str = "-", max: str = "+",  # noqa: A002
+    async def xrange(self, key: str, start: str = "-", end: str = "+",
                      count: int | None = None) -> list[Any]:
         self._check()
         rows = list(self.streams.get(key, []))
@@ -142,6 +142,10 @@ class FakeRedis:
     async def hget(self, key: str, name: str) -> Any:
         self._check()
         return self.hashes.get(key, {}).get(name)
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        self._check()
+        return dict(self.hashes.get(key, {}))
 
     async def hset(self, key: str, mapping: dict[str, Any] | None = None) -> int:
         self._check()
@@ -265,9 +269,9 @@ def test_the_timers_and_the_caps_are_the_audit_numbers() -> None:
     assert link.READ_COUNT == 32 and link.QUEUE_MAXLEN == 64 and link.QUEUE_TTL_S == 60
     assert link.HEALTH_TTL_S == 7 * 24 * 3600 and link.USED_EVERY_S == 3600
     assert link.MAX_BODY_BYTES == 1024 * 1024
-    assert link.LINK_HEADERS == {"content-type", "accept", "mcp-session-id",
-                                 "mcp-protocol-version", "last-event-id"}
-    assert link.LINK_METHODS == {"POST"}
+    assert {"content-type", "accept", "mcp-session-id",
+            "mcp-protocol-version", "last-event-id"} == set(link.LINK_HEADERS)
+    assert {"POST"} == set(link.LINK_METHODS)
 
 
 def test_the_timers_hold_25_seconds_and_read_every_250_ms() -> None:
