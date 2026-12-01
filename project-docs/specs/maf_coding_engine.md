@@ -1559,10 +1559,19 @@ What these do not reach, and who owns it:
   change.
 - **A fault of the record.** A fault in `_register_host_shell_callables`, or
   an `acb_skills.egress` that does not import, logs
-  `executor.host_shell_record_failed`. Then the test compares each callable
-  with the three host callables directly. When it cannot import them, it
-  refuses each own tool. The platform tools come after the drop, so they
-  stay.
+  `executor.host_shell_record_failed` once in a process. Then the test
+  imports each host callable on its own, and compares each own tool with
+  the callables that load. For a callable that does not load, it refuses
+  each own tool with that name. A process that cannot import a callable
+  cannot give it to a repo, so the other own tools stay, `crm_*` too. The
+  platform tools come after the drop, so they stay.
+
+⚠️ **What a covered run still runs on the host.** Task 4619 does not move
+the injected `run_script` to the broker. It does not move `code_task` on
+the Copilot path either, which is a run with no `code_task` engine scope,
+app-builder for example. In a covered run, both still run ON THE HOST.
+WS-43f done-when 1 must route them to the broker before
+`lifts_shell_block` becomes true for any target.
 
 **Fence.** WS43-F23, `tests/unit/test_shared_agent_shell_tools.py`.
 
@@ -2938,6 +2947,8 @@ gave GO-NARROWED. These facts change or add to the text above:
    `broker.exec()`, with no credential and no network.
 2. For the same agent, `install_dependency` installs into the thread's
    `.local` in the container, and the gateway's interpreter does not change.
+   `_host_install_withheld` gives a covered run the broker's
+   `install_dependency` (task 4619).
 3. An agent that declares an integration is not covered, and its
    `run_script` stays on the host (§7.7).
 4. `covers()` returns `True` only when the four conditions of §7.7 hold, and

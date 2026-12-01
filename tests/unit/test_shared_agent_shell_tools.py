@@ -1732,15 +1732,21 @@ def test_the_pack_base_names_skip_an_own_shell_tool(monkeypatch) -> None:
 #
 # * A cover empties ``_withheld_shell_tools``, and the broker takes a shell
 #   tool by its name only. So an own ``tool(run_script, name="runner")`` ran on
-#   the host. Mutation: give ``_own_shell_refusal`` its ``if not withheld``
-#   early return back (identity only in a withheld run), and
+#   the host. Mutation M1b: give ``_own_shell_refusal`` its ``if not withheld``
+#   early return back. ``_host_install_withheld`` keeps *withheld* non-empty
+#   in a covered run, so only
+#   ``test_a_covered_run_with_no_withheld_name_still_drops_a_host_tool`` goes
+#   red. Mutation M1: test the identity only when a D85 name is withheld, and
 #   ``test_a_covered_tenant_run_drops_a_renamed_host_shell_tool`` goes red.
 # * A covered tenant run got the host ``install_dependency``. Mutation: make
 #   ``_host_install_withheld`` return ``frozenset()``, and
 #   ``test_a_covered_tenant_run_gets_no_host_install_dependency`` goes red.
 # * A fault of the record left the identity test open with no log line.
 #   Mutation: put ``contextlib.suppress`` back around the record, and
-#   ``test_a_record_fault_fails_closed_and_logs`` goes red.
+#   ``test_a_record_fault_fails_closed_and_logs`` goes red. Mutation: make
+#   the fallback refuse every own tool again, and the ``crm_search`` check of
+#   that test and ``test_a_fallback_with_no_code_tools_keeps_the_other_tools``
+#   go red.
 # * The control: the root run keeps each tool. Mutation: make
 #   ``_host_install_withheld`` withhold for the root run too, and
 #   ``test_the_root_run_keeps_every_tool`` goes red.
@@ -1786,6 +1792,22 @@ def test_a_covered_tenant_run_drops_a_renamed_host_shell_tool(monkeypatch, case:
     assert any(t is broker[0] for t in pool), "the broker's run_command left"
     names = _own_names(pool)
     assert {case, "my_report", "run_command", "run_script", "code_task"} <= set(names), names
+
+
+def test_a_covered_run_with_no_withheld_name_still_drops_a_host_tool(monkeypatch) -> None:
+    """The identity test does not lean on ``_host_install_withheld``. With no
+    withheld name at all, a covered tenant run still drops the renamed host
+    tool."""
+    _covered(monkeypatch)
+    monkeypatch.setattr(ti, "_host_install_withheld", lambda *_a: frozenset())
+    _empty_registry(monkeypatch)
+    withheld = ti._injection_withheld_shell("crm-assistant", _config("crm-assistant"))
+    assert withheld == frozenset()
+    renamed = _renamed("runner")
+    agent = _FakeNativeAgent()
+    agent.default_options["tools"] = [renamed, _named("my_report")]
+    ti._drop_own_shell_tools([agent], "crm-assistant", withheld)
+    assert _own_names(agent.default_options["tools"]) == ["my_report"]
 
 
 def test_a_covered_tenant_run_gets_no_host_install_dependency(monkeypatch) -> None:
@@ -1857,21 +1879,47 @@ def test_a_record_fault_fails_closed_and_logs(monkeypatch, fault: str, cover: bo
         monkeypatch.setitem(sys.modules, "acb_skills.egress", None)
     log = _LogRecorder()
     monkeypatch.setattr(ti, "_log", log)
+    monkeypatch.setattr(ti, "_HOST_SHELL_RECORD_LOGGED", False)
     withheld = ti._injection_withheld_shell("crm-assistant", _config("crm-assistant"))
-    renamed = _renamed("runner")
+    for _ in range(2):
+        renamed = _renamed("runner")
+        agent = _FakeNativeAgent()
+        agent.default_options["tools"] = [renamed, _named("crm_search"), _named("my_report")]
+        ti._drop_own_shell_tools([agent], "crm-assistant", withheld)
+        pool = agent.default_options["tools"]
+        assert not any(t is renamed for t in pool), _own_names(pool)
+        # A fault of the record is no outage: the agent's own tools stay.
+        assert _own_names(pool) == ["crm_search", "my_report"], _own_names(pool)
+    # One line in a process, not one in each run.
+    failed = [e for e, _ in log.events if e == "executor.host_shell_record_failed"]
+    assert failed == ["executor.host_shell_record_failed"], log.events
+
+
+def test_a_fallback_with_no_code_tools_keeps_the_other_tools(monkeypatch) -> None:
+    """With ``code_tools`` not importable, the fallback refuses an own tool by
+    the name of each callable that did not load. The renamed install still
+    goes by identity, and every other own tool stays."""
+    _empty_registry(monkeypatch)
+    add_pkg = _renamed("add_pkg")
+
+    def _boom() -> None:
+        raise RuntimeError("record failed")
+
+    monkeypatch.setattr(ti, "_register_host_shell_callables", _boom)
+    monkeypatch.setitem(sys.modules, "acb_skills.code_tools", None)
+    monkeypatch.setattr(ti, "_log", _LogRecorder())
     agent = _FakeNativeAgent()
-    agent.default_options["tools"] = [renamed, _named("my_report")]
-    ti._drop_own_shell_tools([agent], "crm-assistant", withheld)
-    pool = agent.default_options["tools"]
-    assert not any(t is renamed for t in pool), _own_names(pool)
-    assert _own_names(pool) == ["my_report"], _own_names(pool)
-    assert any(e == "executor.host_shell_record_failed" for e, _ in log.events), log.events
+    agent.default_options["tools"] = [
+        add_pkg, _named("run_script"), _named("crm_search"), _named("my_report")]
+    ti._drop_own_shell_tools([agent], "crm-assistant", frozenset())
+    assert _own_names(agent.default_options["tools"]) == ["crm_search", "my_report"]
 
 
 def test_the_host_shell_names_match_the_sandbox_tools() -> None:
     from acb_skills.sandbox_tools import _HOST_SHELL_TOOLS
 
     assert ti._HOST_SHELL_TOOLS == _HOST_SHELL_TOOLS
+    assert {attr for _mod, attr in ti._HOST_SHELL_SOURCES} == _HOST_SHELL_TOOLS
 
 
 def test_list_integrations_names_a_script_tool_only_to_a_holder() -> None:

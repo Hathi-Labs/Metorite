@@ -2393,27 +2393,49 @@ def _injection_withheld_shell(
         agent_name, agent_config)
 
 
+#: The module and the attribute of each host shell callable, by tool name.
+_HOST_SHELL_SOURCES: tuple[tuple[str, str], ...] = (
+    ("acb_skills.code_tools", "code_task"),
+    ("acb_skills.code_tools", "run_script"),
+    ("acb_skills.dep_tools", "install_dependency"),
+)
+
+#: True after the first ``executor.host_shell_record_failed`` line of this
+#: process. A fault of the record holds for each run, so one line is enough.
+_HOST_SHELL_RECORD_LOGGED = False
+
+
 def _host_shell_fallback(agent_name: str | None, exc: BaseException) -> Callable[[Any], bool]:
     """The identity test when the record of the host callables failed (task 4619).
 
-    It logs ``executor.host_shell_record_failed``. Then it compares the
-    callable of a tool with the three host callables directly. When it cannot
-    import them, no tool can be cleared, so it refuses each one. It runs on
-    the agent's OWN tools only, before the injection, so the platform tools
-    stay.
+    It logs ``executor.host_shell_record_failed`` once in a process. Then it
+    imports each host callable on its own, and compares the callable of a
+    tool with each one that loads. A callable that does not load cannot be
+    cleared, so it refuses each own tool that carries its name. A process
+    that cannot import a callable cannot give it to a repo, so the other own
+    tools stay. It runs on the agent's OWN tools only, before the injection,
+    so the platform tools stay too.
     """
-    _log.warning(
-        "executor.host_shell_record_failed", agent=agent_name,
-        error=f"{type(exc).__name__}: {exc}"[:200],
-    )
-    try:
-        from acb_skills.code_tools import code_task, run_script
-        from acb_skills.dep_tools import install_dependency
-    except Exception:
-        return lambda _item: True
-    host = (code_task, run_script, install_dependency)
+    global _HOST_SHELL_RECORD_LOGGED
+    if not _HOST_SHELL_RECORD_LOGGED:
+        _HOST_SHELL_RECORD_LOGGED = True
+        _log.warning(
+            "executor.host_shell_record_failed", agent=agent_name,
+            error=f"{type(exc).__name__}: {exc}"[:200],
+        )
+    import importlib
+
+    host: list[Any] = []
+    missing: set[str] = set()
+    for module, attr in _HOST_SHELL_SOURCES:
+        try:
+            host.append(getattr(importlib.import_module(module), attr))
+        except Exception:
+            missing.add(attr)
 
     def _is_host(item: Any) -> bool:
+        if _tool_name(item) in missing:
+            return True
         fn = getattr(item, "func", item)
         return any(fn is h for h in host)
 
@@ -2974,10 +2996,12 @@ def _inject_agent_tools(
             "executor.skill_families_disabled",
             agent=agent_name, families=sorted(_disabled_families),
         )
-    if _withheld:
+    # The log names the D85 answer only, so a covered run reads as covered.
+    _d85_withheld = _withheld_shell_tools(agent_name, agent_config)
+    if _d85_withheld:
         _log.info(
             "executor.shell_tools_withheld",
-            agent=agent_name, tools=sorted(_withheld),
+            agent=agent_name, tools=sorted(_d85_withheld),
         )
     # H-236: a run that a covered run delegated to gets no egress tool. The
     # names leave the SCOPE as well, so the addendum never offers one.
