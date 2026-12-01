@@ -1520,6 +1520,10 @@ CARD_WRITE_KEY = "card_write"
 #: the dismissal of one setup question (task 3955): ``crm_answer_setup_question``
 #: and ``crm_dismiss_question``. One field and one section of a form of a
 #: Native CRM (task 3952): ``crm_edit_field`` and ``crm_edit_field_section``.
+#: The AI question of the ``notes`` pack (P-4g, task 4727): ``notes_ask_meeting``.
+#: It writes no row, and it spends AI credits only after its one card. The owner
+#: chose this on 2026-12-01 (answer ``1c674848``). Its pack owner is
+#: ``org-admin``, so this list is the one way that a held chat keeps it.
 #:
 #: **What is not here, on purpose** (:func:`is_held_off_write` holds them off).
 #: The class C Projects tools. Each is hard to undo or acts on many rows, so a
@@ -1727,6 +1731,13 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
         "entity action label new_label field_type options required hidden "
         "help_text section lookup_target"),
     "crm_edit_field_section": _pin("entity action label new_label"),
+    # P-4g (task 4727, owner answer 1c674848 of 2026-12-01): one question about
+    # one meeting of the member. It spends AI credits, so each question shows
+    # ONE card first: the meeting and its date from the owner-checked read, the
+    # exact question, and the cost. It refuses a run with no person before the
+    # card. The owner chose that it also works in a marked chat, so it is here,
+    # unlike crm_rerun_analysis (task 4001). It says open_world=True.
+    "notes_ask_meeting": _pin("meeting_id question"),
 }
 
 #: The class C writes that a held chat keeps, each with its whole parameter
