@@ -545,8 +545,9 @@ To stop the watch, run `bash scripts/home_server/orch_watch.sh disable`.
 
 ### 3.11 A lane's life: states, release, next task (LANE-LIFE, task 4589)
 
-**Status: LANE-LIFE-1, LANE-LIFE-2, LANE-LIFE-3 and LANE-LIFE-4 are BUILT.
-LANE-LIFE-5 is PROPOSED.** LANE-LIFE-4 (task 4632) adds the dead-lane recovery
+**Status: LANE-LIFE-1 to LANE-LIFE-4 are BUILT. LANE-LIFE-5 is BUILT (code).**
+Its install on `aroh-dev-1` waits on open decision 8 and on the `deploy` gate.
+LANE-LIFE-5 (task 4633) makes the files machine-neutral (§3.11.8). LANE-LIFE-4 (task 4632) adds the dead-lane recovery
 of §3.11.7, the `dead` event of `orch_watch.py` and the `dead` step of
 `lane-orch.md`. LANE-LIFE-3 (task 4631) adds `queue.sh add`, the take
 of a row, the gated stop of a free session, and `--model` plus
@@ -881,6 +882,15 @@ Only the rule-2 retry of step 1 repeats while the lane stays `dead`. Each other 
 
 Each machine runs the same scripts from `origin/main`, and has its own
 `~/lanes` folder, its own `state.tsv` and its own `queue.tsv`.
+
+The files are machine-neutral (LANE-LIFE-5, task 4633). No lane-life script holds
+a `/home/dev` path or the user `dev`. Paths come from `$HOME`, the git top level,
+`METORITE_REPO` and the existing `METORITE_WT_ROOT`. The default checkout stays
+`~/Metorite`. A machine with no `/proc` skips the process step of
+`lane_release.sh`. The run says "skipped: no /proc on this machine" in its output
+and in the `release.log` line. It then does the other steps. A machine where
+`/proc` exists and cannot be read still exits 3. The `aroh-dev-1` user is open
+decision 8: the owner names it. Run `getent passwd` there first.
 
 | Machine | User | What runs |
 |---|---|---|

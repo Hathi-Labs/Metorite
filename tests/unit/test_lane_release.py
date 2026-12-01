@@ -745,3 +745,38 @@ def test_worktree_new_with_no_name_writes_no_file(tmp_path):
     assert not _lane_file(path).exists()
     bad, r = _new_tree(tmp_path, "four", METORITE_LANE="bad name; rm -rf /")
     assert r.returncode == 0 and not _lane_file(bad).exists()
+
+
+# -- LANE-LIFE-5 (task 4633): a machine with no /proc ------------------------------
+
+
+def test_no_proc_skips_only_the_process_step(box):
+    path = box.tree("np")
+    box.proc(500, 1, "bash -c 'sleep 999'", cwd=str(path))  # never read: there is no /proc
+    lines: list[str] = []
+    rel = box.release(has_proc=lambda: False, procs=lambda: None, out=lines.append)
+    assert rel.run() == lr.EXIT_FREED  # the skip is not a refusal
+    assert any(lr.SKIP_PROCS in ln for ln in lines)
+    assert not path.exists()  # the worktree step still ran
+    assert box.signals == []  # no process was stopped
+    log = (box.lanes / "release.log").read_text(encoding="utf-8")
+    assert lr.SKIP_PROCS in log
+
+
+def test_no_proc_dry_run_says_so(box):
+    lines: list[str] = []
+    assert box.release("dry", has_proc=lambda: False, procs=lambda: None, out=lines.append).run() == lr.EXIT_FREED
+    assert any("skipped: no /proc on this machine" in ln for ln in lines)
+
+
+def test_unreadable_proc_still_exits_3(box):
+    assert box.release(has_proc=lambda: True, procs=lambda: None).run() == lr.EXIT_UNREAD
+
+
+def test_lane_life_scripts_hold_no_home_dev_literal():
+    here = Path(__file__).resolve().parents[2] / "scripts" / "home_server"
+    names = ["lane_keeper.py", "lane_release.py", "lane_release.sh", "lane_queue.py", "queue.sh",
+             "lane_mcp.py", "orch_watch.py", "orch_watch.sh"]
+    for n in names:
+        text = (here / n).read_text(encoding="utf-8")
+        assert "/home/dev" not in text, n
