@@ -1228,7 +1228,8 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
 def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
     """OPM-1a repair round 1. The ``writer`` of an object names a logic module
     that an action of this manifest runs (``logic:<name>``). Else no path could
-    ever write a record of the object."""
+    ever write a record of the object. OPM-1c repair round 1: such an object
+    takes no ``access`` rule."""
     runs: set[str] = set()
     for a in m.actions:
         ref = parse_uses(a.uses)
@@ -1240,6 +1241,13 @@ def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
                 f"$.objects[{oi}].writer",
                 "A writer names a logic module that an action of this app runs, as "
                 f"`logic:{o.writer}`." + _got(o.writer)))
+        if o.writer is not None and o.access is not None:
+            # OPM-1c repair round 1: the module reads as the caller, so a row
+            # rule could hide a row from it, and its sums would be wrong.
+            out.append(_err(
+                f"$.objects[{oi}].access",
+                f"An object with a writer takes no access rule, because the logic module "
+                f"`{o.writer}` must read each record. Remove `access` from `{o.name}`."))
 
 
 def _check_access(m: Manifest, out: list[ManifestError]) -> None:

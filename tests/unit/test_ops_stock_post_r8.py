@@ -274,6 +274,44 @@ def test_r8_a_reversal_returns_the_qty_and_the_value(ops) -> None:
         assert status == 422 and got["code"] == "bad_input", got
 
 
+def test_r8_a_reversal_that_leaves_a_negative_value_refuses(ops) -> None:
+    """Repair round 1: 10 at ₹100, 10 at ₹1000, an issue of 5, then a reversal
+    of the second receipt would leave 5 on hand at -₹1,750. It refuses with
+    ``reversal_blocked`` and writes nothing."""
+    w = ops
+    item, loc = w.items[0], w.loc[0]
+    for rate in (10000, 100000):
+        status, got = _post(w, {"kind": "receipt", "lines": [
+            {"item": item, "location": loc, "qty": 10, "rate": _rate(rate)}]})
+        assert status == 200, got
+    second = _rows(w, "stock_ledger")[1]["posting_id"]
+    status, got = _post(w, {"kind": "issue", "lines": [{"item": item, "location": loc, "qty": 5}]})
+    assert status == 200, got
+    before = len(_rows(w, "stock_ledger"))
+    status, got = _post(w, {"kind": "reversal", "reverses": second})
+    assert status == 422 and got["code"] == "reversal_blocked", got
+    assert len(_rows(w, "stock_ledger")) == before
+    (val,) = _rows(w, "item_valuation")
+    assert val["stock_value"]["minor"] > 0
+    _assert_cache_equals_ledger(w)
+
+
+def test_r8_a_batch_must_be_of_the_item_and_serials_refuse(ops) -> None:
+    w = ops
+    tracked = _create(w, "item_stock_create", {"name": "Resin", "product": {
+        "id": str(uuid.uuid4())}, "kind": "raw", "tracking": "batch"})
+    mine = _create(w, "batch_create", {"item": {"id": tracked}, "batch_no": "B1"})
+    theirs = _create(w, "batch_create", {"item": {"id": w.items[0]}, "batch_no": "B2"})
+    line = {"item": tracked, "location": w.loc[0], "qty": 1, "rate": _rate(5)}
+    for extra in ({}, {"batch": theirs}, {"batch": str(uuid.uuid4())},
+                  {"batch": mine, "serial": str(uuid.uuid4())}):
+        status, got = _post(w, {"kind": "receipt", "lines": [{**line, **extra}]})
+        assert status == 422 and got["code"] == "bad_input", (extra, got)
+    status, got = _post(w, {"kind": "receipt", "lines": [{**line, "batch": mine}]})
+    assert status == 200, got
+    assert _rows(w, "stock_ledger")[-1]["batch"] == {"id": mine}
+
+
 # ── e. 50 writes pass, 51 refuse, and the lock time ───────────────────────
 
 

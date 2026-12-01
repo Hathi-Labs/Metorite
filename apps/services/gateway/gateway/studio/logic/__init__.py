@@ -91,8 +91,9 @@ BAD_INPUT = "bad_input"
 UNKNOWN_ITEM = "unknown_item"
 UNKNOWN_LOCATION = "unknown_location"
 LOCATION_KIND = "location_kind"
+REVERSAL_BLOCKED = "reversal_blocked"
 MODULE_CODES = frozenset({POSTING_TOO_LARGE, BAD_INPUT, UNKNOWN_ITEM, UNKNOWN_LOCATION,
-                          LOCATION_KIND})
+                          LOCATION_KIND, REVERSAL_BLOCKED})
 
 
 class ModuleRefused(Exception):

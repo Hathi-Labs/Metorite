@@ -314,6 +314,7 @@ def routes(monkeypatch):
     from gateway.routes.studio import packages
 
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_logic_orgs", "*")
     monkeypatch.setattr(get_settings(), "ops_apps_orgs", "")
     return packages
 
@@ -331,6 +332,18 @@ def test_the_flag_on_list_holds_operations_for_that_org_only(routes, monkeypatch
     monkeypatch.setattr(get_settings(), "ops_apps_orgs", "acme")
     assert _listed(routes, "acme") == list(reg.TEMPLATE_IDS)
     assert TID not in _listed(routes, "globex")
+
+
+def test_the_listing_needs_the_logic_flag_too(routes, monkeypatch) -> None:
+    """OPM-1c repair round 1: the listing posts through a logic module, so the
+    list, the install and the publish serve it only to an org on both flags."""
+    monkeypatch.setattr(get_settings(), "ops_apps_orgs", "acme")
+    monkeypatch.setattr(get_settings(), "studio_logic_orgs", "globex")
+    assert TID not in _listed(routes, "acme")
+    assert not routes._template_served(TID, "acme")
+    monkeypatch.setattr(get_settings(), "studio_logic_orgs", "acme")
+    assert TID in _listed(routes, "acme") and routes._template_served(TID, "acme")
+    assert routes._template_served("spares", "globex")
 
 
 def test_the_flag_off_install_is_422_before_the_database(routes, monkeypatch) -> None:

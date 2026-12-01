@@ -98,6 +98,8 @@ _TEXTS = {
                              "so nothing was written.",
     _logic.LOCATION_KIND: "A line names a location that is not an own location, "
                           "so nothing was written.",
+    _logic.REVERSAL_BLOCKED: "This posting would leave an item with a stock value that "
+                             "its stock does not carry, so nothing was written.",
 }
 
 _OPS = ("create", "update", "delete")
@@ -226,15 +228,20 @@ def _reader(db: Any, *, package_id: str, viewer: Viewer, module: LogicModule,
 
     async def get(object_name: str, record_id: str) -> dict[str, Any] | None:
         try:
-            left()
+            rest = left()
             obj = await object_of(object_name)
             try:
                 rid = str(uuid.UUID(str(record_id)))
             except (ValueError, TypeError, AttributeError):
                 return None
-            rec = await store.get_record(db, obj.id, rid, package_id=package_id, viewer=viewer)
+            rec = await store.get_record(db, obj.id, rid, package_id=package_id, viewer=viewer,
+                                         **({} if rest is None else {"budget_s": rest}))
         except LogicRefused:
             raise
+        except studio_query.QueryError as exc:
+            if budget is not None and exc.code == studio_query.TIMEOUT:
+                raise mine(LogicRefused(STORE_BUSY)) from None
+            raise mine(exc) from None
         except Exception as exc:
             raise mine(exc) from None
         return None if rec is None else {"id": rec.id, "data": dict(rec.data)}

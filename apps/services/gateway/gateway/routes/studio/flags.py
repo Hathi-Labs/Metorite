@@ -52,7 +52,8 @@ The flag alone does not offer the tools: the owner pack list must name the pack 
 ``OPS_APPS_ORGS`` (WS-OPS OPM-1) has the same grammar and the same default.
 It opens the listings of the Operations apps (``studio_templates.OPS_TEMPLATE_IDS``)
 in the template list and the one-step install. An org off it does not see
-them, and an install of one answers 422 ``unknown_template``.
+them, and an install of one answers 422 ``unknown_template``. OPM-1c repair
+round 1: the listings also need ``STUDIO_LOGIC_ORGS``, so a flip turns on both.
 :func:`ops_apps_allowed` is its one reader.
 
 OPM-1c: a logic module may name ``OPS_APPS_ORGS`` as its ``flag``. Then the

@@ -249,7 +249,7 @@ class Mem:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, dict[str, Any]]] = {
             n: {} for n in ("item_stock", "location", "stock_ledger", "stock_balance",
-                            "item_valuation")}
+                            "item_valuation", "batch")}
         self.reads = 0
         self.no = 0
 
@@ -483,12 +483,78 @@ def test_the_module_reversal_returns_the_posting_and_refuses_a_second() -> None:
     assert _refusal({"kind": "reversal", "reverses": posting}, mem) == "bad_input"
 
 
+# --- Repair round 1: a reversal that leaves a value with no stock (MAJOR) ----------
+
+
+def test_a_reversal_that_leaves_a_negative_value_is_unsound() -> None:
+    """10 at ₹100 and 10 at ₹1,000, an issue of 5, then a reversal of the second
+    receipt: 5 on hand at -175000 paise. ``group_sum_min`` sees the qty only."""
+    a = sm.post("receipt", [sm.Line(I1, L1, D(10), rate=10000)], {}, {})
+    b = sm.post("receipt", [sm.Line(I1, L1, D(10), rate=100000)], a.totals, a.balances)
+    state = _merge(a, b)
+    c = sm.post("issue", [sm.Line(I1, L1, D(5))], state.totals, state.balances)
+    state = _merge(state, c)
+    (entry,) = b.entries
+    old = [sm.OldEntry(id="r2", item=I1, location=L1, qty=entry.qty, value=entry.value,
+                       rate=entry.rate, kind=entry.kind)]
+    r = sm.reverse(old, state.totals, state.balances)
+    assert r.totals[I1] == sm.Totals(D(5), -175000, -35000)
+    assert sm.unsound_items(r) == [I1]
+    # A sound posting names no item.
+    assert sm.unsound_items(a) == [] and sm.unsound_items(c) == []
+    assert sm.unsound_items(sm.Result(totals={I1: sm.Totals(D(0), 3, 1)})) == [I1]
+
+
+def test_the_module_refuses_that_reversal_with_reversal_blocked() -> None:
+    mem, (item,), (loc, _) = _world()
+    for rate in (10000, 100000):
+        mem.apply(_run({"kind": "receipt", "lines": [
+            {"item": item, "location": loc, "qty": 10, "rate": _rate(rate)}]}, mem))
+    second = list(mem.rows["stock_ledger"].values())[1]["data"]["posting_id"]
+    mem.apply(_run({"kind": "issue", "lines": [{"item": item, "location": loc, "qty": 5}]}, mem))
+    assert _refusal({"kind": "reversal", "reverses": second}, mem) == "reversal_blocked"
+
+
+# --- Repair round 1: batch and serial -------------------------------------------
+
+
+def _tracked(tracking: str) -> tuple[Mem, str, str]:
+    mem = Mem()
+    item = mem.add("item_stock", {"name": "Resin", "tracking": tracking})
+    loc = mem.add("location", {"name": "Main", "kind": "own"})
+    return mem, item, loc
+
+
+def test_a_batch_must_exist_and_belong_to_the_item() -> None:
+    mem, item, loc = _tracked("batch")
+    other = mem.add("item_stock", {"name": "Other", "tracking": "batch"})
+    mine = mem.add("batch", {"item": {"id": item}, "batch_no": "B1"})
+    theirs = mem.add("batch", {"item": {"id": other}, "batch_no": "B2"})
+    line = {"item": item, "location": loc, "qty": 1, "rate": _rate(5)}
+    assert _refusal({"kind": "receipt", "lines": [line]}, mem) == "bad_input"
+    for bad in (str(uuid.uuid4()), theirs):
+        assert _refusal({"kind": "receipt", "lines": [{**line, "batch": bad}]},
+                        mem) == "bad_input"
+    writes = _run({"kind": "receipt", "lines": [{**line, "batch": mine.upper()}]}, mem)
+    assert writes[0].data["batch"] == {"id": mine}  # type: ignore[index]
+
+
+def test_a_serial_refuses_for_now() -> None:
+    mem, item, loc = _tracked("serial")
+    line = {"item": item, "location": loc, "qty": 1, "rate": _rate(5)}
+    assert _refusal({"kind": "receipt", "lines": [line]}, mem) == "bad_input"
+    mem2, item2, loc2 = _tracked("none")
+    assert _refusal({"kind": "receipt", "lines": [
+        {"item": item2, "location": loc2, "qty": 1, "rate": _rate(5),
+         "serial": str(uuid.uuid4())}]}, mem2) == "bad_input"
+
+
 # --- h. ModuleRefused -----------------------------------------------------------
 
 
 def test_module_refused_takes_only_a_code_of_its_closed_list() -> None:
     assert frozenset({"posting_too_large", "bad_input", "unknown_item", "unknown_location",
-                      "location_kind"}) == logic.MODULE_CODES
+                      "location_kind", "reversal_blocked"}) == logic.MODULE_CODES
     with pytest.raises(ValueError):
         logic.ModuleRefused("store_busy")
 
@@ -637,6 +703,34 @@ def test_a_read_with_no_time_left_is_store_busy(door) -> None:
 
     out = _call_run_logic(_slow(door.clock, 0.9, reads=3), door.monkeypatch, store=Store())
     # Reads at 0.9 s and 1.8 s left 1.1 s and 0.2 s. The third read, at 2.7 s, has none.
+    assert [round(b, 2) for b in Store.budgets] == [1.1, 0.2]
+    assert out.fail is not None and out.fail.reason == "store_busy"
+    assert door.seen["applied"] == 0
+
+
+def test_reader_get_passes_the_time_left_and_refuses_with_none_left(door) -> None:
+    """Repair round 1 (P3). ``reader.get`` gives ``get_record`` the time that is
+    left, as a query does, and refuses with ``store_busy`` when none is left."""
+    clock = door.clock
+
+    class Store:
+        budgets: ClassVar[list[Any]] = []
+
+        async def get_object_by_name(self, db: Any, name: str, *, package_id: str) -> Any:
+            return SimpleNamespace(id="oid", name=name)
+
+        async def get_record(self, db: Any, object_id: str, record_id: str, **kw: Any) -> Any:
+            Store.budgets.append(kw.get("budget_s"))
+            return None
+
+    async def run(inp: Any, reader: Any) -> list[logic.ProposedWrite]:
+        for _ in range(3):
+            clock.now += 0.9
+            await reader.get("visit", str(uuid.uuid4()))
+        return []
+
+    module = dataclasses.replace(_slow(clock, 0.0), run=run)
+    out = _call_run_logic(module, door.monkeypatch, store=Store())
     assert [round(b, 2) for b in Store.budgets] == [1.1, 0.2]
     assert out.fail is not None and out.fail.reason == "store_busy"
     assert door.seen["applied"] == 0

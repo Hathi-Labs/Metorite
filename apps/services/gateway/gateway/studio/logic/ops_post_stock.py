@@ -18,11 +18,14 @@ arithmetic, with no I/O.
 2. ``reader.get`` reads each item and each location by id. A missing item is
    ``unknown_item`` and a missing location ``unknown_location``. A location
    whose kind is not ``own`` is ``location_kind``: v1 posts at own locations only.
+   A batch must be of the item of its line, and an item that tracks batches
+   needs one. Serial numbers refuse (``bad_input``) until a later slice.
 3. The module reads the totals (``item_valuation``) and each balance row
    (``stock_balance``) of the items, by an equality filter on the hot
    ``item_key``.
 4. ``stock_math`` computes the posting. A result of more than
-   ``MAX_WRITES_PER_BATCH`` writes is ``posting_too_large``.
+   ``MAX_WRITES_PER_BATCH`` writes is ``posting_too_large``. A result that leaves
+   an item with a value that its stock does not carry is ``reversal_blocked``.
 5. The ids of the records, in their ``relation_key`` form, go to ``item_key``
    and ``location_key``, and ``<item>:<location>`` to ``balance_key``.
 
@@ -53,6 +56,7 @@ from gateway.studio.logic import (
     LOCATION_KIND,
     LOCK_ORG,
     POSTING_TOO_LARGE,
+    REVERSAL_BLOCKED,
     UNKNOWN_ITEM,
     UNKNOWN_LOCATION,
     LogicModule,
@@ -68,7 +72,7 @@ NAME = "ops_post_stock"
 #: The org setting that opens the module (``flags.ops_apps_allowed``).
 FLAG = "OPS_APPS_ORGS"
 LEDGER, BALANCE, VALUATION = "stock_ledger", "stock_balance", "item_valuation"
-ITEM, LOCATION = "item_stock", "location"
+ITEM, LOCATION, BATCH = "item_stock", "location", "batch"
 #: The kind of a location where v1 posts.
 OWN = "own"
 #: The suffix of the posting id of a reversal.
@@ -128,12 +132,22 @@ class PostInput(BaseModel):
                 raise ValueError("Only a transfer takes to_location, and it needs one.")
             if line.to_location == line.location:
                 raise ValueError("A transfer goes to another location.")
+            if line.serial is not None:
+                raise ValueError("Serial numbers post from a later slice.")
         return self
 
 
 def _id(value: uuid.UUID | str) -> str:
     """The ``relation_key`` form of a record id: the lower-case UUID."""
     return str(uuid.UUID(str(value)))
+
+
+def _key(value: Any) -> str | None:
+    """The ``relation_key`` form of a stored id, or None for a value that is no id."""
+    try:
+        return _id(str(value))
+    except ValueError:
+        return None
 
 
 def _qty(value: Any) -> Decimal:
@@ -206,10 +220,27 @@ async def _state(reader: Reader, items: Iterable[str]) -> _State:
 
 
 async def _check_refs(reader: Reader, lines: list[sm.Line]) -> None:
-    """Each item and each location must exist, and each location is own."""
+    """Each item and each location must exist, and each location is own.
+    Repair round 1: an item that tracks batches needs a batch of that item on
+    each line, and a batch must be of the item of its line. An item that tracks
+    serial numbers refuses, because no path makes a serial record yet (§5.5)."""
+    tracking: dict[str, Any] = {}
     for item in dict.fromkeys(line.item for line in lines):
-        if await reader.get(ITEM, item) is None:
+        found = await reader.get(ITEM, item)
+        if found is None:
             raise ModuleRefused(UNKNOWN_ITEM)
+        tracking[item] = found["data"].get("tracking")
+        if tracking[item] == "serial":
+            raise ModuleRefused(BAD_INPUT)
+    for line in lines:
+        if line.batch is None:
+            if tracking[line.item] == "batch":
+                raise ModuleRefused(BAD_INPUT)
+            continue
+        batch = await reader.get(BATCH, line.batch)
+        owner = None if batch is None else batch["data"].get("item")
+        if not isinstance(owner, dict) or _key(owner.get("id")) != line.item:
+            raise ModuleRefused(BAD_INPUT)
     places = [p for line in lines for p in (line.location, line.to_location) if p is not None]
     for place in dict.fromkeys(places):
         found = await reader.get(LOCATION, place)
@@ -304,13 +335,17 @@ async def run(inp: PostInput, reader: Reader) -> list[ProposedWrite]:
         result = sm.post(inp.kind, lines, state.totals, state.balances)
     if result.writes > MAX_WRITES_PER_BATCH:
         raise ModuleRefused(POSTING_TOO_LARGE)
+    if sm.unsound_items(result):
+        # Repair round 1: the rule of the ledger sees the qty only. A value
+        # that no stock carries refuses in v1 (§8.2).
+        raise ModuleRefused(REVERSAL_BLOCKED)
     return _writes(result, state, posting_id=posting_id, source=inp.source, now=_now())
 
 
 MODULE = LogicModule(
     name=NAME,
     input_model=PostInput,
-    reads=frozenset({ITEM, LOCATION, LEDGER, BALANCE, VALUATION}),
+    reads=frozenset({ITEM, LOCATION, BATCH, LEDGER, BALANCE, VALUATION}),
     writes=frozenset({(LEDGER, "create"), (BALANCE, "create"), (BALANCE, "update"),
                       (VALUATION, "create"), (VALUATION, "update")}),
     run=run,

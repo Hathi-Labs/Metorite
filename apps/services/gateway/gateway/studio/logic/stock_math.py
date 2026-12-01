@@ -48,6 +48,7 @@ __all__ = [
     "post",
     "reverse",
     "rhu",
+    "unsound_items",
 ]
 
 #: The kinds of a posting that put stock in. Each line needs a rate.
@@ -270,3 +271,11 @@ def reverse(old: Iterable[OldEntry], totals: Mapping[str, Totals],
             book.totals[item] = start
     return book.result
 
+
+def unsound_items(result: Result) -> list[str]:
+    """The items whose new totals hold a value that no stock carries: a value
+    below 0 with stock on hand, or a value other than 0 with none. A reversal
+    of a receipt after an issue can leave that, and the rule of the ledger
+    checks the qty only. The module refuses such a posting in v1 (§8.2)."""
+    return [item for item, t in result.totals.items()
+            if (t.on_hand > 0 and t.value < 0) or (t.on_hand == 0 and t.value != 0)]
