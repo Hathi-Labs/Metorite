@@ -64,7 +64,9 @@ g. D13c-3 (``ai_studio_rows/D13c-3.md``). The sweep of the older rows of the
   write: red ``test_the_drop_runs_in_the_savepoint_after_the_write`` and
   ``test_a_refused_write_after_the_file_rolls_the_savepoint_back``. Give
   ``object_missing`` again for no live version, or for a live version
-  without the object: red the one ``not_published`` test of each.
+  without the object: red the one ``not_published`` test of each. Drop the
+  ``except HTTPException`` of ``_run_render``: red
+  ``test_a_package_that_went_before_session_b_logs_404``.
 * The compare of ``updated_at`` (M3) and the lock order (M6) live in
   ``objects_store.lock_record``, which this file fakes. The R8 twin fences
   them.
@@ -770,6 +772,25 @@ def test_a_cap_is_413_before_any_child(rw) -> None:
                                      {"note": "n" * 70_000}, ANA, ANA, NOW, NOW)
     r = _render(rw)
     assert (r.status_code, _code(r)) == (413, "render_too_large") and rw.renders == []
+
+
+def test_a_package_that_went_before_session_b_logs_404(rw, monkeypatch) -> None:
+    """D13c-3. ``_check`` of session B raises 404, and the one log line of the
+    render names 404, not the 422 that the outcome alone gives."""
+    import structlog
+
+    real = rw.get_package
+
+    async def _gone(db: Any, member: str, package_id: str, **k: Any) -> Any:
+        got = await real(db, member, package_id, **k)
+        return None if rw.checks == 3 else got
+
+    monkeypatch.setattr(packages_store, "get_package", _gone)
+    with structlog.testing.capture_logs() as events:
+        r = _render(rw)
+    assert r.status_code == 404 and rw.puts == []
+    (line,) = [e for e in events if e.get("event") == "studio.invoke.render"]
+    assert line["status"] == 404
 
 
 def test_a_full_writer_cap_is_503_and_opens_no_session_b(rw, monkeypatch) -> None:
