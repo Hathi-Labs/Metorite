@@ -2289,6 +2289,12 @@ async def register_mcp_server(
                       outcome="created" if created else "updated")
     _log.info("mcp.registered", name=req.name, actor=user.email,
               always_confirm=always_saved, read_only_key=req.read_only_key)
+    # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session, and a
+    # fault never changes this answer (``after_save`` logs it).
+    from gateway.connections import profile_job
+
+    await profile_job.after_save(org, req.name, profile_job.CONNECT)
     return {"ok": True, "name": req.name}
 
 
