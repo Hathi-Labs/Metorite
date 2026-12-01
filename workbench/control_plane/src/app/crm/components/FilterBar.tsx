@@ -17,6 +17,12 @@
  * and four presets for a range, a text box for one number or one day
  * (`EqualsFilter`).
  *
+ * CRM-UI-1: when the layout says `words_on`, the editor of a custom field
+ * starts with a "Match" control: contains, starts with, is not, is empty,
+ * at least, at most, between, and the choices of before. `WordFilter` draws
+ * it, and `lib/filterWords.ts` holds its rules. With no `words_on`, each
+ * editor is the editor of before.
+ *
  * On a phone the row is Search and one "Filters (n)" button. The button
  * opens a sheet with the same Stage, Owner, chips and field list.
  *
@@ -46,6 +52,7 @@ import {
   applyDatePreset,
   booleanFilterOptions,
   customFilters,
+  datePresetRange,
   dateFilterValue,
   numberFilterValue,
   optionsOf,
@@ -59,9 +66,25 @@ import {
   searchCommitter,
   setCustom,
   setRange,
+  wordInputValue,
   type CrmOwner,
   type CustomFilter,
+  type WordInputKind,
 } from "../lib/filterBar";
+import {
+  MAX_CUSTOM_WORDS,
+  MAX_WORD_VALUE,
+  clearField,
+  fieldWords,
+  opOf,
+  putWord,
+  withoutWords,
+  wordOps,
+  wordsFull,
+  type CoreWord,
+  type WordKind,
+  type WordOp,
+} from "../lib/filterWords";
 import {
   activeFilterChips,
   anyFilter,
@@ -139,12 +162,15 @@ export default function FilterBar({
   // CRM-C4b: with the studio on, the bar reads the layout and offers more
   // types. With it off, it offers the picklists of today.
   const { layout } = useFieldLayout(entity);
+  // CRM-UI-1: the layout says whether the core list takes the filter words.
+  // A module list has no layout, so it never offers a word.
+  const words = entity !== null && layout?.words_on === true;
   // A module list (CRM-U9) has no layout. Its field definitions come with the
   // list, and its filters are the studio ones: picklist, checkbox, number, date.
   const custom: CustomFilter[] = !entity
     ? customFilters(fieldDefs, true)
     : layout?.studio === true
-      ? customFilters(layout.fields, true)
+      ? customFilters(layout.fields, true, words)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
   const fields = filterFields(entity, custom, entity === null ? true : mirror);
   const chips = activeFilterChips(view, fields);
@@ -271,6 +297,7 @@ export default function FilterBar({
               step={sheetStep}
               setStep={setSheetStep}
               view={view}
+              words={words}
               onChange={onChange}
               onDone={() => setSheetStep("list")}
             />
@@ -350,6 +377,7 @@ export default function FilterBar({
               step={panel.step}
               setStep={(step) => setPanel((p) => (p ? { ...p, step } : p))}
               view={view}
+              words={words}
               onChange={onChange}
               onDone={() => setPanel(null)}
             />
@@ -367,7 +395,7 @@ function ChipRow({
   onOpen,
   onRemove,
 }: {
-  chips: ReadonlyArray<{ id: string; label: string }>;
+  chips: ReadonlyArray<{ id: string; label: string; open?: string }>;
   onOpen: (id: string, el: HTMLElement) => void;
   onRemove: (id: string) => void;
 }) {
@@ -383,7 +411,7 @@ function ChipRow({
             variant="ghost"
             size="sm"
             title="Change this filter"
-            onClick={(e) => onOpen(chip.id, e.currentTarget)}
+            onClick={(e) => onOpen(chip.open ?? chip.id, e.currentTarget)}
           >
             {chip.label}
           </Button>
@@ -409,6 +437,7 @@ function FieldPanel({
   step,
   setStep,
   view,
+  words: wordsOn = false,
   onChange,
   onDone,
 }: {
@@ -416,6 +445,8 @@ function FieldPanel({
   step: string;
   setStep: (step: string) => void;
   view: CrmView;
+  /** CRM-UI-1: the layout says `words_on`. */
+  words?: boolean;
   onChange: (next: CrmView) => void;
   onDone: () => void;
 }) {
@@ -501,8 +532,11 @@ function FieldPanel({
         <p className="text-xs font-medium text-foreground">{field.label}</p>
       </div>
       <FieldEditor
+        // A new field starts its editor again, with the operator of the view.
+        key={field.id}
         field={field}
         view={view}
+        words={wordsOn}
         onChange={onChange}
         onDone={onDone}
       />
@@ -514,11 +548,13 @@ function FieldPanel({
 function FieldEditor({
   field,
   view,
+  words = false,
   onChange,
   onDone,
 }: {
   field: FilterField;
   view: CrmView;
+  words?: boolean;
   onChange: (next: CrmView) => void;
   onDone: () => void;
 }) {
@@ -593,6 +629,21 @@ function FieldEditor({
   const def = field.def;
   if (!def) return null;
   const chosen = view.custom[def.key] ?? [];
+  // CRM-UI-1: a custom field with the words draws the word editor.
+  if (words && field.kind === "boolean") {
+    return <BooleanWords def={def} view={view} onChange={onChange} onDone={onDone} />;
+  }
+  if (words && field.kind !== "range" && field.kind !== "converted") {
+    return (
+      <WordFilter
+        def={def}
+        kind={field.kind as WordKind}
+        view={view}
+        onChange={onChange}
+        onDone={onDone}
+      />
+    );
+  }
   if (field.kind === "boolean") {
     return (
       <Choices
@@ -757,6 +808,294 @@ function Choices({
         </Button>
       ))}
     </div>
+  );
+}
+
+/** The values of the boolean choices that write a word, not a pick. */
+const EMPTY_CHOICE = "__empty";
+const FILLED_CHOICE = "__filled";
+
+/**
+ * A checkbox field with the words (CRM-UI-1): Yes and No as before, and
+ * "Is empty" and "Is not empty", which send `.empty`.
+ */
+function BooleanWords({
+  def,
+  view,
+  onChange,
+  onDone,
+}: {
+  def: FieldDef;
+  view: CrmView;
+  onChange: (next: CrmView) => void;
+  onDone: () => void;
+}) {
+  const empty = fieldWords(view, def.key)[".empty"];
+  const value =
+    empty === "true" ? EMPTY_CHOICE : empty === "false" ? FILLED_CHOICE : (view.custom[def.key]?.[0] ?? ANY);
+  return (
+    <Choices
+      label={def.label}
+      value={value}
+      options={[
+        ...booleanFilterOptions(def),
+        { value: EMPTY_CHOICE, label: "Is empty" },
+        { value: FILLED_CHOICE, label: "Is not empty" },
+      ]}
+      onPick={(next) => {
+        if (next === EMPTY_CHOICE || next === FILLED_CHOICE) {
+          onChange(putWord(view, def.key, ".empty", next === EMPTY_CHOICE ? "true" : "false"));
+        } else {
+          onChange(setCustom(withoutWords(view, def.key), def.key, next));
+        }
+        onDone();
+      }}
+    />
+  );
+}
+
+/** The word of each operator that writes one word. */
+const OP_WORD: Partial<Record<WordOp, CoreWord>> = {
+  has: ".has",
+  starts: ".starts",
+  not: ".not",
+  from: ".from",
+  to: ".to",
+};
+
+/** What a member types for a kind: a day, a number, or a text. */
+function inputKindOf(kind: WordKind): WordInputKind {
+  if (kind === "date" || kind === "datetime") return "date";
+  return kind === "number" ? "number" : "text";
+}
+
+/**
+ * The editor of a custom field with the words (CRM-UI-1). A "Match" control
+ * picks the operator, and the controls under it take the value. "is one of"
+ * and "equals" write the picks of before. Each other operator writes one or
+ * two words. A change of operator clears the filter of the field first, so
+ * two operators never hold one field.
+ */
+function WordFilter({
+  def,
+  kind,
+  view,
+  onChange,
+  onDone,
+}: {
+  def: FieldDef;
+  kind: WordKind;
+  view: CrmView;
+  onChange: (next: CrmView) => void;
+  onDone: () => void;
+}) {
+  const ops = wordOps(kind);
+  const [op, setOp] = useState<WordOp>(() => {
+    const held = opOf(view, def.key, kind);
+    return ops.some((o) => o.value === held) ? held : ops[0].value;
+  });
+  const words = fieldWords(view, def.key);
+  const chosen = view.custom[def.key] ?? [];
+  const any = chosen.length > 0 || Object.keys(words).length > 0;
+  const input = inputKindOf(kind);
+  const dated = kind === "date" || kind === "datetime";
+  const full = wordsFull(view) && Object.keys(words).length === 0;
+
+  const pick = (next: string) => {
+    const chosenOp = next as WordOp;
+    if (chosenOp === op) return;
+    setOp(chosenOp);
+    const bare = clearField(view, def.key);
+    if (chosenOp === "empty" || chosenOp === "filled") {
+      onChange(putWord(bare, def.key, ".empty", chosenOp === "empty" ? "true" : "false"));
+    } else if (bare !== view) {
+      onChange(bare);
+    }
+  };
+
+  const options = optionsOf(def);
+  let body: React.ReactNode = null;
+  if (op === "in") {
+    body = (
+      <PickMany
+        label={def.label}
+        chosen={chosen}
+        options={[
+          ...options,
+          ...chosen
+            .filter((c) => !options.some((o) => o.value === c))
+            .map((c) => ({ value: c, label: c })),
+        ]}
+        onToggle={(next) =>
+          onChange(
+            pickInOptionOrder(
+              withoutWords(view, def.key),
+              def.key,
+              next,
+              options.map((o) => o.value),
+            ),
+          )
+        }
+      />
+    );
+  } else if (op === "eq") {
+    body = (
+      <EqualsFilter
+        def={def}
+        kind={kind === "number" ? "number" : "date"}
+        value={chosen[0] ?? ANY}
+        onCommit={(next) => onChange(setCustom(withoutWords(view, def.key), def.key, next))}
+      />
+    );
+  } else if (op === "not" && kind === "options") {
+    body = (
+      <Choices
+        label={`${def.label} is not`}
+        value={words[".not"] ?? ANY}
+        options={[{ value: ANY, label: "Choose a value" }, ...options]}
+        onPick={(next) => onChange(putWord(view, def.key, ".not", next))}
+      />
+    );
+  } else if (op === "between") {
+    body = (
+      <div className="flex flex-col gap-2" role="group" aria-label={`${def.label} between`}>
+        {dated ? (
+          <div className="flex flex-wrap gap-1" role="group" aria-label={`${def.label} presets`}>
+            {DATE_PRESETS.map((preset) => (
+              <Button
+                key={preset.id}
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const range = datePresetRange(preset.id);
+                  const from = putWord(view, def.key, ".from", range.from, [".to"]);
+                  onChange(putWord(from, def.key, ".to", range.to, [".from"]));
+                }}
+              >
+                {preset.label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        {([".from", ".to"] as const).map((word) => (
+          <WordInput
+            key={word}
+            def={def}
+            kind={input}
+            label={word === ".from" ? (dated ? "From" : "At least") : dated ? "To" : "At most"}
+            value={words[word] ?? ANY}
+            onCommit={(next) =>
+              onChange(putWord(view, def.key, word, next, word === ".from" ? [".to"] : [".from"]))
+            }
+          />
+        ))}
+        {dated ? null : (
+          <p className="text-xs text-muted-foreground">Both ends count.</p>
+        )}
+      </div>
+    );
+  } else {
+    const word = OP_WORD[op];
+    body = word ? (
+      <WordInput
+        def={def}
+        kind={op === "has" || op === "starts" ? "text" : input}
+        label={ops.find((o) => o.value === op)?.label ?? op}
+        value={words[word] ?? ANY}
+        onCommit={(next) => onChange(putWord(view, def.key, word, next))}
+      />
+    ) : null;
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <SelectButton
+        label={`${def.label} match`}
+        prefix="Match"
+        widthClass="w-full"
+        value={op}
+        defaultValue={ops[0].value}
+        options={ops}
+        onChange={pick}
+      />
+      {body}
+      {dated && op !== "empty" && op !== "filled" ? (
+        <p className="text-xs text-muted-foreground">
+          Days count in the CRM&apos;s time zone.
+        </p>
+      ) : null}
+      {full ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          A view holds at most {MAX_CUSTOM_WORDS} filter words.
+        </p>
+      ) : null}
+      <div className="flex items-center justify-between gap-2">
+        {any ? (
+          <Button variant="ghost" size="sm" onClick={() => onChange(clearField(view, def.key))}>
+            Clear
+          </Button>
+        ) : (
+          <span />
+        )}
+        <Button size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The value box of one word (CRM-UI-1). The text is local while the member
+ * types. It writes the view on Enter and when the box loses the focus, and
+ * only a good value. A day writes at once. A text that does not fit marks
+ * the box invalid, and the view stays. An empty box removes the word.
+ */
+function WordInput({
+  def,
+  kind,
+  label,
+  value,
+  onCommit,
+}: {
+  def: FieldDef;
+  kind: WordInputKind;
+  label: string;
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [seen, setSeen] = useState(value);
+  if (seen !== value) {
+    setSeen(value);
+    setDraft(value);
+  }
+  const parsed = wordInputValue(def, kind, draft);
+  const commit = (next: string | null) => {
+    if (next !== null && next !== value) onCommit(next);
+  };
+  return (
+    <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <span className="shrink-0">{label}</span>
+      <Input
+        inputSize="sm"
+        className="w-full"
+        aria-label={`${def.label} ${label.toLowerCase()}`}
+        aria-invalid={parsed === null || undefined}
+        {...(kind === "date"
+          ? { type: "date" }
+          : { inputMode: "text" as const, maxLength: MAX_WORD_VALUE })}
+        value={draft}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          if (kind === "date") commit(wordInputValue(def, kind, e.target.value));
+        }}
+        onBlur={() => commit(parsed)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit(parsed);
+        }}
+      />
+    </label>
   );
 }
 

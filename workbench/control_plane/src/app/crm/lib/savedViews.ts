@@ -20,6 +20,7 @@ import {
   RANGE_KEYS,
   defaultLayout,
   hasBoard,
+  isEntity,
   type CrmLayout,
   type CrmView,
   type RangeKey,
@@ -34,6 +35,11 @@ export type SavedFilters = {
   source?: string;
   converted?: boolean;
   custom?: Record<string, string[]>;
+  /**
+   * CRM-UI-1: the filter words, `<key><word>` to one value. A core list
+   * only. The gateway checks each one (`views._check_custom_words`).
+   */
+  custom_words?: Record<string, string>;
 } & Partial<Record<RangeKey, string>>;
 
 export type SavedSort = { key: string; dir: "asc" | "desc" };
@@ -64,6 +70,11 @@ export type SavedView = BaseView & {
   sort: SavedSort | null;
   columns: string[] | null;
   pipeline_id: string | null;
+  /**
+   * The filters that the read left out, because the list cannot apply them
+   * now: a retired key, or a word (CRM-UI-1g). The stored view keeps them.
+   */
+  skipped_filters?: string[];
 };
 
 /** The body of a create. A patch sends a part of it. */
@@ -100,6 +111,9 @@ export function captureFilters(view: CrmView): SavedFilters {
     Object.entries(view.custom).filter(([, items]) => items.length > 0),
   );
   if (Object.keys(custom).length > 0) out.custom = custom;
+  // CRM-UI-1: only a core list keeps words. A module view never sends one.
+  const words = Object.entries(view.words ?? {}).filter(([, value]) => value);
+  if (isEntity(view.tab) && words.length > 0) out.custom_words = Object.fromEntries(words);
   return out;
 }
 
@@ -161,8 +175,20 @@ export function applyView(saved: SavedView): CrmView {
     source: f.source ?? null,
     ranges,
     custom: { ...(f.custom ?? {}) },
+    ...wordsOf(f.custom_words),
     viewId: saved.id,
   };
+}
+
+/** The words of a saved view, or nothing when it holds none (CRM-UI-1). */
+function wordsOf(words: unknown): { words?: Record<string, string> } {
+  if (!words || typeof words !== "object" || Array.isArray(words)) return {};
+  const out = Object.fromEntries(
+    Object.entries(words as Record<string, unknown>).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "",
+    ),
+  );
+  return Object.keys(out).length > 0 ? { words: out } : {};
 }
 
 /**
@@ -170,9 +196,13 @@ export function applyView(saved: SavedView): CrmView {
  * (nothing saved) or a list, which can be empty (CRM-Q17a-2 item 2).
  */
 export function stateOf(saved: SavedView): ViewState {
+  // A read that left out each word gives `custom_words: {}`. The screen then
+  // holds no word, so the empty map counts as none (CRM-UI-1).
+  const { custom_words: words, ...rest } = saved.filters ?? {};
+  const filters = words && Object.keys(words).length > 0 ? { ...rest, custom_words: words } : rest;
   return {
     layout: saved.layout,
-    filters: saved.filters ?? {},
+    filters,
     sort: saved.sort,
     columns: Array.isArray(saved.columns) ? saved.columns : null,
     pipeline_id: saved.pipeline_id,
@@ -211,8 +241,10 @@ export function isFiltered(view: CrmView): boolean {
 
 /** Clear every filter, keep the tab, the layout, the pipeline and the sort. */
 export function clearFilters(view: CrmView): CrmView {
+  const { words: _words, ...rest } = view;
+  void _words;
   return {
-    ...view,
+    ...rest,
     q: "",
     statusId: null,
     includeConverted: false,

@@ -24,6 +24,12 @@ order. A system field with no stored row takes its label and its place from
 ``SYSTEM_FIELDS``. The forms, the Fields tab, the Columns control, the filter
 bar and the CSV export read this order.
 
+**The filter words** (CRM-UI-1, task 3705). For an org on
+``CRM_CORE_FILTER_WORDS_ORGS``, the layout carries ``words_on: true``, and
+the filter panel then offers the operator editors. Each other org gets no
+``words_on`` key, so its body is as before. :func:`studio_flags` sets it, and
+both layout answers call it.
+
 **The fill rank** (CRM-Q17a-1, §18.9.3). For an org on
 ``CRM_FILL_RANK_ORGS``, each definition carries ``fill`` and ``distinct``
 from ``crm_field_fill``, which only the sync writes. The layout also carries
@@ -69,8 +75,12 @@ from gateway.routes.crm.core import (
     router,
 )
 from gateway.routes.crm.fill_rank import annotate, empty_columns, fills_for, fills_of
-from gateway.routes.crm.flags import field_studio_allowed, module_find_allowed
-from pydantic import BaseModel
+from gateway.routes.crm.flags import (
+    core_filter_words_allowed,
+    field_studio_allowed,
+    module_find_allowed,
+)
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 #: The API slug of each entity → the value that ``crm_field_defs.entity`` holds.
@@ -155,6 +165,14 @@ class FieldLayout(BaseModel):
     #: (``fill_rank.empty_columns``). ``None`` outside ``CRM_FILL_RANK_ORGS``,
     #: and ``[]`` while the numbers are stale.
     empty_columns: list[str] | None = None
+    #: CRM-UI-1 (task 3705): ``true`` when the core list of the caller's
+    #: organization takes the filter words ``custom.<key><word>``
+    #: (``flags.core_filter_words_allowed``, ``CRM_CORE_FILTER_WORDS_ORGS``).
+    #: The filter panel reads it, because it cannot read the setting. Each
+    #: other org leaves it OUT, so its body is as before.
+    words_on: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 def _source(value: str | None) -> Literal["zoho", "native"]:
@@ -216,10 +234,15 @@ def checked_slug(entity: str) -> str:
 
 
 async def studio_flags(db: Any, user: UserContext) -> dict[str, bool]:
-    """``studio`` and ``studio_admin`` of :class:`FieldLayout` for *user*.
+    """``studio``, ``studio_admin`` and ``words_on`` of :class:`FieldLayout`
+    for *user*. Both layout answers call it: ``GET /crm/fields/{entity}?layout=1``
+    and ``PUT /crm/field-layout/{entity}``.
 
-    The organization comes from the session (R5). The flag has one reader,
-    ``flags.field_studio_allowed``.
+    The organization comes from the session (R5). Each flag has one reader:
+    ``flags.field_studio_allowed`` and ``flags.core_filter_words_allowed``.
+    ``words_on`` is in the answer only when it is true, so the body of an org
+    off ``CRM_CORE_FILTER_WORDS_ORGS`` is as before (CRM-UI-1). The caller
+    has passed ``checked_slug``, so the entity is one of the four core lists.
     """
     org = user.organization_id
     studio = field_studio_allowed(org)
@@ -227,7 +250,10 @@ async def studio_flags(db: Any, user: UserContext) -> dict[str, bool]:
     if studio and user.has_permission(ADMIN_PERMISSION):
         row = await read_settings(db, str(org))
         admin = getattr(row, "mode", None) == "native"
-    return {"studio": studio, "studio_admin": admin}
+    out = {"studio": studio, "studio_admin": admin}
+    if core_filter_words_allowed(org):
+        out["words_on"] = True
+    return out
 
 
 async def read_layout(db: Any, slug: str) -> FieldLayout:

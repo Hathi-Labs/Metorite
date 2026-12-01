@@ -58,7 +58,10 @@ export type ListQuery = {
   /** The board only: read ONE lane from `lane_offset` ("Show more"). */
   lane_status_id?: string;
   lane_offset?: number;
-  /** CRM-Q8: `custom.<key>.in` = the chosen options, joined by commas. */
+  /**
+   * CRM-Q8: `custom.<key>.in` = the chosen options, joined by commas.
+   * CRM-UI-1: `custom.<key><word>` = the value of one filter word.
+   */
   [custom: `custom.${string}`]: string | undefined;
 };
 
@@ -96,6 +99,13 @@ export function extraQuery(entity: EntitySlug, view: CrmView): ListQuery {
   }
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length > 0) query[`custom.${key}.in`] = items.join(",");
+  }
+  // CRM-UI-1: each filter word, as `custom.<key><word>`. The page checks the
+  // words against the layout first (`pruneFilters`), so a view off
+  // `words_on` holds none here. This is the ONE place a word reaches a
+  // request, so only the list, both boards and the export send one.
+  for (const [name, value] of Object.entries(view.words ?? {})) {
+    if (value) query[`custom.${name}`] = value;
   }
   return query;
 }

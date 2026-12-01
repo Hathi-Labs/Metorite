@@ -433,10 +433,12 @@ describe("the page wiring of the filter checks", () => {
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8");
 
   it("shows no removal note while the definitions load", () => {
-    expect(page).toContain("removed={waitingForDefs ? [] : pruned.removed}");
+    // CRM-UI-1 adds the skipped words of a saved view after the pruned names.
+    expect(page).toMatch(/removed=\{\s*waitingForDefs\s*\?\s*\[\]\s*:\s*\[\s*\.\.\.pruned\.removed,/);
   });
 
   it("fetches nothing while the custom filters cannot be checked", () => {
-    expect(page).toContain("if (waitingForDefs || unchecked) return;");
+    // CRM-UI-1: a view with a filter word also waits for the layout.
+    expect(page).toContain("if (waitingForDefs || waitingForLayout || unchecked) return;");
   });
 });

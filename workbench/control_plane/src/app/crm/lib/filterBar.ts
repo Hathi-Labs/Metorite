@@ -5,9 +5,10 @@
 
 import { ANY, setCustom, setRange, toggleCustom } from "@/lib/filterModel";
 
-import { isDateValue, toWire } from "./fieldLayout";
+import { isDateValue, toWire, type FieldLayout } from "./fieldLayout";
 import type { FieldDef } from "./fields";
 import { fieldOptions, pickable } from "./fields";
+import { MAX_WORD_VALUE, pruneWords } from "./filterWords";
 import type { EntitySlug } from "./types";
 import { RANGE_KEYS, type CrmView, type RangeKey } from "./urlState";
 
@@ -191,16 +192,17 @@ export function picklistDefs(defs: FieldDef[] | null | undefined): FieldDef[] {
 
 // ── The custom filters of the field studio (WS-53 CRM-C4b) ──────────────────
 //
-// Spec section 20.7, CRM-C4b Scope item 5, with the audit fix B: each filter
-// sends `custom.<key>.in` with one value, through `extraQuery`. The gateway
-// matches it the same way as `custom.<key>=` (`core.py`, the custom filter):
-// the text of the stored value, or an item of a stored array. So each filter
-// is equality only. A range needs a new gateway operator, and it is a
-// follow-up. Since CRM-UI-1a a picklist filter can hold several options
-// (`toggleCustom`), and the gateway matches any one of them.
+// Spec section 20.7, CRM-C4b Scope item 5, with the audit fix B: a pick
+// sends `custom.<key>.in` through `extraQuery`. The gateway matches it the
+// same way as `custom.<key>=` (`core.py`, the custom filter): the text of the
+// stored value, or an item of a stored array. Since CRM-UI-1a a picklist
+// filter can hold several options (`toggleCustom`), and the gateway matches
+// any one of them. Since CRM-UI-1, an org whose layout says `words_on` also
+// gets the filter words of CRM-UI-1g on a custom field: contains, starts
+// with, is not, is empty, at least, at most and between (`filterWords.ts`).
 
 /** How the bar draws the filter of one custom field. */
-export type CustomFilterKind = "options" | "boolean" | "number" | "date";
+export type CustomFilterKind = "options" | "boolean" | "number" | "date" | "text" | "datetime";
 
 /** The types that the studio adds to the bar, and the control of each. */
 const STUDIO_FILTERS: Readonly<Record<string, CustomFilterKind>> = {
@@ -211,21 +213,43 @@ const STUDIO_FILTERS: Readonly<Record<string, CustomFilterKind>> = {
   date: "date",
 };
 
+/**
+ * The types that the studio adds to the bar only with the filter words on
+ * (CRM-UI-1). The studio panel of before offers no text, percent or
+ * datetime filter, because equality could not filter them well.
+ */
+const WORD_FILTERS: Readonly<Record<string, CustomFilterKind>> = {
+  text: "text",
+  textarea: "text",
+  email: "text",
+  phone: "text",
+  url: "text",
+  percent: "number",
+  datetime: "datetime",
+};
+
 export type CustomFilter = { def: FieldDef; kind: CustomFilterKind };
 
 /**
  * The custom filters of the bar. Without the studio: the picklists, as
  * before. With it: also a checkbox, a number, a decimal, a currency and a
- * date. Each one reads `pickable`, so a retired field and a system row are
- * never offered (done-when 6).
+ * date. With the studio and `words` (CRM-UI-1): also a text, a percent and a
+ * datetime. Each one reads `pickable`, so a retired field and a system row
+ * are never offered (done-when 6).
  */
-export function customFilters(defs: FieldDef[] | null | undefined, studio: boolean): CustomFilter[] {
+export function customFilters(
+  defs: FieldDef[] | null | undefined,
+  studio: boolean,
+  words = false,
+): CustomFilter[] {
   const out: CustomFilter[] = [];
   for (const def of pickable(defs)) {
     if (def.type === "select" || def.type === "multiselect") {
       if (optionsOf(def).length > 0) out.push({ def, kind: "options" });
     } else if (studio && Object.hasOwn(STUDIO_FILTERS, def.type)) {
       out.push({ def, kind: STUDIO_FILTERS[def.type] });
+    } else if (studio && words && Object.hasOwn(WORD_FILTERS, def.type)) {
+      out.push({ def, kind: WORD_FILTERS[def.type] });
     }
   }
   return out;
@@ -275,7 +299,8 @@ export function activeCount(view: CrmView): number {
     (view.owner ? 1 : 0) +
     (view.source ? 1 : 0) +
     RANGE_KEYS.filter((k) => view.ranges[k]).length +
-    Object.values(view.custom).filter((items) => items.length > 0).length
+    Object.values(view.custom).filter((items) => items.length > 0).length +
+    Object.values(view.words ?? {}).filter(Boolean).length
   );
 }
 
@@ -294,6 +319,13 @@ export type Pruned = {
 /**
  * Drop each filter the gateway would refuse (CRM-Q8 review).
  *
+ * CRM-UI-1: `layout` checks the filter words. A view with no word reads no
+ * layout, so its result is the result of before. With words, a `null`
+ * layout (still loading, or the read failed) keeps them and sets
+ * `unchecked`, so the list is not read wider without a word. A layout with
+ * no `words_on` drops each word and names it. With `words_on`, each word
+ * that the field cannot take goes and is named (`pruneWords`).
+ *
  * A saved view or a `cf.X` link can name a custom field that no longer exists,
  * for example after a mode reset deleted the Zoho definitions. The gateway
  * answers 422 for an unknown key, and the whole list would fail. So a key that
@@ -308,9 +340,12 @@ export function pruneFilters(
   view: CrmView,
   defs: FieldDef[] | null,
   mirror: boolean,
+  layout: FieldLayout | null = null,
 ): Pruned {
   const removed: string[] = [];
-  const unchecked = defs === null && Object.keys(view.custom).length > 0;
+  const hasWords = Object.keys(view.words ?? {}).length > 0;
+  const unchecked =
+    (defs === null && Object.keys(view.custom).length > 0) || (hasWords && layout === null);
   const known = new Set((defs ?? []).map((d) => d.key));
   const labels = new Map((defs ?? []).map((d) => [d.key, d.label]));
   let custom = view.custom;
@@ -329,6 +364,32 @@ export function pruneFilters(
       if (!removed.includes("Created")) removed.push("Created");
     }
   }
+  let next: CrmView = view;
+  if (hasWords && layout !== null) {
+    const checked = pruneWords(view.words ?? {}, layout, numberFilterValue);
+    if (checked.removed.length > 0) {
+      const { words: _words, ...rest } = view;
+      void _words;
+      next = checked.words ? { ...rest, words: checked.words } : rest;
+      removed.push(...checked.removed);
+    }
+  }
   if (removed.length === 0) return { view, removed, unchecked };
-  return { view: { ...view, custom, ranges }, removed, unchecked };
+  return { view: { ...next, custom, ranges }, removed, unchecked };
+}
+
+/** What the member types into a word editor (CRM-UI-1). */
+export type WordInputKind = "text" | "number" | "date";
+
+/**
+ * The value of one word for the text that the member typed. `""` clears the
+ * word, and `null` means the text does not fit. A text is trimmed and at most
+ * `MAX_WORD_VALUE` characters. A number goes through `numberFilterValue`,
+ * and a day is `YYYY-MM-DD`.
+ */
+export function wordInputValue(def: FieldDef, kind: WordInputKind, text: string): string | null {
+  if (kind === "number") return numberFilterValue(def, text);
+  if (kind === "date") return dateFilterValue(text);
+  const value = text.trim();
+  return value.length > MAX_WORD_VALUE ? null : value;
 }

@@ -114,6 +114,17 @@ export type RangeKey = (typeof RANGE_KEYS)[number];
 /** URL prefix of a custom picklist filter: `cf.Region=North,East`. */
 export const CUSTOM_PARAM = "cf.";
 
+/**
+ * URL prefix of a filter word (CRM-UI-1): `cw.region.has=nor`. The value is
+ * one text, so a comma stays in it. Only a core list reads it.
+ */
+export const WORD_PARAM = "cw.";
+
+/** The most words a URL gives a view. `MAX_CUSTOM_WORDS` in `filterWords.ts`. */
+const URL_WORDS_MAX = 20;
+/** The longest value of a word. `MAX_WORD_VALUE` in `filterWords.ts`. */
+const URL_WORD_VALUE_MAX = 200;
+
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export type CrmView = {
@@ -157,6 +168,13 @@ export type CrmView = {
   ranges: Partial<Record<RangeKey, string>>;
   /** Custom picklist filters (CRM-Q8): field key to the chosen options. */
   custom: Record<string, string[]>;
+  /**
+   * The filter words of a core list (CRM-UI-1): `<key><word>` to one value,
+   * as `region.has` to `nor`. Absent when the view holds none, so a view
+   * with no word has the shape of a view from before the words.
+   * `lib/filterWords.ts` holds the rules.
+   */
+  words?: Record<string, string>;
   /** The saved view in effect (`?view=`), or null. */
   viewId: string | null;
   /**
@@ -260,6 +278,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     source: params.get("source") || null,
     ranges: parseRanges(params),
     custom: parseCustom(params),
+    ...parseWords(tab, params),
     viewId: params.get("view") || null,
     module: tab === "module" ? moduleName : null,
     moduleRecord: record ? null : moduleRecord,
@@ -303,6 +322,27 @@ function parseCustom(params: URLSearchParams): Record<string, string[]> {
     if (items.length > 0) out[name.slice(CUSTOM_PARAM.length)] = items;
   });
   return out;
+}
+
+/**
+ * `cw.<key><word>=<value>` → `words` (CRM-UI-1). Only a core list has words,
+ * so another tab reads none. A blank value or one longer than the gateway
+ * takes is left out, and the first 20 count. `pruneFilters` checks the rest
+ * against the layout before the fetch.
+ */
+function parseWords(
+  tab: CrmView["tab"],
+  params: URLSearchParams,
+): { words?: Record<string, string> } {
+  if (!isEntity(tab)) return {};
+  const out: Record<string, string> = {};
+  params.forEach((value, name) => {
+    if (!name.startsWith(WORD_PARAM) || name === WORD_PARAM) return;
+    if (Object.keys(out).length >= URL_WORDS_MAX) return;
+    if (!value.trim() || value.length > URL_WORD_VALUE_MAX) return;
+    out[name.slice(WORD_PARAM.length)] = value;
+  });
+  return Object.keys(out).length > 0 ? { words: out } : {};
 }
 
 /** A tab with no board is a list, whatever the URL says. */
@@ -385,6 +425,11 @@ export function serializeView(view: CrmView): string {
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length > 0) params.set(`${CUSTOM_PARAM}${key}`, items.join(","));
   }
+  if (isEntity(view.tab)) {
+    for (const [name, value] of Object.entries(view.words ?? {})) {
+      if (value) params.set(`${WORD_PARAM}${name}`, value);
+    }
+  }
   if (view.viewId) params.set("view", view.viewId);
   if (view.record) {
     params.set(view.record.param, view.record.id);
@@ -450,8 +495,11 @@ export function selectRecordTab(view: CrmView, recordTab: RecordTab): CrmView {
  */
 export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
   if (tab === view.tab) return view;
+  // The words name fields of one entity, so none travels (CRM-UI-1).
+  const { words: _words, ...rest } = view;
+  void _words;
   return {
-    ...view,
+    ...rest,
     tab,
     layout: defaultLayout(tab),
     record: null,

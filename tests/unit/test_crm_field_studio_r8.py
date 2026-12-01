@@ -1215,6 +1215,40 @@ async def test_the_layout_names_the_studio_flag_for_the_caller(studio, monkeypat
     assert isinstance(plain.json(), list)
 
 
+async def test_both_layout_answers_say_words_on_for_the_flag_only(studio, monkeypatch) -> None:
+    """CRM-UI-1 (task 3705): ``words_on`` is in both layout answers for an
+    org on ``CRM_CORE_FILTER_WORDS_ORGS``. Off the flag the key is absent,
+    and each body is the body of the same read with the flag on, less the
+    key, to the byte."""
+    from acb_common import get_settings
+
+    p = studio
+    await _field(p.org_a, "deals", {"label": "Region", "type": "select",
+                                    "options": [{"label": "North"}]})
+
+    async def bodies() -> tuple[bytes, bytes]:
+        got = await _as_admin(p.org_a, "GET", "/crm/fields/deals?layout=1")
+        assert got.status_code == 200, got.text
+        order = {"sections": [s["id"] for s in got.json()["sections"]],
+                 "fields": [{"key": f["key"], "section_id": f["section_id"]}
+                            for f in got.json()["fields"] if not f["retired"]]}
+        put = await _as_admin(p.org_a, "PUT", "/crm/field-layout/deals", order)
+        assert put.status_code == 200, put.text
+        return got.content, put.content
+
+    monkeypatch.setattr(get_settings(), "crm_core_filter_words_orgs", p.org_a, raising=False)
+    on = await bodies()
+    monkeypatch.setattr(get_settings(), "crm_core_filter_words_orgs", p.org_b, raising=False)
+    off = await bodies()
+    for body_on, body_off in zip(on, off, strict=True):
+        assert json.loads(body_on)["words_on"] is True
+        assert b"words_on" not in body_off
+        assert body_on.replace(b',"words_on":true', b"") == body_off
+    # The plain read keeps its list shape, with no key.
+    plain = await _as_admin(p.org_a, "GET", "/crm/fields/deals")
+    assert isinstance(plain.json(), list) and b"words_on" not in plain.content
+
+
 # ── Gap B: the live name of a lookup ────────────────────────────────────────
 
 

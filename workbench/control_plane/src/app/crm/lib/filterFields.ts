@@ -6,6 +6,8 @@
 // fields that help come first. Pure: `components/FilterBar.tsx` draws it.
 // Fence: `components/crmU8.test.ts`.
 
+import { setWord } from "@/lib/filterModel";
+
 import {
   ANY,
   SOURCE_OPTIONS,
@@ -18,6 +20,7 @@ import {
   type DateFilter,
 } from "./filterBar";
 import { fillLabel, fillOf, type FieldDef } from "./fields";
+import { parseWordName, wordLabel, wordsOfView } from "./filterWords";
 import type { EntitySlug } from "./types";
 import type { CrmView, RangeKey } from "./urlState";
 
@@ -63,6 +66,8 @@ const GROUP_OF_KIND: Record<CustomFilterKind, FilterGroup> = {
   number: "Numbers",
   date: "Dates",
   boolean: "Other",
+  text: "Other",
+  datetime: "Dates",
 };
 
 /**
@@ -154,8 +159,12 @@ export function rangeText(
   return "";
 }
 
-/** One chip of row 2: a filter in force that the member can reopen or remove. */
-export type FilterChip = { id: string; label: string };
+/**
+ * One chip of row 2: a filter in force that the member can reopen or remove.
+ * `open` is the field whose editor the chip opens, when it is not `id`: a
+ * word chip `word:<name>` opens `custom:<key>` (CRM-UI-1).
+ */
+export type FilterChip = { id: string; label: string; open?: string };
 
 /**
  * The chips for the filters in force, in panel order: the date ranges, the
@@ -193,7 +202,36 @@ export function activeFilterChips(
     });
     chips.push({ id: `custom:${key}`, label: `${field?.label ?? key}: ${names.join(", ")}` });
   }
+  // CRM-UI-1: one chip for each word, so a cross removes that word only.
+  for (const [name, value] of wordsOfView(view)) {
+    const parsed = parseWordName(name);
+    if (!parsed) continue;
+    const field = fields.find((f) => f.id === `custom:${parsed.key}`);
+    const said = wordLabel(parsed.word, field?.def?.type ?? null, value);
+    chips.push({
+      id: `word:${name}`,
+      label: `${field?.label ?? parsed.key}: ${said}${wordValueText(parsed.word, value, field, thisYear)}`,
+      open: `custom:${parsed.key}`,
+    });
+  }
   return chips;
+}
+
+/** The value of a word chip, after its words: " nor", " 1 Oct", or "" for empty. */
+function wordValueText(
+  word: string,
+  value: string,
+  field: FilterField | undefined,
+  thisYear: number,
+): string {
+  if (word === ".empty") return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return ` ${dayText(value, Number(value.slice(0, 4)) !== thisYear)}`;
+  }
+  if (field?.kind === "options" && field.def) {
+    return ` ${optionsOf(field.def).find((o) => o.value === value)?.label ?? value}`;
+  }
+  return ` ${value}`;
 }
 
 /** The view without the filter that a chip names. */
@@ -208,6 +246,7 @@ export function removeFilter(view: CrmView, chipId: string): CrmView {
   if (chipId === "source") return { ...view, source: null };
   if (chipId === "converted") return { ...view, includeConverted: false };
   if (chipId.startsWith("custom:")) return setCustom(view, chipId.slice("custom:".length), ANY);
+  if (chipId.startsWith("word:")) return setWord(view, chipId.slice("word:".length), ANY);
   return view;
 }
 

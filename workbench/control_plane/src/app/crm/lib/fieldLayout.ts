@@ -39,6 +39,12 @@ export type FieldLayout = {
    * list hides each one (CRM-Q17a-2 item 1).
    */
   empty_columns?: string[] | null;
+  /**
+   * CRM-UI-1: `true` when the core list takes the filter words
+   * (`CRM_CORE_FILTER_WORDS_ORGS`). The gateway leaves the key out for each
+   * other org, and then the panel draws the controls of before.
+   */
+  words_on?: boolean;
 };
 
 /**
@@ -64,6 +70,8 @@ export function asFieldLayout(raw: unknown): FieldLayout {
     empty_columns: Array.isArray(body.empty_columns)
       ? body.empty_columns.filter((k): k is string => typeof k === "string")
       : null,
+    // CRM-UI-1: only a `true` counts. With no key, the layout has none.
+    ...(body.words_on === true ? { words_on: true } : {}),
   };
 }
 

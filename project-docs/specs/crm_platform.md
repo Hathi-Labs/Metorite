@@ -2,6 +2,9 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-01, CRM-UI-1 (task 3705), not merged:** the panel of filters offers contains, starts with, is not, is empty, at least, at most and between on a custom field of a core list. The layout says `words_on` for an org on `CRM_CORE_FILTER_WORDS_ORGS`, and only then does the panel change. With the flag off, each request is the request of before. No migration (§21.3).
+> **Built 2026-12-01, CRM-UI-1g (task 4622, #3236):** the core list, both boards, the export and the aggregate take the filter words on `custom.<key>`, dark behind `CRM_CORE_FILTER_WORDS_ORGS` (§21.3).
+> **Built 2026-12-01, CRM-UI-1a (task 4600, #3212):** a picklist filter takes several values, and a date filter has four presets (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
@@ -13184,7 +13187,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-X9** Keyboard | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
 | **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a module list goes through the one filter builder (CRM-Q34-4, §18.17). It does not change a core list | The task names it |
 | **CRM-UI-1g** Core operators on custom fields | 4622 | HIGH | The core list, board, export and aggregate take `.has`, `.starts`, `.not`, `.empty`, `.from` and `.to` on `custom.<key>`, behind `CRM_CORE_FILTER_WORDS_ORGS`, with a real database test. The fixed columns are task 4639 | `test_crm_filter_ops_r8.py` |
-| **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
+| **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range. Custom fields only, behind `words_on` of the layout (`CRM_CORE_FILTER_WORDS_ORGS`). The fixed columns are task 4639. Number compare is at least, at most or between, inclusive. The acceptance list is in §21.3a | `crmUI1.test.ts`, `crmUI1Pin.test.ts`, `test_crm_layout_words_on.py`, `test_crm_filter_words_parity.py` |
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
 | **CRM-UI-5** Timeline and related filters | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4) | `crmUI5.test.ts` |
@@ -13195,12 +13198,69 @@ review. A fence file below is new unless the row says so.
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
 
-**The gateway limit of step 2.** A core list takes only equals, "one of" and the
-date ranges today. Each other operator needs gateway work. Build UI-1g (task
-4622) before UI-1 on a core list. Task 3711 covers `custom.<key>` of a module
-list only. A module list takes the operator words on `field.<key>` only, behind
-`CRM_MODULE_FIND_ORGS`. The CRM screen sends `custom.<key>`, which takes no
-word.
+**The gateway limit of step 2.** UI-1g (task 4622, #3236) is built. For an org
+on `CRM_CORE_FILTER_WORDS_ORGS`, a core list takes `.has`, `.starts`, `.not`,
+`.empty`, `.from` and `.to` on `custom.<key>`. Each other org takes equals,
+"one of" and the date ranges, as before. The fixed columns take no word until
+task 4639. Task 3711 covers `custom.<key>` of a module list only. A module
+list takes the operator words on `field.<key>` only, behind
+`CRM_MODULE_FIND_ORGS`. The CRM screen sends no word to a module list.
+
+### 21.3a The acceptance of CRM-UI-1
+
+The spec audit of task 3705 cleared this list. The fences are
+`crmUI1.test.ts`, `crmUI1Pin.test.ts`, `test_crm_layout_words_on.py`,
+`test_crm_filter_words_parity.py` and a test in `test_crm_field_studio_r8.py`.
+
+1. **The layout signal.** `GET /crm/fields/{entity}?layout=1` and
+   `PUT /crm/field-layout/{entity}` carry `words_on: true` only when
+   `core_filter_words_allowed` is true for the org of the session. With the
+   flag off, the key is absent, and both bodies are the bodies of before, to
+   the byte. A body with no `?layout` and the body of a module do not change.
+2. **The flag off.** With `words_on` absent, the panel draws the controls of
+   before. Each request is the request of before for the same view: the list,
+   the deal board, the lead lanes, the export and the save of a view.
+3. **The editors by type.** With `words_on`, a custom field only. With the
+   studio off, the panel offers picklists only.
+   - A picklist: contains (`.has`), starts with (`.starts`), is not (`.not`,
+     one value), is empty and is not empty (`.empty`). "One of" stays the
+     `.in` of UI-1a.
+   - A text, a text area, an email, a phone and a URL, with the studio on:
+     the same four words.
+   - A number, a decimal, a currency and a percent: at least (`.from`), at
+     most (`.to`), between (both ends count), is not, and empty.
+   - A date and a date and time: from, to, between with the presets, is not,
+     and empty. A day counts in the CRM's time zone.
+   - A checkbox: is empty and is not empty, beside Yes and No.
+   - A lookup and a fixed column: no word.
+   - The text, percent and date and time kinds show only with `words_on`.
+4. **No refused word.** The panel never sends `.gt`, `.lt`, a word on a
+   fixed column or a lookup, or `.not` with two values. The word layer never
+   sends `.in`. `.empty` sends `true` or `false` only. A number goes through
+   `numberFilterValue`, and a date is `YYYY-MM-DD`. A value is never blank
+   and has at most 200 characters. A view holds at most 20 words. The R7
+   fence fails when the TypeScript table differs from `field_sql.core_words`
+   for a type.
+5. **Reach.** A word goes out only as `custom.<key><word>`, through
+   `extraQuery`. So the core list, both boards and the export carry it. A
+   module list, a related list, the aggregate, the report clients and the save
+   of a module view carry no word and no `custom_words`.
+6. **The round trip.** A save writes `filters.custom_words` as
+   `{"<key><word>": value}`. To open the view gives the same editors, chips
+   and request again. A reload keeps the words in the address (`cw.`). To
+   remove one chip removes that word only.
+7. **A view with words, read with the flag off.** The view opens, and the
+   list request carries no word. The panel names each word of
+   `skipped_filters`. The same applies to a word that the read skipped
+   because an admin retired a field or changed its type. An address with words,
+   while `words_on` is absent, loses them before the fetch, and the panel
+   names them (`pruneFilters`).
+8. **The layout loads or fails.** The panel sends no word, and the list is not
+   read wider (the `unchecked` rule).
+9. `field_sql.py`, `core.py` and `views.py` do not change.
+   `test_crm_filter_ops_r8.py` stays green on a real database.
+10. Captures of the panel with `words_on` on and off: light, compact, a
+    changed accent, dark, and a 390 px window.
 
 **What this table changes in section 19.2.**
 

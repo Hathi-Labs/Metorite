@@ -106,6 +106,7 @@ import { chatScope } from "@/lib/sessions";
 import { chipsFor } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
 import { pruneFilters } from "./lib/filterBar";
+import { skippedWordNames } from "./lib/filterWords";
 import {
   clearFilters,
   isFiltered,
@@ -249,9 +250,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // A filter the gateway would refuse is dropped before the fetch (CRM-Q8):
   // a saved view can name a custom field that is gone, and one 422 would
   // empty the whole list.
+  // CRM-UI-1: the layout says whether the list takes the filter words
+  // (`words_on`). A view with a word waits for it. A failed read keeps the
+  // words and reads nothing (`unchecked`), so the list is never read wider.
+  const fieldLayout = useFieldLayout(filterEntity);
+  const hasWords = Object.keys(view.words ?? {}).length > 0;
+  const waitingForLayout = hasWords && fieldLayout.loading;
+  const wordLayout = fieldLayout.loading ? null : fieldLayout.layout;
   const pruned = useMemo(
-    () => pruneFilters(view, filterDefs, ctx.mode === "mirror"),
-    [view, filterDefs, ctx.mode],
+    () => pruneFilters(view, filterDefs, ctx.mode === "mirror", wordLayout),
+    [view, filterDefs, ctx.mode, wordLayout],
   );
   // The member, for the choices this browser keeps (`lib/emptyStages.ts`,
   // `lib/nextActivity.ts`). Each is kept per member and organization.
@@ -272,11 +280,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const hasCustom = Object.keys(view.custom).length > 0;
   const waitingForDefs = defsLoading && hasCustom;
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
-  const unchecked = !defsLoading && pruned.unchecked;
+  const unchecked = !defsLoading && !waitingForLayout && pruned.unchecked;
   const boardOn = isBoardView(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
   const customKey = JSON.stringify(loadView.custom);
+  const wordsKey = JSON.stringify(loadView.words ?? {});
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
   const allViews = useAllSavedViews();
@@ -393,7 +402,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (landingPending) return;
     // Deals waits for the pipeline list, so the board loads once and not twice.
     if (view.tab === "deals" && pipelinesLoading) return;
-    if (waitingForDefs || unchecked) return;
+    if (waitingForDefs || waitingForLayout || unchecked) return;
     if (boardOn) {
       if (view.tab === "leads") store.loadLeadBoard(loadView);
       else store.loadBoard(loadView);
@@ -422,7 +431,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.source,
     rangesKey,
     customKey,
+    wordsKey,
     waitingForDefs,
+    waitingForLayout,
     unchecked,
     cardSort,
     landingPending,
@@ -437,7 +448,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const listEntity: EntitySlug | null = isEntity(view.tab) && !boardOn ? view.tab : null;
   const listFieldDefs = filterDefs;
   // How many fields the Columns dialog would offer. The button hides at 0.
-  const { layout: columnLayout } = useFieldLayout(filterEntity);
+  const columnLayout = fieldLayout.layout;
   const columnChoices = pickable(
     columnLayout?.studio === true ? columnLayout.fields : listFieldDefs,
   ).length;
@@ -513,9 +524,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     filterEntity ?? (view.tab === "module" && view.module ? moduleScope(view.module) : null);
   // A pick of the default view changes this browser's key, so the page draws again.
   const [, setColumnsTick] = useState(0);
+  // CRM-UI-1: a save keeps only the words that the list applies. A view
+  // with no word is the view on screen, as before.
+  const saveView = useMemo(
+    () => (hasWords ? { ...view, words: pruned.view.words } : view),
+    [hasWords, view, pruned.view.words],
+  );
   const viewActions = useViewActions({
     scope: viewScope,
-    view,
+    view: saveView,
     pipelineId,
     defaultColumns: viewScope ? readColumns(viewScope) : null,
     go,
@@ -1019,7 +1036,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 stages={boardOn ? [] : chips}
                 fieldDefs={barDefs}
                 mirror={ctx.mode === "mirror"}
-                removed={waitingForDefs ? [] : pruned.removed}
+                removed={
+                  waitingForDefs
+                    ? []
+                    : [
+                        ...pruned.removed,
+                        // CRM-UI-1: the words that the view read left out.
+                        ...skippedWordNames(viewActions.active?.skipped_filters, filterDefs),
+                      ]
+                }
                 unchecked={unchecked}
                 count={boardOn || store.loading ? null : store.total}
               />

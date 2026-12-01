@@ -109,6 +109,36 @@ export function toggleCustom<V extends { custom: Record<string, string[]> }>(
   return { ...view, custom };
 }
 
+/**
+ * Set or clear one filter word of a view (CRM-UI-1, task 3705). A word is one
+ * entry of `words`: a name such as `region.has` and one text value. An empty
+ * value removes the entry. The last removal drops `words`, so a view with no
+ * word has the shape of a view from before the words. The app decides which
+ * names are words. This setter only keeps the map.
+ */
+export function setWord<V extends { words?: Record<string, string> }>(
+  view: V,
+  name: string,
+  value: string,
+): V {
+  const words = { ...(view.words ?? {}) };
+  if (value) words[name] = value;
+  else delete words[name];
+  const next = { ...view };
+  if (Object.keys(words).length > 0) next.words = words;
+  else delete next.words;
+  return next;
+}
+
+/** The view with no word that `drop` names. The other words stay. */
+export function dropWords<V extends { words?: Record<string, string> }>(
+  view: V,
+  drop: (name: string) => boolean,
+): V {
+  const names = Object.keys(view.words ?? {}).filter(drop);
+  return names.reduce((next, name) => setWord(next, name, ""), view);
+}
+
 /** Set or clear one end of a date range. An empty or invalid value clears it. */
 export function setRange<K extends string, V extends { ranges: Partial<Record<K, string>> }>(
   view: V,
