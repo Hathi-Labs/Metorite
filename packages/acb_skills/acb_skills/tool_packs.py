@@ -1032,7 +1032,7 @@ No Studio agent exists to hand a task to.
   of a path to append to a list.
 - Before you draft or patch, call studio_describe for the manifest, fields and
   blocks. Use only the field types and block tokens that it gives. To add
-  pages or a left rail, call it with part "frame" first.
+  pages, page headers, folding sections or a left rail, call it with part "frame" first.
 - Each result has ok, errors and diff. A manifest comes back only when it is
   valid. When ok is false, read each error, fix one thing and call again. Your
   last valid manifest is unchanged.
