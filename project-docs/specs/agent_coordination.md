@@ -1487,6 +1487,80 @@ MCAP-3 builds on the frozen read contract, and MCAP-4 later fills `room_for` and
 
 **What waits.** The runner of SW-78 will send the same report later. The reporter of MCAP-1 then goes away, and the record does not change.
 
+#### 3.12.20 A machine that ran out of Claude capacity (LIMIT-1, task 4680, 2026-12-01)
+
+**Status: PLANNED, 2026-12-01, verified against the code of `713db39ac`.** MCAP-1 (PR 3192, task 4489) is not merged at this date. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
+
+**The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
+
+> "when we hit session limits, on any of the agents or any of the boxes online, is it possible to have Metorite's agent graph show up an error or something like that (which will intimate me and give me clarity about which VPS or which PC has run out of API credits or run out of coding subscription)? So that I can then look into it and fix it."
+
+**The rules.**
+
+1. **One channel (SW-77).** The state travels in the body of `report_box_health`. No new tool, table, route or write path.
+2. **Two kinds.** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
+3. **No secret leaves the machine.** The state holds the kind, the times, the lane names and a masked account such as `a***@example.com`. It holds no raw address, no token and no error text.
+4. **A paused run is derived.** A read computes it from the machine record. The owner brief asks for the stranded reason `usage_limit` or `credits_out`, and the wire field `paused_limit` carries that reason. It is never a row in `pm_agent_run_strands`, which keeps its one writer and its two reasons. So a recovery clears it at the next report.
+5. **The match** is rule 4 of §3.12.19. The organization and the member are the same. `agent_host` equals `host_label` after a trim and a case fold. The `agent_label` equals one of the lanes of the limit after the same trim and fold. A lane sends its lane name as `agent_label`, because its start prompt says so. A run with another label is not marked. Only open runs (`in_progress`, `awaiting`) match.
+6. **A stale state pauses no run.** The match reads a limit only when `limits_at` is at most 30 minutes old. An absent `limits` field means unknown. It changes nothing and it sends no bell.
+7. **Display only.** No gate, holder rule, lease, visibility helper or session key reads the paused state. A viewer who sees a run of a member learns that the member's machine hit a limit.
+8. **One bell, never two.** The sweep of SW-10a skips a run that reads paused, so it sends no `agent_quiet` bell for that run.
+9. **Dark.** `AGENT_LIMIT_ALERTS_ORGS` (default empty) gates the limit state, the paused field, the sweep skip and the notification. `AGENT_BOX_HEALTH_ORGS` still gates the whole route. The flag goes in `flag_registry.py` with the flag fences.
+
+**LIMIT-1a: detect (task 4702, box side).**
+
+- `scripts/home_server/lane_keeper.py` names a new cause `credits`. It reads an API error record whose text says that the credit balance is too low, or that the account reached its API usage limits. The check runs before the `usage` check.
+- A `credits` lane gets no wake for 60 minutes after its last transcript write. An account change still wakes it, as it wakes a `usage` lane.
+- A pure function `limit_of(tail)` reads the last assistant record of a transcript tail. A limit error there gives the kind, the time and the reset time. A later user record does not clear it. A later good assistant record clears it. So a wake alone is never a recovery.
+- Each pass writes `~/lanes/limit-state.json` with an atomic replace. The shape is `{"version": 1, "updated_at", "limits": [{"kind", "since", "resets_at", "account_masked", "lanes"}]}`. An empty `limits` list means no limit.
+- `since` and `account_masked` keep the values of the pass that opened the kind. So an account switch does not rename an open incident.
+- Only the lanes of `keeper-lanes.txt` count. A lane that leaves the list leaves the file.
+- The slice also adds the local patch of this box to the repository (task 4578). The patch holds `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`), the live-process rank and `--disallowedTools EnterWorktree`. Without it, an install from the repository drops the `gcp-` lanes.
+- The slice installs nothing on a machine.
+
+**LIMIT-1b: report (task 4703, a write path and tenancy). Starts on MCAP-1 and merges after it.**
+
+- `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them.
+- The edge schema of `report_box_health` and `BoxHealthIn` take `limits`, with these bounds. Any other key or value gets 422.
+  - At most 2 items, each with a distinct kind.
+  - At most 32 lanes of at most 40 characters. Each lane follows the character rule of `host_label`.
+  - `since` and `resets_at` are times, and `resets_at` can be null.
+  - `account_masked` is one character, then `***@`, then a domain, or null.
+- One expand-only migration (R6) adds three nullable columns to `agent_box_health`: `limits` (JSONB), `limits_at` (timestamptz) and `limits_notified` (JSONB, the kinds that sent a bell). The builder takes the number at build time (R1).
+- A report with `limits` stores it and sets `limits_at`. A report without it keeps all three. While the flag does not hold the org, each write sets the three columns to NULL.
+- The runs wire, the map session node and `GET /agent-machines` carry the state. A run reads `paused_limit` (`usage_limit`, `credits_out` or null). A machine reads `limits`. With the flag off, each field is absent or null. The MCP read `list_agent_machines` returns `limits` too.
+- **The write order.** The write inserts the row with `ON CONFLICT DO NOTHING`, locks it with `SELECT ... FOR UPDATE`, compares, and then updates. So two first reports cannot both send a bell. The write and the bell are one transaction.
+- **One bell for each incident.** An open kind that is not in `limits_notified` is due. The recipients are the active owners and admins of the organization and the member of the box. The actor is `agent:box-health`, so no recipient drops out as the actor. The bell uses `notifications.notify` and the kind `nudge`. The text names the machine and the masked account.
+- **The task of the bell.** The matched open runs go newest first. Each recipient gets the bell on the first of these tasks that the recipient can see. A recipient who can see none gets no bell, and the log holds the count. The kind goes into `limits_notified` only when at least one recipient got it. So a later report sends a bell that found no run.
+- **The recovery.** A kind in `limits_notified` that a new `limits` list lacks sends one "back" bell to the same recipients, and leaves `limits_notified`. Its task comes from the newest run of the old lanes, open or ended in the last 24 hours.
+
+**LIMIT-1c: show (task 4704, UI).**
+
+- The Machines panel row and the machine node of the map show a red badge. It reads "Claude limit reached, resets 09:30" or "API credits out". It names the masked account. With no reset time it reads "Claude limit reached".
+- A paused run card shows "Paused: limit". Each colour comes from `statusAccent.ts`.
+- With no field from the server, the surface shows no badge and no chip.
+
+**Done when.** On a local stack on aroh-dev-1, a test lane with a fixture usage error shows the badge and the "Paused: limit" run within 10 minutes. The owner gets exactly one notification. A recovery clears the badge and the chip, and sends one "back".
+
+**The slices.**
+
+| Slice | Task | Tier | Gate | Rung | Demo | Depends on | Done when | Fence |
+|---|---|---|---|---|---|---|---|---|
+| LIMIT-1a | 4702 | STANDARD | AGENT-SAFE | M4 | LIMIT-D | none | The state file shows both kinds, keeps `since`, clears on a good reply, and never holds a raw address | `tests/unit/test_lane_keeper.py` |
+| LIMIT-1b | 4703 | HIGH | AGENT-SAFE, dark | M4 | LIMIT-D | LIMIT-1a, MCAP-1 | The bounds refuse bad input. The paused field is right for two organizations and two members. One bell for each incident, also on the owner's own box and under two concurrent first reports | `tests/unit/test_agent_limit_alerts_r8.py` (new, R8), `test_agent_box_health_r8.py`, `test_machine_health_report.py`, `test_agent_run_sweep_r8.py` |
+| LIMIT-1c | 4704 | STANDARD UI | AGENT-SAFE, dark | M4 | LIMIT-D | LIMIT-1b wire | The badge and the chip show the words above, and nothing shows with no field | `MachinesPanel.test.ts`, `AgentMapNodes.test.ts`, captures at 1440 light and dark and on a phone |
+| LIMIT-D | with MCAP-5 | LOW | OWNER-GATE | M4 | itself | 1a, 1b, 1c, MCAP-5 | The owner sees the badge on production | The evidence in a task comment |
+
+**Verify commands.**
+
+- **LIMIT-1a.** `uv run pytest tests/unit/test_lane_keeper.py -q`, then `ruff check` and `ruff format --check` on the two files.
+- **LIMIT-1b.** Run `bash scripts/dev_db.sh` first, because the R8 tests skip without a database. Then run `uv run pytest tests/unit/test_agent_limit_alerts_r8.py tests/unit/test_agent_box_health_r8.py tests/unit/test_machine_health_report.py tests/unit/test_agent_run_sweep_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_tenant_coverage.py -q`.
+- **LIMIT-1c.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects`, then the visual review.
+
+**Production (owner acts).** The owner mints a `box:runner` token for each machine, installs the keeper and the reporter timer (MCAP-5, task 4492), and flips `AGENT_BOX_HEALTH_ORGS` and `AGENT_LIMIT_ALERTS_ORGS`.
+
+**Non-goals.** An interactive session of a PC (a follow-up: a Claude Code Stop hook). A Claude Hub alarm (HUB-2, task 4587). A switch of accounts. A message outside Metorite.
+
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
 
 **Source.** The repository `KKKKhazix/agent-autoloop` (third party, MIT, TypeScript, created 2026-11-03). The notes are the comment "Research notes, 2026-11-09 (agent-autoloop)" on epic 321. They come from the English README, the protocol doc, the Claude plugin and the MCP command of that repository.
