@@ -289,6 +289,13 @@ owner gets the link. That view disconnects the number. Another member sees the n
 of the owner and no link. The 409 of a disconnect follows the same rule. Fence:
 `tests/unit/test_integrations_connections_r8.py` and `connections.test.ts`.
 
+**The console hides what a member cannot do** (task 4624, 2026-11-30). A member
+without `integrations:manage` sees no add, save, test, install or remove
+control in API keys and Plugins. A member without `admin:members:read` sees no
+connected state there. The WhatsApp panel stays, because it lists the member's
+own numbers. The gateway checks stay the guard. Fence:
+`components/honestViews.test.tsx`.
+
 ### 3.2 One registry
 
 `integration_connections` holds every org-level and member-level connection
