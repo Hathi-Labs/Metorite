@@ -228,7 +228,9 @@ def _reset_raw(rec: dict, text: str, base: float | None) -> float | None:
         # is Nov 23 of next year, and the 8-day cap then drops it.
         try:
             month = list(calendar.month_abbr).index(m["mon"].title())
-            t = b.replace(month=month, day=int(m["day"]), hour=hour, minute=minute, second=0, microsecond=0)
+            t = b.replace(
+                month=month, day=int(m["day"]), hour=hour, minute=minute, second=0, microsecond=0
+            )
             if t < b:
                 t = t.replace(year=t.year + 1)
         except ValueError:
@@ -248,9 +250,19 @@ def _api_cause(rec: dict) -> Stop:
     text = _text(rec)
     if err == "authentication_failed" or status == 401 or SIGNOUT_RE.search(text):
         return Stop("signout", kind="claude")
-    if err == "rate_limit" or api == "usage_limit_reached" or status == 429 or USAGE_RE.search(text):
+    if (
+        err == "rate_limit"
+        or api == "usage_limit_reached"
+        or status == 429
+        or USAGE_RE.search(text)
+    ):
         return Stop("usage", _reset_at(rec, text))
-    if err == "server_error" or api == "connection_failed" or status >= 500 or NETWORK_RE.search(text):
+    if (
+        err == "server_error"
+        or api == "connection_failed"
+        or status >= 500
+        or NETWORK_RE.search(text)
+    ):
         return Stop("network")
     return Stop("normal")
 
@@ -465,7 +477,11 @@ def plan(
         if age is None:
             continue
         stop = causes.get(name, Stop("normal"))
-        reason = "account change" if force_all else (a["state"] if a.get("state") in ENDED else "stale-working")
+        reason = (
+            "account change"
+            if force_all
+            else (a["state"] if a.get("state") in ENDED else "stale-working")
+        )
         if stop.cause == "signout":
             skips.append((name, "no wake on a sign-out, a person must sign in"))
             continue
@@ -473,7 +489,9 @@ def plan(
             step = int(net.get(name, 0))
             wait = NETWORK_BACKOFF_S[min(step, len(NETWORK_BACKOFF_S) - 1)]
             if age < wait:
-                skips.append((name, f"network backoff {wait // 60} min, transcript {int(age // 60)} min old"))
+                skips.append(
+                    (name, f"network backoff {wait // 60} min, transcript {int(age // 60)} min old")
+                )
                 continue
             # The backoff takes the place of the 10-minute age and the 30-minute cap.
             wakes.append((name, a["sessionId"], reason))
@@ -656,7 +674,16 @@ def in_lane_slice(argv: list[str]) -> list[str]:
     slice_ = os.environ.get("KEEPER_LANE_SLICE", "").strip()
     if not slice_ or not shutil.which("systemd-run"):
         return argv
-    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={slice_}", "--", *argv]
+    return [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        f"--slice={slice_}",
+        "--",
+        *argv,
+    ]
 
 
 def _start(name: str, note: str) -> tuple[int, str]:
@@ -719,7 +746,9 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             if r.returncode:
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
         r = subprocess.run(
-            in_lane_slice(["claude", "--bg", "--resume", sid, "-n", name, f"--remote-control={name}", note]),
+            in_lane_slice(
+                ["claude", "--bg", "--resume", sid, "-n", name, f"--remote-control={name}", note]
+            ),
             capture_output=True,
             text=True,
             timeout=120,
@@ -967,7 +996,14 @@ def run_pass(
             state[name] = now
             wakes.append((name, "", "fresh start"))
     _orch_wake(
-        agents, state, now, wakes, lanes=lanes, skip_lanes=skip_lanes, busy=busy, notes=notes,
+        agents,
+        state,
+        now,
+        wakes,
+        lanes=lanes,
+        skip_lanes=skip_lanes,
+        busy=busy,
+        notes=notes,
         causes=causes,
     )
     if not failed_forced:

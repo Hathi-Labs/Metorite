@@ -407,7 +407,9 @@ def test_an_unlisted_lane_is_not_woken_and_no_list_file_wakes_nothing(keeper, mo
     assert "no lane named" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
 
 
-def test_task_2466_idle_status_with_state_working_wakes_only_when_the_transcript_is_old(keeper, monkeypatch):
+def test_task_2466_idle_status_with_state_working_wakes_only_when_the_transcript_is_old(
+    keeper, monkeypatch
+):
     mod, home = keeper
     _transcript(home, "s-old", 2000)
     _transcript(home, "s-mid", 1200)
@@ -523,7 +525,9 @@ def test_civ_orch_a_failed_wake_tries_again_and_a_lane_with_no_session_starts(ke
     monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
     wakes = mod.run_pass("[]", now=NOW + 99999)
     assert [w[2] for w in wakes] == ["orch-events"]
-    assert calls == [["claude", "--bg", "-n", "lane-orch", "--remote-control=lane-orch", "ORCH NOTE"]]
+    assert calls == [
+        ["claude", "--bg", "-n", "lane-orch", "--remote-control=lane-orch", "ORCH NOTE"]
+    ]
     assert mod.run_pass("[]", now=NOW + 99999 + 60) == []
 
 
@@ -577,13 +581,20 @@ def _ts(t):
 
 
 def _prompt(text="Your turn ended."):
-    return {"type": "user", "message": {"role": "user", "content": text}, "timestamp": _ts(NOW - 3000)}
+    return {
+        "type": "user",
+        "message": {"role": "user", "content": text},
+        "timestamp": _ts(NOW - 3000),
+    }
 
 
 def _tool_use(name="mcp__metorite__my_work"):
     return {
         "type": "assistant",
-        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu1", "name": name, "input": {}}]},
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "tu1", "name": name, "input": {}}],
+        },
     }
 
 
@@ -592,13 +603,18 @@ def _tool_result(text, error=False):
         "type": "user",
         "message": {
             "role": "user",
-            "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": text, "is_error": error}],
+            "content": [
+                {"type": "tool_result", "tool_use_id": "tu1", "content": text, "is_error": error}
+            ],
         },
     }
 
 
 def _said(text="Done for now."):
-    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+    return {
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+    }
 
 
 def _api_error(text, error, at=NOW - 1200, **extra):
@@ -606,7 +622,11 @@ def _api_error(text, error, at=NOW - 1200, **extra):
     return {
         "type": "assistant",
         "timestamp": _ts(at),
-        "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": text}]},
+        "message": {
+            "model": "<synthetic>",
+            "role": "assistant",
+            "content": [{"type": "text", "text": text}],
+        },
         "error": error,
         "isApiErrorMessage": True,
         **extra,
@@ -658,15 +678,22 @@ def test_civ_live_stop_cause_reads_each_cause_from_a_real_tail(keeper):
     assert sc(_tail(_prompt(), USAGE_WEEKLY, *BOOKKEEPING)) == mod.Stop("usage", WEEKLY_RESET)
     # signout: Claude, and the Metorite MCP in a tool result of the last turn.
     assert sc(_tail(_prompt(), SIGNOUT_CLAUDE, *BOOKKEEPING)).cause == "signout"
-    mcp = _tool_result('MCP server "metorite" needs you to sign in again (run /mcp to re-authenticate)', True)
-    assert sc(_tail(_prompt(), _tool_use(), mcp, _said("The board is down."), *END)).cause == "signout"
+    mcp = _tool_result(
+        'MCP server "metorite" needs you to sign in again (run /mcp to re-authenticate)', True
+    )
+    assert (
+        sc(_tail(_prompt(), _tool_use(), mcp, _said("The board is down."), *END)).cause == "signout"
+    )
     # memory: the turn stopped inside a tool call, with no end record and no process.
     mid = _tail(_prompt(), _tool_use("Bash"))
     assert sc(mid, alive=False).cause == "memory"
     assert sc(mid, alive=True).cause == "normal" and sc(mid).cause == "normal"
     # normal: an end record, even with "fetch failed" in tool output and no process.
     git = _tool_result("warning: git fetch failed, so origin/main may be stale")
-    assert sc(_tail(_prompt(), _tool_use("Bash"), git, _said(), *END, *BOOKKEEPING), alive=False).cause == "normal"
+    assert (
+        sc(_tail(_prompt(), _tool_use("Bash"), git, _said(), *END, *BOOKKEEPING), alive=False).cause
+        == "normal"
+    )
     # A sign-in error of an earlier turn does not count, nor does an error before a new prompt.
     old = _tail(_prompt(), _tool_use(), mcp, _said(), *END, _prompt(), _said(), *END)
     assert sc(old).cause == "normal"
@@ -679,14 +706,21 @@ def test_civ_live_the_reset_time_comes_from_the_text_when_no_field_has_it(keeper
     import datetime as dt
 
     at = dt.datetime(2026, 11, 18, 7, 20, tzinfo=dt.UTC).timestamp()
-    five_hour = _api_error("You've hit your 5-hour limit · resets 9:20am (UTC)", "rate_limit", at=at)
+    five_hour = _api_error(
+        "You've hit your 5-hour limit · resets 9:20am (UTC)", "rate_limit", at=at
+    )
     want = dt.datetime(2026, 11, 18, 9, 20, tzinfo=dt.UTC).timestamp()
     assert mod.stop_cause(_tail(five_hour)) == mod.Stop("usage", want)
     late = _api_error("You've hit your 5-hour limit · resets 1am (UTC)", "rate_limit", at=at)
     nxt = dt.datetime(2026, 11, 19, 1, 0, tzinfo=dt.UTC).timestamp()
     assert mod.stop_cause(_tail(late)).reset_at == nxt
-    weekly = _api_error("You've hit your weekly limit · resets Nov 23, 11pm (UTC)", "rate_limit", at=at)
-    assert mod.stop_cause(_tail(weekly)).reset_at == dt.datetime(2026, 11, 23, 23, tzinfo=dt.UTC).timestamp()
+    weekly = _api_error(
+        "You've hit your weekly limit · resets Nov 23, 11pm (UTC)", "rate_limit", at=at
+    )
+    assert (
+        mod.stop_cause(_tail(weekly)).reset_at
+        == dt.datetime(2026, 11, 23, 23, tzinfo=dt.UTC).timestamp()
+    )
     bare = _api_error("Rate limit reached.", "rate_limit", at=at)
     assert mod.stop_cause(_tail(bare)) == mod.Stop("usage", None)
 
@@ -706,10 +740,14 @@ def _log(home):
 
 def _stops(home):
     p = home / "lanes" / "lane-stops.tsv"
-    return [ln.split("\t") for ln in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+    return (
+        [ln.split("\t") for ln in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+    )
 
 
-def test_civ_live_network_backoff_is_2_5_15_30_minutes_and_resets_after_a_good_turn(keeper, monkeypatch):
+def test_civ_live_network_backoff_is_2_5_15_30_minutes_and_resets_after_a_good_turn(
+    keeper, monkeypatch
+):
     mod, home = keeper
     _lanes(home, "lane-n")
     calls: list = []
@@ -816,7 +854,10 @@ def test_civ_live_the_stop_log_opens_once_and_closes_when_the_lane_runs(keeper, 
     mod.run_pass(json.dumps(ended), now=NOW)
     mod.run_pass(json.dumps(ended), now=NOW + 60)  # seen again: no second row
     iso = mod._iso
-    assert _stops(home) == [[iso(NOW), "-", "lane-m", "memory"], [iso(NOW), "-", "lane-n", "network"]]
+    assert _stops(home) == [
+        [iso(NOW), "-", "lane-m", "memory"],
+        [iso(NOW), "-", "lane-n", "network"],
+    ]
     # lane-n runs again: its row closes. lane-m stays open.
     running = [
         _agent("lane-n", "s-n", "working", status="busy"),
@@ -883,11 +924,18 @@ def test_civ_live_a_plain_text_reset_date_in_the_past_is_next_year_and_dropped(k
     import datetime as dt
 
     at = dt.datetime(2026, 11, 25, 10, tzinfo=dt.UTC).timestamp()
-    old = _api_error("You've hit your weekly limit · resets Nov 23, 11pm (UTC)", "rate_limit", at=at)
+    old = _api_error(
+        "You've hit your weekly limit · resets Nov 23, 11pm (UTC)", "rate_limit", at=at
+    )
     # Nov 23 of 2027 is more than 8 days ahead: no reset, so the 60-minute wait serves.
     assert mod.stop_cause(_tail(old)) == mod.Stop("usage", None)
-    near = _api_error("You've hit your weekly limit · resets Nov 27, 11pm (UTC)", "rate_limit", at=at)
-    assert mod.stop_cause(_tail(near)).reset_at == dt.datetime(2026, 11, 27, 23, tzinfo=dt.UTC).timestamp()
+    near = _api_error(
+        "You've hit your weekly limit · resets Nov 27, 11pm (UTC)", "rate_limit", at=at
+    )
+    assert (
+        mod.stop_cause(_tail(near)).reset_at
+        == dt.datetime(2026, 11, 27, 23, tzinfo=dt.UTC).timestamp()
+    )
     far = _api_error("limit", "rate_limit", at=at, quotaLimits={"resetsAt": at + 9 * 86400})
     assert mod.stop_cause(_tail(far)).reset_at is None
 
@@ -930,7 +978,9 @@ def test_civ_live_the_stop_log_drops_closed_rows_older_than_30_days(keeper, tmp_
     assert lanes == ["lane-b", "lane-c", "lane-d"]
 
 
-def test_civ_live_lane_orch_does_not_wake_on_a_signout_and_waits_for_a_usage_reset(keeper, monkeypatch):
+def test_civ_live_lane_orch_does_not_wake_on_a_signout_and_waits_for_a_usage_reset(
+    keeper, monkeypatch
+):
     mod, home = keeper
     _lanes(home, "lane-orch")
     calls: list = []
@@ -973,8 +1023,14 @@ def test_a_lane_start_runs_in_the_lanes_slice_when_the_box_names_one(monkeypatch
     monkeypatch.setenv("KEEPER_LANE_SLICE", "metorite-lanes.slice")
     monkeypatch.setattr(lk.shutil, "which", lambda name: "/usr/bin/systemd-run")
     argv = lk.in_lane_slice(["claude", "--bg", "-n", "lane-a"])
-    assert argv[:6] == ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                        "--slice=metorite-lanes.slice"]
+    assert argv[:6] == [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        "--slice=metorite-lanes.slice",
+    ]
     assert argv[6:] == ["--", "claude", "--bg", "-n", "lane-a"]
     monkeypatch.delenv("KEEPER_LANE_SLICE")
     assert lk.in_lane_slice(["claude", "--bg"]) == ["claude", "--bg"]
