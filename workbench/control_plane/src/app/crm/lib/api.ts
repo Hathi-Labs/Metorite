@@ -10,7 +10,8 @@
 // a refusal, which is the difference between a rule and a bug.
 
 import { invalidate } from "@/lib/dataCache";
-import { countMark, dropCounts, type CountMark } from "@/lib/savedViews/counts";
+import { dropCounts } from "@/lib/savedViews/counts";
+import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 import { type ExportFormat, filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
 import { moveRequest, type DealMove, type MoveExtras } from "./board";
 import { queryString, type ListQuery } from "./filters";
@@ -114,52 +115,10 @@ export class CrmError extends Error {
   }
 }
 
-/**
- * The cache prefix of the saved-view counts (CRM-UI-3). `call` drops them
- * after each write, because a write can change how many records a view lists.
- * A write of a saved view changes no record, so it drops none: a changed view
- * has a new key.
- */
-export const VIEW_COUNT_PREFIX = "crm:count:";
+export { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 
-/** The request of one list read: the route and the query that it sent. */
-export type ListRead =
-  | { kind: "list"; entity: EntitySlug; query: ListQuery }
-  | { kind: "module"; module: string; query: ListQuery };
-
-/** A list read that answered, with its total and the mark from before it. */
-export type ListTotal = ListRead & { total: number; mark: CountMark };
-
-const totalSinks = new Set<(read: ListTotal) => void>();
-
-/**
- * Hear each list read that answered (CRM-UI-3). A chip whose count sends the
- * same request takes the total, so the chip and the list cannot disagree.
- * Returns the unsubscribe.
- */
-export function onListTotal(cb: (read: ListTotal) => void): () => void {
-  totalSinks.add(cb);
-  return () => {
-    totalSinks.delete(cb);
-  };
-}
-
-function tellTotal(read: ListTotal): void {
-  for (const cb of [...totalSinks]) {
-    // A chip never breaks the list read that fed it.
-    try {
-      cb(read);
-    } catch {
-      /* the chip keeps its own read */
-    }
-  }
-}
-
-/**
- * The options of a list read. `signal` stops the fetch. `offer: false` keeps
- * the total from the chips: a count read stores its own total.
- */
-export type ListReadOptions = { signal?: AbortSignal; offer?: boolean };
+/** The options of a list read. `signal` stops the fetch. */
+export type ListReadOptions = { signal?: AbortSignal };
 
 /**
  * The one way to call the gateway (CRM-C4p item 5). Each CRM route goes
@@ -253,17 +212,12 @@ function fieldOf(body: { detail?: unknown }): string | undefined {
 
 // ── Records ───────────────────────────────────────────────────────────────
 
-export async function listRecords<T = Record<string, unknown>>(
+export function listRecords<T = Record<string, unknown>>(
   entity: EntitySlug,
   query: ListQuery = {},
   options: ListReadOptions = {},
 ): Promise<ListResponse<T>> {
-  const mark = countMark();
-  const page = await call<ListResponse<T>>(`/${entity}${queryString(query)}`, {
-    signal: options.signal,
-  });
-  if (options.offer !== false) tellTotal({ kind: "list", entity, query, total: page.total, mark });
-  return page;
+  return call<ListResponse<T>>(`/${entity}${queryString(query)}`, { signal: options.signal });
 }
 
 export function getRecord<T>(entity: EntitySlug, id: string): Promise<T> {
@@ -604,22 +558,15 @@ export function listModules(): Promise<CrmModule[]> {
  * One page of a module's records. The module name goes into the path encoded,
  * and the gateway checks it against the profile before it reads a record.
  */
-export async function listModuleRecords(
+export function listModuleRecords(
   module: string,
   query: ListQuery = {},
   options: ListReadOptions = {},
 ): Promise<ModuleListResponse> {
-  const mark = countMark();
-  const page = await call<ModuleListResponse>(
+  return call<ModuleListResponse>(
     `/modules/${encodeURIComponent(module)}/records${queryString(query)}`,
     { signal: options.signal },
   );
-  // Near spellings of a search are no total of the search.
-  const near = (page.near?.length ?? 0) > 0;
-  if (options.offer !== false && !near) {
-    tellTotal({ kind: "module", module, query, total: page.total, mark });
-  }
-  return page;
 }
 
 /** One generic record, with its field definitions and its lookup links. */

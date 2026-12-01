@@ -3,29 +3,15 @@
 // ── The React face of the CRM view counts (WS-53 CRM-UI-3) ──────────────────
 //
 // The rules live in `viewCounts.ts`, and the reads in the shared seam
-// (`src/lib/savedViews/counts.ts`). The list reads of the list on screen
-// feed the chips (`feedListTotals`).
+// (`src/lib/savedViews/counts.ts`). The store and `ModuleList` tell the seam
+// each time the list on screen read (`recountAfterListRead`).
 
-import { useCallback } from "react";
+import type { ChipCount } from "@/lib/savedViews/counts";
+import { useViewCounts } from "@/lib/savedViews/useViewCounts";
 
-import { useViewCounts, type ListTotalFeed } from "@/lib/savedViews/useViewCounts";
+import { countTargets, type CountTargetsInput } from "./viewCounts";
 
-import { countTargets, feedListTotals, type CountTargetsInput } from "./viewCounts";
-
-/**
- * The chips of the list on screen that can have a count, with the count of
- * each one that has one now. A Refresh moves `reloadToken`.
- */
-export function useCrmViewCounts({
-  reloadToken,
-  memberScope,
-  scope,
-  ...rest
-}: CountTargetsInput & { reloadToken: number }): ReadonlyMap<string | null, number | null> {
-  const feed = useCallback<ListTotalFeed>(
-    (onTotal) =>
-      memberScope && scope ? feedListTotals(memberScope, scope, onTotal) : () => undefined,
-    [memberScope, scope],
-  );
-  return useViewCounts(countTargets({ ...rest, memberScope, scope }), reloadToken, feed);
+/** The chips of the list on screen that can have a count, with what each draws. */
+export function useCrmViewCounts(input: CountTargetsInput): ReadonlyMap<string | null, ChipCount> {
+  return useViewCounts(countTargets(input));
 }

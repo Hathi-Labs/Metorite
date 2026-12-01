@@ -2,7 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
-> **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. A list read gives its total to the chip with the same request (§21.3). Frontend only.
+> **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). Frontend only.
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
@@ -13197,34 +13197,47 @@ review. A fence file below is new unless the row says so.
 no gateway code. Then build UI-3 and X9.
 
 **CRM-UI-3, as built (2026-12-01, task 3707, branch `crm-ui3-mt-314fabcd`).**
-🔨 BUILT, not merged. Frontend only, with no flag.
+🔨 BUILT, not merged. Frontend only, with no flag. Round 2 follows the owner's
+choice: the counts read again when the list or board reads.
 
+- **The rule.** A chip never shows a number that can disagree with the list
+  or board that the member just read. When the client cannot know that a
+  number is current, the chip shows none.
 - **The chips.** The default chip and each saved view of a core list or a module
-  list show the `total` of their records. When the list on screen reads, the
-  chip whose count sends the same request takes the `total` of that read. Only
-  the page, the page size and the order may differ. So that chip and the list
-  show one number. A search that the member types, a board lane and a
-  near-spelling answer send another request, so they feed no chip.
-- **The room of the number.** A chip that can have a count keeps a fixed room
-  for it, with tabular digits, also when the count has not come or failed. The
-  room is empty then. So a count up to 9,999 moves no chip. A chip that can
-  never have a count keeps no room. `ViewChips` with no `counts` draws as
-  before.
-- **The request cost.** No timer polls. A list counts the default chip and 12
-  saved views at most, so 13 requests at most. Each is one `GET` with
-  `page_size=1`. Two run at once. Chips with equal filters share one request.
-  The client aborts a read that takes more than 15 seconds, and its chip
-  shows no number. Three events cause reads:
-  - The first open of the list reads each count once.
-  - A CRM write, a Refresh, an assistant write and a return to the tab drop
-    each count, a failed one too. Each reads again once, 800 ms after the last
-    write of a burst. A write of a saved view drops none.
-  - A list read of the list on screen costs nothing for the chip that it
-    feeds. Then each count that is older than 30 seconds reads again. A count
-    that failed less than 30 seconds before waits. So this path costs at most
-    13 requests in each 30 seconds.
-- **After a sync.** The end of a sync keeps the numbers, because the list on
-  screen is as old. The next list read reads each count again.
+  list show the `total` of their records. Each is one `GET` of the list route
+  with `page_size=1`.
+- **The triggers.** These events read the counts of the chips on screen again:
+  - each read of the list, the deals board, the leads board or a module list,
+    with an answer, a near-spelling answer or a failure (`recountAfterListRead`)
+  - Load more of a list, because it shows the total of its own read
+  - a CRM write, also a refused one, a Refresh and an assistant write
+    (`dropCounts`)
+  - a new set of chips, for example on the first open of a list
+- **What shows during a read.** A trigger hides each number at once and starts
+  a new generation. A count read that started before it never paints. So a
+  chip shows no number until its new count comes. The page of one board lane
+  is no trigger, because no total changes.
+- **The request cost.** A round reads each count once: the default chip and
+  12 saved views at most, so 13 requests at most. Two run at once in the tab.
+  Chips with equal filters share one request. The triggers of one screen load
+  make one round, 250 ms after the last trigger. The leads board reads each
+  lane and then makes one trigger. A list has one round in flight and one
+  queued at most. A read of an old round that did not start sends nothing.
+  So one list read costs 13 requests at most. A list read 250 ms or more
+  after a write costs a second round. Before it, the first round sends the
+  reads that started, 13 at most. No timer polls.
+- **A failed count.** It shows no number. A list read does not read it again
+  for 30 seconds. A write and a Refresh read it at once. The client aborts a
+  read that takes more than 15 seconds. A sign-out (`clearAll`) hides each
+  number and refuses each answer from before it.
+- **After a sync.** No count reads, because the list on screen is as old as
+  the chips. The next list read reads both again.
+- **The room of the number.** The number has its own width, so the pill keeps
+  the normal gap of the button. A hidden count keeps the width of its last
+  number, or of "0" before the first one. So the chips do not move when the
+  counts read again. A first count of two or more digits widens its chip once.
+  A chip that can never have a count keeps no room. `ViewChips` with no
+  `counts` draws as before.
 - **No number.** A pending or failed count shows none. A view shows none when the
   request cannot send each filter that it stores (`lib/viewCounts.ts`):
   - the gateway left a filter out of the read (`skipped_filters`)
@@ -13238,7 +13251,8 @@ no gateway code. Then build UI-3 and X9.
   - a module search that answers near spellings only
 - **Found, not fixed.** `applyView` drops the owner, Updated and custom filters
   of a module view. The comment there is older than CRM-U9.
-- Fence: `app/crm/components/crmUI3.test.ts`.
+- Fence: `app/crm/components/crmUI3.test.ts`. A test fails when a trigger
+  leaves the store, `ModuleList`, `call`, `useViewCounts` or `useCrmViewCounts`.
 
 **The gateway limit of step 2.** A core list takes only equals, "one of" and the
 date ranges today. Each other operator needs gateway work. Build UI-1g (task

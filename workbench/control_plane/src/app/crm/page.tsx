@@ -128,7 +128,7 @@ import { plusLabel } from "./lib/reports";
 import { useCompactMoney } from "./lib/useCompactMoney";
 import { setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
-import { dropCounts, markCountsStale } from "@/lib/savedViews/counts";
+import { dropCounts } from "@/lib/savedViews/counts";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import type { EntitySlug, Lead, Status } from "./lib/types";
 import {
@@ -478,8 +478,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
+    // CRM-UI-3: a Refresh reads each count again, a failed one too.
     dropCounts(api.VIEW_COUNT_PREFIX);
-    setCountReload((n) => n + 1);
     if (boardOn) {
       if (view.tab === "leads") void store.loadLeadBoard(loadView);
       else void store.loadBoard(loadView);
@@ -534,8 +534,6 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     else setColumnsTick((n) => n + 1);
   };
   const [choosingColumns, setChoosingColumns] = useState(false);
-  /** A Refresh counts it up, and each failed view count is asked again. */
-  const [countReload, setCountReload] = useState(0);
   // CRM-UI-3: the count of each view chip of the list on screen.
   const viewCounts = useCrmViewCounts({
     scope: landingPending ? null : viewScope,
@@ -552,17 +550,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       pipelinesLoading,
       remembered,
     },
-    reloadToken: countReload,
   });
-  // The end of a sync can change any count. The numbers stay, because the
-  // list on screen is as old. The next list read reads them again.
-  const syncEnd = ctx.sync?.finished_at ?? null;
-  const seenSyncEnd = useRef(syncEnd);
-  useEffect(() => {
-    if (syncEnd === seenSyncEnd.current) return;
-    seenSyncEnd.current = syncEnd;
-    markCountsStale(api.VIEW_COUNT_PREFIX);
-  }, [syncEnd]);
 
   /** The rail rows of the generic modules (CRM-Q6b), and where a lookup opens. */
   const railModules = {

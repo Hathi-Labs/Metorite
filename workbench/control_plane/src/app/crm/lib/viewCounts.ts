@@ -14,14 +14,11 @@
 //
 // A view that fails a check shows no number. Fence: `crmUI3.test.ts`.
 //
-// The list on screen feeds the chips too (`feedListTotals`). When its read
-// sent the request of a count, with only the page, the page size and the
-// order changed, the chip takes the total of that read. So the chip and the
-// list cannot disagree. A search being typed, a board lane or a near-spelling
-// answer sends another request, so it feeds no chip.
+// Each read of the list or board on screen reads the counts again
+// (`recountAfterListRead` in the store and in `ModuleList`). So a chip shows
+// no number that is older than that read.
 //
-// Pure but for `readCount` and `feedListTotals`. The hook is
-// `useCrmViewCounts.ts`.
+// Pure but for `readCount`. The hook is `useCrmViewCounts.ts`.
 
 import { cacheKey } from "@/lib/dataCache";
 import { orderViews, stableJson } from "@/lib/savedViews";
@@ -41,7 +38,7 @@ import {
   type SavedView,
   type ViewEntity,
 } from "./savedViews";
-import type { DealPipeline } from "./types";
+import type { DealPipeline, EntitySlug } from "./types";
 import { isBoardView, isEntity, parseView, serializeView, type CrmView } from "./urlState";
 import { defaultViewOf } from "./useViewActions";
 
@@ -64,7 +61,10 @@ export type CountContext = {
   remembered: string | null;
 };
 
-export type CountRequest = api.ListRead;
+/** The request of one count: the route and the query that it sends. */
+export type CountRequest =
+  | { kind: "list"; entity: EntitySlug; query: ListQuery }
+  | { kind: "module"; module: string; query: ListQuery };
 
 /** One row, and no order: a count needs neither more rows nor a sort. */
 function countOnly(query: ListQuery): ListQuery {
@@ -154,8 +154,7 @@ export type CountTargetsInput = {
 
 /** One count, as `GET` of the list with one row. `signal` stops it. */
 export async function readCount(request: CountRequest, signal?: AbortSignal): Promise<number | null> {
-  // `offer: false`: the count stores its own total.
-  const options = { signal, offer: false };
+  const options = { signal };
   if (request.kind === "list") {
     return (await api.listRecords(request.entity, request.query, options)).total;
   }
@@ -170,33 +169,6 @@ export function countKey(memberScope: string, request: CountRequest): string {
     request.kind === "list" ? request.entity : `modules/${encodeURIComponent(request.module)}`;
   return cacheKey(`${api.VIEW_COUNT_PREFIX}${memberScope}:${path}`, {
     query: stableJson(request.query),
-  });
-}
-
-/** Whether a list read is of the list that `scope` names. */
-function readOfScope(read: api.ListRead, scope: ViewEntity): boolean {
-  const named = moduleOfScope(scope);
-  if (named) return read.kind === "module" && read.module === named;
-  return read.kind === "list" && read.entity === scope;
-}
-
-/**
- * Hear the list reads of `scope`. `onTotal` gets the count key of each read,
- * as if it were a count. A key that no chip holds changes no number. Returns
- * the unsubscribe.
- */
-export function feedListTotals(
-  memberScope: string,
-  scope: ViewEntity,
-  onTotal: (key: string | null, total: unknown, mark: api.ListTotal["mark"]) => void,
-): () => void {
-  return api.onListTotal((read) => {
-    if (!readOfScope(read, scope)) return;
-    const request: CountRequest =
-      read.kind === "list"
-        ? { kind: "list", entity: read.entity, query: countOnly(read.query) }
-        : { kind: "module", module: read.module, query: countOnly(read.query) };
-    onTotal(countKey(memberScope, request), read.total, read.mark);
   });
 }
 
