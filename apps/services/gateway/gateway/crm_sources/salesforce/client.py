@@ -232,13 +232,15 @@ class Described:
     ``fields`` holds the names that the mirror selects, ``Id`` and the keyset
     field first. ``keyset`` is ``None`` when the object has none. ``defs``
     holds the field definitions that :meth:`SalesforceSource.list_field_defs`
-    returns."""
+    returns. ``secret_fields`` counts the fields that the mirror leaves out
+    because the name says that they hold a secret (MIR-12a)."""
 
     sobject: str
     fields: tuple[str, ...]
     keyset: str | None
     has_is_deleted: bool
     defs: tuple[dict[str, Any], ...]
+    secret_fields: int = 0
 
 
 def _field_def(field: Mapping[str, Any]) -> dict[str, Any]:
@@ -270,6 +272,7 @@ def _describe(sobject: str, data: object) -> Described:
         keyset=keyset if ordered else None,
         has_is_deleted="IsDeleted" in by_name,
         defs=tuple(_field_def(f) for f in fields if objects.field_kept(f)),
+        secret_fields=sum(1 for f in fields if objects.secret_field(f)),
     )
 
 
@@ -530,10 +533,9 @@ class SalesforceSource:
         sobject = entity.removeprefix("module:") if isinstance(entity, str) else entity
         if not isinstance(sobject, str) or not objects.is_name(sobject):
             raise ValueError("The entity is not a Salesforce object name")
-        if sobject in objects.DENIED:
-            raise SalesforceObjectSkipped(sobject, "denied")
-        if sobject.endswith(objects.SKIP_SUFFIXES):
-            raise SalesforceObjectSkipped(sobject, "excluded_suffix")
+        named = objects.name_skip(sobject)
+        if named is not None:
+            raise SalesforceObjectSkipped(sobject, named)
         if self._kept is not None and sobject not in self._kept:
             raise SalesforceObjectSkipped(sobject, self._skipped.get(sobject, "not_discovered"))
         return sobject

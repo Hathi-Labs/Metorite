@@ -1,4 +1,5 @@
-"""The Salesforce mirror adapter (WS-MIR MIR-1a, SA1 to SA5 and SA7 to SA10).
+"""The Salesforce mirror adapter (WS-MIR MIR-1a, SA1 to SA5 and SA7 to SA10,
+and MIR-12a, MS3 and MS4).
 
 Spec: ``project-docs/specs/crm_connectors.md`` §4.1 to §4.5 and §7.1.
 
@@ -23,6 +24,8 @@ network or holds a live credential.
 | SA8 | ``test_every_guard_call_of_the_adapter_is_a_get``, ``test_a_planted_post_is_found``, ``test_no_url_of_an_answer_is_followed`` |
 | SA9 | ``test_a_401_refreshes_once_and_retries_once``, ``test_a_second_401_stops_with_session_invalid``, ``test_no_credential_stops_with_disconnected``, ``test_a_limit_code_stops_the_run_and_is_never_a_skip`` |
 | SA10 | ``test_the_httpx_filter_redacts_each_query``, ``test_a_read_logs_no_field_name_and_no_id``, ``test_an_error_keeps_its_code_and_never_its_message`` |
+| MS3 | ``test_a_custom_setting_custom_metadata_and_code_objects_are_skipped`` (MIR-12a) |
+| MS4 | ``test_a_field_with_a_secret_name_is_never_selected_and_is_counted`` (MIR-12a) |
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ from gateway.crm_sources.base import (
     UntrustedHost,
 )
 from gateway.crm_sources.salesforce import client as sf
+from gateway.crm_sources.salesforce import objects as sf_objects
 from gateway.crm_sources.salesforce import soql
 from gateway.crm_sources.salesforce.client import (
     SalesforceObjectSkipped,
@@ -571,6 +575,77 @@ async def test_the_mirror_selects_no_file_body_compound_or_secret_field(org: Org
         assert gone not in selected
     defs = {d["name"] for d in await src.list_field_defs("Account")}
     assert "Body" not in defs and "BillingStreet" in defs
+
+
+# ── MS3 and MS4 (MIR-12a): settings, metadata, code and secret fields ───────
+
+
+async def test_a_custom_setting_custom_metadata_and_code_objects_are_skipped(org: Org) -> None:
+    """MS3: each kind that often holds a credential is skipped with its code,
+    and costs no call after the discovery."""
+    org.add("Account", std_fields(), rows_at("001", [T1]))
+    org.extra_global = [
+        gentry("Keys__c", customSetting=True),
+        gentry("Plain__c", customSetting=False),
+        gentry("Odd__c", customSetting="yes"),
+        gentry("Api_Config__mdt"),
+        *(gentry(name) for name in sorted(sf_objects.CODE_OBJECTS)),
+    ]
+    src = source()
+    shape = await src.discover()
+    assert [o["name"] for o in shape["objects"]] == ["Account", "Plain__c"]
+    assert {s["name"]: s["code"] for s in shape["skipped"]} == {
+        "Keys__c": "custom_setting",
+        "Odd__c": "custom_setting",
+        "Api_Config__mdt": "custom_metadata",
+        "ApexClass": "code_object",
+        "ApexComponent": "code_object",
+        "ApexPage": "code_object",
+        "ApexTrigger": "code_object",
+        "AuraDefinition": "code_object",
+        "LightningComponentResource": "code_object",
+    }
+    before = len(org.requests)
+    for name, code in (("Keys__c", "custom_setting"), ("Api_Config__mdt", "custom_metadata"),
+                       ("ApexClass", "code_object")):
+        with pytest.raises(SalesforceObjectSkipped) as caught:
+            await src.list_changed(name)
+        assert caught.value.code == code
+    # Without a discovery, the two name rules still hold.
+    fresh = source()
+    for name, code in (("Other__mdt", "custom_metadata"), ("ApexTrigger", "code_object"),
+                       ("LightningComponentResource", "code_object")):
+        for call in (fresh.list_changed(name), fresh.list_field_defs(name)):
+            with pytest.raises(SalesforceObjectSkipped) as caught:
+                await call
+            assert caught.value.code == code
+    assert len(org.requests) == before, "a skipped object costs no call"
+
+
+SECRET_NAMES = ("Api_Key__c", "APIKEY__c", "Password__c", "passwd", "Client_Secret__c",
+                "Access_Token__c", "Private_Key__c", "privatekey__c")
+
+
+async def test_a_field_with_a_secret_name_is_never_selected_and_is_counted(org: Org) -> None:
+    """MS4: a field whose name says that it holds a secret is never in a
+    query and never in a field definition. The describe counts it."""
+    org.add("Account", [*std_fields(), fdef("Industry"), fdef("Tokenless_Note__c", "textarea"),
+                        *(fdef(name) for name in SECRET_NAMES)],
+            rows_at("001", [T1, T2], Password__c=SENTINEL_VALUE))
+    src = source()
+    ids, _ = await read_all(src, "Account")
+    assert len(ids) == 2
+    for query in org.queries():
+        for name in SECRET_NAMES:
+            assert name not in query, name
+    selected = _SELECT.fullmatch(org.queries()[0]).group("fields").split(",")  # type: ignore[union-attr]
+    assert "Industry" in selected
+    defs = {d["name"] for d in await src.list_field_defs("Account")}
+    assert "Industry" in defs and not defs & set(SECRET_NAMES)
+    described = await src.described("Account")
+    # "Tokenless_Note__c" names a token too: the rule reads the name only.
+    assert described.secret_fields == len(SECRET_NAMES) + 1
+    assert "Tokenless_Note__c" not in described.fields
 
 
 # ── SA3: the keyset read ────────────────────────────────────────────────────

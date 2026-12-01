@@ -4,13 +4,17 @@ Each rule here is pure. It reads one entry of a describe answer and gives a
 short code when the mirror must skip the entry, or ``None`` when the mirror
 reads it. The adapter reports each code, so a skip is never silent.
 
-Three lists decide an object:
+These rules decide an object:
 
 * :data:`SKIP_SUFFIXES`: the share, history, feed, change event and tag
   objects, the external objects (``__x``) and the big objects (``__b``).
 * :data:`DENIED`: the closed deny list of the code. It holds the sign-in,
   session, audit, log and secret objects. No setting adds to it or takes
   from it.
+* MIR-12a: a custom setting (``customSetting``, code ``custom_setting``), a
+  custom metadata type (``__mdt``, code ``custom_metadata``) and the code
+  objects of :data:`CODE_OBJECTS` (code ``code_object``). Each often holds a
+  credential.
 * :data:`NEEDS_FILTER`: the objects that Salesforce refuses to read without
   a filter on a parent or a user. A query for them costs a call and fails, so
   the adapter skips them before it asks.
@@ -85,6 +89,25 @@ DENIED: frozenset[str] = frozenset({
     "VerificationHistory",
 })
 
+#: The code objects (§4.2, MIR-12a). Apex and Lightning code often holds a
+#: credential in its text, so the mirror never reads it. Code ``code_object``.
+CODE_OBJECTS: frozenset[str] = frozenset({
+    "ApexClass",
+    "ApexComponent",
+    "ApexPage",
+    "ApexTrigger",
+    "AuraDefinition",
+    "LightningComponentResource",
+})
+
+#: The ending of a custom metadata type (§4.2, MIR-12a). Its rows often hold
+#: a credential. Code ``custom_metadata``.
+CUSTOM_METADATA_SUFFIX = "__mdt"
+
+#: A field whose name says it holds a secret (§4.2, MIR-12a). The mirror
+#: never selects it, and the status counts it.
+SECRET_FIELD = re.compile(r"(?i)(password|passwd|secret|token|api_?key|private_?key)")
+
 #: The objects that refuse a query with no filter (§4.2, "a required
 #: filter"). The adapter skips them with the code ``needs_filter``.
 NEEDS_FILTER: frozenset[str] = frozenset({
@@ -151,11 +174,27 @@ def is_name(value: object) -> bool:
     return isinstance(value, str) and NAME.fullmatch(value) is not None
 
 
+def name_skip(name: str) -> str | None:
+    """The code that skips an object by its name alone, or ``None``.
+
+    The adapter checks it before any call too, also with no discovery."""
+    if name in DENIED:
+        return "denied"
+    if name in CODE_OBJECTS:
+        return "code_object"
+    if name.endswith(CUSTOM_METADATA_SUFFIX):
+        return "custom_metadata"
+    if name.endswith(SKIP_SUFFIXES):
+        return "excluded_suffix"
+    return None
+
+
 def object_skip(entry: Mapping[str, Any]) -> str | None:
     """The code that skips one entry of ``GET /sobjects``, or ``None``.
 
     The order is fixed, so one entry gives one code. A name off the shape is
-    ``bad_name`` and never reaches a describe.
+    ``bad_name`` and never reaches a describe. A ``customSetting`` that is
+    not ``false`` skips the object (fail closed).
     """
     name = entry.get("name")
     if not isinstance(name, str) or not is_name(name):
@@ -166,13 +205,21 @@ def object_skip(entry: Mapping[str, Any]) -> str | None:
         return "not_retrieveable"
     if entry.get("deprecatedAndHidden") is True:
         return "deprecated"
-    if name in DENIED:
-        return "denied"
-    if name.endswith(SKIP_SUFFIXES):
-        return "excluded_suffix"
+    named = name_skip(name)
+    if named is not None:
+        return named
+    if entry.get("customSetting") not in (None, False):
+        return "custom_setting"
     if name in NEEDS_FILTER or name.endswith(_NEEDS_FILTER_SUFFIXES):
         return "needs_filter"
     return None
+
+
+def secret_field(field: Mapping[str, Any]) -> bool:
+    """True when the name of this field of a describe answer says that it
+    holds a secret (:data:`SECRET_FIELD`)."""
+    name = field.get("name")
+    return isinstance(name, str) and SECRET_FIELD.search(name) is not None
 
 
 def field_kept(field: Mapping[str, Any]) -> bool:
@@ -180,6 +227,8 @@ def field_kept(field: Mapping[str, Any]) -> bool:
     if not is_name(field.get("name")):
         return False
     if field.get("deprecatedAndHidden") is True:
+        return False
+    if secret_field(field):
         return False
     return str(field.get("type") or "") not in SKIPPED_FIELD_TYPES
 
@@ -202,15 +251,20 @@ def keyset_field(fields: Mapping[str, Mapping[str, Any]]) -> str | None:
 
 
 __all__ = [
+    "CODE_OBJECTS",
+    "CUSTOM_METADATA_SUFFIX",
     "DENIED",
     "KEYSET_CANDIDATES",
     "NAME",
     "NEEDS_FILTER",
     "QUERY_ALL_OBJECTS",
+    "SECRET_FIELD",
     "SKIPPED_FIELD_TYPES",
     "SKIP_SUFFIXES",
     "field_kept",
     "is_name",
     "keyset_field",
+    "name_skip",
     "object_skip",
+    "secret_field",
 ]
