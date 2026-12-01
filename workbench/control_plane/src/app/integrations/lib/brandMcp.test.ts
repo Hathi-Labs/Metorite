@@ -11,9 +11,10 @@ async function load(raw: string) {
   vi.stubEnv("NEXT_PUBLIC_BRAND", raw);
   const agents = await import("./agents");
   const kit = await import("./agentKit");
+  const box = await import("./box");
   const tab = kit.CLIENT_TABS[0];
   const made = [kit.kitFileName("claude", 3), kit.installText(tab, 3)];
-  return { agents, kit, text: JSON.stringify([agents, kit, made]) };
+  return { agents, kit, box, text: JSON.stringify([agents, kit, box.BOX_CONNECT_COMMAND, made]) };
 }
 
 afterEach(() => {
@@ -22,7 +23,8 @@ afterEach(() => {
 
 describe("the MCP connect surfaces", () => {
   it("with no BRAND, keep the Metorite values exactly", async () => {
-    const { agents, kit } = await load("");
+    const { agents, kit, box } = await load("");
+    expect(box.BOX_CONNECT_COMMAND).toBe("bash scripts/box_connect.sh");
     expect(agents.MCP_URL).toBe("https://mcp.metorite.com/mcp");
     expect(agents.CLAUDE_CODE_COMMAND).toBe(
       "claude mcp add --transport http metorite https://mcp.metorite.com/mcp",
@@ -38,7 +40,8 @@ describe("the MCP connect surfaces", () => {
   });
 
   it("with BRAND=aroh, name the Aroh server and never Metorite", async () => {
-    const { agents, kit, text } = await load("aroh");
+    const { agents, kit, box, text } = await load("aroh");
+    expect(box.BOX_CONNECT_COMMAND).toBe("bash scripts/box_connect.sh --url https://mcp.aroh.si/mcp");
     expect(agents.MCP_URL).toBe("https://mcp.aroh.si/mcp");
     expect(agents.CLAUDE_CODE_COMMAND).toBe("claude mcp add --transport http aroh https://mcp.aroh.si/mcp");
     const steps = Object.fromEntries(kit.CLIENT_TABS.map((t) => [t.id, t.steps]));

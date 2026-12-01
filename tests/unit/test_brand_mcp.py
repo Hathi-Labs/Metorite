@@ -190,4 +190,7 @@ def test_the_download_name_has_the_brand_key(monkeypatch, raw, prefix):
     res = asyncio.run(agent_kit.kit_download("codex"))
     name = f"{prefix}-agent-kit-codex-v{kit_zip.kit_version()}.zip"
     assert res.headers["content-disposition"] == f'attachment; filename="{name}"'
-    assert ("metorite" in res.body.decode("latin-1").lower()) == (prefix == "metorite")
+    # The zip body is deflated, so read each file in it, not the raw bytes.
+    with zipfile.ZipFile(io.BytesIO(res.body)) as zf:
+        found = any("metorite" in n.lower() or b"metorite" in zf.read(n).lower() for n in zf.namelist())
+    assert found == (prefix == "metorite")

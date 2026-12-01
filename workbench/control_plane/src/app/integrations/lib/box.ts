@@ -23,7 +23,7 @@
 import { OFFLINE_ACCESS, READ_SCOPE, scopeRows, type ScopeRow } from "@/app/connect/authorize/consent";
 
 import type { AgentConnection } from "./agents";
-import { productName } from "@/lib/brand";
+import { DEFAULT_BRAND, brand, mcpUrl, productName } from "@/lib/brand";
 
 /** The default and the largest lifetime of a box token, in days (§10.9 q. 4). */
 export const BOX_DAYS_DEFAULT = 90;
@@ -33,8 +33,16 @@ export const BOX_NAME_MAX = 100;
 /** The line the page shows when the flag is off (the 404 of check or mint). */
 export const BOX_OFF_MESSAGE = "Box tokens are not turned on for your organization.";
 
-/** The connect command. EA-19e builds the script. It asks for the token in a hidden prompt. */
-export const BOX_CONNECT_COMMAND = "bash scripts/box_connect.sh";
+/**
+ * The connect command. EA-19e builds the script. It asks for the token in a
+ * hidden prompt. The script defaults to the Metorite MCP address, so another
+ * brand passes its own address (task 4808). Without it, an Aroh box token
+ * would go to the Metorite server. Fence: `brandMcp.test.ts`.
+ */
+export const BOX_CONNECT_COMMAND =
+  brand().key === DEFAULT_BRAND || !mcpUrl()
+    ? "bash scripts/box_connect.sh"
+    : `bash scripts/box_connect.sh --url ${mcpUrl()}`;
 export const BOX_CONNECT_HINT = "The script asks for the token in a hidden prompt. Paste the token there.";
 export const BOX_TOKEN_WARNING = "Copy the token now. It cannot be shown again.";
 
