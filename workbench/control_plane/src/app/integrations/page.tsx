@@ -53,7 +53,7 @@ import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections } from "./compo
 import IntegrationsRail from "./components/IntegrationsRail";
 import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
-import { READ_DENIED, addMcpAsk, consoleAccess, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
+import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
 import { INTEGRATION_VIEWS, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
 function IntegrationsPageInner() {
@@ -197,9 +197,9 @@ function IntegrationsPageInner() {
               <EmptyState icon="Lock" message={READ_DENIED} />
             )
           ) : view === "keys" ? (
-            <ApiKeysView />
+            <ApiKeysView canRead={canRead} canManage={canManage} />
           ) : view === "plugins" ? (
-            <PluginsView />
+            <PluginsView canManage={canManage} />
           ) : (
             <SkillsView />
           )}
@@ -236,6 +236,11 @@ function IntegrationsPageInner() {
 
       {addingMcp && (
         <AddMcpModal
+          existingNames={
+            list.data
+              ? list.data.flatMap((row) => (row.kind === "mcp" ? (mcpName(row) ?? []) : []))
+              : null
+          }
           initialName={prefill?.name}
           backToStudio={prefill?.returnTo != null}
           onClose={() => {

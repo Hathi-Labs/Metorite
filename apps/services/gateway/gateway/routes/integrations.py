@@ -202,22 +202,18 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
     # (`RETIRED_SERVICE_IDS`). Fence: `tests/unit/test_gmail_one_scope_set.py`.
     "whatsapp": {
         "label": "WhatsApp Business",
-        "description": "Manage WhatsApp Business numbers via Meta's official "
-        "Cloud API. Connect one or more numbers — each stored as its own "
-        "per-account encrypted token, so several numbers coexist.",
-        "setup_url": "https://business.facebook.com/wa/manage/",
+        "description": "The WhatsApp Business numbers that are connected "
+        "through Meta's official Cloud API. Each one is stored with its own "
+        "encrypted token.",
+        # No setup link and no steps: no app offers a person a new WhatsApp
+        # connection (D241.14, QW-4, 2026-11-30).
+        "setup_url": "",
         "docs_url": "https://developers.facebook.com/docs/whatsapp/cloud-api",
-        "instructions": (
-            "WhatsApp connects per-number (multi-account) via a guided wizard:\n"
-            "1. Open the WhatsApp app → Connect a number (one-click Embedded "
-            "Signup, or paste your phone-number id + token).\n"
-            "2. The wizard live-tests the credentials against Meta before "
-            "saving. Repeat to add more numbers."
-        ),
+        "instructions": "",
         # NO env_vars: WhatsApp is multi-account (wa_accounts,
         # per-account encrypted tokens) via /whatsapp/accounts — not a
         # process-wide credential. The APIs tab renders a dedicated connector
-        # (list numbers + disconnect + a link to the connect wizard).
+        # (list numbers + disconnect).
         "env_vars": [],
     },
     "smtp": {
@@ -379,6 +375,33 @@ async def _db_query(sql: str, **params: Any) -> list[dict[str, Any]]:
     """Execute SQL via the key store's Postgres connection."""
     from acb_llm.key_store import get_key_store  # noqa: PLC0415
     return await get_key_store()._execute(sql, **params)
+
+
+async def _custom_api_sql(sql: str, **params: Any) -> list[dict[str, Any]]:
+    """Run one statement on ``custom_api_definitions`` in the caller's tenant.
+
+    INT-FIX-1 (R5). The statement runs in ``tenant_session()`` of the bound
+    tenant, so FORCE RLS shows and changes only the rows of that org. With no
+    bound tenant, ``tenant_session`` raises ``TenantUnbound``. A statement with
+    no result rows answers ``[]``.
+    """
+    org = current_tenant()
+    async with tenant_session(str(org) if org else None) as db:
+        result = await db.execute(text(sql), params)
+        if not result.returns_rows:
+            return []
+        return [dict(row) for row in result.mappings().all()]
+
+
+#: The one message of a failed custom API statement. The browser never gets
+#: the database text (INT-FIX-1). The server log names the exception class.
+CUSTOM_API_STORE_ERROR = "The custom API store is not available. Try again later."
+
+
+def _custom_api_failed(op: str, exc: Exception) -> HTTPException:
+    """Log a failed custom API statement by its class, and make the fixed 500."""
+    _log.warning("integrations.custom_store_failed", op=op, error=type(exc).__name__)
+    return HTTPException(500, CUSTOM_API_STORE_ERROR)
 
 
 # ---------------------------------------------------------------------------
@@ -705,7 +728,7 @@ async def _custom_key_services() -> dict[str, str]:
     written straight into the table, or before the fix, can hold one.
     """
     try:
-        rows = await _db_query(
+        rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
     except Exception as exc:
@@ -895,7 +918,7 @@ async def integration_status(
 
     # Merge user-added custom API definitions from DB
     try:
-        custom_rows = await _db_query(
+        custom_rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
         known = {r["service"] for r in result} | RESERVED_SERVICE_IDS
@@ -1542,7 +1565,7 @@ async def list_custom_apis(
 ) -> list[dict[str, Any]]:
     """List all user-defined custom API definitions."""
     try:
-        rows = await _db_query(
+        rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
         return [
@@ -1563,7 +1586,7 @@ async def list_custom_apis(
             for r in rows
         ]
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("list", exc) from None
 
 
 @router.post("/custom", dependencies=[_REQUIRE_MANAGE])
@@ -1600,26 +1623,32 @@ async def create_custom_api(
         ((str(v["key"]), "") for v in req.env_vars if v.get("key") is not None),
         actor=user.email,
     )
+    org = current_tenant()
     try:
-        await _db_query(
+        # The org comes from the session (R5), never from the request. With no
+        # bound org, the session refuses. The conflict target is per org, so
+        # two orgs can each save one id.
+        await _custom_api_sql(
             """
             INSERT INTO custom_api_definitions
-                (service_id, label, category, description, domain,
-                 setup_url, docs_url, instructions, env_vars)
+                (organization_id, service_id, label, category, description,
+                 domain, setup_url, docs_url, instructions, env_vars)
             VALUES
-                (:service_id, :label, :category, :description, :domain,
-                 :setup_url, :docs_url, :instructions, :env_vars)
-            ON CONFLICT (service_id) DO UPDATE SET
-                label        = :label,
-                category     = :category,
-                description  = :description,
-                domain       = :domain,
-                setup_url    = :setup_url,
-                docs_url     = :docs_url,
-                instructions = :instructions,
-                env_vars     = :env_vars,
+                (CAST(:organization_id AS uuid), :service_id, :label, :category,
+                 :description, :domain, :setup_url, :docs_url, :instructions,
+                 CAST(:env_vars AS jsonb))
+            ON CONFLICT (organization_id, service_id) DO UPDATE SET
+                label        = EXCLUDED.label,
+                category     = EXCLUDED.category,
+                description  = EXCLUDED.description,
+                domain       = EXCLUDED.domain,
+                setup_url    = EXCLUDED.setup_url,
+                docs_url     = EXCLUDED.docs_url,
+                instructions = EXCLUDED.instructions,
+                env_vars     = EXCLUDED.env_vars,
                 updated_at   = now()
             """,
+            organization_id=str(org) if org else None,
             service_id=req.service_id,
             label=req.label,
             category=req.category,
@@ -1637,7 +1666,7 @@ async def create_custom_api(
         )
         return {"ok": True, "service_id": req.service_id}
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("create", exc) from None
 
 
 @router.delete("/custom/{service_id}", dependencies=[_REQUIRE_MANAGE])
@@ -1647,7 +1676,7 @@ async def delete_custom_api(
 ) -> dict[str, Any]:
     """Delete a custom API definition."""
     try:
-        await _db_query(
+        await _custom_api_sql(
             "DELETE FROM custom_api_definitions WHERE service_id = :service_id",
             service_id=service_id,
         )
@@ -1658,7 +1687,7 @@ async def delete_custom_api(
         )
         return {"ok": True, "service_id": service_id, "deleted": True}
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("delete", exc) from None
 
 
 async def _github_connected() -> bool:
@@ -2207,7 +2236,8 @@ async def register_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{product_name()} does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
 
     try:
@@ -2390,12 +2420,14 @@ async def test_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{product_name()} does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
         except httpx.ConnectError:
             return {"ok": False, "detail": f"Could not connect to {req.url}."}
-        except Exception as exc:
-            return {"ok": False, "detail": str(exc)}
+        except Exception as exc:  # task 4625: the class only, never the message
+            _log.warning("mcp.test_failed", error=type(exc).__name__)
+            return {"ok": False, "detail": "The test failed. Check the address."}
         if answer.status_code < 500:
             return {"ok": True, "detail": f"Server reachable (HTTP {answer.status_code})."}
         return {"ok": False, "detail": f"Server returned HTTP {answer.status_code}."}
@@ -2519,16 +2551,18 @@ async def install_plugin(
             "plugins.manifest_refused", host=exc.host, reason=exc.reason, actor=user.email,
         )
         raise HTTPException(
-            422, f"{product_name()} does not fetch from this URL: {exc.reason}.",
+            422, f"{product_name()} does not fetch from this URL. "
+                 f"{outbound_guard.refusal_advice(exc.reason)}",
         ) from None
-    except Exception as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+    except Exception as exc:  # task 4625: the class only, never the message
+        _log.warning("plugins.manifest_unreachable", error=type(exc).__name__)
+        raise HTTPException(422, "The manifest address did not answer.") from exc
     if manifest_resp.status_code != 200:
         raise HTTPException(422, f"Failed to fetch manifest: HTTP {manifest_resp.status_code}")
     try:
         manifest: dict[str, Any] = json.loads(manifest_resp.body)
     except ValueError as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+        raise HTTPException(422, "That address did not give a plugin manifest in JSON.") from exc
     if not isinstance(manifest, dict):
         raise HTTPException(422, "The manifest is not a JSON object.")
 

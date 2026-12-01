@@ -299,8 +299,16 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
         "needs_reconnect", "auth_failed", "/email")
     assert mail["label"] == a.mailbox and not mail["can_disconnect"]
     wa = by_id[f"whatsapp:{a.wa_id}"]
-    assert (wa["kind"], wa["status"], wa["label"], wa["setup_href"]) == (
-        "whatsapp", "connected", "Shop a", "/whatsapp")
+    # D241.18 (QW-4): the number is of another member, so the admin gets no
+    # link. No row sends a member into the WhatsApp app.
+    assert (wa["kind"], wa["status"], wa["label"], wa["owner"], wa["setup_href"]) == (
+        "whatsapp", "connected", "Shop a", a.member, None)
+    assert not wa["can_disconnect"]
+    # The owner of the number gets the API keys view, which disconnects it. The
+    # link names the WhatsApp tile, so the view opens it.
+    mine = await _call(ns, _user(a.member, ns.org_a), "GET", "/integrations/connections")
+    own = {r["id"]: r for r in mine.json()["connections"]}[f"whatsapp:{a.wa_id}"]
+    assert own["setup_href"] == "/integrations?view=keys&service=whatsapp"
     mcp = by_id[f"mcp:{a.mcp}"]
     # H-300: a server moved from mcp_servers keeps its behaviour, so the
     # switch reads "false". MCP-C2: so does the read-only key.
@@ -443,11 +451,18 @@ async def test_a_member_connection_is_409_and_nothing_changes(ns, app_engine, au
     _assert_non_priv(app_engine)
     a = await _seed(ns, ns.org_a, "a")
     user = _user(ADMIN_A, ns.org_a)
-    for conn_id, href in ((f"mailbox:{a.mailbox_id}", "/email"),
-                          (f"whatsapp:{a.wa_id}", "/whatsapp")):
-        res = await _call(ns, user, "POST", f"/integrations/connections/{conn_id}/disconnect")
+    owner = _user(a.member, ns.org_a)
+    # D241.18 (QW-4): only the owner of a number gets a link, to the API keys view.
+    for caller, conn_id, href in (
+        (user, f"mailbox:{a.mailbox_id}", "/email"),
+        (user, f"whatsapp:{a.wa_id}", None),
+        (owner, f"whatsapp:{a.wa_id}", "/integrations?view=keys&service=whatsapp"),
+    ):
+        res = await _call(ns, caller, "POST", f"/integrations/connections/{conn_id}/disconnect")
         assert res.status_code == 409, res.text
         assert res.json()["detail"] == {"code": "member_connection", "setup_href": href}
+    assert _count(ns, "SELECT count(*) FROM wa_accounts WHERE id = CAST(:i AS uuid)",
+                  i=a.wa_id) == 1
     assert _count(ns, "SELECT count(*) FROM email_accounts WHERE id = CAST(:i AS uuid)",
                   i=a.mailbox_id) == 1
     assert audit == []
@@ -516,16 +531,35 @@ async def test_the_mcp_test_sends_the_stored_header(ns, app_engine, monkeypatch)
     a = await _seed(ns, ns.org_a, "a")
     monkeypatch.setattr(outbound_guard, "_resolve", lambda host, port: ["93.184.216.34"])
     monkeypatch.setattr(outbound_guard, "_is_local_address", lambda _a: False)
-    net = _Net().install(monkeypatch)
+    sent: list[httpx.Request] = []
+
+    # Task 4625: the Test is an MCP handshake, so the fake speaks MCP.
+    def _speaks_mcp(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.method != "POST":
+            return httpx.Response(405)
+        msg = json.loads(request.content)
+        if "id" not in msg:
+            return httpx.Response(202)
+        result: dict = {"tools": [{"name": "one", "inputSchema": {"type": "object"}}]}
+        if msg["method"] == "initialize":
+            result = {"protocolVersion": msg["params"]["protocolVersion"],
+                      "capabilities": {"tools": {}}, "serverInfo": {"name": "f", "version": "1"}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": result})
+
+    monkeypatch.setattr(outbound_guard, "_mcp_inner_transport",
+                        lambda: httpx.MockTransport(_speaks_mcp))
     res = await _call(ns, _user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{a.mcp}/test")
-    assert (res.status_code, res.json()) == (200, {"ok": True, "tools": None, "error": None})
-    (sent,) = net.requests
-    assert sent.headers["authorization"] == f"{S_HEADER}-a", "the STORED header must be sent"
+    assert (res.status_code, res.json()) == (200, {"ok": True, "tools": 1, "error": None})
+    posts = [r for r in sent if r.method == "POST"]
+    assert posts and all(r.headers["authorization"] == f"{S_HEADER}-a" for r in posts), (
+        "the STORED header must be sent")
     assert S_HEADER not in res.text
     # Org B's server is not reachable by name from org A.
     b = await _seed(ns, ns.org_b, "b")
+    before = len(sent)
     other = await _call(ns, _user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{b.mcp}/test")
-    assert other.status_code == 404 and len(net.requests) == 1
+    assert other.status_code == 404 and len(sent) == before
 
 
 @pytest.mark.parametrize("url", [

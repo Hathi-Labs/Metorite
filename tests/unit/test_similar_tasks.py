@@ -27,6 +27,8 @@ string, an AST or a stub can prove:
   ``test_an_agent_makes_no_embed_call`` goes red.
 * M4. ``search.search_similar``: drop the flag check.
   ``test_the_flag_off_is_404_before_any_session`` goes red.
+* M5. ``similar.find_similar_tasks``: drop ``not exact_only`` on either
+  layer. ``test_exact_only_runs_only_the_exact_layer`` goes red.
 """
 
 from __future__ import annotations
@@ -80,14 +82,41 @@ def test_each_layer_puts_the_clause_in_its_where() -> None:
 
 
 def test_the_answer_puts_the_clause_on_each_alias() -> None:
-    """The row of the layer (r), each step of its pointer (n), the row of the
-    answer (g), and each step back to a counted reporter (c). A dropped arm is
-    a leak (D12)."""
+    """The row of the layer (r), each step of its pointer (n) and the row of
+    the answer (g). A dropped arm is a leak (D12). SF-4b: the count of
+    reporters left this statement for ``relations.report_counts``, and a
+    ``duplicates`` link never joins the walk to an answer."""
     sql = similar.hydrate_sql(_vis())
-    for alias in ("r", "n", "g", "c"):
+    for alias in ("r", "n", "g"):
         assert _tenant_marks(sql, alias) == 1, alias
     assert "g.archived_at IS NULL" in sql
-    assert "h.depth < :max_hops" in sql and "v.depth < :max_hops" in sql
+    assert "h.depth < :max_hops" in sql
+    assert "rev" not in sql and "pm_task_links" not in sql and "reporters" not in sql
+
+
+#: The pointers of the answer walk before SF-4b (task 4415), as text.
+_EDGES_BEFORE_SF4B = (
+    "edges (child, parent) AS ("
+    "SELECT t.id, t.merged_into_task_id FROM pm_tasks t "
+    "WHERE t.organization_id = CAST(:vis_org AS uuid) "
+    "AND t.merged_into_task_id IS NOT NULL "
+    "UNION ALL "
+    "SELECT i.task_id, i.duplicate_of_task_id FROM pm_intake i "
+    "JOIN pm_tasks t ON t.id = i.task_id "
+    "WHERE i.organization_id = CAST(:vis_org AS uuid) AND i.status = 'duplicate' "
+    "AND i.duplicate_of_task_id IS NOT NULL AND t.archived_at IS NOT NULL "
+    "AND t.merged_into_task_id IS NULL)"
+)
+
+
+def test_the_answer_walk_reads_the_same_pointers_as_before_sf4b() -> None:
+    """SF-4b moved the count out. The pointers of the walk keep their text,
+    and ``MATERIALIZED`` keeps the plan: one scan for each statement, as when
+    two parts of the statement read ``edges``. No ``duplicates`` link."""
+    expected = _EDGES_BEFORE_SF4B.replace(
+        "edges (child, parent) AS (", "edges (child, parent) AS MATERIALIZED (", 1)
+    assert expected == similar._EDGES_SQL
+    assert similar.hydrate_sql(_vis()).count(similar._EDGES_SQL) == 1
 
 
 def test_an_agent_reads_no_task_in_triage_in_any_statement() -> None:
@@ -118,7 +147,7 @@ def test_the_agent_narrowing_reaches_each_clause() -> None:
     vis = _vis(agent=agent)
     assert ":vis_pins" in similar.exact_sql(vis)
     assert ":vis_pins" in similar.lexical_sql(vis, ["pump"])
-    assert similar.hydrate_sql(vis).count(":vis_pins") >= 4
+    assert similar.hydrate_sql(vis).count(":vis_pins") >= 3
 
 
 def test_the_lexical_layer_holds_the_type_rule() -> None:
@@ -273,6 +302,38 @@ def test_a_bad_call_raises_before_any_sql(kwargs: dict[str, Any]) -> None:
 
     with pytest.raises(ValueError):
         asyncio.run(similar.find_similar_tasks(NoDb(), _vis(), **kwargs))
+
+
+def test_exact_only_runs_only_the_exact_layer(monkeypatch) -> None:
+    """SF-3d: the probe of the triage verdict reads the exact key, and no
+    vector and no word layer. The answer still goes through ``_answer``."""
+    hit = "11111111-1111-1111-1111-111111111111"
+    nearest: list[Any] = []
+
+    class Db:
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
+            self.sql.append(str(stmt))
+            rows = [SimpleNamespace(task_id=hit)] if len(self.sql) == 1 else []
+            return SimpleNamespace(fetchall=lambda: rows)
+
+    async def fake_nearest(*a: Any, **k: Any) -> list[Any]:
+        nearest.append(k)
+        return []
+
+    monkeypatch.setattr(similar, "task_vectors_allowed", lambda org: True)
+    monkeypatch.setattr(similar.task_vectors, "nearest", fake_nearest)
+    vis = _vis()
+    args = {"text": "pump leaks", "source": "email", "source_ref": "<m1>", "vector": [0.5]}
+    db = Db()
+    assert asyncio.run(similar.find_similar_tasks(db, vis, exact_only=True, **args)) == []
+    assert db.sql == [similar.exact_sql(vis), similar.hydrate_sql(vis)]
+    assert nearest == []
+    db = Db()
+    asyncio.run(similar.find_similar_tasks(db, vis, **args))
+    assert len(nearest) == 1 and similar.lexical_sql(vis, ["pump", "leaks"]) in db.sql
 
 
 def test_a_caller_with_no_org_sees_nothing() -> None:

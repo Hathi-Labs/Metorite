@@ -1,6 +1,6 @@
 ---
 slug: patterns/topologies
-version: 1
+version: 2
 title: Pattern: topologies
 summary: Eight ways that agents can work together, and a rule to pick one by the shape of the task.
 audience: both
@@ -49,7 +49,7 @@ You can nest topologies. A `fan_out` lane can run its own `pipeline`. Name the t
 - Name an owner for the final result. An orchestrator keeps one run open while its lanes run.
 - Brief each worker with an objective, a deliverable, a done-when and boundaries.
 - Set a limit for each run and a stop rule for each loop.
-- Record the topology on the run plan, so the map of agents shows it.
+- Record the topology on the run plan, so the map of agents shows it. For the field, read `kit/factory-protocol`.
 
 ## Do not use it when
 

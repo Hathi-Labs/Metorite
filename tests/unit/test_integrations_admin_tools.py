@@ -517,9 +517,9 @@ async def test_a_member_connection_is_plain_words_and_no_card(gw, card) -> None:
 
 async def test_a_409_of_the_route_after_the_card_is_plain_words(gw, card) -> None:
     gw.status[("POST", "/integrations/connections/key:apollo/disconnect")] = (
-        409, {"detail": {"code": "member_connection", "setup_href": "/whatsapp"}})
+        409, {"detail": {"code": "member_connection", "setup_href": "/integrations?view=keys&service=whatsapp"}})
     out = await ia.disconnect_integration("connection", "key:apollo")
-    assert out["ok"] is False and out["status"] == 409 and "/whatsapp" in out["error"]
+    assert out["ok"] is False and out["status"] == 409 and "/integrations?view=keys&service=whatsapp" in out["error"]
 
 
 async def test_a_403_after_the_card_is_plain_words(gw, card) -> None:
