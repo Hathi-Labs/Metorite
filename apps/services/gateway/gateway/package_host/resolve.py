@@ -599,6 +599,39 @@ async def read_installs(db: Any, viewer: str, groups: Sequence[str]) -> list[Ins
             for r in rows]
 
 
+#: WS-STU D13c. The live version of one Studio package of the bound org: its
+#: number, the time of its publish and its manifest. Each table names the
+#: bound org. It reads no owner, because a viewer of an install asks it too.
+LIVE_SQL = (
+    "SELECT v.version, v.published_at, v.manifest FROM apps AS a"
+    " JOIN app_versions AS v ON v.organization_id = a.organization_id"
+    " AND v.app_id = a.id AND v.version = a.live_version"
+    f" WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:app AS uuid)"
+    " AND a.format = 'manifest'"
+)
+
+
+@dataclass(frozen=True)
+class LiveVersion:
+    """The live version of a package (WS-STU D13c): the number, the time of
+    its publish, and its manifest as stored (any JSON value)."""
+
+    version: int
+    published_at: datetime
+    manifest: Any
+
+
+async def live_version(db: Any, *, app_id: str) -> LiveVersion | None:
+    """The live version of the Studio package *app_id* of the bound org, or
+    None (no such package, or none published). The render of D13c builds a
+    PDF from this version only, and the serve route gives such a file to a
+    viewer only at this version (``routes/studio/files.py``)."""
+    row = (await db.execute(text(LIVE_SQL), {"app": app_id})).first()
+    if row is None or row[0] is None or row[1] is None:
+        return None
+    return LiveVersion(version=int(row[0]), published_at=row[1], manifest=row[2])
+
+
 async def read_claims(db: Any, install_ids: Sequence[str]) -> list[ClaimRow]:
     """The claims of *install_ids*, in the bound org."""
     if not install_ids:
