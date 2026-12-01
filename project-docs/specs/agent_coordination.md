@@ -1650,7 +1650,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 **Status.** The owner accepted the seven decisions on 2026-12-01 (task 4221,
 answer 7e7947a7), and IDLE-6b is its own slice. IDLE-6b, the sender, is
 BUILT (task 4496). It sends nothing until the owner mints a `box:runner`
-token for the box. IDLE-6c and IDLE-6d are not built.
+token for the box. IDLE-6c, the half of the pill, is BUILT (task 4497). IDLE-6d is not built.
 
 **What it is.** The owner sees how much idle work the machines hold, without
 a second store. The view adds two things:
@@ -3445,7 +3445,7 @@ They keep their own gates.
 - **Non-goals.** No server change, no new read and no migration. "Agents at work" (AGA-8), the baton, the rail and the People behaviour of AMR-9 do not change.
 - **The fold rule.** `isEnded` in `lib/agentScale.ts` is the one rule. A session folds when its state is Done, or when it is Idle and its `last_at` is older than 24 hours. The constant `ENDED_AFTER_MS` mirrors `MAP_ENDED_WINDOW_S` of the summary read. A Failed session keeps its card, because it needs a person (decision G3), and the read drops it after 24 hours. An Idle session with no time keeps its card.
 - **The fold and the switch.** Active already folds Idle and Done into the "idle or done" node of each person. But that node opens into full cards, and All draws every state as a card. So the fold applies under both. Folded, an ended session draws no card and counts in no "idle or done" node. Open, it draws a card under Active and under All. The find, the station filter and the selection ignore the fold, as they ignore the other folds. The pill counts the ended sessions of the People choice, outside the bound of 40 cards. With none, the toolbar draws no pill.
-- **Idle work.** The "Idle work (M)" half of the pill is the view of IDLE-6 (task 4221, §3.12.21). The read of the machine record exists (SW-77b). The sender of the counts and the view do not, so the pill has no such half yet.
+- **Idle work.** The "Idle work (M)" half of the pill is the view of IDLE-6 (task 4221, §3.12.21). The read of the machine record exists (SW-77b). The sender (IDLE-6b) and the half of the pill (IDLE-6c) are built. The My Day card (IDLE-6d) is not.
 - **The data of today, by group.** A fact that no read gives draws its label and a muted "—", never a 0. A group with no fact draws its label and one "—".
   - **Flow today.** "—". Merged and released wait for the release record of SW-72 (task 4251). The next release has no row: the release slots are a rule of one organization, so a read must give them.
   - **Now.** Working counts the sessions in Working. On CI and Waits on people read the AMR-9 `batonBoard`, the one count of the rail. Waits on people adds the age of the oldest wait, after a comma: "Waits on people 2, oldest 30 h". Merge queue reads "—" until SW-117, SW-118 and SW-119 fill the station through `stationOf`. The read can be `truncated`, and then it holds only the first sessions. So each count reads "N+", and 0 reads "0+": a session past the cut can hold the count.

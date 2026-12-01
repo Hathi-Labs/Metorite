@@ -123,6 +123,8 @@ import {
   bucketView,
   endedIds,
   foldView,
+  idleWorkText,
+  idleWorkTotal,
   isActive,
   personNodeId,
   questionStops,
@@ -965,6 +967,7 @@ export function AgentLenses({
     machines.read.kind === "ready" ? (machines.read.data.machines.find((m) => m.connection_id === machineId) ?? null) : null;
   const machinesShown = machines.read.kind === "ready" || machines.read.kind === "error";
   const machinesCount = machines.read.kind === "ready" ? machines.read.data.machines.length : null;
+  const idleWork = machines.read.kind === "ready" ? idleWorkTotal(machines.read.data.machines) : null;
   const pickMachine = (m: AgentMachine) => {
     setMachineId(m.connection_id);
     const on = sessionsOfMachine(model.sessions, m);
@@ -1176,6 +1179,15 @@ export function AgentLenses({
                 aria-label={FIND_LABEL}
               />
             </div>
+            {idleWork === null ? null : (
+              // IDLE-6c: a count, not a button. The item detail stays in the report on the box.
+              <span
+                className="inline-flex h-8 items-center whitespace-nowrap rounded-md border border-border px-2.5 text-xs text-muted-foreground"
+                data-agent-idle-work=""
+              >
+                {idleWorkText(idleWork)}
+              </span>
+            )}
             {endedSet.size > 0 ? (
               <Button
                 variant="secondary"

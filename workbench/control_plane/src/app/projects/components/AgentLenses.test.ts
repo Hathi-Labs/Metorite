@@ -578,3 +578,21 @@ describe("the Machines button (MCAP-3)", () => {
     expect(lenses({ machinesRead: { kind: "off" } })).not.toContain("data-agent-machines-button");
   });
 });
+
+describe("the Idle work half of the pill (IDLE-6c)", () => {
+  const row = (offline: boolean, idle_counts: Record<string, unknown>) =>
+    ({ connection_id: offline ? "c2" : "c1", member_email: "ana@x.test", reported_at: "2026-11-26T11:59:00Z", offline, idle_counts }) as never;
+  const read = (machines: never[]) => ({ kind: "ready" as const, data: { machines, offline_after_s: 180, truncated: false } });
+  it("draws the count beside the Ended pill, as no button", () => {
+    const out = lenses({ machinesRead: read([row(false, { S1: { did: 4, would: 3 } }), row(true, { S2: { did: 0, would: 9 } })]) });
+    expect(out).toContain("Idle work (3)");
+    expect(out).toMatch(/<span[^>]*data-agent-idle-work/);
+  });
+  it("draws no half on a 404, an empty read, an all-offline read, or a failed read, and never 0", () => {
+    for (const machinesRead of [{ kind: "off" }, { kind: "error" }, { kind: "loading" }, read([]), read([row(true, { S1: { did: 0, would: 5 } })]), read([row(false, {})])] as never[]) {
+      const out = lenses({ machinesRead });
+      expect(out).not.toContain("data-agent-idle-work");
+      expect(out).not.toContain("Idle work");
+    }
+  });
+});
