@@ -17,7 +17,9 @@ import {
   freeVariant,
   narrowCard,
   serverState,
+  usesOwnApp,
   waitsForSignin,
+  withTest,
   keyLink,
   kindPills,
   searchCards,
@@ -118,8 +120,35 @@ describe("the state of a card (C7)", () => {
     expect(serverState(expired)).toBe("needs_reconnect");
     expect(serverState(mcp("x", { status: "disconnected" }))).toBe("disconnected");
     expect(serverState(mcp("x"))).toBe("added");
-    expect(waitsForSignin(mcp("x", { can_connect: true, acts_as: "a@x.test" }))).toBe(false);
+    expect(waitsForSignin(mcp("notion", { can_connect: true, acts_as: "a@x.test" }))).toBe(false);
     expect(waitsForSignin(mcp("x"))).toBe(false);
+  });
+
+  it("drops an old pass after a new add or a failed Test", () => {
+    const github = card("GitHub");
+    const rows = [mcp("github")];
+    const passed = withTest(new Set(), "github", true);
+    expect(cardState(github, rows, passed)).toBe("connected");
+    const failed = withTest(passed, "github", false);
+    expect(cardState(github, rows, failed)).toBe("added");
+    expect(serverState(rows[0], failed)).toBe("added");
+    expect([...passed]).toEqual(["github"]);
+  });
+
+  it("asks for a sign-in only where something says that one is needed", () => {
+    const custom = mcp("my-server", { can_connect: true });
+    expect(waitsForSignin(custom)).toBe(false);
+    expect(serverState(custom)).toBe("added");
+    expect(waitsForSignin(mcp("my-server", { can_connect: true, last_error: "needs_signin" }))).toBe(true);
+    expect(waitsForSignin(mcp("notion", { can_connect: true }))).toBe(true);
+    expect(waitsForSignin(mcp("github", { can_connect: true }))).toBe(false);
+  });
+
+  it("reads a tested key server as Connected in Your servers too", () => {
+    expect(serverState(mcp("github"), new Set(["github"]))).toBe("connected");
+    expect(serverState(mcp("github"))).toBe("added");
+    expect(usesOwnApp("salesforce-sandbox-reads")).toBe(true);
+    expect(usesOwnApp("notion")).toBe(false);
   });
 
   it("opens Add another on a name that the org does not use", () => {

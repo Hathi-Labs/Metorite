@@ -18,7 +18,7 @@ import FilterPills from "@/components/FilterPills";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
-import { SkeletonRows } from "@/components/ui/Skeleton";
+import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import type { McpCatalogEntry } from "@/lib/connectors";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { productName } from "@/lib/brand";
@@ -47,7 +47,9 @@ import {
   searchCards,
   serverHref,
   serverState,
+  usesOwnApp,
   waitsForSignin,
+  withTest,
   type ApiWay,
   type CardState,
   type CatalogCard,
@@ -102,10 +104,12 @@ export interface CardActions {
 function McpWay({
   card,
   rows,
+  tested,
   actions,
 }: {
   card: CatalogCard;
   rows: readonly Connection[] | null;
+  tested: ReadonlySet<string>;
   actions: CardActions;
 }) {
   const entry = card.mcp!;
@@ -113,7 +117,7 @@ function McpWay({
   const beside = card.api !== null || card.app !== null;
   const first = mine[0] ?? null;
   const name = first ? (mcpName(first) ?? entry.id) : entry.id;
-  const state = first ? mcpRowState(entry, first, new Set()) : null;
+  const state = first ? mcpRowState(entry, first, tested) : null;
   const signin = first !== null && entry.signin !== "key" && waitsForSignin(first);
   return (
     <div className="flex flex-col gap-1" data-way="mcp">
@@ -185,11 +189,14 @@ export function ProviderCard({
   rows,
   tested,
   actions,
+  waiting = false,
 }: {
   card: CatalogCard;
   rows: readonly Connection[] | null;
   tested: ReadonlySet<string>;
   actions: CardActions;
+  /** The connections list still loads: the card holds the place of its buttons. */
+  waiting?: boolean;
 }) {
   const state = cardState(card, rows, tested);
   return (
@@ -204,9 +211,14 @@ export function ProviderCard({
           <p className="mt-1 break-words text-xs text-muted-foreground">{card.line}</p>
         </div>
       </div>
+      {waiting ? (
+        <div className="mt-auto" data-waiting="">
+          <Skeleton className="h-7 w-24 rounded-full" />
+        </div>
+      ) : null}
       {actions.canConnect ? (
         <div className="mt-auto flex flex-col gap-2">
-          {card.mcp ? <McpWay card={card} rows={rows} actions={actions} /> : null}
+          {card.mcp ? <McpWay card={card} rows={rows} tested={tested} actions={actions} /> : null}
           {card.api ? <ApiWayBlock card={card} rows={rows} actions={actions} /> : null}
           {[card.app ? appLink(card.app) : null, card.key_row ? keyLink(card.key_row) : null].map((link) =>
             link ? (
@@ -254,10 +266,12 @@ export function YourServers({
   rows,
   canManage,
   onGo,
+  tested = new Set<string>(),
 }: {
   rows: readonly Connection[];
   canManage: boolean;
   onGo: (href: string) => void;
+  tested?: ReadonlySet<string>;
 }) {
   const mine = rows.filter((r) => r.kind === "mcp" && mcpName(r) !== null);
   if (mine.length === 0) return null;
@@ -267,8 +281,8 @@ export function YourServers({
       <ul className="divide-y divide-border rounded-lg border border-border bg-card">
         {mine.map((row) => {
           const actsAs = actsAsLine(row);
-          const state = serverState(row);
-          const signin = canManage && waitsForSignin(row);
+          const state = serverState(row, tested);
+          const signin = canManage && waitsForSignin(row, tested);
           return (
             <li key={row.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
               <div className="min-w-0 flex-1">
@@ -281,7 +295,7 @@ export function YourServers({
               <Button
                 variant={signin ? "primary" : "secondary"}
                 size="sm"
-                onClick={() => onGo(serverHref(mcpName(row)!, signin))}
+                onClick={() => onGo(serverHref(mcpName(row)!, signin, signin && usesOwnApp(mcpName(row)!)))}
               >
                 {signin ? (state === "needs_reconnect" ? "Reconnect" : "Finish sign-in") : canManage ? "Manage" : "View"}
               </Button>
@@ -315,6 +329,7 @@ export default function CatalogView({
   const list = useCachedResource(canRead ? CONNECTIONS_KEY : null, api.getConnections);
   const rows = canRead && list.data !== undefined ? list.data : null;
   const canConnect = canRead && canManage && Boolean(list.data);
+  const listWaits = canRead && list.loading && list.data === undefined;
   const books = useCachedResource<BooksStatus | null>(canConnect ? BOOKS_STATUS_KEY : null, api.getBooksStatus);
   const salesforce = useCachedResource(canConnect ? SALESFORCE_STATUS_KEY : null, api.getSalesforceStatus);
   const plugins = useCachedResource(mode === "browse" ? PLUGINS_KEY : null, getPlugins);
@@ -374,10 +389,13 @@ export default function CatalogView({
           <p role="status" className="sr-only">
             {query ? `${shown.length} result${shown.length === 1 ? "" : "s"}` : ""}
           </p>
-          {mode === "mcp" && !query && rows ? <YourServers rows={rows} canManage={canManage} onGo={go} /> : null}
-          {canRead && list.loading && list.data === undefined ? (
-            <div role="status" aria-label="Loading connections">
-              <SkeletonRows count={3} />
+          {mode === "mcp" && !query && rows ? (
+            <YourServers rows={rows} canManage={canManage} onGo={go} tested={tested} />
+          ) : null}
+          {/* Only the MCP page holds a place for its list. The cards hold their own. */}
+          {mode === "mcp" && !query && listWaits ? (
+            <div role="status" aria-label="Loading your servers">
+              <SkeletonRows count={2} />
             </div>
           ) : null}
           {shown.length === 0 && mode !== "mcp" ? (
@@ -397,7 +415,14 @@ export default function CatalogView({
               ) : null}
               <ul className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @7xl:grid-cols-4">
                 {shown.map((card) => (
-                  <ProviderCard key={card.key} card={card} rows={rows} tested={tested} actions={actions} />
+                  <ProviderCard
+                    key={card.key}
+                    card={card}
+                    rows={rows}
+                    tested={tested}
+                    actions={actions}
+                    waiting={listWaits && canManage}
+                  />
                 ))}
                 {mode === "mcp" ? (
                   <OtherCard
@@ -433,7 +458,7 @@ export default function CatalogView({
             go(serverHref(name, true, own));
           }}
           onChanged={invalidateConnections}
-          onTested={(name) => setTested((prev) => new Set([...prev, name]))}
+          onTested={(name, passed) => setTested((prev) => withTest(prev, name, passed))}
         />
       ) : null}
       {apiOpen ? (

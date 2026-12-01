@@ -15,6 +15,7 @@
 import { useEffect, useId, useState } from "react";
 
 import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
@@ -25,10 +26,12 @@ import { productName } from "@/lib/brand";
 import * as api from "../lib/api";
 import {
   NOT_CONNECTED_YET,
+  REPLACED_NOT_CONNECTED,
   SIGNIN_LINE,
   SIGNIN_OFF,
   cardForm,
   freeVariant,
+  removeCopy,
   serverName,
   testOutcome,
 } from "../lib/catalog";
@@ -39,7 +42,10 @@ import { AlwaysConfirmField, Field, ReplaceServerNotice } from "./AddMcpModal";
 export interface PanelResult {
   ok: boolean;
   text: string;
-  /** The row that the panel may remove, after a failed or unfinished add. */
+  /**
+   * The row that the panel may remove, after a failed or unfinished add. Null
+   * when the add replaced a server of the org: the panel never removes that one.
+   */
   rowId: string | null;
 }
 
@@ -52,6 +58,7 @@ export function McpConnectForm({
   alwaysConfirm,
   busy,
   off,
+  checking = false,
   error,
   existingNames,
   agreed,
@@ -71,6 +78,8 @@ export function McpConnectForm({
   busy: boolean;
   /** The sign-in of this provider is off for the org. */
   off: boolean;
+  /** The panel still reads whether the sign-in is on. */
+  checking?: boolean;
   error: string | null;
   existingNames: readonly string[] | null;
   agreed: string | null;
@@ -88,6 +97,7 @@ export function McpConnectForm({
   const header = entry.header;
   const blocked =
     off ||
+    checking ||
     !name.trim() ||
     (entry.signin === "key" && !token.trim()) ||
     addServerBlocked({
@@ -202,12 +212,14 @@ export function McpConnectResult({
   busy,
   onDone,
   onBack,
+  onRetest = null,
   onRemove,
 }: {
   result: PanelResult;
   busy: boolean;
   onDone: () => void;
   onBack: (() => void) | null;
+  onRetest?: (() => void) | null;
   onRemove: () => void;
 }) {
   return (
@@ -222,13 +234,18 @@ export function McpConnectResult({
       </p>
       <div className="flex flex-wrap justify-end gap-2">
         {!result.ok && result.rowId ? (
-          <Button variant="ghost" size="sm" loading={busy} disabled={busy} onClick={onRemove}>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={onRemove}>
             Remove the server
           </Button>
         ) : null}
         {!result.ok && onBack ? (
           <Button variant="secondary" size="sm" disabled={busy} onClick={onBack}>
             Change the token
+          </Button>
+        ) : null}
+        {!result.ok && onRetest ? (
+          <Button variant="secondary" size="sm" icon="RefreshCw" loading={busy} disabled={busy} onClick={onRetest}>
+            Test again
           </Button>
         ) : null}
         <Button variant="primary" size="sm" disabled={busy} onClick={onDone}>
@@ -254,8 +271,8 @@ export default function McpConnectPanel({
   onSignin: (name: string) => void;
   /** The list of connections changed. */
   onChanged: () => void;
-  /** A Test of this server passed. */
-  onTested: (name: string) => void;
+  /** A Test of this server passed, or an add or a failed Test ended an old pass. */
+  onTested: (name: string, passed: boolean) => void;
 }) {
   const { isMobile } = useViewMode();
   // "Add another" opens on a name that the org does not use yet.
@@ -265,6 +282,10 @@ export default function McpConnectPanel({
   const [alwaysConfirm, setAlwaysConfirm] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [off, setOff] = useState(false);
+  const [checking, setChecking] = useState(entry.signin === "oauth_own_app");
+  // True once an add of this panel replaced a server that the org had.
+  const [replacedOld, setReplacedOld] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The name that this panel added. A second try replaces it with no question.
   const [mine, setMine] = useState<string | null>(null);
@@ -280,7 +301,10 @@ export default function McpConnectPanel({
       .then((v) => {
         if (live) setOff(v);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setChecking(false);
+      });
     return () => {
       live = false;
     };
@@ -300,11 +324,15 @@ export default function McpConnectPanel({
     if (alwaysConfirm !== null) form = tickFormSwitch(form, "always_confirm", alwaysConfirm);
     setBusy(true);
     setError(null);
+    const replaced = replacedOld || (form.name !== mine && (existingNames ?? []).includes(form.name));
     try {
       await api.addMcp(mcpBody(form));
+      // A new add ends any pass of this name. Only its own Test proves it.
+      onTested(form.name, false);
       setMine(form.name);
+      setReplacedOld(replaced);
       onChanged();
-      await finish(form.name);
+      await finish(form.name, replaced);
     } catch (err) {
       setError(err instanceof Error ? err.message : "The request failed. Try again.");
     } finally {
@@ -313,7 +341,7 @@ export default function McpConnectPanel({
   }
 
   /** After the add: the Test of a key server, or the sign-in of an OAuth one. */
-  async function finish(added: string) {
+  async function finish(added: string, replaced: boolean) {
     const rows: Connection[] = (await api.getConnections().catch(() => null)) ?? [];
     const row = rows.find((r) => r.kind === "mcp" && mcpName(r) === added) ?? null;
     if (entry.signin === "key") {
@@ -322,11 +350,9 @@ export default function McpConnectPanel({
         tools: null,
         error: err instanceof api.IntegrationsError ? (err.code ?? null) : null,
       }));
-      if (test.ok) {
-        setToken("");
-        onTested(added);
-      }
-      setResult({ ok: test.ok, text: testOutcome(test), rowId: row?.id ?? null });
+      if (test.ok) setToken("");
+      onTested(added, test.ok);
+      setResult({ ok: test.ok, text: testOutcome(test), rowId: replaced ? null : (row?.id ?? null) });
       return;
     }
     if (row?.can_connect) {
@@ -335,11 +361,23 @@ export default function McpConnectPanel({
     }
     setResult({
       ok: false,
-      text: row
-        ? NOT_CONNECTED_YET
-        : `The server is added. Open Connected to finish. ${productName()} cannot read the list now.`,
-      rowId: row?.id ?? null,
+      text: !row
+        ? `The server is added. Open Connected to finish. ${productName()} cannot read the list now.`
+        : replaced
+          ? REPLACED_NOT_CONNECTED
+          : NOT_CONNECTED_YET,
+      rowId: replaced ? null : (row?.id ?? null),
     });
+  }
+
+  async function retest() {
+    if (!mine) return;
+    setBusy(true);
+    try {
+      await finish(mine, replacedOld);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function remove() {
@@ -352,6 +390,7 @@ export default function McpConnectPanel({
     } catch (err) {
       setResult({ ...result, text: err instanceof Error ? err.message : "The server was not removed. Try again." });
     } finally {
+      setConfirmRemove(false);
       setBusy(false);
     }
   }
@@ -375,7 +414,8 @@ export default function McpConnectPanel({
             busy={busy}
             onDone={onClose}
             onBack={entry.signin === "key" ? () => setResult(null) : null}
-            onRemove={() => void remove()}
+            onRetest={entry.signin === "key" ? () => void retest() : null}
+            onRemove={() => setConfirmRemove(true)}
           />
         ) : (
           <McpConnectForm
@@ -386,6 +426,7 @@ export default function McpConnectPanel({
             alwaysConfirm={alwaysConfirm ?? false}
             busy={busy}
             off={off}
+            checking={checking}
             error={error}
             existingNames={existingNames === null ? null : existingNames.filter((n) => n !== mine)}
             agreed={agreed}
@@ -399,6 +440,18 @@ export default function McpConnectPanel({
           />
         )}
       </div>
+      {mine ? (
+        <ConfirmDialog
+          open={confirmRemove}
+          {...removeCopy(mine)}
+          confirmVariant="destructive"
+          busy={busy}
+          onConfirm={() => void remove()}
+          onCancel={() => {
+            if (!busy) setConfirmRemove(false);
+          }}
+        />
+      ) : null}
     </Modal>
   );
 }

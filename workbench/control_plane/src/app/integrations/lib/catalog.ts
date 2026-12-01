@@ -252,16 +252,47 @@ export function mcpRowState(entry: McpCatalogEntry, row: Connection, tested: Rea
   return row.status === "connected" && (row.acts_as ?? "").trim() ? "connected" : "added";
 }
 
-/** The state of a server in "Your servers". The status alone never says Connected. */
-export function serverState(row: Connection): CardState | "disconnected" {
+/**
+ * The state of a server in "Your servers". The status alone never says
+ * Connected: a consent does, or a Test that passed on this page.
+ */
+export function serverState(row: Connection, tested: ReadonlySet<string> = new Set()): CardState | "disconnected" {
   if (row.status === "needs_reconnect") return neverSignedIn(row) ? "added" : "needs_reconnect";
   if (row.status === "disconnected") return "disconnected";
-  return row.status === "connected" && (row.acts_as ?? "").trim() ? "connected" : "added";
+  if (row.status !== "connected") return "added";
+  return (row.acts_as ?? "").trim() || tested.has(mcpName(row) ?? "") ? "connected" : "added";
 }
 
-/** A server whose sign-in waits: it can connect, and nobody signed in yet. */
-export function waitsForSignin(row: Connection): boolean {
-  return Boolean(row.can_connect) && serverState(row) !== "connected";
+/**
+ * A server whose sign-in waits. It can connect, nobody signed in yet, and
+ * something says that it needs a sign-in: its own answer, or an OAuth card. A
+ * custom server with no key may need no sign-in at all.
+ */
+export function waitsForSignin(
+  row: Connection,
+  tested: ReadonlySet<string> = new Set(),
+  catalog: readonly McpCatalogEntry[] = mcpCatalog(),
+): boolean {
+  if (!row.can_connect || serverState(row, tested) === "connected") return false;
+  if (row.status === "needs_reconnect" || row.last_error === "needs_signin") return true;
+  const name = mcpName(row) ?? "";
+  return catalog.some((e) => e.signin !== "key" && serverNames(e).includes(name));
+}
+
+/** True for a server of a card whose sign-in takes the company's own app. */
+export function usesOwnApp(name: string, catalog: readonly McpCatalogEntry[] = mcpCatalog()): boolean {
+  return catalog.some((e) => e.signin === "oauth_own_app" && serverNames(e).includes(name));
+}
+
+/**
+ * The Tests that passed on this page. An add or a failed Test drops the name,
+ * so an old pass never proves a new token (verify of task 4698).
+ */
+export function withTest(prev: ReadonlySet<string>, name: string, passed: boolean): ReadonlySet<string> {
+  const next = new Set(prev);
+  if (passed) next.add(name);
+  else next.delete(name);
+  return next;
 }
 
 /** The first variant whose server name the org does not use yet, else the first. */
@@ -367,6 +398,18 @@ export const SIGNIN_OFF = (label: string) =>
 
 export const NOT_CONNECTED_YET =
   "The server is added, but its sign-in is not on yet for your company. You can remove it.";
+
+export const REPLACED_NOT_CONNECTED =
+  "The server is replaced, but its sign-in is not on yet for your company. Open Connected to manage it.";
+
+/** The words of the confirm before the panel removes the server that it added. */
+export function removeCopy(name: string): { title: string; body: string; confirmLabel: string } {
+  return {
+    title: `Remove the server ${name}?`,
+    body: "Agents lose its tools. Its address and its saved header are deleted.",
+    confirmLabel: "Remove the server",
+  };
+}
 
 /** The form that a card fills in. The member types only the token. */
 export function cardForm(entry: McpCatalogEntry, variant: McpVariant, token: string): McpForm {

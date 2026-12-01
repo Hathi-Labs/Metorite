@@ -206,6 +206,48 @@ describe("the connect panel (C4 and C5)", () => {
     honest(html);
   });
 
+  it("keeps the add off while it still reads whether the sign-in is on", () => {
+    expect(drawForm("salesforce", { checking: true })).toMatch(/<button type="submit"[^>]* disabled=""/);
+  });
+
+  it("holds the place of the buttons while the list loads", () => {
+    const html = renderToStaticMarkup(
+      createElement(ProviderCard, {
+        card: card("Notion"),
+        rows: null,
+        tested: new Set<string>(),
+        actions: actions({ canConnect: false }),
+        waiting: true,
+      }),
+    );
+    expect(html).toContain('data-waiting=""');
+  });
+
+  it("offers a new Test, and no removal of a server that it replaced", () => {
+    const html = renderToStaticMarkup(
+      createElement(McpConnectResult, {
+        result: { ok: false, text: "The server did not answer in time. Try again in a minute.", rowId: null },
+        busy: false,
+        onDone: noop,
+        onBack: noop,
+        onRetest: noop,
+        onRemove: noop,
+      }),
+    );
+    expect(html).toContain("Test again");
+    expect(html).not.toContain("Remove the server");
+  });
+
+  it("removes a server only after a confirm", () => {
+    const panel = readFileSync(join(__dirname, "McpConnectPanel.tsx"), { encoding: "utf-8" });
+    expect(panel).toContain("onRemove={() => setConfirmRemove(true)}");
+    expect(panel).toContain("onConfirm={() => void remove()}");
+    expect(panel).toContain("rowId: replaced ? null : (row?.id ?? null)");
+    // An add ends an old pass before its own Test.
+    expect(panel).toMatch(/await api\.addMcp\(mcpBody\(form\)\);[\s\S]{0,160}onTested\(form\.name, false\);/);
+    expect(panel).toContain("onTested(added, test.ok);");
+  });
+
   it("shows the result and offers to remove a server that did not connect", () => {
     const html = renderToStaticMarkup(
       createElement(McpConnectResult, {
