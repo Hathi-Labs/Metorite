@@ -538,3 +538,70 @@ def test_a_fresh_process_reads_the_brand_outside_the_gateway(raw, name):
     assert got["host"] == ("app.metorite.com" if name == "Metorite" else BRANDS["aroh"].app_host)
     if name == "Aroh":
         assert "Metorite" not in json.dumps({k: v for k, v in got.items() if k != "voices"})
+
+
+@pytest.fixture
+def tally_brand(monkeypatch):
+    """The brand module of the bridge, with no BRAND env and no build default.
+    It forgets the setting of the test at the end."""
+    mod = _tally_brand()
+    monkeypatch.delenv("BRAND", raising=False)
+    monkeypatch.setattr(mod, "_build_default", lambda: "")
+    yield mod
+    mod.use_setting("")
+
+
+@pytest.mark.parametrize("raw,name", [("aroh", "Aroh"), ("AROH ", "Aroh"), ("metorite", "Metorite"),
+                                      ("typo", "Metorite"), ("", "Metorite")])
+def test_the_tally_bridge_brand_comes_from_its_settings_store(tally_brand, tmp_path, raw, name):
+    """The Windows runtime reads its settings file and no BRAND env. So the
+    store must pick the brand. Mutation: drop the call in a store's load → red."""
+    from tally_bridge.settings import EnvSettingsStore, FileSettingsStore
+
+    EnvSettingsStore({"TALLY_BRIDGE_BRAND": raw}).load()
+    assert tally_brand.product_name() == name
+    tally_brand.use_setting("")
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"BRAND": raw}), encoding="utf-8")
+    FileSettingsStore(path).load()
+    assert tally_brand.product_name() == name
+
+
+def test_the_tally_bridge_setting_wins_and_the_build_default_is_last(tally_brand, monkeypatch):
+    from tally_bridge.settings import EnvSettingsStore, LiveSettings, Settings
+
+    monkeypatch.setattr(tally_brand, "_build_default", lambda: "aroh")
+    EnvSettingsStore({}).load()
+    assert tally_brand.product_name() == "Aroh"
+    EnvSettingsStore({"TALLY_BRIDGE_BRAND": "metorite"}).load()
+    assert tally_brand.product_name() == "Metorite"
+    LiveSettings(Settings()).replace(Settings(brand="aroh"))
+    assert tally_brand.product_name() == "Aroh"
+
+
+def test_an_aroh_build_packs_its_default():
+    installer = ROOT / "apps/connectors/tally_bridge/installer"
+    build = (installer / "build.ps1").read_text(encoding="utf-8")
+    spec = (installer / "tally_bridge.spec").read_text(encoding="utf-8")
+    assert '[ValidateSet("metorite", "aroh")][string]$Brand = "metorite"' in build
+    assert 'tally_bridge\\brand_default.txt' in build and "Remove-Item -Path $brandFile" in build
+    assert '"tally_bridge" / "brand_default.txt"' in spec and "datas=DATAS" in spec
+    assert not (TALLY / "brand_default.txt").exists(), "a build left its brand file in the repo"
+
+
+def test_only_our_own_agent_folders_go_through_the_brand(monkeypatch, tmp_path):
+    from orchestrator import declarative
+
+    _use_brand(monkeypatch, "aroh")
+    own = ROOT / "apps/agents/agent-worker"
+    assert "Metorite" not in declarative.load_instructions(own)
+    tenant = tmp_path / "tenant-agent"
+    tenant.mkdir()
+    (tenant / "instructions.md").write_text("Our team uses Metorite daily.", encoding="utf-8")
+    assert declarative.load_instructions(tenant) == "Our team uses Metorite daily."
+
+
+def test_the_crm_auto_words_name_each_brand():
+    src = (ROOT / "apps/agents/agent-crm/agents.py").read_text(encoding="utf-8")
+    assert '"let {name} choose", "the choice of {name}"' in src
+    assert "for b in BRANDS.values()" in src

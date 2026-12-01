@@ -58,7 +58,7 @@ from uuid import UUID
 
 import httpx
 from acb_common import get_logger, get_settings
-from acb_common.brand import branded
+from acb_common.brand import BRANDS, branded
 from acb_common.card_body import CARD_CLIP, CUT_MARK, card_body, cut_refusal, is_cut, one_line
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
@@ -6228,8 +6228,12 @@ _ORG_MODULE = "@org"
 #: choose", ``"@auto"``). The chat refuses them: no read shows what Metorite
 #: then picks, so no card can show what the route writes. This agent never
 #: sends ``"@auto"``.
-_AUTO_WORDS = frozenset({"auto", "reset", "let metorite choose",
-                         "the choice of metorite"})
+#: AROH-3d (task 4272): the words name each brand, so they work under Aroh.
+_AUTO_WORDS = frozenset({"auto", "reset"} | {
+    words.format(name=b.product_name.lower())
+    for b in BRANDS.values()
+    for words in ("let {name} choose", "the choice of {name}")
+})
 
 #: The refusal of those words, before any card. Each refusal is short and
 #: claims only what this tool does. The tab Your answers of the CRM settings
