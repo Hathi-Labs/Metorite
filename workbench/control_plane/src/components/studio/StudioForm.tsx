@@ -107,10 +107,11 @@ function LinkedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
             <>
               <div key="linked" id={id} role="group" tabIndex={-1} onBlur={onBlur} data-linked-record=""
                 aria-label={`${label}: ${relationText(field, kept[0], names)}`} aria-describedby={errorId}
-                className="min-w-0 grow basis-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-foreground">
+                className="cc-link min-w-0 grow basis-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-foreground">
                 {relationText(field, kept[0], names)}
               </div>
-              <Button type="button" variant="secondary" size="md" aria-label={`Change ${label}`} onClick={() => press("")}>
+              <Button type="button" variant="secondary" size="md" aria-label={`Change ${label}`}
+                aria-describedby={id} onClick={() => press("")}>
                 Change
               </Button>
             </>

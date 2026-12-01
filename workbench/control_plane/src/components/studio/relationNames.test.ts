@@ -259,6 +259,9 @@ describe("a relation in the form", () => {
     expect(html).toContain('aria-label="Account: Linked record"'); // the core target
     expect(html).toContain("Restricted");
     expect(html).toContain('aria-label="Change Customer"');
+    // The button reads out the current name, and the name takes the house focus ring.
+    expect(html).toMatch(/aria-label="Change Customer" aria-describedby="[^"]+-customer"/);
+    expect(html).toContain('class="cc-link ');
     expect(html).toContain('aria-label="Remove link 1, Restricted"');
     expect(html).toContain(MORE_LINKS_HINT);
     expect(html).not.toContain("The id of the linked record");
