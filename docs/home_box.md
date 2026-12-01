@@ -861,10 +861,13 @@ The guards of the recovery (LANE-LIFE-4):
 
 - A fork can hold the run of the lane. So the recovery waits while any live
   session carries the lane, by its name or by its transcript header.
-- A dead lane keeps its plain wake until two wakes in a row fail. Then the
-  wake stops, and the recovery runs. A dead lane with no process gets no
-  recovery before those two wakes. The count goes back to 0 when the lane
-  is no longer dead.
+- A dead spell gets two plain wakes at most. The keeper counts each try,
+  also a try that exits 0, by the lane and the `since` of the spell. A new
+  spell starts at 0. The count goes when the lane is no longer dead.
+- A dead lane with no process gets its recovery at a pass after the second
+  try. When the keeper did not wake the lane, the recovery runs when the
+  spell is 45 minutes old. Then the keeper writes one NOTE with the name of
+  the lane.
 - The keeper saves each release at once. When the keeper or `lane_release.sh`
   step 7 releases a run, the keeper adds the row of its task once.
 - Each row needs time left in the pass. A row that waits goes in the next pass.

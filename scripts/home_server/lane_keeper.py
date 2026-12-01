@@ -144,11 +144,12 @@ no PC and no person. One pass:
       transcript header names it), the recovery waits and the runs stay held.
     - A live session of the lane gets the ONE gated stop first. A refusal
       writes one NOTE and keeps the runs held.
-    - A dead lane keeps its plain wake until two wakes in a row fail
-      (``_wake_fails``, mode ``on`` only). Then the wake stops. A dead lane
-      with no process gets no recovery before those two wakes. The count goes
-      when the lane is not dead. keeper-state.json is written through a temp
-      file and a rename.
+    - A dead spell gets at most two plain wakes. ``_dead_wakes`` (mode ``on``
+      only) counts each try, also one that exits 0, by the lane and the
+      ``since`` of the spell. A new spell starts at 0. A dead lane with no
+      process gets its recovery at a pass after the second try. A spell of
+      45 minutes with fewer tries gets it too, with one NOTE.
+      keeper-state.json is written through a temp file and a rename.
     - Each release is saved at once. Each read run that the keeper or
       ``lane_release.sh`` (``release.log``) released gets one queue row, once,
       when the pass has time left. A row that waits goes in the next pass.
@@ -1304,23 +1305,24 @@ def _wake_all(
     """Run the wakes of :func:`plan`. True when a wake of an account change failed."""
     failed_forced = False
     by_sid = {a["sessionId"]: a for a in agents if a.get("sessionId")}
-    fails = state.get("_wake_fails") if isinstance(state.get("_wake_fails"), dict) else {}
-    track = life_mode() == "on"  # mode off and dry write nothing new to keeper-state.json
+    # LANE-LIFE-4: the wake tries of each dead spell. Only life_plan in mode
+    # ``on`` makes this record, so mode off and dry write nothing new here.
+    spells = state.get("_dead_wakes") if life_mode() == "on" else None
+    spells = spells if isinstance(spells, dict) else {}
     for name, sid, reason in wakes:
         cause = causes.get(name, Stop("normal")).cause
         rc, why = _wake(name, sid, by_sid.get(sid, {}))
         log(f"wake {name} session={sid[:8]} reason={reason} cause={cause} exit={rc}{why}")
-        # LANE-LIFE-4: failed wakes in a row. A dead lane stops its plain wake at 2.
-        if track:
-            fails[name] = 0 if rc == 0 else int(fails.get(name, 0)) + 1
+        if isinstance(spells.get(name), dict):
+            # Each try counts, also an exit 0: claude --bg exits 0 when it
+            # spawns the session, whether or not the session lives.
+            spells[name]["tries"] = int(spells[name].get("tries", 0)) + 1
         if rc == 0:
             state[name] = now
             if cause == "network":
                 net[name] = int(net.get(name, 0)) + 1  # the next network stop waits longer
         elif reason == "account change":
             failed_forced = True
-    if track:
-        state["_wake_fails"] = {k: v for k, v in fails.items() if v}
     return failed_forced
 
 
@@ -2270,14 +2272,17 @@ def life_plan(
         # A lane whose gated stop refused keeps its runs, so it keeps its wake.
         out |= {lane for lane, _, rec, _ in dead
                 if rec.get("recovery") in ("started", "done", "unfinished")}
-        # Two failed wakes in a row changed nothing (§3.11.3), so a dead lane
-        # gets no third one, and its recovery can run.
-        fails = state.get("_wake_fails") if isinstance(state.get("_wake_fails"), dict) else {}
-        out |= {lane for lane, _, _, _ in dead if int(fails.get(lane, 0)) >= EMPTY_WAKES_DEAD}
-        # A lane that is not dead (a person resumed it) loses its count, so a
-        # later dead spell gets its two wake tries again.
-        dead_names = {x[0] for x in dead}
-        state["_wake_fails"] = {k: v for k, v in fails.items() if k in dead_names}
+        # The wake tries of each dead spell, keyed by the lane and the since of
+        # its state.tsv row. A new spell, or a lane that is no longer dead,
+        # starts again at 0. A spell gets at most two plain wakes (§3.11.3).
+        old = state.get("_dead_wakes") if isinstance(state.get("_dead_wakes"), dict) else {}
+        spells = {}
+        for lane, _, rec, _ in dead:
+            sp = old.get(lane)
+            ok = isinstance(sp, dict) and sp.get("since") == rec.get("since")
+            spells[lane] = sp if ok else {"since": rec.get("since"), "tries": 0}
+        state["_dead_wakes"] = spells
+        out |= {lane for lane, sp in spells.items() if int(sp.get("tries", 0)) >= EMPTY_WAKES_DEAD}
     return LifePlan(mode, book, free, fresh, cands, out, tuple(dead))
 
 
@@ -2319,6 +2324,9 @@ DEAD_NEXT = ("Take the queue row of this task, read its comments and its branch,
              "and go on from there.")
 DEAD_NOTE = "NOTE\tlane-keeper\t{hhmm} UTC: {lane} is dead ({cause}). {what}\n"
 DEAD_ENDED = ("done", "unfinished", "refused", "would")
+# A dead spell with fewer than two wake tries, because plan() did not wake the
+# lane: about three passes past the 10-minute idle mark. Then the recovery runs.
+DEAD_UNWOKEN_S = 2700
 
 
 def lane_mcp_script() -> Path:
@@ -2470,17 +2478,28 @@ def _dead_gate(
             _save_state(state)
             return False
         return True
-    # No process: the plain wake tries a resume first. Only after two failed
-    # wakes in a row (§3.11.3) does the recovery take the runs of the lane.
-    fails = state.get("_wake_fails") if isinstance(state.get("_wake_fails"), dict) else {}
-    tries = int(fails.get(lane, 0))
-    if tries < EMPTY_WAKES_DEAD:
-        if rec.get("wait") != f"wakes {tries}":
-            rec["wait"] = f"wakes {tries}"
-            log(f"life-act dead {lane}: {tries} failed wakes, so the recovery waits for "
-                f"{EMPTY_WAKES_DEAD} (the plain wake tries a resume first)")
-        return False
-    return True
+    # No process: the plain wake tries a resume first. The recovery takes the
+    # runs after two wake tries in this spell (the lane is still dead at a
+    # later pass), or when the spell is DEAD_UNWOKEN_S old with fewer tries,
+    # because plan() did not wake it.
+    spells = state.get("_dead_wakes") if isinstance(state.get("_dead_wakes"), dict) else {}
+    sp = spells.get(lane) if isinstance(spells.get(lane), dict) else {}
+    tries = int(sp.get("tries", 0))
+    if tries >= EMPTY_WAKES_DEAD:
+        return True
+    age = now - (_epoch(rec.get("since")) or now)
+    if age >= DEAD_UNWOKEN_S:
+        if not rec.get("unwoken"):
+            rec["unwoken"] = True
+            write_note(f"NOTE\tlane-keeper\t{_hhmm(now)} UTC: dead lane {lane} was never woken in its "
+                       f"spell ({tries} wake tries in {_min(age)} min); recovering\n")
+            _save_state(state)
+        return True
+    if rec.get("wait") != f"wakes {tries}":
+        rec["wait"] = f"wakes {tries}"
+        log(f"life-act dead {lane}: {tries} wake tries in this spell, so the recovery waits "
+            f"for {EMPTY_WAKES_DEAD}, or for a spell of {DEAD_UNWOKEN_S // 60} min")
+    return False
 
 
 def _run_names(runs: list[dict]) -> str:
