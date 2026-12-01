@@ -170,15 +170,16 @@ NETWORK_RE = re.compile(
     r"|connection (?:error|lost|failed|refused)|request timed out|overloaded",
     re.I,
 )
-# The texts of an account with no API capacity. Two come from BILLING_PHRASES
-# of the customer console router. Claude Code 2.1.333 also knows "credit
-# balance too low" and says "doesn't have enough credit". "reached your
-# specified api usage limits" also matches USAGE_RE, so this check runs first.
+# The texts of an account with no API capacity. Both come from BILLING_PHRASES
+# of the customer console router, widened to the forms that Claude Code 2.1.333
+# matches: "credit balance too low", and a "specified workspace API usage
+# limits". The second one also matches USAGE_RE, so this check runs first.
 CREDITS_RE = re.compile(
-    r"credit balance (?:is )?too low|reached your specified api usage limits"
-    r"|doesn't have enough credit",
-    re.I,
+    r"credit balance (?:is )?too low|reached your specified[\w\s-]*?usage limits", re.I
 )
+# A throttle of the server is not a limit of the account. Claude Code marks it
+# ``apiErrorIsTransient`` and says so in some texts.
+TRANSIENT_RE = re.compile(r"not your usage limit|experiencing high load", re.I)
 USAGE_RE = re.compile(r"hit your (?:[\w-]+ )?limit|usage limit|rate limit|limit reached", re.I)
 SIGNOUT_RE = re.compile(
     r"please run /login|oauth token|invalid api key|not logged in|authentication[_ ](?:error|failed)",
@@ -280,6 +281,14 @@ def _reset_raw(rec: dict, text: str, base: float | None) -> float | None:
     return t.timestamp()
 
 
+def _transient(rec: dict, api: str, text: str) -> bool:
+    """True when the error is a short throttle of the server, not a limit of the
+    account. A record with a quota field or ``usage_limit_reached`` is a limit."""
+    if rec.get("quotaLimits") or api == "usage_limit_reached":
+        return False
+    return rec.get("apiErrorIsTransient") is True or bool(TRANSIENT_RE.search(text))
+
+
 def _api_cause(rec: dict) -> Stop:
     err = str(rec.get("error") or "")
     api = str(rec.get("apiError") or "")
@@ -290,6 +299,8 @@ def _api_cause(rec: dict) -> Stop:
         return Stop("signout", kind="claude")
     if CREDITS_RE.search(text):
         return Stop("credits")
+    if _transient(rec, api, text):
+        return Stop("network")
     if (
         err == "rate_limit"
         or api == "usage_limit_reached"
@@ -407,6 +418,23 @@ def _last_answer(tail: str) -> dict | None:
         msg = rec.get("message")
         synthetic = isinstance(msg, dict) and msg.get("model") == "<synthetic>"
         if rec.get("isApiErrorMessage") or not synthetic:
+            return rec
+    return None
+
+
+def _last_good_answer(tail: str) -> dict | None:
+    """The last answer of the model in a transcript tail: no API error, and no
+    synthetic record."""
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") != "assistant":
+            continue
+        msg = rec.get("message")
+        synthetic = isinstance(msg, dict) and msg.get("model") == "<synthetic>"
+        if not rec.get("isApiErrorMessage") and not synthetic:
             return rec
     return None
 
@@ -1067,10 +1095,11 @@ def _read_limits(
             continue
         try:
             tail = read_tail(path)
-            rec = _last_answer(tail)
-            if rec is not None and not rec.get("isApiErrorMessage"):
-                answers[name] = _epoch(rec.get("timestamp"))
-            elif limit := limit_of(tail):
+            # The last good answer counts even when another error follows it:
+            # a good answer after the limit is a recovery.
+            if (good := _last_good_answer(tail)) is not None:
+                answers[name] = _epoch(good.get("timestamp"))
+            if limit := limit_of(tail):
                 hit[name] = limit
         except Exception as exc:  # one bad tail must not hide the limits of other lanes
             log(f"limit {name}: read failed ({type(exc).__name__}), so no change")
@@ -1085,7 +1114,13 @@ def _write_limits(
     email: str,
     now: float,
 ) -> None:
-    """Write ``limit-state.json``. A failure logs one line and never stops the pass."""
+    """Write ``limit-state.json``. A failure logs one line and never stops the pass.
+
+    With no listed lane (an empty or unreadable list, the pause of the keeper) it
+    writes nothing. The file then goes stale, which reads as unknown, never as a
+    recovery."""
+    if not lanes:
+        return
     try:
         hit, answers = _read_limits(agents, lanes, projects)
         held = state.get("_limits") if isinstance(state.get("_limits"), dict) else {}

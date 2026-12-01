@@ -218,7 +218,7 @@ line.
 
 | Cause | What the keeper sees | What the keeper does |
 |---|---|---|
-| `network` | An API error record of a lost connection or a 5xx status | Wakes it at the first keeper pass after 2, 5, 15, then 30 minutes. The timer runs every 10 minutes. A good turn sets the wait back to 2 minutes. |
+| `network` | An API error record of a lost connection, a 5xx status or a short server throttle | Wakes it at the first keeper pass after 2, 5, 15, then 30 minutes. The timer runs every 10 minutes. A good turn sets the wait back to 2 minutes. |
 | `credits` | An API error record: the credit balance is too low, or the account reached its API usage limits | No wake for 60 minutes after the last transcript write. |
 | `usage` | An API error record of a usage limit | No wake until the reset time plus 2 minutes. With no reset time, it waits 60 minutes. |
 | `signout` | A `/login` error of Claude, or a sign-in error of a Metorite tool in the last turn | No wake. One NOTE line goes to `~/lanes/merge-queue.log`, and it names the kind. For a Claude account, see §5.1: run `hub-add-accounts`, then start fresh lanes. For the Metorite MCP, see §5.2 and §5.3. |

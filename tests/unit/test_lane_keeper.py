@@ -1161,12 +1161,14 @@ def _limit_pass(mod, home, pairs, now=NOW):
 
 def test_limit_1a_credits_is_its_own_cause_and_comes_before_usage(keeper):
     mod, _ = keeper
-    # Two more texts that Claude Code 2.1.333 holds.
+    # Two more forms that Claude Code 2.1.333 matches.
     short = _api_error("API Error: credit balance too low", "unknown", apiErrorStatus=400)
-    other = _api_error(
-        "Claude Code tried another model instead, but it doesn't have enough credit", "unknown"
+    workspace = _api_error(
+        "API Error: 400 You have reached your specified workspace API usage limits.",
+        "invalid_request",
+        apiErrorStatus=400,
     )
-    for rec in (CREDITS, API_BALANCE, SPEND_CAP, short, other):
+    for rec in (CREDITS, API_BALANCE, SPEND_CAP, short, workspace):
         assert mod._api_cause(rec) == mod.Stop("credits")
     as_429 = _api_error("Credit balance is too low", "rate_limit", apiErrorStatus=429)
     assert mod._api_cause(as_429) == mod.Stop("credits")
@@ -1178,6 +1180,48 @@ def test_limit_1a_credits_is_its_own_cause_and_comes_before_usage(keeper):
         "normal"
     )
     assert mod.stop_cause(_tail(_prompt(), CREDITS, *BOOKKEEPING)) == mod.Stop("credits")
+
+
+def test_limit_1a_a_server_throttle_is_not_a_limit(keeper):
+    mod, _ = keeper
+    throttled = _api_error(
+        "API Error: Server is temporarily limiting requests (not your usage limit)",
+        "rate_limit",
+        apiErrorStatus=429,
+        apiErrorIsTransient=True,
+    )
+    busy = _api_error("Opus is experiencing high load", "rate_limit")
+    flagged = _api_error(
+        "API Error: Request rejected (429)", "rate_limit", apiErrorIsTransient=True
+    )
+    for rec in (throttled, busy, flagged):
+        assert mod._api_cause(rec) == mod.Stop("network")
+        assert mod.limit_of(_tail(_prompt(), rec)) is None
+    # A record with a quota field stays a limit, transient or not.
+    real = {**USAGE_WEEKLY, "apiErrorIsTransient": True}
+    assert mod._api_cause(real).cause == "usage"
+
+
+def test_limit_1a_a_good_answer_clears_a_limit_before_a_later_error(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    limit = _usage(NOW - 1000, NOW + 3600)
+    _write(home, "s-a", [_prompt(), limit], 900)
+    assert [x["kind"] for x in _limit_pass(mod, home, [("lane-a", "s-a")])] == ["subscription"]
+    # A good answer, then a network error, all between two passes.
+    _write(home, "s-a", [_prompt(), limit, _prompt(), _answer(NOW - 500), NETWORK_LOST], 400)
+    assert _limit_pass(mod, home, [("lane-a", "s-a")], now=NOW + 600) == []
+
+
+def test_limit_1a_an_empty_lane_list_writes_no_state(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _write(home, "s-a", [_prompt(), _usage(NOW - 1000, NOW + 3600)], 900)
+    first = _limit_pass(mod, home, [("lane-a", "s-a")])
+    _lanes(home)
+    mod.run_pass(json.dumps([_agent("lane-a", "s-a", "working", status="busy")]), now=NOW + 600)
+    doc = _limit_file(home)
+    assert doc["limits"] == first and doc["updated_at"] == mod._iso(NOW)
 
 
 def test_limit_1a_a_credits_lane_waits_60_minutes_and_an_account_change_wakes_it(
