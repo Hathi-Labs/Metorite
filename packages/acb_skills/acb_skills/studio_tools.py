@@ -1063,14 +1063,19 @@ def pieces_card_lines(pieces: Any) -> list[str]:
     keeps its approve line inside the context limit."""
     if not isinstance(pieces, list) or not pieces:
         return []
+    def fenced(value: Any, room: int) -> str:
+        # Cut the text first, then fence it, so a cut never leaves an open «.
+        text = _line_of(str(value or "").replace("«", "").replace("»", ""), room)
+        return "«" + text + "»"
+
     lines: list[str] = []
     for item in pieces:
-        need = _name(item.get("need", ""), True)
+        need = item.get("need", "")
         if item.get("source") == "prebuilt":
-            line = f"Ready-made: {need} ({_name(item.get('id', ''), True)})"
+            line = f"Ready-made: {fenced(need, 40)} ({fenced(item.get('id', ''), 30)})"
         else:
-            line = f"Custom {item.get('kind')}: {need}. Gap: {_name(item.get('gap', ''), True)}"
-        lines.append(_clip(line, MAX_PIECE_LINE_CHARS))
+            line = f"Custom {item.get('kind')}: {fenced(need, 30)}. Gap: {fenced(item.get('gap', ''), 40)}"
+        lines.append(line)
     shown: list[str] = []
     used = 0
     for line in lines[:MAX_PIECE_CARD_LINES]:
