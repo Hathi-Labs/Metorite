@@ -2,12 +2,56 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. **The owner decided on 2026-11-11 (task 1201, the recommended defaults).** The engine may take one narrow stop check between nodes. The check reads the stop state, and it changes nothing else. `workflows_app.md` §10 must record that exception in the same pull request. Not built
+Gate: AGENT-SAFE. **The owner decided on 2026-11-11 (task 1201, the recommended defaults).** The rights to stop are the owner of the thing plus any holder of `studio:publish`. The engine may take one narrow stop check between nodes. The check reads the stop state, and it changes nothing else. A flip of the new flag is OWNER-GATE (`enforcement-flip`).
+
+## Status
+
+Verified against `origin/main` `612425002` on 2026-12-01 (audit, task 4845). **Part is built:**
+
+- **The workflow stop.** `POST /api/workflows/{id}/disable` and `/enable` (`routes/workflows/publish.py`) need `workflows:publish`. They set `workflows.status='disabled'` with `disabled_reason` and `disabled_at`. Each start door refuses a disabled workflow (`runs.py`, `hooks.py`, `triggers.py`, `scheduler.py`, `service.py`).
+- **The skill pause.** `studio_skills.state` holds `paused`. `PATCH /studio/skills/{id}/state` pauses a skill of its owner. `list_loadable` loads only `published` skills and has no cache, so the next chat turn drops a paused skill.
+- **App skills.** J3a drops the skill of a paused package (`packages_store.list_app_skills`).
+
+**Not built:** (a) a run that is running ignores a disable, because `engine/runner.py` has no stop check. (b) `service.resume_run` does not read `workflows.status`, so an approval or an elapsed wait resumes a run of a disabled workflow. (c) No admin path exists: a holder of `studio:publish` cannot stop the workflow or skill of another member. (d) A stop writes no `app_audit` row.
 
 ## What
 
-**The stop of a workflow and of a skill.** An admin stops a workflow or a skill in one step (§9 item 7). The engine rule is in `workflows_app.md` §10
+**The stop of a workflow and of a skill** (§9 item 7). J3c reuses `workflows.status='disabled'` and `studio_skills.state='paused'`. It adds no stop column, so it needs no migration.
+
+**Decisions (dispatcher, 2026-12-01).**
+
+1. **The engine check.** The engine calls one injected `NodeServices` callable, `is_stopped()`, at the top of each node run. The call comes after the replay branch and before the gate. It reads `workflows.status` for the org of the run, fresh for each node, and writes nothing. On a stop, the engine raises a stop. The service, not the engine, closes the run as `cancelled` with the reason `workflow_stopped`. A node that already runs finishes (its limit is `NODE_TIMEOUTS`). "No new step" means that no new node starts.
+2. **The resume.** `resume_run` refuses a run whose workflow is disabled. It closes the run as `cancelled` and its pause as `rejected`, and it starts no executor. The refusal settles the pause, so the wait scan and the decided scan do not try it again.
+3. **A stop is not a failure.** A `cancelled` run does not count toward auto-disable.
+4. **The flag.** `WORKFLOW_STOP_ORGS` (a `*_ORGS` flag, empty at ship) gates the engine check and the resume refusal. Today a disable leaves a running run alone, so this changes behaviour.
+5. **A skill step.** A skill has no steps. "The skill runs no new step" means that the next chat turn loads no stopped skill. That is true today. J3c adds no check on each tool call.
+6. **The rights.** `/disable` and `/enable` also accept the owner of the workflow or a holder of `studio:publish`. `workflows:publish` still works. A store function pauses a skill with a `can_publish` argument, on the pattern of `unshare`, so a holder of `studio:publish` pauses the skill of another member. Each stop and each start writes one `app_audit` row: `workflow.disable`, `workflow.enable`, `skill.pause` and `skill.resume`.
+7. **The chat twin is deferred.** J3a deferred its chat tool too. The parity row records the deferral.
+
+The engine rule ("the engine does not change") is in `ai_studio.md` §10. `workflows_app.md` §10 holds the ADR-028 reconciliation. The pull request of J3c-1 records the exception in both.
+
+**Non-goals.** A new stop column. A check on each tool call of a skill pack. The pause route of a package (J3a). The credit cap (J3b-2).
+
+## Slices
+
+- **J3c-1 — the engine check and the resume refusal (HIGH, task 4845).** Decisions 1 to 4. Files: `routes/workflows/engine/runner.py`, `engine/handlers.py` (`NodeServices`), `routes/workflows/service.py` (`build_node_services`, `_execute_run`, `resume_run`), the flag reader, `workflows_app.md` §10, `ai_studio.md` §10.
+- **J3c-2 — the admin rights, the skill pause and the audit (HIGH, task 4847, after J3c-1).** Decisions 6 and 7. Files: `routes/workflows/publish.py`, `studio/skills_store.py`, `routes/studio/skills.py`, `chat_parity.py`.
 
 ## Done when
 
-A stopped workflow or skill runs no new step within 10 seconds
+- **J3c-1.** With the org in `WORKFLOW_STOP_ORGS`: after a disable, the next node of a running run does not start, and the run ends `cancelled` with `workflow_stopped`. A resume of a paused run of a disabled workflow starts nothing and settles the pause. The check writes nothing. A stopped run does not count toward auto-disable. With the org out of the flag, a running run behaves as today. Fan-out branches leave no node as `pending`. Org B cannot see or stop a run of org A. `evals/trajectories/test_workflow_engine_trajectory.py` stays green. Tests: a new `tests/unit/test_workflow_stop_r8.py` and a hermetic case in the engine tests.
+- **J3c-2.** A holder of `studio:publish` disables the workflow and pauses the skill of another member, and the next turn does not load that skill. A member with neither right gets 403. Each stop writes one `app_audit` row. Org B cannot stop a workflow or skill of org A. Tests: `test_workflows_lifecycle_rls_r8.py` and `test_studio_skills_routes_r8.py` gain the cases.
+
+**Traps.** MAF runs fan-out branches in parallel. `_mark_unrun` treats every run that is not paused as `skipped`. The trajectory eval locks the engine behaviour and blocks CI.
+
+**Verify with:**
+
+```text
+bash scripts/dev_db.sh
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_workflow_stop_r8.py tests/unit/test_workflows_lifecycle_rls_r8.py tests/unit/test_studio_skills_routes_r8.py tests/unit/test_studio_package_pause_r8.py -p no:xdist
+timeout 600 uv run pytest tests/unit/test_workflows_automation_health.py tests/unit/test_studio_skills_routes.py evals/trajectories/test_workflow_engine_trajectory.py
+uv run python scripts/affected_tests.py --run
+```
+
+**Rung.** Rung 2 of the Studio ladder (demo task 2893).
