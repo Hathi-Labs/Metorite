@@ -314,6 +314,14 @@ _RUN_TIMEOUT_SECONDS = 60.0
 #: that timed out. The daemon can make it after the CLI died.
 _LATE_START_WINDOW_SECONDS = 600.0
 _SMALL_TIMEOUT_SECONDS = 30.0
+#: Task 4003: a container of ``docker run --rm`` that stopped is in removal
+#: by the daemon, so an ``rm -f`` answers "already in progress". The broker
+#: polls for at most that much time on its clock, in steps of
+#: :data:`_REMOVAL_POLL_SECONDS`, until the daemon reports the container gone.
+#: Only then is the name free again.
+_REMOVAL_WAIT_SECONDS = 10.0
+_REMOVAL_POLL_SECONDS = 0.2
+_REMOVAL_IN_PROGRESS = "is already in progress"
 _STDERR_KEEP = 8192
 _READ_CHUNK = 65536
 
@@ -996,6 +1004,46 @@ def compute_enabled(org: str | None) -> bool:
         if "*" in items or (COMPUTE_TARGET, "*") in scope:
             return False
     return "*" in items or who in items
+
+
+def tools_enabled(org: str | None) -> bool:
+    """The one gate of the ``tools`` target (SBX-6a, ``agent_sandbox.md`` §12.7
+    decisions 1 to 4). True only when all of these hold:
+
+    - ``MAF_CODING_SCOPE`` holds ``tools:<org>`` or ``tools:*``,
+    - ``user_tool_disabled_orgs`` does not name *org*, and holds no ``*``,
+    - while ``self_serve_signup_enabled`` is true, the scope names *org*
+      itself. A ``tools:*`` entry then reads as off, as in :func:`compute_enabled`.
+
+    Both sides compare in lower case. A missing org, an invalid scope and any
+    other fault read as off. It reads the settings on each call, so a SIGHUP
+    reload of the deny list needs no restart. ``acquire_tool``,
+    ``user_tool_build.build_tool_open`` and ``_tool_injection._build_gate_open``
+    call it, and no other code puts ``tools`` in a scope call (SBX-F24).
+    """
+    try:
+        who = str(org or "").strip().lower()
+        if not who or who == "*":
+            return False
+        settings = get_settings()
+        raw = str(getattr(settings, "maf_coding_scope", "") or "")
+        try:
+            scope = parse_maf_coding_scope(raw)
+        except ValueError as exc:
+            _log.warning("sandbox_broker.scope_invalid", error=str(exc)[:300])
+            return False
+        named = {o.lower() for target, o in scope if target == TOOLS_TARGET}
+        if who not in named and "*" not in named:
+            return False
+        denied_raw = str(getattr(settings, "user_tool_disabled_orgs", "") or "")
+        denied = {item.lower() for item in re.split(r"[,\s]+", denied_raw) if item}
+        if "*" in denied or who in denied:
+            return False
+        signup = str(getattr(settings, "self_serve_signup_enabled", "") or "")
+        # Anyone can sign up, so a wildcard would give tools to a stranger.
+        return not (signup.strip().lower() == "true" and who not in named)
+    except Exception:
+        return False
 
 
 def _production_mode(settings: Any) -> bool:
@@ -3574,10 +3622,11 @@ class SandboxBroker:
         :class:`SandboxUnavailable`, and never falls back to the host.
         """
         binding = read_tool_binding()
-        if not maf_coding_scope_allows(TOOLS_TARGET, binding.org):
+        if not tools_enabled(binding.org):
             raise SandboxRefused(
-                "MAF_CODING_SCOPE does not name the tools target for this "
-                "organization, so the sandbox starts nothing."
+                "The tools target is off for this organization: MAF_CODING_SCOPE "
+                "does not name it, or user_tool_disabled_orgs lists it. The "
+                "sandbox starts nothing."
             )
         settings = self._settings()
         if not egress_enabled(settings):
@@ -4108,9 +4157,50 @@ class SandboxBroker:
         if not ids:
             return
         result = await self._docker.run(["rm", "-f", *ids], timeout=_SMALL_TIMEOUT_SECONDS)
-        if result.rc != 0 and "No such container" not in result.stderr:
-            _log.warning("sandbox_broker.remove_failed", ids=ids, error=result.stderr[-300:])
-            self._note_orphans(ids)
+        if result.rc == 0:
+            return
+        if _REMOVAL_IN_PROGRESS in result.stderr:
+            # Task 4003: the daemon already removes it (``--rm``). A gone
+            # container is a success. Only one that stays is an orphan.
+            try:
+                done = await self._removal_done(ids)
+            except asyncio.CancelledError:
+                # A cancel during the wait keeps the orphan record, so the
+                # reaper still removes a container that stays.
+                self._note_orphans(ids)
+                raise
+            if done:
+                return
+        elif "No such container" in result.stderr:
+            return
+        _log.warning("sandbox_broker.remove_failed", ids=ids, error=result.stderr[-300:])
+        self._note_orphans(ids)
+
+    async def _removal_done(self, ids: Sequence[str]) -> bool:
+        """Task 4003: wait until the daemon reports each container in *ids* gone.
+
+        Polls ``docker ps -aq`` by id, never by name, for at most
+        :data:`_REMOVAL_WAIT_SECONDS` of broker clock. Each poll gets only the
+        time that is left, because a slow poll (a new SSH connection on a
+        remote backend) must not hold the start gate for minutes. Returns
+        ``False`` when a container stays, or when Docker gives no clean
+        answer (``rc != 0``), within that time.
+        """
+        argv = ["ps", "-aq"]
+        for container_id in ids:
+            argv += ["--filter", f"id={container_id}"]
+        deadline = self._clock() + _REMOVAL_WAIT_SECONDS
+        while (remaining := deadline - self._clock()) > 0:
+            found = await self._docker.run(
+                argv, timeout=min(_SMALL_TIMEOUT_SECONDS, remaining),
+            )
+            if found.rc == 0 and not found.stdout.strip():
+                return True
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(_REMOVAL_POLL_SECONDS, remaining))
+        return False
 
     def _is_remote(self) -> bool:
         try:
@@ -5029,6 +5119,10 @@ class SandboxBroker:
         On ``docker-remote`` it then removes each orphan of the remote box
         (:meth:`_reap_remote_orphans`), such as a container whose removal
         failed when the ssh link dropped (SBX-15 review P2).
+
+        SBX-6a (§12.7 decision 4): an idle ``tools`` container of an org that
+        :func:`tools_enabled` refuses also stops, before its TTL. A held one
+        (a lease or the lock) stays, so a running step finishes.
         """
         settings = self._settings()
         ttl = float(getattr(settings, "sandbox_idle_ttl_seconds", 600))
@@ -5041,6 +5135,8 @@ class SandboxBroker:
                 and (
                     (h.leases == 0 and now - h.last_used > ttl)
                     or now - h.started_at > lifetime
+                    or (h.leases == 0 and h.binding.target == TOOLS_TARGET
+                        and not tools_enabled(h.org))
                 )
             ]
             for victim in victims:

@@ -819,9 +819,7 @@ class Stopper:
         A session's cwd is the primary checkout on the box, so the map goes
         through the task of each open run, to the worktrees whose branch name
         carries that task's short id. No mapped worktree is a reason too."""
-        shorts = {"mt-" + str(r.get("task_id") or "").replace("-", "").lower()[:8] for r in runs if r.get("task_id")}
-        trees = [t for t in self.f.worktrees()
-                 if t.get("branch") and any(re.search(rf"(?:^|[/_-]){s}(?=$|[/_-])", t["branch"]) for s in shorts)]
+        trees = trees_of_runs(self.f.worktrees(), runs)
         if not trees:
             return "no worktree here maps to its runs' tasks"
         for t in trees:
@@ -845,6 +843,16 @@ class Stopper:
             self.note(i, "released with a handoff", did=True)
         else:
             self.note(i, "not released: the release failed or no Metorite token")
+
+
+def trees_of_runs(trees: list[dict], runs: list[dict]) -> list[dict]:
+    """The worktrees whose branch name carries the short id of a run's task.
+
+    ``Stopper.trees_block`` and ``lane_release.py`` (LANE-LIFE-2) map a run to
+    its worktrees through this one function."""
+    shorts = {"mt-" + str(r.get("task_id") or "").replace("-", "").lower()[:8] for r in runs if r.get("task_id")}
+    return [t for t in trees
+            if t.get("branch") and any(re.search(rf"(?:^|[/_-]){s}(?=$|[/_-])", t["branch"]) for s in shorts)]
 
 
 def _plain(v: object) -> str:
@@ -1183,6 +1191,22 @@ def metorite_task(short: str) -> dict | None:
         return None
     return {"id": task.get("id"), "project_id": task.get("project_id"),
             "assignees": [_plain(a) for a in task.get("assignees") or []]}
+
+
+def metorite_task_number(task_id: str) -> int | None:
+    """The ``task_number`` of the task with this id (get_task), or None.
+
+    LANE-LIFE-4 (task 4632): a queue row names a task by its number."""
+    m = _metorite()
+    if m is None or not task_id:
+        return None
+    token, sid, aw = m
+    try:
+        task = aw._payload(aw._rpc(token, sid, 9, "get_task", {"task_id": task_id})).get("task") or {}
+    except Exception:
+        return None
+    n = task.get("task_number")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
 
 
 def metorite_comment(task_id: str, body: str) -> bool:
