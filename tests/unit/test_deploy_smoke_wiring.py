@@ -20,7 +20,6 @@ claims:
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import shutil
@@ -320,6 +319,7 @@ def app(tmp_path: Path):
     (binr / "sleep").chmod(0o755)
     (appd / "scripts" / "smoke_chat_persist.py").write_text("# fake\n", encoding="utf-8")
     (tmp_path / "acb-deploy.lock").write_text("", encoding="utf-8")
+    (tmp_path / "systmp").mkdir()
     (appd / "workbench" / "control_plane" / ".env.local").write_text(
         f'AUTH_URL=https://app.metorite.com\nAUTH_SECRET="{SECRET}"\n',
         encoding="utf-8", newline="\n")
@@ -332,7 +332,10 @@ def app(tmp_path: Path):
             env.pop(name, None)
         env.update(PATH=f"{binr}{os.pathsep}{env.get('PATH', '')}",
                    FAKE=fake.as_posix(), APP_DIR=appd.as_posix(), HOME=tmp_path.as_posix(),
-                   DEPLOY_LOCK=(tmp_path / "acb-deploy.lock").as_posix())
+                   DEPLOY_LOCK=(tmp_path / "acb-deploy.lock").as_posix(),
+                   # A private TMPDIR: a temp file of the script lands under
+                   # tmp_path, where _files_holding reads every file.
+                   TMPDIR=(tmp_path / "systmp").as_posix())
         env.update(extra)
         if via_stdin:
             # How deploy.yml runs it: `ssh ... "bash -s" < deploy/smoke_chat.sh`.
@@ -352,24 +355,31 @@ def app(tmp_path: Path):
     return a
 
 
-def _tmp_snapshot(skip: Path) -> dict[Path, float]:
-    """Every file under the system temp dir, with its mtime. The test's own
-    tmp_path is left out, because its fakes hold the values on purpose."""
-    snap: dict[Path, float] = {}
-    for dirpath, dirnames, filenames in os.walk("/tmp"):
-        if Path(dirpath).resolve() == skip.resolve():
-            dirnames[:] = []
-            continue
-        for name in filenames:
-            p = Path(dirpath) / name
-            with contextlib.suppress(OSError):
-                snap[p] = p.stat().st_mtime
-    return snap
+def _tmp_snapshot(skip: Path) -> set[str]:
+    """The top-level names of the system temp dir.
+
+    The script runs with a private TMPDIR under tmp_path (see ``run``), and
+    _files_holding reads every file there. This snapshot is for a write to a
+    fixed /tmp path. It does not walk all of /tmp: on a shared box /tmp held
+    2.2 million files (aroh-dev-1, 2026-12-01, task 4665), and two walks ran
+    past 300 seconds. ``skip`` stays in the signature for the callers.
+    """
+    return set(os.listdir("/tmp"))
 
 
-def _tmp_changed(before: dict[Path, float], skip: Path) -> list[Path]:
-    after = _tmp_snapshot(skip)
-    return [p for p, m in after.items() if p.is_file() and before.get(p) != m]
+def _tmp_changed(before: set[str], skip: Path) -> list[Path]:
+    """Every file of this user under each top-level /tmp entry that the run made."""
+    changed: list[Path] = []
+    for name in sorted(set(os.listdir("/tmp")) - before):
+        top = Path("/tmp") / name
+        try:
+            if top.resolve() == skip.resolve() or top.stat().st_uid != os.getuid():
+                continue  # another process of the shared box, not the script
+            paths = [top] if top.is_file() else [p for p in top.rglob("*") if p.is_file()]
+            changed += [p for p in paths if p.stat().st_uid == os.getuid()]
+        except OSError:
+            continue  # it went away during the check: not a file of the script
+    return changed
 
 
 def _files_holding(root: Path, needle: str) -> list[Path]:
