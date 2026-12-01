@@ -1191,6 +1191,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
+| **D13c-3** | 🔨 4771a BUILT, dark (2026-12-01, task 4771), 4771b open | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
 | **D13d** | open | STD | see row | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
