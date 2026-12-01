@@ -69,7 +69,7 @@ describe("the toolbar (AMR-5)", () => {
     const out = toolbar(lenses());
     expect(words(out)).toEqual(["Everyone", "Active", "All"]);
     // In a narrow column the words of the switch hide, and stay its names.
-    expect(out).toContain('<span class="@max-[32rem]:sr-only">Active</span>');
+    expect(out).toContain('<span class="@max-[40rem]:sr-only">Active</span>');
     expect(out).toContain('aria-label="Agents shown"');
     expect(out).toContain('aria-label="Find a session, task or subagent"');
     expect(out).toContain("People");
@@ -91,7 +91,7 @@ describe("the toolbar (AMR-5)", () => {
     expect(lenses()).not.toContain("data-agent-question-pager");
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     expect(source).toContain("{stops.length > 0 ? (");
-    expect(source).toContain('<span className="@max-[32rem]:sr-only">{NEEDS_YOU}</span> {stops.length}');
+    expect(source).toContain("<span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}");
     for (const way of ["goQuestion(-1)", "goQuestion(1)"]) expect(source).toContain(way);
   });
   it("opens the legend from one button, and keeps it shut at the start", () => {
