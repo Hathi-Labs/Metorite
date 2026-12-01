@@ -19,6 +19,12 @@ R7 fences named here:
 * ``wa-out-early-status``: a status that comes before the commit applies
   exactly once, in both orders, on two real connections. Two mutations prove
   that the lock and the pickup each carry the result.
+* ``wa-send-read-failed-r8``: a bad tenant and a full pool give
+  ``read_failed``, and nothing raises.
+* ``wa-send-lock-wait``: a send waits behind a webhook batch of 15000
+  statuses that holds the outbound lock, and it still records. The hold
+  stays under half of ``WRITE_LOCK_TIMEOUT``. With a wait shorter than the
+  hold, the result is ``record_failed`` (the mutation).
 
 Run (real Postgres)::
 
@@ -726,3 +732,116 @@ async def test_an_early_batch_ends_as_the_live_path_ends(granted, meta, monkeypa
         [row] = _out_rows(p.admin_engine, acct)
         ends.append(row.delivery_status)
     assert ends == [_fold(words)] * 2, ends
+
+
+# ── wa-send-read-failed-r8: a database fault in the read ────────────────────
+
+async def test_a_bad_tenant_gives_read_failed_and_no_raise(granted, meta, monkeypatch):
+    """The bound tenant is not a UUID. The policy cast fails in Postgres."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    acct, _ = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+
+    result = await _send(p.app_url, "not-a-tenant", chat, text=_TEXT)
+
+    assert (result.sent, result.reason) == (False, "read_failed")
+    assert meta["payloads"] == [] and _out_rows(p.admin_engine, acct) == []
+
+
+async def test_a_full_pool_gives_read_failed_and_no_raise(granted, meta, monkeypatch):
+    """A pool of one connection, which another holder keeps. The read waits
+    one second for a connection, and then it gives a code."""
+    from acb_common.db import get_session_factory
+
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    s = get_settings()
+    monkeypatch.setattr(s, "db_pool_size", 1, raising=False)
+    monkeypatch.setattr(s, "db_max_overflow", 0, raising=False)
+    monkeypatch.setattr(s, "db_pool_timeout", 1, raising=False)
+    acct, _ = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+
+    url = p.app_url.render_as_string(hide_password=False)
+    async with tenant_engine_scope(url), get_session_factory()() as holder:
+        await holder.execute(text("SELECT 1"))  # it holds the one connection
+        result = await asyncio.wait_for(_send_bound(p.org_a, chat, text=_TEXT),
+                                        timeout=20)
+
+    assert (result.sent, result.reason) == (False, "read_failed")
+    assert meta["payloads"] == [] and _out_rows(p.admin_engine, acct) == []
+
+
+# ── wa-send-lock-wait: a send behind a very large batch ─────────────────────
+
+async def _granted_advisory(admin_engine) -> int:
+    with admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+            "AND granted AND database = (SELECT oid FROM pg_database "
+            "WHERE datname = current_database())")).scalar_one()
+
+
+async def _send_behind_a_large_batch(p, meta, monkeypatch):
+    """Meta accepts the send. Before the send writes, a webhook batch of
+    15000 statuses of the same account takes the outbound lock. The send
+    then waits on that lock. Returns the result and the seconds of the hold."""
+    _flag(monkeypatch, p.org_a)
+    acct, pnid = _seed_number(p.admin_engine, org=p.org_a)
+    chat, _ = _seed_chat(p.admin_engine, org=p.org_a, account=acct)
+    statuses = [{"id": f"wamid.wait{i}", "status": "unknown_word",
+                 "timestamp": "1790000100", "recipient_id": "919990000001"}
+                for i in range(15000)]
+    raw = json.dumps({"object": "whatsapp_business_account", "entry": [{
+        "id": "1", "changes": [{"field": "messages", "value": {
+            "metadata": {"display_phone_number": "919876543210",
+                         "phone_number_id": pnid},
+            "statuses": statuses}}]}]}).encode("utf-8")
+    hooks: dict = {}
+
+    async def _batch_takes_the_lock(_pnid: str, _wamid: str) -> None:
+        hooks["started"] = time.monotonic()
+        hooks["task"] = asyncio.create_task(_post_bound(raw))
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not hooks["task"].done():
+            if await _granted_advisory(p.admin_engine):
+                hooks["locked"] = time.monotonic()
+                return
+            await asyncio.sleep(0.02)
+
+    meta["before"] = _batch_takes_the_lock
+    async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+        result = await asyncio.wait_for(_send_bound(p.org_a, chat, text=_TEXT),
+                                        timeout=120)
+        resp = await asyncio.wait_for(hooks["task"], timeout=120)
+        hooks["ended"] = time.monotonic()
+    assert resp.status_code == 200, resp.text[:200]
+    assert "locked" in hooks, "the batch never held the lock before the send wrote"
+    return acct, result, hooks["ended"] - hooks["locked"]
+
+
+def _seconds(value: str) -> float:
+    return float(value[:-2]) / 1000 if value.endswith("ms") else float(value[:-1])
+
+
+async def test_a_send_behind_a_large_batch_still_records(granted, meta, monkeypatch):
+    from gateway.routes.whatsapp import org_send
+
+    acct, result, hold = await _send_behind_a_large_batch(granted, meta, monkeypatch)
+
+    assert (result.sent, result.recorded, result.reason) == (True, True, None), result
+    assert len(_out_rows(granted.admin_engine, acct)) == 1
+    # The margin: the hold of the batch stays under half of the wait.
+    assert hold < _seconds(org_send.WRITE_LOCK_TIMEOUT) / 2, hold
+
+
+async def test_a_wait_shorter_than_the_hold_gives_record_failed(granted, meta, monkeypatch):
+    """The mutation of the test above: the send really waits on the batch."""
+    from gateway.routes.whatsapp import org_send
+
+    monkeypatch.setattr(org_send, "WRITE_LOCK_TIMEOUT", "200ms")
+    acct, result, _hold = await _send_behind_a_large_batch(granted, meta, monkeypatch)
+
+    assert (result.sent, result.recorded, result.reason) == (True, False, "record_failed")
+    assert _out_rows(granted.admin_engine, acct) == []

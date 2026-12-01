@@ -946,6 +946,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # WS-WB WB-1c: wait for each org send write that outlived a cancel of its
+    # caller. Meta already has those messages. Bounded, and a write that does
+    # not end logs `record_failed` (whatsapp_bots.md §14.3 WB-1c).
+    try:
+        from gateway.routes.whatsapp.org_send import drain_pending_writes
+        await drain_pending_writes()
+    except Exception:
+        pass
+
     # Flush audit writes that are still on worker threads. `acb_audit.record`
     # is non-blocking on the event loop (BO-10), which means an event recorded
     # moments before shutdown is in flight rather than committed; exiting here

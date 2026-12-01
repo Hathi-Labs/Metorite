@@ -680,7 +680,7 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 **The one function.** `send_from_org_number(*, chat_id, text=None, template=None, reply_to=None)`. It takes no session. It returns a result with a reason code, and it raises nothing but a cancel. It runs these steps in order:
 
 1. Check the input. It reads nothing for a bad input (the input rule below).
-2. In its own short `tenant_session()` of the bound tenant, read the chat and its account under RLS. No row gives `not_found`. Check the number (the dead rule below), then refuse a `wa_chats.kind` `group` chat with `no_groups_capability`.
+2. In its own short `tenant_session()` of the bound tenant, read the chat and its account under RLS. No row gives `not_found`. A database fault gives `read_failed`: the database is down, the pool is full, or the bound tenant is bad. Check the number (the dead rule below), then refuse a `wa_chats.kind` `group` chat with `no_groups_capability`.
 3. In the same session, choose the regime. A text needs an open window (`window_is_open` of `transport/send.py`). A template needs an approved row (the template rule below).
 4. In the same session, build the driver through `core._provider_for_account`. Its 404 and each other error give `driver_unavailable`. A driver that is not the Cloud API driver gives `driver_unsupported`. Then the session closes.
 5. Call the driver, with no session open. A failure gives the code of `whatsapp_ingestion.providers.failure.send_failure`: `send_retry`, `send_refused` or `send_unsure`. Reach uses the same one function. The function never sends again by itself.
@@ -689,9 +689,9 @@ WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `off
 **The contract of a caller.** The caller is server code, such as WB-5 or the O9 adapter.
 
 - Bind the tenant from your own authenticated session or job record (`bind_tenant`). Never take it from request input. With no bound tenant, the result is `no_tenant`.
-- Call the function with no open transaction of your own. The function needs one connection at a time, and it holds none while Meta answers. A caller that holds a connection across the call can exhaust the pool with its own sends.
+- Call the function with no open transaction of your own. The function needs one connection at a time, and it holds none while Meta answers. A caller that holds a connection across the call can exhaust the pool with its own sends. An AST fence refuses a call that sits lexically inside a session block. The seam keeps no record of an open session, so a holder further up the stack stays advisory.
 - Do not hold a `FOR UPDATE` lock on the chat or its account in another open transaction. The foreign key check of the write waits on it. A `FOR SHARE` lock or a plain UPDATE does not stop the write.
-- The write waits 10 seconds at most for a lock. Then the result says `record_failed`, and nothing hangs. The write changes `last_message_at` only when no other transaction holds the chat row (`SKIP LOCKED`).
+- The write waits 30 seconds at most for a lock. Then the result says `record_failed`, and nothing hangs. A webhook batch of 15000 statuses holds the lock for about 6.5 seconds, and 30 seconds keeps a wide margin. The write changes `last_message_at` only when no other transaction holds the chat row (`SKIP LOCKED`).
 
 **The input rule.** Each refusal here gives `bad_request` and reads nothing:
 
@@ -733,6 +733,8 @@ A chat id that is not a UUID in its one 36-character form gives `not_found`, and
 
 **A cancel.** A cancel during the Meta call logs `send_unsure`, because Meta may have the message. A cancel during the write does not stop the write (`asyncio.shield`). The write logs its own end, and the caller gets the cancel. The caller must not send again.
 
+**The shutdown drain.** At shutdown, `main.py` calls `drain_pending_writes` before the audit drain. It waits 10 seconds at most for each write that outlived a cancel. A write that does not end in time is cancelled, and its line says `record_failed` with `drain_timeout`.
+
 **The link preview.** A bot text goes with `preview_url` false. A preview makes the app of the outside person open the page and show a card. The bot did not choose that page, and the text can carry a link from the conversation. A member send keeps the default of `true`.
 
 **What a log line holds.** The account id, the chat id, a reason code and an error class. Never the text, a phone number, a `wamid` or a token. A `wamid` holds the phone number in a code, and the error of the driver can name the person.
@@ -748,15 +750,18 @@ Done when:
 - Each refusal calls no driver and writes no row. A bad input and a chat id in another form read nothing. A pass writes one outbound row.
 - A status that comes before the commit applies exactly once, in both orders. A batch ends in the same status as on the live path, in each payload order.
 - More sends at once than the pool holds all record. A batch of 15000 statuses takes one lock.
-- A cancel during the write still records.
+- A cancel during the write still records. A write that waits at shutdown completes in the drain, and a drain that times out logs `record_failed`.
+- A database fault in the read gives `read_failed`, and the function raises only a cancel.
+- A send behind a batch of 15000 statuses waits on the lock and records.
 - Org B cannot send on a chat of org A.
 - No log line holds a message text, a phone number or a token.
-- Only the modules of the caller allow list import `org_send`, in each form of import.
+- Only the modules of the caller allow list import `org_send`, in each form of import. `main.py` takes only `drain_pending_writes`.
+- No call of the send sits lexically inside a session block.
 
 Fences (R7):
 
-- `tests/unit/test_wa_send_function_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the refusals, the pass, the tenant test and the race in both orders on two real connections. It also holds the payload order, the pool, the cancel and the large batch.
-- `tests/unit/test_wa_send_function.py`: the unit cases, the input rule, the capability set of each driver, the log check, the one classification and the caller allow list. The scan sees an absolute import, a relative import and an import by a string. The allow list holds only test files now. WB-5 and O9 add their modules.
+- `tests/unit/test_wa_send_function_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the refusals, the pass, the tenant test and the race in both orders on two real connections. It also holds the payload order, the pool, the cancel, the large batch, the read fault and the send that waits behind a large batch.
+- `tests/unit/test_wa_send_function.py`: the unit cases, the input rule, the capability set of each driver, the log check, the one classification and the caller allow list. The scan sees an absolute import, a relative import and an import by a string, also through an alias of the importer or `pkgutil.resolve_name`. The allow list holds only test files now, and `main.py` may take only `drain_pending_writes`. WB-5 and O9 add their modules. The same file holds the read fault, the drain, the order of the early statuses and the session scan.
 - `tests/unit/test_reach_requests.py` still holds: no module outside `reach/` imports `gateway.reach.whatsapp`.
 
 **WB-1d. Media.** Task 4636.
@@ -1029,3 +1034,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: WB-1b is built dark (task 4634, migration 566). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].
 - 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).
 - 2026-12-01: the audit of WB-5 (task 2656) returned NO-GO as written and GO-NARROWED after doc edits. The spec now holds the crash rule, the message lookup, the actors and the late rule. It also holds the untrusted text, the fixed reply and the owner-only flag. The setting names no group.
+- 2026-12-01: before WB-5, the send function gives `read_failed` for a database fault, drains its writes at shutdown and waits 30 seconds for the lock. §14.3 WB-1c names the new fences.

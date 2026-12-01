@@ -22,6 +22,17 @@ R7 fences named here:
   ``org_send``, by an absolute or a relative import, or by a string.
 * ``wa-out-one-lock``: the webhook and the send take one lock for each
   account.
+* ``wa-send-read-failed``: a database fault in the read (the database is
+  down, the pool is full, a bad tenant) gives ``read_failed``. Nothing
+  raises, and no driver is called.
+* ``wa-send-drain``: a write that outlived a cancel completes at shutdown.
+  A drain that times out logs ``record_failed``. ``main.py`` calls the drain.
+* ``wa-out-early-order``: the early statuses apply in the order that they
+  came, also when the database gives them in another order.
+* ``wa-send-no-session``: no call of ``send_from_org_number`` sits lexically
+  inside a session block, or in a function that takes a session. The check
+  is lexical. A caller up the stack that holds a session is not visible to
+  it, so that part of the rule stays advisory.
 
 No test here reaches Meta. The R8 suite is ``test_wa_send_function_r8.py``.
 """
@@ -78,6 +89,8 @@ class _DB:
         sql = str(stmt)
         self.world["sql"].append((self.kind, sql, dict(params or {})))
         if self.kind == "read":
+            if self.world.get("read_execute_fault") is not None:
+                raise self.world["read_execute_fault"]
             if "FROM wa_chats c" in sql:
                 chat = self.world["chat"]
                 return _Result([chat] if chat is not None else [])
@@ -137,6 +150,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict:
         kind = "read" if org is None else "write"
         if kind == "read":
             state["reads"] += 1
+            if state.get("read_open_fault") is not None:
+                raise state["read_open_fault"]
         else:
             state["writes"].append(org)
             if state.get("write_fails"):
@@ -417,6 +432,129 @@ async def test_a_cancel_during_the_meta_call_logs_unsure(world, monkeypatch):
     assert world["writes"] == []
 
 
+# ── wa-send-read-failed ─────────────────────────────────────────────────────
+
+
+def _db_faults():
+    import sqlalchemy.exc as sa_exc
+
+    orig = Exception("invalid input syntax for type uuid")
+    return [
+        ("read_open_fault", OSError("[Errno 111] Connect call failed")),     # DB down
+        ("read_open_fault", sa_exc.TimeoutError("QueuePool limit reached")), # pool full
+        ("read_execute_fault", sa_exc.DataError("SELECT", {}, orig)),        # bad tenant
+        ("read_execute_fault", sa_exc.OperationalError("SELECT", {}, orig)), # link lost
+    ]
+
+
+@pytest.mark.parametrize(("where", "exc"), _db_faults())
+async def test_a_database_fault_in_the_read_gives_read_failed(world, where, exc):
+    world[where] = exc
+    with structlog.testing.capture_logs() as events:
+        result = await _send(world)
+    assert (result.sent, result.reason, result.recorded) == (False, "read_failed", False)
+    assert world["drivers"] == 0 and world["sends"] == [] and world["writes"] == []
+    [line] = [e for e in events if e.get("event") == "whatsapp.org_send.read_failed"]
+    assert line["error_class"] == type(exc).__name__
+    assert _TEXT not in repr(events) and _PHONE not in repr(events)
+
+
+# ── wa-send-drain ───────────────────────────────────────────────────────────
+
+
+async def _cancel_during_the_write(world) -> None:
+    call = asyncio.ensure_future(_send(world))
+    while not world["writes"]:
+        await asyncio.sleep(0.005)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+
+async def test_a_write_pending_at_shutdown_completes_in_the_drain(world):
+    world["write_delay"] = 0.1
+    with structlog.testing.capture_logs() as events:
+        await _cancel_during_the_write(world)
+        assert org_send._PENDING_WRITES, "no write was pending"
+        late = await org_send.drain_pending_writes(timeout=5)
+    assert late == 0 and not org_send._PENDING_WRITES
+    names = [e.get("event") for e in events]
+    assert "whatsapp.org_send.sent" in names
+    assert "whatsapp.org_send.record_failed" not in names
+    inserts = [p for k, s, p in world["sql"] if "INSERT INTO wa_messages" in s]
+    assert len(inserts) == 1 and len(world["sends"]) == 1
+
+
+async def test_a_drain_that_times_out_logs_record_failed(world):
+    world["write_delay"] = 5
+    with structlog.testing.capture_logs() as events:
+        await _cancel_during_the_write(world)
+        late = await org_send.drain_pending_writes(timeout=0.05)
+    assert late == 1 and not org_send._PENDING_WRITES
+    names = [e.get("event") for e in events]
+    assert "whatsapp.org_send.sent" not in names
+    [line] = [e for e in events if e.get("event") == "whatsapp.org_send.record_failed"]
+    assert (line["reason"], line["account_id"], line["chat_id"]) == (
+        "drain_timeout", _ACCOUNT, _CHAT)
+    for secret in (_TEXT, _PHONE, _WAMID):
+        assert secret not in repr(events)
+
+
+async def test_a_drain_with_nothing_pending_returns_at_once():
+    assert await org_send.drain_pending_writes(timeout=0) == 0
+
+
+def test_the_gateway_drains_the_writes_at_shutdown_before_the_audit_drain():
+    src = (_ROOT / "apps/services/gateway/gateway/main.py").read_text(encoding="utf-8")
+    after_yield = src[src.index("\n    yield\n"):]
+    assert "await drain_pending_writes()" in after_yield, "the shutdown does not drain"
+    assert after_yield.index("await drain_pending_writes()") < after_yield.index(
+        "await drain_audit()")
+
+
+# ── wa-out-early-order ──────────────────────────────────────────────────────
+
+
+async def test_the_early_statuses_apply_in_the_order_they_came(monkeypatch):
+    """The database gives the rows in reverse heap order. The sort puts them
+    back in the order of ``received_at``, and a tie goes by the rank."""
+    from whatsapp_ingestion import persist
+
+    t0 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
+    rows = [  # the reverse of the order they came
+        SimpleNamespace(id="r4", event_id=org_events.status_event_id(_PNID, _WAMID, "read"),
+                        received_at=t0 + timedelta(seconds=2)),
+        SimpleNamespace(id="r3", event_id=org_events.status_event_id(_PNID, _WAMID, "failed"),
+                        received_at=t0 + timedelta(seconds=1)),
+        SimpleNamespace(id="r2",
+                        event_id=org_events.status_event_id(_PNID, _WAMID, "delivered"),
+                        received_at=t0),
+        SimpleNamespace(id="r1", event_id=org_events.status_event_id(_PNID, _WAMID, "sent"),
+                        received_at=t0),
+    ]
+    applied: list[str] = []
+    done: list[str] = []
+
+    async def _apply(db, account_id, status):
+        applied.append(status.status)
+
+    class _EarlyDB:
+        async def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "FOR UPDATE" in sql:
+                return _Result(rows)
+            done.append(params["id"])
+            return _Result([])
+
+    monkeypatch.setattr(persist, "apply_status", _apply)
+    n = await org_events.apply_early_statuses(
+        _EarlyDB(), account_id=_ACCOUNT, phone_number_id=_PNID, wamid=_WAMID)
+    assert n == 4
+    # t0 holds a tie: `sent` ranks below `delivered`.
+    assert applied == ["sent", "delivered", "failed", "read"]
+    assert done == ["r1", "r2", "r3", "r4"]
+
+
 # ── wa-send-logs ────────────────────────────────────────────────────────────
 
 
@@ -508,34 +646,86 @@ _ALLOWED_CALLERS = frozenset({
     "tests/unit/test_wa_send_function.py",
     "tests/unit/test_wa_send_function_r8.py",
 })
+#: The modules that may take only some names of `org_send`, never the send.
+#: The gateway shutdown drains the pending writes, and sends nothing.
+_NAMES_ONLY = {
+    "apps/services/gateway/gateway/main.py": frozenset({"drain_pending_writes"}),
+}
 _SCAN = ("apps", "packages", "scripts", "tests", "evals", "skills")
 _IMPORTERS = frozenset({"import_module", "__import__", "import_string",
-                        "spec_from_file_location", "find_spec"})
+                        "spec_from_file_location", "find_spec", "resolve_name"})
+_WHOLE = "*"
 
 
-def _imports_org_send(tree: ast.AST) -> bool:
-    """True when *tree* imports ``org_send`` in any form (F3): ``import``,
-    ``from ... import``, a relative import, or a call that imports by a
-    string (``importlib.import_module``, ``__import__``)."""
+def _call_name(func: ast.AST) -> str:
+    """The name of what a call calls: ``f``, ``m.f``, or ``getattr(m, 'f')``."""
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    if (isinstance(func, ast.Call) and _call_name(func.func) == "getattr"
+            and len(func.args) >= 2 and isinstance(func.args[1], ast.Constant)
+            and isinstance(func.args[1].value, str)):
+        return func.args[1].value
+    return ""
+
+
+def _importer_names(tree: ast.AST) -> set[str]:
+    """Each name in *tree* that holds an importer: the names of
+    ``_IMPORTERS``, and each alias of one. ``from importlib import
+    import_module as im``, ``im = importlib.import_module`` and
+    ``im = getattr(importlib, "import_module")`` each add ``im``. It repeats
+    until no alias is new, so an alias of an alias counts."""
+    names = set(_IMPORTERS)
+    while True:
+        before = len(names)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    if a.name in names and a.asname:
+                        names.add(a.asname)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+                value = node.value
+                if value is None:
+                    continue
+                # A name, an attribute, or a `getattr(m, "f")` call.
+                if _call_name(value) not in names:
+                    continue
+                targets = (node.targets if isinstance(node, ast.Assign)
+                           else [node.target])
+                names.update(t.id for t in targets if isinstance(t, ast.Name))
+        if len(names) == before:
+            return names
+
+
+def _org_send_imports(tree: ast.AST) -> set[str]:
+    """The names that *tree* takes from ``org_send``, or ``{"*"}`` for the
+    whole module. Empty when it imports nothing of it. Each form counts (F3):
+    ``import``, ``from ... import``, a relative import, and a call that
+    imports by a string, by its own name or an alias
+    (``importlib.import_module``, ``__import__``, ``pkgutil.resolve_name``)."""
+    importers = _importer_names(tree)
+    found: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             if any(a.name == "org_send" or a.name.endswith(".org_send")
                    for a in node.names):
-                return True
+                found.add(_WHOLE)
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             if mod == "org_send" or mod.endswith(".org_send"):
-                return True
+                found.update(a.name for a in node.names)
             if any(a.name == "org_send" for a in node.names):
-                return True
-        elif isinstance(node, ast.Call):
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name in _IMPORTERS and any(
-                    isinstance(a, ast.Constant) and isinstance(a.value, str)
-                    and "org_send" in a.value for a in ast.walk(node)):
-                return True
-    return False
+                found.add(_WHOLE)
+        elif (isinstance(node, ast.Call) and _call_name(node.func) in importers
+              and any(isinstance(a, ast.Constant) and isinstance(a.value, str)
+                      and "org_send" in a.value for a in ast.walk(node))):
+            found.add(_WHOLE)
+    return found
+
+
+def _imports_org_send(tree: ast.AST) -> bool:
+    return bool(_org_send_imports(tree))
 
 
 @pytest.mark.parametrize(("source", "imports"), [
@@ -553,17 +743,43 @@ def _imports_org_send(tree: ast.AST) -> bool:
     ("from importlib import import_module\nm = import_module('.org_send', 'gateway')",
      True),
     ("m = __import__('gateway.routes.whatsapp.org_send')", True),
+    # An alias of an importer, and pkgutil.resolve_name.
+    ("from importlib import import_module as im\nm = im('gateway.routes.whatsapp.org_send')",
+     True),
+    ("import importlib\nim = importlib.import_module\n"
+     "m = im('gateway.routes.whatsapp.org_send')", True),
+    ("import importlib\nim = importlib.import_module\nload = im\n"
+     "m = load('gateway.routes.whatsapp.org_send')", True),
+    ("import importlib\nim = getattr(importlib, 'import_module')\n"
+     "m = im('gateway.routes.whatsapp.org_send')", True),
+    ("import importlib\nm = getattr(importlib, 'import_module')("
+     "'gateway.routes.whatsapp.org_send')", True),
+    ("import importlib as il\nm = il.import_module('gateway.routes.whatsapp.org_send')",
+     True),
+    ("import pkgutil\nf = pkgutil.resolve_name("
+     "'gateway.routes.whatsapp.org_send:send_from_org_number')", True),
+    ("from pkgutil import resolve_name as r\n"
+     "f = r('gateway.routes.whatsapp.org_send:send_from_org_number')", True),
     ("x = 'org_send is a name in a string'", False),
     ("from gateway.routes.whatsapp import org_events", False),
     ("import importlib\nm = importlib.import_module('gateway.routes.whatsapp.core')",
      False),
+    ("import importlib\nim = importlib.import_module\nm = im('gateway.routes.whatsapp.core')",
+     False),
+    ("def im(x):\n    return x\nm = im('org_send')", False),
 ])
 def test_the_caller_scan_sees_each_form(source, imports):
     assert _imports_org_send(ast.parse(source)) is imports
 
 
-def test_only_the_allowed_callers_import_the_send_function():
-    found: set[str] = set()
+def test_a_names_only_import_shows_its_names():
+    tree = ast.parse("from gateway.routes.whatsapp.org_send import drain_pending_writes")
+    assert _org_send_imports(tree) == {"drain_pending_writes"}
+    tree = ast.parse("from gateway.routes.whatsapp import org_send")
+    assert _org_send_imports(tree) == {_WHOLE}
+
+
+def _scan_sources():
     for top in _SCAN:
         for path in (_ROOT / top).rglob("*.py"):
             if "node_modules" in path.parts or ".venv" in path.parts:
@@ -572,18 +788,132 @@ def test_only_the_allowed_callers_import_the_send_function():
                 source = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            if "org_send" not in source:  # no name, no import: skip the parse
-                continue
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", SyntaxWarning)
-                    tree = ast.parse(source)
-            except SyntaxError:
-                continue
-            if _imports_org_send(tree):
-                found.add(path.relative_to(_ROOT).as_posix())
+            yield path.relative_to(_ROOT).as_posix(), source
+
+
+def _parse(source: str) -> ast.AST | None:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            return ast.parse(source)
+    except SyntaxError:
+        return None
+
+
+def test_only_the_allowed_callers_import_the_send_function():
+    found: set[str] = set()
+    for rel, source in _scan_sources():
+        if "org_send" not in source:  # no name, no import: skip the parse
+            continue
+        tree = _parse(source)
+        if tree is None:
+            continue
+        names = _org_send_imports(tree)
+        if not names:
+            continue
+        if rel in _NAMES_ONLY:
+            assert names <= _NAMES_ONLY[rel], (rel, sorted(names))
+            continue
+        found.add(rel)
     assert found <= _ALLOWED_CALLERS, sorted(found - _ALLOWED_CALLERS)
     assert "tests/unit/test_wa_send_function.py" in found, "the scan finds nothing"
+
+
+# ── wa-send-no-session ──────────────────────────────────────────────────────
+#
+# The caller calls the send with no open transaction of its own (§14.3 WB-1c).
+# The seam keeps no record of an open session in the context, so no runtime
+# check is sound. This lexical check is the fence that exists.
+
+_SEND = "send_from_org_number"
+_SESSION_WORDS = ("session", "begin", "connect", "transaction", "get_db")
+_SESSION_PARAMS = frozenset({"db", "session", "conn", "connection", "tx"})
+
+
+def _holds_session(expr: ast.AST) -> bool:
+    text_ = ast.unparse(expr).lower()
+    return any(w in text_ for w in _SESSION_WORDS)
+
+
+def _takes_session(args: ast.arguments) -> bool:
+    params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+    if any(a.arg in _SESSION_PARAMS for a in params):
+        return True
+    defaults = [*args.defaults, *[d for d in args.kw_defaults if d is not None]]
+    return any("get_db" in ast.unparse(d) for d in defaults)
+
+
+def _send_names(tree: ast.AST) -> set[str]:
+    names = {_SEND}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(a.asname for a in node.names if a.name == _SEND and a.asname)
+    return names
+
+
+def _sends_inside_a_session(tree: ast.AST) -> list[int]:
+    """The line of each call of the send that sits lexically inside a
+    ``with`` block that holds a session, or inside a function that takes a
+    session. A nested function inside such a block counts too."""
+    sends = _send_names(tree)
+    hits: list[int] = []
+
+    def visit(node: ast.AST, inside: bool) -> None:
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            holds = any(_holds_session(i.context_expr) for i in node.items)
+            for item in node.items:
+                visit(item.context_expr, inside)
+            for child in node.body:
+                visit(child, inside or holds)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            inside = inside or _takes_session(node.args)
+        if (isinstance(node, ast.Call) and _call_name(node.func) in sends and inside):
+            hits.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            visit(child, inside)
+
+    visit(tree, False)
+    return hits
+
+
+@pytest.mark.parametrize(("source", "hit"), [
+    ("async def f():\n    async with tenant_session() as db:\n"
+     "        await send_from_org_number(chat_id=c, text=t)\n", True),
+    ("async def f():\n    async with get_session_factory()() as s, s.begin():\n"
+     "        await org_send.send_from_org_number(chat_id=c, text=t)\n", True),
+    ("async def f(db=Depends(get_db)):\n"
+     "    await send_from_org_number(chat_id=c, text=t)\n", True),
+    ("async def f(db):\n    await send_from_org_number(chat_id=c, text=t)\n", True),
+    ("from x.org_send import send_from_org_number as s\n"
+     "async def f():\n    async with tenant_session() as db:\n"
+     "        await s(chat_id=c, text=t)\n", True),
+    ("async def f():\n    async with tenant_session() as db:\n"
+     "        async def g():\n            await send_from_org_number(chat_id=c)\n"
+     "        await g()\n", True),
+    # The right shape: read and close, then send.
+    ("async def f():\n    async with tenant_session() as db:\n"
+     "        chat = await pick(db)\n"
+     "    await send_from_org_number(chat_id=chat, text=t)\n", False),
+    ("async def f():\n    with capture_logs():\n"
+     "        await send_from_org_number(chat_id=c, text=t)\n", False),
+])
+def test_the_session_scan_sees_each_form(source, hit):
+    assert bool(_sends_inside_a_session(ast.parse(source))) is hit
+
+
+def test_no_caller_sends_inside_a_session():
+    found: dict[str, list[int]] = {}
+    for rel, source in _scan_sources():
+        if _SEND not in source:
+            continue
+        tree = _parse(source)
+        if tree is None:
+            continue
+        lines = _sends_inside_a_session(tree)
+        if lines:
+            found[rel] = lines
+    assert found == {}, found
 
 
 def test_the_send_function_has_no_route():
