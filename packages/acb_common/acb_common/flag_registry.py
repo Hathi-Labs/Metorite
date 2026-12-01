@@ -234,6 +234,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_align_trigger.py.
     align_jobs_orgs: str = ""
 
+    # `api_chat_orgs` (WS-API API-4, task 3790, 2026-12-01) lists the
+    # organization ids whose chat holds the shared API tools
+    # (`api_connections.md` §2.4, §4.2), in the grammar of `crm_orgs`. The
+    # attach needs this flag AND `api_connections_orgs`, because production
+    # holds `api_connections_orgs=*`. Default empty means NO organization.
+    # The one reader is `acb_common.api_connections_flag.api_chat_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The flip is gate `enforcement-flip`. Fences:
+    # tests/unit/test_api_chat_tools.py, tests/unit/test_flag_reload.py.
+    api_chat_orgs: str = ""
+
     # `api_connections_orgs` (WS-API API-1, task 3787, D228, 2026-11-19)
     # lists the organization ids that may use an API connection in the chat
     # (`api_connections.md` §4, D-API-8), in the grammar of `crm_orgs`.
@@ -925,6 +936,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
 
+    # `crm_products_orgs` (WS-OPS OPM-1b, task 4609, 2026-12-01) lists the
+    # organization ids that get the catalog product, a Studio object of the
+    # system package `crm` (`operations_apps.md` §5.1). The grammar is the
+    # one of `crm_orgs`. Default empty means NO organization (fail closed):
+    # `GET /crm/products` and `POST /crm/products` answer 404, and no `apps`
+    # row of the system package is made. The one reader is
+    # `gateway.routes.crm.flags.products_allowed`. A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_product_owner.py, tests/unit/test_crm_product_r8.py.
+    crm_products_orgs: str = ""
+
     # `crm_questions_orgs` (WS-53 CRM-Q32-1, 2026-10-18) lists the
     # organization ids that get the open questions of the CRM
     # (`crm_platform.md` §18.14.3), in the grammar of `crm_orgs`. Default
@@ -1223,6 +1245,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     integration_access_orgs: str = ""
 
+    # `integrations_catalog_orgs` (task 4701, 2026-12-01) lists the
+    # organization ids whose console draws the new integrations catalog, in the
+    # grammar of `crm_orgs`, or `*`. Default empty means NO organization. It
+    # opens no data and no route: each integrations route keeps its own gate.
+    # The one reader is
+    # `gateway.integrations_catalog_flag.integrations_catalog_allowed`, and
+    # `GET /auth/me/shell` serves the answer as `integrations_catalog`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The
+    # flip is owner-only until the owner approves the captures of the catalog
+    # (D145, `work_plan.md` §6.0 D4). Fences:
+    # tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py,
+    # tests/unit/test_flag_flip.py.
+    integrations_catalog_orgs: str = ""
+
     knowledge_orgs: str = ""
 
     # ── MCP servers on native MAF agents (WS-8c, agent_architecture.md §12.2) ─
@@ -1485,6 +1521,22 @@ class FlagRegistry(BaseSettings):
     # SELF_SERVE_SIGNUP_ENABLED is on. Its one reader is
     # `acb_auth.sandbox_capabilities.door_orgs`. A flip is `enforcement-flip`.
     sandbox_door_orgs: str = ""
+
+    # ── Seamless tools of the one assistant (STL-1, task 4679, D244) ────────
+    #
+    # `seamless_tools_orgs` lists the organization ids whose chat chooses and
+    # loads tool packs with no count of packs and a guard of 128 tools
+    # (`one_assistant_context.md` §11), or `*` for each one. Empty means off,
+    # and each run counts as before: at most 3 packs and 110 tools. The one
+    # reader is `acb_skills.tool_packs.seamless_on`, and it fails closed. It
+    # acts only where the tool pack flags give a pack. A SIGHUP reload
+    # applies a change (docs/flag_reload.md).
+    #
+    # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
+    # D4). A wider tool list moves what the chat can do and spends model
+    # tokens.
+    # Fence: tests/unit/test_seamless_tools.py.
+    seamless_tools_orgs: str = ""
 
     # `semantic_model_orgs` (WS-SEM SEM-7, task 3737, 2026-11-18) lists the
     # organization ids whose CRM plan takes the semantic kinds `measure`,
@@ -1857,6 +1909,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     home_tools_orgs
     image_analysis_orgs
     integration_access_orgs
+    integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
     module_run_orgs
@@ -1868,6 +1921,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    seamless_tools_orgs
     spawn_subagents_orgs
     studio_residency_orgs
     studio_skill_repair_orgs

@@ -7,10 +7,14 @@ library. The palette can only offer what the platform has.
 **One AI step (WFC-2, D223, ``ai_studio.md`` §14).** The palette, the
 search and the Copilot offer ONE agent step, "Ask Mira": the ``orchestrator``
 agent of the live registry, under a member label. No specialist and no dynamic
-agent is offered. The OFFER shrinks and the VALIDATION does not:
-``known_agent_names()`` still holds every registry name and every dynamic
-name, so an old graph that names a specialist still validates, publishes and
-runs (R6 expand). Fence: ``tests/unit/test_workflows_catalog_offer.py``.
+agent is offered.
+
+**The retired assistants leave the workflows (WFC-5, D242 item 6a).** A
+workflow ACCEPTS Ask Mira and the org's own dynamic agents
+(``known_agent_names()``), and no name of ``retired_agent_names()``. Validate,
+Save, publish and a draft run refuse such a node with ``retired_agent``, and
+a run of a stored version fails that step (``service._agent_runner``).
+Fence: ``tests/unit/test_workflows_catalog_offer.py``.
 """
 
 from __future__ import annotations
@@ -190,12 +194,36 @@ CONDITION_OPS = [
 ]
 
 
+def retired_agent_names() -> frozenset[str]:
+    """The names that a workflow refuses: ``_AGENT_REGISTRY`` less
+    ``OFFERED_AGENTS`` (WFC-5, owner 2026-11-30).
+
+    Derived, never copied. A dynamic agent of the org is never in it. The
+    import is NOT failure-tolerant: a caller that cannot read the registry
+    must refuse the node, never run it. The inspector's copy is
+    ``RETIRED_AGENT_NAMES`` in the workflows ``types.ts``. Fence:
+    ``tests/unit/test_workflows_catalog_offer.py``.
+    """
+    from gateway.routes.agent import _AGENT_REGISTRY
+
+    registry = frozenset(str(a.get("name")) for a in _AGENT_REGISTRY if a.get("name"))
+    return registry - OFFERED_AGENTS
+
+
 def known_agent_names() -> set[str]:
-    """Every runnable agent name (static registry + dynamic), best-effort.
+    """The agent names that a workflow ACCEPTS: Ask Mira and the org's own
+    dynamic agents, with no retired name (WFC-5).
+
+    Accept is not offer: the palette and the Copilot still offer Ask Mira
+    only (WFC-2). The retired names go AFTER the union, so a dynamic agent
+    named like a retired one cannot add it back.
 
     Import is deferred and failure-tolerant: catalog and publish validation
-    degrade to skipping the agent-existence check rather than breaking.
+    degrade to skipping the agent-existence check rather than breaking. When
+    the registry does not load, the answer is empty, so no agent validates.
     """
+    from gateway.routes.workflows.engine.graph import is_retired_agent
+
     names: set[str] = set()
     try:
         from gateway.routes.agent import _AGENT_REGISTRY
@@ -209,7 +237,12 @@ def known_agent_names() -> set[str]:
         names.update(str(a.get("name")) for a in _load_dynamic_agents() if a.get("name"))
     except Exception:
         pass
-    return names
+    try:
+        retired = retired_agent_names()
+    except Exception as exc:
+        _log.warning("workflows.retired_agents_unknown", error=str(exc)[:120])
+        return set()
+    return {name for name in names if not is_retired_agent(name, retired)}
 
 
 def _agent_entries() -> list[dict[str, Any]]:
@@ -217,8 +250,8 @@ def _agent_entries() -> list[dict[str, Any]]:
 
     The entry needs the live registry, so the palette never offers an agent
     that the runtime cannot resolve. A specialist of ``_AGENT_REGISTRY`` and
-    each dynamic agent stay out of the offer. Their names stay in
-    ``known_agent_names()``, so an old graph keeps working. The text of a
+    each dynamic agent stay out of the offer. A dynamic agent stays in
+    ``known_agent_names()``, and a specialist does not (WFC-5). The text of a
     dynamic agent is member-written, so it never reaches the palette, the
     search or the Copilot prompt.
     """

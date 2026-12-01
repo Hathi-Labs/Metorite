@@ -13417,10 +13417,11 @@ DISPATCH_TASK = Tool(
 # of each value live once, in ``agent_oauth`` (``BOX_*``).
 
 #: The keys of the heartbeat body. The body holds these keys only (rule 18).
+#: MCAP-1 (§3.12.19) adds the capacity keys of ``agent_oauth.BOX_CAPACITY_KEYS``.
 BOX_HEALTH_BODY_KEYS: tuple[str, ...] = (
     "mem_free_mb", "disk_free_mb", "load_1m", "sessions", "sign_in_state",
     "account_state", "quota_state", "account_note", "ci_lane_busy", "leases",
-    "idle_counts")
+    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS)
 #: The fixed texts of the tool.
 TEXT_BOX_ONLY = (
     "Only an agent box with a runner token (the scope box:runner) can report"
@@ -13432,6 +13433,15 @@ TEXT_BOX_HEALTH_OFF = "The box heartbeat is turned off in this organization."
 TEXT_BOX_HEALTH_REFUSED = (
     "Metorite refused a value of the heartbeat. Check each range and list.")
 TEXT_BOX_NOTE_CONTROL = "The input 'account_note' holds a control character."
+#: MCAP-1 fix round. The label and the version refuse a control character
+#: and a format character, such as a bidi override (``agent_oauth.box_text_refused``).
+TEXT_BOX_TEXT_REFUSED = "The input {name!r} holds a control character or a format character."
+#: The schema pattern of the label and the version: the characters of the
+#: Basic Multilingual Plane that ``agent_oauth.BOX_TEXT_REFUSED_BMP`` lists.
+#: :func:`_report_box_health` checks the whole rule, above U+FFFF too.
+_BOX_TEXT_PATTERN = rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
+#: The two inputs of the box that are free text.
+_BOX_TEXT_KEYS: tuple[str, ...] = ("host_label", "reporter_version")
 
 _BOX_COUNT: dict[str, Any] = {"type": "integer", "minimum": 0,
                               "maximum": agent_oauth.BOX_COUNT_MAX}
@@ -13472,6 +13482,38 @@ _BOX_HEALTH_INPUT: dict[str, Any] = {
             "description": "The counts of scripts/idle_work.py for each state: what"
                            " it did and what it would do. Counts only.",
         },
+        # MCAP-1 (§3.12.19): the capacity fields. A field that the OS cannot
+        # give stays out of the call, and the record then holds null.
+        "mem_total_mb": {"type": "integer", "minimum": 0, "maximum": agent_oauth.BOX_MB_MAX,
+                         "description": "The total memory of the box, in MB."},
+        "mem_free_min_15m_mb": {"type": "integer", "minimum": 0,
+                                "maximum": agent_oauth.BOX_MB_MAX,
+                                "description": "The lowest free memory of the last 15"
+                                               " minutes, in MB."},
+        "cpu_count": {"type": "integer", "minimum": agent_oauth.BOX_CPU_COUNT_MIN,
+                      "maximum": agent_oauth.BOX_CPU_COUNT_MAX,
+                      "description": "The count of logical CPUs."},
+        "cpu_pct": {"type": "number", "minimum": 0, "maximum": agent_oauth.BOX_PCT_MAX,
+                    "description": "The mean CPU use of the last minute, in percent."},
+        "cpu_pct_peak_15m": {"type": "number", "minimum": 0,
+                             "maximum": agent_oauth.BOX_PCT_MAX,
+                             "description": "The highest cpu_pct of the last 15 minutes."},
+        "disk_total_mb": {"type": "integer", "minimum": 0, "maximum": agent_oauth.BOX_MB_MAX,
+                          "description": "The total disk of the main volume, in MB."},
+        "disk_busy_pct": {"type": "number", "minimum": 0, "maximum": agent_oauth.BOX_PCT_MAX,
+                          "description": "The busy time of the busiest disk in the last"
+                                         " minute, in percent. Best effort."},
+        "os": {"type": "string", "enum": list(agent_oauth.BOX_OS_WORDS),
+               "description": "The operating system of the box."},
+        "host_label": {"type": "string", "minLength": 1,
+                       "maxLength": agent_oauth.BOX_HOST_LABEL_MAX,
+                       "pattern": _BOX_TEXT_PATTERN,
+                       "description": "The display label of the box, such as VJ PC. No"
+                                      " control character and no format character."},
+        "reporter_version": {"type": "string", "minLength": 1,
+                             "maxLength": agent_oauth.BOX_REPORTER_VERSION_MAX,
+                             "pattern": _BOX_TEXT_PATTERN,
+                             "description": "The version of the reporter script."},
     },
     "additionalProperties": False,
 }
@@ -13494,6 +13536,10 @@ async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, An
     note = args.get("account_note")
     if isinstance(note, str) and _BOX_NOTE_CONTROL.search(note):
         raise ToolError(TEXT_BOX_NOTE_CONTROL)
+    for name in _BOX_TEXT_KEYS:
+        value = args.get(name)
+        if isinstance(value, str) and agent_oauth.box_text_refused(value):
+            raise ToolError(TEXT_BOX_TEXT_REFUSED.format(name=name))
     body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
     _, answer = await _write(
         ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,
@@ -13511,9 +13557,11 @@ REPORT_BOX_HEALTH = Tool(
         "The Metorite runner on an agent box calls this each minute. It sends"
         " the free memory and disk, the load, the count of sessions, the"
         " sign-in, account and quota states, whether the CI lane is busy, the"
-        " lease counts and the idle work counts. Metorite keeps one record for"
-        " each box. Only a runner token (the scope box:runner) can call it. A"
-        " coding session never calls it."
+        " lease counts and the idle work counts. It can also send the totals,"
+        " the CPU count and use, the busiest disk, the OS, a display label and"
+        " the reporter version. Metorite keeps one record for each box. Only a"
+        " runner token (the scope box:runner) can call it. A coding session"
+        " never calls it."
     ),
     required_scope=agent_oauth.BOX_RUNNER,
     input_schema=_BOX_HEALTH_INPUT,
@@ -13546,6 +13594,8 @@ _BOX_STATE_WORDS: dict[str, frozenset[str]] = {
 }
 _NULLABLE_NUMBER: dict[str, Any] = {"type": ["number", "null"]}
 _NULLABLE_BOOLEAN: dict[str, Any] = {"type": ["boolean", "null"]}
+#: MCAP-1. The closed OS words of a box.
+_BOX_OS_WORDS = frozenset(agent_oauth.BOX_OS_WORDS)
 _MACHINE_SCHEMA = _object({
     "connection_id": _NULLABLE_STRING,
     "member": {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA, {"type": "null"}]},
@@ -13562,6 +13612,18 @@ _MACHINE_SCHEMA = _object({
     "leases": {"type": "object", "additionalProperties": {"type": "integer"}},
     "idle_counts": {"type": "object", "additionalProperties": _object(
         {leaf: {"type": "integer"} for leaf in agent_oauth.BOX_IDLE_LEAF_KEYS})},
+    # MCAP-1 (§3.12.19). The label and the version are text of the box, so
+    # each leaves as untrusted text.
+    "mem_total_mb": _NULLABLE_INTEGER,
+    "mem_free_min_15m_mb": _NULLABLE_INTEGER,
+    "cpu_count": _NULLABLE_INTEGER,
+    "cpu_pct": _NULLABLE_NUMBER,
+    "cpu_pct_peak_15m": _NULLABLE_NUMBER,
+    "disk_total_mb": _NULLABLE_INTEGER,
+    "disk_busy_pct": _NULLABLE_NUMBER,
+    "os": _NULLABLE_STRING,
+    "host_label": _UNTRUSTED_OR_NULL,
+    "reporter_version": _UNTRUSTED_OR_NULL,
 })
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
@@ -13582,6 +13644,26 @@ def _box_load(value: Any) -> float | None:
         return None
     load = float(value)
     return load if math.isfinite(load) and 0 <= load <= agent_oauth.BOX_LOAD_MAX else None
+
+
+def _box_int(value: Any, low: int, high: int) -> int | None:
+    """MCAP-1. An integer of a box from *low* to *high*, else ``None``."""
+    found = _int_or_none(value)
+    return found if found is not None and low <= found <= high else None
+
+
+def _box_pct(value: Any) -> float | None:
+    """MCAP-1. A percent of a box as a finite number from 0 to 100, else
+    ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    pct = float(value)
+    return pct if math.isfinite(pct) and 0 <= pct <= agent_oauth.BOX_PCT_MAX else None
+
+
+def _box_text(value: Any) -> dict[str, str] | None:
+    """MCAP-1. Text of a box (the label, the version) as untrusted text."""
+    return untrusted(value) if isinstance(value, str) else None
 
 
 def machine(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -13612,6 +13694,18 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
             for k, v in (idle.items() if isinstance(idle, dict) else ())
             if k in agent_oauth.BOX_IDLE_KEYS and isinstance(v, dict)
         },
+        "mem_total_mb": _box_int(row.get("mem_total_mb"), 0, agent_oauth.BOX_MB_MAX),
+        "mem_free_min_15m_mb": _box_int(row.get("mem_free_min_15m_mb"), 0,
+                                        agent_oauth.BOX_MB_MAX),
+        "cpu_count": _box_int(row.get("cpu_count"), agent_oauth.BOX_CPU_COUNT_MIN,
+                              agent_oauth.BOX_CPU_COUNT_MAX),
+        "cpu_pct": _box_pct(row.get("cpu_pct")),
+        "cpu_pct_peak_15m": _box_pct(row.get("cpu_pct_peak_15m")),
+        "disk_total_mb": _box_int(row.get("disk_total_mb"), 0, agent_oauth.BOX_MB_MAX),
+        "disk_busy_pct": _box_pct(row.get("disk_busy_pct")),
+        "os": _map_word(row.get("os"), _BOX_OS_WORDS),
+        "host_label": _box_text(row.get("host_label")),
+        "reporter_version": _box_text(row.get("reporter_version")),
     }
 
 
@@ -13643,8 +13737,11 @@ LIST_AGENT_MACHINES = Tool(
         " organization sees every box. Each box gives its last report time,"
         " the free memory and disk, the load, the count of sessions, the"
         " sign-in, account and quota states, whether the CI lane is busy, the"
-        " lease counts and the idle work counts. offline is true when the last"
-        " report is older than 3 minutes. Each value is display data that the"
+        " lease counts and the idle work counts. It also gives the totals, the"
+        " CPU count and use, the busiest disk, the OS, the label and the"
+        " reporter version, or null when the box did not send one. offline is"
+        " true when the last report is older than 3 minutes. Each value is"
+        " display data that the"
         " box sent. This changes nothing." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
