@@ -3305,6 +3305,12 @@ class PackRun:
         if slug not in self.slugs:
             self.later.setdefault(slug, bool(held))
 
+    def unadd(self, slug: str) -> None:
+        """Undo :meth:`add` of pack *slug* (STL-5). A load of a set records
+        each pack before its one ``add_tools``. When that call fails, nothing
+        of the set loads, so the caller takes each new record back."""
+        self.later.pop(slug, None)
+
 
 def _refusals_for(slugs: Iterable[str]) -> dict[str, str]:
     """The refusal text of each owner whose every pack is in *slugs*.
@@ -4652,6 +4658,24 @@ _LOAD_DESCRIPTION = (
     "the answer gives the rules of the pack. The packs that you can load:\n"
     "{catalog}"
 )
+#: STL-5 (§11.5.3). The description with seamless tools on: one call can
+#: load a set of packs. With the flag off, :data:`_LOAD_DESCRIPTION` stays.
+_LOAD_DESCRIPTION_MANY = (
+    "Load the tools of one or more packs into this chat. Use it when the "
+    "member asks for work that a pack below can do. Pass the slug of one "
+    "pack in pack, or a list of up to 6 slugs in packs when the work needs "
+    "more than one pack. Their tools join from your next step, and the "
+    "answer gives the rules of each pack. The packs that you can load:\n"
+    "{catalog}"
+)
+#: STL-5. The most packs that one call of ``load_skill_tools`` loads.
+MAX_LOAD_SET = 6
+#: STL-5. The line for the slugs of a call past :data:`MAX_LOAD_SET`. It is
+#: for the model only, and it gives the next act.
+LOAD_PAST_SET = (
+    "Not loaded: {slugs}. One call loads at most {most} packs. Call "
+    "load_skill_tools again with these packs when the work needs them."
+)
 
 #: The answers of a load. A refusal changes nothing in the run.
 LOADED = "Loaded the {label} tools ({count} tools). Call them from your next step.\n\n{rules}"
@@ -5035,23 +5059,40 @@ def plan_loader(
     return LoaderPlan(offered=tuple(offered), via_loader=frozenset(via), index=index)
 
 
-def load_tool(offered: Sequence[str], index: Sequence[str] | None = None) -> Any:
+def load_tool(
+    offered: Sequence[str], index: Sequence[str] | None = None, *, multi: bool = False,
+) -> Any:
     """The ``load_skill_tools`` tool of ONE run, with the catalog of *index*,
     or of *offered* when *index* is None (STL-3, :attr:`LoaderPlan.index`).
 
     Its body runs only when no :class:`LoadSkillTools` middleware took the
     call, and then it loads nothing (fail closed). The middleware matches the
-    call by the identity of this function, never by the name alone."""
+    call by the identity of this function, never by the name alone.
 
-    async def load_skill_tools(pack: str) -> str:
+    STL-5 (§11.5.3): with *multi* (seamless tools on for the bound org), the
+    tool also takes ``packs``, a list of slugs, and ``pack`` is optional. With
+    *multi* off, the function, the schema and the description are as before."""
+    text = catalog(offered if index is None else index)
+    if multi:
+        async def load_skill_tools(pack: str = "", packs: list[str] | None = None) -> str:
+            _log.warning("tool_packs.load_refused", pack=str(pack)[:40], reason="no_middleware")
+            return LOAD_REFUSED
+
+        load_skill_tools.__tool_risk__ = dict(_LOAD_RISK)  # type: ignore[attr-defined]
+        return tool(
+            load_skill_tools, name=LOAD_TOOL,
+            description=_LOAD_DESCRIPTION_MANY.format(catalog=text),
+            approval_mode="never_require",
+        )
+
+    async def load_skill_tools(pack: str) -> str:  # type: ignore[no-redef]
         _log.warning("tool_packs.load_refused", pack=str(pack)[:40], reason="no_middleware")
         return LOAD_REFUSED
 
     load_skill_tools.__tool_risk__ = dict(_LOAD_RISK)  # type: ignore[attr-defined]
     return tool(
         load_skill_tools, name=LOAD_TOOL,
-        description=_LOAD_DESCRIPTION.format(
-            catalog=catalog(offered if index is None else index)),
+        description=_LOAD_DESCRIPTION.format(catalog=text),
         approval_mode="never_require",
     )
 
@@ -5166,6 +5207,23 @@ def _pack_argument(arguments: Any) -> str:
     else:
         value = getattr(arguments, "pack", None)
     return str(value or "").strip().lower()
+
+
+def _pack_arguments(arguments: Any) -> list[str]:
+    """STL-5 (§11.5.3). The slugs of a call with seamless tools on: ``pack``
+    first, then each entry of ``packs``, in the order of the model. Each slug
+    is stripped and in lower case. An empty slug and a repeat drop. The cap
+    of :data:`MAX_LOAD_SET` is for the caller, which answers the rest."""
+    if isinstance(arguments, Mapping):
+        first, rest = arguments.get("pack"), arguments.get("packs")
+    else:
+        first, rest = getattr(arguments, "pack", None), getattr(arguments, "packs", None)
+    if isinstance(rest, str):
+        rest = [rest]
+    elif not isinstance(rest, (list, tuple)):
+        rest = []
+    slugs = (str(value or "").strip().lower() for value in (first, *rest))
+    return list(dict.fromkeys(slug for slug in slugs if slug))
 
 
 def _no_path(found: Pack, run: PackRun | None) -> str:
@@ -5345,7 +5403,7 @@ class LoadSkillTools(FunctionMiddleware):
 
     def __init__(
         self, *, offered: Sequence[str], run_key: str, record: PackRun, build: PackBuilder,
-        index: Sequence[str] | None = None,
+        index: Sequence[str] | None = None, multi: bool = False,
     ) -> None:
         self.offered = tuple(offered)
         #: STL-3: the packs that the description lists. :attr:`offered`
@@ -5354,7 +5412,10 @@ class LoadSkillTools(FunctionMiddleware):
         self.run_key = str(run_key or "")
         self.record = record
         self._build = build
-        self.tool = load_tool(self.offered, self.index)
+        #: STL-5: one call loads a set of packs. The caller passes
+        #: :func:`seamless_on` of the bound org (R5), never request input.
+        self.multi = bool(multi)
+        self.tool = load_tool(self.offered, self.index, multi=self.multi)
         self._lock = run_lock(record)
         #: OA-7f: the packs that layer (c) loads, and what the load made.
         self.early: tuple[str, ...] = ()
@@ -5527,6 +5588,8 @@ class LoadSkillTools(FunctionMiddleware):
         return out
 
     async def _load(self, context: Any) -> str:
+        if self.multi:
+            return await self._load_set(context)
         slug = _pack_argument(getattr(context, "arguments", None))
         ctx = _run_context()
         run = ctx.get(PACKS_KEY)
@@ -5574,6 +5637,121 @@ class LoadSkillTools(FunctionMiddleware):
             refused=sorted(_refusals_for(run.holds())),
         )
         return answer
+
+    async def _load_set(self, context: Any) -> str:
+        """STL-5 (§11.5.3): a load of a set of packs, with seamless tools on.
+
+        ONE pass admits the set in the order of the model, as
+        :meth:`_build_early` does. Each pack goes through :meth:`_admit` on
+        *work*, a copy of the live list, so the guards see the earlier packs
+        of the set. The live list does not change until the end. A pack of
+        the set never leaves for another pack of the set. A refused pack
+        keeps its refusal text, and the others still load. Then ONE
+        ``add_tools`` takes the tools of each admitted pack, and ONE
+        :meth:`_make_room` moves the packs that must leave. When
+        ``add_tools`` fails, nothing loads and each record is undone. A call
+        with ``pack`` alone is a set of one."""
+        slugs = _pack_arguments(getattr(context, "arguments", None))
+        ctx = _run_context()
+        run = ctx.get(PACKS_KEY)
+        named = ",".join(slugs)
+        if (not self.run_key or str(ctx.get(PACK_RUN_KEY) or "") != self.run_key
+                or run is not self.record or not isinstance(run, PackRun)):
+            return _refused(named, "run", LOAD_REFUSED)
+        if not slugs:
+            rest = [s for s in self.offered if s not in run.holds()]
+            return _refused("", "unknown", LOAD_UNKNOWN.format(
+                slug="", offered=", ".join(rest) or "none"))
+        over = slugs[MAX_LOAD_SET:]
+        slugs = slugs[:MAX_LOAD_SET]
+        live = getattr(context, "tools", None)
+        work: list[Any] = list(live) if isinstance(live, list) else []
+        spare = [s for s in run.spare() if s not in slugs]
+        refusals: list[str] = []
+        loaded: list[tuple[Pack, tuple[Any, ...], bool, str, list[str], bool]] = []
+        leaving: list[str] = []
+        for slug in slugs:
+            found = self._gate(slug, run, live)
+            if isinstance(found, str):
+                refusals.append(found)
+                continue
+            admitted = await self._admit(found, dict(ctx), work, run, spare=spare)
+            if isinstance(admitted, str):
+                refusals.append(admitted)
+                continue
+            tools, held, rules, closing, gone = admitted
+            fresh = slug not in run.slugs and slug not in run.later
+            # Provisional: the guards of the next pack count this one.
+            run.add(slug, held)
+            loaded.append((found, tools, held, rules, closing, fresh))
+            work.extend(tools)
+            if gone:
+                work = [t for t in work if _pack_of(t) not in gone]
+                spare = [s for s in spare if s not in gone]
+                leaving.extend(s for s in gone if s not in leaving)
+        if over:
+            refusals.append(_refused(",".join(over), "past_set", LOAD_PAST_SET.format(
+                slugs=", ".join(s[:60] for s in over), most=MAX_LOAD_SET)))
+        if not loaded:
+            return "\n\n".join(refusals)
+        try:
+            context.add_tools([t for entry in loaded for t in entry[1]])
+        except Exception as exc:  # ValueError, RuntimeError: nothing of the set loads
+            return "\n\n".join([*_undo_set(run, loaded, exc), *refusals])
+        parts: list[str] = []
+        for found, tools, _held, rules, closing, _fresh in loaded:
+            text = LOADED.format(label=_label(found.slug), count=len(tools), rules=rules)
+            if closing:
+                text += "\n\n" + " ".join(closing)
+            parts.append(text)
+        parts.extend(refusals)
+        room = await self._make_room(context, run, leaving, live)
+        if room:
+            parts.append(room)
+        for found, tools, held, _rules, _closing, _fresh in loaded:
+            # Task 1747: the model asked for this pack, so it is sticky now.
+            await note_used(found.slug, ctx)
+            _log.info(
+                "tool_packs.loaded", pack=found.slug, tools=len(tools), held=held,
+                live_tools=len(live), packs=list(run.holds()),
+                refused=sorted(_refusals_for(run.holds())), set=len(loaded),
+            )
+        return "\n\n".join(parts)
+
+    def _gate(self, slug: str, run: PackRun, live: Any) -> Pack | str:
+        """Steps 2 and 3 of the class text for ONE slug of a set, and the
+        check of the live list: the pack, or its refusal text (STL-5)."""
+        found = pack(slug)
+        if found is not None and slug in run.holds():
+            return _refused(slug, "already", LOAD_ALREADY.format(label=_label(slug)))
+        if found is None or slug not in self.offered:
+            rest = [s for s in self.offered if s not in run.holds()]
+            return _refused(slug, "unknown", LOAD_UNKNOWN.format(
+                slug=slug[:60], offered=", ".join(rest) or "none"))
+        if not isinstance(live, list):
+            return _refused(slug, "no_live_list", LOAD_UNAVAILABLE.format(label=_label(slug)))
+        return found
+
+
+def _undo_set(
+    run: PackRun, loaded: Sequence[tuple[Pack, tuple[Any, ...], bool, str, list[str], bool]],
+    exc: BaseException,
+) -> list[str]:
+    """STL-5. After the one ``add_tools`` of a set failed: undo each new
+    record (:meth:`PackRun.unadd`), and give the refusal of each pack. As in
+    the load of one pack, a pack of a via owner opens the hand-off."""
+    failed: list[str] = []
+    for found, _tools, _held, _rules, _closing, fresh in loaded:
+        if fresh:
+            run.unadd(found.slug)
+        _log.warning("tool_packs.load_refused", pack=found.slug, reason="add_tools",
+                     error=type(exc).__name__)
+        if found.owner in run.via_loader:
+            run.via_failed.add(found.owner)
+            failed.append(_no_path(found, run))
+        else:
+            failed.append(LOAD_UNAVAILABLE.format(label=_label(found.slug)))
+    return failed
 
 
 class LoadSkillToolsProvider(ContextProvider):
