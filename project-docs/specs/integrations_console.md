@@ -4,6 +4,8 @@
 > **Status:** ✅ **IN-0, IN-1, IN-2 and IN-7 are MERGED** (2026-10-11: #859,
 > #878, #880 and #891). Part (e) of IN-0 is held behind H-244.
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
+> 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
+> in the tenant session of the caller, with a per-org key (IN-D13).
 >
 > IN-3, IN-5 and IN-6 are a 📝 PLAN, verified against code and
 > production on 2026-10-11 at `origin/main` `ba6bbb7b6`. The MAF MCP client
@@ -258,7 +260,7 @@ Each one is real at `ba6bbb7b6`. The last column names the slice that fixes it.
 | **IN-D10** | **GitHub is one token for the deployment**, and connect-cli imports the server's own `gh` token. | `integrations.py:2327-2390` | IN-7 |
 | **IN-D11** | **A model-output token writes configure with the internal token and no tenant** (`<<<SETUP:svc:KEY=val>>>`). | `orchestrator/executor.py:5737-5755`, `src/app/api/agent/chat/route.ts:927` (the pattern) and `:937` (the POST), HANDOFF H-244 | IN-0 (e), held behind H-244 |
 | **IN-D12** | **MCP on MAF does nothing.** Injection returns early for an agent that is not Copilot, and no MAF MCP client exists. The page says "every agent can discover" the servers. | `orchestrator/_tool_injection.py:2063-2064` (at `c1850b5d9`), `integrations/page.tsx:1333,1407`, H-217 | WS-8c |
-| **IN-D13** | **Custom APIs and plugins store data that nothing reads.** `custom_api_definitions.service_id` is unique across every org. | `12_custom_api_definitions.sql:8`, `integrations.py:641,815,1467` | IN-6 |
+| **IN-D13** | **Custom APIs and plugins store data that nothing reads.** `custom_api_definitions.service_id` is unique across every org. **Correction (INT-FIX-1, task 4623):** the configure check of layer C and the status view read the table. Each statement now runs in `tenant_session()`, and migration 563 makes the key `(organization_id, service_id)`. | `12_custom_api_definitions.sql:8`, `integrations.py:732,922,1569` | IN-6 |
 | **IN-D14** | **No single registry.** Connections live in `provider_keys`, `email_accounts`, `wa_accounts`, `mcp_servers`, `.env` and a disk token cache. The page fakes WhatsApp's `configured` from a second fetch. | `integrations/page.tsx:816-831`, `zoho/client.py:17` | IN-1 |
 | **IN-D15** | **The discover call to the model is not metered** (H-287). | `integrations.py:1315` | IN-6 |
 | **IN-D16** | **Stale text.** The page says "credentials encrypted at rest" while it also writes `.env`. The `email_accounts` comment says AES-GCM, and the cipher is Fernet. `mcp_plugin_integration.md` still says injection writes `agent._mcp_servers`. | `integrations/page.tsx:866`, `17_email_accounts.sql:21`, `mcp_plugin_integration.md:12-14` | IN-2 |
@@ -289,10 +291,18 @@ of the owner and no link. The 409 of a disconnect follows the same rule. Fence:
 
 **The link opens the tile** (task 4575). The link is
 `/integrations?view=keys&service=whatsapp`. The API keys view opens the panel of the
-tile that `service` names, at each width. It opens it once, so a panel that the
-member closes stays closed. With no tile of that name, the view selects as before.
+tile that `service` names, at each width. That tile is the one pick of `autoPick`
+in `lib/honest.ts`. So after the member closes it, no panel opens again. With no tile
+of that name, the view selects as before.
 The owner of a number reads "You manage this connection." Fence:
-`components/whatsappTileLink.test.ts`.
+`components/whatsappTileLink.test.ts` and `lib/honest.test.ts`.
+
+**The console hides what a member cannot do** (task 4624, 2026-11-30). A member
+without `integrations:manage` sees no add, save, test, install or remove
+control in API keys and Plugins. A member without `admin:members:read` sees no
+connected state there. The WhatsApp panel stays, because it lists the member's
+own numbers. The gateway checks stay the guard. Fence:
+`components/honestViews.test.tsx`.
 
 ### 3.2 One registry
 
@@ -372,6 +382,12 @@ integration resolvers. IN-5 removes the old writes.
 | Use Connections, API keys, Plugins and Skills | `feature:integrations`, as before. A member without it sees only the AI agents view |
 | See and revoke your own outside agents (AI agents view) | The member. WS-55 owns the routes (`external_agent_access.md` §15 EA-4b) |
 | See and revoke every agent connection of the organization | `feature:integrations` and `integrations:manage`. WS-55 owns the routes |
+
+**The Test of an MCP server** (task 4625, 2026-11-30). It is an MCP
+`initialize` and `tools/list` through the pinned client of the egress guard,
+with the stored headers. It answers the tool count, or a short code. The
+deadline is hard, and the MCP SDK logs nothing during a Test. Fence:
+`tests/unit/test_integrations_mcp_handshake.py`.
 
 ### 3.6 MCP OAuth for an org connection (IN-8)
 
@@ -1501,7 +1517,7 @@ IN-0 comes first and alone, because it closes live holes.
 | **IN-3** (task 3176) | **Per-run credentials for the integration resolvers.** `acb_skills` resolvers read the per-run context, filled from the per-org store, and the environment stops winning | 🔴 §6 gate (f) | A run in org A gets org A's key and a run in org B gets org B's, on one process at one time (R8) |
 | **IN-4** ✅ MERGED 2026-10-12 (#905), org scope only | **Move the org MCP servers into `integration_connections`, and repoint the WS-8c reader.** Owner direction, 2026-10-12: "get the organization-wide connectors done". **Non-goal:** a personal (member) MCP connection. That is a later ticket. **The key.** Each server is one org row: `provider = 'mcp:<name>'`, `owning_app = 'integrations'`, `scope_kind = 'org'`. The unique index `integration_connections_one_live_idx` (`245_integration_connections.sql:70`) includes the provider, so one org can hold many servers. The name rule of `POST /mcp` makes `mcp:<name>` unique, and no other provider starts with `mcp:`. **Encryption at rest.** The header map is a credential. `connections/store.py` seals it as `{"headers": {...}}` into `credentials_encrypted`, as Fernet ciphertext through `acb_llm.key_store` (`ACB_MASTER_KEY`). The url, label, description, transport and agent scope are not secret, so they go into `provider_meta`. `enabled` is the status, `connected` or `disconnected`. `env_vars` does not move, because Metorite runs no stdio server (D85). **One reader.** `connections/mcp.py` opens `tenant_session(org)` for each call. The org comes from the run binding or the caller's tenant, never from input (R5). The orchestrator and the routes read through it. A Copilot agent still gets no registry server. **Expand only (R6).** Writes go to the registry only. A read moves each old `mcp_servers` row of the org into the registry once, encrypted. A delete removes the old row too, so a removed server cannot come back. `mcp_servers` stays readable for one release. H-301 drops it. **H-300 (2026-10-12).** `provider_meta.always_confirm` holds the admin's "always confirm" switch. A new server gets `true`. A row with no key, and a moved row, read as `false` (`agent_architecture.md` §12.2 WS-8c, item 31). *Amended by MCP-NC1 (2026-11-16): a new server gets `false` (item 33).* No migration. **Paths at `713dc84ac`:** `connections/store.py` (`_seal` :232), `connections/mcp.py` (new), `_tool_injection._inject_mcp_servers` (:2139, `_MCP_ROWS_SQL` :2113), `routes/integrations.py` (:1808, :1821, :1862, :1885, :1959), `routes/integrations_connections.py` (`_registry_row` :137, `_mcp_rows` :224, the disconnect branch :496, the stored test :509-560) | 🟢 AGENT-SAFE | Rows A to H of §7.3 pass. The WS-8c fences pass against the new store |
 | **IN-5** | **Retire the old writes.** Remove the env-write code, `_persist_tokens`, the dead OAuth route, and `configure_integrations`'s copy into the environment for customer keys. Move `COPILOT_CHAT_MODEL` out of the deployment `.env` (IN-D17) | 🔴 §6 gate (f) | `os.environ[` with a customer key appears nowhere outside the operator plane (fence) |
-| **IN-6** | **Custom APIs and plugins.** Keep them with a reader and per-org keys, or retire them | 🔴 owner (Q2) | Per the answer |
+| **IN-6** | **Custom APIs and plugins.** Keep them with a reader and per-org keys, or retire them. D-API-6 answers Q2: they retire when T2 lands (`api_connections.md`). | 🔴 owner (Q2) | Per the answer |
 | **IN-7** ✅ merged 2026-10-11 (#891) | **GitHub per org.** The device flow writes a member or org connection, not the deployment token. connect-cli goes. `GET /github/account` shows the org's own connection, never the operator's account (IN-D18). **Built as (2026-10-11):** The device poll saves an org connection (`github`, `integrations`) through `connections/store.py`. The login and the scopes sit in the row. `connections/github.py` is the one reader, `token_for_org(org)`. The agent config fetch reads it, and with no connection it sends no token. `GET /github/account` and `GET /test` read the org row only and run no `gh`. `DELETE /integrations/github` deletes the blob. GitHub cannot revoke a device-flow token without the client secret, so the answer says `revoked_at_github: false`. An old `provider_keys` `github:token` row moves into the store on the next read. That fallback read stays for one release. The slice adds no migration. The operator plane keeps `GITHUB_TOKEN`: the model list, the runtime check, the self-mutation PR, the LiteLLM route, the Copilot SDK runtime and the agent-repo clone in `loader.py`. A clone of a private customer repo waits for IN-3. A token that a member saves through configure or `PUT /keys` still lands in `provider_keys`, and the reader moves it. IN-5 retires that path. Fence: `tests/unit/test_github_per_org_r8.py`. | 🟢 AGENT-SAFE | Two orgs hold two tokens. The server's own `gh` token is never imported |
 | **IN-8** 📝 PLAN 2026-10-12 (D98) | **MCP OAuth for an org connection.** An admin connects an MCP server that needs an OAuth consent. The connection acts as that admin at the provider, and the console and each card say so. Dark behind `MCP_OAUTH_ENABLED`, default off. The design, the provider table and the acceptance are in §3.6. It needs IN-4 merged. A member connection over OAuth is out of scope (§1.3) | See IN-8a to IN-8e | Rows O1 to O14 of §3.6.11 pass, each red first. No R8 suite skips |
 | **IN-8a** 🔨 BUILT 2026-10-13, PR #931 | Discovery, CIMD and DCR, PKCE, the signed state, the callback and the store (§3.6.3 to §3.6.6), dark | 🟢 AGENT-SAFE | O1 to O6, O9 and O11 to O13 |

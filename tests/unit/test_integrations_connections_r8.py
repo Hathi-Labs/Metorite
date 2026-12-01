@@ -531,16 +531,35 @@ async def test_the_mcp_test_sends_the_stored_header(ns, app_engine, monkeypatch)
     a = await _seed(ns, ns.org_a, "a")
     monkeypatch.setattr(outbound_guard, "_resolve", lambda host, port: ["93.184.216.34"])
     monkeypatch.setattr(outbound_guard, "_is_local_address", lambda _a: False)
-    net = _Net().install(monkeypatch)
+    sent: list[httpx.Request] = []
+
+    # Task 4625: the Test is an MCP handshake, so the fake speaks MCP.
+    def _speaks_mcp(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.method != "POST":
+            return httpx.Response(405)
+        msg = json.loads(request.content)
+        if "id" not in msg:
+            return httpx.Response(202)
+        result: dict = {"tools": [{"name": "one", "inputSchema": {"type": "object"}}]}
+        if msg["method"] == "initialize":
+            result = {"protocolVersion": msg["params"]["protocolVersion"],
+                      "capabilities": {"tools": {}}, "serverInfo": {"name": "f", "version": "1"}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": result})
+
+    monkeypatch.setattr(outbound_guard, "_mcp_inner_transport",
+                        lambda: httpx.MockTransport(_speaks_mcp))
     res = await _call(ns, _user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{a.mcp}/test")
-    assert (res.status_code, res.json()) == (200, {"ok": True, "tools": None, "error": None})
-    (sent,) = net.requests
-    assert sent.headers["authorization"] == f"{S_HEADER}-a", "the STORED header must be sent"
+    assert (res.status_code, res.json()) == (200, {"ok": True, "tools": 1, "error": None})
+    posts = [r for r in sent if r.method == "POST"]
+    assert posts and all(r.headers["authorization"] == f"{S_HEADER}-a" for r in posts), (
+        "the STORED header must be sent")
     assert S_HEADER not in res.text
     # Org B's server is not reachable by name from org A.
     b = await _seed(ns, ns.org_b, "b")
+    before = len(sent)
     other = await _call(ns, _user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{b.mcp}/test")
-    assert other.status_code == 404 and len(net.requests) == 1
+    assert other.status_code == 404 and len(sent) == before
 
 
 @pytest.mark.parametrize("url", [

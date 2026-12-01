@@ -507,6 +507,9 @@ UPDATE wa_commitments SET organization_id = (SELECT id FROM organization WHERE s
 UPDATE wa_contacts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE wa_event SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE wa_group_summaries SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 

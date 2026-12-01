@@ -365,6 +365,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.whatsapp_bot_sweep_skipped", error=str(exc))
 
+    # WS-WB WB-1a: the retention sweep of `wa_event`, the ledger of the org
+    # numbers (whatsapp_bots.md §6.4). It binds each org in turn and deletes
+    # rows older than 14 days. An empty ledger costs one DELETE for each org
+    # an hour.
+    try:
+        from gateway.routes.whatsapp.org_events import (
+            start_sweep as start_wa_event_sweep,
+        )
+        await start_wa_event_sweep()
+    except Exception as exc:
+        _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
+
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
     # (WORKFLOW_SCHEDULER_ENABLED) INSIDE their own functions (WS-29); one flag
@@ -753,6 +765,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_sweep as stop_whatsapp_bot_sweep,
         )
         await stop_whatsapp_bot_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.whatsapp.org_events import (
+            stop_sweep as stop_wa_event_sweep,
+        )
+        await stop_wa_event_sweep()
     except Exception:
         pass
 

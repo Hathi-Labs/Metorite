@@ -21,6 +21,8 @@ import { addApiLabel } from "../lib/apiConnect";
 import { SERVICE_PARAM } from "../lib/views";
 import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
+import Modal from "@/components/ui/Modal";
+import { ONLY_A_MANAGER, autoPick, keysGate, writeFailureText, type KeysGate } from "../lib/honest";
 
 /**
  * API-5: the cache key of the Zoho Books status. It sits under `integrations:`,
@@ -164,7 +166,7 @@ function ServiceLogo({
   return <Icon name={fbName} size={px} className={`${fbColor} shrink-0`} />;
 }
 
-function ApiTile({ api, selected, onClick }: { api: ApiEntry; selected: boolean; onClick: () => void }) {
+function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
   return (
     <button onClick={onClick}
       className={`text-left w-full p-4 rounded-xl border transition-all ${
@@ -174,13 +176,15 @@ function ApiTile({ api, selected, onClick }: { api: ApiEntry; selected: boolean;
       }`}>
       <div className="flex items-start justify-between mb-3">
         <ServiceLogo service={api.service} label={api.label} domain={api.domain} category={api.category} />
-        <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${api.configured ? "bg-success" : "bg-muted"}`} />
+        {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${api.configured ? "bg-success" : "bg-muted"}`} /> : null}
       </div>
       <div className="font-medium text-sm text-foreground leading-tight break-words">{api.label}</div>
       <div className="text-[10px] text-muted-foreground mt-0.5 capitalize">{api.category}</div>
-      <div className={`mt-2 text-[10px] font-medium ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-        {api.configured ? "● Connected" : "○ Not set up"}
-      </div>
+      {showStatus ? (
+        <div className={`mt-2 text-[10px] font-medium ${api.configured ? "text-success" : "text-muted-foreground"}`}>
+          {api.configured ? "● Connected" : "○ Not set up"}
+        </div>
+      ) : null}
     </button>
   );
 }
@@ -216,7 +220,7 @@ function CredentialForm({ api, onSaved }: {
         }),
       });
       if (r.ok) { setDone(true); setTimeout(() => { setDone(false); onSaved(); }, 900); }
-      else { const d = await r.json().catch(() => ({})); setErr(String(d.error ?? `Save failed (${r.status})`)); }
+      else { const d = await r.json().catch(() => ({})); setErr(String(d.error ?? writeFailureText(r.status, ""))); }
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setSaving(false); }
   };
@@ -374,8 +378,8 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
   );
 }
 
-function ApiSidePanel({ api, agents, onClose, onRefresh }: {
-  api: ApiEntry; agents: AgentEntry[]; onClose: () => void; onRefresh: () => void;
+export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
+  api: ApiEntry; agents: AgentEntry[]; gate: KeysGate; onClose: () => void; onRefresh: () => void;
 }) {
   const [mode, setMode]         = useState<"info" | "edit">(api.configured ? "info" : "edit");
   const [testing, setTesting]   = useState(false);
@@ -407,11 +411,15 @@ function ApiSidePanel({ api, agents, onClose, onRefresh }: {
             <div className="font-semibold text-foreground">{api.label}</div>
             <div className="text-xs text-muted-foreground capitalize mt-0.5">{api.category}</div>
             <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-              <span className={`w-1.5 h-1.5 rounded-full ${api.configured ? "bg-success" : "bg-muted"}`} />
-              <span className={`text-xs ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-                {api.configured ? "Connected" : "Not configured"}
-              </span>
-              {api.storage === "encrypted-db" && (
+              {gate.showStatus ? (
+                <>
+                  <span className={`w-1.5 h-1.5 rounded-full ${api.configured ? "bg-success" : "bg-muted"}`} />
+                  <span className={`text-xs ${api.configured ? "text-success" : "text-muted-foreground"}`}>
+                    {api.configured ? "Connected" : "Not configured"}
+                  </span>
+                </>
+              ) : null}
+              {gate.showStatus && api.storage === "encrypted-db" && (
                 <span className="text-[9px] flex items-center gap-0.5 text-violet-400 bg-violet-500/10 border border-violet-500/20 px-1.5 py-0.5 rounded-full">
                   <Icon name="Lock" className="w-2 h-2" /> Encrypted
                 </span>
@@ -419,7 +427,7 @@ function ApiSidePanel({ api, agents, onClose, onRefresh }: {
             </div>
           </div>
         </div>
-        <Button variant="text" size="icon-xs" radius="keep" layout="" onClick={onClose} className="rounded mt-0.5">
+        <Button variant="text" size="icon-xs" radius="keep" layout="" aria-label="Close" onClick={onClose} className="rounded mt-0.5">
           <Icon name="X" className="w-4 h-4" />
         </Button>
       </div>
@@ -459,7 +467,12 @@ function ApiSidePanel({ api, agents, onClose, onRefresh }: {
           </div>
         )}
 
-        {api.service === "github" ? (
+        {/* WhatsApp stays: the panel lists the member's own numbers (D241.18). */}
+        {!gate.canWrite && api.service !== "whatsapp" ? (
+          <p className="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground" data-manager-only>
+            {ONLY_A_MANAGER}
+          </p>
+        ) : api.service === "github" ? (
           <GitHubAccountBadge integration={api} onRefresh={onRefresh} />
         ) : api.service === ZOHO_SERVICE ? (
           // Zoho connects inside the CRM app (D96). No customer OAuth app.
@@ -567,13 +580,20 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
     if (!toSave.length) return;
     setSavingDefs(true); setErr(null);
     try {
-      await Promise.all(toSave.map((def) =>
-        fetch("/api/integrations/custom", {
+      // Task 4624: a refused save must stop here. The old code went on to ask
+      // for the key of an API that was never saved.
+      for (const def of toSave) {
+        const r = await fetch("/api/integrations/custom", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(def),
-        })
-      ));
+        });
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          onSaved(); // An earlier one of this batch may be saved: read the list again.
+          throw new Error(`${def.label} was not added. ${d.error ?? writeFailureText(r.status, "")}`);
+        }
+      }
       setConfigQueue(toSave); setConfigIdx(0); setStep("configure");
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setSavingDefs(false); }
@@ -601,23 +621,22 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
   const current = configQueue[configIdx];
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center sm:p-4 bg-background/80 backdrop-blur-sm"
-      onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="w-full max-w-xl bg-card border-t sm:border border-border rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[90vh]">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-border shrink-0">
-          <div className="flex items-center gap-2">
-            <Icon name="Sparkles" className="w-4 h-4 text-primary" />
-            <span className="font-semibold text-foreground text-sm">
-              {step === "search" && "Add API — AI Discovery"}
-              {step === "select" && `${results.length} API${results.length !== 1 ? "s" : ""} found — select to add`}
-              {step === "configure" && current && (
-                <>Configure{configQueue.length > 1 ? ` (${configIdx + 1}/${configQueue.length})` : ""}: {current.label}</>
-              )}
-            </span>
-          </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground transition-colors"><Icon name="X" className="w-4 h-4" /></button>
-        </div>
-
+    <Modal
+      open
+      onClose={onClose}
+      icon="Sparkles"
+      size="xl"
+      className="max-h-[90vh]"
+      title={
+        <>
+          {step === "search" && "Add API — AI Discovery"}
+          {step === "select" && `${results.length} API${results.length !== 1 ? "s" : ""} found — select to add`}
+          {step === "configure" && current && (
+            <>Configure{configQueue.length > 1 ? ` (${configIdx + 1}/${configQueue.length})` : ""}: {current.label}</>
+          )}
+        </>
+      }
+    >
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {step === "search" && (
             <>
@@ -778,12 +797,12 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
             </p>
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
-export default function ApiKeysView() {
+export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; canManage: boolean }) {
+  const gate = keysGate(canRead, canManage);
   const [apis, setApis]       = useState<ApiEntry[]>([]);
   const [agents, setAgents]   = useState<AgentEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -858,19 +877,20 @@ export default function ApiKeysView() {
     if (!hasFetched.current) { hasFetched.current = true; void fetchAll(); }
   }, [fetchAll]);
 
+  // Open one tile by itself, once. A second pick would undo a close.
+  const picked = useRef(false);
   useEffect(() => {
     if (loading || apis.length === 0) return;
-    // A named tile opens at each width, as `?add=mcp` opens its form on a phone.
-    if (asked !== takenAsk.current) {
-      takenAsk.current = asked;
-      if (apis.some((a) => a.service === asked)) {
-        setSelected(asked);
-        return;
-      }
+    // A named tile opens at each width, once per address, as `?add=mcp` opens
+    // its form on a phone. It counts as the one pick (task 4575).
+    const named = asked !== takenAsk.current ? asked : null;
+    takenAsk.current = asked;
+    const desktop = typeof window !== "undefined" && window.innerWidth >= 640;
+    const next = autoPick(apis, { picked: picked.current, selected, desktop, loading, named });
+    if (next) {
+      picked.current = true;
+      setSelected(next);
     }
-    // With no named tile, only a wide screen opens a panel by itself.
-    const isDesktop = typeof window !== "undefined" && window.innerWidth >= 640;
-    if (!selected && isDesktop) setSelected((apis.find((a) => !a.configured) ?? apis[0]).service);
   }, [loading, apis, selected, asked]);
 
   const filtered = apis.filter((a) => {
@@ -889,7 +909,14 @@ export default function ApiKeysView() {
       {/* Toolbar */}
       <div className="flex items-center gap-3 px-4 py-2 border-b border-border shrink-0">
         <p className="text-xs text-muted-foreground">
-          {loading ? "Loading…" : `${connectedCount} of ${apis.length} connected`}
+          {loading
+            ? "Loading…"
+            : [
+                gate.showStatus ? `${connectedCount} of ${apis.length} connected` : null,
+                gate.canWrite ? null : ONLY_A_MANAGER,
+              ]
+                .filter(Boolean)
+                .join(". ")}
         </p>
         <div className="flex items-center gap-2 ml-auto">
           <Button variant="ghost" size="icon-sm" icon="RefreshCw" aria-label="Refresh" title="Refresh" onClick={() => void fetchAll()} />
@@ -923,19 +950,23 @@ export default function ApiKeysView() {
           ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-48 gap-3 text-muted-foreground text-sm">
               <p>No APIs found{search ? ` for "${search}"` : ""}.</p>
-              <button onClick={openAdd} className="flex items-center gap-1.5 text-xs text-primary hover:opacity-80">
-                <Icon name="Plus" className="w-3.5 h-3.5" /> {connectApis ? addApiLabel(true) : "Add a new API"}
-              </button>
+              {gate.canWrite ? (
+                <button onClick={openAdd} className="flex items-center gap-1.5 text-xs text-primary hover:opacity-80">
+                  <Icon name="Plus" className="w-3.5 h-3.5" /> {connectApis ? addApiLabel(true) : "Add a new API"}
+                </button>
+              ) : null}
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
               {filtered.map((api) => (
-                <ApiTile key={api.service} api={api} selected={selected === api.service} onClick={() => setSelected(api.service)} />
+                <ApiTile key={api.service} api={api} selected={selected === api.service} showStatus={gate.showStatus} onClick={() => setSelected(api.service)} />
               ))}
-              <button onClick={openAdd}
-                className="p-4 rounded-xl border-2 border-dashed border-border text-muted-foreground hover:border-primary/40 hover:text-primary hover:bg-primary/5 transition-all flex flex-col items-center justify-center gap-2 min-h-[120px]">
-                <Icon name="Plus" className="w-5 h-5" /><span className="text-xs">{addApiLabel(connectApis)}</span>
-              </button>
+              {gate.canWrite ? (
+                <button onClick={openAdd}
+                  className="p-4 rounded-xl border-2 border-dashed border-border text-muted-foreground hover:border-primary/40 hover:text-primary hover:bg-primary/5 transition-all flex flex-col items-center justify-center gap-2 min-h-[120px]">
+                  <Icon name="Plus" className="w-5 h-5" /><span className="text-xs">{addApiLabel(connectApis)}</span>
+                </button>
+              ) : null}
             </div>
           )}
         </div>
@@ -945,22 +976,13 @@ export default function ApiKeysView() {
             <div className="sm:hidden fixed inset-0 z-[60] pointer-events-none">
               <div className="absolute inset-0 bg-black/50 pointer-events-auto" onClick={() => setSelected(null)} />
               <aside className="absolute inset-x-0 bottom-0 pointer-events-auto flex max-h-[55%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in">
-                <div className="flex items-center justify-between px-4 py-2 border-b border-border shrink-0">
-                  <div className="flex items-center gap-2">
-                    <ServiceLogo service={selectedApi.service} label={selectedApi.label ?? selectedApi.service} category={selectedApi.category} size="sm" />
-                    <span className="text-sm font-semibold">{selectedApi.label ?? selectedApi.service}</span>
-                  </div>
-                  <button onClick={() => setSelected(null)} className="p-1 rounded-md hover:bg-secondary text-muted-foreground">
-                    <Icon name="X" size={16} />
-                  </button>
-                </div>
                 <div className="flex-1 min-h-0 overflow-y-auto">
-                  <ApiSidePanel api={selectedApi} agents={agents} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
+                  <ApiSidePanel api={selectedApi} agents={agents} gate={gate} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
                 </div>
               </aside>
             </div>
             <div className="hidden sm:flex w-[380px] border-l border-border bg-card shrink-0 flex-col overflow-hidden">
-              <ApiSidePanel api={selectedApi} agents={agents} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
+              <ApiSidePanel api={selectedApi} agents={agents} gate={gate} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
             </div>
           </>
         )}

@@ -1758,8 +1758,11 @@ def _gated_install_agent_deps(
             # Task 4375: the install reads the dep files of the source, not
             # of the copy. The check above found the same bytes in both. A
             # run can write the copy after that check, and no lock stops it.
-            # The deploy owns the source, and ProtectSystem=strict makes it
-            # read-only to the gateway. So uv reads the bytes that passed.
+            # The deploy owns the source. On the production unit only (BH-2),
+            # ProtectSystem=strict makes it read-only to the gateway. The
+            # rollback drop-in of BH-2 (acb-gateway-90-bh2-off.conf) sets
+            # ProtectSystem=no, and a dev box has no unit. There, the gateway
+            # can write the source too (task 4619).
             _install_agent_deps(agent_dir, settings, dep_dir=source_dir)
             return
         _log.warning(
@@ -1848,7 +1851,10 @@ def _install_agent_deps(
     On the ``local_path`` path no lock holds the working copy while this
     runs, so a run can write the copy after the gate read it. So the gate
     passes the first-party source as *dep_dir*, and this reads no dep file
-    of the copy (task 4375).
+    of the copy (task 4375). The source is read-only to the gateway only on
+    the production unit, where BH-2 sets ``ProtectSystem=strict``. The BH-2
+    rollback drop-in (``acb-gateway-90-bh2-off.conf``) sets
+    ``ProtectSystem=no``, and a dev box has no unit (task 4619).
     """
     import hashlib  # noqa: PLC0415
 

@@ -123,15 +123,18 @@ beforeEach(() => {
   });
 });
 
+/** The owner of the number reads the view, and does not manage integrations. */
+const OWNER = { canRead: true, canManage: false };
+
 /** Open the API keys view at `address`, on a screen of `width`. */
 async function keysView(address: string, width: number) {
   hooks.cells = [];
   hooks.address = address;
   vi.stubGlobal("window", { innerWidth: width });
-  render(ApiKeysView, {});
-  let tree = render(ApiKeysView, {});
+  render(ApiKeysView, OWNER);
+  let tree = render(ApiKeysView, OWNER);
   await vi.waitFor(() => {
-    tree = render(ApiKeysView, {});
+    tree = render(ApiKeysView, OWNER);
     expect(findAll(tree, (el) => el.props.selected !== undefined).length).toBeGreaterThan(0);
   });
   /** The service of each open panel: the sheet of a phone and the side panel. */
@@ -142,7 +145,7 @@ async function keysView(address: string, width: number) {
   const close = () => {
     const panel = findAll(tree, (el) => el.props.agents !== undefined && el.props.onClose !== undefined)[0];
     (panel.onClose as () => void)();
-    tree = render(ApiKeysView, {});
+    tree = render(ApiKeysView, OWNER);
   };
   return { panels, close };
 }
@@ -167,6 +170,13 @@ describe("Disconnect in API keys opens the WhatsApp panel (task 4575)", () => {
     const { panels } = await keysView(address, 1440);
     // The phone sheet and the side panel are two elements of one choice.
     expect(panels()).toEqual(["whatsapp", "whatsapp"]);
+  });
+
+  it("at 1440, the named tile opens, and its close opens no other panel", async () => {
+    const view = await keysView("/integrations?view=keys&service=whatsapp", 1440);
+    expect(view.panels()).toEqual(["whatsapp", "whatsapp"]);
+    view.close();
+    expect(view.panels()).toEqual([]);
   });
 
   it("at 390, the named tile opens too, and a closed sheet stays closed", async () => {
