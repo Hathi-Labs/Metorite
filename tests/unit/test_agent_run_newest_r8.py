@@ -176,8 +176,8 @@ class TestTheNewestPage:
         assert none.json()["cursor"] == seqs[-1]
 
     async def test_the_agent_reads_the_newest_page_too(self, w):
-        """The run's own agent reads the same page. The stamp of a live
-        answer does not depend on the order."""
+        """The run's own agent reads the same page. The run has no open
+        question, so this read stamps nothing."""
         async with _session(w.p) as call:
             run_id, prompt = await _long_run(w, call)
             got = await call(w.agent, "GET",
