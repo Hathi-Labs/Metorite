@@ -48,6 +48,9 @@ interface ControlProps {
 /** REL-R2. The hint of a field of many links that holds stored links. */
 export const MORE_LINKS_HINT = "To add a link, type the id of a record on its own line";
 
+/** REL-R2. The warning under an empty box that replaced a stored link. */
+export const UNLINK_WARNING = "If you save with an empty box, the form removes the current link";
+
 const HINTS: Partial<Record<FieldSpec["type"], string>> = {
   phone: "+ then 8 to 15 digits, as +919876543210",
   person: "The email address of a member, in lower case",
@@ -77,7 +80,8 @@ function hintOf(f: FieldSpec): string | undefined {
 
 /**
  * REL-R2. A relation that holds stored links. The form names each one and never shows its id.
- * One value is a read-only control with "Change", which opens an empty input. Many values are
+ * One value is the name as read-only text with "Change", which opens an empty input. The name
+ * wraps, so a long name shows whole, and it looks like no input. Many values are
  * a list with a remove button each, and a box for new ids. "Keep the current link" undoes both.
  * The record picker is REL-R3, so a new link is still typed as an id.
  */
@@ -92,27 +96,41 @@ function LinkedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
   const gone = links.stored.some((s) => !kept.includes(s));
   const label = labelOf(field);
   if (!field.many) {
+    // "Change" opens an empty box, and a save of an empty box removes the link. Say so first.
+    // A required field refuses the empty box, so it needs no warning.
+    const unlinks = gone && kept.length === 0 && typed.trim() === "" && !field.required;
+    const warnId = `${id}-unlink`;
     return (
-      <div className="flex min-w-0 items-center gap-2">
-        {kept.length > 0 ? (
-          <>
-            <Input {...common} key="linked" readOnly data-linked-record="" className="min-w-0 flex-1"
-              value={relationText(field, kept[0], names)} />
-            <Button type="button" variant="secondary" size="md" aria-label={`Change ${label}`} onClick={() => press("")}>
-              Change
-            </Button>
-          </>
-        ) : (
-          <>
-            <Input {...common} key="typed" type="text" className="min-w-0 flex-1" value={typed}
-              onChange={(e) => onChange(e.target.value)} />
-            {gone ? (
-              <Button type="button" variant="secondary" size="md" onClick={() => press(links.stored[0])}>
-                Keep the current link
+      <div className="space-y-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {kept.length > 0 ? (
+            <>
+              <div key="linked" id={id} role="group" tabIndex={-1} onBlur={onBlur} data-linked-record=""
+                aria-label={`${label}: ${relationText(field, kept[0], names)}`} aria-describedby={errorId}
+                className="min-w-0 grow basis-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-foreground">
+                {relationText(field, kept[0], names)}
+              </div>
+              <Button type="button" variant="secondary" size="md" aria-label={`Change ${label}`} onClick={() => press("")}>
+                Change
               </Button>
-            ) : null}
-          </>
-        )}
+            </>
+          ) : (
+            <>
+              {/* On a phone the button drops below, so a typed id has the whole width. */}
+              <Input {...common} key="typed" type="text" className="min-w-0 grow basis-80" value={typed}
+                aria-describedby={[errorId, unlinks ? warnId : undefined].filter(Boolean).join(" ") || undefined}
+                onChange={(e) => onChange(e.target.value)} />
+              {gone ? (
+                <Button type="button" variant="secondary" size="md" onClick={() => press(links.stored[0])}>
+                  Keep the current link
+                </Button>
+              ) : null}
+            </>
+          )}
+        </div>
+        {unlinks ? (
+          <p id={warnId} className={`text-xs ${accentForHue("amber").text}`}>{UNLINK_WARNING}</p>
+        ) : null}
       </div>
     );
   }

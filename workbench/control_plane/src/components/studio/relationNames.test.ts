@@ -48,7 +48,7 @@ import { DEFAULT_MODE, periodSource } from "@/lib/studio/calendarWindow";
 import { galleryBlock } from "@/lib/studio/galleryModel";
 
 import { StudioDetail } from "./StudioDetail";
-import StudioForm, { FormView, MORE_LINKS_HINT } from "./StudioForm";
+import StudioForm, { FormView, MORE_LINKS_HINT, UNLINK_WARNING } from "./StudioForm";
 import { StudioTreeView } from "./StudioTree";
 import StudioCalendar from "./StudioCalendar";
 
@@ -254,8 +254,9 @@ describe("a relation in the form", () => {
 
   it("names each stored link, and shows no id", () => {
     const html = form(ROW, NAMES);
-    expect(html).toContain('value="Acme Plant"');
-    expect(html).toContain('value="Linked record"'); // the core target
+    expect(html).toContain('aria-label="Customer: Acme Plant"');
+    expect(html).toContain(">Acme Plant</div>"); // text that wraps, not a read-only input
+    expect(html).toContain('aria-label="Account: Linked record"'); // the core target
     expect(html).toContain("Restricted");
     expect(html).toContain('aria-label="Change Customer"');
     expect(html).toContain('aria-label="Remove link 1, Restricted"');
@@ -322,6 +323,16 @@ describe("a relation in the form", () => {
     noId(html);
     press((p) => p.children === "Keep the current link");
     expect(onDraft).toHaveBeenLastCalledWith("customer", NAMED);
+  });
+
+  it("warns before a save of the empty box removes the link", () => {
+    const render = (draft: string, fields = [CUSTOMER]) =>
+      renderToStaticMarkup(view({ customer: draft }, () => {}, fields));
+    expect(render("")).toContain(UNLINK_WARNING);
+    expect(render("")).toContain('aria-describedby="f-customer-unlink"');
+    expect(render(NAMED)).not.toContain(UNLINK_WARNING); // the link is kept
+    expect(render("abc")).not.toContain(UNLINK_WARNING); // a new link is typed
+    expect(render("", [{ ...CUSTOMER, required: true }])).not.toContain(UNLINK_WARNING); // the save refuses it
   });
 
   it("removes one of many links, and puts the stored links back", () => {
