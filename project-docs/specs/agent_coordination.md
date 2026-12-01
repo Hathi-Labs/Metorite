@@ -47,6 +47,8 @@
 
 **SW-104 (the machine and the model on each run) is built, 2026-11-21 (task 3625). migration 470.**
 
+**MCP-HOST (a run with no host takes the place of its session, and `ask_on_task` sends it) is built, 2026-11-30 (task 4594). No migration. Owner directive.**
+
 **SW-106 (the map shows the machine and the model) is built and dark, 2026-11-22 (task 3627). The visual review and the owner preview are open.**
 
 **SW-107 (who dispatched a run) is built, 2026-11-21 (task 3628). migration 472. The map read of SW-102 now gives the lines.**
@@ -2840,7 +2842,7 @@ They keep their own gates.
 
 - **Metorite task.** 3625.
 - **Scope.** Two nullable columns on `pm_agent_runs`: `agent_host` and `agent_model`. Each has a length CHECK, added NOT VALID and then validated. The inputs `host` and `model` on `claim_task` and `start_agent_run`, cleaned as `agent_label` is. `get_agent_run`, `list_agent_runs`, the `my_work` rows and the map read give them as `untrusted_text`. The connection name of a box token wins over `host` (SW-50). **Amended 2026-11-19 (§3.12.7 rule 5):** a third optional input, `host_kind`, takes `computer`, `server` or `cloud`. A nullable column `agent_host_kind` holds it, with a CHECK in the same migration. A box token sets `server`.
-- **Done when.** R8: a claim with both values stores them, and a later claim replaces them. A control character gets 422 at the schema. A run with no value reads null.
+- **Done when.** R8: a claim with both values stores them, and a later claim replaces them. A control character gets 422 at the schema. A run with no value reads null. One exception (MCP-HOST, owner 2026-11-30): a new run takes the host and the kind of the newest run of the same connection within 12 hours. It takes the model only from the same session.
 - **Fence.** `tests/unit/test_agent_run_place_model_r8.py` (new), `tests/unit/test_agent_label_fence.py` (extended), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE. **Depends on.** Q19. The map read needs SW-102.
 - **Built (task 3625), 2026-11-21.** Migration 470 adds the three columns. The map read is not built, because SW-102 is not on main. No box token wire exists yet (SW-50), so the claim and the start read the name of the box connection when they write.
@@ -2848,11 +2850,23 @@ They keep their own gates.
 #### SW-105 · The agent sends its name, machine and model
 
 - **Metorite task.** 3626.
-- **Scope.** The protocol block of SW-56, the `work_on_task` steps and `orchestration_playbook.md` ask each session to send `agent_label`, `host` and `model` on each claim and each start. In this repository, `.claude/commands/next-ticket.md` and the lane prompts of `docs/home_box.md` say the same. The plugin of SW-82 fills them when it ships. **Amended 2026-11-19 (§3.12.7 rule 10):** the session also sends `host_kind`, and an `external_link` built from `CLAUDE_CODE_BRIDGE_SESSION_ID` while Remote Control is on. The `SessionStart` hook of the plugin gives the values to the agent as context. The session-start hook of this repository can do the same first.
+- **Scope.** The protocol block of SW-56, the `work_on_task` steps and `orchestration_playbook.md` ask each session to send `agent_label`, `host` and `model` on each claim and each start. In this repository, `.claude/commands/next-ticket.md` and the lane prompts of `docs/home_box.md` say the same. The plugin of SW-82 fills them when it ships. **Amended 2026-11-19 (§3.12.7 rule 10):** the session also sends `host_kind`, and an `external_link` built from `CLAUDE_CODE_BRIDGE_SESSION_ID` while Remote Control is on. The `SessionStart` hook of the plugin gives the values to the agent as context. The hook `.claude/hooks/machine-notice.mjs` of this repository does the same first (task 4594, MCP-HOST). It reads `~/.config/metorite/machine.env` and names the machine and its kind.
 - **Done when.** A new session on the PC and one on metorite-home each show a machine and a model on the map.
-- **Fence.** `tests/unit/test_mcp_edge_prompts.py` for the protocol line. The text in this repository is advisory (R7).
+- **Fence.** `tests/unit/test_mcp_edge_prompts.py` for the protocol line. The text in this repository is advisory (R7). `.claude/hooks/machine-notice.test.mjs` tests the hook.
 - **Risk.** LOW. **Gate.** AGENT-SAFE. **Depends on.** SW-104.
 - **Built (task 3626), 2026-11-21.** Line 1 of the protocol block asks for `agent_label`, `host`, `host_kind` and `model` (protocol version 3, and the sixth line stays free). The claim step of `work_on_task` and of the queued-work message says the same. The text in this repository (`next-ticket.md`, `home_box.md`, `lane-rules.md`, the playbook) asks for it. The `SessionStart` hook of this repository does not give the values yet.
+
+
+#### MCP-HOST · A run with no host takes the place of its session
+
+- **Metorite task.** 4594. Owner directive, 2026-11-30. It amends the decision of task 1803 that the instructions name no `agent_label`.
+- **Scope.** Three parts. (1) The `SessionStart` hook `.claude/hooks/machine-notice.mjs` names the machine and tells the agent to send `host`, `host_kind`, `agent_label` and `model`. (2) The server instructions get `prompts.HOST_RULE` right after `prompts.LANE_RULE`, and before the routine. It holds no repository path. It ends before character 4096 with the answer-change flag off. With that flag on, Claude Code cuts it, and the hook and the claim tool text carry the rule. (3) `ask_on_task` takes `agent_label`, `host`, `host_kind` and `model`, never `role`, and sends them to the start of its run.
+- **The rule.** A new run of an agent that sent no host takes the host, the host kind and the model of another run. The label is never inherited, because `claim_gate.py` reads it (LBB-2). Display data only: no gate, no holder rule and no session key reads it.
+- **The order.** (1) The body. (2) The box name (`_box_place`). (3) The host and the kind of the newest other run of the same organization, member, stamp and connection. That run is at most 12 hours old, in any status. The stamp cannot tell two machines apart, so a connection is usually one machine. (4) A null model fills only from a run of the same non-null session key, because one box token serves many lanes. A terminal move clears the key, so a finished run gives no model. A child takes the host and the kind only. A value that a reopen cleared stays cleared, because the read takes other runs only.
+- **Done when.** R8: a start with no place in session S inherits from the claim of session S. A finished run still gives its host. A different connection, member or organization does not inherit. The label stays null. A body host wins. A child takes the host only.
+- **Fence.** `tests/unit/test_agent_run_place_model_r8.py` (`TestTheSessionInherit`), `tests/unit/test_agent_label_fence.py`, `tests/unit/test_mcp_edge_prompts.py` (`HOST_TAIL`), `tests/unit/test_release_lane_pins.py`, `tests/unit/test_mcp_edge_agent_runs.py` (`TestTheHostOfAnAsk`).
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE. **Depends on.** SW-104, SW-105.
+- **Built (task 4594), 2026-11-30.** Code: `_session_place` in `gateway/routes/projects/agent_runs.py`. No migration. The index `pm_agent_runs_member` serves the read.
 
 #### SW-106 · The map shows the machine and the model
 
