@@ -729,6 +729,19 @@ serial FULL run 46448390047, and of the xdist run 46475024647 (head
   breaks the file order that `loadfile` keeps. A serial pass would add a second
   pytest start to each shard.
 
+- Run 46546404375 failed one test on shard 5, after its rerun:
+  `test_mcp_edge_claim.py::TestTheClaimRaceWithRuns::test_a_claim_and_a_member_start_never_deadlock`
+  gave 409 "This idempotency_key started another run". The race keys were
+  fixed (`race-member-{n}`). pytest-rerunfailures runs the test again on the
+  same module database, so the rerun reused the key of the first try. A local
+  run of the race twice on one database gives the same 409 with the old keys,
+  and 2 passed with the new ones.
+- The three race tests of that class now take a new key for each call
+  (`_race_key`). The cause of the first failed try is not known. A rerun
+  hides its message, and 40 runs of each race on a loaded box passed.
+- Other R8 files hold a fixed idempotency key: 16 files, about 70 keys. A fixed
+  key is safe on the first try. Only a rerun after a failure can meet it again.
+
 **The measurement of run 46541257528 (head `b681e8294e`).**
 
 | Shard | Serial | xdist | Gain |

@@ -902,6 +902,16 @@ def _consistent(world, task: str) -> bool:
 RACE_RUNS = 10
 
 
+def _race_key(kind: str, n: int) -> str:
+    """An idempotency key that is new for each run of a test (CIV-4e-2).
+
+    pytest-rerunfailures runs a failed test again on the same module database.
+    A fixed key from the first try then names a run of another task, and the
+    start answers 409 "This idempotency_key started another run". Made when the
+    test runs, never at import, so no test id holds it."""
+    return f"race-{kind}-{n}-{uuid.uuid4().hex[:12]}"
+
+
 async def _together(world, *calls: tuple[str, str, dict[str, Any], str | None, str | None],
                     errors: bool = False) -> list[Any]:
     """Start each ``(method, path, body, signed, if_match)`` request at once,
@@ -1415,7 +1425,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
-                 {"idempotency_key": f"race-start-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("start", n)}, "write", None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1439,7 +1449,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
                  {"connection_id": live.c["write"], "body": "Fix it.",
-                  "idempotency_key": f"race-member-{n}"}, None, None),
+                  "idempotency_key": _race_key("member", n)}, None, None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1458,7 +1468,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/archive-request",
-                 {"idempotency_key": f"race-archive-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("archive", n)}, "write", None),
                 errors=True)
             for answer in (claim, ask):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
