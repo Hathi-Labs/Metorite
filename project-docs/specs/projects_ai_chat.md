@@ -5142,16 +5142,20 @@ live run, or the run record of the live run names the caller's org.
    `idle`, `own`, `foreign` or `unknown`. It adds no store.
 2. `routes/agent.py` `_refuse_run_of_another_org` runs only for a room with
    `unknown_session` and no `resolve_failed`. It answers 404 "Session not
-   found" for `foreign`, the answer of a session of another tenant. It
-   answers 503 for `unknown`. A saved room keeps the room check of §21.11.
-3. Four doors call it before they act. They are the cancel route, the
+   found" for `foreign`, the answer of a session of another tenant. A
+   saved room keeps the room check of §21.11.
+3. For `unknown` (Redis did not answer), the cancel route and
+   `/respond-input` answer 503. Their act works with no Redis, through a
+   local task or a local Future. The run doors go on as before. With no
+   Redis, a run door cannot steer or stop a run.
+4. Four doors call it before they act. They are the cancel route, the
    stream door, `_guard_run_thread` (`/agent/run`, `/agent/run/async`) and
    `/respond-input`. The stream door calls it before the mint and the turn
    route.
-4. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
+5. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
    again. It does not touch a `foreign` or `unknown` run, and it answers
    False. A call that gives no org acts as before.
-5. The org always comes from `UserContext.organization_id` (R5).
+6. The org always comes from `UserContext.organization_id` (R5).
 
 **Fence (R7).** `tests/unit/test_run_control_tenant_r8.py` (R8, the real
 room check as the app role) and `tests/unit/test_run_control_tenant.py`.

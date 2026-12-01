@@ -169,14 +169,15 @@ def _room(**kw):
     return SimpleNamespace(**base)
 
 
-def _guard(room, org, monkeypatch, verdict):
+def _guard(room, org, monkeypatch, verdict, *, fail_closed=True):
     from gateway.routes import agent
 
     async def _v(_tid, _org):
         return verdict
 
     monkeypatch.setattr(run_liveness, "run_control_verdict", _v)
-    return asyncio.run(agent._refuse_run_of_another_org(room, _TID, org))
+    return asyncio.run(agent._refuse_run_of_another_org(
+        room, _TID, org, fail_closed=fail_closed))
 
 
 @pytest.mark.parametrize("verdict", ["idle", "own"])
@@ -195,6 +196,16 @@ def test_the_guard_fails_closed_on_an_unknown_run(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         _guard(_room(unknown_session=True), _ORG_B, monkeypatch, "unknown")
     assert refused.value.status_code == 503
+
+
+def test_a_run_door_passes_an_unknown_run(monkeypatch):
+    """With no Redis a run door can neither steer nor stop a run, so it
+    keeps its old path (``fail_closed=False``)."""
+    room = _room(unknown_session=True)
+    assert _guard(room, _ORG_B, monkeypatch, "unknown", fail_closed=False) is None
+    with pytest.raises(HTTPException) as refused:
+        _guard(room, _ORG_B, monkeypatch, "foreign", fail_closed=False)
+    assert refused.value.status_code == 404
 
 
 @pytest.mark.parametrize("room", [
