@@ -2328,3 +2328,104 @@ Group O starts after Stage 2 delivers its first apps (A5, B2c-1, D2b, D11b, PKG-
 5. **Insights:** O14, with C5 and C2b.
 
 Each wave ships dark and needs an admin to turn on each surface or channel.
+
+---
+
+## 21. Built-in skills (SKL)
+
+> **Status:** 📝 **PROPOSED (task 4730, SKL-0, owner ask 2026-12-01).** A plan only. Nothing is built, and no row has a task yet.
+
+**The question.** Which built-in Studio skills does the AI chat need for business and engineering work? This section answers it. It lists what we read, ranks a plan of skills, and names the gates.
+
+**The rule.** A built-in skill is a first-party Studio skill of shape S0 (§3.5). Metorite writes it, and a company does not. At run time it is one WS-67 tool pack, and `tool_packs.choose` loads it only on a turn that needs it. It adds no second registry.
+
+The built-in tool families of `skills_registry.md` stay tools, and the admin page calls them "Built-in tools" (D238.4). The word "skill" in the UI means a Studio skill only. The output of a skill goes to a card, the artifact kit (`acb_skills/artifact_kit.py`) or the one file builder (`make_document`). A skill never returns an HTML page.
+
+### 21.1 What we learned
+
+We read two public collections on 2026-12-01: the Claude Code system prompts (Piebald-AI) and the Anthropic skills repository. We read each file as data. The token counts are estimates (characters divided by 4).
+
+| Source | Skill | What it teaches | Fits cards? |
+|---|---|---|---|
+| Claude Code | artifact diagramming (about 1.1k tokens) | Draw the mechanism, not its name. Label each arrow. One figure, one claim. Theme with the current colour. | Partly. The rules fit, and the inline SVG does not. A diagram card takes nodes and edges. |
+| Claude Code | artifact design: page contract and direction cards (about 3k tokens) | A page skeleton, a CDN allow-list, theme tokens, and a pool of font and colour directions | No. We have one look (DESIGN_SYSTEM). Only the light and dark rule carries over. |
+| Claude Code | data visualization (trigger text only, 0.4k) | A form heuristic, one palette, light and dark, stat tiles | Yes. A chart card takes the palette rule. |
+| Claude Code | code review: angles and severity (about 0.7k) | Angles: line scan, removed behaviour, cross-file trace. Three severities, then a two-sentence summary with "Fix:". | Yes. A findings card ranked by severity. |
+| Claude Code | debugging (about 0.5k) | Turn on the debug log, reproduce, read the log | Partly. It debugs Claude Code itself. The method (reproduce, then read the log) carries over. |
+| Claude Code | security review command (about 2.7k) | Find vulnerabilities a person can exploit, with a confidence bar and exclusions | Yes. A findings card. |
+| Anthropic | docx (about 1.9k) | Build a Word file in code, edit its XML, keep tracked changes | Partly. The file goes through `make_document`, and the card shows it. |
+| Anthropic | xlsx (about 2.4k) | Formulas, not values. Recalculate. Check for errors. Financial model colours. | Partly. DOC-6 builds the file. The formula rules fit. |
+| Anthropic | pptx (about 7k) | Deck flow, a palette, layout, a QA pass on each slide | Partly. The deck goes through the one builder. The flow and QA rules fit. |
+| Anthropic | pdf (about 2k) | Read, merge, split and fill PDF files in Python | Partly. `read_attachment` already reads a PDF. |
+| Anthropic | doc co-authoring (about 4k) | Three stages: gather context, draft section by section, then test with a fresh reader | Yes. Each stage is a chat turn with a card. |
+| Anthropic | internal comms (about 0.4k, plus examples) | Formats for 3P updates, newsletters, FAQ answers and incident reports | Yes. A card with the update text. |
+| Anthropic | MCP builder (about 2.8k) | Plan tools from the API, build, test, then write evaluations | Partly. It needs the sandbox (`agent_sandbox.md`). |
+| Anthropic | brand guidelines (about 0.6k) | One company's colours and fonts on every output | Yes, as a rule. The org brand kit (CON-3) replaces the hard-coded values. |
+| Anthropic | canvas design (about 3k) | Art posters from a design philosophy | No. It is art, not business work. |
+
+Deep research is not in the Anthropic repository. `web_research.md` already owns the research job. We did not read algorithmic art, Slack GIF, frontend design, web artifacts builder or theme factory. Their names show that they make pages or art, not business output.
+
+**Three lessons.**
+
+1. The method carries over, and the page mechanics do not. We keep each method in short instructions, and the card owns the look.
+2. Each outside skill costs 1k to 7k tokens. A built-in skill keeps its instructions near 1.5k tokens, because the card and the builder carry the format.
+3. The best skills end with a check: recalculate, QA each slide, test with a fresh reader. Each SKL row names its check in "done when".
+
+### 21.2 The ranked plan
+
+The rank follows the gratification ladder (D211): a low tier, a seam that exists, and a demo the owner can use. "Today" is what the chat does now, read from the code or a spec. "Unknown" means we did not find it. Context cost is an estimate of the instructions only.
+
+| id | Skill | The member asks | Today, and what it adds | Seam | Tier | Context (est.) | Done when | Eval (prompt, then the expected shape) | Task |
+|---|---|---|---|---|---|---|---|---|---|
+| SKL-1 | Charts and dashboards | "Chart pipeline value by stage" | Today: a CRM bar chart and the report card. Adds: a form heuristic, one palette, light and dark, stat tiles, and number sense (`number_sense.md`). | chart card, report card | STANDARD | 1.2k | Each chart card names its form, uses the theme palette, and passes the number-sense check. | "Revenue by month this year" gives a line chart card. "Top 5 accounts by deal value" gives a sorted bar card. "How are we doing?" gives 3 stat tiles. | 4750 |
+| SKL-2 | Diagrams | "Draw our order-to-cash process" | Today: unknown. §5 lists the process flow and mind map blocks. Adds: draw the mechanism, label each arrow, one claim. Covers architecture, process flow, org chart and decision tree. | process flow block, mind map block | STANDARD | 1k | A diagram card shows labelled edges and a one-line caption, in light and dark. | "Org chart of the sales team" gives a tree card from People. "Decision tree for refunds" gives a flow card with yes and no edges. | 4751 |
+| SKL-3 | Documents | "Draft a proposal for Acme" | Today: `make_document` makes a report as a PDF. Adds: shapes for memo, proposal, SOP and contract draft, a reader check, and the brand kit. Word waits for DOC-2 and DOC-3 (`chat_parity.md` §6.6). | report card, `make_document`, CON-4 | STANDARD | 1.5k | A document card opens as a PDF with the org brand kit, and the reader check lists open points. | "Write an SOP for goods receipt" gives a report card with numbered steps. "A one-page memo on the price change" gives a memo card and a PDF. | 4752 |
+| SKL-4 | Status and leadership updates | "Write my weekly update" | Today: the projects-reports pack reports on projects. Adds: the 3P format (progress, plans, problems) from real tasks. | projects-reports pack, update card | LOW | 0.6k | The update card cites each task it names, and the chat shows a draft only. | "Weekly update for the CEO" gives 3P sections with task links. "Incident summary for yesterday" gives an incident card. | 4753 |
+| SKL-5 | Meeting notes and minutes | "Turn these notes into minutes" | Today: the notes pack saves a note. A minutes shape is unknown. Adds: decisions, owners and dates, and proposed tasks on a confirm card. | notes pack, task card | LOW | 0.7k | The minutes card lists decisions and actions, and each task waits for the member's confirm. | "Minutes from this transcript" gives decisions plus an action table. "Who owns what from today's call?" gives a task proposal card. | 4754 |
+| SKL-6 | Spreadsheets | "Make a sheet of open deals with a weighted value" | Today: DOC-6 builds an Excel file from a CRM or Projects query. Adds: formulas, not values, a recalculation check, and a clean pass. Edit waits for DOC-3. | `make_document` spreadsheet | STANDARD | 1k | The file opens with live formulas and no error cell. | "Open deals with weighted value" gives an xlsx card with a formula column. "Clean this upload" gives a cleaned sheet and a change list. | 4755 |
+| SKL-7 | Analysis over connected data | "Why did margin drop in March?" | Today: unknown beyond the CRM chart. Adds: narrow first (WS-48, `data_narrowing_pipeline.md`), the semantic model (`semantic_model.md`), and a number-sense check. | report card, connector reads | STANDARD | 1.5k | Each claim cites its query, and the totals reconcile. | "Margin by product, last quarter" gives a table and a finding. "Which customers pay late?" gives a ranked list with the rule used. | 4756 |
+| SKL-8 | Deep research with citations | "Research the solar inverter market in India" | Today: web search and the reader, dark behind `WEB_RESEARCH_ORGS`. The research job is not built (WEB-11). Adds: a goal, a cap on rounds and cost, and a report with a citation on each claim. | `web_research.md` job, report card | HIGH (spends credits) | 1.2k | A confirm card shows the cost cap before the job starts, and each claim links a source. | "Compare 3 HRMS vendors for us" gives a cost card, then a report with sources. "Market size of X" gives figures with a citation each. | 4757 |
+| SKL-9 | Slide decks | "Make a 6-slide deck from this report" | Today: `make_document` makes a deck as a PDF. Adds: deck flow, one idea per slide, a QA pass, and the brand kit. pptx waits for CON-5. | deck format, CON-4, CON-5 | STANDARD | 1.5k | The deck PDF passes the QA list on each slide and uses the brand kit. | "Board deck for Q3" gives a deck card. "Pitch for a new client" gives a deck with an agenda and a close. | 4758 |
+| SKL-10 | Co-author a document, in my voice | "Help me write the spec for returns" | Today: unknown. Adds: three stages (context, section drafts, a fresh-reader test), and the member's voice from samples the member picks. Covers spec writing. | report card, Knowledge draft | STANDARD | 1.5k | Each stage ends with a card that the member approves, and the voice uses only samples the member chose. | "Co-write a policy on leave" gives a question card, then section drafts. "Write this in my style" asks for samples first. | 4759 |
+| SKL-11 | Sales work | "Prep me for the call with Acme" | Today: the crm-records pack reads and writes records. Adds: account research, call prep, a follow-up draft and a proposal outline. | crm-records pack, mail draft card | STANDARD | 1k | The prep card cites the CRM record, and a follow-up stays a draft until the member sends it. | "Call prep for Acme" gives a brief card. "Follow up on yesterday's demo" gives a mail draft card. | 4760 |
+| SKL-12 | Support work | "Triage today's tickets" | Today: unknown. Adds: triage by urgency, a reply draft, and a Knowledge article from a closed ticket. | ticket card, mail draft card, Knowledge draft | STANDARD | 1k | A reply waits for the member's send, and an article lands as a Knowledge draft. | "Triage my queue" gives a ranked list. "Make an article from ticket 123" gives a Knowledge draft card. | 4761 |
+| SKL-13 | Contract summary with risk flags | "Summarize this NDA" | Today: `read_attachment` reads the text of a PDF or a docx. Adds: key terms, dates, money, and risk flags ranked by severity. It never gives legal advice. | report card | STANDARD | 1k | The card states that it is not legal advice, and each flag cites its clause. | "Summarize this MSA" gives terms plus flags. "Is this contract OK to sign?" gives flags and "ask your lawyer". | 4762 |
+| SKL-14 | People work | "Write a job description for a QA lead" | Today: the people pack reads the people records. Adds: a job description, an interview kit, and a review summary. | people pack, report card | STANDARD | 0.8k | A review summary reads only the reviews that the member may read. | "JD for a QA lead" gives a JD card. "Interview kit for this JD" gives questions with a rubric. | 4763 |
+| SKL-15 | Marketing copy | "Three LinkedIn posts for our launch" | Today: unknown. Adds: campaign copy, social posts and an SEO brief in the brand voice. Drafts only. | report card | LOW | 0.7k | The card holds drafts only, and nothing posts. | "SEO brief for our pricing page" gives a brief card. "Email copy for the sale" gives 2 variants. | 4764 |
+| SKL-16 | Finance: invoices and reconciliation | "Match these invoices to the Tally ledger" | Today: no reconciliation. `operations_apps.md` plans a voucher export. Adds: invoice extraction, a match against Tally or Zoho Books, and GST notes. | attachment read, connector reads, table card | HIGH (money) | 1.2k | The match card shows each match and each gap, and no entry posts. | "Extract these 5 invoices" gives a table card with GSTIN and tax. "Reconcile March" gives matched, missing and mismatched rows. | 4765 |
+| SKL-17 | Code review by angle | "Review PR 42" | Today: GitHub code search only (`github_integration.md`). Adds: review angles, ranking by severity, and a "Fix:" line for each finding. | GitHub connector, findings card | STANDARD (read only) | 1k | Each finding names the file and line, and posting a comment waits for a confirm. | "Review this PR for bugs" gives a ranked findings card. "Only the security angle" gives fewer findings, with a confidence each. | 4766 |
+| SKL-18 | Incident triage from logs | "Why did checkout fail at 10:05?" | Today: unknown. Adds: reproduce, read the log window, give a timeline and the likely cause. | connector reads, timeline card | STANDARD | 0.8k | The card cites each log line it uses and marks a guess as a guess. | "Errors since the deploy" gives a grouped list. "Root cause of this stack trace" gives cause, evidence and the next check. | 4767 |
+| SKL-19 | SQL and API queries | "Write a query for unpaid invoices over 60 days" | Today: `api_connections.md` is ACTIVE. Its build state is unknown. Adds: a read-only query over a connected source, with the query shown. | connector, table card | STANDARD (read only) | 0.8k | The card shows the query and its rows, and the skill refuses a write query. | "SQL for top customers" gives the query plus a table. "Delete old rows" gives a refusal card. | 4768 |
+| SKL-20 | Security review | "Check this change for security holes" | Today: none found. Adds: exploitable findings only, a confidence bar, and a list of exclusions. | GitHub connector, findings card | STANDARD (read only) | 1.2k | Each finding names the attack path and the file, and the card hides findings under the confidence bar. | "Security review of PR 42" gives a findings card. "Is this endpoint safe?" gives findings or "none found". | 4769 |
+| SKL-21 | MCP connector builder | "Connect our inventory API" | Today: the sandbox spec builds a user tool (`agent_sandbox.md`), and the Integrations catalog is dark (task 4698). Adds: plan tools from the API, build, test, and write evaluations. | sandbox, Integrations catalog | HIGH (writes code, touches secrets) | 2.5k | A built connector passes its evaluations in the sandbox, and an admin approves it before use. | "Make a connector for this OpenAPI file" gives a plan card, then a test report. | 4770 |
+
+**Merged and dropped.**
+
+- **Brand kit on every output** is not its own skill. It is a rule of SKL-1, SKL-2, SKL-3 and SKL-9, through CON-3 and CON-4 (`company_context.md` §16).
+- **Writing in my voice** joins SKL-10. **Spec writing** joins SKL-10 too.
+- **Project plans** need no new skill. The projects-plan pack does it today. SKL-4 reports on the plan.
+- We drop **canvas design** and the page-design skills. Metorite has one look.
+
+### 21.3 Top five for a demo
+
+1. **SKL-1 Charts and dashboards.** A member gets a correct chart in one sentence, in the company look.
+2. **SKL-2 Diagrams.** A member sees a process or a team as a picture, with no drawing tool.
+3. **SKL-3 Documents.** A member gets a proposal or an SOP as a branded PDF to send.
+4. **SKL-4 Status and leadership updates.** A manager gets the weekly update from real tasks, not from memory.
+5. **SKL-5 Meeting notes and minutes.** A meeting ends with decisions and owned tasks on the board.
+
+### 21.4 Gates
+
+1. **A send waits for a confirm.** A skill that sends to a person shows a draft card. The member sends it (`generative_ui_2.md`).
+2. **A cost waits for a confirm.** A skill that spends credits that the member did not ask for shows its cost cap first (SKL-8).
+3. **A write outside Metorite waits for a confirm.** A comment on GitHub, a ledger entry or a connector install each shows a card first.
+4. **Real data waits for the privacy rules.** Patient data, payroll and reviews wait for the owner's privacy rules (D174.6) where they apply. Until then those skills run on sample data.
+5. **Ship dark.** Each skill ships behind the Studio and tool-pack flags (`STUDIO_ORGS`, `TOOL_PACKS_ORGS`), default off.
+6. **Fence (R7).** Advisory until SKL-1 builds. Each SKL row names its test when it builds. The eval prompts of §21.2 become its F4 test cases.
+
+### 21.5 Open questions for the owner
+
+1. **SKL-Q1. Where does a built-in skill live?** Recommended: as an S0 skill of a first-party package in the one template registry (`app_marketplace.md`). An org admin can then pause one, and the §7 states apply.
+2. **SKL-Q2. Does a built-in skill count against the limit of 3 packs per turn?** Recommended: yes. Keep each skill at about 1.5k tokens or less, and let `tool_packs.choose` drop the lowest match first.
+3. **SKL-Q3. Who sees the engineering skills (SKL-17 to SKL-21)?** Recommended: only an org with a GitHub or API connection. No member sees them before that.
+4. **SKL-Q4. Does SKL-16 read real books before a privacy rule exists?** Recommended: no. Build it on sample Tally and Zoho Books data. Open real data with the owner's privacy rule (D174.6).
