@@ -1,0 +1,130 @@
+"use client";
+
+/**
+ * The install consent screen (`ai_studio.md` §14 J6, slice J6b-2, task 1426).
+ *
+ * One shared component. It reads what an install of the app at a scope asks the installer to agree
+ * to, and it draws each row of that answer. It holds no list of capabilities: a new key in the
+ * answer is a new row (`lib/studio/installConsent.ts`, `sectionsOf`). On an upgrade, the lines of
+ * `widens` come first, marked New. The button sends the `consent_hash` of the answer on screen. A
+ * 409 `consent_changed` reads the consent again and asks again, with a short note. A 202 says that
+ * the install waits for a review.
+ *
+ * It draws nothing for a member who may not install, and while the read has no answer.
+ * MKT-5 mounts the same component on the store listing page. Fence: `InstallConsent.test.tsx`.
+ */
+import { useEffect, useRef, useState } from "react";
+
+import Badge from "@/components/ui/Badge";
+import Button from "@/components/ui/Button";
+import CollapsibleSection from "@/components/ui/Collapsible";
+import {
+  CHANGED_LINE, INITIAL_VIEW, PENDING_LINE, type ConsentSection, type InstallFlow, type InstallView,
+  actionOf, createInstallFlow, emptyLineOf, scopeTitle, sectionsOf,
+} from "@/lib/studio/installConsent";
+
+const PANEL = "rounded-xl border border-border bg-card p-3 sm:p-4";
+
+function Section({ section }: { section: ConsentSection }) {
+  const { key, label, lines } = section;
+  return (
+    <div className="grid grid-cols-1 gap-0.5 py-1.5 sm:grid-cols-[10rem_1fr] sm:gap-3" data-consent-row={key}>
+      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 text-sm text-foreground">
+        {lines.length === 0 ? (
+          <span className="text-xs text-muted-foreground">{emptyLineOf(key)}</span>
+        ) : (
+          <ul className="flex flex-col gap-0.5">
+            {lines.map((l, i) => (
+              <li key={i} className="break-words">
+                {l.lead ? <span className="font-medium">{l.lead}</span> : null}
+                {l.lead && l.text ? " " : null}
+                {l.text ? <span className={l.lead ? "text-muted-foreground" : undefined}>{l.text}</span> : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </dd>
+    </div>
+  );
+}
+
+/** The screen for one view. It is pure, so the fence can draw it for each state. */
+export function InstallConsentView({ view, scope, onInstall }: {
+  view: InstallView; scope: string; onInstall: () => void;
+}) {
+  const { answer, busy, changed, problem, result } = view;
+  if (view.phase === "hidden" || view.phase === "loading") return null;
+  if (!answer) {
+    return problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null;
+  }
+  const action = actionOf(answer);
+  const widens = answer.widens ?? [];
+  const sections = sectionsOf(answer.consent);
+  const state = answer.installed_version === null
+    ? `Version ${answer.version} is ready to install.`
+    : action.kind === "done"
+      ? `Version ${answer.version} is installed.`
+      : `Version ${answer.installed_version} is installed. Version ${answer.version} is ready.`;
+  return (
+    <section aria-label={scopeTitle(scope)} className={PANEL}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-foreground">{scopeTitle(scope)}</h2>
+          <p className="text-xs text-muted-foreground">{state}</p>
+        </div>
+        {action.kind === "done" ? null : (
+          <Button type="button" variant="primary" size="sm" loading={busy} onClick={onInstall}>{action.label}</Button>
+        )}
+      </div>
+      {changed ? <p role="status" className="mt-2 text-xs text-warning">{CHANGED_LINE}</p> : null}
+      {result?.kind === "pending" ? <p role="status" className="mt-2 text-xs text-foreground">{PENDING_LINE}</p> : null}
+      {result?.kind === "installed" ? (
+        <p role="status" className="mt-2 text-xs text-success">
+          {result.version === null ? "Installed." : `Installed version ${result.version}.`}
+        </p>
+      ) : null}
+      {problem ? <p role="alert" className="mt-2 text-xs text-destructive">{problem}</p> : null}
+      {widens.length > 0 ? (
+        <div className="mt-3 rounded-lg border border-border bg-secondary/40 p-2.5" aria-label="What the new version adds">
+          <h3 className="mb-1 text-xs font-semibold text-foreground">The new version asks for more</h3>
+          <ul className="flex flex-col gap-1">
+            {widens.map((line, i) => (
+              <li key={i} className="flex items-start gap-2 text-sm text-foreground">
+                <Badge tone="warning" size="sm">New</Badge>
+                <span className="min-w-0 break-words">{line}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <div className="mt-3">
+        <CollapsibleSection label="What this app asks" defaultOpen={action.kind !== "done"} keepMounted>
+          <dl className="divide-y divide-border">
+            {sections.map((s) => <Section key={s.key} section={s} />)}
+          </dl>
+        </CollapsibleSection>
+      </div>
+    </section>
+  );
+}
+
+export interface InstallConsentProps {
+  /** The package id. */
+  pkg: string;
+  /** `org` or `group:<slug>`. */
+  scope: string;
+}
+
+export default function InstallConsent({ pkg, scope }: InstallConsentProps) {
+  const [view, setView] = useState<InstallView>(INITIAL_VIEW);
+  const flow = useRef<InstallFlow | null>(null);
+  useEffect(() => {
+    const f = createInstallFlow(pkg, scope, { onChange: setView });
+    flow.current = f;
+    setView(INITIAL_VIEW);
+    void f.load();
+    return () => { f.dispose(); flow.current = null; };
+  }, [pkg, scope]);
+  return <InstallConsentView view={view} scope={scope} onInstall={() => { void flow.current?.install(); }} />;
+}
