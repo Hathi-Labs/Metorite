@@ -328,6 +328,18 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   on. The job makes or moves one task for each fingerprint of the failure
   store. `tool_failure_log.md` §7 holds the rules. The module also adds a
   prune hook (section 5b) for the failure rows of each org.
+- **The seventh consumer (WS-SEM SEM-13e-3, built dark).**
+  `connections/profile_job.seed_week` seeds the detached kind
+  `connection.profile` once in each ISO week for each connected `mcp:` org
+  row. The slot of a row is the SHA-256 of its id, modulo 672 quarters of an
+  hour. The dedupe key is `profile:<id>:<YYYY-Www>`. `queue.seen_key` stops
+  a second job in the week after a restart. It runs only for an org that
+  `CONNECTION_MODEL_ORGS` names.
+
+  The kind is not idempotent and gets one try. The job runs the profiler of
+  `semantic_model.md` §10.10, and its effect is `own_rows`. Three member
+  routes queue the same kind after their write commits. A settle queues at
+  most one follow-up job, never a retry of the same job.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 
