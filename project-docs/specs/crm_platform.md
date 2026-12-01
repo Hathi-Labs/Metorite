@@ -2,8 +2,8 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
-> **Built 2026-12-01, CRM-UI-1 (task 3705), not merged:** the panel of filters offers contains, starts with, is not, is empty, at least, at most and between on a custom field of a core list. "Is not" stays on a picklist, a text and a date (§21.3a item 3, verify round 1). The layout says `words_on` for an org on `CRM_CORE_FILTER_WORDS_ORGS`, and only then does the panel change. With the flag off, each request is the request of before. No migration (§21.3).
-> **Built 2026-12-01, CRM-UI-1g (task 4622, #3236):** the core list, both boards, the export and the aggregate take the filter words on `custom.<key>`, dark behind `CRM_CORE_FILTER_WORDS_ORGS` (§21.3).
+> **Built 2026-12-01, CRM-UI-1 (task 3705), not merged:** the panel gets filter words on a custom field of a core list. The layout must say `words_on` (`CRM_CORE_FILTER_WORDS_ORGS`). With the flag off, each request is the request of before. Verify round 3: one word gate (`lib/wordView.ts`) feeds each path. Each old filter takes the path of main (§21.3a item 8a). No migration (§21.3).
+> **Built 2026-12-01, CRM-UI-1g (task 4622, #3236):** the core list, both boards, the export and the aggregate take the filter words on `custom.<key>`. They are dark behind `CRM_CORE_FILTER_WORDS_ORGS` (§21.3).
 > **Built 2026-12-01, CRM-UI-1a (task 4600, #3212):** a picklist filter takes several values, and a date filter has four presets (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
@@ -13260,9 +13260,21 @@ The spec audit of task 3705 cleared this list. The fences are
    `skipped_filters`. The same applies to a word that the read skipped
    because an admin retired a field or changed its type. An address with words,
    while `words_on` is absent, loses them before the fetch, and the panel
-   names them (`pruneFilters`).
+   names them. "Update view" is off while the open saved view stores a word
+   that the page does not apply. It stays off after each change, Clear,
+   reload and Back, until the member selects another view.
 8. **The layout loads or fails.** The panel sends no word, and the list is not
-   read wider (the `unchecked` rule).
+   read wider. The page reads nothing until a layout checks the words.
+8a. **One word gate (verify round 3).** The page reads the address once.
+   `lib/wordView.ts` turns it into the view of the page, which holds only the
+   words that the list applies. So the chips, the count, each request, each
+   write and Save view read the words of one rule. A view with no word comes
+   back as the same object. So each old filter takes the path of main. That
+   includes the picks, the ranges (Mirror too), search, owner, stage and
+   source. It also includes sort, Clear, the empty state, Save view, Update
+   view, the export, Refresh and the note. `crmUI1Pin.test.ts` pins that path
+   with values that the code of main wrote. A source check in `crmUI1.test.ts` lists each write and send
+   path, so a new path that skips the gate fails.
 9. `field_sql.py`, `core.py` and `views.py` do not change.
    `test_crm_filter_ops_r8.py` stays green on a real database.
 10. Captures of the panel with `words_on` on and off: light, compact, a

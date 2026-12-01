@@ -495,6 +495,21 @@ describe("acceptance 8: the layout loading or failed", () => {
   });
 });
 
+describe("the parse of a word name", () => {
+  it("a known key wins over a word, and a word with no key is no word", () => {
+    expect(parseWordName("region.has")).toEqual({ key: "region", word: ".has" });
+    expect(parseWordName("Notes.has", new Set(["Notes.has"]))).toBeNull();
+    expect(parseWordName(".has")).toBeNull();
+    expect(parseWordName("region.in")).toBeNull();
+  });
+
+  it("setWord keeps the map and drops it when empty", () => {
+    const one = setWord(LEADS, "a.has", "x");
+    expect(one.words).toEqual({ "a.has": "x" });
+    expect(Object.hasOwn(setWord(one, "a.has", ""), "words")).toBe(false);
+  });
+});
+
 describe("the editor draws through the house controls", () => {
   const here = fileURLToPath(new URL(".", import.meta.url));
   const bar = readFileSync(`${here}FilterBar.tsx`, "utf8");

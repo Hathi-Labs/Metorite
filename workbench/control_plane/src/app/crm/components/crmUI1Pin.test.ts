@@ -88,14 +88,38 @@ describe("with no word, a dropped pick and a Mirror Created range take the path 
 
   it("the prune of the page", () => {
     const pruned = pruneFilters(DROPPED, [REGION], true);
-    expect(pruned.removed).toMatchInlineSnapshot();
+    expect(pruned.removed).toMatchInlineSnapshot(`
+      [
+        "gone",
+        "Created",
+      ]
+    `);
     expect(pruned.unchecked).toBe(false);
-    expect(queryString(listQuery("leads", pruned.view))).toMatchInlineSnapshot();
+    expect(queryString(listQuery("leads", pruned.view))).toMatchInlineSnapshot(`"?page=1&page_size=50&q=acme&custom.region.in=North"`);
   });
 
   it("the chips and the count of the bar", () => {
-    expect(activeFilterChips(DROPPED, fields, 2026)).toMatchInlineSnapshot();
-    expect(serializeView(removeFilter(DROPPED, "custom:gone"))).toMatchInlineSnapshot();
+    expect(activeFilterChips(DROPPED, fields, 2026)).toMatchInlineSnapshot(`
+      [
+        {
+          "id": "range:created",
+          "label": "Created: from 1 Oct",
+        },
+        {
+          "id": "range:close",
+          "label": "Closing: from 1 Nov",
+        },
+        {
+          "id": "custom:gone",
+          "label": "gone: x",
+        },
+        {
+          "id": "custom:region",
+          "label": "Region: North",
+        },
+      ]
+    `);
+    expect(serializeView(removeFilter(DROPPED, "custom:gone"))).toMatchInlineSnapshot(`"tab=leads&q=acme&created_from=2026-10-01&close_from=2026-11-01&cf.region=North"`);
   });
 
   it("the bar draws the chips and the note of main", async () => {
@@ -115,18 +139,18 @@ describe("with no word, a dropped pick and a Mirror Created range take the path 
       }),
     );
     const said = (html.match(/(?:Remove [^"]+|A filter was removed:[^<]*|Clear)/g) ?? []).join(" | ");
-    expect(said).toMatchInlineSnapshot();
+    expect(said).toMatchInlineSnapshot(`"Remove Created: from 1 Oct | Remove Closing: from 1 Nov | Remove gone: x | Remove Region: North | Clear | A filter was removed: gone, Created is not available here."`);
   });
 
   it("the Clear of the bar and of the empty state", () => {
     expect(isFiltered(DROPPED)).toBe(true);
-    expect(serializeView(clearFilters(DROPPED))).toMatchInlineSnapshot();
+    expect(serializeView(clearFilters(DROPPED))).toMatchInlineSnapshot(`"tab=leads"`);
   });
 
   it("the body of Save view and of Update view", () => {
-    expect(JSON.stringify(captureView(DROPPED, null, null))).toMatchInlineSnapshot();
-    expect(JSON.stringify(captureView({ ...DROPPED, viewId: "v1" }, ["region"], "p-1"))).toMatchInlineSnapshot();
-    expect(JSON.stringify(captureView(clearFilters({ ...DROPPED, viewId: "v1" }), null, null))).toMatchInlineSnapshot();
+    expect(JSON.stringify(captureView(DROPPED, null, null))).toMatchInlineSnapshot(`"{"layout":"list","filters":{"q":"acme","created_from":"2026-10-01","close_from":"2026-11-01","custom":{"gone":["x"],"region":["North"]}},"sort":null,"columns":null,"pipeline_id":null}"`);
+    expect(JSON.stringify(captureView({ ...DROPPED, viewId: "v1" }, ["region"], "p-1"))).toMatchInlineSnapshot(`"{"layout":"list","filters":{"q":"acme","created_from":"2026-10-01","close_from":"2026-11-01","custom":{"gone":["x"],"region":["North"]}},"sort":null,"columns":["region"],"pipeline_id":null}"`);
+    expect(JSON.stringify(captureView(clearFilters({ ...DROPPED, viewId: "v1" }), null, null))).toMatchInlineSnapshot(`"{"layout":"list","filters":{},"sort":null,"columns":null,"pipeline_id":null}"`);
   });
 
   it("the page gives the bar, the empty state and the controller the view of the page", () => {
