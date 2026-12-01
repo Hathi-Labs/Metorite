@@ -1365,8 +1365,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     },
     # Task 3963 (chat_parity.md section 6.4, P-4d): six reads of the Notes app,
     # the notes read tools. Each calls GET routes as the member. Each route checks
-    # the owner of a meeting or reads the rows of the member only. Thirteen
-    # reads wait for task 3966. Task 4117 adds four writes of the member's own
+    # the owner of a meeting or reads the rows of the member only. Task 4271 adds
+    # eight reads of one meeting and of the live state. Five reads stay out for
+    # their side effects (chat_parity.DEBT). Task 4117 adds four writes of the member's own
     # settings, copilot instructions and glossary, each after one card
     # (notes_write_tools). The pack follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
@@ -1376,12 +1377,14 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "notes": {
         "label": "Meeting notes",
         "summary": (
-            "Read your meetings, their transcripts and your Note Taker setup, and "
+            "Read your meetings, their transcripts, notes, actions and agenda, the live "
+            "state and the notetaker, and your Note Taker setup, and "
             "change your settings, copilot instructions and glossary after one card."
         ),
         "description": (
-            "A tool pack: six reads of the Notes app, for the main assistant to "
-            "load when a turn asks about your meetings or the Note Taker settings. "
+            "A tool pack: fourteen reads of the Notes app, for the main assistant to "
+            "load when a turn asks about your meetings, their notes, actions and "
+            "agenda, the live meetings, the notetaker or the Note Taker settings. "
             "Each tool calls the routes as the member. Four writes change only your "
             "own Note Taker settings, your copilot instructions and your glossary. "
             "Each write shows one card first. No tool changes a meeting, joins a "
@@ -1395,6 +1398,14 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_templates",
             "notes_glossary",
             "notes_copilot_instructions",
+            "notes_meeting_note",
+            "notes_meeting_actions",
+            "notes_meeting_agenda",
+            "notes_agenda_progress",
+            "notes_bot_diagnostics",
+            "notes_live_session",
+            "notes_live_sessions",
+            "notes_bot_status",
             "notes_update_settings",
             "notes_set_copilot_instructions",
             "notes_add_glossary_term",
