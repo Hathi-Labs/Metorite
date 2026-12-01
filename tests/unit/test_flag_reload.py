@@ -637,6 +637,22 @@ def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert not integration_access_allowed(None)
 
 
+def test_integrations_catalog_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 4701. The reload list holds the key, and the one reader of the new
+    integrations catalog sees a change with no restart."""
+    from gateway.integrations_catalog_flag import integrations_catalog_allowed
+
+    assert fr.reloadable("INTEGRATIONS_CATALOG_ORGS")
+    monkeypatch.setenv("INTEGRATIONS_CATALOG_ORGS", "")
+    get_settings.cache_clear()
+    assert not integrations_catalog_allowed("acme")
+    env(**{**_START, "INTEGRATIONS_CATALOG_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("INTEGRATIONS_CATALOG_ORGS",)
+    assert integrations_catalog_allowed("ACME ")
+    assert not integrations_catalog_allowed("globex")
+    assert not integrations_catalog_allowed(None)
+
+
 def test_connection_model_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-SEM SEM-12, semantic_model.md §10.4. The reload list holds the key,
     and the one reader of the switch sees a change with no restart.

@@ -740,6 +740,15 @@ run. Any value other than empty is OWNER-GATE, and only the owner flips it.
 The five tools join each request, so the flip takes the trade of the tool cap
 in `chat_parity.md`, PAR-8b facts for the owner.
 
+`INTEGRATIONS_CATALOG_ORGS` shows the new integrations catalog in the console
+of each listed org (task 4701). `*` lists every org, and the default is empty.
+Empty draws the catalog for no org. The flag opens no data and no route. Its
+one reader is
+`gateway.integrations_catalog_flag.integrations_catalog_allowed`, and each
+shell read asks it. `GET /auth/me/shell` serves the answer as
+`integrations_catalog`, so a reload applies at the next shell read. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `INTEGRATION_ACCESS_ORGS` opens the two admin routes that set who can use each
 integration (`integrations_console.md` §3.9.4, ACC-1). Off,
 `GET /admin/integration-access` and `PUT /admin/integration-access/{service}`
