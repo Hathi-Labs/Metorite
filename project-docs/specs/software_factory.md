@@ -556,9 +556,11 @@ row for each intake item. An edit runs it again. The rail (SF-4) and chat
 - **Dismiss:** the item stays as it is.
 - An undone attach is remembered, so the same pair is never suggested again.
 
-**Status: BUILT (task 4310), dark.** The verdict read is a stub that returns
-no rows. SF-3b (task 4384) adds `pm_alignment_findings` and the real read.
-With no rows, the rail looks and acts as it did before.
+**Status: BUILT (task 4310), dark.** SF-4 shipped a stub read that returned
+no rows. SF-3b (task 4384) added `pm_alignment_findings` and its read.
+SF-4d (task 4649, §3.4.1) replaced the stub with a read of the route
+`GET /projects/intake/verdicts`. That route is dark behind
+`TRIAGE_VERDICT_ORGS`. With no rows, the rail looks and acts as it did before.
 
 **What was built:**
 
@@ -568,7 +570,7 @@ With no rows, the rail looks and acts as it did before.
 | The undo: `POST /projects/intake/{task_id}/undo-duplicate` | `routes/projects/intake.py` (`undo_duplicate_intake`) |
 | The verdict line, Accept, "Dismiss suggestion" and Undo | `src/app/projects/components/TriageRail.tsx` |
 | The one report count (SF-4b, task 4415), on the relations read (`report_count`), in SF-2 (`reporters`) and in the attach | `routes/projects/relations.py` (`report_counts`, `report_counts_sql`, `get_relations`) |
-| The verdict type, the stub read and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
+| The verdict type, the read (a stub until SF-4d) and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
 | The undo in the chat: the `undo_duplicate` action of `triage_intake`. Its card and its receipt say what happens to the link (rule 10) | `skill_projects/inbox.py` (`_undo_link_line`) |
 
 **The rules:**
@@ -660,6 +662,67 @@ the organization filter then drops the rows of the other organizations. Task
     uv run pytest tests/unit/test_projects_intake_attach_r8.py -rs
     npx vitest run src/app/projects/lib/triageVerdict.test.ts src/app/projects/components/TriageRail.test.ts
 
+#### 3.4.1 The verdict route for the Triage rail (SF-4d, task 4649)
+
+**Status: BUILT, dark (2026-12-01). HIGH: a tenancy read.** The route
+answers no rows until the owner adds an org to `TRIAGE_VERDICT_ORGS`.
+
+**Scope.**
+- `GET /projects/intake/verdicts?project_id=` in `routes/projects/intake.py`.
+  The first statement reads the flag (`flags.triage_verdict_allowed`). With
+  the flag off, the route answers `{"rows": []}`. It opens no session and
+  sends no SQL.
+- The guard is the guard of `GET /projects/intake`. A hidden `project_id` is
+  a 404.
+- The items are the page of the queue that `GET /projects/intake` serves.
+  The route reads them through the same SQL, with the same `Page` cap.
+- `align.triage.read_triage_findings` reads the verdicts of those items in
+  one statement. It uses the one builder `read_sql` and the one row rule of
+  `read_triage_finding`. So each read rule of §3.3b holds.
+- A request never asks for a `shadow` row. A GET writes nothing, so
+  `surfaced_at` does not change.
+- Each row holds `task_id`, `verdict`, `target_task_id`, `reason` and
+  `suggested` (`project_id`, `epic_id`, `rung`). It holds no `visibility`
+  and no `score`.
+- The client reads the route through `intakeApi.verdicts`. `readVerdicts`
+  maps each row to the `TriageVerdict` type. A failed read gives no rows.
+- The manifest row of the route is class X, and `intakeApi.verdicts` is in
+  `UI_EXEMPT`. This is the idiom of `releaseSession` (SW-62). A class A row
+  needs a tool. A PLANNED tool in `UI_ACTIONS` adds debt, and the ratchet of
+  `acb_skills.chat_parity` has no Projects wave to pay it. SF-5b builds
+  `triage_verdict`, makes the row class A and moves the method to
+  `UI_ACTIONS`.
+- The route is in no door set (no `MCP_ROUTES` row).
+
+**Done when.**
+1. A member reads only the verdicts that the read rules allow. A hidden
+   subject or target hides the row. A hidden suggestion comes back empty.
+2. Two orgs never meet.
+3. With the flag off, the route sends no SQL.
+4. A shadow row, a stale hash and a ruled item are absent.
+5. A hidden project is a 404.
+6. With the flag off, the rail draws what it drew before.
+
+**Files.**
+
+| Part | Path |
+|---|---|
+| The batch read | `apps/services/gateway/gateway/align/triage.py` (`read_sql`, `_finding_of`, `read_triage_findings`) |
+| The route | `apps/services/gateway/gateway/routes/projects/intake.py` (`list_intake_verdicts`) |
+| The manifest rows | `apps/skills/skill-projects/skill_projects/manifest.py` |
+| The client | `src/app/projects/lib/api.ts` (`intakeApi.verdicts`), `src/app/projects/lib/triageVerdict.ts` |
+| The tests | `tests/unit/test_triage_verdict_route_r8.py`, `tests/unit/test_alignment_findings.py`, `triageVerdict.test.ts`, `TriageRail.test.ts` |
+
+**Verify.**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_triage_verdict_route_r8.py tests/unit/test_alignment_findings.py tests/unit/test_alignment_findings_r8.py -rs
+    uv run pytest tests/unit/test_projects_chat_coverage.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py -q
+    npx vitest run src/app/projects/lib/triageVerdict.test.ts src/app/projects/components/TriageRail.test.ts
+
+**Gate.** The route and the client are AGENT-SAFE, HIGH. The flip of
+`TRIAGE_VERDICT_ORGS` is OWNER-GATE.
+
 ### 3.5 In chat and over the MCP (SF-5, task 4311)
 
 A member pastes a report or forwards an email and asks "is this a known bug?"
@@ -685,7 +748,8 @@ of them.
 - The MCP tool `triage_verdict` reads the same stored verdict.
 - It reads the stored verdict through one route over `read_triage_finding`
   (§3.3b). §3.3b ships the read and the flag `TRIAGE_VERDICT_ORGS`, and no
-  route. SF-4 adds the one GET route, because the Triage rail needs it first.
+  route. SF-4d (task 4649) adds `GET /projects/intake/verdicts`, because the
+  Triage rail needs it first.
   SF-5b's chat tool and MCP tool name that route, so no second route exists.
 - It needs the Accept and Dismiss routes of SF-4, with the F3 row of the new
   `intakeApi` method in `manifest.UI_ACTIONS`
@@ -727,8 +791,8 @@ and never make a second model call.
 its enqueue, its gate, the shared daily cap and the read
 `read_triage_finding`.
 
-**Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 and SF-5
-add them. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+**Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 adds the
+UI, SF-4d (task 4649) adds the route, and SF-5b adds the tools. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
 index. No change to `align.check` or to its dedupe key. No change to
 `verdict.py`.
 
@@ -2005,6 +2069,7 @@ the gaps as "not found", not "does not exist".
 | SF-3b | F1 | The ALN findings store, with the stored verdict (BUILT, dark) | HIGH | 4384 |
 | SF-3d | F1 | The exact probe and the daily cap before the embed (BUILT, dark) | HIGH | 4583 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
+| SF-4d | F1 | The verdict route for the Triage rail (dark) | HIGH | 4649 |
 | SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
@@ -2078,6 +2143,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds now |
 | SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
 | SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |
+| SF-4d: the verdict route shows only what the read rules allow, two orgs never meet, flag off means no SQL, and no shadow, stale or ruled row | `tests/unit/test_triage_verdict_route_r8.py` | Binds now |
 | SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds now |
 | SF-3b: `TRIAGE_VERDICT_ORGS` spends credits, so `scripts/flag_flip.py` refuses an agent flip (`OWNER_ONLY_FLAGS`) | `tests/unit/test_flag_flip.py` | Binds now |
 | SF-3b: a failed enqueue never fails the capture or the edit (the savepoint) | `test_r8_a_failed_enqueue_leaves_the_capture_and_the_edit_intact` in `tests/unit/test_alignment_findings_r8.py` | Binds now |
