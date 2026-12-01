@@ -28,7 +28,7 @@ the log names each one with its reason. 2: a usage error, or the mode is
 ``off``. 3: it cannot read ``state.tsv``, ``claude agents``, ``/proc`` (when
 ``/proc`` exists) or the worktree list, and it changed nothing. A machine with no
 ``/proc`` skips the process step, says "skipped: no /proc on this machine" in the
-output and in the log line, and does the worktree and stack steps (LANE-LIFE-5). It also skips the sets, since only /proc shows a live user of a set. 4: the lane is ``working``, a session of
+output and in the log line, and does the stack step only (LANE-LIFE-5). It also skips the sets, the worktrees and the runs, since only /proc shows a live user, a premerge or a live session. 4: the lane is ``working``, a session of
 the lane is ``busy``, ``premerge.sh`` runs in a worktree of the lane, or another
 release of the lane holds the lock. It changed nothing.
 
@@ -221,6 +221,8 @@ class Release:
     def skip_procs(self) -> None:
         self.skipped.append(f"processes {SKIP_PROCS}")
         self.skipped.append(f"sets {SKIP_PROCS}")
+        self.skipped.append(f"worktrees {SKIP_PROCS}")
+        self.skipped.append(f"runs {SKIP_PROCS}")
         self.say(f"processes {SKIP_PROCS}")
 
     def gate(self, state: tuple[str, str], agents: list[dict], procs: list[reaper.Proc]) -> tuple[int, dict | None]:
@@ -315,8 +317,12 @@ class Release:
             self.remove_sets(paths, procs, protect)  # step 4
         plan = [x for x in plan if not any(_inside(k, x[3]) for k in kept)]
         kept |= self.stop_processes(plan, paths, live, protect)  # step 5, the signals
-        self.remove_trees([t for t in free if t["path"] not in kept])  # step 6
-        self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
+        if self.skipped:  # LANE-LIFE-5: no /proc, so a premerge or a live session is not seen
+            self.say(f"worktrees: {SKIP_PROCS}")
+            self.say(f"runs: {SKIP_PROCS}")
+        else:
+            self.remove_trees([t for t in free if t["path"] not in kept])  # step 6
+            self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
         return self.finish()  # step 8
 
     def run_here(self, r: dict) -> bool:

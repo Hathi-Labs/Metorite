@@ -886,11 +886,13 @@ Each machine runs the same scripts from `origin/main`, and has its own
 The files are machine-neutral (LANE-LIFE-5, task 4633). No lane-life script holds
 a `/home/dev` path or the user `dev`. Paths come from `$HOME`, the git top level,
 `METORITE_REPO` and the existing `METORITE_WT_ROOT`. The default checkout stays
-`~/Metorite`. A machine with no `/proc` skips two steps of `lane_release.sh`:
-the process step and the sets step. Only `/proc` shows a live user of a scratch
-set, so the release removes no set there. The run says "skipped: no /proc on
-this machine" for each step, in its output and in the `release.log` line. It
-still does the worktree step and the stack step. Both fail safe. A machine where
+`~/Metorite`. A machine with no `/proc` skips four steps of
+`lane_release.sh`: the process step, the sets step, the worktree removal and the
+runs release. Only `/proc` shows a live user of a set, a `premerge.sh` in a
+worktree, or a live session. The run says "skipped: no /proc on this machine"
+for each step, in its output and in the `release.log` line. It does the stack
+step only. That step fails safe, because `dev_up.sh` refuses a pid that it cannot
+prove is ours. A machine where
 `/proc` exists and cannot be read still exits 3. The `aroh-dev-1` user is open
 decision 8: the owner names it. Run `getent passwd` there first.
 

@@ -750,14 +750,14 @@ def test_worktree_new_with_no_name_writes_no_file(tmp_path):
 # -- LANE-LIFE-5 (task 4633): a machine with no /proc ------------------------------
 
 
-def test_no_proc_skips_only_the_process_step(box):
+def test_no_proc_stops_no_process(box):
     path = box.tree("np")
     box.proc(500, 1, "bash -c 'sleep 999'", cwd=str(path))  # never read: there is no /proc
     lines: list[str] = []
     rel = box.release(has_proc=lambda: False, procs=lambda: None, out=lines.append)
     assert rel.run() == lr.EXIT_FREED  # the skip is not a refusal
     assert any(lr.SKIP_PROCS in ln for ln in lines)
-    assert not path.exists()  # the worktree step still ran
+    assert path.is_dir()  # the worktree step skips too
     assert box.signals == []  # no process was stopped
     log = (box.lanes / "release.log").read_text(encoding="utf-8")
     assert lr.SKIP_PROCS in log
@@ -790,3 +790,18 @@ def test_no_proc_removes_no_set_and_says_so(box):
     assert not any("dev_db.sh" in " ".join(c) for c in box.calls)
     log = (box.lanes / "release.log").read_text(encoding="utf-8")
     assert f"sets {lr.SKIP_PROCS}" in log and f"processes {lr.SKIP_PROCS}" in log
+
+
+def test_no_proc_leaves_the_worktree_and_the_run(box):
+    path = box.tree("nw")
+    box.runs = [{"id": "r1", "agent_label": LANE, "agent_host": "box", "status": "running"}]
+    box.proc(600, 1, "bash scripts/premerge.sh 12", cwd=str(path))  # unseen: there is no /proc
+    lines: list[str] = []
+    rel = box.release(has_proc=lambda: False, procs=lambda: None, out=lines.append)
+    assert rel.run() == lr.EXIT_FREED
+    assert path.is_dir()  # the merged worktree stays
+    assert box.released == []
+    assert not any("worktree.sh" in " ".join(c) and "remove" in c for c in box.calls)
+    log = (box.lanes / "release.log").read_text(encoding="utf-8")
+    for step in ("processes", "sets", "worktrees", "runs"):
+        assert f"{step} {lr.SKIP_PROCS}" in log
