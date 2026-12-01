@@ -557,7 +557,7 @@ async def _comment(db: Any, chat: Any, view: TaskView, msg: Any) -> None:
 
 def _ids(org: str, row: Any, **more: Any) -> dict[str, Any]:
     return {"organization_id": org, "account_id": str(row.account_id),
-            "event": str(row.id), **more}
+            "ledger_row": str(row.id), **more}
 
 
 async def _end(db: Any, org: str, row: Any, state: str, code: str | None,
@@ -711,7 +711,7 @@ async def _send_reply(reply: Reply) -> str | None:
     from gateway.routes.whatsapp import org_send
 
     ids = {"organization_id": reply.organization_id, "account_id": reply.account_id,
-           "chat_id": reply.chat_id, "event": reply.event_pk}
+           "chat_id": reply.chat_id, "ledger_row": reply.event_pk}
     try:
         result = await org_send.send_from_org_number(chat_id=reply.chat_id, text=reply.text)
     except asyncio.CancelledError:
