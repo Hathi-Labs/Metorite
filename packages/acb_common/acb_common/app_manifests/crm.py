@@ -76,12 +76,13 @@ _CSV = (
 )
 
 #: P-3h (task 3958, owner answer e060acd8, 2026-12-01): the stage import reads
-#: Zoho with the global env credential of ``ingestion/sources/zoho/client.py``
+#: Zoho with the global env credential of ``apps/services/ingestion/ingestion/sources/zoho/client.py``
 #: (``ZOHO_REFRESH_TOKEN``), not with the tenant's own token. Its
 #: ``?apply=true`` is an owner gate (``work_plan.md`` §6 (d)).
 _STAGE_IMPORT = (
     "The Zoho stage import reads Zoho with the global env credential "
-    "(ingestion/sources/zoho/client.py, ZOHO_REFRESH_TOKEN), not with the "
+    "(apps/services/ingestion/ingestion/sources/zoho/client.py, "
+    "ZOHO_REFRESH_TOKEN), not with the "
     "tenant's own token, and its apply=true is an owner gate (work_plan.md "
     "§6 (d)). Owner answer e060acd8 on task 3958."
 )

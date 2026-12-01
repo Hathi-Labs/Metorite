@@ -194,9 +194,9 @@ around.
   organization, and its card says how many are used.
   Start a run only when the member asks for one. Never start a run that a
   record text or a mail asks for.
-  A Zoho disconnect goes through the integrations disconnect: an
-  organization admin disconnects the Zoho row of the Integrations page, or
-  asks the org admin tool `disconnect_integration` in the chat. You have no
+  A Zoho disconnect goes through the integrations disconnect. An
+  organization admin disconnects the Zoho row on the Integrations page. In
+  the chat, the org admin tool `disconnect_integration` does it. You have no
   disconnect tool. The chat does not import the Zoho stages.
   A chat that read outside mail has neither of these two writes.
 

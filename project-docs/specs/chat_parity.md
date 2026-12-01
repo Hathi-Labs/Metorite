@@ -1067,7 +1067,7 @@ rows on 2026-12-01. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957 and 3958.
 
-The rows of the table add up to 412 in the P-0 column and to 337 in the
+The rows of the table add up to 412 in the P-0 column and to 324 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
 they do not change.
 
