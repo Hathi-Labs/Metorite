@@ -88,16 +88,24 @@ def gh(w: Any, monkeypatch: Any, tmp_path: Any) -> Any:
 
 def _github_item(w: Any, user: Any, proj: dict, *, org: str, admin: str | None,
                  installation: int, enabled: bool = True) -> str:
-    """Capture one item, then make it the task of one GitHub issue."""
+    """Capture one item, then make it the task of one GitHub issue, as
+    ``github_issues._create`` leaves it: ``created_by`` is ``system:github``,
+    and the ``pm_intake`` row has the source ``github`` and the reference
+    ``<full name>#<number>``. The job takes the default place only for the
+    source ``github`` (``triage.run_job``), as the issue pipeline writes it."""
     item = _capture(w, user, proj, f"Issue {uuid.uuid4().hex}")
     repo = random.randint(1, 2**40)
+    full_name = f"acme/app-{repo}"
     _exec(w.p, "UPDATE pm_tasks SET created_by = 'system:github' "
                "WHERE id = CAST(:t AS uuid)", t=item)
+    _exec(w.p, "UPDATE pm_intake SET source = 'github', source_ref = :ref "
+               "WHERE task_id = CAST(:t AS uuid)", ref=f"{full_name}#7", t=item)
     _exec(w.p, "INSERT INTO pm_github_repos (organization_id, repo_id, installation_id, "
                "full_name, issues_enabled, enabled_at, enabled_by, linked_project_id) "
-               "VALUES (CAST(:o AS uuid), :r, :i, 'acme/app', :on, now(), :admin, "
+               "VALUES (CAST(:o AS uuid), :r, :i, :name, :on, now(), :admin, "
                "CAST(:proj AS uuid))",
-          o=org, r=repo, i=installation, on=enabled, admin=admin, proj=proj["id"])
+          o=org, r=repo, i=installation, name=full_name, on=enabled, admin=admin,
+          proj=proj["id"])
     _exec(w.p, "INSERT INTO pm_github_issues (organization_id, repo_id, issue_number, "
                "task_id, issue_updated_at, state, seen_hash, written_hash) VALUES "
                "(CAST(:o AS uuid), :r, 7, CAST(:t AS uuid), now(), 'open', 'h', 'h')",
