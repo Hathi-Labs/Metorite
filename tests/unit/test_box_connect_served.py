@@ -514,7 +514,7 @@ def test_the_printed_command_closes_the_project_route(
         "type": "http", "url": "https://mcp.metorite.com/mcp"}}}), encoding="utf-8")
     cfg = tmp_path / "a cfg"
     cfg.mkdir()
-    user_file = cfg / ("settings" + ".json")
+    user_file = cfg / "settings.json"  # in the temp config folder of this case
     user_file.write_text(json.dumps({"enabledMcpjsonServers": [key, "codegraph"],
                                      "model": "x"}), encoding="utf-8")
     before = user_file.read_bytes()
