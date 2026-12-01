@@ -84,6 +84,7 @@ from acb_skills.crm_tools import (
     CRM_VOICE,
     RULE_NO_SPACE_SCRIPT,
     RULE_NOT_MEMBER,
+    _hidden_text,
     _member_words,
     _module_name,
     _rule_tokens,
@@ -8713,6 +8714,8 @@ def _clean_record_name(value: Any, what: str, plural: str | None = None) -> tupl
     if len(name) > _RECORD_NAME_MAX:
         return "", (f"{what} has at most {_RECORD_NAME_MAX} characters, not "
                     f"{len(name)}. Nothing was changed.")
+    if name and _hidden_text(name):
+        return "", _NAME_HIDDEN
     if name and rule_script_unchecked(name):
         return "", _NAME_UNCHECKED
     if name and not member_said(name, _member_words()):
@@ -8720,6 +8723,12 @@ def _clean_record_name(value: Any, what: str, plural: str | None = None) -> tupl
             return name, ""
         return "", (_SINGULAR_NOT_MEMBER if plural else _NAME_NOT_MEMBER)
     return name, ""
+
+
+#: A name with a tag or private use character can carry text that the card
+#: does not show, so the rename refuses it (P-3i delta verify).
+_NAME_HIDDEN = ("The name holds a hidden character that the card cannot show. "
+                "Type the name again in plain letters. Nothing was changed.")
 
 
 async def _rename_state(act: str) -> tuple[dict[str, Any] | None, str]:

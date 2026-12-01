@@ -389,6 +389,25 @@ async def test_an_unrelated_singular_is_refused_with_no_call(singular, monkeypat
     assert out == _M._SINGULAR_NOT_MEMBER
 
 
+@pytest.mark.parametrize(("plural", "singular"), [
+    ("Existing Sites", "Existing Site\U000E0041"),
+    ("Existing Sites", "Existing Site\uE000"),
+    ("Existing Sites\U000E0041", "Existing Site"),
+], ids=["tag-singular", "private-use-singular", "tag-plural"])
+async def test_a_name_with_a_hidden_character_is_refused_with_no_call(
+    plural, singular, monkeypatch,
+) -> None:
+    """A tag or private use character can carry text that the card does not
+    show. Mutation: drop the ``_hidden_text`` check -> the singular passes
+    through the plural rule -> red."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _rename("contacts", plural, singular,
+                        words="Rename Contacts to Existing Sites.")
+    assert cards == [] and calls == []
+    assert out == _M._NAME_HIDDEN
+
+
 async def test_a_plural_that_the_member_did_not_say_is_refused_for_a_good_singular(
     monkeypatch,
 ) -> None:
