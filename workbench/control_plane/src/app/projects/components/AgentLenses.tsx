@@ -848,9 +848,10 @@ export function AgentLenses({
     () => {
       if (!model || !board) return [];
       const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
-      return programStrip(inScope, board, { nowMs, truncated: shown ? sessionsCut(shown) : false });
+      // AMR-20c: under All, the Health line names the machines of the sessions the map shows.
+      return programStrip(inScope, board, { nowMs, truncated: shown ? sessionsCut(shown) : false, mapSessions: shape?.sessions });
     },
-    [model, board, scope, nowMs, shown],
+    [model, board, scope, nowMs, shown, shape],
   );
   const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
     () => ({
@@ -916,6 +917,7 @@ export function AgentLenses({
         onRetryRead={retry}
         projectId={projectId}
         onReleased={onRefresh}
+        mapSessions={shape?.sessions}
       />
     ) : null;
   const sheet = (
