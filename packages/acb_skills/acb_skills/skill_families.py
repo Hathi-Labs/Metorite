@@ -1089,24 +1089,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # approval tools live in their own pack. It is NOT in tool_packs.FOLLOWS, so it is off
     # until the owner names it in the pack list of the box. It loads by its own words only, never by the
     # Studio surface, so a Studio turn that also loads the email pack keeps its room.
+    # PAR-9b (task 4816): the install for the org or a group joins this dark pack. In studio-more it
+    # would go live at the next release, and studio with studio-more is at its room limit.
     "studio-approvals": {
         "label": "AI Studio approvals",
         "summary": (
             "Ask for the approval of an app version for the organization, list the versions "
-            "that wait, and approve or reject one."
+            "that wait, approve or reject one, and install an app for the organization or a group."
         ),
         "description": (
-            "A tool pack: the approval tools of AI Studio, for the main assistant to load "
-            "when a turn names an approval for the organization. The owner of an app asks for "
-            "the approval of one version. A holder of studio:publish lists the versions that "
-            "wait, and approves or rejects one after one card. A run loads a pack only where "
-            "tool packs are on, so until then this switch has no effect."
+            "A tool pack: the approval and install tools of AI Studio, for the main assistant "
+            "to load when a turn names an approval or an install for the organization. The "
+            "owner of an app asks for the approval of one version. A holder of studio:publish "
+            "lists the versions that wait, and approves or rejects one after one card. The "
+            "owner installs the app for the organization or a group after one card with its "
+            "terms. A run loads a pack only where tool packs are on, so until then this switch "
+            "has no effect."
         ),
         "tools": (
             "studio_request_approval",
             "studio_list_approvals",
             "studio_approve",
             "studio_reject",
+            "studio_install_package",
         ),
         "owner": "studio-builder",
         "core": False,
