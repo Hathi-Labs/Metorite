@@ -802,12 +802,23 @@ async def create_package(
     return await _create_checked(user, manifest)
 
 
+def _template_served(template_id: object, organization_id: str | None) -> bool:
+    """True when the org may see and install *template_id* (WS-OPS OPM-1). A
+    listing of ``templates.OPS_TEMPLATE_IDS`` needs ``OPS_APPS_ORGS``. Each other
+    id is served as before. The org comes from the session (R5)."""
+    if not isinstance(template_id, str) or template_id not in templates.OPS_TEMPLATE_IDS:
+        return True
+    return flags.ops_apps_allowed(organization_id)
+
+
 @router.get("/templates")
 async def list_app_templates(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
-    """The Studio app templates of the code registry: id, name and purpose."""
+    """The Studio app templates of the code registry: id, name and purpose. An
+    org off ``OPS_APPS_ORGS`` does not see the Operations listings (OPM-1)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    return {"templates": [dict(t) for t in templates.list_templates()]}
+    return {"templates": [dict(t) for t in templates.list_templates()
+                          if _template_served(t["id"], user.organization_id)]}
 
 
 @router.post("/packages/from-template", status_code=201)
@@ -826,11 +837,17 @@ async def create_from_template(
     fails after the create, a draft stays, and a retry publishes that draft:
     the same id, no second package. Both sessions take the create lock of the
     member and the manifest id first, so of two parallel calls one publishes
-    and the other gets 409 ``package_exists``."""
+    and the other gets 409 ``package_exists``.
+
+    An Operations listing for an org off ``OPS_APPS_ORGS`` is an unknown
+    template: 422 before any read, so the answer does not show that it exists
+    (OPM-1)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     body = await _json_body(request)
-    manifest = templates.get_template(body.get("template"))
+    wanted = body.get("template")
+    served = _template_served(wanted, user.organization_id)
+    manifest = templates.get_template(wanted) if served else None
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
     # The catalog first: a catalog that is down answers 503 and writes nothing.
