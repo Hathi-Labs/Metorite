@@ -45,8 +45,9 @@ before its first read of an object. It writes no record, no field and no
 object cursor. A copy with no ``source_host`` counts as changed. Only the
 delete of the copy or the CRM start over clears the stored hosts, because
 each deletes ``salesforce:run`` and every object cursor. A refresh that
-changes the host during a run stops the run the same way, before the next
-write.
+brings another host raises :class:`SourceChanged` in the refresh itself
+(:func:`_same_host`), so no request goes with that credential. Each write
+after a Salesforce call checks the host again (:func:`_check_source`).
 
 **Logs.** A log line holds an object name, a count and a code. It holds no
 record value, no field value, no host, no token and no secret.
@@ -537,7 +538,23 @@ async def _source_for(org: str, budget: int) -> Any:
         call.check_host(SALESFORCE, domain, api_templates.CLIENT_HOSTS)
     except UntrustedHost:
         return "untrusted_host"
-    return SalesforceSource(credential, refresh=refresh, budget=budget)
+    return SalesforceSource(credential, refresh=_same_host(refresh, domain), budget=budget)
+
+
+def _same_host(refresh: Any, host: str) -> Any:
+    """*refresh*, guarded (MS2): a fresh credential whose sealed host is not
+    *host* raises :class:`SourceChanged` in the refresh itself. So the
+    adapter sends no request with it, and no answer of the other org comes
+    back to a write, a skip or the summary."""
+    from gateway.crm_sources.zoho import auth
+
+    async def _guarded() -> SourceCredential | None:
+        fresh = await refresh()
+        if fresh is not None and fresh.provider_meta.get(auth.META_API_DOMAIN) != host:
+            raise SourceChanged()
+        return fresh
+
+    return _guarded
 
 
 # ── The source of the copy (MS1, MS2) ───────────────────────────────────────
@@ -715,6 +732,7 @@ async def _read_object(run: _Run, sobject: str) -> None:
 
 
 async def _skip(run: _Run, sobject: str, code: str) -> None:
+    _check_source(run)
     run.skipped[sobject] = code
     key = _object_key(sobject)
     async with run.tx() as (db, _):
@@ -765,8 +783,10 @@ async def _read_objects(run: _Run) -> None:
     names = sorted(str(o["name"]) for o in discovered.get("objects") or [])
     run.objects = len(names)
     run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
+    _check_source(run)
     await _write_run(run, STATUS_RUNNING, None, final=False)
     await _owners(run)
+    _check_source(run)
     taken = await _taken_modules(run.org)
     for sobject in names:
         if module_of(sobject) in taken:

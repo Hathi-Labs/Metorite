@@ -107,6 +107,7 @@ def std_fields(*, is_deleted: bool = True, keyset: str = "SystemModstamp") -> li
 def gentry(name: str, **over: Any) -> dict[str, Any]:
     base = {"name": name, "label": name, "queryable": True, "retrieveable": True,
             "deprecatedAndHidden": False, "custom": name.endswith("__c"),
+            "customSetting": False,
             "urls": {"sobject": f"{BASE}/sobjects/{name}"}}
     base.update(over)
     return base
@@ -588,6 +589,8 @@ async def test_a_custom_setting_custom_metadata_and_code_objects_are_skipped(org
         gentry("Keys__c", customSetting=True),
         gentry("Plain__c", customSetting=False),
         gentry("Odd__c", customSetting="yes"),
+        gentry("Zero__c", customSetting=0),
+        {k: v for k, v in gentry("Unsaid__c").items() if k != "customSetting"},
         gentry("Api_Config__mdt"),
         *(gentry(name) for name in sorted(sf_objects.CODE_OBJECTS)),
     ]
@@ -597,6 +600,8 @@ async def test_a_custom_setting_custom_metadata_and_code_objects_are_skipped(org
     assert {s["name"]: s["code"] for s in shape["skipped"]} == {
         "Keys__c": "custom_setting",
         "Odd__c": "custom_setting",
+        "Zero__c": "custom_setting",
+        "Unsaid__c": "custom_setting",
         "Api_Config__mdt": "custom_metadata",
         "ApexClass": "code_object",
         "ApexComponent": "code_object",
@@ -623,14 +628,22 @@ async def test_a_custom_setting_custom_metadata_and_code_objects_are_skipped(org
 
 
 SECRET_NAMES = ("Api_Key__c", "APIKEY__c", "Password__c", "passwd", "Client_Secret__c",
-                "Access_Token__c", "Private_Key__c", "privatekey__c")
+                "Access_Token__c", "Private_Key__c", "privatekey__c",
+                # Review F3: the wider rule.
+                "Pwd__c", "Pass__c", "PIN_Code__c", "BearerHeader__c", "Credential__c",
+                "Auth_Key__c", "AccessKey__c", "SessionID__c", "Refresh_Date__c", "Salt__c")
+
+#: Names near a secret word that the rule keeps: no part is a secret word.
+NOT_SECRET_NAMES = ("Shipping_Street__c", "Opinion__c", "Spinner__c", "Compass__c",
+                    "Passenger__c", "OwnerId")
 
 
 async def test_a_field_with_a_secret_name_is_never_selected_and_is_counted(org: Org) -> None:
     """MS4: a field whose name says that it holds a secret is never in a
     query and never in a field definition. The describe counts it."""
     org.add("Account", [*std_fields(), fdef("Industry"), fdef("Tokenless_Note__c", "textarea"),
-                        *(fdef(name) for name in SECRET_NAMES)],
+                        *(fdef(name) for name in SECRET_NAMES),
+                        *(fdef(name) for name in NOT_SECRET_NAMES)],
             rows_at("001", [T1, T2], Password__c=SENTINEL_VALUE))
     src = source()
     ids, _ = await read_all(src, "Account")
@@ -642,6 +655,7 @@ async def test_a_field_with_a_secret_name_is_never_selected_and_is_counted(org: 
     assert "Industry" in selected
     defs = {d["name"] for d in await src.list_field_defs("Account")}
     assert "Industry" in defs and not defs & set(SECRET_NAMES)
+    assert set(NOT_SECRET_NAMES) <= defs
     described = await src.described("Account")
     # "Tokenless_Note__c" names a token too: the rule reads the name only.
     assert described.secret_fields == len(SECRET_NAMES) + 1

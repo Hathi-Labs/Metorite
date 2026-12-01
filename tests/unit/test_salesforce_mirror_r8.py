@@ -27,7 +27,7 @@ lookup is replaced. No test reaches a network or holds a live credential.
 | MIR-12a | Tests |
 |---|---|
 | MS1 | ``test_each_run_writes_the_sealed_host_as_source_host`` |
-| MS2 | ``test_a_run_against_another_host_stops_and_writes_nothing``, ``test_the_start_over_clears_the_source_and_a_new_run_starts``, ``test_a_copy_with_no_source_host_counts_as_changed``, ``test_a_refresh_to_another_host_during_a_run_writes_nothing_more`` |
+| MS2 | ``test_a_run_against_another_host_stops_and_writes_nothing``, ``test_the_start_over_clears_the_source_and_a_new_run_starts``, ``test_a_copy_with_no_source_host_counts_as_changed``, ``test_a_refresh_to_another_host_during_a_run_writes_nothing_more``, ``test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more`` |
 | MS4 | ``test_the_status_counts_each_secret_field`` |
 
 Each security row fails without its code. The mutation that breaks it:
@@ -43,7 +43,7 @@ Each security row fails without its code. The mutation that breaks it:
 - MS1: drop ``source_host`` from ``_Run.summary`` or from the cursor state of
   ``_read_object`` or ``_skip``.
 - MS2: let ``_source_changed`` return False, or drop the ``copy`` case, or
-  drop ``_check_source`` from ``_read_object``.
+  pass the bare ``refresh`` to the adapter in place of ``_same_host``.
 - MS4: drop ``secret_fields`` from the cursor state of ``_read_object``.
 """
 
@@ -562,32 +562,14 @@ async def test_a_refresh_to_another_host_during_a_run_writes_nothing_more(
         sf, app_engine, monkeypatch) -> None:
     """MS2: a refresh during a run that brings the host of another org stops
     the run before the next write. The page of the other org is not written."""
-    import dataclasses
-
     from gateway.crm_sources.salesforce import client as sf_client
-    from gateway.crm_sync import salesforce_mirror
 
     _assert_non_priv(app_engine)
     sf.sf.objects["Account"].rows = _account_rows(5)
     monkeypatch.setattr(sf_client, "PAGE_ROWS", 2)
     await _connect(sf, sf.org_a)
     _answer_on_the_other_host(sf.sf)
-    real = salesforce_mirror._refresh_for
-
-    def _refresh_for(org: str, row_id: str) -> Any:
-        inner = real(org, row_id)
-        calls = {"n": 0}
-
-        async def _refresh() -> Any:
-            calls["n"] += 1
-            found = await inner()
-            if calls["n"] == 1 or found is None:
-                return found
-            meta = {**found.provider_meta, "api_domain": OTHER_ORIGIN}
-            return dataclasses.replace(found, provider_meta=meta)
-        return _refresh
-
-    monkeypatch.setattr(salesforce_mirror, "_refresh_for", _refresh_for)
+    _refresh_to_the_other_host(monkeypatch)
     pages = {"n": 0}
 
     def _expire_on_page_two(request: httpx.Request) -> httpx.Response | None:
@@ -608,7 +590,72 @@ async def test_a_refresh_to_another_host_during_a_run_writes_nothing_more(
     assert ids == ["001A00000000000000", "001A00000000000001"], "only the first page"
     account = _cursor(sf, sf.org_a, "salesforce:obj:Account")
     assert account["after"] == "001A00000000000001" and account["source_host"] == ORIGIN
-    assert OTHER_HOST in sf.sf.lookups, "the page of the other org was read and not written"
+    # The guarded refresh raises before the retry, so no request goes to the
+    # other org at all (review F1).
+    assert OTHER_HOST not in sf.sf.lookups
+    assert sf.sf.requests[-1].url.params.get("q", "").count(" FROM Account") == 1
+
+
+def _refresh_to_the_other_host(monkeypatch: Any) -> None:
+    """Each refresh after the first gives the credential of the other org."""
+    import dataclasses
+
+    from gateway.crm_sync import salesforce_mirror
+
+    real = salesforce_mirror._refresh_for
+
+    def _refresh_for(org: str, row_id: str) -> Any:
+        inner = real(org, row_id)
+        calls = {"n": 0}
+
+        async def _refresh() -> Any:
+            calls["n"] += 1
+            found = await inner()
+            if calls["n"] == 1 or found is None:
+                return found
+            meta = {**found.provider_meta, "api_domain": OTHER_ORIGIN}
+            return dataclasses.replace(found, provider_meta=meta)
+        return _refresh
+
+    monkeypatch.setattr(salesforce_mirror, "_refresh_for", _refresh_for)
+
+
+async def test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more(
+        sf, app_engine, monkeypatch) -> None:
+    """MS2, review F1: the probe of the verifier. Account reads on host A.
+    The Contact describe gets a 401, and the refresh brings host B, which
+    answers 404. No cursor, record, field or summary entry of B is written,
+    and no request goes after the 401."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    _refresh_to_the_other_host(monkeypatch)
+    o = sf.sf
+    real = o.handle
+
+    def _handle(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("host") == OTHER_HOST:
+            o.before = [httpx.Response(404, json=[{"errorCode": "NOT_FOUND", "message": "x"}])]
+            request.headers["host"] = HOST
+        return real(request)
+
+    o.handle = _handle  # type: ignore[method-assign]
+
+    def _expire_at_contact(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/Contact/describe"):
+            return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID", "message": "x"}])
+        return None
+
+    o.hook = _expire_at_contact
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == "source_changed" and last["source_host"] == ORIGIN
+    assert "Contact" not in last["skipped"]
+    assert set(_object_cursors(sf, sf.org_a)) == {"salesforce:obj:Account"}
+    assert _sf_counts(sf, sf.org_a) == {"SF_Account": 3}
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid) AND entity <> 'module:SF_Account'", o=sf.org_a)[0].n == 0
+    assert o.requests[-1].url.path.endswith("/Contact/describe"), "no request after the 401"
+    assert OTHER_HOST not in o.lookups
 
 
 # ── SB2 ─────────────────────────────────────────────────────────────────────

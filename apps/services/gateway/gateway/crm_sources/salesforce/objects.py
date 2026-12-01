@@ -22,6 +22,7 @@ These rules decide an object:
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -105,8 +106,31 @@ CODE_OBJECTS: frozenset[str] = frozenset({
 CUSTOM_METADATA_SUFFIX = "__mdt"
 
 #: A field whose name says it holds a secret (§4.2, MIR-12a). The mirror
-#: never selects it, and the status counts it.
-SECRET_FIELD = re.compile(r"(?i)(password|passwd|secret|token|api_?key|private_?key)")
+#: never selects it, and the status counts it. The rule reads the parts of
+#: the name: ``Api_Key__c`` and ``ApiKey__c`` give ``api`` and ``key``. A name
+#: rule cannot be complete, so a reader of the copy never assumes that the
+#: copy holds no secret (§7.4).
+#:
+#: * :data:`SECRET_WORDS`: a part that HOLDS one of these words.
+#: * :data:`SECRET_PARTS`: a part that IS one of these words.
+#: * :data:`SECRET_PAIRS`: two parts in a row.
+SECRET_WORDS: tuple[str, ...] = (
+    "password", "passwd", "passcode", "passphrase", "secret", "token", "bearer",
+    "credential", "refresh", "salt", "apikey", "privatekey", "authkey", "accesskey",
+    "sessionid")
+SECRET_PARTS: frozenset[str] = frozenset({"pwd", "pass", "pin"})
+SECRET_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("api", "key"), ("private", "key"), ("auth", "key"), ("access", "key"),
+    ("session", "id")})
+
+#: The parts of a name: runs of capitals, a capital and lower case letters,
+#: lower case letters, or digits. ``_`` separates too.
+_NAME_PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|[0-9]+")
+
+
+def name_parts(name: str) -> list[str]:
+    """The lower case parts of a field name (:data:`_NAME_PART`)."""
+    return [part.lower() for part in _NAME_PART.findall(name)]
 
 #: The objects that refuse a query with no filter (§4.2, "a required
 #: filter"). The adapter skips them with the code ``needs_filter``.
@@ -194,7 +218,8 @@ def object_skip(entry: Mapping[str, Any]) -> str | None:
 
     The order is fixed, so one entry gives one code. A name off the shape is
     ``bad_name`` and never reaches a describe. A ``customSetting`` that is
-    not ``false`` skips the object (fail closed).
+    not exactly the boolean ``false`` skips the object (fail closed). A
+    missing key or ``0`` is unknown, so it skips too.
     """
     name = entry.get("name")
     if not isinstance(name, str) or not is_name(name):
@@ -208,7 +233,7 @@ def object_skip(entry: Mapping[str, Any]) -> str | None:
     named = name_skip(name)
     if named is not None:
         return named
-    if entry.get("customSetting") not in (None, False):
+    if entry.get("customSetting") is not False:
         return "custom_setting"
     if name in NEEDS_FILTER or name.endswith(_NEEDS_FILTER_SUFFIXES):
         return "needs_filter"
@@ -217,9 +242,17 @@ def object_skip(entry: Mapping[str, Any]) -> str | None:
 
 def secret_field(field: Mapping[str, Any]) -> bool:
     """True when the name of this field of a describe answer says that it
-    holds a secret (:data:`SECRET_FIELD`)."""
+    holds a secret (:data:`SECRET_WORDS`, :data:`SECRET_PARTS`,
+    :data:`SECRET_PAIRS`). A name that is not text counts as a secret."""
     name = field.get("name")
-    return isinstance(name, str) and SECRET_FIELD.search(name) is not None
+    if not isinstance(name, str):
+        return True
+    parts = name_parts(name)
+    if any(word in part for part in parts for word in SECRET_WORDS):
+        return True
+    if any(part in SECRET_PARTS for part in parts):
+        return True
+    return any(pair in SECRET_PAIRS for pair in itertools.pairwise(parts))
 
 
 def field_kept(field: Mapping[str, Any]) -> bool:
@@ -258,12 +291,15 @@ __all__ = [
     "NAME",
     "NEEDS_FILTER",
     "QUERY_ALL_OBJECTS",
-    "SECRET_FIELD",
+    "SECRET_PAIRS",
+    "SECRET_PARTS",
+    "SECRET_WORDS",
     "SKIPPED_FIELD_TYPES",
     "SKIP_SUFFIXES",
     "field_kept",
     "is_name",
     "keyset_field",
+    "name_parts",
     "name_skip",
     "object_skip",
     "secret_field",

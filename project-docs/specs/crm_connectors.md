@@ -156,8 +156,8 @@ when all of these are true:
   `ApexComponent`, `AuraDefinition`, `LightningComponentResource`.
 
 The codes of the two MIR-12a rules are `custom_setting`, `custom_metadata`
-(`__mdt`) and `code_object`. A `customSetting` that is not `false` skips the
-object.
+(`__mdt`) and `code_object`. A `customSetting` that is not exactly the
+boolean `false` skips the object. A missing key or `0` skips it too.
 
 An object that Salesforce refuses (a required filter, a missing permission, a
 malformed query) is **skipped** with a short reason code. The run goes on. The
@@ -169,9 +169,14 @@ mirror selects each field except:
 - a `base64` field, so no file body enters the mirror,
 - a compound field (`address`, `location`), because its parts are selected,
 - a field of type `encryptedstring`,
-- a field whose name matches
-  `(?i)(password|passwd|secret|token|api_?key|private_?key)`. The status counts
-  each such field.
+- a field whose name says that it holds a secret. The status counts each such
+  field. The rule reads the parts of the name (`Api_Key__c` and `ApiKey__c`
+  give `api` and `key`). A part that holds `password`, `passwd`, `passcode`,
+  `passphrase`, `secret`, `token`, `bearer`, `credential`, `refresh`, `salt`,
+  `apikey`, `privatekey`, `authkey`, `accesskey` or `sessionid` is a secret. So
+  is a part that is `pwd`, `pass` or `pin`. So are the parts `api key`,
+  `private key`, `auth key`, `access key` and `session id` in a row
+  (`objects.secret_field`, review F3 of MIR-12a).
 
 A describe answer that is cut skips the object with the code
 `describe_too_large`.
@@ -283,8 +288,10 @@ It removes a row that two full walks missed, with the guards of
   leaves out `source = 'salesforce'`. So a Zoho module that takes the name
   `SF_<ObjectName>` after the copy shows no Salesforce row or field. The
   reads are in `routes/crm/modules.py`, `field_sql.py`, `catalogue.py`,
-  `fields.py`, `field_studio.py`, `export.py` and `crm_sync/fill.py`. A read
-  that names `ext_source = 'zoho'` or a core entity needs no filter.
+  `fields.py`, `field_studio.py`, `export.py` and `crm_sync/fill.py`. MIR-12a
+  adds the filter to three more reads of fields: `field_sql._ELSEWHERE_SQL`,
+  `questions._OPTIONS_SQL` and `views._retired_keys`. A read that names
+  `ext_source = 'zoho'` or a core entity needs no filter.
 - MIR-4 calls `routes/api_connections.granted(has, "salesforce", row)` and does
   not derive the grant again.
 - Each text of a record is untrusted data. A reader frames it, and it never
@@ -442,6 +449,10 @@ The R8 files must show no skip.
 **Non-goals.** No live Salesforce call, no SOQL, and no sum or average
 (MIR-4b). No write, no session mark (D-API-9), no new flag and no CRM screen.
 No WhatsApp until the owner answers MIR-Q7.
+
+**The copy can hold a secret.** A name rule cannot be complete. So the caps
+and the framing of MR8, MR9 and MR14 must not assume that the copy holds no
+secret.
 
 | # | Done when | Fence |
 |---|---|---|
