@@ -78,10 +78,20 @@ signed-in member, and the tool adds no rule. So a member whom the route
 refuses gets the same status from the chat and from the page.
 
 The part `access` shows nothing when `/auth/me` names another identity. The
-name of the organization goes in one untrusted frame. `offset` and `limit`
-page each list through `acb_common.paging.paged`. The two parts use the HTTP
-call and the run member of the other parts. So the pack has one path to
-Settings. Fence: `tests/unit/test_settings_access_read.py`.
+name of the organization goes in one untrusted frame.
+
+`offset` and `limit` page each list of `access` through `acb_common.paging.paged`. Each list is at
+the top of the answer, so its hint reaches the rest of that list. The part
+`models` pages one list: a flat list of model rows, and each row names its
+provider. The tiers and the providers are not paged, because the route builds
+them from fixed tables in code. A test follows each hint to the end at several
+limits, and it reads every row.
+
+The two parts use the HTTP call and the run member of the other parts. So the
+pack has one path to Settings. The pack words for the two parts are whole
+questions, such as "what are my roles" and "which model tiers". A bare "my
+access" or "model tier" loads the pack in a mail turn, so it is not a word.
+Fence: `tests/unit/test_settings_access_read.py`.
 
 **P-4b (task 3961, the WhatsApp writes) is BUILT, 2026-11-26, in review, with
 no flag and no migration.** The WhatsApp agent gets seven tools, and each one

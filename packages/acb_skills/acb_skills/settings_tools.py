@@ -43,9 +43,13 @@ The rules:
 * **The answer is the member's own** (task 4662). ``/auth/me`` must name the
   member of the run. An answer for another identity shows nothing.
 * **No list loses a row in silence** (task 4662). ``offset`` and ``limit`` page
-  each list of ``access`` and ``models`` through ``acb_common.paging.paged``,
-  and ``pages`` names each list with more. The name of the organization is
-  the text of an admin, so it goes in ONE ``UntrustedFrame`` block.
+  each list of ``access`` through ``acb_common.paging.paged``. Each list is at
+  the top of the answer, and ``pages`` names each list with more, so each hint
+  reaches the rest of its own list. ``models`` pages ONE list: the flat list of
+  model rows, each with its provider. The tiers and the providers are not
+  paged, because the route builds them from fixed tables in code
+  (``_TIER_LABELS``, ``_PROVIDER_LABELS``). The name of the organization is the
+  text of an admin, so it goes in ONE ``UntrustedFrame`` block.
 * **Dark.** The tools are in the pack ``settings`` (owner ``settings-keeper``,
   a pack-only owner). The pack is on only where the pack list of the box names
   it (``tool_packs.packs_on``), and that list is the owner's.
@@ -273,10 +277,10 @@ ACCESS_FIELDS = ("roles", "features", "agents", "capabilities")
 MODEL_FIELDS = ("tier_id", "label", "description", "model", "provider",
                 "provider_configured")
 #: The fields of a provider of ``GET /settings/llm`` that the part ``models``
-#: keeps.
-PROVIDER_FIELDS = ("id", "label", "configured", "models")
-#: The fields of a row that hold a yes or a no. Each other kept field is text,
-#: and ``models`` is a list of text.
+#: keeps. The models of a provider are not here: they are rows of the one
+#: paged list ``models``, and ``model_count`` gives their number.
+PROVIDER_FIELDS = ("id", "label", "configured")
+#: The fields of a row that hold a yes or a no. Each other kept field is text.
 _FLAGS = frozenset({"provider_configured", "configured"})
 #: The longest value of a field that the two parts keep.
 TEXT_CAP = 200
@@ -365,30 +369,36 @@ def _access_facts(data: dict[str, Any], member: str, pages: _Pages) -> dict[str,
     return pages.done(out)
 
 
-def _kept(row: dict[str, Any], fields: tuple[str, ...], pages: _Pages) -> dict[str, Any]:
+def _kept(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
     """Only the named *fields* of *row*, each cleaned. No other key passes."""
-    out: dict[str, Any] = {}
-    for key in fields:
-        if key in _FLAGS:
-            out[key] = row.get(key) is True
-        elif key == "models":
-            out[key] = pages.take(f"models of {_clean(row.get('id')) or 'a provider'}",
-                                  _names(row.get(key)))
-        else:
-            out[key] = _clean(row.get(key))
-    return out
+    return {key: (row.get(key) is True if key in _FLAGS else _clean(row.get(key)))
+            for key in fields}
 
 
 def _model_facts(data: dict[str, Any], pages: _Pages) -> dict[str, Any] | None:
-    """The allow-listed fields of ``GET /settings/llm``, or None for a bad shape."""
+    """The allow-listed fields of ``GET /settings/llm``, or None for a bad shape.
+
+    ONE list is paged: ``models``, a flat list of ``{"provider", "model"}`` rows
+    in the order of the route. So the hint of ``pages`` reaches every model,
+    at any ``limit``. The tiers and the providers are whole, because the route
+    builds them from fixed tables in code. Each provider says its
+    ``model_count``."""
     tiers, providers = data.get("tiers"), data.get("providers")
     if not isinstance(tiers, list) or not isinstance(providers, list):
         return None
-    tier_rows = pages.take("tiers", [r for r in tiers if isinstance(r, dict)])
-    provider_rows = pages.take("providers", [r for r in providers if isinstance(r, dict)])
+    provider_rows = [r for r in providers if isinstance(r, dict)]
+    shown: list[dict[str, Any]] = []
+    models: list[dict[str, str]] = []
+    for row in provider_rows:
+        facts = _kept(row, PROVIDER_FIELDS)
+        names = _names(row.get("models"))
+        facts["model_count"] = len(names)
+        shown.append(facts)
+        models.extend({"provider": facts["id"], "model": name} for name in names)
     return pages.done({
-        "tiers": [_kept(row, MODEL_FIELDS, pages) for row in tier_rows],
-        "providers": [_kept(row, PROVIDER_FIELDS, pages) for row in provider_rows],
+        "tiers": [_kept(row, MODEL_FIELDS) for row in tiers if isinstance(row, dict)],
+        "providers": shown,
+        "models": pages.take("models", models),
         "router_serving": data.get("router_serving") is True,
         "note": _MODELS_NOTE})
 
@@ -438,9 +448,10 @@ async def settings_read(
             access is the member's roles, the apps that the member may open
             and why not, and the rights. models is the AI model of each tier,
             and which providers have a key. It never shows a key.
-        offset: the first row of each list of access and models.
-        limit: the most rows of each list of access and models. pages names
-            each list that holds more.
+        offset: the first row of each list of access, and of the models
+            list of models.
+        limit: the most rows of each of those lists. pages names each list
+            that holds more, with the offset of its next page.
     """
     if part not in _PARTS:
         return f"Say one part: {', '.join(_PARTS)}."

@@ -1442,10 +1442,15 @@ _SETTINGS_WORDS = (
     "default theme", "our logo", "the logo", "remove the logo", "logo in dark mode",
     "my assistant profile", "what do you know about me", "my chat summaries",
     "agent switch", "let my ai agents delete",
-    # Task 4662: the member's own access and the AI tiers. Each is a phrase of
-    # "my", so a turn about the roles of another member loads org-admin only.
-    "my access", "my rights", "my permissions", "my roles", "which apps can i open",
-    "which apps can i use", "llm settings", "ai tiers", "model tiers", "model tier",
+    # Task 4662: the member's own access and the AI tiers. Each is a whole
+    # question that only means "read my settings". A bare "my access", "my
+    # roles" or "model tier" loads the pack in a mail, CRM or Studio turn
+    # (test_pack_requests.py, SETTINGS_NOT_ASKED).
+    "what are my roles", "what roles do i have", "what are my rights",
+    "what rights do i have", "what are my permissions", "what permissions do i have",
+    "what access do i have", "which apps can i open", "which apps can i use",
+    "which model tiers", "which ai tiers", "what are the ai tiers",
+    "what are the model tiers", "which model does each tier use",
 )
 
 # ── The org-admin pack (PAR-2a, chat_parity.md section 6.3, rung 1) ──────────

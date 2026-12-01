@@ -12,8 +12,10 @@ What is locked, each with its mutation (R7):
    the id of the organization, the env var name of a provider key and the
    proxy URL never reach the chat, also when the route answers them.
 2. A member whom the route refuses gets the same refusal from the chat. The
-   real ``GET /settings/llm`` route runs here behind its real gate, so the
-   page and the chat meet the same status.
+   real ``GET /settings/llm`` handler runs here. A stub of
+   ``get_current_user`` stands in for the sign-in gate and refuses one
+   member with 403. The page and the chat send the same request through that
+   one app, so they meet the same status.
 3. ``/auth/me`` must name the member of the run. An answer for another
    identity, such as the service principal, shows nothing.
 4. The parts send only GET requests, show no card, and the tool takes no org
@@ -22,6 +24,7 @@ What is locked, each with its mutation (R7):
    and no second Settings tool exists.
 6. No list loses a row in silence: ``offset`` and ``limit`` page each list
    through ``acb_common.paging.paged``, and ``pages`` names each list with more.
+   A reader who follows each hint to its end reads every row, at any limit.
 
 Run: ``uv run pytest tests/unit/test_settings_access_read.py -q``.
 """
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -165,10 +169,10 @@ async def test_the_models_read_keeps_only_the_named_fields(gw) -> None:
                              "model": "openai/gpt-4o-mini", "provider": "openai",
                              "provider_configured": True}]
     assert out["providers"] == [
-        {"id": "openai", "label": "OpenAI", "configured": True,
-         "models": ["openai/gpt-4o-mini"]},
-        {"id": "gemini", "label": "Google Gemini", "configured": False, "models": []}]
-    assert set(out) == {"tiers", "providers", "router_serving", "note"}
+        {"id": "openai", "label": "OpenAI", "configured": True, "model_count": 1},
+        {"id": "gemini", "label": "Google Gemini", "configured": False, "model_count": 0}]
+    assert out["models"] == [{"provider": "openai", "model": "openai/gpt-4o-mini"}]
+    assert set(out) == {"tiers", "providers", "models", "router_serving", "note"}
     _no_secret(out)
 
 
@@ -404,13 +408,75 @@ async def test_a_page_that_holds_everything_has_no_page_line(gw) -> None:
         assert isinstance(out, dict) and "pages" not in out
 
 
-async def test_the_models_of_a_provider_page_too(gw) -> None:
-    """Mutation: cut the model list of a provider with a head slice -> red."""
+async def test_the_models_page_as_one_list(gw) -> None:
+    """Mutation: cut the model list with a head slice -> red."""
     gw.llm["providers"][0]["models"] = [f"openai/m{i}" for i in range(12)]
     out = await _read("models", limit=5)
     assert isinstance(out, dict)
-    openai = next(p for p in out["providers"] if p["id"] == "openai")
-    assert openai["models"] == [f"openai/m{i}" for i in range(5)]
+    assert out["models"] == [{"provider": "openai", "model": f"openai/m{i}"} for i in range(5)]
     assert out["pages"] == {
-        "models of openai": "Showing 1-5 of 12. Call again with offset=5 for the rest."}
+        "models": "Showing 1-5 of 12. Call again with offset=5 for the rest."}
+    # The tiers and the providers are whole on each page.
+    assert [p["id"] for p in out["providers"]] == ["openai", "gemini"]
+    assert out["providers"][0]["model_count"] == 12
     _no_secret(out)
+
+
+_NEXT = re.compile(r"Call again with offset=(\d+) for the rest\.")
+
+
+async def _follow(part: str, key: str, limit: int) -> list[Any]:
+    """Each row of the list *key* that a reader gets who starts at offset 0 and
+    follows the hint of ``pages[key]`` until no hint names a next page."""
+    rows: list[Any] = []
+    offset, seen = 0, set()
+    while offset not in seen:
+        seen.add(offset)
+        out = await _read(part, offset=offset, limit=limit)
+        assert isinstance(out, dict), out
+        rows.extend(out[key])
+        hit = _NEXT.search(out.get("pages", {}).get(key, ""))
+        if hit is None:
+            break
+        offset = int(hit.group(1))
+    return rows
+
+
+def _providers(sizes: dict[str, int]) -> list[dict[str, Any]]:
+    return [{"id": pid, "label": pid.title(), "configured": True, "env_var": "X_API_KEY",
+             "models": [f"{pid}/m{i}" for i in range(n)]} for pid, n in sizes.items()]
+
+
+@pytest.mark.parametrize("limit", [1, 3, 5, 7, 50, 100])
+async def test_each_model_is_reached_by_following_the_hints(gw, limit) -> None:
+    """Every model of every provider is reached, for any limit, and a
+    provider with more than 100 models too. Mutation: put the models back
+    inside each provider row and page the providers with the same offset (the
+    shape of 882c551dc) -> rows past the first page of providers are lost ->
+    red."""
+    sizes = {"openai": 150, "gemini": 9, "anthropic": 4, "groq": 0, "mistral": 23}
+    gw.llm["providers"] = _providers(sizes)
+    rows = await _follow("models", "models", limit)
+    source = [{"provider": pid, "model": f"{pid}/m{i}"}
+              for pid, n in sizes.items() for i in range(n)]
+    assert rows == source
+
+
+@pytest.mark.parametrize("limit", [1, 3, 5, 100])
+@pytest.mark.parametrize("key", ["roles", "features", "agents", "capabilities",
+                                 "features_denied"])
+async def test_each_access_row_is_reached_by_following_the_hints(gw, limit, key) -> None:
+    """Each list of access is at the top of the answer, so its own hint
+    reaches the rest of it. Mutation: nest a list inside another paged list
+    -> red."""
+    gw.me = {**_me(), "roles": [f"role{i}" for i in range(4)],
+             "features": [f"app{i}" for i in range(130)],
+             "agents": [f"agent{i}" for i in range(11)],
+             "capabilities": [f"right{i}" for i in range(7)],
+             "features_denied": [{"slug": f"d{i}", "permission": f"feature:d{i}"}
+                                 for i in range(6)]}
+    rows = await _follow("access", key, limit)
+    want = gw.me[key]
+    if key == "features_denied":
+        want = [{"slug": r["slug"], "permission": r["permission"]} for r in want]
+    assert rows == want
