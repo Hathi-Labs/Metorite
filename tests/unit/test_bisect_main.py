@@ -518,7 +518,7 @@ def test_poll_finds_the_good_end_under_a_deep_fold_stretch(tmp_path):
 
 def test_poll_finds_a_red_run_under_a_deep_fold_stretch(tmp_path):
     runs = [*[run(i, "cancelled", f"f{i}") for i in range(140, 100, -1)], run(100, "failure", "c100")]
-    proc, ids, calls = run_poll(tmp_path, runs, [run(59, "success", "c59")])
+    proc, _, calls = run_poll(tmp_path, runs, [run(59, "success", "c59")])
     assert proc.returncode == 0, proc.stderr
     assert calls == ["c59 c100 tests/unit/test_a.py::test_one"]
 
@@ -529,7 +529,7 @@ def test_poll_looks_past_a_red_run_whose_lint_failed(tmp_path):
     jobs = {"31": [{"name": "Lint & type-check", "conclusion": "failure"},
                    {"name": SUITE_JOB_BEFORE, "conclusion": "skipped"}],
             "30": batch("failure"), "20": batch("success")}
-    proc, ids, calls = run_poll(tmp_path, runs, [run(20, "success", "c20")], jobs=jobs)
+    proc, _, calls = run_poll(tmp_path, runs, [run(20, "success", "c20")], jobs=jobs)
     assert proc.returncode == 0, proc.stderr
     assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
 
