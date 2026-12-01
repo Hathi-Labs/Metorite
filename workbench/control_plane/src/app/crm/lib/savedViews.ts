@@ -12,7 +12,13 @@
 // divergence check (`viewDiverges`) reads those two functions and holds no
 // second opinion about what a view is.
 
-import { canEditView, stableJson, type SavedView as BaseView } from "@/lib/savedViews";
+import {
+  canEditView,
+  dirtyState,
+  stableJson,
+  type DirtyState,
+  type SavedView as BaseView,
+} from "@/lib/savedViews";
 
 import { MAX_COLUMNS } from "./fields";
 import {
@@ -20,6 +26,7 @@ import {
   RANGE_KEYS,
   defaultLayout,
   hasBoard,
+  hasLinked,
   type CrmLayout,
   type CrmView,
   type RangeKey,
@@ -192,6 +199,30 @@ export function viewDiverges(saved: SavedView, current: ViewState): boolean {
 export { canEditView };
 
 /**
+ * Which save control the toolbar shows for the screen.
+ *
+ * A relation filter (CRM-UI-4) offers none. A view cannot hold it, because
+ * the server refuses the name. A view saved without it would show another
+ * list than the screen shows.
+ */
+export function screenDirtyState(
+  active: SavedView | null,
+  view: CrmView,
+  columns: string[] | null,
+  pipelineId: string | null,
+): DirtyState {
+  if (hasLinked(view)) return "blank";
+  if (active) {
+    return dirtyState(
+      { state: stateOf(active) },
+      { state: captureView(view, columns, view.pipelineId), blank: false },
+    );
+  }
+  const state = captureView(view, columns, pipelineId);
+  return dirtyState(null, { state, blank: isBlankState(state) });
+}
+
+/**
  * Does the screen hold nothing a view would keep? No filter, no sort, and no
  * columns picked. The default view with a blank state shows no save control.
  */
@@ -211,7 +242,7 @@ export function activeSavedView(
 
 /** Is any filter in force? Drives the "Clear" button and the Save view button. */
 export function isFiltered(view: CrmView): boolean {
-  return Object.keys(captureFilters(view)).length > 0;
+  return hasLinked(view) || Object.keys(captureFilters(view)).length > 0;
 }
 
 /** Clear every filter, keep the tab, the layout, the pipeline and the sort. */
@@ -225,6 +256,7 @@ export function clearFilters(view: CrmView): CrmView {
     source: null,
     ranges: {},
     custom: {},
+    linked: {},
   };
 }
 

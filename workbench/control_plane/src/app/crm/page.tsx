@@ -24,7 +24,7 @@
 import Icon from "@/components/Icon";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppTopBar } from "@/components/AppTopBar";
+import { AppTopBar, railLabel } from "@/components/AppTopBar";
 import { useMobileDrawer } from "@/components/AppShell";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
@@ -100,6 +100,7 @@ import {
   type DealMove,
   type RequireableField,
 } from "./lib/board";
+import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
 import { readShowEmpty, showEmptyStages, visibleLanes, writeShowEmpty } from "./lib/emptyStages";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
@@ -135,6 +136,7 @@ import {
   applySort,
   closeRecord,
   hasBoard,
+  hasLinked,
   isBoardView,
   isEntity,
   openRecord,
@@ -276,6 +278,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
   const unchecked = !defsLoading && pruned.unchecked;
   const boardOn = isBoardView(view);
+  /** CRM-UI-4: the list holds the records of one company or contact only. */
+  const linked = hasLinked(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
   const customKey = JSON.stringify(loadView.custom);
@@ -422,6 +426,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.sort,
     view.dir,
     view.source,
+    view.linked?.company_id,
+    view.linked?.contact_id,
     rangesKey,
     customKey,
     waitingForDefs,
@@ -583,7 +589,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ? chipsFor(listEntity, statusesFor(listEntity), view, ctx.mode, places)
     : [];
   /** CRM-Q20-2: the suggestion of the core list on screen, list or board. */
-  const slotSuggestion = isEntity(view.tab) ? suggestionFor(suggestionList, view.tab) : null;
+  // A filtered list (CRM-UI-4) shows its rows, never the suggestion.
+  const slotSuggestion =
+    isEntity(view.tab) && !linked ? suggestionFor(suggestionList, view.tab) : null;
 
   const totals = boardTotals(store.lanes);
   const leadCount = store.leadLanes.reduce((n, lane) => n + lane.count, 0);
@@ -618,6 +626,34 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // the board sends no `pipeline_id`. CRM settings orders its list the same way.
   const dealLanes = visibleLanes(orderLanes(store.lanes, ctx.mode, places), showEmpty);
   const dealBoard = boardOn && view.tab === "deals";
+  // CRM-UX-3: on the Deals board the rail starts folded at every width, and
+  // the member's call is kept per member. Off the board `rail` rules as before.
+  const savedBoardRail = useMemo(() => readBoardRail(memberScope), [memberScope]);
+  const [pickedBoardRail, setPickedBoardRail] = useState<{
+    scope: string | null;
+    open: boolean;
+  } | null>(null);
+  const boardRailChoice =
+    pickedBoardRail && pickedBoardRail.scope === memberScope
+      ? pickedBoardRail.open
+      : savedBoardRail;
+  const railOpen = railOpenFor(dealBoard, boardRailChoice, rail.open);
+  const toggleRail = () => {
+    if (!dealBoard) return rail.toggle();
+    const next = !railOpen;
+    writeBoardRail(memberScope, next);
+    setPickedBoardRail({ scope: memberScope, open: next });
+  };
+  // A rail row can lead to the Deals board, where the rail folds under it.
+  // The focus then goes to the toggle that opens the rail again.
+  const focusInRail = useRef(false);
+  useEffect(() => {
+    if (railOpen || !focusInRail.current) return;
+    focusInRail.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const label = railLabel({ open: false, noun: "the views" });
+    document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus();
+  }, [railOpen]);
   const mayCreate = canCreate(ctx.mode);
 
   /** A board drop, or the status pill in the sheet. Same request either way. */
@@ -918,7 +954,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           bar by itself. There the title names the view on screen, and a tap
           opens the views in the shell's drawer, as the Email inbox does. */}
       <AppTopBar
-        rail={{ open: rail.open, onToggle: rail.toggle, noun: "the views" }}
+        rail={{ open: railOpen, onToggle: toggleRail, noun: "the views" }}
         title={
           isMobile ? (
             <button
@@ -944,9 +980,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         {/* The rail of views. It folds below `lg` and the toggle in the bar
             opens it (`useRailFold`, the My Tasks rule). A phone has no
             column: the views live in the drawer the title opens. */}
-        {!isMobile && rail.open ? (
+        {!isMobile && railOpen ? (
           <nav
             aria-label="CRM views"
+            onFocus={() => {
+              focusInRail.current = true;
+            }}
+            onBlur={(e) => {
+              // A rail that folds gives no next target, so the mark stays.
+              if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+                focusInRail.current = false;
+              }
+            }}
             className={`w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2 ${railClass(rail.settled)}`}
           >
             <CrmRail
@@ -984,9 +1029,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 isAdmin={ctx.isAdmin}
                 me={access.email}
                 counts={viewCounts}
-                picker={picker}
+                // CRM-UI-4: a related list covers every pipeline, and a
+                // board cannot filter by a relation. Both come back when the
+                // member removes the chip.
+                picker={linked ? null : picker}
                 layout={
-                  hasBoard(view.tab)
+                  !linked && hasBoard(view.tab)
                     ? {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
@@ -1329,6 +1377,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             callRequest={callAsk && callAsk.id === view.record.id ? callAsk.n : 0}
             onRetryRelated={() => void store.loadRelated(view.record!.entity, view.record!.id)}
             onOpenRelated={(entity, id) => openAlone(openRecord(view, PARAM_FOR[entity], id))}
+            // "View all" (CRM-UI-4): a new history entry, so Back reopens the record.
+            onViewAll={openAlone}
           />
         )}
         </SidePanelMotion>
