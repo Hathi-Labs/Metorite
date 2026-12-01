@@ -316,8 +316,9 @@ _LATE_START_WINDOW_SECONDS = 600.0
 _SMALL_TIMEOUT_SECONDS = 30.0
 #: Task 4003: a container of ``docker run --rm`` that stopped is in removal
 #: by the daemon, so an ``rm -f`` answers "already in progress". The broker
-#: polls for that much time, in steps of :data:`_REMOVAL_POLL_SECONDS`, until
-#: the daemon reports the container gone. Only then is the name free again.
+#: polls for at most that much time on its clock, in steps of
+#: :data:`_REMOVAL_POLL_SECONDS`, until the daemon reports the container gone.
+#: Only then is the name free again.
 _REMOVAL_WAIT_SECONDS = 10.0
 _REMOVAL_POLL_SECONDS = 0.2
 _REMOVAL_IN_PROGRESS = "is already in progress"
@@ -4120,7 +4121,14 @@ class SandboxBroker:
         if _REMOVAL_IN_PROGRESS in result.stderr:
             # Task 4003: the daemon already removes it (``--rm``). A gone
             # container is a success. Only one that stays is an orphan.
-            if await self._removal_done(ids):
+            try:
+                done = await self._removal_done(ids)
+            except asyncio.CancelledError:
+                # A cancel during the wait keeps the orphan record, so the
+                # reaper still removes a container that stays.
+                self._note_orphans(ids)
+                raise
+            if done:
                 return
         elif "No such container" in result.stderr:
             return
@@ -4131,19 +4139,26 @@ class SandboxBroker:
         """Task 4003: wait until the daemon reports each container in *ids* gone.
 
         Polls ``docker ps -aq`` by id, never by name, for at most
-        :data:`_REMOVAL_WAIT_SECONDS`. Returns ``False`` when a container
-        stays, or when Docker gives no clean answer, within that time.
+        :data:`_REMOVAL_WAIT_SECONDS` of broker clock. Each poll gets only the
+        time that is left, because a slow poll (a new SSH connection on a
+        remote backend) must not hold the start gate for minutes. Returns
+        ``False`` when a container stays, or when Docker gives no clean
+        answer (``rc != 0``), within that time.
         """
         argv = ["ps", "-aq"]
         for container_id in ids:
             argv += ["--filter", f"id={container_id}"]
-        attempts = max(1, int(_REMOVAL_WAIT_SECONDS / max(_REMOVAL_POLL_SECONDS, 0.001)))
-        for attempt in range(attempts):
-            found = await self._docker.run(argv, timeout=_SMALL_TIMEOUT_SECONDS)
+        deadline = self._clock() + _REMOVAL_WAIT_SECONDS
+        while (remaining := deadline - self._clock()) > 0:
+            found = await self._docker.run(
+                argv, timeout=min(_SMALL_TIMEOUT_SECONDS, remaining),
+            )
             if found.rc == 0 and not found.stdout.strip():
                 return True
-            if attempt + 1 < attempts:
-                await asyncio.sleep(_REMOVAL_POLL_SECONDS)
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(_REMOVAL_POLL_SECONDS, remaining))
         return False
 
     def _is_remote(self) -> bool:
