@@ -3637,7 +3637,7 @@ A separate trace of production found these facts. This section did not trace pro
 - The model made 0 tool calls, drafted the mail and said that it could not send it. The words "hand it to the email assistant" match the persona bullet "hand it to email_assistant" (`EMAIL_DELEGATION_BULLETS`, `orchestrator/agents.py:68-117`).
 - The prompt held 58,040 tokens by the count of the provider. The next message matched `email` only, and it sent the mail.
 
-**Derived, not traced.** The count uses the base of the test fixtures, 57 tools (`tests/unit/test_exact_tool_count.py:348`). The live base can differ (§4.3.2). With the load tool, `email` (31, less `email_assistant`) and `projects` (23), the sum is 111, over `MAX_REQUEST_TOOLS` (110, `:2680`). A local replay of `choose` on 2026-12-01, with those words and a sticky `email`, gave `('projects',)` and evicted `email`, with the room rule on or off. With the count guard at 160, it kept both packs.
+**Derived, not traced.** The count uses the base of the test fixtures, 57 tools (`tests/unit/test_exact_tool_count.py:348`). The live base can differ (§4.3.2). With the load tool, `email` (31, less `email_assistant`) and `projects` (23), the sum is 111, over `MAX_REQUEST_TOOLS` (110, `:2680`). A local replay of `choose` on 2026-12-01, with those words and a sticky `email`, gave `('projects',)` and evicted `email`, with the room rule on or off. With the count guard at 128 (or 160), it kept both packs.
 
 ### 11.3 Audit: what exists, and why it does not feel seamless
 
@@ -3690,7 +3690,9 @@ The budget counts the schemas and the rules blocks of the packs and the found to
 
 **Why 32,000, and one number for each tier.** The failing turn needed 16,087. The budget holds `email`, `projects`, `calendar-day` and `projects-plan` at once (29,568). At the full budget, the prompt stays near 74,000 tokens, with about 26,000 tokens of room for more history under the price step of Haiku 5.5. The tier is not known when `choose` runs. The executor applies the packs (`executor.py:8376`) before the turn-kind request settles the tier, and that request carries the pack offer (`:12151-12154`). Each chain can also fail over to a DeepSeek step. A higher budget for `tier-powerful` waits for a later slice, after CS-2 is live and the eval holds.
 
-**The count guard.** `MAX_PACKS` stops binding. `MAX_REQUEST_TOOLS` becomes 160 under the flag, as a guard of accuracy and not of cost. The four packs above with the base make 157 tools. `MAX_PACK_TOOLS` (35) stays a rule of the registry.
+**The count guard.** `MAX_PACKS` stops binding. `MAX_REQUEST_TOOLS` becomes 128 under the flag, as a guard of accuracy and not of cost.
+- The OpenAI and DeepSeek APIs refuse a request with more than 128 functions. Each chain can fail over to a DeepSeek step. So 128 is the vendor limit (review of STL-1).
+- The four packs above with the base make 157 tools, so they do not all fit at once. `MAX_PACK_TOOLS` (35) stays a rule of the registry.
 
 **Can the top tier hold every tool? No.** Every pack costs about 93,600 tokens, so the prompt reaches about 136,000.
 - The window of Sonnet 5.5 holds it (1M at standard price [S10]), but the DeepSeek step of the chain may not.
@@ -3801,7 +3803,7 @@ A second test fails on "Switched to" for an org on the flag. The eval check `no_
 
 #### 11.5.7 The failing turn under the design
 
-- The words name mail and tasks. `choose` keeps `email` (sticky and named) and `projects` (words): 16,087 tokens of 32,000, and 111 tools of 160.
+- The words name mail and tasks. `choose` keeps `email` (sticky and named) and `projects` (words): 16,087 tokens of 32,000, and 111 tools of 128.
 - No pack leaves, so the context of the turn holds no line about packs.
 - The model reads the overdue tasks with the `projects` tools and sends the mail with the `email` tools, through its card.
 - If the budget were full, `projects` (word-only) would leave before `email` (G1), and its results would stay in the history.
@@ -3817,7 +3819,7 @@ Each rung ends in a demo on production in the own org of the owner, after the ow
 
 | Slice | Task | What | Tier | Gate | Rung |
 |---|---|---|---|---|---|
-| STL-1 | 4679 | The flag, G1, the room switch, the guard of 160, no `MAX_PACKS`, the offer of each allowed pack, and the rung-0 texts of §11.5.5 | STD, shared seam, Opus builder | AGENT-SAFE, dark. Flip OWNER-GATE | 0 |
+| STL-1 | 4679 | The flag, G1, the room switch, the guard of 128, no `MAX_PACKS`, the offer of each allowed pack, and the rung-0 texts of §11.5.5 | STD, shared seam, Opus builder | AGENT-SAFE, dark. Flip OWNER-GATE | 0 |
 | STL-8 | 4681 | The `stl` arm, its chats and checks, scripted | LOW | AGENT-SAFE | 0 |
 | STL-2 | 4682 | `PACK_TOKENS`, its golden, and the budget in each room site | STD, shared seam, Opus builder | AGENT-SAFE, dark | 1 |
 | STL-3 | 4683 | The stable index in the load description, and the check of an integration | STD | AGENT-SAFE, dark | 1 |
@@ -3831,10 +3833,10 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 
 **Why G1 alone is not rung 0.** The investigator proposed G1 and a bridge line (G2) for task 4679. With G1 only, `choose` keeps `email` and drops `projects`. A load of `projects` then fits 110 only when the loader reaches its owner and `find_tools` is off. So G1 alone moves the failure to the tasks half. The model also seldom loads a pack itself (3 of 70 turns in OA-8e run 1). So STL-1 adds the headroom and the wider offer. G2 becomes the model-only texts of the rung-0 column, because the owner wants no text about tools for the member.
 
-**What rung 0 still feels.** A load can still not fit when more than 160 tools of packs whose calls ran are held. Then the hand-off or `spawn_subagents` does the work in the same turn. Where RSA retires the owner and no sub-agent is on, step 5 applies, and that is a felt limit. STL-4 closes it.
+**What rung 0 still feels.** A load can still not fit when more than 128 tools of packs whose calls ran are held. Then the hand-off or `spawn_subagents` does the work in the same turn. Where RSA retires the owner and no sub-agent is on, step 5 applies, and that is a felt limit. STL-4 closes it.
 
 **STL-1 (task 4679).**
-- **The rule.** With the flag on, the count of packs never binds, and the tool guard is 160. STL-1 binds the count guard only. The budget of 32,000 tokens is STL-2.
+- **The rule.** With the flag on, the count of packs never binds, and the tool guard is 128. STL-1 binds the count guard only. The budget of 32,000 tokens is STL-2.
 - **Files.**
   - `packages/acb_skills/acb_skills/tool_packs.py`, the choice: `seamless_on`, `choose` and its cap loop `_over`, `_leave_order`, `PackRun.spare`, `_step_aside` and `_skills_of`.
   - `tool_packs.py`, the loader: `plan_loader` and its `_fits`, `_past_cap`, `_refused_detail`, `_room_for`, `_admit_found` and `_fit` of `FindTools`.
@@ -3898,7 +3900,7 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 ### 11.9 Choices made under the delegation, and the two decisions of the owner
 
 **Made under the delegation (D244).** The section named gives the reason of each one.
-- A token budget of 32,000 for packs, a count guard of 160, and no `MAX_PACKS` (§11.4).
+- A token budget of 32,000 for packs, a count guard of 128, and no `MAX_PACKS` (§11.4).
 - The room rule on its own switch, and leave orders 4 and 5 (§11.5.4).
 - The index in the load description, with stable bytes (§11.5.1).
 - Model notes give the next act only, and an org on the flag gets no WT-4 line (§11.5.5).
