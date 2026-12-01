@@ -91,7 +91,8 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
     ("packages/acb_skills/acb_skills/notes_ai_tools.py",
      ", and the card cannot show it."): (
         "Content: a question to a meeting that holds a guillemet (task 4727). "
-        "The same answer on every channel."),
+        "No WhatsApp turn holds this write (batch_read_tools keeps only read "
+        "tools), so this text never reaches WhatsApp."),
     ("apps/services/gateway/gateway/app_requests.py",
      "The change holds a value that the card cannot show exactly"): (
         "Content: a 422 bad_args of an app request. The same answer on every "
