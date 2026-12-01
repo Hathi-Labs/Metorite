@@ -130,8 +130,10 @@ def world(monkeypatch) -> World:
     async def _is_active(thread_id):
         return w.active.get(thread_id, False)
 
-    async def _was_stopped(_tid):
-        return w.stopped
+    async def _was_stopped(_tid, *, organization_id):
+        # Task 4348: the Stop mark is keyed by the org of the send. A call
+        # with no org reads no mark, so a lost org fails the Stop tests.
+        return w.stopped if organization_id else False
 
     from orchestrator import steer
 
@@ -1021,8 +1023,9 @@ def route(monkeypatch, world) -> Any:  # noqa: C901 — one fixture holds every 
     async def _dispatch(_tid, _cmd):
         return True
 
-    async def _was_stopped(_tid):
-        return w.stopped or world_stopped.stopped
+    async def _was_stopped(_tid, *, organization_id):
+        # Task 4348: no org reads no Stop mark (see the fixture above).
+        return (w.stopped or world_stopped.stopped) if organization_id else False
 
     class _Admitted:
         admitted = True

@@ -384,7 +384,8 @@ class SendClaim:
         with contextlib.suppress(Exception):
             from orchestrator.steer import was_stopped
 
-            return bool(await _step(was_stopped(self.thread_id)))
+            # The Stop mark is keyed by the org of this send (task 4348).
+            return bool(await _step(was_stopped(self.thread_id, organization_id=self.org)))
         return False
 
     async def settle_end(self, *, stopped: bool | None = None) -> None:

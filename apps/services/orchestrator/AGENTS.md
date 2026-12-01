@@ -35,6 +35,10 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - Only the gateway's run route calls `begin`. The value moves from `claim` to `pending` to `run`, and each move goes only through `TenantRedis.replace_if`, so two runs of one send cannot both start. A release uses `delete_if` on each value that its request wrote, so it never deletes a newer value.
    - A repeat replays only a run that the stream's first `RUN_STARTED`, or the live-run index, names. It reads the stream only through `stream_relay.stream_head`, one `XRANGE` that never blocks. Each Redis step has a hard timeout. Fences: `test_send_once.py`, `test_send_once_real_redis.py` (a private real Redis).
    - `stream_relay.replay_events` sends no `BLOCK`, so a read past the last entry returns at once. Never put `block=0` back: it waits forever.
+5b. **`steer.py` keeps the steer store and the Stop mark under the org** (task 4348, MT-1e slice 2a). The keys are `cc:<org>:steer:<thread>` and `cc:<org>:steer-stopped:<thread>`, through `acb_common.tenant_redis`. Never build them as a string.
+   - Each store function takes `organization_id` as a required keyword. The caller reads it from the server side: the session, the run's argument, the bound tenant of the run, or the process record of the sweep. Never from a request field.
+   - With no org, a function touches no key, logs `steer.no_org`, and never raises. A terminal event with no org keeps the unread notes for `end_of_run`.
+   - The discard callback of `_forget_durable` gets the org by value. It runs later on the owner's loop, where no tenant need be bound. Fences: `test_steer_tenant.py`, `test_tenant_keys_real_redis.py` (a private real Redis).
 6. All agents must go through MAF. No raw Copilot SDK path for business execution.
 7. mutation_runner.py runs inside the Docker sandbox and uses the Copilot SDK directly (by design).
 8. workflow_tools.py gives published workflows to every agent as a trio: `list_workflows`, `run_workflow` and `get_workflow_run` (spec `workflows_app.md` F13). The gated `_tool_injection` pipeline injects it.

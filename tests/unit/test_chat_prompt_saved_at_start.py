@@ -107,7 +107,7 @@ def world(monkeypatch):
     async def _route(thread_id, actor, text_):
         return TurnDecision(getattr(Route, w.route), "test")
 
-    async def _apply(decision, req, agent_name, actor, room):
+    async def _apply(decision, req, agent_name, actor, room, *, organization_id):
         if decision.route is Route.ENGAGE:
             return None
         return JSONResponse(
@@ -132,7 +132,7 @@ def world(monkeypatch):
         yield {"type": "RUN_STARTED", "threadId": thread_id}
         yield {"type": "RUN_FINISHED", "threadId": thread_id}
 
-    async def _no_run(thread_id, actor):
+    async def _no_run(thread_id, actor, *, organization_id=None):
         return False
 
     monkeypatch.setattr(agent, "assert_can_run_agent_in_session", _noop)

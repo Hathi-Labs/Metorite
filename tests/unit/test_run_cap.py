@@ -379,7 +379,9 @@ def route_world(monkeypatch, fake_redis):
     async def _route(thread_id, actor, text_):
         return TurnDecision(getattr(Route, w.route), "test")
 
-    async def _apply(decision, req, agent_name, actor, room):
+    async def _apply(decision, req, agent_name, actor, room, *, organization_id):
+        # Task 4348: the route passes the session's org to the steer store.
+        assert organization_id == _ORG
         if decision.route is Route.ENGAGE:
             return None
         w.calls.append("steer")
