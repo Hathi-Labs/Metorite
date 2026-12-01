@@ -4073,7 +4073,11 @@ REACH_MIN_TOOLS = 11
 #: Packs of an owner of :data:`SPECIALIST_STAYS_UNTIL_REACHED` that never count
 #: in the reach test, whatever their size. ``calendar-day`` plans the day and
 #: edits no task, so it is no way to do Projects work (CAL-1a, task 1675).
-REACH_NOT_WORK: frozenset[str] = frozenset({"calendar-day"})
+#: WS-SF SF-5b (task 4385): ``projects-authority`` holds 12 tools since the two
+#: verdict tools joined it. Its tools act on pins, updates, contracts, agent
+#: questions and one verdict, so it carries no work request. It stays out of
+#: the reach test, as it was when it held fewer than :data:`REACH_MIN_TOOLS`.
+REACH_NOT_WORK: frozenset[str] = frozenset({"calendar-day", "projects-authority"})
 
 
 def _specialist_leaves(owner: str, held_slugs: Iterable[str], via: Iterable[str]) -> bool:

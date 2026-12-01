@@ -764,8 +764,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "The authority page and the updates of a project, and the "
             "contract of an epic: read the pinned pages, pin or unpin one, "
             "read, post or delete an update, set the contract of an epic, "
-            "list or answer the questions that agents put to the member, and "
-            "find the tasks most like a report."
+            "list or answer the questions that agents put to the member, "
+            "find the tasks most like a report, and read or act on the triage "
+            "verdict of an intake item."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the "
@@ -776,7 +777,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "project, to post one with the health that the member picks, and "
             "to delete one, and the tool that sets the contract of an epic. "
             "It also holds the read that finds the known tasks most like a "
-            "report (\"is this a known bug?\"). "
+            "report (\"is this a known bug?\"), the read of the stored triage "
+            "verdicts, and the card that acts on the verdict of one item. "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
@@ -784,6 +786,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "tools": (
             "agent_questions",
             "answer_agent_question",
+            "check_known_bug",
             "delete_project_update",
             "find_similar_tasks",
             "list_project_updates",
@@ -791,6 +794,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "post_project_update",
             "project_authorities",
             "set_epic_contract",
+            "triage_verdict",
             "unpin_authority",
         ),
         "owner": "projects-assistant",

@@ -737,19 +737,11 @@ MANIFEST: tuple[Route, ...] = (
     # `undo_duplicate` action of `triage_intake`.
     Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
     # WS-SF SF-4d (task 4649): the stored triage verdicts of the queue, for
-    # the Triage rail. Dark behind TRIAGE_VERDICT_ORGS. Class X until SF-5b
-    # (task 4385) builds the tool `triage_verdict`, as SW-62 did for
-    # releaseSession. A class A row would put a PLANNED tool in UI_ACTIONS,
-    # and the debt ratchet of `acb_skills.chat_parity` refuses that. It is in
-    # no door set (no MCP_ROUTES row).
-    Route(
-        "GET",
-        "/projects/intake/verdicts",
-        "",
-        "X",
-        "The verdict read of the Triage rail (SF-4d), dark. Class X until SF-5b "
-        "(task 4385) builds its chat and MCP tool triage_verdict.",
-    ),
+    # the Triage rail. Dark behind TRIAGE_VERDICT_ORGS. SF-5b (task 4385)
+    # built the read tool `triage_verdict`, so the row is class A. The class B
+    # `check_known_bug` reads it before its card (COMPOSITE). It is in no door
+    # set (no MCP_ROUTES row): SF-5c waits on an owner ruling.
+    Route("GET", "/projects/intake/verdicts", "triage_verdict", "A"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -875,6 +867,10 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "ask_person": frozenset({"my_decisions"}),
     "withdraw_ask": frozenset({"my_decisions"}),
     "add_subtasks": frozenset({"create_task"}),
+    # WS-SF SF-5b (task 4385): the verdict card of one intake item. It reads
+    # the verdict through `triage_verdict`'s route, and Approve writes through
+    # `triage_intake`'s duplicate or accept route under the one card.
+    "check_known_bug": frozenset({"triage_verdict", "triage_intake"}),
     # WS-55 EA-18d (spec §12.8): the member answers one agent question under
     # one card. The write is ONE `prompt` on `POST …/agent-runs/{id}/activities`,
     # which stays the route of `post_agent_activity` (PLANNED for EA-12e). The
@@ -1449,9 +1445,18 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "page": "intake_queue",
         "page_size": "intake_queue",
     },
+    # WS-SF SF-5b: the verdict read. `check_known_bug` sends the one item.
+    ("GET", "/projects/intake/verdicts"): {
+        "project_id": "triage_verdict.project_id",
+        "page": "triage_verdict",
+        "page_size": "triage_verdict",
+        "task_id": ("triage_verdict.task_id", "check_known_bug.task_id"),
+    },
     ("POST", "/projects/intake/{task_id}/accept"): {"status_id": "triage_intake.status"},
     ("POST", "/projects/intake/{task_id}/duplicate"): {
         "duplicate_of_task_id": "triage_intake.duplicate_of",
+        # WS-SF SF-5b: Approve on a duplicate verdict attaches the report.
+        "attach": "check_known_bug",
     },
     ("POST", "/projects/intake/{task_id}/snooze"): {"until": "triage_intake.until"},
     ("GET", "/projects/notifications"): {
@@ -1705,10 +1710,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
-    # WS-SF SF-4 (task 4310): the attach of the Triage rail. SF-5 gives it to the chat.
-    ("POST", "/projects/intake/{task_id}/duplicate"): {
-        "attach": "The attach of a report to a known bug on the Triage rail (SF-4). SF-5 (task 4311) gives it to the chat.",
-    },
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
     ("GET", "/projects/agent-work/landing"): {
@@ -2388,6 +2389,9 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
     "intakeApi.undoDuplicate": "triage_intake",
+    # WS-SF SF-5b (task 4385): the verdict read of the Triage rail. The chat
+    # reads it and shows the one card of the verdict.
+    "intakeApi.verdicts": "check_known_bug",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
     "export.exportPath": "export_tasks",
 }
@@ -2396,12 +2400,6 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
-    # WS-SF SF-4d (task 4649). The route is class X until SF-5b builds its
-    # tool. SF-5b then moves this row to UI_ACTIONS.
-    "intakeApi.verdicts": (
-        "The verdict read of the Triage rail (SF-4d), dark behind TRIAGE_VERDICT_ORGS. "
-        "SF-5b (task 4385) builds its chat tool and moves this row to UI_ACTIONS."
-    ),
     "agentRunsApi.releaseSession": (
         "The Release all runs button of a session on the Agents map (SW-62 item 4). "
         "The route is class X until SW-62 item 5 builds its chat tool."

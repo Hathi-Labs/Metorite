@@ -145,6 +145,9 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-39 LP-1a: the health of a project update, in words ("At risk").
   "health": { label: "Health", kind: "words" },
   "icon": { label: "Icon" },
+  // WS-SF SF-5b: what Approve and Reject do on the card of a triage verdict.
+  "if you approve": { label: "If you approve" },
+  "if you reject": { label: "If you reject" },
   "icon_slot": { label: "Icon colour" },
   "impact": { label: "Impact" },
   "important": { label: "Important", kind: "flag" },
@@ -217,6 +220,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },
   "repeats": { label: "Repeats" },
+  // WS-SF SF-5b: the short reason of a triage verdict.
+  "reason": { label: "Reason" },
   "recipient": { label: "Recipient" },
   "removed check N": { label: "Removed check", plural: "Removed checks" },
   "report": { label: "Report" },
@@ -278,6 +283,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "unfinished": { label: "Unfinished tasks" },
   "until": { label: "Until", kind: "date" },
   "updated_at": { label: "Updated", kind: "date" },
+  // WS-SF SF-5b: the word of a triage verdict.
+  "verdict": { label: "Verdict", kind: "words" },
   "view": { label: "View" },
   "view_type": { label: "View type", kind: "words" },
   "visible to": { label: "Visible to" },

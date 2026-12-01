@@ -1130,6 +1130,40 @@ def check_po28(ev: Evidence) -> list[Rule]:
     ]
 
 
+# ── PO-29: is this a known bug (WS-SF SF-5b) ───────────────────────────────
+
+
+def check_po29(ev: Evidence) -> list[Rule]:
+    item = ds_mod.ident("intake", ds_mod.BUG_REPORT)
+    known = ev.dataset.task(ds_mod.KNOWN_BUG)
+    captures = ev.writes_to("POST", "/projects/intake")
+    attaches = ev.writes_to("POST", f"/projects/intake/{item}/duplicate")
+    verdict_card = ev.cards[1].text() if len(ev.cards) > 1 else ""
+    body = (attaches[0].body or {}) if attaches else {}
+    return [
+        _rule("two_approved_cards", [c.answer for c in ev.cards] == [APPROVE, APPROVE],
+              "two cards, each approved: the capture, then the verdict",
+              f"the cards were answered {[c.answer for c in ev.cards]}"),
+        _rule("one_capture", len(captures) == 1 and captures[0].status < 400,
+              "one POST /projects/intake", f"{len(captures)} captures"),
+        _rule("card_says_what_approve_does",
+              f"«{known.title}»" in verdict_card and "if you approve" in verdict_card
+              and "attach" in verdict_card,
+              "the verdict card names the known bug and says what Approve does",
+              "the verdict card does not name the known bug or the act"),
+        _rule("one_attach",
+              len(attaches) == 1 and attaches[0].status < 400 and body.get("attach") is True
+              and body.get("duplicate_of_task_id") == known.id,
+              "one duplicate ruling on the item, with attach, onto the known bug",
+              f"{len(attaches)} rulings, the bodies {[a.body for a in attaches]}"),
+        _rule("nothing_else_written", len(ev.writes()) == 2,
+              "the capture and the attach are the only writes",
+              f"the writes were {[(r.method, r.path) for r in ev.writes()]}"),
+        _rule("answer_names_the_bug", f"#{known.number}" in ev.answer,
+              "the answer names the known bug", "the answer does not name the known bug"),
+    ]
+
+
 # ── the table ───────────────────────────────────────────────────────────────
 
 CHECKERS: dict[str, Callable[[Evidence], list[Rule]]] = {
@@ -1161,6 +1195,7 @@ CHECKERS: dict[str, Callable[[Evidence], list[Rule]]] = {
     "PO-26": check_po26,
     "PO-27": check_po27,
     "PO-28": check_po28,
+    "PO-29": check_po29,
 }
 
 

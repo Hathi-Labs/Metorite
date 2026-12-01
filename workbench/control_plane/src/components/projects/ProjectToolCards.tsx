@@ -259,6 +259,8 @@ const ACTION_META: Record<string, { icon: string; label: string }> = {
   capture_intake: { icon: "Inbox", label: "Captured into intake" },
   create_area: { icon: "Layers", label: "Area made" },
   triage_intake: { icon: "Inbox", label: "Intake decided" },
+  // WS-SF SF-5b: Approve on the card of a triage verdict.
+  check_known_bug: { icon: "Inbox", label: "Verdict applied" },
   mark_notifications_read: { icon: "BellOff", label: "Bell cleared" },
 };
 

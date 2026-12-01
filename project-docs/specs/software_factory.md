@@ -744,6 +744,19 @@ of them.
 SF-4d are on main, so it can start. The spec audit of 2026-12-01 replaced the
 first text of this slice, because that text could not be built.
 
+**Status: BUILT (2026-12-01). It waits for the owner preview before the
+merge.** The route reads the flag first, so with `TRIAGE_VERDICT_ORGS` off
+the tool says "No verdict is available yet." The build made three choices
+that this text did not record:
+
+- The wait reads the verdict each 3 seconds, and `asyncio.wait_for` stops it
+  at 45 seconds. A test replaces the pause (`inbox._sleep`).
+- A target that the member cannot open hides the verdict, as on the rail. The
+  tool then says "No verdict is available yet."
+- `projects-authority` holds 12 tools now, and that is more than
+  `tool_packs.REACH_MIN_TOOLS`. So `REACH_NOT_WORK` names it, and the reach
+  test of the loader acts as it did before.
+
 - **Two steps and two cards.** A write tool shows exactly one card, and only
   reads come before it (`tests/unit/test_projects_agent_writes.py`). So
   `capture_intake` captures the text with its own card. Then
@@ -2107,7 +2120,7 @@ the gaps as "not found", not "does not exist".
 | SF-4d | F1 | The verdict route for the Triage rail (dark) | HIGH | 4649 |
 | SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
-| SF-5b | F1 | The verdict card in chat (after SF-4d, with the owner preview before the merge) | STANDARD | 4385 |
+| SF-5b | F1 | The verdict card in chat (BUILT, waits for the owner preview before the merge) | STANDARD | 4385 |
 | SF-5c | F1 | `triage_verdict` over the MCP (waits for an owner ruling on D11) | HIGH | 4660 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
@@ -2172,6 +2185,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
 | The factory protocol page states the fields, the values and the limits of the tool schemas, and the prompt carries the page | `tests/unit/test_playbook_factory_protocol.py` | Binds now |
 | The scenario `factory` scores each of the five facts, and its values equal the tool inputs | `tests/unit/test_kit_conformance.py` | Binds now. A live run is advisory |
+| SF-5b: the `task_id` filter of the verdict route narrows only the queue read. A card shows only for a verdict whose target the member can open, and Approve is the only write | `tests/unit/test_triage_verdict_route_r8.py`, the SF-5b tests in `tests/unit/test_projects_agent_writes.py`, PO-29 in `tests/unit/test_projects_ops_eval.py` | Binds now |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
 | SF-3b and SF-3d: one shared daily cap, with one unit for each check that misses the exact key, taken before the embed. Over the cap, no embed and no model call, on each day | `test_one_cap_helper_and_no_private_copy`, `test_the_cap_counts_one_unit_for_each_check`, `test_over_the_cap_the_job_queues_for_tomorrow` and `test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day` in `tests/unit/test_alignment_findings.py` | Binds now |

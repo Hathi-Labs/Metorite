@@ -36,6 +36,8 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_a_shadow_row_never_reaches_the_route`` goes red.
 * M4. ``triage.read_triage_findings``: skip the stale-hash rule.
   ``test_r8_a_stale_hash_and_a_ruled_item_are_absent`` goes red.
+* M5. ``intake.list_intake_verdicts``: ignore the ``task_id`` filter (SF-5b,
+  task 4385). ``test_r8_the_task_id_filter_narrows_to_one_item`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -271,3 +273,52 @@ def test_r8_the_batch_read_equals_the_single_read(w: Any) -> None:
         many, single = asyncio.run(go(user))
         assert sorted(many, key=lambda f: f.task_id) == sorted(single, key=lambda f: f.task_id)
     assert len(asyncio.run(go(w.a))[0]) == 2 and asyncio.run(go(w.c))[0] == []
+
+
+# ── 5. The one-item filter (SF-5b, task 4385) ───────────────────────────────
+
+
+def test_r8_the_task_id_filter_narrows_to_one_item(w: Any) -> None:
+    """``task_id`` gives the verdict of that item alone. A bad id, an id that
+    is not in the queue and a hidden id give no rows, never an error."""
+    p = w.p
+    w.script.pick = "new"
+    one = _capture(w, w.a, w.team_a, "The first report")
+    two = _capture(w, w.a, w.team_a, "The second report")
+    private_item = _capture(w, w.a, w.own, "A private report")
+    _drain(p, p.org_a)
+    assert set(_by_task(_rows_of(w, w.a, w.team_a))) == {one, two}
+
+    assert [r["task_id"] for r in _rows_of(w, w.a, None, f"task_id={one}")] == [one]
+    assert [r["task_id"] for r in _rows_of(w, w.a, w.team_a, f"task_id={two}")] == [two]
+    # The project scope still holds: the item is outside the project.
+    assert _rows_of(w, w.a, w.team_a, f"task_id={private_item}") == []
+    # A bad id and an id that is not in the queue give no rows.
+    assert _rows_of(w, w.a, None, "task_id=not-a-uuid") == []
+    assert _rows_of(w, w.a, None, "task_id=00000000-0000-0000-0000-000000000000") == []
+    # A hidden subject gives no rows, the same answer as no verdict.
+    assert _rows_of(w, w.c, None, f"task_id={private_item}") == []
+    # The guard comes first: a hidden project is still a 404.
+    assert _verdicts(w, w.c, w.own, f"task_id={private_item}").status_code == 404
+    # The other org never sees the item.
+    assert _rows_of(w, w.b, None, f"task_id={one}") == []
+
+
+def test_r8_the_task_id_filter_keeps_the_flag_first(w: Any, monkeypatch: Any) -> None:
+    """With the flag off, a filtered request opens no session either."""
+    p = w.p
+    w.script.pick = "new"
+    item = _capture(w, w.a, w.team_a, "A filtered verdict behind the flag")
+    _drain(p, p.org_a)
+    opened: list[str] = []
+    real = intake._tenant_session
+
+    def spy() -> Any:
+        opened.append("session")
+        return real()
+
+    monkeypatch.setattr(intake, "_tenant_session", spy)
+    monkeypatch.setattr(get_settings(), "triage_verdict_orgs", "", raising=False)
+    got = _verdicts(w, w.a, None, f"task_id={item}")
+    assert got.status_code == 200 and got.json() == {"rows": []}
+    assert opened == []
