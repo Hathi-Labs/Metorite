@@ -422,6 +422,7 @@
       "tests/unit/test_notes_keys_per_org_r8.py",
       "tests/unit/test_notes_live_wanted_r8.py",
       "tests/unit/test_notes_meeting_owner_r8.py",
+      "tests/unit/test_notes_meeting_lifecycle_tools_r8.py",
       "tests/unit/test_notes_meeting_read_tools_r8.py",
       "tests/unit/test_notes_meeting_write_tools_r8.py",
       "tests/unit/test_notes_tenant_isolation_r8.py",
