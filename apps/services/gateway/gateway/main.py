@@ -2042,6 +2042,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # MIR-1b — the three routes of the Salesforce mirror. Dark: while
+    # API_CONNECTIONS_ORGS and SALESFORCE_MIRROR_ORGS do not both hold the
+    # org, each route answers 404.
+    from gateway.routes.integrations_salesforce_mirror import router as _sf_mirror_router
+
+    app.include_router(_sf_mirror_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # API-3 — the four call routes of an API connection (find, describe,
     # read, write). Dark: while API_CONNECTIONS_ORGS does not hold the org,
     # each route answers 404. The write route refuses every call (D-API-4).
