@@ -282,10 +282,15 @@ class Release:
         free = self.free_trees(finder, ours, mine_cwds if me is not None else set())
         paths = [t["path"] for t in free]
 
-        kept = self.stop_stacks(paths)  # step 3: a refused stack keeps its worktree
+        # Step 5, the read pass first: a worktree with a refused or a protected
+        # process keeps all its resources, before any stop of steps 3 and 4.
+        plan, kept = self.classify_processes(paths, live, protect, recent)
+        paths = [x for x in paths if x not in kept]
+        kept |= self.stop_stacks(paths)  # step 3: a refused stack keeps its worktree
         paths = [x for x in paths if x not in kept]
         self.remove_sets(paths, procs, protect)  # step 4
-        kept |= self.stop_processes(paths, live, protect, recent)  # step 5
+        plan = [x for x in plan if not any(_inside(k, x[3]) for k in kept)]
+        kept |= self.stop_processes(plan, paths, live, protect)  # step 5, the signals
         self.remove_trees([t for t in free if t["path"] not in kept])  # step 6
         self.release_runs(mine, live | ({0} if me is not None else set()), recent)  # step 7
         return self.finish()  # step 8
@@ -540,7 +545,8 @@ class Release:
         ports = (str(5433 + 10 * slot), str(5434 + 10 * slot))
         port_re = re.compile(rf"(?:^|[:@=])(?:{ports[0]}|{ports[1]})(?:$|\D)")
         for p in procs:
-            if p.uid != self.uid or p.pid in protect or p.pid <= 1:
+            # A protected process (the release, the caller's session) is a user too.
+            if p.uid != self.uid or p.pid <= 1:
                 continue
             env = self.environ_of(p.pid)
             if env is None:
@@ -566,25 +572,33 @@ class Release:
 
     # -- step 5: left processes ----------------------------------------------
 
-    def stop_processes(self, paths: list[str], live: set[int], protect: set[int], recent: bool) -> set[str]:
-        """Step 5. Returns the worktrees that keep a refused process."""
+    def classify_processes(self, paths: list[str], live: set[int], protect: set[int],
+                           recent: bool) -> tuple[list[tuple[int, int, str, str]], set[str]]:
+        """Step 5, the read pass. It runs BEFORE step 3 and sends no signal.
+
+        Returns (the plan: pid, start, label, cwd) and the worktrees that keep a
+        refused or a protected process. Such a worktree drops out of steps 3 to 6,
+        so a test of another lane, or of the caller, keeps its stack and its set."""
         kept: set[str] = set()
+        plan: list[tuple[int, int, str, str]] = []
         if not paths:
-            return kept
+            return plan, kept
         procs = self.procs() or []
-        plan = []
         for p in procs:
-            if p.uid != self.uid:
-                continue
             cwd = self.cwd_of(p.pid) or ""
-            if not any(_inside(path, cwd) for path in paths):
+            here = {x for x in paths if _inside(x, cwd)}
+            if not here:
+                continue
+            if p.uid != self.uid:
+                self.refuse(f"pid {p.pid}", "a process of another user")
+                kept |= here
                 continue
             if p.pid in protect:
                 # The release, its chain, or the caller's session: it stays, and so does its worktree.
                 mine = self.me_pid is not None and self.me_pid in self.protected(procs, p.pid)
                 self.refuse(f"pid {p.pid}", "a process of the caller's session (a self-release)" if mine
                             else "the release itself, or an ancestor of it")
-                kept |= {x for x in paths if _inside(x, cwd)}
+                kept |= here
                 continue
             start = self.start_of(p.pid)
             if start is None:
@@ -593,14 +607,24 @@ class Release:
             if ok and recent and why.startswith("under session"):
                 ok, why = False, "its session wrote in the last hour (IDLE-0 rule 2)"
             if ok:
-                plan.append((p.pid, start, reaper.command_label(p.cmd)))
+                plan.append((p.pid, start, reaper.command_label(p.cmd), cwd))
             else:
                 self.refuse(f"pid {p.pid}", why)
-                kept |= {x for x in paths if _inside(x, cwd)}
-        for pid, start, label in plan:
+                kept |= here
+        # A process of a kept worktree stays with it.
+        plan = [x for x in plan if not any(_inside(k, x[3]) for k in kept)]
+        return plan, kept
+
+    def stop_processes(self, plan: list[tuple[int, int, str, str]], paths: list[str], live: set[int],
+                       protect: set[int]) -> set[str]:
+        """Step 5, the signal pass. Each pid is read again just before its signal.
+        Returns the worktrees that keep a process that changed."""
+        kept: set[str] = set()
+        for pid, start, label, cwd in plan:
             ok, why = self.recheck(pid, start, live, paths, protect, None)
             if not ok:
                 self.refuse(f"pid {pid}", f"changed before the signal: {why}")
+                kept |= {x for x in paths if _inside(x, cwd)}
                 continue
             if not self.act(f"stop pid {pid} ({why}): {label}"):
                 continue

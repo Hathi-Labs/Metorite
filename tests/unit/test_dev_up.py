@@ -788,8 +788,17 @@ def test_stop_one_leaves_a_stale_pid_and_a_listener_of_another_tree(tmp_path):
     rc, calls, out = _stop_one(tmp_path, {500: other, 600: other}, pid_file=500, listeners=[600])
     assert rc == 0, out
     assert calls == []
-    assert "pid 500 is not ours, left" in out
-    assert "the listener 600 on port 3401 is not ours, left" in out
+    assert f"pid 500 is not ours, left (cwd {other})" in out
+    assert f"the listener 600 on port 3401 is not ours, left (cwd {other})" in out
+
+
+def test_stop_one_names_a_pid_whose_cwd_was_deleted(tmp_path):
+    mine = tmp_path / "wt-a"
+    mine.mkdir()
+    gone = Path(f"{mine} (deleted)")  # how /proc shows the cwd of a deleted worktree
+    rc, calls, out = _stop_one(tmp_path, {500: gone}, pid_file=500, listeners=[])
+    assert rc == 0 and calls == []
+    assert f"pid 500 is not ours, left (cwd {gone})" in out
 
 
 def test_stop_one_still_stops_the_stacks_own_pid_and_listener(tmp_path):

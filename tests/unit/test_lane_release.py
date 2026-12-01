@@ -219,6 +219,7 @@ def test_another_lanes_worktree_is_refused_and_left_alone(box):
 
 def test_another_lanes_process_is_never_signalled(box):
     path = box.tree("mine")
+    own = box.tree("mine2")
     box.agents = [{"name": LANE, "sessionId": "s-a", "id": "a1", "pid": 100, "status": "idle"},
                   {"name": "lane-b", "sessionId": "s-b", "id": "b1", "pid": 200, "status": "idle"}]
     box.proc(100, 1, CLAUDE)
@@ -227,12 +228,40 @@ def test_another_lanes_process_is_never_signalled(box):
     box.proc(310, 1, "bash -c 'sleep 999'", cwd=str(path), env={"CLAUDE_PID": "200"})  # an orphan of lane-b
     box.proc(320, 100, "bash -c 'npm run dev'", cwd=str(path), uid=UID + 1)  # another user
     box.proc(330, 100, "node mcp-server.js", cwd="/home/dev/Metorite")  # outside the tree
-    box.proc(340, 100, "bash -c 'uvicorn app'", cwd=str(path / "sub"))  # the lane's own
+    box.proc(340, 100, "bash -c 'uvicorn app'", cwd=str(own / "sub"))  # the lane's own, in its own tree
+    box.proc(350, 100, "bash -c 'uvicorn app'", cwd=str(path))  # the lane's own, beside lane-b
     assert box.release().run() == lr.EXIT_SOME_STAY
-    assert box.signals == [(340, 3400)]
+    assert box.signals == [(340, 3400)]  # 350 stays with the worktree that lane-b uses
     refused = _log(box)[-1][-1]
     assert "pid 300: under a session of another lane" in refused
     assert "pid 310: an orphan of session 200" in refused
+    assert "pid 320: a process of another user" in refused
+    assert path.is_dir() and not own.exists()
+
+
+def test_a_test_of_another_lane_keeps_the_stack_and_the_set_of_the_worktree(box):
+    t1 = box.tree("t1")
+    box.dev_up_names[str(t1)] = "metorite-dev-t1-pg"
+    box.docker_ps = f"metorite-scratch-console-s2\t{t1}\trunning"
+    box.agents = [{"name": "lane-b", "sessionId": "b", "pid": 700, "status": "idle"}]
+    box.proc(700, 1, CLAUDE, cwd="/home/dev/Metorite")
+    box.proc(701, 700, "bash -c 'uv run pytest'", cwd=str(t1))
+    assert box.release().run() == lr.EXIT_SOME_STAY
+    assert box.mark("dev_up") == [] and box.mark("dev_db") == [] and box.signals == []
+    assert t1.is_dir()
+    assert "pid 701: under a session of another lane" in _log(box)[-1][-1]
+
+
+def test_a_self_release_keeps_the_set_of_the_callers_background_test(box):
+    t = box.tree("bgtest")
+    elsewhere = box.tree("free2")
+    _self_box(box)
+    box.docker_ps = f"metorite-scratch-console-s2\t{t}\trunning\nmetorite-scratch-console-s3\t{elsewhere}\trunning"
+    # The caller's background test runs outside both trees, on slot 2.
+    box.proc(720, 100, "python -m pytest", cwd="/home/dev/Metorite", env={"METORITE_SCRATCH_SLOT": "2"})
+    box.release(self_session="me", cwd="/tmp").run()
+    assert box.mark("dev_db") == ["slot=3 --down"]
+    assert "set s2: it has a user: pid 720 has METORITE_SCRATCH_SLOT=2" in _log(box)[-1][-1]
 
 
 def test_a_slot_set_with_a_live_user_stays_and_a_free_one_goes(box):
@@ -466,12 +495,15 @@ def test_a_self_release_keeps_the_callers_chain_and_its_cwd_worktree(box):
     box.proc(160, 150, "python3 lane_release.py lane-a", cwd=str(gone))  # the release itself
     box.proc(170, 100, "bash -c 'npm run dev'", cwd=str(here))  # in the caller's cwd worktree
     box.proc(180, 100, "node mcp-server.js", cwd=str(gone))  # a child of the caller's session
-    box.proc(185, 1, "bash -c 'uvicorn app'", cwd=str(gone))  # a left orphan of the lane
+    box.proc(185, 1, "bash -c 'uvicorn app'", cwd=str(gone))  # an orphan beside the caller's processes
+    other = box.tree("orphan-only")
+    box.proc(186, 1, "bash -c 'uvicorn app'", cwd=str(other))  # a left orphan of the lane, alone
     box.dev_up_names[str(here)] = "metorite-dev-here-pg"
     rc = box.release(self_session="me", self_pid=160, cwd=str(here / "sub")).run()
     assert rc == lr.EXIT_SOME_STAY
     assert here.is_dir() and box.mark("dev_up") == []
-    assert box.signals == [(185, 1850)]  # never 100, 150, 160, 170 or 180
+    # Never 100, 150, 160, 170 or 180. And 185 stays with the worktree of the caller's processes.
+    assert box.signals == [(186, 1860)]
     refused = _log(box)[-1][-1]
     assert f"{here}: it holds the cwd of the caller (a self-release)" in refused
     assert "pid 180: a process of the caller's session" in refused

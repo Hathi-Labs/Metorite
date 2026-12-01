@@ -581,6 +581,10 @@ ours_pid() {
   return 1
 }
 
+# pid_cwd <pid>: the cwd of <pid> for a log line ("unreadable" when it cannot
+# be read). A deleted worktree reads as "<path> (deleted)", and that is not ours.
+pid_cwd() { readlink "${DEV_UP_PROC:-/proc}/$1/cwd" 2>/dev/null || echo unreadable; }
+
 # stop_one <name> <port>: end the process tree, then whatever still listens on
 # the port. uvicorn --reload runs a parent and a worker, and a kill of the
 # wrapper does not always reach both, so the port is the final test. Each
@@ -594,14 +598,14 @@ stop_one() {
     elif [ -n "$pid" ] && ours_pid "$pid"; then
       kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     elif [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      say "  $name: pid $pid is not ours, left"
+      say "  $name: pid $pid is not ours, left (cwd $(pid_cwd "$pid"))"
     fi
   fi
   for i in 1 2 3 4 5 6 7 8 9 10; do
     lp="$(listener_pid "$port")"
     [ -z "$lp" ] && break
     if ! ours_pid "$lp"; then
-      say "  $name: the listener $lp on port $port is not ours, left"
+      say "  $name: the listener $lp on port $port is not ours, left (cwd $(pid_cwd "$lp"))"
       rm -f "$STATE_DIR/$name.pid"
       return 0
     fi
