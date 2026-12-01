@@ -113,6 +113,7 @@ import {
   type MapMode,
   type MapView,
   NEW_VIEW,
+  blankCanvas,
   bucketView,
   endedIds,
   foldView,
@@ -238,12 +239,16 @@ function useQuestionTexts(map: AgentMap | null, projectId: string | undefined): 
 
 /**
  * Marks the paint of the map, and measures it from the answer of the read that it
- * draws. Each answer is measured once (AMR-4).
+ * draws. Each answer is measured once (AMR-4). AMR-5c: an answer that draws no
+ * map (words in place of it) is never measured, also when a later view draws it.
  */
 function useMapTiming(drawn: boolean, map: AgentMap | null) {
   const measured = useRef<number | null>(null);
   useEffect(() => {
-    if (!drawn) return undefined;
+    if (!drawn) {
+      if (map) measured.current = performance.getEntriesByName(MAP_RESPONSE_MARK).at(-1)?.startTime ?? measured.current;
+      return undefined;
+    }
     // Two frames: the first draws the cards, and the second runs after that paint.
     let second = 0;
     const first = requestAnimationFrame(() => {
@@ -564,7 +569,10 @@ export function AgentLenses({
   );
   if (contextGone) setSelection(null);
   const stops = useMemo(() => (model ? questionStops(model, questions.order) : []), [model, questions.order]);
-  const drawn = !phone && model !== null && model.sessions.length > 0;
+  const inScope = !model ? [] : scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
+  const blank = blankCanvas(inScope, { mode, find, selected, nameOf });
+  // AMR-5c: the words of an empty view are no map, so they set no first-map measure.
+  const drawn = !phone && model !== null && model.sessions.length > 0 && blank === null;
   useMapTiming(drawn, map);
 
   /** Closes the details when their session is under a node that folds. */
@@ -986,18 +994,10 @@ export function AgentLenses({
     );
   }
 
-  const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
   // Decision G6: under Active with no active agent, say so and offer them all.
-  const idle =
-    mode === "active" && !find.trim() && selected === null && inScope.length > 0 && !inScope.some(isActive);
+  const idle = blank === "idle";
   const emptyWords =
-    inScope.length === 0
-      ? choice === ME_VALUE
-        ? NO_AGENT_OF_YOURS
-        : NO_MATCH_COPY
-      : find.trim() && !inScope.some((s) => matchesFind(s, find, nameOf(s.person)))
-        ? NO_MATCH_COPY
-        : null;
+    blank === "empty" && choice === ME_VALUE ? NO_AGENT_OF_YOURS : blank === "empty" || blank === "no-match" ? NO_MATCH_COPY : null;
   const questionStop = selected ? stops.indexOf(selected) : -1;
   const at = questionStop >= 0 ? questionStop : Math.min(questionAt, Math.max(stops.length - 1, 0));
   const goQuestion = (by: number) => {

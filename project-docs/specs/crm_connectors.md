@@ -9,8 +9,9 @@ ingest the Salesforce data and read over all the Salesforce data to begin
 with."
 
 **Status:** ACTIVE for rung 1 (MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4), the
-read-only Salesforce mirror. The other connectors and the mapping (MIR-3) are
-PLANNED. Each slice needs its own audit
+read-only Salesforce mirror. MIR-1a is BUILT (task 4705): the adapter and the
+guard cap, with no caller yet. MIR-1c and MIR-3 come after rung 1. The other
+connectors and the mapping (MIR-3) are PLANNED. Each slice needs its own audit
 (`work_plan.md` §1).
 
 **Verified against** `origin/main` at `713db39ac`. Check each anchor at
@@ -82,7 +83,7 @@ The six methods of a connector map onto the operations of the protocol:
 
 | Connector method | Operations of `CrmSource` | Salesforce in MIR-1 |
 |---|---|---|
-| `connect` | `consent_url`, `finish_consent`, `refresh`, `revoke` | The API-11 route is the consent. `consent_url` and `finish_consent` raise. `refresh` and `revoke` use the API-11 functions |
+| `connect` | `consent_url`, `finish_consent`, `refresh`, `revoke` | The API-11 route is the consent. `consent_url` and `finish_consent` raise. `refresh` calls the injected function. `revoke` returns False and sends nothing. The token belongs to the API-11 connection, and only its disconnect revokes it |
 | `discover` | `discover`, `list_field_defs`, `list_pipelines` | Objects and fields from the describe calls. Stages from `OpportunityStage` |
 | `read` | `list_changed`, `list_by_ids`, `count_records`, `list_users`, `list_deal_contact_roles` | SOQL reads, one page for each call |
 | `deleted` | `list_deleted` | `queryAll` with `IsDeleted = true` |
@@ -104,15 +105,27 @@ slice here changes no Zoho behaviour. The existing CRM tests prove it.
 ### 4.1 The adapter, `crm_sources/salesforce/`
 
 - **Credential.** The adapter takes a `SourceCredential` and a refresh function
-  through its constructor. The runner builds both from the API connection of the
-  org (`shared_token.fresh_credential` with `api_egress.refresher`). So one
-  token and one refresh rule serve the chat and the mirror.
+  through its constructor. The `refresh` callable is
+  `shared_token.fresh_credential(org, provider="api:salesforce",
+  owning_app="integrations", refresh=api_egress.refresher(SALESFORCE),
+  needs_refresh=auth.needs_refresh, now=auth.utcnow)`, so the new token is
+  stored. `None` stops the run with the code `disconnected`. The adapter never
+  calls `api_egress.refresher` directly. Before the run starts, the runner
+  refuses a row whose plain `api_domain` differs from the sealed one, as
+  `api_egress.ready` does. It then checks the host with `call.check_host`. So
+  one token and one refresh rule serve the chat and the mirror.
 - **Host.** The host comes from the sealed credential only. Each request passes
   the host rule of API-11 (`template.suffix_host`) before a socket opens.
 - **Egress.** Each request goes through `outbound_guard`, https on port 443 only,
   with no redirect. This server-side read gains its own answer cap in the
-  guard. The code holds a hard ceiling (proposed 8 MiB) and a longer total time.
-  The default cap of every other caller stays 64 KiB.
+  guard. `MAX_ANSWER_CEILING = 8 MiB` and `TOTAL_CEILING_S = 150`.
+  `request_https` and `send` take keyword-only `max_bytes` and `total_s`. A
+  value past a ceiling raises ValueError before a socket opens.
+  `request_https` passes them to `send` only when the caller sets them. Every
+  request sends `Accept-Encoding: identity`. Only files under
+  `crm_sources/salesforce/` pass `max_bytes` or `total_s`. A scan in
+  `test_outbound_guard_cap.py` proves it. The default cap of every other
+  caller stays 64 KiB.
 - **API version.** The version of the template, `v62.0`.
 - **Methods.** GET only. The adapter sends no POST, PATCH or DELETE, except the
   token request and the revoke of API-11.
@@ -122,8 +135,10 @@ slice here changes no Zoho behaviour. The existing CRM tests prove it.
 Discovery reads `GET /services/data/v62.0/sobjects`. The mirror reads an object
 when all of these are true:
 
-- `queryable` and `retrieveable` are true.
-- The name does not end in `Share`, `History`, `Feed`, `ChangeEvent` or `Tag`.
+- `queryable` and `retrieveable` are true, and `deprecatedAndHidden` is not
+  true.
+- The name does not end in `Share`, `History`, `Feed`, `ChangeEvent`, `Tag`,
+  `__x` or `__b`.
 - The name is not on the closed deny list of the code. The deny list holds the
   sign-in, session, audit, log and secret objects, such as `AuthSession`,
   `OauthToken`, `LoginHistory`, `SetupAuditTrail`, `ApexLog` and
@@ -140,6 +155,9 @@ mirror selects each field except:
 - a compound field (`address`, `location`), because its parts are selected,
 - a field of type `encryptedstring`.
 
+A describe answer that is cut skips the object with the code
+`describe_too_large`.
+
 ### 4.3 How a read pages
 
 - **Keyset, not offset.** The query orders by `SystemModstamp, Id`. The next page
@@ -155,10 +173,28 @@ mirror selects each field except:
   field name must match `^[A-Za-z][A-Za-z0-9_]{0,79}$`. A literal is only a
   timestamp or an id that passed its own shape. No text of a record, a member or
   a model ever enters a query.
+- A time literal is the UTC time as `YYYY-MM-DDThh:mm:ssZ`. The adapter never
+  copies the `+0000` form of an answer into a query.
+- The keyset field is the first of SystemModstamp, LastModifiedDate and
+  CreatedDate whose describe says `filterable` and `sortable`. With none, it is
+  `Id` alone. With no sortable Id, the object is skipped with the code
+  `no_keyset`.
+- The query uses `LIMIT n`, and the last row of each answer is the next
+  cursor. The adapter ignores `nextRecordsUrl` and follows no URL from an
+  answer. An answer with `done: true` and fewer than n rows ends the object.
+- The 12,000-byte test counts the URL-encoded URL. Group 1 holds Id, the keyset
+  field and the first fields. Each further group reads `WHERE Id IN (...)` over
+  the ids of that page, split so that each URL passes the test. A row that a
+  further group does not return is written without those fields, and the status
+  counts it.
+- Task and Event read through `queryAll` with `IsDeleted = false`, so the
+  archived activities come too.
 
 ### 4.4 Deletes
 
 `list_deleted` reads `queryAll` with `IsDeleted = true` and the same keyset.
+`list_deleted` runs only for an object whose describe has `IsDeleted`. Else it
+reports `no_delete_feed`.
 Salesforce keeps a deleted record for a limited time. So MIR-1c adds an id walk.
 It removes a row that two full walks missed, with the guards of
 `crm_platform.md` §18.7.
@@ -171,6 +207,8 @@ It removes a row that two full walks missed, with the guards of
   of 500 calls. It stops when less than 20 percent of the limit is left. A
   stopped run resumes later from its cursors.
 - The adapter sends one request at a time for one org.
+- The 24-hour spend is kept in `cursor_state` of `salesforce:budget`. The
+  runner passes the calls left into the adapter.
 - The chat keeps its own budget of the connection (`api_connections.md` §2.3).
 
 ### 4.6 Where the copy lives
@@ -185,6 +223,15 @@ It removes a row that two full walks missed, with the guards of
   heartbeat. A heartbeat older than 15 minutes is stale. The Salesforce runner
   writes **no** row of `crm_sync_runs`, because the Zoho cutover reads the newest
   row there.
+- The runner, the delete of the copy and the claim live in
+  `gateway/crm_sync/salesforce_mirror.py`. The route calls them and names no
+  door.
+- Each page writes its rows and its cursor in one transaction.
+- The claim is one short transaction. It runs `SELECT ... FOR UPDATE` on
+  `salesforce:lock` and writes `{run_id, heartbeat}`. No transaction stays open
+  across a request.
+- Each page write checks `run_id` in its transaction, so a run that was taken
+  over writes nothing.
 - **No new table and no migration** in MIR-1. The MIR-1b audit confirms that
   each store holds what it must. A new column then follows R6.
 - Record values keep their Salesforce names. The `name` column takes the name
@@ -199,6 +246,8 @@ It removes a row that two full walks missed, with the guards of
   gives (D12).
 - **No CRM screen and no CRM tool shows a Salesforce row** until MIR-3 and MIR-4
   open a read with that grant. A fence proves it.
+- MIR-4 calls `routes/api_connections.granted(has, "salesforce", row)` and does
+  not derive the grant again.
 - Each text of a record is untrusted data. A reader frames it, and it never
   becomes an instruction (`building_blocks.md` §6).
 - A log line holds an object name, a count and a code. It holds no record value,
@@ -216,10 +265,13 @@ flag is empty by default.
 | `GET /integrations/api/salesforce/mirror` | The state: the run, each object with its count and its cursor state, each skipped object with its code, and the budget |
 | `DELETE /integrations/api/salesforce/mirror` | Deletes every mirrored Salesforce row, field definition and cursor of the org. 409 while a run is active |
 
+At most 2 Salesforce runs at once in one gateway process. A third start
+answers 429.
+
 A disconnect of Salesforce stops the next run. It keeps the copy until an admin
 deletes it, the CRM starts over, or the org is purged.
 
-**Four CRM paths read or delete these stores by org only, with no source
+**Seven CRM paths read or delete these stores by org only, with no source
 filter.** MIR-1b changes each one:
 
 | Path | Today | After MIR-1b |
@@ -228,6 +280,9 @@ filter.** MIR-1b changes each one:
 | The `crm_has_records` check (`routes/crm/settings.py`) | Any module record counts | A Salesforce row does not count |
 | The setup change to no mode, `_reset_setup` (`routes/crm/settings.py`, `_RESET_DELETES`) | Deletes module records and cursors by org, with no typed confirm | It keeps each Salesforce row and each `salesforce:` cursor key |
 | The cutover module list (`routes/crm/cutover.py` `_RECORD_MODULES_SQL`) | Reads the modules of every source | Reads Zoho modules only |
+| The CRM ZIP export (`routes/crm/export.py` `ZIP_ENTITIES`) | Streams every `crm_module_records` row of the org to an admin with no Salesforce grant | It leaves out `ext_source = 'salesforce'` |
+| The cutover module count (`routes/crm/cutover.py` `_MODULE_SQL`) | Counts each row that is not Zoho as native | It counts Zoho and native only, with no Salesforce row |
+| The cutover field count (`routes/crm/cutover.py` `_FIELDS_SQL`) | Counts each field definition that is not Zoho as native | It counts Zoho and native only, with no Salesforce row |
 
 ## 5. Shape fitting (MIR-2 builds step 1, steps 2 to 5 are PLANNED in MIR-3)
 
@@ -254,15 +309,15 @@ email, and no member is ever made from a source user.
 
 ## 7. The ladder and the slices
 
-| Slice | Task | Tier | Builds | Done when |
-|---|---|---|---|---|
-| **MIR-1a** | 4705 | HIGH | The Salesforce adapter (§4.1 to §4.5) and the egress cap. No route, no store write, no caller | SA1 to SA6 |
-| **MIR-1b** | 4706 | HIGH | The runner, the stores, the three routes and the flag (§4.6 to §4.8). Dark | SB1 to SB9 |
-| **MIR-1c** | 4707 | HIGH | The scheduled incremental run and the id walk for deletes | A change and a delete in the double reach the mirror at the next tick |
-| **MIR-4** | 4709 | HIGH | The chat reads the mirror: find an object, read and count its records, with the grant of §4.7. After MIR-12 | The demo question of §0 on dev_up, over the double |
-| **MIR-12** | 4708 | HIGH | The safety pass on mirrored data before a chat reads it: isolation, grants, framing, size caps, deny list | The pass report, and each gap fixed |
-| **MIR-2** | 4710 | STANDARD | The neutral Shape, and an admin screen: status, objects to include, Sync, Delete | The screen on dev_up |
-| **MIR-3** | 4711 | HIGH | The Salesforce mapping plan on the CRX-2 engine | A dry run and an approved plan, with Undo |
+| Slice | Task | Tier | Rung | Gate | Builds | Done when |
+|---|---|---|---|---|---|---|
+| **MIR-1a** | 4705 | HIGH | 1 | AGENT-SAFE | The Salesforce adapter (§4.1 to §4.5) and the egress cap. No route, no store write, no caller | SA1 to SA10 |
+| **MIR-1b** | 4706 | HIGH | 1 | AGENT-SAFE. The flip of `SALESFORCE_MIRROR_ORGS` is OWNER-GATE | The runner, the stores, the three routes and the flag (§4.6 to §4.8). Dark | SB1 to SB9 |
+| **MIR-1c** | 4707 | HIGH | 2 | Audit | The scheduled incremental run and the id walk for deletes | A change and a delete in the double reach the mirror at the next tick |
+| **MIR-4** | 4709 | HIGH | 1 | Audit | The chat reads the mirror: find an object, read and count its records, with the grant of §4.7. After MIR-12 | The demo question of §0 on dev_up, over the double |
+| **MIR-12** | 4708 | HIGH | 1 | Audit | The safety pass on mirrored data before a chat reads it: isolation, grants, framing, size caps, deny list | The pass report, and each gap fixed |
+| **MIR-2** | 4710 | STANDARD | 1 | Audit | The neutral Shape, and an admin screen: status, objects to include, Sync, Delete | The screen on dev_up |
+| **MIR-3** | 4711 | HIGH | 2 | Audit | The Salesforce mapping plan on the CRX-2 engine | A dry run and an approved plan, with Undo |
 
 **Rung 1 order.** MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4. Then MIR-1c and
 MIR-3.
@@ -277,6 +332,13 @@ MIR-3.
 | SA4 | A field or object name off the shape never reaches a query text | The same file |
 | SA5 | No error, log line or repr holds a token, a secret or a record value | The same file (sentinels) |
 | SA6 | The guard keeps 64 KiB for every other caller, and refuses a cap past the ceiling | `tests/unit/test_outbound_guard_cap.py` (new) |
+| SA7 | The adapter raises BudgetExhausted before the call that passes its budget, and when `Sforce-Limit-Info` shows less than 20 percent left | `tests/unit/test_crm_source_salesforce.py` |
+| SA8 | Every guard call in `crm_sources/salesforce/` is a GET (a scan). The adapter follows no URL of an answer | The same file |
+| SA9 | A 401 calls `refresh` once and retries once. A second 401 stops with `session_invalid`. `REQUEST_LIMIT_EXCEEDED` and `API_DISABLED_FOR_ORG` stop the run and are never a skip of an object | The same file |
+| SA10 | A filter on the `httpx` logger replaces each `q=` value with `[redacted]`. A sentinel field name and a sentinel Id never reach a log line | The same file |
+
+A Salesforce error keeps only `errorCode`, matched to `[A-Z_]{1,60}`. It never
+keeps `message`.
 
 ### 7.2 Done when, MIR-1b
 
@@ -288,7 +350,7 @@ MIR-3.
 | SB4 | A second start answers 409. A stale heartbeat is taken over | The same file |
 | SB5 | The budget stops the run before the call that passes it | The same file |
 | SB6 | With either flag off, each route answers 404. A member with no `integrations:manage` is refused | The same file |
-| SB7 | With Salesforce rows in the store, each CRM read surface and CRM tool answers as it did without them. The Zoho CRM tests stay green | The same file, and the existing CRM tests |
+| SB7 | With Salesforce rows in the store, each item of this closed list answers as it did without them: the seven paths of §4.8, `routes/crm/modules.py` `mirrored_modules`, and the CRM chat tools. A test runs once for each item. The Zoho CRM tests stay green | The same file, and the existing CRM tests |
 | SB8 | The delete route removes only the Salesforce rows of the org | The same file |
 | SB9 | The start over, the has-records check, the setup change and the cutover list act as the table of §4.8 says. A setup change to no mode, during a Salesforce run too, deletes no Salesforce row or cursor | The same file |
 
@@ -304,7 +366,10 @@ The R8 files must show no skip.
 ## 8. Owner acts and open points
 
 - **The flip** of `SALESFORCE_MIRROR_ORGS` is an owner act. MIR-1b adds the flag
-  to `work_plan.md` §6 D4 and to `OWNER_ONLY_FLAGS` of the flag registry.
+  in three files: the field `salesforce_mirror_orgs` and `OWNER_ONLY_FLAGS` of
+  `packages/acb_common/acb_common/flag_registry.py`, the name beside
+  `API_CONNECTIONS_ORGS` in `packages/acb_common/acb_common/env_guard.py`, and
+  `work_plan.md` §6 D4.
 - **MIR-Q6, who reads the copy.** §4.7 gives the grant of the connection. A wider
   read (a sharing setting for the CRM team) is an owner decision after the demo.
 - **The Salesforce edition.** The API needs Enterprise, Unlimited, Performance or

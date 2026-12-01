@@ -104,6 +104,11 @@
     "crm_module_timeline",
     "crm_update_module_record",
     "crm_add_deal_contact",
-    "crm_remove_deal_contact"
+    "crm_remove_deal_contact",
+    "crm_zoho_connection",
+    "crm_sync_status",
+    "crm_sync_health",
+    "crm_sync_now",
+    "crm_set_module_sync"
   ]
 }

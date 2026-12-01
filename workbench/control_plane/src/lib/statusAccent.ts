@@ -569,6 +569,13 @@ export const AGENT_MARKS: Record<string, string> = {
   [AGENT_DONE_KEY]: "bg-success/50",
 };
 
+/**
+ * AMR-5c (task 4162): the border of a working card of the Agents map. It is
+ * still, and it takes the accent of the working mark (`AGENT_MARKS.working`).
+ * It is 2 px, as each agent edge is, so a change of state never moves a card.
+ */
+export const AGENT_WORKING_BORDER = "border-2 border-primary";
+
 /** The fill of the mark of a state. An unknown state reads as idle. */
 export function agentMarkFill(value?: string | null): string {
   const key = value?.trim().toLowerCase();

@@ -12,9 +12,10 @@
  * the graph that count is a button that opens them.
  *
  * It is the board's task card with the agent edge of `agentCardLook`
- * (`data-agent-edge`, drawn by `globals.css`): the spectrum travels while the
- * session works, a still edge waits, a warning edge needs a person, and a slow
- * glow is idle. The map and the phone draw this one card.
+ * (`data-agent-edge`, drawn by `globals.css`): a still edge waits, a warning
+ * edge needs a person, and a slow glow is idle. The map and the phone draw this
+ * one card. While the session works, the phone shows the travelling spectrum.
+ * AMR-5c: the map card draws a still border in the working accent (`mapEdge`).
  * Every name and line is untrusted text, drawn as text.
  *
  * AMR-20 (task 4374): the host chip of a map card is the machine. It shows the
@@ -46,6 +47,7 @@ import {
   lensIcon,
   lensWord,
   machineWord,
+  mapEdge,
   sessionLine,
   workLine,
 } from "../lib/agentLenses";
@@ -80,6 +82,46 @@ export function PausedLimitChip({ limit }: { limit: PausedLimit | null | undefin
       {PAUSED_LIMIT_TEXT}
     </span>
   );
+}
+
+/** AMR-5c. The size of the state icon of a card that wants a person, under `NAMES_ONLY_BELOW`. */
+export const ZOOM_CUE_SIZE = 24;
+
+/** AMR-5c. True for a state that must read without colour at the zoom of names only. */
+export const hasZoomCue = (state: LensState): boolean => state === "you" || state === "failed";
+
+/**
+ * AMR-5c. The state icon of a card that needs a person or failed, large and in
+ * the text colour. At that zoom a card shows its name, so the shape and the
+ * size of the icon tell it from a working card, whatever the accent.
+ */
+export function ZoomCue({ state }: { state: LensState }) {
+  return (
+    <span aria-hidden className="inline-flex shrink-0 text-foreground" data-agent-zoom-cue={state}>
+      <Icon name={lensIcon(state)} size={ZOOM_CUE_SIZE} />
+    </span>
+  );
+}
+
+/**
+ * AMR-5c. The right end of line 1 of a map card: the age, and "Working" before
+ * it on a working card ("Working · 5m ago"). The narrow orchestrator card has
+ * no room for both, so there "Working" stands in place of the age and its tip
+ * holds the age. The text never cuts, so the name cuts first.
+ */
+export function HeadAge({ state, age, narrow = false }: { state: LensState; age: string; narrow?: boolean }) {
+  const working = state === "working";
+  const full = [working ? lensWord("working") : "", age].filter(Boolean).join(" · ");
+  const text = working && narrow ? lensWord("working") : full;
+  return text ? (
+    <span
+      className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
+      data-agent-head-age={state}
+      title={text === full ? undefined : full}
+    >
+      {text}
+    </span>
+  ) : null;
 }
 
 /** Enter and Space press a `role="button"` element, as they press a button. */
@@ -255,11 +297,13 @@ export function SessionCard({
   const down = downWords(session) !== "";
   const unfolds = jobsUnfold ? hasDown(session) : session.subs.total > 0;
   const toggle = unfolds && !namesOnly ? onToggleSubs : undefined;
+  // AMR-5c: on the map no edge travels. The phone keeps the edge of the board card.
+  const look = onMap ? mapEdge(session.state) : { edge: lensEdge(session.state), border: "" };
   return (
     <div
-      data-agent-edge={lensEdge(session.state) ?? undefined}
+      data-agent-edge={look.edge ?? undefined}
       data-agent-session={session.state}
-      className={`relative h-full rounded-lg ${selected ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : ""}`}
+      className={`relative h-full rounded-lg ${look.border} ${selected ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : ""}`}
     >
       <div
         role="button"
@@ -272,7 +316,9 @@ export function SessionCard({
       >
         {namesOnly ? (
           <span className="flex min-w-0 items-center gap-2">
-            {session.pausedLimit ? (
+            {hasZoomCue(session.state) ? (
+              <ZoomCue state={session.state} />
+            ) : session.pausedLimit ? (
               // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
               <span data-agent-paused={session.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
                 <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
@@ -367,7 +413,7 @@ export function CardFact({
 /**
  * The inside of a map card (decision G2). Line 1: the name and the age. Line 2:
  * what it does now and the machine. The foot: the wait fact and the count of the
- * sub-agents.
+ * sub-agents. AMR-5c: a working card says "Working" in line 1, before the age.
  */
 function MapBody({
   session,
@@ -392,7 +438,7 @@ function MapBody({
       <span className="flex min-w-0 items-center gap-1.5">
         <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 truncate text-sm font-semibold">{session.name}</span>
-        {age ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
+        <HeadAge state={session.state} age={age} />
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
         <span className={WORK_LINE_CLASS}>{workLine(session, nowMs)}</span>

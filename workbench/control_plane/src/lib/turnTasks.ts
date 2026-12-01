@@ -38,6 +38,7 @@ export const OTHER_PROJECT_TOOLS: readonly string[] = [
   "list_reminders",
   "needs_attention",
   "set_project_github_repo",
+  "triage_verdict",
 ];
 
 /** A tool event, or a step of a sub-run. `mcp` marks a connected server. */

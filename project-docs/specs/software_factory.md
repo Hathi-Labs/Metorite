@@ -17,7 +17,8 @@ no step reads all the rulings of the organization (§3.4).
 
 SF-7 (task 4314) is BUILT in the backend, dark behind `GITHUB_APP_ENABLED`,
 `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2). Its screens are SF-7a.
-Pull request 1 of SF-7a (task 4380) is BUILT, dark, with no screen (§4.2.1).
+SF-7a (task 4380) is BUILT, dark, in two pull requests: the backend with the
+chat, and the screens (§4.2.1). It is not on production yet.
 
 SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
 first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
@@ -766,6 +767,7 @@ first text of this slice, because that text could not be built.
 - **The wait (PROPOSED).** A job computes the verdict after the capture. So the
   route gets one optional `task_id` filter, with the same read rules and no
   second route. The tool reads it again and again, for at most 45 seconds.
+  A `task_id` read also gives `waiting`, and the tool stops when it is false.
 - **No verdict.** The tool shows no card. It says "No verdict is available
   yet." It names no cause, because the route answers the same empty list for
   each cause.
@@ -787,6 +789,20 @@ first text of this slice, because that text could not be built.
   before it merges. The captures show the duplicate verdict and the new
   verdict. Each is in `/chat` and in the Projects rail chat, in dark and light,
   at 1440 and 390 px.
+
+**Status: BUILT (2026-12-01). The owner approved the preview on
+2026-12-01.** The route reads the flag first, so with `TRIAGE_VERDICT_ORGS` off
+the tool says "No verdict is available yet." The build made three choices
+that this text did not record:
+
+- The wait reads the verdict each 3 seconds, and `asyncio.wait_for` stops it
+  at 45 seconds. A test replaces the pause (`inbox._sleep`).
+- A target that the member cannot open hides the verdict, as on the rail. The
+  tool then says "No verdict is available yet."
+- `projects-authority` holds 12 tools now, and that is more than
+  `tool_packs.REACH_MIN_TOOLS`. So `REACH_NOT_WORK` names it, and the reach
+  test of the loader acts as it did before. `check_known_bug` joins the
+  `task.update` write kind, beside `triage_intake`.
 
 **Files.** `apps/skills/skill-projects/skill_projects/` (`inbox.py`,
 `manifest.py`, `__init__.py`), `routes/projects/intake.py` (the filter),
@@ -1278,8 +1294,8 @@ and `routes/projects/task_vectors.py`, all in
    that is on keeps them.
 10. The opt-in list gives the suggested projects for each repo. A project that
     the caller cannot open shows nowhere.
-11. The new routes have no chat parity row, because no screen sends them yet.
-    SF-7a adds the chat act.
+11. SF-7a pull request 2 gives the list and the opt-in their chat parity rows,
+    because its screens send them.
 
 #### 4.2.1 A project and its repository (SF-7a, task 4380)
 
@@ -1291,9 +1307,11 @@ Optionally, we can connect a particular project with the associated GitHub
 repository."
 ```
 
-**Status: PULL REQUEST 1 BUILT (task 4380), backend and chat, dark.** Checks 1
-to 8 have an R8 test. Pull request 2 holds the screens, their parity rows and
-the captures, and it is not built. The record is below the amendment.
+**Status: BUILT (task 4380), dark, in two pull requests.** Pull request 1 holds
+the backend and the chat, and checks 1 to 8 have an R8 test. Pull request 2
+holds the screens, their parity rows and the captures. Pull request 1 is
+merged (#3199). The flag stays off until the owner approves the captures. The records are below the
+amendment.
 
 **Gate:** AGENT-SAFE to build. It is dark behind `GITHUB_APP_ENABLED` and
 `GITHUB_APP_ORGS`. With either one off, each route answers 404 and the screens
@@ -1420,6 +1438,43 @@ place. The project gets an Issues filter.
    `org-admin`.
 9. Pull request 2 adds the receipt label of the link tool in
    `ProjectToolCards.tsx`, with the screens.
+
+**What pull request 2 built** (the screens, 2026-12-01):
+
+| Part | Where (`workbench/control_plane/src/`) |
+|---|---|
+| The BFF list and opt-in. The Projects proxy serves the project link | `app/api/integrations/github/app/repos/` |
+| The words and the decisions of the repo list | `lib/githubRepos.ts` |
+| The repo list below the GitHub card of the API keys view | `components/GitHubRepoList.tsx` |
+| The rules of the menu item, the dialog and the Issues filter, and their calls | `app/projects/lib/githubRepo.ts`, `githubRepoCalls.ts` |
+| The dialog | `app/projects/components/GitHubRepoDialog.tsx` |
+| The filter parameter, the chip and the toggle | `lib/paging.ts`, `lib/compactChrome.ts`, `FilterBar.tsx`, `FilterSheet.tsx` |
+| The parity rows | `manifest.UI_ACTIONS` and `chat_parity.COVERED` |
+| Fences | `githubRepos.test.ts`, `githubRepo.test.ts`, `GitHubRepoList.test.tsx`, `GitHubRepoDialog.test.tsx`, `repos/route.test.ts` |
+
+**The rules that pull request 2 added:**
+1. The page reads the link of the selected project. A 404 draws no menu item,
+   no command and no filter. A known cost: a dark org sends this read once
+   for each mount of the page. The first 404 stops it. The sprints and the
+   agent map probe the same way.
+2. The Issues filter is page state. It is on for one project, and another
+   selection clears it. The list and the board take it. The table, the
+   calendar, the timeline and the export do not. The lane counts come from
+   the same list read, so they agree with the filter. `GET
+   /projects/tasks/stats` takes no Issues filter, and no screen reads it.
+   While the filter is on, the Export menu says "The file does not apply the
+   Issues filter." (`ExportMenu` prop `note`).
+3. The picker of the repo list never chooses a project for the admin. It starts
+   with the stored intake project, or the linked one.
+4. With no installation, the dialog draws the GitHub card with no token field
+   and no Disconnect. Only a member with `integrations:manage` sees that card.
+5. The connection page reads the repo list only when the account read gives
+   `app_available`. So with the flag off, an open of the GitHub tile sends no
+   list read (`repoListReads`).
+6. A dropdown that runs off the window hangs from that window edge, 8px clear
+   (`AnchoredPanel`, task 4735). It is no wider than the window less 16px. So
+   at 390 px a long repository name gets cut, and the "Linked to a project"
+   hint stays on screen.
 
 ### 4.3 Write-back (SF-8, task 4315)
 
@@ -2232,7 +2287,7 @@ the gaps as "not found", not "does not exist".
 | SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
 | SF-4c | F1 | An index on the ruling pointer, so each step of the report count is an index lookup and reads no set of the organization (BUILT) | HIGH | 4606 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
-| SF-5b | F1 | The verdict card in chat (after SF-4d, with the owner preview before the merge) | STANDARD | 4385 |
+| SF-5b | F1 | The verdict card in chat (BUILT, the owner approved the preview on 2026-12-01) | STANDARD | 4385 |
 | SF-5c | F1 | `triage_verdict` over the MCP (CLOSED, not built: the owner kept D11 on 2026-12-01) | HIGH | 4660 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
@@ -2298,6 +2353,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
 | The factory protocol page states the fields, the values and the limits of the tool schemas, and the prompt carries the page | `tests/unit/test_playbook_factory_protocol.py` | Binds now |
 | The scenario `factory` scores each of the five facts, and its values equal the tool inputs | `tests/unit/test_kit_conformance.py` | Binds now. A live run is advisory |
+| SF-5b: the `task_id` filter of the verdict route narrows only the queue read. A card shows only for a verdict whose target the member can open, and Approve is the only write | `tests/unit/test_triage_verdict_route_r8.py`, the SF-5b tests in `tests/unit/test_projects_agent_writes.py`, PO-29 in `tests/unit/test_projects_ops_eval.py` | Binds now |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
 | SF-3b and SF-3d: one shared daily cap, with one unit for each check that misses the exact key, taken before the embed. Over the cap, no embed and no model call, on each day | `test_one_cap_helper_and_no_private_copy`, `test_the_cap_counts_one_unit_for_each_check`, `test_over_the_cap_the_job_queues_for_tomorrow` and `test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day` in `tests/unit/test_alignment_findings.py` | Binds now |

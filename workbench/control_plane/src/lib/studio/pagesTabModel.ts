@@ -46,6 +46,8 @@ export interface PageRow {
   cols: number;
   /** The least columns that the cells allow. */
   floor: number;
+  /** Why the Columns picker is off, or null. */
+  colsWhy: string | null;
   /** One line for each tab or cell, as read-only text. */
   parts: string[];
 }
@@ -68,7 +70,8 @@ function partsOf(page: PageModel): string[] {
 }
 
 function rowOf(page: PageModel, raw: unknown): PageRow {
-  return { id: page.id, title: page.title ?? "", cols: page.cols, floor: colsFloor(raw), parts: partsOf(page) };
+  const colsWhy = isObj(raw) && hasSections(raw) ? SECTIONS_COLS_NOTE : null;
+  return { id: page.id, title: page.title ?? "", cols: page.cols, floor: colsFloor(raw), colsWhy, parts: partsOf(page) };
 }
 
 /** The pages to draw. A manifest with no `pages` gets the built-in pages, which the tab shows read-only. */
@@ -155,6 +158,8 @@ export const TAB_CAP_NOTE = `A page holds at most ${PAGE_CAPS.tabsPerPage} tabs.
 export const BROKEN_NOTE = "This page has tabs and cells together. Fix it in the code.";
 /** STU-AF7b: the editor has no control for sections, and a preset holds none. */
 export const SECTIONS_NOTE = "This page uses sections, so you cannot change its layout here. Change it in the Code tab.";
+/** The floor of the columns reads no section, so the picker is off on such a page (task 4365). */
+export const SECTIONS_COLS_NOTE = "This page uses sections, so you cannot change its columns here. Change them in the Code tab.";
 export const USE_TABS_HINT = "All current cells go into the first tab. A blank title gets a default name.";
 export const TAB_NAME_HINT = "A blank title gets a default name.";
 

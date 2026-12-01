@@ -765,8 +765,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "The authority page and the updates of a project, and the "
             "contract of an epic: read the pinned pages, pin or unpin one, "
             "read, post or delete an update, set the contract of an epic, "
-            "list or answer the questions that agents put to the member, and "
-            "find the tasks most like a report."
+            "list or answer the questions that agents put to the member, "
+            "find the tasks most like a report, and read or act on the triage "
+            "verdict of an intake item."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the "
@@ -777,7 +778,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "project, to post one with the health that the member picks, and "
             "to delete one, and the tool that sets the contract of an epic. "
             "It also holds the read that finds the known tasks most like a "
-            "report (\"is this a known bug?\"). "
+            "report (\"is this a known bug?\"), the read of the stored triage "
+            "verdicts, and the card that acts on the verdict of one item. "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
@@ -785,6 +787,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "tools": (
             "agent_questions",
             "answer_agent_question",
+            "check_known_bug",
             "delete_project_update",
             "find_similar_tasks",
             "list_project_updates",
@@ -792,6 +795,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "post_project_update",
             "project_authorities",
             "set_epic_contract",
+            "triage_verdict",
             "unpin_authority",
         ),
         "owner": "projects-assistant",
@@ -961,11 +965,14 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # PAR-5 (task 3108, chat_parity.md §6.3 rung 3): the member's settings from the
     # chat. The owner is the pack-only owner `settings-keeper`. The pack has no
     # surface and is NOT in FOLLOWS: only the owner's pack list turns it on.
+    # Task 4662: settings_read reads my access and the AI tiers too (the parts
+    # access and models). Fence: test_settings_access_read.py.
     "settings": {
         "label": "Settings",
         "summary": (
             "Read and change your look, time zone, starred apps and number system, "
-            "read your assistant profile, and change the default look and the logo."
+            "read your assistant profile, your access and the AI tiers, and change the "
+            "default look and the logo."
         ),
         "description": (
             "A tool pack: the tools that read the member's settings and assistant "
@@ -1406,8 +1413,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # their side effects (chat_parity.DEBT). Task 4117 adds four writes of the member's own
     # settings, copilot instructions and glossary, each after one card
     # (notes_write_tools). Task 4345 adds seven writes of one meeting of the
-    # member, each after one card (notes_meeting_write_tools). The pack follows
-    # the example of "people": owned by
+    # member, each after one card (notes_meeting_write_tools). Task 4645 adds
+    # the create and the delete of one meeting and the approve and reject of one
+    # action item, each after one card (notes_meeting_lifecycle_tools). The pack
+    # follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
     # "*" (tool_packs.packs_on). Fences: test_notes_read_tools.py and
@@ -1427,8 +1436,11 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "own Note Taker settings, your copilot instructions and your glossary. "
             "Seven writes change one of your own meetings: the details, the note, the "
             "rough notes, the brief, the agenda, the attendees and the speaker names. "
-            "Each write shows one card first. No tool deletes or shares a meeting, joins a "
-            "meeting or starts a bot. A run loads a pack only where tool packs are "
+            "Four writes create or delete one of your own meetings, and approve or "
+            "reject one of its action items. An approved item becomes a task in your "
+            "own task list. Each write shows one card first. No tool shares a meeting, "
+            "sends an action, joins a meeting or starts a bot. A run loads a pack only "
+            "where tool packs are "
             "on, so until then this switch has no effect."
         ),
         "tools": (
@@ -1457,6 +1469,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_set_meeting_agenda",
             "notes_set_meeting_attendees",
             "notes_name_meeting_speakers",
+            "notes_create_meeting",
+            "notes_delete_meeting",
+            "notes_approve_action",
+            "notes_reject_action",
         ),
         "owner": "org-admin",
         "core": False,
