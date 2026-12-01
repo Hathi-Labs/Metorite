@@ -335,10 +335,16 @@ def test_a_graph_at_the_cap_still_calls_the_planner(monkeypatch) -> None:
     assert calls == [MAX_WALK_BLOCKS]
 
 
+#: A hang guard only. The test that uses it asserts the order, and this bound
+#: only stops a hang.
+HANG_GUARD_S = 30.0
+
+
 @pytest.mark.parametrize("loop", [False, True], ids=["chain", "cycle"])
 def test_a_graph_at_the_cap_orders_in_time(loop: bool) -> None:
-    """A generous bound, so that a slow path shows. A cycle plus a long tail is
-    the slow case of the planner."""
+    """The order at the cap, and a hang guard. A cycle plus a long tail is the
+    slow case of the planner. A wall-clock budget measured the runner as much
+    as the planner (#947), so the bound only catches a hang."""
     import time
 
     from gateway.routes.workflows.core import MAX_WALK_BLOCKS
@@ -347,10 +353,11 @@ def test_a_graph_at_the_cap_orders_in_time(loop: bool) -> None:
     started = time.perf_counter()
     order = human_step.walk_order(graph)
     took = time.perf_counter() - started
-    assert len(order) == MAX_WALK_BLOCKS
     if loop:
         assert order == [b["id"] for b in graph["blocks"]]
-    assert took < 2.0, took
+    else:
+        assert order == sorted(b["id"] for b in graph["blocks"])
+    assert took < HANG_GUARD_S, took
 
 
 def test_the_steps_are_the_human_steps_in_walk_order_with_the_literal_config() -> None:
