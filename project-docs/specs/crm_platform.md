@@ -9229,7 +9229,7 @@ means that the slice works in Mirror mode with no write-back (CRM-Z9).
 | **CRM-S1** Follow-ups in the one task store | A follow-up is a `pm_tasks` row with a link to its record. It shows in My Tasks and Calendar, and one tick completes it everywhere | AGENT-SAFE (the §6 row) | L | A shape of the entity link that the owners of the task store agree | Y |
 | **CRM-X5** Activities | A rail row with my overdue, today and upcoming activities, each with its record | AGENT-SAFE | M | CRM-S1, for Metorite tasks | Y |
 | **CRM-I1** Pipeline health and "Needs you" | A health strip: stale deals, slipped close dates, no next step, no touch in 14 days, closing this month. My stale deals reach "Needs you". An admin sets idle days for each stage in Mirror mode too (UX-Q5) | AGENT-SAFE in the app. A push or a mail waits for UX-Q4 | M | CRM-X3 | Y |
-| **CRM-X8** A board you can shape | Card fields, a choice of lane sum, "Load more" in a lane, a lane that folds, and one summary lane for won and lost deals | AGENT-SAFE | M | CRM-Q8 (built) | Y |
+| **CRM-X8** A board you can shape | Card fields, a choice of lane sum, "Load more" in a lane, a lane that folds, and one summary lane for won and lost deals. The choice of lane sum stays open (§21.6) | AGENT-SAFE | M | CRM-Q8 (built) | Y |
 | **CRM-U3 and CRM-U4** Fast, and one look | A revisit paints at once. Skeletons, empty states with a way out, the shared lane colours, a flash where a card lands, and undo after a Native move | AGENT-SAFE | M | Nothing | Y |
 | **CRM-X0** Setup, connection and start over (owner report, §19.11) | One setup hub. Reconnect keeps the records. A change that needs an empty CRM offers a download, then drops the records | AGENT-SAFE | M | CRM-Q6a | Y |
 | **CRM-I2** Targets and the forecast by month | A target for each member, the forecast by month against it, "₹X to go", and a Home card | AGENT-SAFE (UX-Q2 answered) | M to L | Nothing | Y |
@@ -13190,7 +13190,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-4** Related lists | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
 | **CRM-UI-5** Timeline and related filters | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
-| **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
+| **CRM-X8b** Shape the board (built, §21.6) | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
 | **CRM-X10** Phone | 4603 | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
@@ -13254,3 +13254,43 @@ search result only. Each was read on 2026-11-30.
 **Not verified.** Empty states and onboarding in all three products. Mobile in
 Zoho and Odoo. The record page of Odoo. A second read of Z1 failed, so the Z1
 claims rest on one read.
+
+### 21.6 CRM-X8b: a board that a member can shape (task 4602)
+
+**Status.** ✅ Built 2026-12-01 on `crm-x8b-mt-003fe88f`, not merged. The owner
+approves the look before the merge. The slice is frontend only. It has no
+migration, no gateway change and no flag.
+
+**The interaction.** A member changes the board from "Board options" or from a
+lane head. The board changes at once, and it keeps the change after a reload.
+
+**What was built before this slice.** "Sort cards", "Empty stages", the rule for
+a hidden stage, and "Show more" on both boards.
+
+- **Card fields.** "Board options" opens the "Card fields" dialog, on the Deals
+  board and on the Leads board. The standard fields are the card of before. A
+  deal can add the closing date and the next step note. A lead can add the email
+  and the phone. A card can add 4 custom fields at most. The name always shows.
+  An overdue activity and "needs reason" always show.
+- **A folded lane.** Each lane head has a fold button, on both boards. A folded
+  lane shows its name and its deal count, and no money. It still takes a drop.
+- **Won and lost in one lane.** A choice in "Board options", off by default, on
+  the Deals board only. One lane at the end holds a row for each won stage, then
+  for each lost stage. A row shows the count and the figures that the gateway
+  gave for that stage. The lane adds the counts, and it adds no money. A row
+  takes a drop, and "Show deals" opens its cards and its "Show more".
+- **A move to won or lost.** When cards can move, each won stage and each lost
+  stage keeps its row, with or without a deal. A hidden stage keeps its old
+  rule. An "On hold" stage stays a lane.
+- **Where the choice lives.** The browser keeps it, under the key
+  `metorite:crm:board-shape:<entity>:<email>|<organizationId>`. This is the seam
+  of `emptyStages.ts`, `nextActivity.ts` and `boardRail.ts`. So the choice does
+  not follow the member to a second browser. A saved view does not hold it.
+- **Drag.** The drag logic did not change, so rule 5 of §21.4 does not apply.
+  The three drop handlers moved into one function with the same body. A folded
+  lane and each row of the closed lane use it. CRM-U3 still owns the move to
+  `boardDrop.ts`.
+
+**Open.** The choice of lane sum of CRM-X8 is not built.
+
+**Fence.** `app/crm/components/crmX8b.test.ts`.
