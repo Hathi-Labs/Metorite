@@ -1506,13 +1506,18 @@ _CONFIG_CHANGED = ("The config.json of the repository changed after the card sho
                    "nothing was sent. Ask again to see the new card.")
 _ROW_CHANGED = ("The agent changed after the card showed, so nothing was sent. Ask "
                 "again to see the new card.")
-#: The words of the three tools for a name that they cannot use. They never
-#: send the model to ``agent_registry_list``: that read marks the chat, and a
-#: marked chat holds these writes (``_tool_injection._held_in_turn``).
-_BAD_NAME_GIVEN = ("Send the name of the agent as the member gave it. The tool checks it "
-                   "itself. Nothing changed.")
+#: The words of the three tools for a name that they cannot use. No refusal
+#: of the three names a tool: the model would call that read, the read marks
+#: the chat, and a marked chat holds these writes (``_held_in_turn``). The
+#: fence walks each text that the three return.
+_BAD_NAME_GIVEN = ("Ask the member for the name of the agent as the Agents page shows it. "
+                   "Nothing changed.")
 _NOT_REGISTERED = ("Your Agent Registry holds no agent with that name. Ask the member for "
-                   "the exact name. Nothing changed.")
+                   "the name as the Agents page shows it. Nothing changed.")
+_SAME_DISPLAY = ("More than one agent shows that name. Ask the member for the name as the "
+                 "Agents page shows it under the display name. Nothing changed.")
+_LIFE_CARD_TOO_LONG = ("The card of this change does not fit whole, so nothing was sent. "
+                       "Use the Agent Registry page.")
 _GONE_NOW = "The agent is not in your Agent Registry now, so nothing was sent."
 _BUILT_IN = ("The agent {name} is part of the platform. Only an agent that a person "
              "registered can be removed. Nothing changed.")
@@ -1662,8 +1667,12 @@ async def _after_fault(code: int, body: Any, member: str, operator: str,
     Else the answer says that the change is not confirmed, never that nothing
     changed."""
     if code in RECHECK_STATUSES:
+        # Only a list that the route gave with a 200 is proof. A failed read
+        # and an empty list prove nothing (``_agents`` gives None for each
+        # status but 200). A member with ``agents:manage`` sees the platform
+        # agents too, so a true list is never empty.
         agents, _why = await _agents(member)
-        done = landed(agents) if agents is not None else None
+        done = landed(agents) if agents else None
         if done is not None:
             return done
         extra = {"status": code} if code else {}
@@ -1706,7 +1715,7 @@ async def agent_registry_register(repo: str) -> dict[str, Any]:
         return _refusal(_NAME_TAKEN.format(name=plan["name"]))
     detail, context = _register_card(slug, plan)
     if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
-        return _refusal(_CARD_TOO_LONG)
+        return _refusal(_LIFE_CARD_TOO_LONG)
     # The card is called in this body, so the fence of a stored call sees it
     # before the write (``test_resume_stored_call.py``).
     from acb_skills import ask_tools
@@ -1740,8 +1749,8 @@ async def agent_registry_register(repo: str) -> dict[str, Any]:
 
 
 async def _row_of(member: str, name: str,
-                  missing: str = _NOT_LISTED) -> tuple[dict[str, Any] | None,
-                                                       dict[str, Any] | None]:
+                  missing: str = _NOT_REGISTERED) -> tuple[dict[str, Any] | None,
+                                                          dict[str, Any] | None]:
     """The row of the agent in the member's own list, or ``(None, the refusal)``."""
     agents, refused = await _agents(member)
     if agents is None:
@@ -1750,6 +1759,33 @@ async def _row_of(member: str, name: str,
     if found is None:
         return None, _refusal(missing)
     return found, None
+
+
+async def _find(member: str, raw: Any) -> tuple[str, dict[str, Any] | None,
+                                               dict[str, Any] | None]:
+    """``(name, row, None)`` for the agent that the member named, or ``("", None,
+    the refusal)``.
+
+    The words match the name of an agent first. Else they match ONE display
+    name, after a strip and a casefold. Two or more display names that match
+    refuse. The list read marks nothing."""
+    words = str(raw if raw is not None else "").strip()
+    if not words:
+        return "", None, _refusal(_BAD_NAME_GIVEN)
+    agents, refused = await _agents(member)
+    if agents is None:
+        return "", None, refused or _refusal(_NO_ANSWER)
+    name = _agent_name(words)
+    found = next((a for a in agents if name and a.get("name") == name), None)
+    if found is not None:
+        return name, found, None
+    key = words.casefold()
+    hits = [a for a in agents if str(a.get("display_name") or "").strip().casefold() == key]
+    if len(hits) > 1:
+        return "", None, _refusal(_SAME_DISPLAY)
+    if len(hits) == 1 and _agent_name(hits[0].get("name")) == hits[0].get("name"):
+        return str(hits[0]["name"]), hits[0], None
+    return "", None, _refusal(_NOT_REGISTERED)
 
 
 def _repo_of(row: dict[str, Any]) -> str:
@@ -1777,9 +1813,11 @@ def _who(name: str, row: dict[str, Any]) -> str:
 def _pulled_by_list(name: str, behind: int,
                     agents: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The answer of a pull that the list shows, or None. The pull landed when
-    the agent is behind by fewer commits than the card showed."""
+    the list says, with an explicit ``behind_by``, that the agent is behind by
+    fewer commits than the card showed. The route leaves ``behind_by`` out at
+    0 and after a failed fetch, so a missing key proves nothing."""
     row = next((a for a in agents if a.get("name") == name), None)
-    if row is None or behind <= 0 or _behind(row) >= behind:
+    if row is None or behind <= 0 or _behind(row) <= 0 or _behind(row) >= behind:
         return None
     still = _behind(row)
     text = f"The agent {name} pulled {behind - still} new commit{'' if behind - still == 1 else 's'}."
@@ -1794,7 +1832,7 @@ async def agent_registry_pull(agent: str) -> dict[str, Any]:
     """Pull the new code of one agent from its GitHub repository, as the update button of the Agent Registry does. It always shows one card first.
 
     Args:
-        agent: the name of the agent as the member gave it. The tool checks it in the list itself, so read no list first.
+        agent: the name or the display name of the agent, as the member gave it. The tool checks it in the list itself, so read no list first.
 
     Only the platform operator's organization can pull new code into an agent.
     """
@@ -1804,12 +1842,9 @@ async def agent_registry_pull(agent: str) -> dict[str, Any]:
     no_page = await _feature_refusal(member, REGISTRY_FEATURE, MANAGE_CAPABILITY)
     if no_page is not None:
         return no_page
-    name = _agent_name(agent)
-    if not name:
-        return _refusal(_BAD_NAME_GIVEN)
-    row, failed = await _row_of(member, name, _NOT_REGISTERED)
+    name, row, missing = await _find(member, agent)
     if row is None:
-        return failed or _refusal(_NO_ANSWER)
+        return missing or _refusal(_NOT_REGISTERED)
     repo = _repo_of(row)
     behind = _behind(row)
     detail = (f"The agent {_who(name, row)} pulls new code"
@@ -1819,7 +1854,7 @@ async def agent_registry_pull(agent: str) -> dict[str, Any]:
               + f" {PULL_EFFECT} A model can resolve a conflict with local commits. "
               + OPERATOR_ONLY_PULL)
     if len(detail) > CARD_DETAIL_MAX:
-        return _refusal(_CARD_TOO_LONG)
+        return _refusal(_LIFE_CARD_TOO_LONG)
     from acb_skills import ask_tools
 
     answer = await ask_tools.request_confirmation(
@@ -1855,7 +1890,7 @@ async def agent_registry_remove(agent: str) -> dict[str, Any]:
     """Remove one registered agent, as the Remove button of the Agent Registry does. It always shows one card first.
 
     Args:
-        agent: the name of the agent as the member gave it. The tool checks it in the list itself, so read no list first.
+        agent: the name or the display name of the agent, as the member gave it. The tool checks it in the list itself, so read no list first.
 
     It removes the agent for every organization, and there is no undo. Only the platform operator's organization can remove an agent.
     """
@@ -1865,12 +1900,9 @@ async def agent_registry_remove(agent: str) -> dict[str, Any]:
     no_page = await _feature_refusal(member, REGISTRY_FEATURE, MANAGE_CAPABILITY)
     if no_page is not None:
         return no_page
-    name = _agent_name(agent)
-    if not name:
-        return _refusal(_BAD_NAME_GIVEN)
-    row, failed = await _row_of(member, name, _NOT_REGISTERED)
+    name, row, missing = await _find(member, agent)
     if row is None:
-        return failed or _refusal(_NO_ANSWER)
+        return missing or _refusal(_NOT_REGISTERED)
     # The page shows Remove only for an agent that a person registered.
     if row.get("dynamic") is not True:
         return _refusal(_BUILT_IN.format(name=name))
@@ -1879,7 +1911,7 @@ async def agent_registry_remove(agent: str) -> dict[str, Any]:
               + (f" from the GitHub repository {repo}" if repo else "")
               + f" goes, with its clone. {REMOVE_EFFECT} {OPERATOR_ONLY_REMOVE}")
     if len(detail) > CARD_DETAIL_MAX:
-        return _refusal(_CARD_TOO_LONG)
+        return _refusal(_LIFE_CARD_TOO_LONG)
     from acb_skills import ask_tools
 
     answer = await ask_tools.request_confirmation(

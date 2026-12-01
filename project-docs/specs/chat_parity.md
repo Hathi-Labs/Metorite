@@ -1881,11 +1881,13 @@ PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
   fills an empty field from config.json, so a field that the card cannot show
   whole gets no card.
 - **The pull.** `agent_registry_pull` names one agent of the member's own
-  list. The card shows the agent, its repository and `behind_by` of
+  list. The words of the member match the name of an agent first. Else they
+  match ONE display name, after a strip and a casefold. Two matches refuse
+  with no card. The card shows the agent, its repository and `behind_by` of
   `GET /agent`. It says that the new code is not shown, and that a model can
   resolve a conflict. The pull-all of the page has no tool.
 - **The remove.** `agent_registry_remove` names one agent of the member's own
-  list that a person registered. The card shows the agent, its display name
+  list that a person registered, found as the pull finds it. The card shows the agent, its display name
   and its repository. It says that the remove is for every organization, with
   no undo. The annotation says `destructive=True`.
 - **The rights.** Each tool reads `capabilities` of `GET /auth/me` before its
@@ -1909,10 +1911,14 @@ PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
   write with the slug or the name that the member gave, and reads nothing
   first. Each write
   checks the name or the slug itself. Its reads inside (`/auth/me`, the config
-  read and the list) mark nothing.
+  read and the list) mark nothing. No text that the three return names a
+  tool, because the model then calls that read. A name that is not found asks
+  the member for the name as the Agents page shows it.
 - **A lost answer.** After no answer, a 502, a 503 or a 504, the change can
   have landed. The tool reads the list again, which marks nothing. It answers
-  the success when the list shows the change. Else it says "The Agent Registry
+  the success only when that read gave a 200 with a list that shows the
+  change. A failed read, an empty list and a missing `behind_by` prove
+  nothing. Else it says "The Agent Registry
   did not confirm the change. Read the agent list to see whether it saved,
   before you ask again." It never says "Nothing was done" or "try again" there.
 - **No R8 test.** The three routes write `agents.json`, the clone directory
@@ -1939,14 +1945,17 @@ The acceptance criteria. Each has a test in
 - **L6.** A member without `agents:manage` gets no card, and a failed read of
   the rights fails closed. A 403 names the operator. A 500 says "Ask the
   platform operator." and never "try again". After no answer, a 502, a 503 or
-  a 504, the tool reads the list again. It answers the success when the change
-  landed, and else says that the change is not confirmed.
+  a 504, the tool reads the list again. It answers the success when a 200
+  list shows the change. A failed read, an empty list or a missing `behind_by`
+  gives "not confirmed". No text that the three return names a tool.
 - **L7.** With `HELD_CARD_WRITES_ORGS` on, a held chat drops all three. With
   the switch on, as on production, a list read and then a write in the same
   turn sends nothing. With the switch on or off, a direct write in a clear
   chat shows its card and writes. No read inside a write marks the chat.
   With the switch off, the remove shows its card and writes after a list read,
   and the register and the pull are held.
+- **L7a.** The pull and the remove find one agent by its display name, after a
+  strip and a casefold. Two agents with that display name get no card.
 - **L8.** The source sends one `POST` for the register, with its keys pinned.
   It sends one `POST` for the pull and one `DELETE` for the remove, each with
   no body. Each card comes before its send.

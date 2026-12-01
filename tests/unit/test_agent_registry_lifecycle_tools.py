@@ -109,6 +109,9 @@ class LifeGateway(wt.WriteGateway):
         self.configs: dict[str, tuple[int, Any]] = {SLUG: (200, _config())}
         #: handler names whose call raises, as a timeout of the network does.
         self.raise_on: set[str] = set()
+        #: the commits that a pull leaves behind. At 0 the route leaves
+        #: ``behind_by`` out of the list, as ``list_agents`` does.
+        self.pull_left = 0
 
     @staticmethod
     def _pick(names: set[str], path: str) -> str:
@@ -138,9 +141,12 @@ class LifeGateway(wt.WriteGateway):
             answer = httpx.Response(201, json=body)
         elif name == "pull_agent":
             row = next(a for a in self.agents if a["name"] == agent[-2])
-            pulled, row["behind_by"] = row.get("behind_by", 0), 0
+            pulled = row.pop("behind_by", 0) - self.pull_left
+            if self.pull_left:
+                row["behind_by"] = self.pull_left
             answer = httpx.Response(200, json={
-                "agent": agent[-2], "pulled": pulled, "behind_by": 0, "head_before": "a1",
+                "agent": agent[-2], "pulled": pulled, "behind_by": self.pull_left,
+                "head_before": "a1",
                 "head_after": "b2", "strategy": "rebase", "conflicts_resolved_by_llm": False})
         else:
             self.agents = [a for a in self.agents if a["name"] != agent[-1]]
@@ -436,6 +442,31 @@ async def test_the_remove_sends_the_delete_and_its_card_says_there_is_no_undo(
     assert ar.REMOVE_EFFECT in shown["detail"] and ar.OPERATOR_ONLY_REMOVE in shown["detail"]
 
 
+@pytest.mark.parametrize("tool", ["agent_registry_pull", "agent_registry_remove"])
+@pytest.mark.parametrize("words", ["Sales Bot", "  sales bot ", "SALES BOT"])
+async def test_a_display_name_finds_its_one_agent(gw: LifeGateway, card: wt.Card,
+                                                  tool: str, words: str) -> None:
+    """The member says the name that the Agents page shows. One display name
+    matches after a strip and a casefold, and the card shows the slug and the
+    display name. Mutation: drop the display match -> red."""
+    with _run():
+        out = await getattr(ar, tool)(words)
+    assert out["ok"] is True and out["agent"] == "sales", out
+    assert "sales («Sales Bot»)" in card.cards[0]["detail"]
+    assert gw.writes()[0]["path"].startswith("/agent/sales")
+
+
+@pytest.mark.parametrize("tool", ["agent_registry_pull", "agent_registry_remove"])
+async def test_two_agents_with_the_display_name_get_no_card(gw: LifeGateway, card: wt.Card,
+                                                            tool: str) -> None:
+    """Mutation: take the first match -> red."""
+    gw.agents[1]["display_name"] = "sales bot"
+    with _run():
+        out = await getattr(ar, tool)("Sales Bot")
+    assert out == {"ok": False, "error": ar._SAME_DISPLAY}
+    assert card.cards == [] and gw.writes() == []
+
+
 async def test_a_repo_with_a_login_is_not_shown(gw: LifeGateway, card: wt.Card) -> None:
     """A stored repo that is not a bare slug can hold a login. Mutation: show
     ``repo_name`` as it is -> red."""
@@ -663,12 +694,43 @@ async def test_no_answer_after_a_change_that_landed_is_a_success(
     change, so the tool answers the success. Mutation: answer the fault with
     no read -> red."""
     gw.raise_on.add(handler)
+    gw.pull_left = 1
     with _run():
         out = await _call(tool)
     assert out["ok"] is True, out
     assert gw.handled()[-2:] == [handler, "list_agents"]
     if tool == "agent_registry_pull":
-        assert out["pulled"] == 3 and out["behind_by"] == 0
+        assert out["pulled"] == 2 and out["behind_by"] == 1
+
+
+def _list_fails(g: LifeGateway) -> None:
+    g.force["list_agents"] = (500, {"detail": "down"})
+
+
+def _list_empty(g: LifeGateway) -> None:
+    g.agents = []
+
+
+@pytest.mark.parametrize(("tool", "handler", "hook"), [
+    ("agent_registry_register", "register_agent", _list_fails),
+    ("agent_registry_pull", "pull_agent", _list_fails),
+    ("agent_registry_remove", "remove_agent", _list_fails),
+    ("agent_registry_remove", "remove_agent", _list_empty),
+    # The full pull: the route leaves behind_by out, as after a failed fetch.
+    ("agent_registry_pull", "pull_agent", None),
+])
+async def test_a_read_that_proves_nothing_is_no_success(
+        gw: LifeGateway, card: wt.Card, tool: str, handler: str,
+        hook: Callable[[LifeGateway], None] | None) -> None:
+    """L6. After a lost answer, a failed read, an empty list and a missing
+    ``behind_by`` prove nothing. Mutation: take an empty or default read as a
+    success -> red."""
+    gw.raise_on.add(handler)
+    if hook is not None:
+        gw.after[handler] = (1, hook)
+    with _run():
+        out = await _call(tool)
+    assert out == {"ok": False, "error": ar._UNCONFIRMED, "decision": "approved"}
 
 
 @pytest.mark.parametrize(("tool", "handler"), WRITE_HANDLERS)
@@ -687,6 +749,68 @@ async def test_no_answer_and_no_change_says_it_is_not_confirmed(
         out = await _call(tool)
     assert out == {"ok": False, "error": ar._UNCONFIRMED, "decision": "approved"}
     assert gw.writes() == []
+
+
+#: The functions that build what the three tools return, with their helpers.
+RETURN_PATHS = (*TOOLS, "_member_or_refusal", "_feature_refusal", "_fail", "_agents",
+                "_find", "_row_of", "_config_of", "_operator_fail", "_after_fault",
+                "_pulled_by_list", "register_slug", "register_plan", "_shown_list",
+                "_not_done", "_refusal", "_who", "_repo_of")
+
+
+def _tool_names() -> set[str]:
+    from acb_skills.tool_annotations import TOOL_ANNOTATIONS
+
+    return {n for n in TOOL_ANNOTATIONS if "_" in n} | {
+        fn.__name__ for fn in ar.AGENT_REGISTRY_TOOLS}
+
+
+def _texts_of(names: tuple[str, ...]) -> list[str]:
+    """Each text that the functions *names* can return: each string literal,
+    each literal part of an f-string, and each module text that they name.
+    The docstrings and the log calls are left out."""
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    fns = {n.name: n for n in tree.body
+           if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    out: list[str] = []
+    for name in names:
+        fn = fns[name]
+        skip: set[int] = set()
+        if fn.body and isinstance(fn.body[0], ast.Expr):
+            skip.add(id(fn.body[0].value))
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and getattr(node.func.value, "id", "") == "_log"):
+                skip.update(id(n) for n in ast.walk(node))
+        for node in ast.walk(fn):
+            if id(node) in skip:
+                continue
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                out.append(node.value)
+            elif isinstance(node, ast.Name) and isinstance(getattr(ar, node.id, None), str):
+                out.append(getattr(ar, node.id))
+    return out
+
+
+def _named_tools(texts: list[str]) -> set[str]:
+    found: set[str] = set()
+    for tool in _tool_names():
+        rx = re.compile(rf"(?<![\w.]){re.escape(tool)}(?!\w)")
+        found |= {tool for t in texts if rx.search(t)}
+    return found
+
+
+def test_no_text_that_a_write_returns_names_a_tool() -> None:
+    """On production a refusal that names a read makes the model call it. The
+    read marks the chat, and the next write is held. Mutation: send the model
+    to agent_registry_list in a refusal of the three -> red."""
+    texts = _texts_of(RETURN_PATHS)
+    # Non-vacuity: the walk reads the texts of the three, and it catches a name.
+    for text in (ar._NOT_REGISTERED, ar._UNCONFIRMED, ar._BAD_SLUG, ar._GONE_NOW,
+                 ar._NO_RIGHT, ar._RIGHTS_UNREAD):
+        assert text in texts
+    assert _named_tools([ar._NOT_LISTED]) == {"agent_registry_list"}
+    assert _named_tools(texts) == set()
 
 
 def test_the_logs_hold_the_status_only() -> None:
