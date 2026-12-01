@@ -720,27 +720,53 @@ async def test_the_connect_fails_closed_when_the_resolver_cannot_see(
 
 async def _race(p, meta, monkeypatch, *, lock: bool):
     """Two orgs connect two numbers of one account at once, in two real
-    transactions. Each save holds its transaction open for one second, so the
-    second reads the claims while the first has not committed."""
+    transactions.
+
+    With the lock: each save holds its transaction open for one second. The
+    second connect waits on the lock, so it reads the claims after the first
+    commit, whatever the timing.
+
+    Without the lock (the mutation): a barrier holds each connect after its
+    claim read and before its save, until both have read. So both read
+    "unclaimed" before either commits, whatever the timing (verify R1). The
+    check after the save is a no-op in that run only, because it would see
+    the other org's row once that row commits, and the race it tests is the
+    claim read.
+    """
     from gateway.routes.whatsapp import org_numbers
     from gateway.routes.whatsapp.transport import accounts
 
     real = accounts.persist_account
+    barrier = asyncio.Barrier(2)
 
     async def _slow(*args, **kwargs):
         row = await real(*args, **kwargs)
         await asyncio.sleep(1.0)
         return row
 
-    monkeypatch.setattr(accounts, "persist_account", _slow)
-    if not lock:
+    async def _together(*args, **kwargs):
+        await asyncio.wait_for(barrier.wait(), timeout=20)
+        return await real(*args, **kwargs)
+
+    async def _no_check(*_a, **_k) -> None:
+        return None
+
+    if lock:
+        monkeypatch.setattr(accounts, "persist_account", _slow)
+    else:
+        monkeypatch.setattr(accounts, "persist_account", _together)
         monkeypatch.setattr(org_numbers, "_LOCK_SQL", "SELECT CAST(:key AS text)")
+        monkeypatch.setattr(org_numbers, "assert_resolver_sees", _no_check)
     waba, pa, pb = _digits(), _digits(), _digits()
     meta["numbers"][waba] = [pa, pb]
+
+    async def _second() -> object:
+        await asyncio.sleep(0.005)
+        return await _bound_connect(p.org_b, waba, pb)
+
     async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
         results = await asyncio.gather(
-            _bound_connect(p.org_a, waba, pa), _bound_connect(p.org_b, waba, pb),
-            return_exceptions=True)
+            _bound_connect(p.org_a, waba, pa), _second(), return_exceptions=True)
     return waba, results
 
 
@@ -861,3 +887,188 @@ def test_the_migration_is_expand_only():
     assert "RENAME" not in code and "SET NOT NULL" not in code
     assert "NOT VALID" in code and "VALIDATE CONSTRAINT" in code
     assert "smb_app_data" not in code
+
+
+# ── A claim lapses (review 2) ───────────────────────────────────────────────
+
+def _now() -> int:
+    import time
+
+    return int(time.time())
+
+
+def _claim(admin_engine, account: str):
+    return _one(admin_engine, "SELECT waba_verified_at, account_state FROM wa_accounts "
+                "WHERE id = CAST(:a AS uuid)", a=account)
+
+
+async def test_a_lapse_ends_the_claim_and_another_org_may_verify(
+    granted, meta, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+    waba, pa, pb = _digits(), _digits(), _digits()
+    meta["numbers"][waba] = [pa, pb]
+    first = await _connect(p.app_url, p.org_a, waba, pa)
+    assert _claim(p.admin_engine, first.account_id).account_state == "active"
+
+    raw = _body(_partner("2949482758682047", waba, _now() + 100, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    row = _claim(p.admin_engine, first.account_id)
+    assert (row.waba_verified_at, row.account_state) == (None, "disconnected")
+    # Org A gets no further event of the account.
+    before = len(_ledger(p.admin_engine, p.org_a))
+    raw = _body(_account_update(waba, _now() + 200, ban="REINSTATE"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    assert len(_ledger(p.admin_engine, p.org_a)) == before
+    # Another org verifies the account with another number.
+    second = await _connect(p.app_url, p.org_b, waba, pb)
+    assert _verified_orgs(p.admin_engine, waba) == 1
+    assert _claim(p.admin_engine, second.account_id).waba_verified_at is not None
+
+
+async def test_the_lapsed_org_verifies_its_own_number_again_and_no_other_org_takes_it(
+    granted, meta, monkeypatch,
+):
+    p = granted
+    _flag(monkeypatch, f"{p.org_a},{p.org_b}")
+    waba, pa = _digits(), _digits()
+    meta["numbers"][waba] = [pa]
+    first = await _connect(p.app_url, p.org_a, waba, pa)
+    raw = _body(_account_update(waba, _now() + 100, event="ACCOUNT_DELETED", ban=None))
+    assert (await _post(p.app_url, raw)).status_code == 200
+    assert _claim(p.admin_engine, first.account_id).waba_verified_at is None
+
+    # Org B cannot take the SAME number: the index of migration 230 holds.
+    with pytest.raises(HTTPException) as err:
+        await _connect(p.app_url, p.org_b, waba, pa)
+    assert err.value.status_code == 409 and err.value.detail == "Number already connected"
+
+    again = await _connect(p.app_url, p.org_a, waba, pa)
+    assert again.account_id == first.account_id
+    row = _claim(p.admin_engine, first.account_id)
+    assert (row.waba_verified_at is not None, row.account_state) == (True, "active")
+
+
+async def test_a_late_lapse_never_undoes_a_newer_connect(granted, meta, monkeypatch):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba, pa = _digits(), _digits()
+    meta["numbers"][waba] = [pa]
+    out = await _connect(p.app_url, p.org_a, waba, pa)
+
+    raw = _body(_partner("2949482758682047", waba, _now() - 1000, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    row = _claim(p.admin_engine, out.account_id)
+    assert (row.waba_verified_at is not None, row.account_state) == (True, "active")
+    last = _ledger(p.admin_engine, p.org_a, "account")[-1]
+    assert last.error_code == "stale_or_no_row"
+
+
+async def test_a_lapse_older_than_the_claim_keeps_the_claim(granted, monkeypatch):
+    """The second half of the order rule: a lapse that is newer than the
+    stored state but older than the claim sets the state and keeps the claim."""
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)   # verified now(), no state
+
+    raw = _body(_partner("2949482758682047", waba, _now() - 1000, "PARTNER_REMOVED"))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    row = _claim(p.admin_engine, acct)
+    assert (row.waba_verified_at is not None, row.account_state) == (True, "disconnected")
+
+
+@pytest.mark.parametrize("ban", ["DISABLE", "SCHEDULE_FOR_DISABLE"])
+async def test_a_ban_does_not_lapse(granted, monkeypatch, ban: str):
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba = _digits()
+    acct = _seed(p.admin_engine, org=p.org_a, waba=waba)
+
+    raw = _body(_account_update(waba, _now() + 100, ban=ban),
+                _account_update(waba, _now() + 200, event="ACCOUNT_RESTRICTION", ban=None),
+                _account_update(waba, _now() + 300, event="ACCOUNT_OFFBOARDED", ban=None))
+    assert (await _post(p.app_url, raw)).status_code == 200
+
+    row = _claim(p.admin_engine, acct)
+    assert row.waba_verified_at is not None and row.account_state == "offboarded"
+
+
+# ── Dark means dark (review note) ───────────────────────────────────────────
+
+async def test_with_no_org_on_the_flag_an_account_event_reads_nothing(
+    granted, monkeypatch,
+):
+    from gateway.routes.whatsapp.transport import webhook
+
+    async def _never(waba_id: str):
+        raise AssertionError("a dark server read the resolver")
+
+    monkeypatch.setattr(webhook, "_resolve_waba", _never)
+    resp = await _post(granted.app_url, _body(_account_update(_digits(), _T0)))
+    assert resp.status_code == 200, resp.text
+
+
+async def test_a_resolver_error_never_costs_the_member_messages(granted, monkeypatch):
+    """The numbers run first and commit. A resolver error then gives 500, so
+    Meta sends the batch again and the account event is not lost."""
+    from gateway.routes.whatsapp.transport import webhook
+
+    p = granted
+    _flag(monkeypatch, "*")
+    pnid, wamid = _digits(), f"wamid.{uuid.uuid4().hex[:12]}"
+    member = _seed(p.admin_engine, org=p.org_a, waba=_digits(), kind="member",
+                   user="resolver@wb1b-a.test")
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_accounts SET phone_number_id = :p "
+                       "WHERE id = CAST(:a AS uuid)"), {"p": pnid, "a": member})
+
+    async def _broken(waba_id: str):
+        raise RuntimeError("resolver down")
+
+    monkeypatch.setattr(webhook, "_resolve_waba", _broken)
+    message = {"field": "messages", "value": {
+        "metadata": {"display_phone_number": "91", "phone_number_id": pnid},
+        "contacts": [{"profile": {"name": "R"}, "wa_id": "919990000002"}],
+        "messages": [{"from": "919990000002", "id": wamid, "timestamp": "1790000000",
+                      "type": "text", "text": {"body": "hi"}}]}}
+    raw = _body({"id": _digits(), "time": _T0, "changes": [message]},
+                _account_update(_digits(), _T0))
+
+    resp = await _post(p.app_url, raw)
+
+    assert resp.status_code == 500
+    assert _one(p.admin_engine, "SELECT 1 AS x FROM wa_messages WHERE wa_message_id = :w",
+                w=wamid) is not None
+
+
+# ── The check after the save, each half (verify R2) ─────────────────────────
+
+async def test_the_check_after_the_save_refuses_a_second_org_that_appears(
+    granted, meta, monkeypatch,
+):
+    """The saved row is seen, and the resolver also names another org (a
+    row that committed between the claim read and the check)."""
+    from gateway.routes.whatsapp.transport import accounts
+
+    p = granted
+    _flag(monkeypatch, p.org_a)
+    waba, pa = _digits(), _digits()
+    meta["numbers"][waba] = [pa]
+    real = accounts.persist_account
+
+    async def _and_another(*args, **kwargs):
+        row = await real(*args, **kwargs)
+        _seed(p.admin_engine, org=p.org_b, waba=waba)
+        return row
+
+    monkeypatch.setattr(accounts, "persist_account", _and_another)
+    with pytest.raises(HTTPException) as err:
+        await _connect(p.app_url, p.org_a, waba, pa)
+    assert err.value.status_code == 503
+    assert _all(p.admin_engine, "SELECT id FROM wa_accounts WHERE phone_number_id = :p",
+                p=pa) == []

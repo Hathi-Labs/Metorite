@@ -100,6 +100,13 @@ def _parse_orgs(raw: str) -> frozenset[str]:
     return frozenset(p.strip().lower() for p in raw.split(",") if p.strip())
 
 
+def bots_on_for_any_org() -> bool:
+    """True when ``WHATSAPP_BOTS_ORGS`` names any org, or ``*``. The webhook
+    reads it before the resolver, so a dark server opens no read for an
+    account event. The same parse as :func:`bots_enabled`."""
+    return bool(_parse_orgs(str(get_settings().whatsapp_bots_orgs or "")))
+
+
 def bots_enabled(organization_id: str | None) -> bool:
     """True when ``WHATSAPP_BOTS_ORGS`` holds *organization_id*, or ``*``.
 
@@ -322,8 +329,9 @@ ACCOUNT_FIELDS: dict[str, str] = {
 #: Meta's template events, and the `wa_templates.meta_status` of each. Every
 #: other event sets no status. LOCKED stops an edit, not a send. UNARCHIVED
 #: "restores the previous status", and the event does not say which one, so
-#: it sets none: the row stays `archived`, which sends nothing, until the
-#: template sync of WB-3 reads the status from Meta (WB-1b F6).
+#: it sets none: the row stays `archived` until the template sync of WB-3
+#: reads the status from Meta (WB-1b F6). ⚠️ `transport/send.py` reads no
+#: `meta_status` today, so no status refuses a send yet. WB-1c adds that.
 TEMPLATE_STATUS: dict[str, str] = {
     "APPROVED": "approved", "REINSTATED": "approved",
     "PENDING": "pending", "IN_APPEAL": "pending",
@@ -453,6 +461,11 @@ def _text(value: Any, limit: int) -> str | None:
         return None
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
         return None
+    try:
+        # A lone surrogate (U+D800) is a str that no UTF-8 encoder takes.
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
     return value
 
 
@@ -476,8 +489,23 @@ _QUALITY_SQL = f"""UPDATE wa_accounts a
  WHERE {_TARGET} AND {_DIGITS}
    AND (a.quality_event_at IS NULL OR a.quality_event_at < :at)"""
 
+#: The states that mean "this org lost the account" (review 2). The claim
+#: lapses: `waba_verified_at` goes NULL, so the resolver stops answering and
+#: another org may verify the account. `disconnected` is PARTNER_REMOVED and
+#: PARTNER_APP_UNINSTALLED: the account no longer shares itself with our app.
+#: `deleted` is ACCOUNT_DELETED. Not a lapse: `offboarded` (a device change,
+#: and ACCOUNT_RECONNECTED follows), `disabled`, `scheduled_for_disable` and
+#: `restricted` (Meta acts on the account, and the org still holds it).
+LAPSE_STATES = frozenset({"disconnected", "deleted"})
+
+# A lapse clears the claim only when its event is newer than the claim, so a
+# late event never undoes a newer connect. No event ever sets the claim, so
+# a replay of an old event revives nothing.
 _ACCOUNT_SQL = f"""UPDATE wa_accounts a
-   SET account_state = :state, account_state_at = :at, updated_at = now()
+   SET account_state = :state, account_state_at = :at, updated_at = now(),
+       waba_verified_at = CASE
+           WHEN CAST(:lapse AS boolean) AND a.waba_verified_at < :at THEN NULL
+           ELSE a.waba_verified_at END
  WHERE {_TARGET} AND {_DIGITS}
    AND (a.account_state_at IS NULL OR a.account_state_at < :at)"""
 
@@ -545,7 +573,8 @@ def plan_account_change(waba_id: str, change: AccountChange) -> _Plan:
         if state is None:
             return _Plan(kind=kind, error_code="no_state")
     return _Plan(kind=kind, sql=_ACCOUNT_SQL, display_digits=digits,
-                 params={"state": state, "at": at, "digits": digits})
+                 params={"state": state, "at": at, "digits": digits,
+                         "lapse": state in LAPSE_STATES})
 
 
 _ONE_NUMBER_SQL = f"""SELECT a.id FROM wa_accounts a

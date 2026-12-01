@@ -411,6 +411,13 @@ def test_unarchived_sets_no_status() -> None:
 
 # ── F7: the paging of the number list ───────────────────────────────────────
 
+#: The real client class, held before any test patches it, so a second
+#: patch in one test never wraps the first.
+import httpx as _httpx  # noqa: E402
+
+_REAL_CLIENT = _httpx.AsyncClient
+
+
 def _graph(monkeypatch, pages: dict[str, dict]) -> list[str]:
     """A REAL httpx client over a mock transport. ``pages`` maps a path and
     query to a body. Returns each URL that the client asked for, with the
@@ -419,7 +426,7 @@ def _graph(monkeypatch, pages: dict[str, dict]) -> list[str]:
     from gateway.routes.whatsapp.transport import connect
 
     seen: list[str] = []
-    real = httpx.AsyncClient
+    real = _REAL_CLIENT
 
     def _handler(request: httpx.Request) -> httpx.Response:
         seen.append(f"{request.url.host}{request.url.raw_path.decode()}"
@@ -476,3 +483,123 @@ async def test_the_number_list_stops_at_its_page_cap(monkeypatch) -> None:
         "data": [{"id": "1"}], "paging": {"next": f"https://graph.facebook.com{loop}"}}})
     rows = await connect._read_phone_numbers("77", "tok", "v21.0", "id")
     assert len(seen) == connect.MAX_NUMBER_PAGES == len(rows)
+
+
+# ── Review round (token in a URL, lapse, surrogate, guard halves) ───────────
+
+async def test_a_next_link_loses_its_token_before_the_request(monkeypatch, caplog) -> None:
+    """Review 1: Graph copies access_token into paging.next, and httpx logs
+    each request URL at INFO. No request URL and no log record holds it."""
+    import logging
+
+    from gateway.routes.whatsapp.transport import connect
+
+    secret = "EAAGsecretTOKEN123"
+    first = "/v21.0/77/phone_numbers?fields=id"
+    second = "/v21.0/77/phone_numbers?fields=id&after=C1"
+    nxt = (f"https://graph.facebook.com/v21.0/77/phone_numbers?access_token={secret}"
+           f"&fields=id&after=C1&appsecret_proof=abc")
+    seen = _graph(monkeypatch, {
+        first: {"data": [{"id": "1"}], "paging": {"next": nxt}},
+        second: {"data": [{"id": "2"}]},
+    })
+    with caplog.at_level(logging.DEBUG):
+        rows = await connect._read_phone_numbers("77", secret, "v21.0", "id")
+    assert [r["id"] for r in rows] == ["1", "2"]
+    urls = [s.split("|", 1)[0] for s in seen]
+    assert urls == [f"graph.facebook.com{first}", f"graph.facebook.com{second}"]
+    assert not any(secret in u or "appsecret_proof" in u for u in urls)
+    assert not any(secret in r.getMessage() for r in caplog.records)
+
+
+def test_without_secret_query_keeps_the_other_keys() -> None:
+    from gateway.routes.whatsapp.transport.connect import without_secret_query
+
+    url = ("https://graph.facebook.com/v21.0/77/phone_numbers?limit=25&"
+           "ACCESS_TOKEN=x&after=QVFI%3D&code=c&client_secret=s")
+    assert without_secret_query(url) == (
+        "https://graph.facebook.com/v21.0/77/phone_numbers?limit=25&after=QVFI%3D")
+
+
+async def test_a_number_past_the_page_cap_says_the_list_was_too_long(monkeypatch) -> None:
+    from gateway.routes.whatsapp import org_numbers
+    from gateway.routes.whatsapp.transport import connect
+
+    async def _list(waba, token, gv):
+        out = connect.NumberList([{"id": "1"}])
+        out.truncated = True
+        return out
+
+    monkeypatch.setattr(connect, "list_waba_phone_numbers", _list)
+    with pytest.raises(HTTPException) as err:
+        await org_numbers._meta_lists_number("77", "2", "tok")
+    assert err.value.detail == org_numbers.LIST_TOO_LONG
+
+    async def _whole(waba, token, gv):
+        return connect.NumberList([{"id": "1"}])
+
+    monkeypatch.setattr(connect, "list_waba_phone_numbers", _whole)
+    with pytest.raises(HTTPException) as err:
+        await org_numbers._meta_lists_number("77", "2", "tok")
+    assert "does not list" in err.value.detail
+
+
+async def test_the_cap_marks_the_list_truncated(monkeypatch) -> None:
+    from gateway.routes.whatsapp.transport import connect
+
+    loop = "/v21.0/77/phone_numbers?fields=id"
+    _graph(monkeypatch, {loop: {"data": [{"id": "1"}],
+                                "paging": {"next": f"https://graph.facebook.com{loop}"}}})
+    rows = await connect._read_phone_numbers("77", "tok", "v21.0", "id")
+    assert rows.truncated is True
+    _graph(monkeypatch, {loop: {"data": [{"id": "1"}]}})
+    assert (await connect._read_phone_numbers("77", "tok", "v21.0", "id")).truncated is False
+
+
+@pytest.mark.parametrize(("event", "ban", "lapse"), [
+    ("PARTNER_REMOVED", None, True), ("PARTNER_APP_UNINSTALLED", None, True),
+    ("ACCOUNT_DELETED", None, True), ("ACCOUNT_OFFBOARDED", None, False),
+    ("ACCOUNT_RESTRICTION", None, False), ("ACCOUNT_RECONNECTED", None, False),
+    ("DISABLED_UPDATE", "DISABLE", False),
+    ("DISABLED_UPDATE", "SCHEDULE_FOR_DISABLE", False)])
+def test_only_a_lost_account_lapses_the_claim(event, ban, lapse) -> None:
+    value = {"event": event}
+    if ban:
+        value["ban_info"] = {"waba_ban_state": ban}
+    plan = plan_account_change(_WABA, _change("account_update", value))
+    assert plan.params["lapse"] is lapse
+    assert "a.waba_verified_at < :at" in plan.sql
+
+
+@pytest.mark.parametrize("bad", ["a\ud800b", "\udfff"])
+def test_a_lone_surrogate_is_an_unknown_shape(bad: str) -> None:
+    """Verify R3: no UTF-8 encoder takes it, so Postgres would give a 500."""
+    for key in ("message_template_name", "message_template_language"):
+        value = {"event": "APPROVED", "message_template_name": "ok",
+                 "message_template_language": "en"}
+        value[key] = bad
+        plan = plan_account_change(_WABA, _change("message_template_status_update", value))
+        assert (plan.sql, plan.error_code) == (None, "unknown_shape")
+
+
+class _Seen:
+    def __init__(self, account_id: str, organization_id: str) -> None:
+        self.account_id, self.organization_id = account_id, organization_id
+
+
+def test_the_check_after_the_save_needs_both_halves() -> None:
+    """Verify R2: the saved row must be seen, and no other org."""
+    from gateway.routes.whatsapp.org_numbers import resolver_sees
+
+    assert resolver_sees("r1", "A", [_Seen("r1", "A"), _Seen("r0", "A")]) is True
+    assert resolver_sees("r1", "A", []) is False                      # blind
+    assert resolver_sees("r1", "A", [_Seen("r0", "A")]) is False      # row not seen
+    assert resolver_sees("r1", "A", [_Seen("r1", "A"), _Seen("r2", "B")]) is False
+
+
+def test_a_dark_server_reads_the_flag_once_for_any_org(monkeypatch) -> None:
+    from acb_common import get_settings
+
+    for raw, want in (("", False), (" , ", False), ("*", True), ("x", True)):
+        monkeypatch.setattr(get_settings(), "whatsapp_bots_orgs", raw, raising=False)
+        assert org_events.bots_on_for_any_org() is want

@@ -257,16 +257,41 @@ def same_graph_host(url: Any) -> bool:
             and port in (None, 443) and not parts.username and not parts.password)
 
 
+#: The query keys that a ``paging.next`` link may carry and that are secret.
+#: Graph copies the token into the link, and httpx logs each request URL at
+#: INFO. The header carries the token, so the link never needs it.
+_SECRET_QUERY_KEYS = frozenset({"access_token", "appsecret_proof", "client_secret",
+                                "code", "input_token", "fb_exchange_token"})
+
+
+def without_secret_query(url: str) -> str:
+    """*url* with each secret query key of :data:`_SECRET_QUERY_KEYS` removed.
+    The other keys keep their order and their text. Pure."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() not in _SECRET_QUERY_KEYS]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), ""))
+
+
+class NumberList(list):
+    """The numbers of a WABA. ``truncated`` is True when a page was left
+    unread: the page cap, or a ``next`` link off Graph's host."""
+    truncated: bool = False
+
+
 async def _read_phone_numbers(
     waba_id: str, token: str, graph_version: str, fields: str,
 ) -> list[dict[str, Any]]:
     """Every page of the list, up to :data:`MAX_NUMBER_PAGES`. A ``next`` link
-    that is not on Graph's host ends the read."""
-    out: list[dict[str, Any]] = []
+    that is not on Graph's host ends the read. A ``next`` link loses each
+    secret query key first, so no token is ever in a request URL."""
+    out = NumberList()
     url: str | None = f"{_GRAPH_BASE}/{graph_version}/{waba_id}/phone_numbers"
     params: dict[str, str] | None = {"fields": fields}
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-        for _ in range(MAX_NUMBER_PAGES):
+        for page in range(MAX_NUMBER_PAGES):
             resp = await client.get(
                 url, headers={"Authorization": f"Bearer {token}"}, params=params)
             resp.raise_for_status()
@@ -282,9 +307,13 @@ async def _read_phone_numbers(
                 break
             if not same_graph_host(nxt):
                 _log.warning("whatsapp.embedded.list_next_refused")
+                out.truncated = True
+                break
+            if page == MAX_NUMBER_PAGES - 1:
+                out.truncated = True
                 break
             # The link carries its own query (the cursor and the fields).
-            url, params = nxt, None
+            url, params = without_secret_query(nxt), None
     return out
 
 

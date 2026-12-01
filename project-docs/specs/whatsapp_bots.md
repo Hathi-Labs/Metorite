@@ -634,16 +634,25 @@ The decisions of the WB-1a build:
 3. Ask Meta for the numbers of the account id (`GET /<waba_id>/phone_numbers`). The list must hold the number id.
 4. In one bound transaction, take `pg_advisory_xact_lock(hashtextextended('wa_waba_verify:' || waba_id, 0))`. The key holds no org, so the lock is global.
 5. Read the resolver. A verified row of another org gives 409 `waba_claimed`.
-6. Save the row through `persist_account` with `owner_kind` `org`, no `user_id` and `waba_verified_at` set.
-7. Read the resolver again in the same transaction. It must return the new row and only this org. Else answer 503 `resolver_blind` and roll back. So a resolver that cannot see through RLS never reads as "unclaimed".
+6. When the org already holds its own org row of the number, verify that row again in place. Else save a new row through `persist_account`. It has `owner_kind` `org`, no `user_id` and `waba_verified_at` set.
+7. Read the resolver again in the same transaction. It must return the saved row and only this org. Else answer 503 `resolver_blind` and roll back. So a resolver that cannot see through RLS never reads as "unclaimed".
 
 The connect never starts the history sync of a coexistence number, and it never calls `smb_app_data`. It does not subscribe the app to the account, so the owner subscribes the test number in the Meta dashboard. WB-3 adds Embedded Signup and the subscribe step.
 
 Step 3 reads each page of Meta's list, up to 10 pages. It follows a `paging.next` link only on `https://graph.facebook.com`, so the token never goes to another host.
 
+**A claim lapses.** The states `disconnected` (`PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`) and `deleted` (`ACCOUNT_DELETED`) mean that the org lost the account. The same UPDATE that sets such a state clears `waba_verified_at`. These rules hold:
+
+- The UPDATE runs only when the event is newer than the stored state. It clears the claim only when the event is newer than `waba_verified_at` too. So a late event never undoes a newer connect.
+- No event sets `waba_verified_at`, so a replay of an old event revives nothing.
+- After a lapse, the resolver no longer returns the row. The org gets no more account events of that account, and another org may verify the account with another number.
+- `offboarded`, `disabled`, `scheduled_for_disable` and `restricted` do not lapse. Meta acts on the account, and the org still holds it. `ACCOUNT_RECONNECTED` follows an offboard.
+- A connect of the same org verifies its own org row of that number again, in place. It sets `waba_verified_at`, and it sets `account_state` to `active` at the time of the connect.
+- Another org cannot take the same phone number id. The index of migration 230 refuses it with 409 until WB-3 releases the row.
+
 **No release yet.** An org row keeps `sync_status` `importing`, because the connect does not subscribe the app. No route releases an org number: the member delete filters on `user_id`, and the console answers 409 `org_number`. WB-3 adds the release and the subscribe step.
 
-**Template states.** A template event matches the name, and the language in one form: `en-US` and `en_US` are the same. `UNARCHIVED` sets no state, because Meta says only that the template gets its old state back, and the event does not name that state. The row stays `archived`, which sends nothing, until the template sync of WB-3 reads the state from Meta.
+**Template states.** A template event matches the name, and the language in one form: `en-US` and `en_US` are the same. `UNARCHIVED` sets no state, because Meta says only that the template gets its old state back, and the event does not name that state. The row stays `archived` until the template sync of WB-3 reads the state from Meta. ⚠️ `transport/send.py` reads no `meta_status` today, so no template state refuses a send yet. WB-1c adds that refusal.
 
 **The resolver.** `wa_org_accounts_for_waba_id(text)` returns `(account_id, organization_id)`. It reads only rows with `owner_kind` `org`, `provider` `cloud_api` and `waba_verified_at` set. It is a lookup of `acb_definer`, in the steps of migration 550. The webhook applies an account event only when the rows name exactly one org.
 
@@ -872,6 +881,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
 - 2026-11-30: the verifier returned FAIL with 18 findings, and a second pass left two slips. This text repairs them.
 - 2026-11-30: the second spec audit returned NO-GO with two must-fix items on WB-45 and the account id. This text repairs them.
+- 2026-12-01: the review of WB-1b asked for a claim that lapses, a token-free paging link and a deterministic race test. §14.3 says what holds.
 - 2026-12-01: the verify of WB-1b found that a partner event names its account in `waba_info`. §9.7 and §17 now say which id each shape uses. §14.3 adds the fail-closed check, the paging, the one form of a language and the release gap.
 - 2026-11-30: WB-1b is built dark (task 4634, migration 564). §14.3 names its fence, its route and its state columns, and §17 marks the account field names [V].
 - 2026-11-30: the owner answered Q-WB-1 and Q-WB-2. WB-1 splits into WB-1a to WB-1d, and WB-1a is built dark (task 2652).

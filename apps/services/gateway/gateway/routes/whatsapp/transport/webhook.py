@@ -206,6 +206,14 @@ async def receive_webhook(request: Request):
                 phone_number_id=phone_number_id, error=str(exc)[:200],
             )
     # WB-1b: the account events. One account is one unit, as one number is.
+    # They run after every number, so each member and bot message of the
+    # batch has committed before a resolver error can give the 500 (a resend
+    # writes nothing new for them). Dark means dark: with no org on the flag,
+    # an account change is dropped with no database read.
+    if accounts and not org_events.bots_on_for_any_org():
+        _log.info("whatsapp.webhook.account_dark",
+                  changes=sum(len(v) for v in accounts.values()))
+        accounts = {}
     for waba_id, changes in accounts.items():
         try:
             await _ingest_account(waba_id, changes)

@@ -187,6 +187,62 @@ async def verify_cloud_number(
     return profile
 
 
+def _encrypt_credentials(
+    credentials: dict[str, Any], phone_number_id: str, waba_id: str | None,
+) -> str:
+    """The encrypted blob of one account. Shared by :func:`persist_account`
+    and :func:`reverify_org_account`, so both store the same shape."""
+    creds = dict(credentials)
+    creds["phone_number_id"] = phone_number_id
+    creds.setdefault("waba_id", waba_id)
+    # Defence in depth: keep a caller graph_version only when it is a plain
+    # version. The provider also refuses a bad one when it reads the blob.
+    from whatsapp_ingestion.providers.factory import safe_graph_version
+    supplied_version = creds.pop("graph_version", None)
+    if supplied_version and safe_graph_version(supplied_version) == supplied_version:
+        creds["graph_version"] = supplied_version
+
+    from acb_llm.key_store import get_key_store
+    return get_key_store().encrypt(json.dumps(creds))
+
+
+#: WS-WB WB-1b: the org's own org row of a number, in the bound org.
+_OWN_ORG_ROW_SQL = """SELECT id FROM wa_accounts
+    WHERE phone_number_id = :pnid AND provider = 'cloud_api'
+      AND owner_kind = 'org'"""
+
+#: Verify the row again. The state starts again at `active`, at this time,
+#: so only an event that is newer than the connect changes it.
+_REVERIFY_SQL = f"""UPDATE wa_accounts
+    SET waba_id = :waba, credentials_encrypted = :creds,
+        waba_verified_at = now(), account_state = 'active',
+        account_state_at = now(), updated_at = now()
+  WHERE id = :id
+  RETURNING {_ACCOUNT_COLUMNS}"""
+
+
+async def reverify_org_account(
+    db: Any, *, phone_number_id: str, waba_id: str,
+    credentials: dict[str, Any],
+) -> Any | None:
+    """Verify the org's OWN org row of *phone_number_id* again, or None when
+    the bound org holds no such row (WS-WB WB-1b).
+
+    *db* is bound, so FORCE RLS hides a row of another org: that org's
+    INSERT then meets the index of migration 230 and gets 409. The caller
+    holds the account lock and has checked the claims."""
+    if not credentials.get("access_token"):
+        raise HTTPException(status_code=400, detail="access_token required")
+    own = (await db.execute(text(_OWN_ORG_ROW_SQL),
+                            {"pnid": phone_number_id})).fetchone()
+    if own is None:
+        return None
+    return (await db.execute(text(_REVERIFY_SQL), {
+        "id": own.id, "waba": waba_id,
+        "creds": _encrypt_credentials(credentials, phone_number_id, waba_id),
+    })).fetchone()
+
+
 async def persist_account(
     db: Any,
     *,
@@ -249,19 +305,7 @@ async def persist_account(
     # The provider reads phone_number_id/waba_id from the creds blob — fold them
     # in so the stored blob is self-contained. The number is the one Meta
     # verified, so a blob cannot name a second number.
-    creds = dict(credentials)
-    creds["phone_number_id"] = phone_number_id
-    creds.setdefault("waba_id", waba_id)
-    # Defence in depth: keep a caller graph_version only when it is a plain
-    # version. The provider also refuses a bad one when it reads the blob.
-    from whatsapp_ingestion.providers.factory import safe_graph_version
-    supplied_version = creds.pop("graph_version", None)
-    if supplied_version and safe_graph_version(supplied_version) == supplied_version:
-        creds["graph_version"] = supplied_version
-
-    from acb_llm.key_store import get_key_store
-    store = get_key_store()
-    encrypted = store.encrypt(json.dumps(creds))
+    encrypted = _encrypt_credentials(credentials, phone_number_id, waba_id)
 
     if org_row:
         # An org row has no member, so it is nobody's default. The index of
@@ -284,9 +328,12 @@ async def persist_account(
 
     # The member INSERT is the one of WS-20, column for column. The org
     # INSERT adds `owner_kind` and `waba_verified_at` (WB-1b).
-    org_columns = ", owner_kind, waba_verified_at" if org_row else ""
-    org_values = (", 'org', CASE WHEN CAST(:verified AS boolean) THEN now() END"
-                  if org_row else "")
+    # An org row starts `active` at the time of the connect, so an account
+    # event older than the connect changes no state of it (WB-1b).
+    org_columns = (", owner_kind, waba_verified_at, account_state, account_state_at"
+                   if org_row else "")
+    org_values = (", 'org', CASE WHEN CAST(:verified AS boolean) THEN now() END,"
+                  " 'active', now()" if org_row else "")
     params = {"id": str(uuid4()), "uid": user_id,
               "phone": phone_number, "pnid": phone_number_id,
               "waba": waba_id, "name": display_name, "creds": encrypted,
