@@ -79,8 +79,9 @@ import {
   opOf,
   putWord,
   withoutWords,
+  wordHint,
   wordOps,
-  wordsFull,
+  wordRoom,
   type CoreWord,
   type WordKind,
   type WordOp,
@@ -94,6 +95,7 @@ import {
   filtersInForce,
   groupFields,
   removeFilter,
+  removedNote,
   stageOptions,
   type FilterField,
 } from "../lib/filterFields";
@@ -173,9 +175,12 @@ export default function FilterBar({
       ? customFilters(layout.fields, true, words)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
   const fields = filterFields(entity, custom, entity === null ? true : mirror);
-  // A word shows as a chip only where the list applies it. Off `words_on`,
-  // the page drops each word before the fetch and names it in the note.
-  const chips = activeFilterChips(words ? view : { ...view, words: undefined }, fields);
+  // The page gives the view that the list sends (`pruneFilters`), so a chip
+  // shows only a filter that the rows obey. A word or a pick that the page
+  // dropped makes no chip, and the note names it (verify round 1, P1-2). A
+  // word that the page could not check stays as a chip while the list is
+  // not read (`unchecked`), so the member can remove it.
+  const chips = activeFilterChips(view, fields);
   const listNoun = entity ? viewLabel(entity, labels) : (noun ?? "records");
   const stageName = entity === "leads" ? "Status" : "Stage";
   const stageChoices = stageOptions(stages, stageName);
@@ -229,7 +234,7 @@ export default function FilterBar({
     <>
       {removed.length > 0 ? (
         <p role="status" className="mt-1 text-[11px] text-muted-foreground">
-          A filter was removed: {removed.join(", ")} is not available here.
+          {removedNote(removed)}
         </p>
       ) : null}
       {unchecked ? (
@@ -835,24 +840,42 @@ function BooleanWords({
   const empty = fieldWords(view, def.key)[".empty"];
   const value =
     empty === "true" ? EMPTY_CHOICE : empty === "false" ? FILLED_CHOICE : (view.custom[def.key]?.[0] ?? ANY);
+  // At 20 words, "Is empty" has no room. It is not offered, and a note says why.
+  const room = wordRoom(view, def.key, ".empty");
   return (
-    <Choices
-      label={def.label}
-      value={value}
-      options={[
-        ...booleanFilterOptions(def),
-        { value: EMPTY_CHOICE, label: "Is empty" },
-        { value: FILLED_CHOICE, label: "Is not empty" },
-      ]}
-      onPick={(next) => {
-        if (next === EMPTY_CHOICE || next === FILLED_CHOICE) {
-          onChange(putWord(view, def.key, ".empty", next === EMPTY_CHOICE ? "true" : "false"));
-        } else {
-          onChange(setCustom(withoutWords(view, def.key), def.key, next));
-        }
-        onDone();
-      }}
-    />
+    <>
+      <Choices
+        label={def.label}
+        value={value}
+        options={[
+          ...booleanFilterOptions(def),
+          ...(room
+            ? [
+                { value: EMPTY_CHOICE, label: "Is empty" },
+                { value: FILLED_CHOICE, label: "Is not empty" },
+              ]
+            : []),
+        ]}
+        onPick={(next) => {
+          if (next === EMPTY_CHOICE || next === FILLED_CHOICE) {
+            onChange(putWord(view, def.key, ".empty", next === EMPTY_CHOICE ? "true" : "false"));
+          } else {
+            onChange(setCustom(withoutWords(view, def.key), def.key, next));
+          }
+          onDone();
+        }}
+      />
+      {room ? null : <WordsFullNote />}
+    </>
+  );
+}
+
+/** The note of a view that holds the most words (verify round 1, P3). */
+function WordsFullNote() {
+  return (
+    <p role="status" className="text-xs text-muted-foreground">
+      A view holds at most {MAX_CUSTOM_WORDS} filter words. Remove one to add another.
+    </p>
   );
 }
 
@@ -901,19 +924,38 @@ function WordFilter({
   const any = chosen.length > 0 || Object.keys(words).length > 0;
   const input = inputKindOf(kind);
   const dated = kind === "date" || kind === "datetime";
-  const full = wordsFull(view) && Object.keys(words).length === 0;
+  // At 20 words a box that would add a word is off, so it keeps no text that
+  // the view did not take, and a note says why (verify round 1, P3).
+  const [refused, setRefused] = useState(false);
+  const roomFor = (word: CoreWord, keep: readonly CoreWord[] = []) =>
+    wordRoom(view, def.key, word, keep);
 
   const pick = (next: string) => {
     const chosenOp = next as WordOp;
     if (chosenOp === op) return;
-    setOp(chosenOp);
     const bare = clearField(view, def.key);
     if (chosenOp === "empty" || chosenOp === "filled") {
-      onChange(putWord(bare, def.key, ".empty", chosenOp === "empty" ? "true" : "false"));
-    } else if (bare !== view) {
-      onChange(bare);
+      const put = putWord(bare, def.key, ".empty", chosenOp === "empty" ? "true" : "false");
+      if (put === bare) {
+        // No room: the control keeps the operator that the view holds.
+        setRefused(true);
+        return;
+      }
+      setRefused(false);
+      setOp(chosenOp);
+      onChange(put);
+      return;
     }
+    setRefused(false);
+    setOp(chosenOp);
+    if (bare !== view) onChange(bare);
   };
+
+  const opWords: CoreWord[] =
+    op === "between" ? [".from", ".to"] : OP_WORD[op] ? [OP_WORD[op] as CoreWord] : [];
+  const noRoom =
+    refused ||
+    opWords.some((w) => !roomFor(w, op === "between" ? (w === ".from" ? [".to"] : [".from"]) : []));
 
   const options = optionsOf(def);
   let body: React.ReactNode = null;
@@ -949,6 +991,8 @@ function WordFilter({
         onCommit={(next) => onChange(setCustom(withoutWords(view, def.key), def.key, next))}
       />
     );
+  } else if (op === "not" && kind === "options" && !roomFor(".not")) {
+    body = null;
   } else if (op === "not" && kind === "options") {
     body = (
       <Choices
@@ -986,6 +1030,7 @@ function WordFilter({
             kind={input}
             label={word === ".from" ? (dated ? "From" : "At least") : dated ? "To" : "At most"}
             value={words[word] ?? ANY}
+            disabled={!roomFor(word, word === ".from" ? [".to"] : [".from"])}
             onCommit={(next) =>
               onChange(putWord(view, def.key, word, next, word === ".from" ? [".to"] : [".from"]))
             }
@@ -1004,6 +1049,7 @@ function WordFilter({
         kind={op === "has" || op === "starts" ? "text" : input}
         label={ops.find((o) => o.value === op)?.label ?? op}
         value={words[word] ?? ANY}
+        disabled={!roomFor(word)}
         onCommit={(next) => onChange(putWord(view, def.key, word, next))}
       />
     ) : null;
@@ -1026,11 +1072,7 @@ function WordFilter({
           Days count in the CRM&apos;s time zone.
         </p>
       ) : null}
-      {full ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          A view holds at most {MAX_CUSTOM_WORDS} filter words.
-        </p>
-      ) : null}
+      {noRoom ? <WordsFullNote /> : null}
       <div className="flex items-center justify-between gap-2">
         {any ? (
           <Button variant="ghost" size="sm" onClick={() => onChange(clearField(view, def.key))}>
@@ -1058,12 +1100,15 @@ function WordInput({
   kind,
   label,
   value,
+  disabled = false,
   onCommit,
 }: {
   def: FieldDef;
   kind: WordInputKind;
   label: string;
   value: string;
+  /** The view has no room for the word: the box is off and keeps no text. */
+  disabled?: boolean;
   onCommit: (next: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
@@ -1076,28 +1121,39 @@ function WordInput({
   const commit = (next: string | null) => {
     if (next !== null && next !== value) onCommit(next);
   };
+  const hintId = `word-hint-${def.key}-${label.replace(/\W+/g, "-").toLowerCase()}`;
   return (
-    <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span className="shrink-0">{label}</span>
-      <Input
-        inputSize="sm"
-        className="w-full"
-        aria-label={`${def.label} ${label.toLowerCase()}`}
-        aria-invalid={parsed === null || undefined}
-        {...(kind === "date"
-          ? { type: "date" }
-          : { inputMode: "text" as const, maxLength: MAX_WORD_VALUE })}
-        value={draft}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          if (kind === "date") commit(wordInputValue(def, kind, e.target.value));
-        }}
-        onBlur={() => commit(parsed)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit(parsed);
-        }}
-      />
-    </label>
+    <div className="flex flex-col gap-1">
+      <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="shrink-0">{label}</span>
+        <Input
+          inputSize="sm"
+          className="w-full"
+          disabled={disabled}
+          aria-label={`${def.label} ${label.toLowerCase()}`}
+          aria-invalid={parsed === null || undefined}
+          aria-describedby={parsed === null ? hintId : undefined}
+          {...(kind === "date"
+            ? { type: "date" }
+            : { inputMode: "text" as const, maxLength: MAX_WORD_VALUE })}
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (kind === "date") commit(wordInputValue(def, kind, e.target.value));
+          }}
+          onBlur={() => commit(parsed)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit(parsed);
+          }}
+        />
+      </label>
+      {parsed === null ? (
+        // A bad value says what to type (verify round 1, P3).
+        <p id={hintId} role="status" className="text-xs text-destructive">
+          {wordHint(kind)}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

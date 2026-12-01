@@ -84,6 +84,35 @@ def test_the_limits_are_the_limits_of_a_saved_view() -> None:
     assert _ts_number("MAX_WORD_VALUE") == views.MAX_WORD_VALUE
 
 
+def test_the_number_limit_is_the_limit_of_the_gateway() -> None:
+    """The panel refuses a number that ``field_sql._decimal`` refuses, so no
+    word of the panel is a 422 (verify round 1, P3)."""
+    assert _ts_number("MAX_NUMBER_EXPONENT") == field_sql.MAX_EXPONENT
+
+
+def _ts_record(name: str) -> dict[str, tuple[str, ...]]:
+    """A literal ``{kind: [".word", ...]}`` or ``{type: "kind"}`` of filterWords.ts."""
+    found = re.search(rf"const {name}[^=]*=\s*\{{(?P<body>.*?)\n\}};", _source(), re.S)
+    assert found, f"filterWords.ts has no {name} literal"
+    out: dict[str, tuple[str, ...]] = {}
+    for line in found.group("body").splitlines():
+        row = re.match(r"\s*(?P<key>\w+):\s*(?P<rest>.+?),?\s*$", line)
+        if row:
+            out[row.group("key")] = tuple(re.findall(r'"([^"]+)"', row.group("rest")))
+    return out
+
+
+def test_the_panel_offers_no_word_that_the_gateway_refuses() -> None:
+    """The offered table may be smaller than ``core_words``, never larger.
+    Each type of a kind takes each word that the panel offers for the kind."""
+    offered = _ts_record("OFFERED_WORDS")
+    kinds = _ts_record("KIND_OF_TYPE")
+    assert offered and kinds
+    for kind_type, (kind,) in kinds.items():
+        ref = field_sql.FieldRef(key="k", type=kind_type, label="K")
+        assert set(offered[kind]) <= set(field_sql.core_words(ref)), kind_type
+
+
 def test_the_fence_reads_a_real_table() -> None:
     """A parse that finds nothing would pass every row above in silence."""
     table = _ts_table()

@@ -19,9 +19,10 @@
 
 import { dropWords, setCustom, setWord } from "@/lib/filterModel";
 
-import type { FieldLayout } from "./fieldLayout";
+import { isDateValue, type FieldLayout } from "./fieldLayout";
 import type { FieldDef } from "./fields";
 import { pickable } from "./fields";
+import type { SavedView } from "./savedViews";
 import type { CrmView } from "./urlState";
 
 /** The words of a core custom filter: `field_sql.CORE_WORDS`. */
@@ -80,13 +81,20 @@ const KIND_OF_TYPE: Readonly<Record<string, WordKind>> = {
 /**
  * The words the panel offers for each kind. A lookup and a fixed column take
  * none. A boolean takes "is empty" beside today's Yes and No.
+ *
+ * ⚠️ A number and a datetime take no "is not" here, although the gateway
+ * takes `.not` on them. `.not` compares the exact stored text. So a stored
+ * `55.0` is not excluded by "is not 55", and a stored time is never equal
+ * to a day. The panel would show a filter that the rows do not obey, so it
+ * offers less. `pruneWords` drops and names such a word of an old link or
+ * view (verify round 1, P1-1 and P2-3).
  */
 export const OFFERED_WORDS: Readonly<Record<WordKind, readonly CoreWord[]>> = {
   options: [".has", ".starts", ".not", ".empty"],
   text: [".has", ".starts", ".not", ".empty"],
-  number: [".from", ".to", ".not", ".empty"],
+  number: [".from", ".to", ".empty"],
   date: [".from", ".to", ".not", ".empty"],
-  datetime: [".from", ".to", ".not", ".empty"],
+  datetime: [".from", ".to", ".empty"],
   boolean: [".empty"],
 };
 
@@ -136,11 +144,11 @@ export function wordOps(kind: WordKind): Array<{ value: WordOp; label: string }>
       : kind === "text"
         ? ["has", "starts", "not", "empty", "filled"]
         : kind === "number"
-          ? ["eq", "from", "to", "between", "not", "empty", "filled"]
+          ? ["eq", "from", "to", "between", "empty", "filled"]
           : kind === "date"
             ? ["eq", "from", "to", "between", "not", "empty", "filled"]
             : kind === "datetime"
-              ? ["from", "to", "between", "not", "empty", "filled"]
+              ? ["from", "to", "between", "empty", "filled"]
               : ["empty", "filled"];
   // A day is "on", "from" and "to". A number is "equals", "at least" and "at most".
   const dated: Partial<Record<WordOp, string>> =
@@ -220,6 +228,21 @@ export function wordsFull(view: CrmView): boolean {
   return wordCount(view) >= MAX_CUSTOM_WORDS;
 }
 
+/**
+ * Can `putWord` write `word` on the field `key` now? It is false only when
+ * the view holds `MAX_CUSTOM_WORDS` words and the write adds one. The editor
+ * then turns the box off and says why, so no box keeps a text that the view
+ * did not take.
+ */
+export function wordRoom(
+  view: CrmView,
+  key: string,
+  word: CoreWord,
+  keep: readonly CoreWord[] = [],
+): boolean {
+  return putWord(view, key, word, "1", keep) !== view;
+}
+
 // ── The names and the chips ────────────────────────────────────────────────
 
 /**
@@ -251,12 +274,16 @@ export function wordLabel(word: CoreWord, type: string | null, value?: string): 
   return measure ? "at most" : "to";
 }
 
-/** The name of a word that the list could not apply: "Region contains". */
+/**
+ * The name of a word that the list could not apply: "Region (contains)".
+ * The operator stands in brackets, so the note "A filter was removed: Paid
+ * (is not)." reads as one name.
+ */
 export function wordName(name: string, defs: readonly FieldDef[] | null | undefined): string {
   const parsed = parseWordName(name);
   if (!parsed) return name;
   const def = (defs ?? []).find((d) => d.key === parsed.key);
-  return `${def?.label ?? parsed.key} ${wordLabel(parsed.word, def?.type ?? null)}`;
+  return `${def?.label ?? parsed.key} (${wordLabel(parsed.word, def?.type ?? null)})`;
 }
 
 /**
@@ -276,8 +303,37 @@ export function skippedWordNames(
 
 // ── The value of a word ─────────────────────────────────────────────────────
 
-/** A day as the gateway takes it. */
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * The largest exponent of a number that the gateway takes:
+ * `field_sql.MAX_EXPONENT`. Its check is `abs(Decimal(value).adjusted())`.
+ * `numberFilterValue` gives the text of a JS number, so it has at most 17
+ * digits, far below `field_sql.MAX_DIGITS` (60).
+ */
+export const MAX_NUMBER_EXPONENT = 100;
+
+/**
+ * Is the text of a number inside the gateway limit? The adjusted exponent is
+ * the exponent of the first digit that is not zero, as in Python's
+ * `Decimal.adjusted()`. Zero counts as 0.
+ */
+export function numberInLimit(value: string): boolean {
+  const m = /^[+-]?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(value.trim());
+  if (!m) return false;
+  const whole = m[1] ?? "";
+  const digits = `${whole}${m[2] ?? ""}`;
+  if (digits === "") return false;
+  const first = digits.search(/[1-9]/);
+  if (first === -1) return true;
+  const adjusted = Number(m[3] ?? "0") + whole.length - 1 - first;
+  return Math.abs(adjusted) <= MAX_NUMBER_EXPONENT;
+}
+
+/** What a bad value of each kind of box asks the member to type. */
+export function wordHint(kind: "text" | "number" | "date"): string {
+  if (kind === "number") return "Type a number, such as 1500 or 12.5.";
+  if (kind === "date") return "Choose a real day.";
+  return `Type at most ${MAX_WORD_VALUE} characters.`;
+}
 
 /**
  * Does the gateway take `value` for `word` on `def`? `.empty` takes exactly
@@ -295,8 +351,8 @@ export function wordValueOk(
   if (!value.trim() || value.length > MAX_WORD_VALUE) return false;
   if (word === ".empty") return value === "true" || value === "false";
   const kind = KIND_OF_TYPE[def.type];
-  if (kind === "number") return number(def, value) === value;
-  if (kind === "date" || kind === "datetime") return DAY.test(value);
+  if (kind === "number") return number(def, value) === value && numberInLimit(value);
+  if (kind === "date" || kind === "datetime") return isDateValue(value);
   if (kind === "boolean") return value === "true" || value === "false";
   return true;
 }
@@ -339,6 +395,33 @@ export function pruneWords(
     else removed.push(wordName(name, defs));
   }
   return { words: Object.keys(kept).length > 0 ? kept : undefined, removed };
+}
+
+/**
+ * Why "Update view" must not write the screen over `active`, or null when
+ * it may (verify round 1, P2-2). The PATCH replaces `filters`. So a stored
+ * word that the screen does not hold would be deleted: a word of
+ * `skipped_filters`, or a word that the page dropped before the fetch
+ * (`pruneFilters`). A word that the member removed on purpose is no reason.
+ * `view` is the view of the URL, and `sent` the view that the list sends.
+ */
+export function viewUpdateBlock(
+  active: SavedView | null,
+  view: CrmView,
+  sent: CrmView,
+  defs: readonly FieldDef[] | null | undefined,
+): string | null {
+  if (!active) return null;
+  const stored = active.filters?.custom_words ?? {};
+  const dropped = Object.keys(view.words ?? {}).filter(
+    (name) => Object.hasOwn(stored, name) && !Object.hasOwn(sent.words ?? {}, name),
+  );
+  const names = [...skippedWordNames(active.skipped_filters, defs), ...dropped.map((n) => wordName(n, defs))];
+  if (names.length === 0) return null;
+  return (
+    `Update view would delete ${names.join(", ")}, because this list cannot apply ` +
+    `${names.length === 1 ? "it" : "them"}. Use Save view to keep this screen as a new view.`
+  );
 }
 
 /** The words of a view in order, as `[name, value]`. */

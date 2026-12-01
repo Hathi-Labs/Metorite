@@ -234,6 +234,17 @@ function wordValueText(
   return ` ${value}`;
 }
 
+/**
+ * The note of the filters that the page dropped before the request. One
+ * sentence names them, and a second says why, so a word name such as
+ * "Paid (is not)" reads well (verify round 1, P3).
+ */
+export function removedNote(names: readonly string[]): string {
+  return names.length === 1
+    ? `A filter was removed: ${names[0]}. This list cannot apply it.`
+    : `Filters were removed: ${names.join(", ")}. This list cannot apply them.`;
+}
+
 /** The view without the filter that a chip names. */
 export function removeFilter(view: CrmView, chipId: string): CrmView {
   const pair = RANGE_PAIRS.find(([, id]) => id === chipId);

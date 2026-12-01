@@ -2,7 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
-> **Built 2026-12-01, CRM-UI-1 (task 3705), not merged:** the panel of filters offers contains, starts with, is not, is empty, at least, at most and between on a custom field of a core list. The layout says `words_on` for an org on `CRM_CORE_FILTER_WORDS_ORGS`, and only then does the panel change. With the flag off, each request is the request of before. No migration (§21.3).
+> **Built 2026-12-01, CRM-UI-1 (task 3705), not merged:** the panel of filters offers contains, starts with, is not, is empty, at least, at most and between on a custom field of a core list. "Is not" stays on a picklist, a text and a date (§21.3a item 3, verify round 1). The layout says `words_on` for an org on `CRM_CORE_FILTER_WORDS_ORGS`, and only then does the panel change. With the flag off, each request is the request of before. No migration (§21.3).
 > **Built 2026-12-01, CRM-UI-1g (task 4622, #3236):** the core list, both boards, the export and the aggregate take the filter words on `custom.<key>`, dark behind `CRM_CORE_FILTER_WORDS_ORGS` (§21.3).
 > **Built 2026-12-01, CRM-UI-1a (task 4600, #3212):** a picklist filter takes several values, and a date filter has four presets (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
@@ -13228,9 +13228,15 @@ The spec audit of task 3705 cleared this list. The fences are
    - A text, a text area, an email, a phone and a URL, with the studio on:
      the same four words.
    - A number, a decimal, a currency and a percent: at least (`.from`), at
-     most (`.to`), between (both ends count), is not, and empty.
-   - A date and a date and time: from, to, between with the presets, is not,
-     and empty. A day counts in the CRM's time zone.
+     most (`.to`), between (both ends count), and empty.
+   - A date: from, to, between with the presets, is not, and empty. A date
+     and time: from, to, between with the presets, and empty. A day counts
+     in the CRM's time zone.
+   - The panel offers no "is not" on a number or a date and time. The
+     gateway `.not` compares the exact stored text. So a stored `55.0`
+     stays in the list under "is not 55". A stored time never equals a
+     day. The panel offers less, and `pruneWords` drops and names such a
+     word of an old link or view (verify round 1).
    - A checkbox: is empty and is not empty, beside Yes and No.
    - A lookup and a fixed column: no word.
    - The text, percent and date and time kinds show only with `words_on`.

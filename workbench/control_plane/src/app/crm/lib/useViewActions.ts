@@ -39,6 +39,13 @@ export type ViewActionsInput = {
   go: (next: CrmView) => void;
   onError: (message: string) => void;
   onSaved?: (made: SavedView) => void;
+  /**
+   * Why "Update view" must not write the screen over `active`, or null
+   * (CRM-UI-1, verify round 1 P2-2). The PATCH replaces the stored filters,
+   * so the page blocks it while the view holds a word that the screen does
+   * not hold. "Save view" stays open and makes a new view.
+   */
+  blockUpdate?: (active: SavedView) => string | null;
 };
 
 export type ViewActions = {
@@ -46,6 +53,8 @@ export type ViewActions = {
   active: SavedView | null;
   dirty: DirtyState;
   busy: boolean;
+  /** Why "Update view" is off for the view in effect, or null. */
+  updateBlocked?: string | null;
   /** The custom columns in effect for the list. `null` is "nothing saved". */
   columns: string[] | null;
   /** The list picked columns. Call it when a saved view is in effect. */
@@ -77,11 +86,13 @@ export function useViewActions({
   go,
   onError,
   onSaved,
+  blockUpdate,
 }: ViewActionsInput): ViewActions {
   const views = useCrmViews(scope);
   const active = viewById(views, view.viewId);
   const [draft, setDraft] = useState<{ viewId: string; keys: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const updateBlocked = active && blockUpdate ? blockUpdate(active) : null;
 
   // `null` is "nothing saved", and `[]` is "saved empty" (CRM-Q17a-2 item 2).
   const draftOfView = draft?.viewId === view.viewId ? draft?.keys : undefined;
@@ -114,6 +125,7 @@ export function useViewActions({
     active,
     dirty,
     busy,
+    updateBlocked,
     columns,
     setColumns: (keys) => {
       if (view.viewId) setDraft({ viewId: view.viewId, keys });
@@ -135,6 +147,10 @@ export function useViewActions({
     },
     update: async () => {
       if (!active) return;
+      if (updateBlocked) {
+        onError(updateBlocked);
+        return;
+      }
       await run(async () => {
         await api.patchView(active.id, captureView(view, columns, pipelineId));
         invalidateViews();

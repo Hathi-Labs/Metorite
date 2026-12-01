@@ -55,6 +55,12 @@ export type ViewChipsProps<V extends SavedView> = {
   onSelect: (view: V | null) => void;
   onSave: (name: string, shared: boolean) => Promise<void>;
   onUpdate: () => Promise<void>;
+  /**
+   * Why "Update view" is off, or null. The strip then draws the button off,
+   * says why, and offers "Save view" to keep the screen as a new view. The
+   * CRM sets it when an update would delete a stored filter (CRM-UI-1).
+   */
+  updateBlocked?: string | null;
   onReset: () => void;
   onRename: (view: V, name: string) => Promise<void>;
   onShare: (view: V) => Promise<void>;
@@ -79,6 +85,7 @@ export default function ViewChips<V extends SavedView>({
   onSelect,
   onSave,
   onUpdate,
+  updateBlocked = null,
   onReset,
   onRename,
   onShare,
@@ -197,11 +204,24 @@ export default function ViewChips<V extends SavedView>({
                   icon="Save"
                   className="shrink-0 whitespace-nowrap"
                   loading={busy}
-                  title={`${active.name} has unsaved changes`}
+                  disabled={updateBlocked ? true : undefined}
+                  aria-describedby={updateBlocked ? "view-update-blocked" : undefined}
+                  title={updateBlocked ?? `${active.name} has unsaved changes`}
                   onClick={() => void onUpdate()}
                 >
                   Update view
                 </Button>
+              ) : null}
+              {updateBlocked ? (
+                <>
+                  <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} />
+                  <span
+                    id="view-update-blocked"
+                    className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+                  >
+                    {updateBlocked}
+                  </span>
+                </>
               ) : null}
               <Button
                 variant="ghost"

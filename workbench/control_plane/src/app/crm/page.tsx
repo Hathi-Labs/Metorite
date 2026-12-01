@@ -105,8 +105,8 @@ import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor } from "./lib/filters";
 import { pickable, readColumns } from "./lib/fields";
-import { pruneFilters } from "./lib/filterBar";
-import { skippedWordNames } from "./lib/filterWords";
+import { listGate, pruneFilters } from "./lib/filterBar";
+import { skippedWordNames, viewUpdateBlock } from "./lib/filterWords";
 import {
   clearFilters,
   isFiltered,
@@ -255,7 +255,6 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // words and reads nothing (`unchecked`), so the list is never read wider.
   const fieldLayout = useFieldLayout(filterEntity);
   const hasWords = Object.keys(view.words ?? {}).length > 0;
-  const waitingForLayout = hasWords && fieldLayout.loading;
   const wordLayout = fieldLayout.loading ? null : fieldLayout.layout;
   const pruned = useMemo(
     () => pruneFilters(view, filterDefs, ctx.mode === "mirror", wordLayout),
@@ -276,11 +275,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     () => ({ ...pruned.view, pipelineId, cardSort }),
     [pruned.view, pipelineId, cardSort],
   );
-  /** Custom filters wait for the definitions that check them. */
-  const hasCustom = Object.keys(view.custom).length > 0;
-  const waitingForDefs = defsLoading && hasCustom;
-  /** The definitions failed: the custom filters cannot be checked, so nothing is fetched. */
-  const unchecked = !defsLoading && !waitingForLayout && pruned.unchecked;
+  /**
+   * Custom filters wait for the definitions and the layout that check them.
+   * A failed check fetches nothing (`unchecked`). A failed layout read holds
+   * the words at once, also while the definitions load (`listGate`).
+   */
+  const { waitingForDefs, waitingForLayout, unchecked } = listGate({
+    view,
+    defsLoading,
+    layoutLoading: fieldLayout.loading,
+    layout: wordLayout,
+    pruned,
+  });
   const boardOn = isBoardView(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
@@ -533,6 +539,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const viewActions = useViewActions({
     scope: viewScope,
     view: saveView,
+    // Verify round 1, P2-2: "Update view" replaces the stored filters. It is
+    // off while the saved view holds a word that this screen does not hold.
+    blockUpdate: (active) => viewUpdateBlock(active, view, pruned.view, filterDefs),
     pipelineId,
     defaultColumns: viewScope ? readColumns(viewScope) : null,
     go,
@@ -1029,7 +1038,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               <FilterBar
                 entity={filterEntity}
                 labels={labels}
-                view={view}
+                // Verify round 1, P1-2: the bar shows the view that the list
+                // sends. A dropped word or pick makes no chip, no control and
+                // no count, and the note names it.
+                view={pruned.view}
                 onChange={go}
                 owners={owners}
                 search={!boardOn || view.tab === "deals" || view.tab === "leads"}

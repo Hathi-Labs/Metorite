@@ -120,11 +120,6 @@ export const CUSTOM_PARAM = "cf.";
  */
 export const WORD_PARAM = "cw.";
 
-/** The most words a URL gives a view. `MAX_CUSTOM_WORDS` in `filterWords.ts`. */
-const URL_WORDS_MAX = 20;
-/** The longest value of a word. `MAX_WORD_VALUE` in `filterWords.ts`. */
-const URL_WORD_VALUE_MAX = 200;
-
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export type CrmView = {
@@ -326,9 +321,10 @@ function parseCustom(params: URLSearchParams): Record<string, string[]> {
 
 /**
  * `cw.<key><word>=<value>` → `words` (CRM-UI-1). Only a core list has words,
- * so another tab reads none. A blank value or one longer than the gateway
- * takes is left out, and the first 20 count. `pruneFilters` checks the rest
- * against the layout before the fetch.
+ * so another tab reads none. The parse keeps each word, also a blank value,
+ * a long one or a word past the 20th. `pruneFilters` checks them against the
+ * layout before the fetch, and drops and names each one that does not fit,
+ * as it names each other removed filter (verify round 1, P3).
  */
 function parseWords(
   tab: CrmView["tab"],
@@ -338,8 +334,6 @@ function parseWords(
   const out: Record<string, string> = {};
   params.forEach((value, name) => {
     if (!name.startsWith(WORD_PARAM) || name === WORD_PARAM) return;
-    if (Object.keys(out).length >= URL_WORDS_MAX) return;
-    if (!value.trim() || value.length > URL_WORD_VALUE_MAX) return;
     out[name.slice(WORD_PARAM.length)] = value;
   });
   return Object.keys(out).length > 0 ? { words: out } : {};

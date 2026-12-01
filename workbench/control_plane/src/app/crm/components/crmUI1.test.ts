@@ -18,11 +18,12 @@ import type { FieldDef } from "../lib/fields";
 import {
   activeCount,
   customFilters,
+  listGate,
   numberFilterValue,
   pruneFilters,
   wordInputValue,
 } from "../lib/filterBar";
-import { activeFilterChips, filterFields, removeFilter } from "../lib/filterFields";
+import { activeFilterChips, filterFields, removeFilter, removedNote } from "../lib/filterFields";
 import {
   CORE_WORDS,
   CORE_WORDS_BY_TYPE,
@@ -35,8 +36,11 @@ import {
   pruneWords,
   putWord,
   skippedWordNames,
+  viewUpdateBlock,
+  wordHint,
   wordKindOf,
   wordOps,
+  wordRoom,
   wordValueOk,
 } from "../lib/filterWords";
 import { exportQuery, extraQuery, listQuery, queryString } from "../lib/filters";
@@ -169,17 +173,18 @@ describe("acceptance 3: the editors by type", () => {
       "is not empty",
     ]);
     expect(labels("text")).toEqual(["contains", "starts with", "is not", "is empty", "is not empty"]);
+    // A number and a datetime take no "is not": `.not` compares the stored
+    // text (verify round 1, P1-1 and P2-3).
     expect(labels("number")).toEqual([
       "equals",
       "at least",
       "at most",
       "between",
-      "is not",
       "is empty",
       "is not empty",
     ]);
     expect(labels("date")).toEqual(["on", "from", "to", "between", "is not", "is empty", "is not empty"]);
-    expect(labels("datetime")).toEqual(["from", "to", "between", "is not", "is empty", "is not empty"]);
+    expect(labels("datetime")).toEqual(["from", "to", "between", "is empty", "is not empty"]);
     expect(labels("boolean")).toEqual(["is empty", "is not empty"]);
   });
 
@@ -389,14 +394,14 @@ describe("acceptance 7: a view with words read with the flag off", () => {
     expect(Object.keys(listQuery("leads", opened)).some((k) => k.includes(".has"))).toBe(false);
     // The empty map of the read is no change of the view.
     expect(stateOf(read).filters).toEqual({});
-    expect(skippedWordNames(read.skipped_filters, DEFS)).toEqual(["Region contains", "Score at least"]);
+    expect(skippedWordNames(read.skipped_filters, DEFS)).toEqual(["Region (contains)", "Score (at least)"]);
   });
 
   it("a URL with words while words_on is absent drops them before the fetch, and names them", () => {
     const view = parseView("tab=leads&layout=list&cw.region.has=nor&cw.score.from=10&cf.region=North");
     const pruned = pruneFilters(view, DEFS, false, layout(false));
     expect(pruned.view.words).toBeUndefined();
-    expect(pruned.removed).toEqual(["Region contains", "Score at least"]);
+    expect(pruned.removed).toEqual(["Region (contains)", "Score (at least)"]);
     expect(pruned.unchecked).toBe(false);
     expect(listQuery("leads", pruned.view)).toEqual(listQuery("leads", { ...view, words: undefined }));
   });
@@ -407,7 +412,7 @@ describe("acceptance 7: a view with words read with the flag off", () => {
     );
     const pruned = pruneFilters(view, DEFS, false, layout(true));
     expect(pruned.view.words).toEqual({ "region.has": "nor" });
-    expect(pruned.removed).toEqual(["Old contains", "Notes from", "Partner contains", "Name contains"]);
+    expect(pruned.removed).toEqual(["Old (contains)", "Notes (from)", "Partner (contains)", "Name (contains)"]);
   });
 
   it("checks each value against the type", () => {
@@ -463,8 +468,13 @@ describe("the editor draws through the house controls", () => {
     expect(bar).toContain("customFilters(layout.fields, true, words)");
   });
 
-  it("draws no word chip off words_on, because the list applies no word there", () => {
-    expect(bar).toContain("activeFilterChips(words ? view : { ...view, words: undefined }, fields)");
+  it("draws no word chip off words_on, because the page sends the bar the pruned view", () => {
+    // Off `words_on`, `pruneFilters` drops each word, so the view of the bar
+    // holds none (verify round 1, P1-2 moved the rule to the page).
+    const view = parseView("tab=leads&layout=list&cw.region.has=nor");
+    const pruned = pruneFilters(view, DEFS, false, layout(false));
+    expect(activeFilterChips(pruned.view, filterFields("leads", customFilters(DEFS, true)))).toEqual([]);
+    expect(bar).toContain("const chips = activeFilterChips(view, fields);");
   });
 
   it("uses SelectButton, Input and Button, and no raw control", () => {
@@ -472,5 +482,215 @@ describe("the editor draws through the house controls", () => {
     expect(word).toContain("<SelectButton");
     expect(word).toContain("<Input");
     expect(word).not.toMatch(/<select|<input|<button/);
+  });
+});
+
+// ── The repair of the verify round 1 (task 3705) ───────────────────────────
+//
+// The rule of each repair: the screen never shows a filter that the rows do
+// not obey, and never sends a filter that the screen does not show.
+
+describe("repair P1-1 and P2-3: no is not where the gateway compares the stored text", () => {
+  it("a datetime and a number offer no is not", () => {
+    expect(OFFERED_WORDS.datetime).not.toContain(".not");
+    expect(OFFERED_WORDS.number).not.toContain(".not");
+    expect(wordOps("datetime").map((o) => o.value)).not.toContain("not");
+    expect(wordOps("number").map((o) => o.value)).not.toContain("not");
+    // A date keeps it: the stored day is the text that the word compares.
+    expect(OFFERED_WORDS.date).toContain(".not");
+  });
+
+  it("a stored is not on a datetime or a number goes and is named", () => {
+    const out = pruneWords(
+      { "seen.not": "2026-12-01", "score.not": "55", "share.not": "5", "due.not": "2026-12-01" },
+      layout(true),
+      numberFilterValue,
+    );
+    expect(out.words).toEqual({ "due.not": "2026-12-01" });
+    expect(out.removed).toEqual(["Seen (is not)", "Score (is not)", "Share (is not)"]);
+  });
+});
+
+describe("repair P1-2: the chips, the controls and the count show what is sent", () => {
+  const here = fileURLToPath(new URL(".", import.meta.url));
+  const page = readFileSync(`${here}../page.tsx`, "utf8");
+  const bar = readFileSync(`${here}FilterBar.tsx`, "utf8");
+
+  it("a word that the page drops makes no chip, no count and no request", () => {
+    const view = parseView("tab=leads&layout=list&cw.paid.not=true&cw.score.from=abc&cw.nosuch.has=x");
+    const pruned = pruneFilters(view, DEFS, false, layout(true));
+    const fields = filterFields("leads", customFilters(DEFS, true, true));
+    expect(activeFilterChips(pruned.view, fields)).toEqual([]);
+    expect(activeCount(pruned.view)).toBe(0);
+    expect(Object.keys(extraQuery("leads", pruned.view)).filter((k) => k.startsWith("custom."))).toEqual(
+      [],
+    );
+    expect(pruned.removed).toEqual(["Paid (is not)", "Score (at least)", "nosuch (contains)"]);
+  });
+
+  it("the page gives the bar the view that it sends, for the words and the picks", () => {
+    expect(page).toContain("view={pruned.view}");
+    expect(bar).toContain("const chips = activeFilterChips(view, fields);");
+  });
+});
+
+describe("repair P2-1: a failed layout read sends no word and shows the filter", () => {
+  it("the gate holds the list while the definitions still load", () => {
+    const view = parseView("tab=leads&layout=list&cw.region.has=nor");
+    // The layout read failed at once. The definitions arrive 3 s later.
+    const early = pruneFilters(view, null, false, null);
+    expect(
+      listGate({ view, defsLoading: true, layoutLoading: false, layout: null, pruned: early }),
+    ).toEqual({ waitingForDefs: false, waitingForLayout: false, unchecked: true });
+    const late = pruneFilters(view, DEFS, false, null);
+    expect(
+      listGate({ view, defsLoading: false, layoutLoading: false, layout: null, pruned: late }),
+    ).toEqual({ waitingForDefs: false, waitingForLayout: false, unchecked: true });
+    // While the layout still loads, the page waits and says nothing yet.
+    expect(
+      listGate({ view, defsLoading: false, layoutLoading: true, layout: null, pruned: late }),
+    ).toEqual({ waitingForDefs: false, waitingForLayout: true, unchecked: false });
+    // With no word, the gate is the gate of before.
+    const bare = pruneFilters(LEADS, DEFS, false, null);
+    expect(
+      listGate({ view: LEADS, defsLoading: false, layoutLoading: false, layout: null, pruned: bare }),
+    ).toEqual({ waitingForDefs: false, waitingForLayout: false, unchecked: false });
+  });
+
+  it("the bar draws a chip that removes the unchecked word", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const FilterBar = (await import("./FilterBar")).default;
+    const view = parseView("tab=leads&layout=list&cw.region.has=nor");
+    const html = renderToStaticMarkup(
+      createElement(FilterBar, {
+        entity: "leads",
+        view,
+        onChange: () => undefined,
+        owners: [],
+        fieldDefs: DEFS,
+        unchecked: true,
+      }),
+    );
+    expect(html).toContain("Remove Region: contains nor");
+    expect(html).toContain("Could not check the custom filters.");
+    expect(removeFilter(view, "word:region.has").words).toBeUndefined();
+  });
+
+  it("the page reads the gate, not a second rule", () => {
+    const here = fileURLToPath(new URL(".", import.meta.url));
+    const page = readFileSync(`${here}../page.tsx`, "utf8");
+    expect(page).toContain("listGate({");
+  });
+});
+
+describe("repair P2-2: Update view never deletes a stored word", () => {
+  const stored = saved(
+    "leads",
+    { custom_words: { "region.has": "nor", "seen.not": "2026-12-01" } },
+    { skipped_filters: ["score.from"], name: "North" },
+  );
+
+  it("blocks Update view when the view names a skipped or a dropped word", () => {
+    const opened = applyView(stored);
+    const pruned = pruneFilters(opened, DEFS, false, layout(true));
+    const reason = viewUpdateBlock(stored, opened, pruned.view, DEFS);
+    expect(reason).toContain("Score (at least)");
+    expect(reason).toContain("Seen (is not)");
+    expect(reason).toContain("Save view");
+  });
+
+  it("a view with no such word updates as before", () => {
+    const clean = saved("leads", { custom_words: { "region.has": "nor" } });
+    const opened = applyView(clean);
+    const pruned = pruneFilters(opened, DEFS, false, layout(true));
+    expect(viewUpdateBlock(clean, opened, pruned.view, DEFS)).toBeNull();
+    // The member removed a word on purpose: Update view stays open.
+    const less = removeFilter(opened, "word:region.has");
+    expect(viewUpdateBlock(clean, less, pruneFilters(less, DEFS, false, layout(true)).view, DEFS)).toBeNull();
+    expect(viewUpdateBlock(null, opened, pruned.view, DEFS)).toBeNull();
+  });
+
+  it("the strip draws Update view off with the reason, and Save view as new", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const ViewChips = (await import("@/components/ViewChips")).default;
+    const html = renderToStaticMarkup(
+      createElement(ViewChips as never, {
+        allLabel: "All leads",
+        views: [stored],
+        activeId: "v1",
+        dirty: "changed",
+        isAdmin: false,
+        onSelect: () => undefined,
+        onSave: async () => undefined,
+        onUpdate: async () => undefined,
+        onReset: () => undefined,
+        onRename: async () => undefined,
+        onShare: async () => undefined,
+        onDelete: async () => undefined,
+        deleteCopy: () => ({ title: "t", body: "b" }),
+        updateBlocked: "Update view would delete a filter.",
+      }),
+    );
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>[\s\S]*?Update view/);
+    expect(html).toContain("Update view would delete a filter.");
+    expect(html).toContain("Save view");
+  });
+
+  it("the controller refuses the PATCH of a blocked view, and rename and share send no filter", () => {
+    const here = fileURLToPath(new URL(".", import.meta.url));
+    const src = readFileSync(`${here}../lib/useViewActions.ts`, "utf8");
+    expect(src).toContain("if (updateBlocked)");
+    expect(src.indexOf("if (updateBlocked)")).toBeLessThan(
+      src.indexOf("api.patchView(active.id, captureView("),
+    );
+    expect(src).toContain("api.patchView(saved.id, { name })");
+    expect(src).toContain("api.patchView(saved.id, { shared: !saved.shared })");
+  });
+});
+
+describe("repair P3: the values, the limit and the notes", () => {
+  it("a day is a real day and a number is inside the gateway limit", () => {
+    expect(wordValueOk(DUE, ".from", "2026-02-31", numberFilterValue)).toBe(false);
+    expect(wordValueOk(SEEN, ".to", "2026-02-28", numberFilterValue)).toBe(true);
+    expect(wordValueOk(SCORE, ".from", "1e+101", numberFilterValue)).toBe(false);
+    expect(wordValueOk(SCORE, ".from", "1e-101", numberFilterValue)).toBe(false);
+    expect(wordValueOk(SCORE, ".from", "1e+100", numberFilterValue)).toBe(true);
+    expect(wordValueOk(SCORE, ".from", "0.00012", numberFilterValue)).toBe(true);
+    expect(wordInputValue(SCORE, "number", "1e101")).toBeNull();
+    expect(wordInputValue(DUE, "date", "2026-02-31")).toBeNull();
+  });
+
+  it("at 20 words a new word has no room, and a held word keeps its room", () => {
+    let view = LEADS;
+    for (let i = 0; i < 20; i += 1) view = putWord(view, `f${i}`, ".has", "a");
+    expect(wordRoom(view, "notes", ".has")).toBe(false);
+    expect(wordRoom(view, "f0", ".starts")).toBe(true);
+    expect(wordRoom(LEADS, "notes", ".has")).toBe(true);
+    const one = putWord(putWord(LEADS, "score", ".from", "1", [".to"]), "notes", ".has", "a");
+    expect(wordRoom(one, "score", ".to", [".from"])).toBe(true);
+  });
+
+  it("a bad value says what to type", () => {
+    expect(wordHint("number")).toMatch(/number/);
+    expect(wordHint("date")).toMatch(/day/);
+  });
+
+  it("an address names each word that it cannot keep", () => {
+    const long = "x".repeat(MAX_WORD_VALUE + 1);
+    const view = parseView(`tab=leads&cw.notes.has=&cw.mail.has=${long}&cw.region.has=nor`);
+    const pruned = pruneFilters(view, DEFS, false, layout(true));
+    expect(pruned.view.words).toEqual({ "region.has": "nor" });
+    expect(pruned.removed).toEqual(["Notes (contains)", "Mail (contains)"]);
+  });
+
+  it("the note reads as one sentence", () => {
+    expect(removedNote(["Paid (is not)"])).toBe(
+      "A filter was removed: Paid (is not). This list cannot apply it.",
+    );
+    expect(removedNote(["Gone", "Created"])).toBe(
+      "Filters were removed: Gone, Created. This list cannot apply them.",
+    );
   });
 });

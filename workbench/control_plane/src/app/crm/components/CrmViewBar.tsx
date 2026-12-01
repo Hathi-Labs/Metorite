@@ -192,6 +192,7 @@ export default function CrmViewBar({
       onSelect={actions.select}
       onSave={actions.save}
       onUpdate={actions.update}
+      updateBlocked={actions.updateBlocked}
       onReset={actions.reset}
       onRename={actions.rename}
       onShare={actions.toggleShare}

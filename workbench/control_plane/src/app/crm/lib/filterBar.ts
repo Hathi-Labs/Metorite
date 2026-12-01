@@ -8,7 +8,7 @@ import { ANY, setCustom, setRange, toggleCustom } from "@/lib/filterModel";
 import { isDateValue, toWire, type FieldLayout } from "./fieldLayout";
 import type { FieldDef } from "./fields";
 import { fieldOptions, pickable } from "./fields";
-import { MAX_WORD_VALUE, pruneWords } from "./filterWords";
+import { MAX_WORD_VALUE, numberInLimit, pruneWords } from "./filterWords";
 import type { EntitySlug } from "./types";
 import { RANGE_KEYS, type CrmView, type RangeKey } from "./urlState";
 
@@ -388,8 +388,50 @@ export type WordInputKind = "text" | "number" | "date";
  * and a day is `YYYY-MM-DD`.
  */
 export function wordInputValue(def: FieldDef, kind: WordInputKind, text: string): string | null {
-  if (kind === "number") return numberFilterValue(def, text);
+  if (kind === "number") {
+    // The gateway limit too (`field_sql.MAX_EXPONENT`), so no word is a 422.
+    const value = numberFilterValue(def, text);
+    return value && !numberInLimit(value) ? null : value;
+  }
   if (kind === "date") return dateFilterValue(text);
   const value = text.trim();
   return value.length > MAX_WORD_VALUE ? null : value;
+}
+
+/** Whether the page reads the list now (CRM-Q8, CRM-UI-1). */
+export type ListGate = {
+  /** A pick waits for the definitions that check it. */
+  waitingForDefs: boolean;
+  /** A word waits for the layout that checks it. */
+  waitingForLayout: boolean;
+  /** A check failed: the page reads nothing and says so. */
+  unchecked: boolean;
+};
+
+/**
+ * The one gate of the list read (verify round 1, P2-1). A failed read of the
+ * definitions holds the picks, as before. A failed read of the layout holds
+ * the words at once, also while the definitions still load, so no word goes
+ * out unchecked and the list is never read wider. The bar shows each held
+ * filter as a chip, so the member can remove it.
+ */
+export function listGate({
+  view,
+  defsLoading,
+  layoutLoading,
+  layout,
+  pruned,
+}: {
+  view: CrmView;
+  defsLoading: boolean;
+  layoutLoading: boolean;
+  layout: FieldLayout | null;
+  pruned: Pruned;
+}): ListGate {
+  const hasWords = Object.keys(view.words ?? {}).length > 0;
+  const waitingForDefs = defsLoading && Object.keys(view.custom).length > 0;
+  const waitingForLayout = hasWords && layoutLoading;
+  const wordsUnchecked = hasWords && !layoutLoading && layout === null;
+  const unchecked = (!defsLoading && !waitingForLayout && pruned.unchecked) || wordsUnchecked;
+  return { waitingForDefs, waitingForLayout, unchecked };
 }
