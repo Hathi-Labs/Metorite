@@ -491,6 +491,8 @@ export function selectSection(view: CrmView, section: SettingsSectionId): CrmVie
  * on the oldest and smallest rows.
  */
 export function applySort(view: CrmView, key: string): CrmView {
+  // The empty key is the default order of the phone choice (CRM-UX-2).
+  if (!key) return { ...view, sort: null, dir: "desc" };
   if (view.sort === key) {
     return { ...view, dir: view.dir === "asc" ? "desc" : "asc" };
   }
