@@ -80,8 +80,8 @@ class NotesSettings(BaseModel):
     default_template: str | None = None
     bot_name: str | None = None
     # Auto-dispatch of confident action items after notes generation (per
-    # kind). Emails are additionally recipient-gated at dispatch time: an
-    # unresolvable recipient always downgrades a send to a provider draft.
+    # kind). An auto-dispatched email is only a provider draft in the
+    # member's mailbox, for every provider. It never sends (task 4728).
     auto_dispatch_tasks: bool = True
     auto_dispatch_emails: bool = True
     auto_dispatch_docs: bool = True
