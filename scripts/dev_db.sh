@@ -82,6 +82,10 @@ fi
 EXPORT_ONLY=""
 [ "${1:-}" = "--export" ] && EXPORT_ONLY=1
 
+# The git top level of the CALLER (its cwd), not of this script. Empty
+# outside a git tree, and then no label.
+STARTER="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+
 if ! docker info >/dev/null 2>&1; then
     say "ERROR: the Docker daemon is not running."
     say "       On Windows, start Docker Desktop and run this again."
@@ -110,7 +114,14 @@ start_one() {
     if [ "${METORITE_SCRATCH_TMPFS:-1}" != "0" ]; then
         tmpfs=(--tmpfs /var/lib/postgresql/data:size=1g)
     fi
-    docker run -d --name "$name" "${tmpfs[@]}" \
+    # LANE-LIFE-2 (task 4630): a HINT of who started the set, never proof of
+    # ownership. Another worktree can reuse a running set. lane_release.sh
+    # checks the live users of a set before it removes it (home_box.md §3.11.4).
+    local label=()
+    if [ -n "$STARTER" ]; then
+        label=(--label "metorite.scratch_starter=$STARTER")
+    fi
+    docker run -d --name "$name" "${tmpfs[@]}" "${label[@]}" \
         -e POSTGRES_USER="$user" -e POSTGRES_PASSWORD="$user" -e POSTGRES_DB="$db" \
         -p "127.0.0.1:${port}:5432" "$image" >/dev/null
     say "  started $name on :$port"
