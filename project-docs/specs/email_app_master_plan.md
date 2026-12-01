@@ -15282,7 +15282,7 @@ card as after a manual save? This PR keeps it as after a manual save.
    it never closes a sent email. Fence: `tests/unit/test_notes_dispatch_once_r8.py`.
    **Extended by task 4829 (2026-12-01).** A regenerate of the notes never sends an email twice.
    When an email of the meeting acted, a new email item to the same or an unknown recipient is
-   HELD. An act with no provable address holds each later email. The claim stores the
+   HELD. An act with no provable address, or an address that changed since, holds each later email. The claim stores the
    address of the act before the send. The member sees a held item with a note, and no path
    sends it. The rule reads no text. Fence: `tests/unit/test_notes_regenerate_once_r8.py`. The rule is in `note_taker_app.md`.
 2. **G2, a missing settings row.** For a Gmail mailbox, a missing `email_assistant_settings` row

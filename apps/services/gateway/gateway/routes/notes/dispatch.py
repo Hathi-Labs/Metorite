@@ -46,12 +46,13 @@ refused claim is in.
 items again, so one email commitment can come back as a new row, in other
 words. The claim of an email item stores ``payload.acted_to``, the address
 of the act, before any send. When an email row of the meeting acted,
-``generate_notes`` inserts a new email item as a HELD draft in three cases:
-its address is a stored ``acted_to``, ``check_recipient`` does not know its
-recipient, or an act has no provable address (fail closed). A held row
+``generate_notes`` inserts a new email item as a HELD draft in four cases:
+its address is a stored ``acted_to``, its ``email_to`` hint equals the hint
+of an act, ``check_recipient`` does not know its recipient, or an act has
+no provable address now (fail closed). A held row
 carries ``actions.HELD_MARKER``, a stable token and then the text. Each
-gate tests the token, never the text. The rule reads no text and no
-segment id (``hold_email``). ``_claim`` never takes a held row, and approve
+gate tests the token, never the text. Apart from an equal hint, the rule
+reads no text and no segment id (``hold_email``). ``_claim`` never takes a held row, and approve
 refuses it, so no click, approve-all, background run or chat tool acts on
 it. The member sees it, checks the Sent folder, and closes it with reject.
 Task and document items are not held: a second task or a draft document
@@ -325,14 +326,15 @@ def _payload_dict(action) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-#: The email rows of a meeting that acted, or can have acted (task 4829): a
-#: result or a claim in ``dispatch_ref``, a legacy ``resulting_task_id``, or
-#: the status ``created``. A rejected row with no ref never acted. A rejected
-#: row with a ref (a closed UNSURE email, a closed draft) did.
+#: The email rows of a meeting that acted as an email, or can have (task
+#: 4829): a ``sent:`` or ``draft:`` result, or a claim. A rejected row with
+#: such a ref (a closed UNSURE email, a closed draft) acted. An email item
+#: that approve turned into a task has a task id as its ref: it made no mail
+#: and no draft, so it is not an email act (review round 3).
 _ACTED_EMAIL_SQL = (
     "SELECT payload FROM action_item WHERE meeting_id = :mid "
-    "AND kind = 'email' AND (dispatch_ref IS NOT NULL "
-    "OR resulting_task_id IS NOT NULL OR status IN ('created', 'approved'))"
+    "AND kind = 'email' AND (dispatch_ref LIKE 'sent:%' "
+    "OR dispatch_ref LIKE 'draft:%' OR dispatch_ref LIKE :claim_like)"
 )
 
 
@@ -350,9 +352,28 @@ class ActedEmails:
 
     #: The address keys (ASCII fold) that an acted email went to.
     keys: frozenset[str]
-    #: True when one act has no address that can be proved. Every later
-    #: email item of the meeting is then held (fail closed).
+    #: True when one act has no address that can be proved, or its address
+    #: is no attendee or owner address of the meeting now. Every later email
+    #: item of the meeting is then held (fail closed).
     unknown: bool
+    #: The ``email_to`` hints of the acts, case folded and trimmed. A new
+    #: item with an equal hint is held. No other compare of text is made.
+    hints: frozenset[str] = frozenset()
+
+
+def _hint_key(hint: object) -> str:
+    return str(hint).strip().casefold() if isinstance(hint, str) else ""
+
+
+def _known_keys(attendees: list | None, owner_email: str | None) -> set[str]:
+    """The address keys of the attendees and the owner, as stored now."""
+    keys = {_address_key(str(owner_email))} if owner_email else set()
+    for a in attendees or []:
+        if isinstance(a, dict):
+            email = str(a.get("email") or "").strip()
+            if email and _EMAIL_RX.match(email):
+                keys.add(_address_key(email))
+    return keys
 
 
 async def acted_email_recipients(
@@ -362,28 +383,37 @@ async def acted_email_recipients(
     the meeting acted.
 
     Each acted row gives the address that its claim stored (``acted_to``).
-    A row from before review round 2 has none. Its hint resolves against the
-    attendees of today, and when that fails, the act counts as ``unknown``.
+    Only a text that is an email address counts. A row from before review
+    round 2 has none, and its hint resolves against the attendees of today.
+    The act counts as ``unknown`` when it has no such address, or when the
+    address is no attendee or owner address of the meeting now: an address
+    change after the act must not free a send to the new address.
     """
     rows = (
-        await db.execute(text(_ACTED_EMAIL_SQL), {"mid": meeting_id})
+        await db.execute(text(_ACTED_EMAIL_SQL),
+                         {"mid": meeting_id, "claim_like": f"{CLAIM_PREFIX}%"})
     ).fetchall()
     if not rows:
         return None
+    known = _known_keys(attendees, owner_email)
     keys: set[str] = set()
+    hints: set[str] = set()
     unknown = False
     for r in rows:
         payload = _payload_dict(r)
+        if _hint_key(payload.get("email_to")):
+            hints.add(_hint_key(payload.get("email_to")))
         if ACTED_TO in payload:
-            address = str(payload.get(ACTED_TO) or "").strip()
+            raw = payload.get(ACTED_TO)
+            address = raw.strip() if isinstance(raw, str) else ""
         else:
             address = check_recipient(
                 payload.get("email_to"), attendees, owner_email).address or ""
-        if address:
+        if address and _EMAIL_RX.match(address) and _address_key(address) in known:
             keys.add(_address_key(address))
         else:
             unknown = True
-    return ActedEmails(frozenset(keys), unknown)
+    return ActedEmails(frozenset(keys), unknown, frozenset(hints))
 
 
 def hold_email(
@@ -393,11 +423,14 @@ def hold_email(
     """True when a regenerate must insert a new email item HELD (task 4829).
 
     ``acted`` is the answer of ``acted_email_recipients``. With no acted
-    email row, nothing is held. When an act has no provable address, every
-    email item is held. Else the item is held when its recipient is an
-    address of an act, or when ``check_recipient`` does not know it (no
-    address, or an address that is not an attendee or the owner).
-    The rule reads no text and no segment id. A model can word one
+    email row, nothing is held. When an act has no provable address, or one
+    that is no attendee or owner address now, every email item is held.
+    Else the item is held when its ``email_to`` hint equals the hint of an
+    act (case folded, trimmed), when its recipient is an address of an act,
+    or when ``check_recipient`` does not know it (no address, or an address
+    that is not an attendee or the owner).
+    Apart from an equal hint, the rule reads no text and no segment id. A
+    model can word one
     commitment in many ways, in any language, and a re-transcribe gives new
     segment ids. So a changed item to the same person is held too. It is
     never dropped: the member sees it and decides.
@@ -405,6 +438,8 @@ def hold_email(
     if acted is None:
         return False
     if acted.unknown:
+        return True
+    if _hint_key(email_to) and _hint_key(email_to) in acted.hints:
         return True
     check = check_recipient(email_to, attendees, owner_email)
     if not check.sendable or not check.address:
@@ -724,7 +759,8 @@ async def _dispatch_document(
 _CLAIM_SQL = (
     "UPDATE action_item SET dispatch_ref = :claim, dispatched_at = now(), "
     "dispatch_error = NULL, payload = CASE WHEN CAST(:to AS text) IS NULL "
-    "THEN payload ELSE jsonb_set(COALESCE(payload, '{}'::jsonb), "
+    "THEN payload ELSE jsonb_set(CASE WHEN jsonb_typeof(payload) = 'object' "
+    "THEN payload ELSE '{}'::jsonb END, "
     "'{acted_to}', to_jsonb(CAST(:to AS text))) END "
     "WHERE id = :id AND status = 'draft' AND resulting_task_id IS NULL "
     f"AND NOT {HELD_SQL} "

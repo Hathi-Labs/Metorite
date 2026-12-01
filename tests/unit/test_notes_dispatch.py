@@ -206,3 +206,11 @@ def test_an_act_with_no_address_holds_every_email() -> None:
     acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), True)
     assert dispatch.hold_email("Rahul", _ATTENDEES, None, acted)
     assert dispatch.hold_email("me@x.com", _ATTENDEES, "me@x.com", acted)
+
+
+def test_the_same_hint_as_an_act_is_held_by_exact_equality_only() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), False,
+                                 frozenset({"rahul"}))
+    assert dispatch.hold_email(" RAHUL ", _ATTENDEES, None, acted)
+    # No other compare of text: another hint to a known attendee sends.
+    assert not dispatch.hold_email("Rahul Mehta", _ATTENDEES, None, acted)

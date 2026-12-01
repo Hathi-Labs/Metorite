@@ -751,5 +751,133 @@ async def test_the_claim_stores_the_address_before_the_send(rig) -> None:
     assert _held(rig) == sorted([EMAIL["description"], REWORDED["description"]])
 
 
+# ── Review round 3: an address that changed after the act ───────────────────
+
+DEV_NEW = "dev.new@acme-4829.test"
+
+
+async def test_changed_addr_an_attendee_address_change_holds(rig) -> None:
+    """F1 (CHANGED-ADDR): the mail went to dev@. The member then changes the
+    address of Dev to dev.new@. The same item after a regenerate must not
+    send to the new address."""
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    _attendees(rig, [{"name": "Dev", "email": DEV_NEW},
+                     {"name": "Priya", "email": PRIYA}])
+    await _regenerate(rig, [EMAIL])
+    held = _held(rig)
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1, "an address change let a second mail go"
+    assert held == [EMAIL["description"]]
+
+
+async def test_changed_addr_an_owner_address_change_holds(rig) -> None:
+    """F1: the mail went to the owner. The owner's address then changes. A
+    new item to the new owner address must not send."""
+    old_owner = rig.owner
+    new_owner = f"new-{old_owner}"
+    to_me = _item("Send me the price list", to=old_owner)
+    assert await _send_first(rig, [to_me]) == "sent:msg-1"
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE meeting SET owner_email = :n "
+                       "WHERE id = CAST(:m AS uuid)"),
+                  {"n": new_owner, "m": rig.meeting})
+        c.execute(text("UPDATE email_accounts SET user_id = :n WHERE user_id = :o"),
+                  {"n": new_owner, "o": old_owner})
+    rig.owner = new_owner
+    try:
+        again = _item("Send me the updated price list", to=new_owner)
+        await _regenerate(rig, [again])
+        held = _held(rig)
+        await _every_path(rig)
+        assert len(rig.box.sent) == 1, "an owner address change let a second mail go"
+        assert held == [again["description"]]
+    finally:
+        rig.owner = old_owner
+        with rig.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_accounts SET user_id = :o WHERE user_id = :n"),
+                      {"n": new_owner, "o": old_owner})
+
+
+async def test_still_valid_address_another_attendee_sends(rig) -> None:
+    """Nothing changed: the item to Dev is held, the item to Priya sends."""
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    await _regenerate(rig, [EMAIL, TO_PRIYA])
+    held = _held(rig)
+    await _every_path(rig)
+    assert [s["to"] for s in rig.box.sent] == [[ATTENDEE], [PRIYA]]
+    assert held == [EMAIL["description"]]
+
+
+def _acted_with(rig: Any, payload: dict) -> None:
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO action_item (meeting_id, organization_id, description, "
+            "confidence, status, kind, payload, dispatch_ref, dispatched_at) "
+            "VALUES (CAST(:m AS uuid), CAST(:o AS uuid), 'Old send', 0.95, "
+            "'created', 'email', CAST(:p AS jsonb), 'sent:old', now())"),
+            {"m": rig.meeting, "o": rig.p.org_b, "p": json.dumps(payload)})
+
+
+@pytest.mark.parametrize("bad", [123, {"a": 1}, None, [ATTENDEE], "not-an-address"],
+                         ids=["number", "object", "null", "list", "no-at-sign"])
+async def test_a_bad_stored_address_fails_closed(rig, bad) -> None:
+    """F2: ``acted_to`` counts only as a text that is an email address."""
+    _acted_with(rig, {"email_to": "Dev", "acted_to": bad})
+    await _regenerate(rig, [TO_PRIYA])
+    held = _held(rig)
+    await _every_path(rig)
+    assert rig.box.sent == [], f"acted_to={bad!r} let a mail go"
+    assert held == [TO_PRIYA["description"]]
+
+
+async def test_the_same_hint_is_held(rig) -> None:
+    """F1 (b): the same ``email_to`` hint as an act is held, whatever the
+    address resolves to today."""
+    # The act went to P Sharma, an attendee still. Today "Priya" names
+    # another attendee, so only the hint ties the new item to the act.
+    _acted_with(rig, {"email_to": " PRIYA ",
+                      "acted_to": "p.sharma@acme-4829.test"})
+    _attendees(rig, [{"name": "Dev", "email": ATTENDEE},
+                     {"name": "P Sharma", "email": "p.sharma@acme-4829.test"},
+                     {"name": "Priya", "email": PRIYA}])
+    await _regenerate(rig, [TO_PRIYA, EMAIL])
+    held = _held(rig)
+    await _every_path(rig)
+    assert held == [TO_PRIYA["description"]]
+    assert [s["to"] for s in rig.box.sent] == [[ATTENDEE]]
+
+
+async def test_an_email_item_approved_as_a_task_is_not_an_email_act(rig) -> None:
+    """Review P2: the chat tool approves an email item into a task. That made
+    no mail and no draft, so later emails are normal drafts."""
+    vendor = _item("Email the vendor the spec", to="the vendor")
+    await _regenerate(rig, [vendor])
+    async with _member(rig):
+        out = await actions.approve_action(_only(rig, vendor["description"]),
+                                           user=_user(rig))
+    assert out.status == "created" and _tasks(rig) == 1
+    await _regenerate(rig, [EMAIL, TO_PRIYA])
+    assert _held(rig) == []
+    await _every_path(rig)
+    assert sorted(s["to"][0] for s in rig.box.sent) == sorted([ATTENDEE, PRIYA])
+
+
+async def test_the_claim_takes_a_row_whose_payload_is_not_an_object(rig) -> None:
+    """A payload that is not a JSON object does not break the claim."""
+    aid = str(uuid.uuid4())
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO action_item (id, meeting_id, organization_id, "
+            "description, confidence, status, kind, payload) VALUES "
+            "(CAST(:a AS uuid), CAST(:m AS uuid), CAST(:o AS uuid), 'Mail it', "
+            "0.95, 'draft', 'email', CAST('\"text\"' AS jsonb))"),
+            {"a": aid, "m": rig.meeting, "o": rig.p.org_b})
+    async with _member(rig):
+        res = await dispatch.dispatch_action(aid, user=_user(rig))
+    assert res.dispatch_error is None, res.dispatch_error
+    assert res.dispatch_ref == "draft:draft-1" and rig.box.sent == []
+    assert _payload(rig, aid) == {"acted_to": ""}
+
+
 def test_this_suite_is_in_the_r8_must_run_list() -> None:
     assert "tests/unit/test_notes_regenerate_once_r8.py" in r8_lists.must_run()

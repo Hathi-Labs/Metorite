@@ -46,12 +46,13 @@ class ApproveResponse(BaseModel):
 
 #: The text that a member reads on a HELD email item (task 4829). A
 #: regenerate holds a new email item when an email of the meeting acted
-#: already, to the same address, to an unknown address, or with no address
-#: that Metorite can prove. The claim never takes a held row, and approve
-#: refuses it. So no path acts on it.
+#: already and Metorite cannot prove that the item goes to another person:
+#: the same address, the same recipient as written, an unknown recipient,
+#: or an act whose address is unknown or changed since. The claim never
+#: takes a held row, and approve refuses it. So no path acts on it.
 DUPLICATE_ITEM = branded(
-    "This meeting already has a sent or drafted email to this person, or an "
-    "email that Metorite cannot match to an address. So no click sends this "
+    "This meeting already has a sent or drafted email, and Metorite cannot "
+    "prove that this item goes to another person. So no click sends this "
     "item. Look in the Sent and Drafts folders of your mailbox. If this "
     "email is new, send it from your mailbox. Then close this item with the "
     "reject (X) button."
