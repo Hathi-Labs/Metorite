@@ -1222,10 +1222,10 @@ chat reads from it.
 
 | Slice | What | Tier | Lane | Task |
 |---|---|---|---|---|
-| S3 | The store, the loader, the sign-in `none`, the org rules, the presets and the connect route with its test read | HIGH (a migration, tenancy, egress, a credential) | gateway | TASK_S3 |
-| S4 | Discovery drafts a template from the OpenAPI document or by the model, GET only. The one fetch with its own cap | HIGH (egress to a host that a model picked) | gateway | TASK_S4 |
-| S5 | The review screen: the host to confirm, a tick for each op, the key and the result | STANDARD (UI, an owner preview) | gcp-intux | TASK_S5 |
-| S6 | The walk on `dev_up`: a pinned draft against `https://jsonplaceholder.typicode.com`, with no model call. The live model path runs on production | LOW | gateway | TASK_S6 |
+| S3 | The store, the loader, the sign-in `none`, the org rules, the presets and the connect route with its test read | HIGH (a migration, tenancy, egress, a credential) | gateway | 4738 |
+| S4 | Discovery drafts a template from the OpenAPI document or by the model, GET only. The one fetch with its own cap | HIGH (egress to a host that a model picked) | gateway | 4739 |
+| S5 | The review screen: the host to confirm, a tick for each op, the key and the result | STANDARD (UI, an owner preview) | gcp-intux | 4740 |
+| S6 | The walk on `dev_up`: a pinned draft against `https://jsonplaceholder.typicode.com`, with no model call. The live model path runs on production | LOW | gateway | 4741 |
 
 S3 comes first. S4 and S5 need S3. S6 needs S3 and S5. The flip of
 `API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
