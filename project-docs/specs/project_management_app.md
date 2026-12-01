@@ -1074,8 +1074,9 @@ guarantee.
 >   `core.run_reach`, which narrows the personal lens.
 >
 > **The reach rule.** `core.resolve_visibility` gives a call of a run the
-> scope of `core.run_scope`. `core._narrow_for_agent` then narrows each read,
-> on both arms of `task_visibility_clause`, as it narrows an outside agent:
+> scope of `core.run_scope`. `core._narrow_for_agent` then narrows each
+> read, as it narrows an outside agent. It narrows both arms of
+> `task_visibility_clause`. The rules are these.
 >
 > - the pin is the root of the task's tree, so the reach is that tree.
 > - `include_personal` is false, so no personal project is in reach.
@@ -1089,37 +1090,64 @@ guarantee.
 > lanes and `/my/calendar`) ANDs `core.run_reach`. `/my/project` answers 404
 > and `/my/areas` answers no row for a run.
 >
-> **The run permission.** Before gap 4 the path of an assignment never checked
-> `agents:run:<name>`. So a member denied an agent could run it, if they assigned
-> a task to it. The sink now checks the member with `assert_can_run_agent`,
-> the check of chat, on the member's access in the event's organization
-> (`agent_dispatch.member_may_run`). A refusal starts no run. It writes one
-> `agent_run` row with `state='refused'` and logs
-> `projects.agent_dispatch_not_permitted` at WARNING. An event with no member
-> is the case of gap 1.
+> **The run gate (fix round 2).** A run reaches only the routes of
+> `gateway/routes/projects/run_gate.py` `RUN_ALLOWED_ROUTES`. The gate is
+> the app dependency `acb_auth.require_authenticated(run_allowed=...)`, and
+> `main.py` attaches it to the whole app. So each route passes it. When
+> `UserContext.run_agent` is set, a route off the list answers 404 with no
+> detail. It never falls back to the member's reach. An app that names no
+> list serves a run nothing.
+>
+> Each route on the list names its R8 narrowing test:
+>
+> - the reads of the run's task and its tree: `/projects/tasks`,
+>   `/projects/tasks/{task_id}`, its timeline, and `/projects/nodes`.
+> - the personal lens: `/my/inbox`, `/my/tasks/{task_id}` and its lanes,
+>   `/my/project`, `/my/areas`, `/my/led`, `/my/contexts`, `/my/calendar`,
+>   `/my/calendar/estimate-stats` and `/assigned-to-me`.
+> - the writes of gap 5: a comment, its edit and its delete, a task edit,
+>   and a link. Each reads its task through the seam first.
+>
+> **The run permission.** Before gap 4 the path of an assignment never
+> checked `agents:run:<name>`. So a member denied an agent could run it, if
+> they assigned a task to it. The registered sink is now
+> `agent_dispatch.on_assigned`. It checks the member with
+> `assert_can_run_agent`, the check of chat (`member_may_run`). The access is
+> the member's access in the organization of the event. The check comes
+> before the "started" row and before the cap of gap 1. A refused agent
+> gets one `agent_run` row with `state='refused'`, and the sink logs
+> `projects.agent_dispatch_not_permitted` at WARNING.
+> `_run_and_record` checks again. An event with no member is the case of
+> gap 1.
+>
+> **A child of a run.** A child whose name fails `RUN_AGENT_PATTERN` does
+> not start (`agent_tools._delegation_refusal`). Its calls would otherwise
+> carry no `X-Run-Agent`, and the member's full reach.
 >
 > **Done when.** A run reads its task and the rest of its tree. It does not
 > read a task in another tree, a personal task of the assigner, or a task
-> that only an email grant shows. Its `/projects/my/inbox` holds only the
-> rows of its reach. A run with no valid task reads nothing. A member denied
-> the agent gets no run and a `refused` row. A chat run, and a request with
+> that only an email grant shows. Each route off the allowlist answers 404
+> to a run. A run with no valid task reads nothing. A member denied the
+> agent gets one `refused` row and no run. A chat run, and a request with
 > `X-Run-Task` and no valid bearer, read as before.
 >
-> **Reads outside the seam (fix round 1).** Some reads do not use
-> `Visibility`. Each one narrows a run with `core.run_reach` or
-> `core.run_visibility`:
+> **Open after gap 4.** These stay closed to a run, or outside the gate.
 >
-> - `/projects/assigned-to-me` and `/projects/my/contexts` AND the run's
->   task clause.
-> - `/projects/my/led` keeps each led project and each task in the reach.
-> - The planner's lens source (`/my/calendar/plan`, `replan`, `rollover` and
->   `estimate-stats`) takes the run's `Visibility`.
-> - `/my/calendar` gives a run no calendar entry.
+> - the `/tasks` router. That is the AI routes, `/tasks/plan`,
+>   `/tasks/insights` and the calendar routes. A tool of `skill-my-tasks`
+>   that calls one of them fails for a run.
+> - `/projects/decisions`, `/projects/search`, `/my/reminders`,
+>   `/my/focus-sessions` and the planner's `POST` routes.
+> - the other gateway routes: email, notes, the knowledge base and the rest.
+> - the paths that do not pass the gateway. Integration credentials
+>   (`_integration_authorizer`) run in the process of the run. A run can
+>   also call another service directly. The gate does not see these.
 >
 > **Fence:** `tests/unit/test_projects_agent_dispatch_reach_r8.py` (R8, the
-> real `get_current_user` and the real sink). Verify with
-> `uv run pytest tests/unit/test_projects_agent_dispatch_reach_r8.py tests/unit/test_projects_agent_dispatch_actor_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_actor_via.py -q -rs`,
-> with 0 skipped.
+> real `get_current_user` and the real sink), and
+> `tests/unit/test_run_gate_covers_every_route.py`. The second one sends a
+> run to every route of the real app. Run the four R8 suites of gap 5 and
+> gap 4 with 0 skipped.
 
 ### 6.5 Email / WhatsApp / Notes
 Bind at the activity spine: email-to-task capture (`capture_email.py`) gains a `pm_tasks`

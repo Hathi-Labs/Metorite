@@ -1954,7 +1954,15 @@ async def run_reach(
     shares with ``mine_binds`` (``vis_email``, ``vis_org``, ``vis_groups``)
     hold the same values.
     """
-    vis = await run_visibility(db, user)
+    return vis_reach(await run_visibility(db, user), alias)
+
+
+def vis_reach(vis: Visibility | None, alias: str = "t") -> tuple[str, dict[str, Any]]:
+    """``(" AND <task clause of vis>", binds)``, or ``("", {})`` for ``None``.
+
+    H-444 gap 4. The one rendering of a run's reach for a read outside
+    :class:`Visibility`. *vis* is :func:`run_visibility`.
+    """
     if vis is None:
         return "", {}
     return f" AND {task_visibility_clause(vis, alias)}", vis.params

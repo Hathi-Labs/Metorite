@@ -216,6 +216,11 @@ def world(promoted):  # noqa: F811
     )
     t.all = {t.x, t.y, t.z, t.v, t.w, t.x2, t.q, t.h}
     t.p1, t.r2 = p1, r2
+    # Fix round 2 (D3): a task in reach (P2) whose parent is V, which only an
+    # email grant shows. Not in `all`, so the exact sets above stay as they are.
+    t.c = _task(p, org, p2, r1, s1, "Child of the shared task", assignee=ASSIGNER)
+    _one(p, org, "UPDATE pm_tasks SET parent_task_id = CAST(:v AS uuid) "
+         "WHERE id = CAST(:c AS uuid) RETURNING id", v=t.v, c=t.c)
 
     # Fix round 1: the reads outside the seam. The assigner leads P1 (in the
     # run's tree) and R2 (another tree). The overlay holds a context and one
@@ -241,8 +246,11 @@ def _gateway_app() -> Any:
     from acb_auth import require_authenticated
     from fastapi import FastAPI
     from gateway.routes.projects import router
+    from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES
 
-    app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
+    # H-444 gap 4: the gate of the real app, with its allowlist.
+    app = FastAPI(dependencies=[require_authenticated(
+        public=frozenset(), run_allowed=RUN_ALLOWED_ROUTES)])
     app.include_router(router)
     return app
 
@@ -435,7 +443,8 @@ def _dispatch(armed: Any, task: str, member: str) -> None:
 
     async def go() -> None:
         async with tenant_engine_scope(armed.w.url):
-            await agent_dispatch.on_event("projects", "pm.task.assigned", event)
+            # The sink that `main.py` registers (H-444 gap 4).
+            await agent_dispatch.on_assigned("projects", "pm.task.assigned", event)
             await _settle()
 
     asyncio.run(go())
@@ -467,7 +476,8 @@ def test_an_assigner_who_may_not_run_the_agent_gets_no_run(
         _dispatch(armed, w.z, DENIED)
     assert runs == []
     rows = [(dict(r.meta).get("state"), r.body) for r in _timeline(w, w.z)]
-    assert [s for s, _ in rows] == ["started", "refused"], rows
+    # The check runs before the "started" row, so a refusal writes one row.
+    assert [s for s, _ in rows] == ["refused"], rows
     assert f"agents:run:{AGENT}" in rows[-1][1]
     refused = [e for e in logs if e["event"] == "projects.agent_dispatch_not_permitted"]
     assert refused and refused[0]["log_level"] == "warning", logs
@@ -591,4 +601,156 @@ def test_the_planner_of_a_run_reads_only_its_reach(armed, app_engine) -> None:  
     assert samples(_member_headers()) == 2
     assert samples(_run(armed.w.x)) == 1
     assert samples(_run(None)) == 0
+
+
+# ── Fix round 2: the allowlist of the run gate ──────────────────────────────
+#
+# `run_gate.RUN_ALLOWED_ROUTES` names a narrowing test for each route that a
+# run may reach. These are the tests the earlier rounds did not hold.
+
+
+def _call(armed: Any, method: str, path: str, headers: Any,
+          body: Any = None) -> httpx.Response:
+    """One request of the real gateway with a JSON body."""
+
+    async def go() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=armed.app), base_url=GATEWAY,
+        ) as c:
+            return await c.request(method, path, headers=headers, json=body)
+
+    async def scoped() -> httpx.Response:
+        async with tenant_engine_scope(armed.w.url):
+            return await asyncio.create_task(go())
+
+    return asyncio.run(scoped())
+
+
+def test_the_timeline_of_a_run_holds_only_its_reach(armed, app_engine) -> None:  # noqa: F811
+    """``GET /projects/tasks/{id}/timeline``: the run reads the timeline of
+    its own task, and not the one of a task in another tree."""
+    w = armed.w
+    assert _get(armed, f"/projects/tasks/{w.w}/timeline", _member_headers()).status_code == 200
+    assert _get(armed, f"/projects/tasks/{w.x}/timeline", _run(w.x)).status_code == 200
+    assert _get(armed, f"/projects/tasks/{w.w}/timeline", _run(w.x)).status_code == 404
+
+
+def test_the_nodes_of_a_run_hold_only_its_tree(armed, app_engine) -> None:  # noqa: F811
+    """``GET /projects/nodes`` and ``GET /projects/nodes/{id}``: the run sees
+    the projects of its tree that an ``org`` or ``group:`` grant shows, and no
+    other project."""
+    w = armed.w
+
+    def nodes(headers: Any) -> set[str]:
+        r = _get(armed, "/projects/nodes", headers)
+        assert r.status_code == 200, r.text
+        return {str(row["id"]) for row in r.json()["rows"]}
+
+    assert {w.p1, w.r2} <= nodes(_member_headers())
+    seen = nodes(_run(w.x))
+    assert w.p1 in seen and w.r2 not in seen, seen
+    assert _get(armed, f"/projects/nodes/{w.r2}", _member_headers()).status_code == 200
+    assert _get(armed, f"/projects/nodes/{w.r2}", _run(w.x)).status_code == 404
+    assert _get(armed, f"/projects/nodes/{w.p1}", _run(w.x)).status_code == 200
+
+
+def test_a_run_writes_nothing_out_of_its_reach(armed, app_engine) -> None:  # noqa: F811
+    """The gap 5 writes on the allowlist: each one answers 404 for a task, or
+    a comment, out of the run's reach, and writes nothing there."""
+    w = armed.w
+    r = _call(armed, "POST", f"/projects/tasks/{w.w}/comments", _member_headers(),
+              {"body": "the assigner's words on W"})
+    assert r.status_code == 201, r.text
+    cid = r.json()["id"]
+    for method, path, body in (
+        ("POST", f"/projects/tasks/{w.w}/comments", {"body": "out of reach"}),
+        ("PATCH", f"/projects/tasks/{w.w}", {"description": "out of reach"}),
+        ("POST", f"/projects/tasks/{w.w}/refs", {"url": "https://example.com/x"}),
+        ("PATCH", f"/projects/comments/{cid}", {"body": "out of reach"}),
+        ("DELETE", f"/projects/comments/{cid}", None),
+    ):
+        r = _call(armed, method, path, _run(w.x), body)
+        assert r.status_code == 404, (method, path, r.text)
+    with w.promoted.admin_engine.connect() as c:
+        texts = {row.body for row in c.execute(text(
+            "SELECT body FROM pm_activities WHERE task_id = CAST(:t AS uuid) "
+            "AND type = 'comment'"), {"t": w.w})}
+        description = c.execute(text(
+            "SELECT description FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+            {"t": w.w}).scalar()
+    assert texts == {"the assigner's words on W"}, texts
+    assert description != "out of reach"
+    # In reach, the same write lands.
+    r = _call(armed, "POST", f"/projects/tasks/{w.x}/comments", _run(w.x),
+              {"body": "in reach"})
+    assert r.status_code == 201, r.text
+
+
+def test_the_gate_answers_404_to_a_run_off_the_allowlist(armed, app_engine) -> None:  # noqa: F811
+    """A route of the Projects router that is not on the allowlist answers
+    404 to a run, also when the member reads it. No body names a task."""
+    from fastapi.routing import iter_route_contexts
+
+    w = armed.w
+    templates = {c.path for c in iter_route_contexts(armed.app.routes)}
+    for path in ("/projects/decisions", "/projects/my/reminders",
+                 "/projects/my/focus-sessions", f"/projects/tasks/{w.x}/relations",
+                 "/projects/search"):
+        # The route exists. The member reaches the two reads of a task.
+        assert path.replace(w.x, "{task_id}") in templates, path
+        if path.endswith(("/relations", "/search")):
+            member = _get(armed, path, _member_headers(), {"q": "Sibling"})
+            assert member.status_code == 200, (path, member.text)
+        r = _get(armed, path, _run(w.x), {"q": "Sibling"})
+        assert r.status_code == 404, (path, r.text)
+        assert r.json() == {"detail": "Not Found"}, (path, r.text)
+
+
+def test_the_parent_of_a_task_in_reach_stays_hidden_out_of_reach(armed, app_engine) -> None:  # noqa: F811
+    """D3. ``C`` is in the run's reach, and its parent ``V`` is not. The
+    assigner's inbox names the parent. The run's inbox and single read show
+    the parent as hidden, with no title."""
+    w = armed.w
+
+    def parent_in_inbox(headers: Any) -> Any:
+        r = _get(armed, "/projects/my/inbox", headers,
+                 {"include_deferred": "true", "page_size": 100})
+        assert r.status_code == 200, r.text
+        [row] = [x for x in r.json()["rows"] if str(x["id"]) == w.c]
+        return row.get("parent")
+
+    assert parent_in_inbox(_member_headers())["title"] == "Shown by an email grant"
+    assert parent_in_inbox(_run(w.x)) == {"hidden": True}
+    r = _get(armed, f"/projects/my/tasks/{w.c}", _run(w.x))
+    assert r.status_code == 200 and r.json()["parent"] == {"hidden": True}, r.text
+
+
+def test_a_child_with_a_name_outside_the_rule_does_not_start(monkeypatch) -> None:
+    """P2 (a). Inside a dispatched run, a child whose name fails
+    ``RUN_AGENT_PATTERN`` would bind no ``X-Run-Agent``, so its calls would
+    carry the member's full reach. The three delegation tools refuse it.
+    Outside a run, the name rule does not refuse anything."""
+    from acb_common.settings import run_agent_scope
+    from acb_skills import agent_tools
+    from orchestrator import executor
+
+    started: list[str] = []
+
+    async def run(agent: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+        started.append(agent)
+        return {"answer": "done"}
+
+    monkeypatch.setattr(executor, "run_agent", run)
+
+    async def go() -> list[str]:
+        with run_agent_scope(AGENT, str(uuid.uuid4())):
+            return [
+                await agent_tools.call_agent("Bad Name", "Read the other tree."),
+                await agent_tools.call_agent_background("x" * 65, "Read it later."),
+            ]
+
+    said = asyncio.run(go())
+    assert all("not a valid agent name" in line for line in said), said
+    assert started == []
+    assert agent_tools._delegation_refusal("Bad Name") is None
 

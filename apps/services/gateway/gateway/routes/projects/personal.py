@@ -87,6 +87,7 @@ from gateway.routes.projects.core import (
     touch_task,
     transient_as_409,
     update_row,
+    vis_reach,
 )
 from gateway.routes.projects.due_day import (
     date_only,
@@ -1460,6 +1461,7 @@ _CLOSED_LITERAL = ", ".join(f"'{c}'" for c in sorted(CLOSING_CATEGORIES))
 
 async def attach_my_parents(
     db: Any, binds: dict[str, Any], items: list[dict[str, Any]],
+    vis: Visibility | None = None,
 ) -> list[dict[str, Any]]:
     """D-PM-38 — "↳ Parent" on each My Tasks row, under the member's grants.
 
@@ -1469,12 +1471,15 @@ async def attach_my_parents(
     parent the member cannot see comes back as ``{hidden: True}``, with no
     title.
     """
-    vis = Visibility(
-        unrestricted=False,
-        email=str(binds.get("vis_email") or ""),
-        groups=tuple(binds.get("vis_groups") or ()),
-        organization_id=binds.get("vis_org"),
-    )
+    # H-444 gap 4: *vis* is `core.run_visibility` of a dispatched run. A
+    # parent out of the run's reach then comes back hidden, with no title.
+    if vis is None:
+        vis = Visibility(
+            unrestricted=False,
+            email=str(binds.get("vis_email") or ""),
+            groups=tuple(binds.get("vis_groups") or ()),
+            organization_id=binds.get("vis_org"),
+        )
     return await attach_parent_context(db, vis, items)
 
 
@@ -1894,7 +1899,8 @@ async def my_inbox(
             db, email, archived=include_archived, **extra,
         )
         # H-444 gap 4: a dispatched run sees only the rows of its own reach.
-        reach, reach_binds = await run_reach(db, user)
+        run_vis = await run_visibility(db, user)
+        reach, reach_binds = vis_reach(run_vis)
         rows = (await db.execute(
             text(sql + reach + _INBOX_ORDER), {**params, **reach_binds},
         )).fetchall()
@@ -1909,7 +1915,7 @@ async def my_inbox(
         # so this is one extra query for the page rather than N for the rows —
         # and paying it for rows the filters just dropped is waste.
         await attach_assignees(db, items)
-        await attach_my_parents(db, params, items)
+        await attach_my_parents(db, params, items, vis=run_vis)
         if untriaged:
             await _attach_assigned_by(db, email, items)
 
@@ -2486,7 +2492,7 @@ async def led_projects_for(
             continue
         mine.append(task)
     await attach_assignees(db, mine)
-    await attach_my_parents(db, params, mine)
+    await attach_my_parents(db, params, mine, vis=vis)
     for task in mine:
         led[str(task["project_id"])]["my_tasks"].append(task)
     return list(led.values())
@@ -2598,7 +2604,7 @@ async def my_task(
     async with _tenant_session() as db:
         # H-444 gap 4: a dispatched run reads only a task of its own reach.
         return await _read_my_task(
-            db, email, task_id, reach=await run_reach(db, user),
+            db, email, task_id, run_vis=await run_visibility(db, user),
         )
 
 
@@ -2642,7 +2648,7 @@ async def my_task_lanes(
     email = actor(user).lower()
     async with _tenant_session() as db:
         task = await _read_my_task(
-            db, email, task_id, reach=await run_reach(db, user),
+            db, email, task_id, run_vis=await run_visibility(db, user),
         )
         owner = await status_owner_id(db, str(task["project_id"]))
         rows = (await db.execute(
@@ -2660,16 +2666,16 @@ async def my_task_lanes(
 
 
 async def _read_my_task(
-    db: Any, email: str, task_id: str,
-    reach: tuple[str, dict[str, Any]] = ("", {}),
+    db: Any, email: str, task_id: str, run_vis: Visibility | None = None,
 ) -> dict[str, Any]:
     """One task in ``/my/inbox``'s shape, or 404 — the read every personal
     write answers with (WS-39 S6a: batch and organize read back through here,
     for the reason ``my_task``'s docstring gives).
 
-    *reach* is ``core.run_reach`` of the caller (H-444 gap 4). For a
-    dispatched run it holds the task to the run's reach. For anyone else it
-    is empty."""
+    *run_vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
+    dispatched run it holds the task, and its parent's title, to the run's
+    reach. For anyone else it is ``None``."""
+    reach = vis_reach(run_vis)
     sql = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)" + reach[0]
     # Reachable when archived: the client reads a task back after archiving
     # it, and a 404 there would look like the task was destroyed rather than
@@ -2680,7 +2686,7 @@ async def _read_my_task(
         raise HTTPException(status_code=404, detail="No such task")
     task, _ = _project_task(row)
     await attach_assignees(db, [task])
-    await attach_my_parents(db, binds, [task])
+    await attach_my_parents(db, binds, [task], vis=run_vis)
     return task
 
 
@@ -2814,7 +2820,8 @@ async def my_calendar(
         # ones in the same hour.
         params = await my_tasks_binds(db, email, archived=False, **window)
         # H-444 gap 4: a dispatched run sees only the rows of its own reach.
-        reach, reach_binds = await run_reach(db, user)
+        run_vis = await run_visibility(db, user)
+        reach, reach_binds = vis_reach(run_vis)
         rows = (await db.execute(
             text(sql + reach), {**params, **reach_binds},
         )).fetchall()
@@ -2824,7 +2831,7 @@ async def my_calendar(
                 continue
             items.append(task)
         await attach_assignees(db, items)
-        await attach_my_parents(db, params, items)
+        await attach_my_parents(db, params, items, vis=run_vis)
         # CE-4: the entries, in the same session. The flag is read first, so
         # with it off nothing else here runs.
         # H-444 gap 4: a dispatched run reads no calendar entry. The entries

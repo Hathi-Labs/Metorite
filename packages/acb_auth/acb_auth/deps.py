@@ -2010,7 +2010,10 @@ def _effective_template(request: Request, route: object) -> str | None:
     return None
 
 
-def require_authenticated(public: Collection[str] = ()) -> Depends:
+def require_authenticated(
+    public: Collection[str] = (),
+    run_allowed: Collection[tuple[str, str]] = (),
+) -> Depends:
     """App-wide default-deny: 401 unless the caller proved who they are.
 
     BO-2 residual #1. ``get_current_user`` never rejects — it *labels*, which
@@ -2031,14 +2034,30 @@ def require_authenticated(public: Collection[str] = ()) -> Depends:
     Each one authenticates itself by another means (provider signature, HMAC
     state, shared secret) or is a liveness probe. Gating them would not
     restrict access, it would break ingestion and sign-in.
+
+    H-444 gap 4 (``project_management_app.md`` §6.4). ``run_allowed`` is the
+    ONE gate of a dispatched run (``UserContext.run_agent``, set by branch 1a
+    only). Each pair is ``(METHOD, route template)``. A run reaches only a
+    route on that list. Every other route answers 404, with no detail, and
+    never falls back to the member's reach. The default is empty, so an app
+    that names no list serves a run nothing. The template is the full one of
+    :func:`_route_template`, so a path parameter cannot spell an allowed route.
     """
     public_paths = frozenset(public)
+    run_routes = frozenset((m.upper(), t) for m, t in run_allowed)
 
     async def _check(
         request: Request,
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> UserContext:
-        if _route_template(request) in public_paths:
+        template = _route_template(request)
+        if user.run_agent:
+            if (request.method.upper(), template) not in run_routes:
+                _log.warning("auth.run_route_refused", agent=user.run_agent,
+                             method=request.method, route=template)
+                raise HTTPException(status_code=404, detail="Not Found")
+            return user
+        if template in public_paths:
             return user
         if not user.email:
             raise HTTPException(status_code=401, detail="Authentication required")

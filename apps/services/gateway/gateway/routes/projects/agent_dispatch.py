@@ -484,6 +484,45 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
         )
 
 
+async def on_assigned(
+    source: str, event_type: str, payload: dict[str, Any],
+) -> None:
+    """The registered sink of an assignment: the run check, then :func:`on_event`.
+
+    H-444 gap 4. The check of ``agents:run:<name>`` (:func:`member_may_run`)
+    runs here, BEFORE :func:`on_event` writes a "started" row, and before the
+    cap of gap 1 (``_admit``) takes a slot. A refused agent gets one
+    ``refused`` row and a WARNING, and it leaves the event. So a refused
+    dispatch writes only that row. The other agents of the event go on as
+    before. The check runs only when the flag is ON and the event names a
+    member and a tenant. Every other event goes to :func:`on_event` as it
+    came, so its own refusals still apply. ``_run_and_record`` checks again,
+    for a caller of :func:`on_event` that skips this sink.
+    """
+    if source != "projects" or event_type != "pm.task.assigned":
+        return await on_event(source, event_type, payload)
+    agents = agent_targets(payload.get("assignees"))
+    task_id = str(payload.get("task_id") or "").strip()
+    organization_id = event_tenant(payload)
+    member = event_member(payload)
+    if not (agents and task_id and organization_id and member and dispatch_enabled()):
+        return await on_event(source, event_type, payload)
+    refused = [name for name in agents
+               if not await member_may_run(member, name, organization_id)]
+    for name in refused:
+        await _record_refused(task_id, name, organization_id, member)
+    if refused:
+        kept = [
+            raw for raw in payload.get("assignees") or []
+            if not str(raw or "").strip().lower().startswith(AGENT_PREFIX)
+            or str(raw).strip().lower()[len(AGENT_PREFIX):].strip() not in refused
+        ]
+        if len(refused) == len(agents):
+            return None
+        payload = {**payload, "assignees": kept}
+    return await on_event(source, event_type, payload)
+
+
 async def _run_and_record(
     agent: str, message: str, task_id: str, organization_id: str,
     member: str = "",
