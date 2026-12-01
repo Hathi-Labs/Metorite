@@ -959,7 +959,7 @@ SELECT count(*) FROM pm_intake i
 - So a numeric user id cannot pass both tests: its chat key is digits, and its `sender.wa_id` is empty.
 - A `from` that holds a sign or a space gives a chat key of its digits. That key does not equal `sender.wa_id`, so the chat reads as no phone. It fails closed.
 
-**The fixed reply.** The platform holds one default in English. It says that the reply is automatic and that a person will answer (O18 rule 1). The org setting may replace it with `reply_text` (Q-WB-6).
+**The fixed reply.** The platform holds one default in English: "This is an automatic reply. A person will answer you." The owner accepted this sentence on task 2656. It says that the reply is automatic and that a person will answer (O18 rule 1). The org setting may replace it with `reply_text` (Q-WB-6).
 
 - The reply goes out at most once for each hand-over, and exactly once when no crash occurs. It goes out only inside the window. A closed window sends nothing and keeps the task.
 - Advisory: a `reply_text` of the org must still say that the reply is automatic. No test reads the meaning of a text.

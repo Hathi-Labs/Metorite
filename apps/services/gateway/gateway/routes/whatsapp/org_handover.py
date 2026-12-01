@@ -325,11 +325,9 @@ SOURCE = "whatsapp"
 
 #: The platform default of the fixed reply (O18 rule 1). It says that the
 #: reply is automatic, and that a person will answer. An org may replace it
-#: with ``reply_text`` (Q-WB-6).
-DEFAULT_REPLY = (
-    "Thank you for your message. This is an automatic reply. "
-    "A person from our team will answer you here soon."
-)
+#: with ``reply_text`` (Q-WB-6). The owner accepted this exact sentence on
+#: task 2656 (answer 9a050ffb).
+DEFAULT_REPLY = "This is an automatic reply. A person will answer you."
 
 #: The marker after a text that the consumer cut at :data:`TEXT_CAP`.
 CUT_MARKER = f"(The message was longer than {TEXT_CAP} characters. The rest is not shown.)"

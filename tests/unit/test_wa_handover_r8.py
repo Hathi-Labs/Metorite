@@ -367,7 +367,7 @@ def test_a_new_message_makes_one_task_and_sends_one_reply(world, meta):
     assert state.conversation_state_at == sent
     [payload] = meta["payloads"]
     assert payload["to"] == phone
-    assert payload["text"]["body"].startswith("Thank you for your message. This is an automatic")
+    assert payload["text"]["body"] == "This is an automatic reply. A person will answer you."
     assert payload["text"]["preview_url"] is False
     out = _all(world.p, "SELECT body_text FROM wa_messages WHERE chat_id = CAST(:c AS uuid) "
                "AND direction = 'out'", c=chat)
