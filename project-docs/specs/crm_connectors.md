@@ -1,0 +1,292 @@
+# CRM connectors and mirrors (WS-MIR), Salesforce first
+
+**Board row:** WS-MIR. **Epic:** task 2790 (CRM). **This spec:** MIR-0, task
+4700. It replaces the old MIR-0 task 2791, which the audit of task 3030
+folded.
+
+**Created:** 2026-12-01. **Owner ask:** 2026-12-01, "we need to be able to
+ingest the Salesforce data and read over all the Salesforce data to begin
+with."
+
+**Status:** ACTIVE for MIR-1 (Salesforce, a read-only mirror). The other
+connectors and the shape fitting are PLANNED. Each slice needs its own audit
+(`work_plan.md` §1).
+
+**Verified against** `origin/main` at `713db39ac`. Check each anchor at
+dispatch.
+
+**Research:**
+`project-docs/research/2026-11-epic-research/crm_connectors_research.md`.
+**Base:** `crm_platform.md` §5 (the CRM source seam). `api_connections.md`
+§2.13 (the Salesforce sign-in). `building_blocks.md` (the seams).
+
+## 0. The answer in one screen
+
+**A company keeps its old CRM. Metorite keeps a read-only copy of it for AI,
+search and analytics.** The company changes nothing in its old CRM.
+
+**Salesforce comes first.** An admin connects Salesforce with the connection of
+API-11 (task 4596). The mirror then reads every object that the connection can
+read, into the Metorite mirror tables. Nothing writes to Salesforce.
+
+**The demo of rung 1.** The owner connects a Developer Edition org and presses
+**Sync**. The status shows each object with its record count. Then a member with
+the grant asks the chat a question over that data, and the answer names
+Salesforce.
+
+**Decisions that bind every connector** (D206.5, task 2816):
+
+- MIR-Q1: an own thin connector SDK first. Self-hosted Nango only for OAuth,
+  after a licence review.
+- MIR-Q2: the mirror is the default, and it reads only.
+- MIR-Q3: two-way sync is opt-in, with a source of truth for each field.
+- MIR-Q5: who applies for marketplace listings stays an owner act.
+
+The older order of MIR-Q4 (HubSpot, Pipedrive, Salesforce) changes by owner ask
+on 2026-12-01: **Salesforce first**.
+
+## 1. What exists
+
+| # | Fact | Evidence |
+|---|---|---|
+| 1 | The CRM source seam is one protocol, `CrmSource`, with neutral shapes and errors. Zoho is the first adapter | `gateway/crm_sources/base.py`, `registry.py`, `zoho/` |
+| 2 | An adapter takes its credential through the constructor. It reads no setting, environment variable or file | `tests/unit/test_crm_sources_no_global_creds.py` |
+| 3 | The sync engine is read-only. It names Zoho in its constants and calls the Zoho token reader. Its run lock is one running row of `crm_sync_runs` for each org | `gateway/crm_sync/engine.py`, `runs.py`, migration 246 |
+| 4 | The Zoho cutover reads "the newest run" of `crm_sync_runs` | `routes/crm/cutover.py` |
+| 5 | The generic record store of the mirror is `crm_module_records`. One row is one provider record, keyed by org, source, module and external id. Its fields stay in JSONB. It has FORCE row level security | migration 251, `routes/crm/core.py` `upsert_module_records_from_source` |
+| 6 | The field definitions of a module are rows of `crm_field_defs` with `entity = 'module:<name>'` | migration 244, `crm_platform.md` §18.7 |
+| 7 | A module name matches `^[A-Za-z][A-Za-z0-9_]{0,99}$` | `routes/crm/core.py` `_MODULE_NAME` |
+| 8 | The cursors of a read are rows of `crm_sync_cursors`, keyed by org and a text key. The Zoho engine reads the keys that start with `zoho:` | `crm_sync/runs.py` |
+| 9 | The Salesforce API connection signs in with client credentials at the customer's My Domain host. The secret and the host are in the sealed blob. The gateway refreshes the token | `connections/api/salesforce.py`, `connections/api_egress.py` `refresher`, `connections/shared_token.py` |
+| 10 | The chat template of Salesforce holds five read ops. It holds no SOQL op and no describe op, by D-API-2 | `api_connections.md` §2.13 |
+| 11 | The egress guard reads at most 64 KiB of an answer, in 10 seconds, and refuses a redirect | `gateway/outbound_guard.py` |
+
+## 2. Three modes
+
+| Mode | What it does | Use it when |
+|---|---|---|
+| **Federated** | Ask the source live and copy nothing. This is the chat path of `api_connections.md` | A trial, a sample, or a strict no-copy rule |
+| **Mirror** (default) | Read on a poll and keep a read-only copy in Metorite | The company keeps its CRM, and AI needs search and joins over all of it |
+| **Migrate** | An admin types a switch, and Metorite becomes the system of record (as CRM-Z10b) | The company leaves the old CRM |
+
+This spec builds the **mirror** for Salesforce. Federated reads of Salesforce
+exist already through the API connection. Migrate is out of scope here.
+
+## 3. The connector seam
+
+**`CrmSource` stays the one protocol.** A second provider adds one package under
+`crm_sources/` and one line in `registry.py`. No second protocol exists.
+
+The six methods of a connector map onto the operations of the protocol:
+
+| Connector method | Operations of `CrmSource` | Salesforce in MIR-1 |
+|---|---|---|
+| `connect` | `consent_url`, `finish_consent`, `refresh`, `revoke` | The API-11 route is the consent. `consent_url` and `finish_consent` raise. `refresh` and `revoke` use the API-11 functions |
+| `discover` | `discover`, `list_field_defs`, `list_pipelines` | Objects and fields from the describe calls. Stages from `OpportunityStage` |
+| `read` | `list_changed`, `list_by_ids`, `count_records`, `list_users`, `list_deal_contact_roles` | SOQL reads, one page for each call |
+| `deleted` | `list_deleted` | `queryAll` with `IsDeleted = true` |
+| `write` | none | Not built. A write needs MIR-Q3 and its own slice |
+| `subscribe` | none | Not built. The mirror polls |
+
+Each helper stays: `deep_link`, `credits_used` and `credits_remaining`.
+
+**Zoho must not regress.** The Zoho cutover (tasks 806 and 803) comes first. A
+slice here changes no Zoho behaviour. The existing CRM tests prove it.
+
+## 4. Salesforce (MIR-1)
+
+### 4.1 The adapter, `crm_sources/salesforce/`
+
+- **Credential.** The adapter takes a `SourceCredential` and a refresh function
+  through its constructor. The runner builds both from the API connection of the
+  org (`shared_token.fresh_credential` with `api_egress.refresher`). So one
+  token and one refresh rule serve the chat and the mirror.
+- **Host.** The host comes from the sealed credential only. Each request passes
+  the host rule of API-11 (`template.suffix_host`) before a socket opens.
+- **Egress.** Each request goes through `outbound_guard`, https on port 443 only,
+  with no redirect. This server-side read gains its own answer cap in the
+  guard. The code holds a hard ceiling (proposed 8 MiB) and a longer total time.
+  The default cap of every other caller stays 64 KiB.
+- **API version.** The version of the template, `v62.0`.
+- **Methods.** GET only. The adapter sends no POST, PATCH or DELETE, except the
+  token request and the revoke of API-11.
+
+### 4.2 Which objects
+
+Discovery reads `GET /services/data/v62.0/sobjects`. The mirror reads an object
+when all of these are true:
+
+- `queryable` and `retrieveable` are true.
+- The name does not end in `Share`, `History`, `Feed`, `ChangeEvent` or `Tag`.
+- The name is not on the closed deny list of the code. The deny list holds the
+  sign-in, session, audit, log and secret objects, such as `AuthSession`,
+  `OauthToken`, `LoginHistory`, `SetupAuditTrail`, `ApexLog` and
+  `NamedCredential`.
+
+An object that Salesforce refuses (a required filter, a missing permission, a
+malformed query) is **skipped** with a short reason code. The run goes on. The
+status lists each skipped object and its reason. A skip is never silent.
+
+Discovery reads `GET /sobjects/{name}/describe` for each object it keeps. The
+mirror selects each field except:
+
+- a `base64` field, so no file body enters the mirror,
+- a compound field (`address`, `location`), because its parts are selected,
+- a field of type `encryptedstring`.
+
+### 4.3 How a read pages
+
+- **Keyset, not offset.** The query orders by `SystemModstamp, Id`. The next page
+  asks for rows after the last pair. An object with no `SystemModstamp` uses
+  `LastModifiedDate`, then `CreatedDate`, then `Id` alone.
+- The cursor of a keyset read survives a restart. The adapter stores no query
+  locator, because a locator expires.
+- A page holds at most 2000 rows. When the answer reaches the size cap, the
+  adapter asks for a smaller page.
+- When a query URL would pass 12,000 bytes, the adapter splits the fields into
+  groups and joins the groups by `Id`.
+- The adapter builds each SOQL text from the describe names only. Each object and
+  field name must match `^[A-Za-z][A-Za-z0-9_]{0,79}$`. A literal is only a
+  timestamp or an id that passed its own shape. No text of a record, a member or
+  a model ever enters a query.
+
+### 4.4 Deletes
+
+`list_deleted` reads `queryAll` with `IsDeleted = true` and the same keyset.
+Salesforce keeps a deleted record for a limited time. So MIR-1c adds an id walk.
+It removes a row that two full walks missed, with the guards of
+`crm_platform.md` §18.7.
+
+### 4.5 The API budget
+
+- Each answer carries `Sforce-Limit-Info` (used and the daily limit). The adapter
+  reports it.
+- A mirror spends at most 20 percent of the daily limit in 24 hours, with a floor
+  of 500 calls. It stops when less than 20 percent of the limit is left. A
+  stopped run resumes later from its cursors.
+- The adapter sends one request at a time for one org.
+- The chat keeps its own budget of the connection (`api_connections.md` §2.3).
+
+### 4.6 Where the copy lives
+
+- **Records:** `crm_module_records`, `ext_source = 'salesforce'`, module
+  `SF_<ObjectName>`, through the two doors of the mirror. The prefix keeps a
+  Salesforce object apart from a Zoho module with the same name.
+- **Fields:** `crm_field_defs`, entity `module:SF_<ObjectName>`,
+  `source = 'salesforce'`.
+- **Cursors and the run lock:** `crm_sync_cursors` keys that start with
+  `salesforce:`. The run lock is one such row, taken `FOR UPDATE`, with a
+  heartbeat. A heartbeat older than 15 minutes is stale. The Salesforce runner
+  writes **no** row of `crm_sync_runs`, because the Zoho cutover reads the newest
+  row there.
+- **No new table and no migration** in MIR-1. The MIR-1b audit confirms that
+  each store holds what it must. A new column then follows R6.
+- Record values keep their Salesforce names. The `name` column takes the name
+  field of the describe answer. `owner_email` takes the email of the `OwnerId`
+  user when the `User` read has it.
+
+### 4.7 Who reads the copy
+
+- **A read of the mirror asks for the grant of the connection.** That is
+  `integrations:use:api-salesforce`, plus `integrations:manage` while the grant
+  of the row is `admin`. The copy never gives a member more than the connection
+  gives (D12).
+- **No CRM screen and no CRM tool shows a Salesforce row** until MIR-3 and MIR-4
+  open a read with that grant. A fence proves it.
+- Each text of a record is untrusted data. A reader frames it, and it never
+  becomes an instruction (`building_blocks.md` §6).
+- A log line holds an object name, a count and a code. It holds no record value,
+  no token and no secret.
+
+### 4.8 The routes and the flag
+
+All routes need `integrations:manage`. Each one answers 404 unless
+`SALESFORCE_MIRROR_ORGS` and `API_CONNECTIONS_ORGS` both hold the org. The new
+flag is empty by default.
+
+| Route | What it does |
+|---|---|
+| `POST /integrations/api/salesforce/mirror/sync` | Starts a run in the background. 409 when a run is active, or when no Salesforce connection exists |
+| `GET /integrations/api/salesforce/mirror` | The state: the run, each object with its count and its cursor state, each skipped object with its code, and the budget |
+| `DELETE /integrations/api/salesforce/mirror` | Deletes every mirrored Salesforce row, field definition and cursor of the org. 409 while a run is active |
+
+A disconnect of Salesforce stops the next run. It keeps the copy until an admin
+deletes it, or the org is purged.
+
+## 5. Shape fitting (PLANNED, MIR-2 and MIR-3)
+
+1. **Shape.** Discovery produces one neutral `Shape`. It holds the objects, the
+   fields, the relations, the pipelines, the users, the edition and the limits.
+   A field keeps its provider type and options. The Shape holds metadata only.
+2. **Plan.** The AI proposes a versioned mapping plan from the Shape. The plan
+   maps onto the Metorite CRM objects and the ONE association table (CRX-1, task
+   2734). CRX-2 (task 2735) starts the one mapping engine, and MIR-3 extends it.
+3. **Dry run.** The plan shows sample rows and counts of unmapped values.
+4. **Approve.** A person approves. An import run id gives Undo.
+5. **Drift.** A changed Shape makes a new draft plan. It never coerces in silence.
+
+Unmapped fields stay as typed extra data. External ids stay. Owners match by
+email, and no member is ever made from a source user.
+
+## 6. Out of scope
+
+- Writes to Salesforce, webhooks and Change Data Capture.
+- Files and attachments.
+- Bulk API 2.0. A later slice adds it if the keyset read is too slow.
+- HubSpot, Pipedrive, a file source and the marketplace listings.
+- A SOQL tool for the model. D-API-2 refuses it.
+
+## 7. The ladder and the slices
+
+| Slice | Task | Tier | Builds | Done when |
+|---|---|---|---|---|
+| **MIR-1a** | 4705 | HIGH | The Salesforce adapter (§4.1 to §4.5) and the egress cap. No route, no store write, no caller | SA1 to SA6 |
+| **MIR-1b** | 4706 | HIGH | The runner, the stores, the three routes and the flag (§4.6 to §4.8). Dark | SB1 to SB8 |
+| **MIR-1c** | 4707 | HIGH | The scheduled incremental run and the id walk for deletes | A change and a delete in the double reach the mirror at the next tick |
+| **MIR-4** | 4709 | HIGH | The chat reads the mirror: find an object, read and count its records, with the grant of §4.7. After MIR-12 | The demo question of §0 on dev_up, over the double |
+| **MIR-12** | 4708 | HIGH | The safety pass on mirrored data before a chat reads it: isolation, grants, framing, size caps, deny list | The pass report, and each gap fixed |
+| **MIR-2** | 4710 | STANDARD | The neutral Shape, and an admin screen: status, objects to include, Sync, Delete | The screen on dev_up |
+| **MIR-3** | 4711 | HIGH | The Salesforce mapping plan on the CRX-2 engine | A dry run and an approved plan, with Undo |
+
+**Order.** MIR-1a, MIR-1b, MIR-12, MIR-4. Then MIR-1c, MIR-2 and MIR-3.
+
+### 7.1 Done when, MIR-1a
+
+| # | Done when | Fence |
+|---|---|---|
+| SA1 | A host off the API-11 rule sends no request. A redirect, http and a port other than 443 are refused | `tests/unit/test_crm_source_salesforce.py` (new) |
+| SA2 | A describe double with a denied, a suffix-excluded, a refused and a normal object gives the right list, and each skip has a code | The same file |
+| SA3 | A keyset read of 3 pages, with equal timestamps on a page edge, returns each record once. It resumes from a stored cursor | The same file |
+| SA4 | A field or object name off the shape never reaches a query text | The same file |
+| SA5 | No error, log line or repr holds a token, a secret or a record value | The same file (sentinels) |
+| SA6 | The guard keeps 64 KiB for every other caller, and refuses a cap past the ceiling | `tests/unit/test_outbound_guard.py` (extended) |
+
+### 7.2 Done when, MIR-1b
+
+| # | Done when | Fence |
+|---|---|---|
+| SB1 | A full run over the double writes each object's records and field definitions, with counts in the status | `tests/unit/test_salesforce_mirror_r8.py` (new, R8) |
+| SB2 | A second run writes nothing new. A stopped run resumes with no gap and no repeat | The same file |
+| SB3 | Org B reads, starts and deletes nothing of org A (RLS) | The same file |
+| SB4 | A second start answers 409. A stale heartbeat is taken over | The same file |
+| SB5 | The budget stops the run before the call that passes it | The same file |
+| SB6 | With either flag off, each route answers 404. A member with no `integrations:manage` is refused | The same file |
+| SB7 | With Salesforce rows in the store, each CRM read surface and CRM tool answers as it did without them. The Zoho CRM tests stay green | The same file, and the existing CRM tests |
+| SB8 | The delete route removes only the Salesforce rows of the org | The same file |
+
+**Verify MIR-1.**
+
+```text
+export METORITE_SCRATCH_SLOT=6 && bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 1800 uv run pytest -p no:xdist -rs tests/unit/test_crm_source_salesforce.py tests/unit/test_salesforce_mirror_r8.py tests/unit/test_outbound_guard.py tests/unit/test_crm_sources_no_global_creds.py tests/unit/test_crm_upsert_from_source_fence.py tests/unit/test_crm_mirror_readonly.py
+```
+
+The R8 files must show no skip.
+
+## 8. Owner acts and open points
+
+- **The flip** of `SALESFORCE_MIRROR_ORGS` is an owner act (`work_plan.md` §6).
+- **MIR-Q6, who reads the copy.** §4.7 gives the grant of the connection. A wider
+  read (a sharing setting for the CRM team) is an owner decision after the demo.
+- **The Salesforce edition.** The API needs Enterprise, Unlimited, Performance or
+  Developer Edition, or Professional with the API add-on (research, claimed).
