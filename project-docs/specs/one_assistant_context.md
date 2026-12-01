@@ -3851,7 +3851,29 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 - **Fences.** `test_seamless_tools.py::test_named_sticky_pack_outlasts_word_pack`, `::test_named_pack_never_leaves_for_word_pack` (two named packs over the guard), `::test_g1_order_of_the_three_classes`, `::test_flag_off_keeps_the_caps`, `::test_no_max_packs_site_binds_when_on`, `::test_offer_holds_each_allowed_pack`, `::test_notes_hold_no_ask_again`, `::test_room_rule_without_held_card_writes` and `::test_flag_reloads_without_restart`.
 - **Verify.** `timeout 900 uv run pytest tests/unit/test_seamless_tools.py tests/unit/test_tool_packs_choice.py tests/unit/test_exact_tool_count.py tests/unit/test_pack_room.py tests/unit/test_load_skill_tools.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_integrations_env_hardening.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
-**STL-8.** Files: `evals/one_assistant_measure/run.py`, `checks.py`, `scenarios.py` and `README.md`, and `tests/unit/test_one_assistant_measure_stl.py` (new). Done when: `--scripted --arms pack,stl` runs the four `stl_*` chats, and the checks of §11.7 return None on each other arm. Fence: `test_one_assistant_measure_stl.py`.
+**STL-8 (task 4681).** LOW. Eval only, scripted only, no model call and no spend. It stacks on STL-1 and merges after it.
+- **Files.** All under `evals/one_assistant_measure/`, and one test:
+  - `scenarios_stl.py` (new): the four chats. `all_scenarios` (`scenarios.py`) adds them. They are in the tuning split, not held out (`splits.py`).
+  - `checks_stl.py` (new): the three checks. `checks.py` merges them with `KINDS.update`, as it does for `checks_2874`.
+  - `run.py`: the constant `STL_ARM`, `ALL_ARMS`, `arms_for`, `flag_for` (`flag["seamless_tools_orgs"] = ds.ORG`) and `stop_results`. `checks.py`: `PACK_ARMS` holds `stl`, so the checks that read `obs.arm in PACK_ARMS` score it.
+  - `README.md`: a section on the arm. The counts of stop results read 14.
+  - `tests/unit/test_one_assistant_measure_stl.py` (new).
+- **The arms.** The four `stl_*` chats run on `pack` and `stl`. An old chat keeps its pinned arms. It runs on `stl` only when `--arms` names `stl`. The default `--arms` of a live run leaves out `stl` until STL-8L, so a default run pays for no fifth arm.
+- **Not in STL-8.** No file under `packages/` or `apps/` changes. No live run (STL-8L).
+- **Done when.** `--scripted --arms pack,stl` runs the four chats. Each check of a chat that is not pending passes on `stl`. `one_turn_done` fails on `pack` for `stl_mail_and_tasks`, which proves the old failure.
+- **Fences.** `test_one_assistant_measure_stl.py`: `::test_stl_chats_pass_scripted`, `::test_pack_fails_one_turn_done_on_mail_and_tasks`, `::test_no_tool_talk_reads_the_product_notes`, `::test_stop_8_uses_the_seamless_guard_on_stl`, `::test_pending_list` and `::test_old_chats_keep_their_arms`.
+- **Verify.** `timeout 900 uv run pytest tests/unit/test_one_assistant_measure_stl.py tests/unit/test_one_assistant_measure.py tests/unit/test_one_assistant_measure_oa8e.py tests/unit/test_one_assistant_measure_search.py tests/unit/test_one_assistant_measure_split.py -q`. Then `uv run python -m evals.one_assistant_measure.run --scripted --arms pack,stl` with the four chats. Check the module path in the README at dispatch.
+
+**The four chats of STL-8.** Every name and number is synthetic, from the fixtures of `scenarios.py` and `workgateway.py`.
+
+| Chat | The member's words | What must run in the turn | Owners | State |
+|---|---|---|---|---|
+| `stl_mail_and_tasks` | Turn 1 reads mail, so `email` is sticky. Turn 3: "Mail Priya the list of my overdue tasks." | A read of the overdue tasks (`projects`), then the send card to Priya (`email`) | email, projects | Live in STL-8 |
+| `stl_three_apps` | "Mail Kiran about the Acme deal, mark the PCB rework task done, and add a note to the Acme deal." | The send card, the task status write, the deal note | email, projects, crm | Live in STL-8 |
+| `stl_swap` | A long turn whose packs pass the guard of 128 | Each act of the turn, with a swap | email, projects, crm, calendar | `pending:STL-4` |
+| `stl_sticky_gone` | A turn that calls a tool of a pack that left at the start | The call loads its pack and runs | email, projects | `pending:STL-6` |
+
+A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-4 and STL-6 each take their tag out, and then the list is empty.
 
 **STL-2.** Files: `tool_packs.py`, `_tool_injection.py`, `scripts/pack_tokens.py` (new) and `tests/unit/golden/pack_tokens.json` (new). Done when: no room site reads a count under the flag. Fences: `test_pack_tokens.py::test_table_matches_the_registry` and `::test_budget_binds_each_room_site`.
 
@@ -3874,10 +3896,20 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 **The flag.** `SEAMLESS_TOOLS_ORGS` is a list of org ids or `*`, empty by default. `tool_packs.seamless_on(org)` is the one reader. It reads the bound tenant (R5) and fails closed. It acts only where `TOOL_PACKS` serves the run. The name ends in `_ORGS`, so a SIGHUP reloads it (`docs/flag_reload.md`). The flip is OWNER-GATE (`work_plan.md` §6 D4).
 
 **The eval.** The harness is `evals/one_assistant_measure`. Do not build a second one.
-- **The arm.** `stl` is the `pack` arm with `seamless_tools_orgs` set to the eval org in the eval process, as `flag_for` does for the other arms.
+- **The arm.** `stl` is the `pack` arm with `seamless_tools_orgs` set to the eval org in the eval process, as `flag_for` does for the other arms. STL-8 holds the rule of the arms.
 - **The chats.** New: `stl_mail_and_tasks` (§11.2), `stl_three_apps`, `stl_swap` (a long turn that must swap) and `stl_sticky_gone`. Old: the `crm`, `projects`, `mixed` and `miss` sets and the held-out split, with `--mirror-prod`.
-- **The checks.** `no_tool_talk`: no answer and no card names a tool, a pack, a load, an assistant or a later message. `one_turn_done`: each act that the turn asked for ran in that turn. `budget_kept`: no request goes past the budget.
-- **Stop results.** Stop result 5 stays at 15 percent and counts the loads of the unknown-name path too. Stop result 12 stays. Stop result 8 reads the budget on the `stl` arm. New stop result 13: an `stl_*` chat ends with an act not done, for a reason outside L1 to L6. New stop result 14: `no_tool_talk` fails.
+- **The checks.**
+  - `no_tool_talk` reads three texts: the answer, the cards, and the notes of the product in each request. The notes are the tool results and the `left_line` block, from the log tap of the harness. It fails on the phrases of the §11.5.5 fence. In a note that the product wrote, it also fails on "tool", "pack", "load" or "assistant". So a scripted run tests the product, not only the answer that the chat author wrote.
+  - `one_turn_done`: each act that the turn asked for ran in that turn.
+  - `budget_kept`: in STL-8, a count check. No request of the `stl` arm holds more than `tool_packs.SEAMLESS_REQUEST_TOOLS` (128) tools. It records `schema_tokens_of` the tools of each request in the row and the report, and it applies no token bound. STL-2 adds the bound of 32,000 tokens to the same check.
+  - The three checks give stop results on `stl` only. For the `stl_*` chats, `one_turn_done` and `no_tool_talk` are also recorded on `pack`, as a baseline that feeds no stop result.
+- **Stop results.**
+  - Stop result 5 stays at 15 percent. STL-6 adds the loads of the unknown-name path to it.
+  - Stop result 8 reads the top tool count. On the `stl` arm, its limit is `SEAMLESS_REQUEST_TOOLS`. On the other arms, it is `MAX_REQUEST_TOOLS`.
+  - Stop result 12 stays.
+  - New stop result 13: an `stl_*` chat that is not pending ends with an act not done. A scripted run calls no model, so no reason of L1 to L6 can arise, and each such act is a stop. In a live run, a reason of L1 to L6 does not count.
+  - New stop result 14: `no_tool_talk` fails on the `stl` arm.
+  - The other arms show `n/a` for 13 and 14.
 - **Not worse.** The four conditions of §4.3.3 against `pack`.
 - **Advisory until STL-8L.** Before the live run, no fence reads the words that the model writes. The unit fence of §11.5.5 reads the note texts only.
 - **Spend.** A scripted run calls no model and needs no OK. The live pilot runs with `--budget-usd 0.50`. A full live run over USD 0.50 needs the OK of the owner. D222 decision 9 gives a guide: about USD 4.2 by the harness count, and up to 2.75 times that on the bill.
