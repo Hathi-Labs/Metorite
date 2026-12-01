@@ -3417,6 +3417,8 @@ _KIND_WORDS = {
     "store_refused": "The store refused this change.",
     # C8a: the grants of an object (`access`).
     "access_refused": "The store refused the access of this table.",
+    # OPM-1a: an append-only table turned back.
+    "option_changed": "The manifest turns off append_only on a table.",
 }
 _FIX_LINES = {
     "object_removed": ("Put it back: a published object cannot go yet. Or create a new "
@@ -3429,6 +3431,7 @@ _FIX_LINES = {
     "store_refused": ("A limit stopped it. Remove an object or a field, or ask an admin to "
                       "remove a package."),
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
+    "option_changed": "Keep append_only true. An append-only table stays append-only.",
 }
 _OTHER_WORDS = "The manifest does not fit the stored tables."
 _OTHER_FIX = "Change the manifest so that it fits the stored tables."
@@ -7901,10 +7904,15 @@ def _wfa_new_retired_steps(graph: Any, stored: Any, issues: list[Any]) -> int:
 
     The editor Copilot refuses such a step (``copilot.retired_agent_issues``),
     and the chat must refuse it too, because ``PUT /workflows/{id}`` accepts
-    it. A step that *stored* holds with the same id and the same agent stays,
-    so a change of an old workflow still works. The check uses the draft that
-    the tool read, and the second read proves that the draft did not change.
-    A ``retired_agent`` issue of the helper counts too.
+    an agent of the org. A step that *stored* holds with the same id and the
+    same agent stays, so a change of a workflow with an agent of the org still
+    works. The check uses the draft that the tool read, and the second read
+    proves that the draft did not change.
+
+    A ``retired_agent`` issue of the helper counts too. That is how a STORED
+    step of a retired assistant is refused before the card (WFC-5): the
+    helper names it, and the PUT would refuse it. This package holds no list
+    of the retired names.
     """
     kept = _wfa_agent_refs(stored)
     found = {ref for ref in _wfa_agent_refs(graph)

@@ -224,7 +224,12 @@ def open_world(server: Server) -> Iterator[World]:
     async def _get_by_id(db: Any, org: str, connection_id: str) -> Any:
         return row if (org, connection_id) == (ORG, CONNECTION_ID) else None
 
-    async def _read_approved(db: Any, connection_id: Any) -> None:
+    async def _read_shape(db: Any, connection_id: Any, shape_hash: Any) -> None:
+        # SEM-13e-1: one run of one world has no saved row of its shape.
+        return None
+
+    async def _read_model_row(db: Any, connection_id: Any, version: Any = None) -> None:
+        # SEM-13e-2: one run of one world has no saved row, so no item to reuse.
         return None
 
     async def _save_draft(db: Any, connection_id: Any, body: Any, shape_hash: Any,
@@ -258,7 +263,8 @@ def open_world(server: Server) -> Iterator[World]:
         (mcp_registry, "servers_for_org", _servers),
         (gateway.db, "tenant_session", _session),
         (store, "get_by_id", _get_by_id),
-        (semantic_model, "read_approved", _read_approved),
+        (semantic_model, "read_shape", _read_shape),
+        (semantic_model, "read_model_row", _read_model_row),
         (semantic_model, "save_draft", _save_draft),
     )
     patches = [mock.patch.object(target, name, value) for target, name, value in seams]

@@ -134,6 +134,23 @@ const CHIP_KINDS: ReadonlySet<FieldKind> = new Set(["task", "tag", "status", "ca
  * "Priya ( priya@x.io )"). Several chips sit in a wrapping row with a gap.
  */
 function Side({ items, kind, muted = false }: { items: ValueItem[]; kind: FieldKind; muted?: boolean }) {
+  // AP-9c (P1-2): a list of phrases (the choices of an ask) has no chip to
+  // part its items, and a phrase can hold a comma. So each phrase takes its
+  // own line, and no comma joins them.
+  if (kind === "words" && items.length > 1) {
+    return (
+      <span
+        className={`flex min-w-0 max-w-full flex-col items-start gap-0.5 ${muted ? "text-muted-foreground opacity-80" : ""}`}
+        data-card-lines=""
+      >
+        {items.map((item, i) => (
+          <span key={i} className="block min-w-0 max-w-full break-words">
+            <ValueElement item={item} kind={kind} />
+          </span>
+        ))}
+      </span>
+    );
+  }
   return (
     <span
       className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 ${muted ? "text-muted-foreground opacity-80" : ""}`}

@@ -35,6 +35,16 @@ the step, and the run keeps the items of the requests that came back.
 **Sessions (R5).** The step opens no tenant session. It binds the tenant
 for ``mode_for`` only. *org* comes from the caller's job.
 
+**The mode read (SEM-13e-1, §10.10).** :func:`mode_of` gives the mode of
+the step for one org, with the tenant of that org bound. ``profiler`` reads
+it before an admin's "Read it again" of a shape with a saved row, so the
+profiler names no ``decide_features``.
+
+**The skip (SEM-13e-2, §10.10).** The keyword ``skip`` of :func:`decide`
+names the entities that ask nothing, because the profiler copies their
+``ai`` items or keeps them as they are. The step drops them before it
+counts a cap, so entity 13 and later can ask.
+
 Fences: ``tests/unit/test_connection_profiler.py``,
 ``tests/unit/test_decide_seam.py`` and one case of
 ``tests/unit/test_connection_semantic_model_r8.py`` (R8).
@@ -42,7 +52,7 @@ Fences: ``tests/unit/test_connection_profiler.py``,
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -63,6 +73,7 @@ __all__ = [
     "NAMESPACE",
     "Decided",
     "decide",
+    "mode_of",
     "part_question",
     "payer_of",
     "purpose_question",
@@ -309,18 +320,37 @@ async def _ask(member: str, requests: list[tuple[dict[str, Any], dict[str, Any]]
         )
 
 
-async def decide(org: str, connected_by: Any, body: Mapping[str, Any], *,
-                 now: datetime | None = None) -> Decided:
-    """Step 3 of §4.2 for the draft *body* of a connection of *org*.
+def mode_of(org: str) -> str:
+    """The mode of :data:`FEATURE` for *org*: ``off``, ``shadow`` or ``on``.
 
-    Returns the ``ai`` section to write (empty unless the mode is ``on``),
-    the counts, and the reason that the step ended. Never raises. *org*
-    comes from the caller's job, never from request input (R5)."""
+    It binds the tenant of *org* for ``mode_for`` only, as :func:`decide`
+    does, and opens no session. ``mode_for`` reads the settings, so a reload
+    applies a change with no restart. *org* comes from the caller's job,
+    never from request input (R5)."""
     from acb_common.db import bind_tenant, release_tenant
 
     token = bind_tenant(org)
     try:
-        out = await _decide(org, connected_by, body, mp._utc_date(now))
+        return df.mode_for(FEATURE)
+    finally:
+        release_tenant(token)
+
+
+async def decide(org: str, connected_by: Any, body: Mapping[str, Any], *,
+                 now: datetime | None = None, skip: Collection[str] = ()) -> Decided:
+    """Step 3 of §4.2 for the draft *body* of a connection of *org*.
+
+    Returns the ``ai`` section to write (empty unless the mode is ``on``),
+    the counts, and the reason that the step ended. Never raises. *org*
+    comes from the caller's job, never from request input (R5).
+
+    *skip* names the entities that ask nothing (SEM-13e-2). The step drops
+    them before the first request, so they take no part of a cap."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant(org)
+    try:
+        out = await _decide(org, connected_by, body, mp._utc_date(now), frozenset(skip))
     except Exception as exc:  # the draft of code still saves, with no ai item
         _log.warning("connections.profiler.decide_failed", error_type=type(exc).__name__)
         out = Decided(FAILED)
@@ -373,7 +403,7 @@ async def _one(org: str, member: str, utc_date: str, out: Decided,
 
 
 async def _decide(org: str, connected_by: Any, body: Mapping[str, Any],
-                  utc_date: str) -> Decided:
+                  utc_date: str, skip: frozenset[str] = frozenset()) -> Decided:
     from gateway.crm_sync import note_labels
 
     mode = df.mode_for(FEATURE)
@@ -391,7 +421,8 @@ async def _decide(org: str, connected_by: Any, body: Mapping[str, Any],
     entities: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
     try:
-        for entity, shape in _entities(body):
+        # A skipped entity is out before the caps count (SEM-13e-2).
+        for entity, shape in [e for e in _entities(body) if e[0] not in skip]:
             decision, refs, closed = await _one(org, member, utc_date, out, entity, shape)
             if mode == "on":
                 more_entities, more_fields = _items(entity, refs, decision, closed)

@@ -227,6 +227,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "my_led_projects": ("which projects do I lead?",),
     "nudge_task": ("nudge the assignee of the quote task",),
     "revert_activity": ("undo that change",),
+    # WS-SF SF-7a: the GitHub repository of a project.
+    "set_project_github_repo": ("link the github repo acme/widgets to this project",),
     "unarchive_project": ("unarchive the project Website Relaunch",),
     "unarchive_task": ("restore the archived task",),
     "watch": ("watch this task",),
@@ -388,6 +390,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "disconnect_integration": ("disconnect the zoho integration", "remove the plugin weather",
                                "disconnect github"),
     "set_mcp_server": ("turn on always confirm for the MCP server tools-a",),
+    # WS-SF SF-7a: the issues of a GitHub repository.
+    "set_github_repo_issues": ("turn on the github issues of acme/widgets",),
     # -- people: four reads of the People app and of Reach (P-5b-1, task 3114) --
     "people_directory": ("search the people directory for Priya",
                          "who works here in sales?"),

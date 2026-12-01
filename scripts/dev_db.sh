@@ -16,7 +16,7 @@
 # Slots (task 4105): several R8 runs at once, each on its own database pair.
 #     eval "$(METORITE_SCRATCH_SLOT=2 bash scripts/dev_db.sh --export)"
 #     METORITE_SCRATCH_SLOT=2 bash scripts/dev_db.sh --down
-# Slot n (1 to 9) names the containers `metorite-scratch-*-s<n>`, and uses the
+# Slot n (1 to 19) names the containers `metorite-scratch-*-s<n>`, and uses the
 # ports 5433+10n and 5434+10n. With no slot, nothing changes. One run at a time
 # for each slot: the caller holds a lock, this script does not.
 #
@@ -41,9 +41,9 @@ SUFFIX=""
 OFFSET=0
 if [ -n "$SLOT" ]; then
     case "$SLOT" in
-        [1-9]) ;;
+        [1-9]|1[0-9]) ;;
         *)
-            say "ERROR: METORITE_SCRATCH_SLOT must be one digit from 1 to 9, not '$SLOT'."
+            say "ERROR: METORITE_SCRATCH_SLOT must be a number from 1 to 19, with no leading zero, not '$SLOT'."
             exit 2
             ;;
     esac
@@ -127,7 +127,7 @@ box_set_cap() {
     esac
     local max="${DEV_DB_MAX_SETS:-3}" sets
     sets="$(docker ps --format '{{.Names}}' 2>/dev/null \
-        | sed -n 's/^metorite-scratch-\(console\|tenant\)\(-s[1-9]\)\{0,1\}$/set\2/p' \
+        | sed -n 's/^metorite-scratch-\(console\|tenant\)\(-s[1-9]\|-s1[0-9]\)\{0,1\}$/set\2/p' \
         | sort -u | grep -vx -- "set$SUFFIX" || true)"
     if [ -n "$sets" ] && [ "$(printf '%s\n' "$sets" | wc -l)" -ge "$max" ]; then
         say "ERROR: $max scratch sets run on this box already, and the box keeps RAM for tests (BOX-RES)."
