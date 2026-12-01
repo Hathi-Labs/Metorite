@@ -1161,7 +1161,12 @@ def _limit_pass(mod, home, pairs, now=NOW):
 
 def test_limit_1a_credits_is_its_own_cause_and_comes_before_usage(keeper):
     mod, _ = keeper
-    for rec in (CREDITS, API_BALANCE, SPEND_CAP):
+    # Two more texts that Claude Code 2.1.333 holds.
+    short = _api_error("API Error: credit balance too low", "unknown", apiErrorStatus=400)
+    other = _api_error(
+        "Claude Code tried another model instead, but it doesn't have enough credit", "unknown"
+    )
+    for rec in (CREDITS, API_BALANCE, SPEND_CAP, short, other):
         assert mod._api_cause(rec) == mod.Stop("credits")
     as_429 = _api_error("Credit balance is too low", "rate_limit", apiErrorStatus=429)
     assert mod._api_cause(as_429) == mod.Stop("credits")

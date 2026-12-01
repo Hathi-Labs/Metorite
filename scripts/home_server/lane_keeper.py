@@ -170,10 +170,15 @@ NETWORK_RE = re.compile(
     r"|connection (?:error|lost|failed|refused)|request timed out|overloaded",
     re.I,
 )
-# The two API texts of an account with no API capacity (the same phrases as
-# BILLING_PHRASES of the customer console router). The second one also matches
-# USAGE_RE, so this check runs first.
-CREDITS_RE = re.compile(r"credit balance is too low|reached your specified api usage limits", re.I)
+# The texts of an account with no API capacity. Two come from BILLING_PHRASES
+# of the customer console router. Claude Code 2.1.333 also knows "credit
+# balance too low" and says "doesn't have enough credit". "reached your
+# specified api usage limits" also matches USAGE_RE, so this check runs first.
+CREDITS_RE = re.compile(
+    r"credit balance (?:is )?too low|reached your specified api usage limits"
+    r"|doesn't have enough credit",
+    re.I,
+)
 USAGE_RE = re.compile(r"hit your (?:[\w-]+ )?limit|usage limit|rate limit|limit reached", re.I)
 SIGNOUT_RE = re.compile(
     r"please run /login|oauth token|invalid api key|not logged in|authentication[_ ](?:error|failed)",
