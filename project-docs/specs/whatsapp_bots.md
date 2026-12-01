@@ -1015,7 +1015,7 @@ The rules of an act:
 - **A lost thread reads as NULL.** The act reads the state as the consumer reads it. A `pending` or `open` thread whose task is not live gives 409 `wrong_state` with the state NULL. The next message of the contact opens a new hand-over.
 - **A merged task.** The act writes `handover_task_id` to the target of the hop, as a comment of the consumer does. The line goes on the target.
 - **The lock order.** The act takes the chat row first, as the consumer does. It never takes the capture lock `wa_cap` or the outbound lock `wa_out`, and it never reads or writes `wa_event`. It never sends.
-- **No wait for the task row.** A task delete holds the task row, and then it waits for the chat row (`ON DELETE SET NULL`). So the act reads the task `FOR KEY SHARE NOWAIT`. A task that another transaction holds `FOR UPDATE` gives 409 `busy`, and the act writes nothing. A deadlock or a lock that is not free also gives 409 `busy`.
+- **No wait on the task read.** A task delete holds the task row, and then it waits for the chat row (`ON DELETE SET NULL`). So the act reads the task `FOR KEY SHARE NOWAIT`. The timeline line then updates the task row with a normal wait (`record_activity` touches the task), while the act holds the chat row. Postgres ends a deadlock, and the act answers 409 `busy`. A task that another transaction holds `FOR UPDATE` gives 409 `busy`, and the act writes nothing. A deadlock or a lock that is not free also gives 409 `busy`.
 - **The timeline line.** `core.record_activity` writes it, with the type `system` and the member as `created_by`. Its body is a fixed sentence of the act, and its meta is `{whatsapp: {chat_id, act}}`. It parses no mention and notifies nobody.
 - **The audit event.** `acb_audit.record`, with the org of the session as `organization_id` and the actor `user:<email>`. The target is `wa_chat:<chat_id>`. The payload holds the task id, the new state and the two versions. It is best effort, as `record_admin_change`.
 - **A second click** with the same version gets 409 `stale_version`. It writes no second line and no second event.
@@ -1030,6 +1030,12 @@ The rules of an act:
 
 - The open read and the stale read of `wa_event` (`kind = 'message'` with `state = 'received'`, and `state = 'running'` with `error_code = 'reply_due'`) have no partial index. A big ledger makes each pass slow.
 - A rare deadlock can occur between the chat lock of the consumer and a delete of the hand-over task. The delete sets `handover_task_id` to NULL on the chat row, and the consumer holds that row and reads the task `FOR KEY SHARE`. Postgres ends one side, and the poison-row rule tries the row again.
+
+**Known gaps of the acts.** The review of part 2 found three points. None blocks the build. Each must close, or the owner must accept it, before the flag goes on in production.
+
+- The act reads the task with NOWAIT before it checks that the member can open the task. A member who cannot open the task gets 409 `busy`, and not 404, while another session holds that task `FOR UPDATE`. So that member can learn that the chat has a hand-over task. The member must know the chat id of the own org. A follow-up task moves the visibility check before the lock.
+- An act can race the send of the consumer. The consumer commits its claim and sends after the commit (up to 160 seconds). A take or a resolve in that time still lets the one reply go out. This is accepted: each hand-over still gets one reply.
+- The `organization_id` predicate of the chat read and the `state_version` guard in the update are second guards behind RLS and the row lock. No test isolates them.
 
 **Not in WB-5.** The router and O7, a second queue, the console UI and the assignment, and the away text. Also the pause on a staff echo, the media fetch, consent, stop words and a new flag.
 
