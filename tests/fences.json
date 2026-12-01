@@ -472,6 +472,7 @@
       "tests/unit/test_projects_status_read_assignee_r8.py",
       "tests/unit/test_projects_status_set_read_r8.py",
       "tests/unit/test_projects_status_slot_r8.py",
+      "tests/unit/test_provider_key_r8.py",
       "tests/unit/test_provider_keys.py",
       "tests/unit/test_resume_continuation_r8.py",
       "tests/unit/test_resume_native_stale_r8.py",
