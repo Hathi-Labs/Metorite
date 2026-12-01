@@ -181,6 +181,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # moves what the chat can do and spends model tokens, so only the owner
     # writes it (work_plan.md §6 D4). The `TOOL_` prefix covers it too.
     "TOOL_SEARCH_ORGS",
+    # STL-1 (D244): the orgs whose chat loads packs with no count of packs and
+    # a guard of 128 tools. It moves what the chat can do and spends model
+    # tokens, so only the owner writes it (work_plan.md §6 D4).
+    "SEAMLESS_TOOLS_ORGS",
     # Task 3559: the folder where the touch-target e2e spec writes its report
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
