@@ -10,7 +10,7 @@ Gate: AGENT-SAFE. After G8 (the draft file store), G17 (revisions) and J7 (the c
 
 The session (`_build_session`) runs on `coding_harness_agent` in the `tools` container. It works in `pkg/`, with the five files of `PACKAGE_FILES`. It keeps the same package check and the same smoke command. It also gets read-only catalog tools (`studio_describe`, `studio_list_actions`).
 
-After a good smoke run, the engine writes the checked copy under `modules/<name>/`. That copy becomes a new draft revision of the package (G8, G17). The org and the member come from `read_tool_binding` (R5). gcp-sbx owns the sandbox path, so the slice sends a NOTE first.
+After a good smoke run, the engine writes the checked copy under `modules/<name>/`. That copy becomes a new draft revision of the package (G8, G17). The org and the member come from `read_tool_binding` (R5). The gate is `sandbox_broker.tools_enabled(org)` (SBX-6a, task 4799). The slice never calls `maf_coding_scope_allows` for the `tools` target itself. gcp-sbx owns the sandbox path, so the slice sends a NOTE first.
 
 ## Done when
 
