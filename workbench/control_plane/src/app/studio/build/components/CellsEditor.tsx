@@ -131,7 +131,9 @@ export default function CellsEditor({ page, views, manifest, act, locked, onRemo
   const toggleRow = <div className="flex justify-start">{toggle}</div>;
   if (!open) return toggleRow;
   if (page.broken) {
-    return <div className="flex flex-col gap-2">{toggleRow}<p className={noteClass}>{BROKEN_NOTE}</p></div>;
+    return (
+      <div className="flex flex-col gap-2">{toggleRow}<p className={noteClass}>{page.brokenWhy ?? BROKEN_NOTE}</p></div>
+    );
   }
 
   // The preset picker (STU-LY-8b): a page is a free grid, or one of the presets of the closed list.

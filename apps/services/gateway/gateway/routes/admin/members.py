@@ -711,13 +711,17 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
         "email_signature_settings", "email_sync_log", "email_thread_assignments",
         "email_thread_status", "email_voice_profiles",
     ),
-    # The whole WhatsApp mirror — 14 direct, 16 with transitives
+    # The whole WhatsApp mirror — 15 direct, 17 with transitives
     # (`wa_media` and `wa_message_embeddings` hang off `wa_messages`).
+    # WS-WB WB-1a adds `wa_event`, the event ledger. Only an org number
+    # writes it, and an org number has no `user_id`, so a member purge
+    # never reaches one.
     "wa_accounts": (
         "wa_ai_drafts", "wa_categories", "wa_chat_avatars", "wa_chat_labels",
         "wa_chat_status", "wa_chats", "wa_commitments", "wa_contacts",
-        "wa_group_summaries", "wa_labels", "wa_media", "wa_message_embeddings",
-        "wa_messages", "wa_saved_replies", "wa_sync_log", "wa_templates",
+        "wa_event", "wa_group_summaries", "wa_labels", "wa_media",
+        "wa_message_embeddings", "wa_messages", "wa_saved_replies",
+        "wa_sync_log", "wa_templates",
     ),
     # Nothing, since migration 217 (WS-39 S8 PR 2, 2026-09-23). The account
     # used to cascade the SYNCED half of the retired task store. That store

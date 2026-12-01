@@ -1563,7 +1563,7 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
     cfg = json.loads((REPO / ORG_ADMIN_DIR / "config.json").read_text(encoding="utf-8"))
     # P-5b-1 (task 3114): the same owner holds the people pack too. P-1c (task
     # 3923): and the one act of the dark calendar-connections pack. Task 3963:
-    # and the six reads of the notes pack.
+    # and the reads of the notes pack (task 4271 adds eight).
     # PAR-11 part a (task 4012): and the three tools of the dark chat-threads pack.
     # PAR-11c (task 4014): and the four tools of the chat-files pack.
     # PAR-11 part b (task 4013): and its eight tools of who is in a chat.
@@ -1642,11 +1642,14 @@ PEOPLE_SEND = "reach_send_brief"
 #: Each tool of the people pack, in the order of the family.
 PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
-#: The six reads of the notes pack (task 3963) and the four writes (task 4117),
-#: in the order of the family.
+#: The six reads of the notes pack (task 3963), the eight reads of task 4271 and
+#: the four writes (task 4117), in the order of the family.
 NOTES_READS = (
     "notes_meetings", "notes_meeting", "notes_settings",
-    "notes_templates", "notes_glossary", "notes_copilot_instructions")
+    "notes_templates", "notes_glossary", "notes_copilot_instructions",
+    "notes_meeting_note", "notes_meeting_actions", "notes_meeting_agenda",
+    "notes_agenda_progress", "notes_bot_diagnostics", "notes_live_session",
+    "notes_live_sessions", "notes_bot_status")
 NOTES_WRITES = (
     "notes_update_settings", "notes_set_copilot_instructions",
     "notes_add_glossary_term", "notes_delete_glossary_term")
@@ -1791,7 +1794,7 @@ def test_no_notes_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("notes", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(NOTES_TOOLS) == 10
+    assert len(tools) == len(NOTES_TOOLS) == 18
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

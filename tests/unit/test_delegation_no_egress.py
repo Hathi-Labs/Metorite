@@ -239,6 +239,11 @@ def mark_store(monkeypatch) -> _MarkRedis:
 
 
 @pytest.fixture(autouse=True)
+def _no_org_name_read(no_org_display_name, no_granted_live_apps) -> None:
+    """Every executor run here skips the org-name and app-grant DB reads (task 4640)."""
+
+
+@pytest.fixture(autouse=True)
 def _no_process(monkeypatch) -> list[str]:
     """Every process start raises, and the self-mutation container never
     starts, so a mutation of the control can never reach a real process."""

@@ -1,9 +1,10 @@
-"""Projects · a person accepts agent work before it is done (WS-MCP SW-18a,
-Metorite task 349).
+"""Projects · a person accepts agent work before it is done (WS-MCP SW-18a
+and SW-18b, Metorite task 349).
 
-Spec: ``project-docs/specs/agent_coordination.md`` SW-18a.
+Spec: ``project-docs/specs/agent_coordination.md`` SW-18a and SW-18b.
 
-    POST /projects/tasks/{id}/agent-review   → a person approves the work
+    POST /projects/tasks/{id}/agent-review   → a person approves the work,
+                                               or asks for changes (SW-18b)
 
 **The setting** is two keys of the policy store of SW-94 (owner, 2026-11-26):
 ``review_required`` (default false) and ``review_reviewer`` (a member's email,
@@ -51,6 +52,17 @@ it moves the task to the first ``done`` lane of its set and closes the open
 agent run of the task (``agent_runs.close_reviewed_run``), in the same
 transaction. The 403 guards this route only: a person who can write the task
 can also end the wait by a status move (the next paragraph).
+
+**The request for changes (SW-18b).** The same route with the decision
+``request_changes`` and a ``comment``. The same people decide. It clears the
+wait, moves the task to the work lane of its set (:func:`work_lane`, never a
+review lane), and wakes the agent: the comment becomes a member ``prompt`` on
+the run of G1 (``agent_runs.lock_review_run``), so the run reads
+``needs_agent`` ``answered``. ``agent_runs.review_wake_skip`` holds the G2
+table: a state where the prompt would answer an open question, or where the
+status machine takes no prompt, refuses with 409, and nothing changes. A
+state with no run to wake moves the task and keeps the comment as a task
+comment. It adds no table and no column.
 
 **A wait ends on any other move.** A status move through
 ``core.apply_status_transition`` that is not the redirect clears the wait: the
@@ -105,7 +117,8 @@ from gateway.routes.projects.core import (
     transient_as_409,
     wire,
 )
-from pydantic import BaseModel, ConfigDict
+from gateway.routes.projects.filters import agent_runs_enabled, task_closed_sql
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import text
 
 #: The outcome of an agent's done while the setting is on: the move landed in
@@ -137,6 +150,64 @@ REVIEWER_KEY = "review_reviewer"
 #: The body of the system line of a request, and of an approve.
 REQUESTED_BODY = "The agent's work waits for review."
 APPROVED_BODY = "A person approved the agent's work."
+
+# ── SW-18b: the request for changes ─────────────────────────────────────────
+
+#: The two decisions of the route.
+DECISION_APPROVE = "approve"
+DECISION_REQUEST_CHANGES = "request_changes"
+#: The longest comment of a request for changes, after the clean.
+MAX_CHANGES_COMMENT = 4_000
+#: The first line of the prompt to the agent. The comment follows after one
+#: blank line. The agent reads the whole body as ``untrusted_text``.
+CHANGES_PROMPT = (
+    "A reviewer asked for changes before this task is done. Make them, then set "
+    "the task to done again. The reviewer wrote:"
+)
+#: The body of the system line of a request for changes.
+CHANGES_BODY = "A reviewer asked for changes to the agent's work."
+#: The ``wake_skipped`` codes that the route sets itself. The run codes of G2
+#: are in ``agent_runs`` (``REVIEW_*``), beside the read of the run.
+WAKE_RUNS_OFF = "runs_off"
+WAKE_NO_RUN = "no_run"
+#: The 409 codes of a request for changes on the task.
+TASK_CLOSED = "task_closed"
+NO_WORK_LANE = "no_work_lane"
+#: The next step of the reviewer for each 409 of a request for changes. The
+#: keys are the codes. A text holds no input.
+CHANGES_REFUSALS: dict[str, str] = {
+    TASK_CLOSED: (
+        "This task is done, cancelled or archived, so it cannot go back to work. "
+        "Restore an archived task first, then ask again. Else approve the work, or "
+        "move the task by hand and write a comment for the agent."
+    ),
+    NO_WORK_LANE: (
+        "The statuses of this task have no in progress status that is not a review "
+        "status. Ask a lead to add one, then ask again."
+    ),
+    "run_queued": (
+        "The agent has not picked up its run yet. Wait until the run changes status, "
+        "then ask again."
+    ),
+    "run_stopping": (
+        "The agent run is stopping. Wait until the run changes status, then ask again."
+    ),
+    "question_open": (
+        "The agent waits for an answer to its question. Answer the question on the "
+        "agent run first, then ask again."
+    ),
+    "archive_pending": (
+        "The agent asked to archive this task. Ask the member of the run to decline "
+        "the request, or wait until it expires. Then ask again."
+    ),
+}
+
+
+def _changes_refused(code: str) -> HTTPException:
+    """The 409 of a request for changes: the code and the next step."""
+    return HTTPException(status_code=409, detail={
+        "error": code, "message": CHANGES_REFUSALS[code],
+    })
 
 
 def review_on() -> bool:
@@ -278,6 +349,33 @@ async def review_lane_of_set(db: Any, owner_id: str) -> Any | None:
 async def review_lane(db: Any, task: Any) -> Any | None:
     """The review lane of the task's own status set, or ``None``."""
     return await review_lane_of_set(db, await status_owner_id(db, str(task.project_id)))
+
+
+def _work_lane_sql() -> str:
+    """The first work lane of one status set, in lane order (SW-18b, G3): a
+    status of category ``in_progress`` whose name fails the review rule of
+    RA-3. So a request for changes never sends a task to a second review
+    lane. The SQL binds ``:owner`` and ``:started_cat``."""
+    # Imported here for the reason of `_review_lane_sql`.
+    from gateway.routes.projects.analytics_waiting import review_lane_sql
+
+    return (
+        "SELECT s.* FROM pm_task_statuses s"
+        " WHERE s.project_id = CAST(:owner AS uuid)"
+        "   AND s.category = :started_cat"
+        f"  AND NOT {review_lane_sql('s')}"
+        f" ORDER BY {status_order_sql('s')} LIMIT 1"
+    )
+
+
+async def work_lane(db: Any, task: Any) -> Any | None:
+    """The work lane of the task's own status set, or ``None`` (SW-18b, G3).
+    No fall back to a To Do lane: a later claim moves a To Do task into the
+    first ``in_progress`` lane, which on such a set is the review lane."""
+    owner = await status_owner_id(db, str(task.project_id))
+    return (await db.execute(text(_work_lane_sql()), {
+        "owner": owner, "started_cat": STARTED_CATEGORY,
+    })).fetchone()
 
 
 # ── The redirect of an agent's done ─────────────────────────────────────────
@@ -516,13 +614,44 @@ async def settle_review(db: Any, user: UserContext, task_id: str, before: Any,
 # ── POST /tasks/{id}/agent-review ───────────────────────────────────────────
 
 
+def _clean_comment(value: str | None) -> str | None:
+    """The clean of a member's text, ``agent_runs._clean_body``: no NUL, no
+    space at either end, and ``None`` when nothing is left."""
+    # Imported here: `agent_runs` imports `tasks`, and `tasks` imports this
+    # module, so a module import would make a cycle.
+    from gateway.routes.projects.agent_runs import _clean_body
+
+    return _clean_body(value)
+
+
 class AgentReviewIn(BaseModel):
-    """The body of ``POST /tasks/{id}/agent-review``. No other key. SW-18b adds
-    the decision ``request_changes``."""
+    """The body of ``POST /tasks/{id}/agent-review``. No other key.
+
+    ``decision`` is ``approve`` (SW-18a) or ``request_changes`` (SW-18b). A
+    request for changes needs a ``comment`` of 1 to
+    :data:`MAX_CHANGES_COMMENT` characters after the clean, and an approve
+    takes none. The model holds these rules, so each refusal is a 422 before
+    any read (G4)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["approve"]
+    decision: Literal["approve", "request_changes"]
+    comment: str | None = None
+
+    @model_validator(mode="after")
+    def _the_comment(self) -> AgentReviewIn:
+        if self.decision == DECISION_APPROVE:
+            if self.comment is not None:
+                raise ValueError("An approve takes no comment.")
+            return self
+        cleaned = _clean_comment(self.comment)
+        if cleaned is None:
+            raise ValueError("A request for changes needs a comment.")
+        if len(cleaned) > MAX_CHANGES_COMMENT:
+            raise ValueError(
+                f"The comment holds at most {MAX_CHANGES_COMMENT} characters.")
+        self.comment = cleaned
+        return self
 
 
 #: The one write that a second approve cannot pass: the wait that the caller
@@ -557,14 +686,16 @@ async def decide_agent_review(
     user: UserContext = Depends(get_current_user),
     if_match: str | None = Header(None, alias="If-Match"),
 ) -> dict:
-    """A person approves the agent work that waits on a task (SW-18a).
+    """A person approves the agent work that waits on a task (SW-18a), or
+    asks for changes (SW-18b).
 
-    The order: the flag (404), a person (403), the visibility (404, so a task
-    of another tenant or a hidden task is a task that does not exist), an
-    archived project (409, ARC-2b), ``If-Match`` when sent (412), a wait (409 :data:`NOT_WAITING`), the
-    authority (403), then the writes. The approve clears the wait,
-    moves the task to done and closes the open agent run, in one
-    transaction. A second approve finds no wait: 409, and nothing changes.
+    The order: the flag (404), the body (422, :class:`AgentReviewIn`), a
+    person (403), the visibility (404, so a task of another tenant or a
+    hidden task is a task that does not exist), an archived project (409,
+    ARC-2b, because both decisions move the task), ``If-Match`` when sent
+    (412), a wait (409 :data:`NOT_WAITING`), the authority (403), then the
+    decision, in one transaction. :func:`_approve_in` and
+    :func:`_request_changes_in` hold the rest of each decision.
 
     Lock order: the run row first, then the task row. An agent write locks
     its run and then bumps the task, so this order adds no deadlock. A
@@ -575,59 +706,30 @@ async def decide_agent_review(
         raise HTTPException(status_code=404, detail="Task not found")
     # Imported here: `agent_runs` imports `tasks`, and `tasks` imports this
     # module, so a module import would make a cycle.
-    from gateway.routes.projects.agent_runs import (
-        bump_cleared,
-        close_reviewed_run,
-        lock_open_task_run,
-    )
+    from gateway.routes.projects.agent_runs import bump_cleared
 
-    moved = None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         before = await load_visible_task(db, vis, task_id)
-        # ARC-2b: the approve moves the task to done, so an archived project
-        # refuses it (409), as the PATCH and the Check report do.
+        # ARC-2b: both decisions move the task, so an archived project
+        # refuses them (409), as the PATCH and the Check report do.
         await assert_task_project_open(db, before)
         if isinstance(if_match, str):
             require_precondition(before, if_match, row_to_dict(before, TaskModel))
-        # The wait before the authority: an approve clears the reviewer, so a
+        # The wait before the authority: a decision clears the reviewer, so a
         # replay of the reviewer reads 409, never 403. The caller sees the
         # task, so the state is no secret.
         seen = getattr(before, "agent_review_requested_at", None)
         if seen is None:
             raise HTTPException(status_code=409, detail=NOT_WAITING)
         await assert_may_approve_agent_work(db, user, before)
-        run = await lock_open_task_run(db, task_id)
-        claimed = (await db.execute(text(_CLAIM_SQL), {"tid": task_id, "seen": seen})
-                   ).fetchone()
-        if claimed is None:
-            raise HTTPException(status_code=409, detail=NOT_WAITING)
-        status = await require_row(db, "pm_task_statuses", str(claimed.status_id), "Status")
-        if status.category not in CLOSING_CATEGORIES:
-            done = await _done_lane(db, claimed)
-            if done is None:
-                # Raised inside the transaction, so the wait stays.
-                raise HTTPException(status_code=409, detail=NO_DONE_STATUS)
-            moved = await apply_status_transition(
-                db, claimed, str(done.id), created_by=actor(user),
-            )
-        run_id, cleared = (await close_reviewed_run(db, run) if run is not None
-                           else (None, []))
-        await record_activity(
-            db, activity_type="system", created_by=actor(user), task_id=task_id,
-            body=APPROVED_BODY,
-            meta={"agent_review": "approved", "agent_run_id": run_id},
-        )
-        after = await require_row(db, "pm_tasks", task_id, "Task")
-        answer = {
-            "task_id": task_id,
-            "approved": True,
-            "status_id": str(after.status_id),
-            "closed_run_id": run_id,
-            "version": wire(after.updated_at),
-        }
+        if payload.decision == DECISION_REQUEST_CHANGES:
+            answer, moved, cleared = await _request_changes_in(
+                db, user, before, seen, str(payload.comment))
+        else:
+            answer, moved, cleared = await _approve_in(db, user, task_id, seen)
 
-    # After the commit: the My Day of each member whose question the close of
+    # After the commit: the My Day of each member whose question the move of
     # an awaiting run marked read, as the other close paths do.
     await bump_cleared(user, cleared)
     await emit("pm.task.updated", {"task_id": task_id})
@@ -638,3 +740,137 @@ async def decide_agent_review(
             "to_category": moved["to"].category,
         })
     return answer
+
+
+async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
+                      ) -> tuple[dict, Any, list[str]]:
+    """The approve (SW-18a), in the route's transaction: clear the wait,
+    move the task to done and close the open agent run. A second approve
+    finds no wait: 409, and nothing changes. Returns the answer, the move
+    and the members whose question rows the close marked read."""
+    from gateway.routes.projects.agent_runs import close_reviewed_run, lock_open_task_run
+
+    moved = None
+    run = await lock_open_task_run(db, task_id)
+    claimed = (await db.execute(text(_CLAIM_SQL), {"tid": task_id, "seen": seen})
+               ).fetchone()
+    if claimed is None:
+        raise HTTPException(status_code=409, detail=NOT_WAITING)
+    status = await require_row(db, "pm_task_statuses", str(claimed.status_id), "Status")
+    if status.category not in CLOSING_CATEGORIES:
+        done = await _done_lane(db, claimed)
+        if done is None:
+            # Raised inside the transaction, so the wait stays.
+            raise HTTPException(status_code=409, detail=NO_DONE_STATUS)
+        moved = await apply_status_transition(
+            db, claimed, str(done.id), created_by=actor(user),
+        )
+    run_id, cleared = (await close_reviewed_run(db, run) if run is not None
+                       else (None, []))
+    await record_activity(
+        db, activity_type="system", created_by=actor(user), task_id=task_id,
+        body=APPROVED_BODY,
+        meta={"agent_review": "approved", "agent_run_id": run_id},
+    )
+    after = await require_row(db, "pm_tasks", task_id, "Task")
+    return {
+        "task_id": task_id,
+        "approved": True,
+        "status_id": str(after.status_id),
+        "closed_run_id": run_id,
+        "version": wire(after.updated_at),
+    }, moved, cleared
+
+
+#: The one predicate of a closed task (``filters.task_closed_sql``): the task
+#: is archived, or its status category is ``done`` or ``cancelled``.
+_TASK_CLOSED_SQL = (
+    f"SELECT {task_closed_sql('x')} FROM (SELECT CAST(:tid AS uuid) AS task_id) x"
+)
+
+
+async def _task_closed(db: Any, task_id: str) -> bool:
+    return bool((await db.execute(text(_TASK_CLOSED_SQL), {"tid": task_id})).scalar())
+
+
+async def _request_changes_in(db: Any, user: UserContext, before: Any, seen: Any,
+                              comment: str) -> tuple[dict, Any, list[str]]:
+    """A person asks for changes to the agent work that waits on a task
+    (SW-18b, ``agent_coordination.md`` SW-18b), in the route's transaction.
+
+    After the checks of the route: a closed task (409 :data:`TASK_CLOSED`),
+    the work lane (409 :data:`NO_WORK_LANE`), then the run of G1 and its
+    state (G2). Each 409 leaves the wait, the lane and the run as they were.
+    Then the writes: lock the run, clear the wait (:data:`_CLAIM_SQL`, so a
+    second request gets 409 :data:`NOT_WAITING`), move the task to the work
+    lane, wake the run with one member prompt, and write the system line.
+    With no run to wake, the comment is a task comment. No bell goes out, and
+    no ``pm.task.comment_added``: the comment is a note to the agent. Returns
+    the answer, the move and the members whose question rows the wake marked
+    read.
+    """
+    from gateway.routes.projects.agent_runs import (
+        REVIEW_WAKE_REFUSALS,
+        lock_review_run,
+        review_wake_skip,
+        wake_for_changes,
+    )
+
+    task_id = str(before.id)
+    moved = None
+    cleared: list[str] = []
+    if await _task_closed(db, task_id):
+        raise _changes_refused(TASK_CLOSED)
+    lane = await work_lane(db, before)
+    if lane is None:
+        raise _changes_refused(NO_WORK_LANE)
+    run: Any | None = None
+    skipped: str | None
+    if not agent_runs_enabled():
+        # G2 row 1: the run store is dark, so no run is read or written.
+        skipped = WAKE_RUNS_OFF
+    else:
+        run = await lock_review_run(db, task_id)
+        skipped = WAKE_NO_RUN if run is None else await review_wake_skip(db, run)
+        if skipped in REVIEW_WAKE_REFUSALS:
+            raise _changes_refused(str(skipped))
+    claimed = (await db.execute(text(_CLAIM_SQL), {"tid": task_id, "seen": seen})
+               ).fetchone()
+    if claimed is None:
+        raise HTTPException(status_code=409, detail=NOT_WAITING)
+    # The claim holds the task row, so this read is exact. An archive that
+    # committed after the first check refuses here, and the claim rolls back
+    # with the transaction.
+    if await _task_closed(db, task_id):
+        raise _changes_refused(TASK_CLOSED)
+    if str(claimed.status_id) != str(lane.id):
+        # No closer: the task stays out of a closing category, so the move
+        # ends or opens no run.
+        moved = await apply_status_transition(
+            db, claimed, str(lane.id), created_by=actor(user),
+        )
+    woken = run is not None and skipped is None
+    if woken:
+        cleared = await wake_for_changes(db, run, user, f"{CHANGES_PROMPT}\n\n{comment}")
+    else:
+        await record_activity(
+            db, activity_type="comment", created_by=actor(user), task_id=task_id,
+            body=comment,
+        )
+    run_id = str(run.id) if run is not None else None
+    await record_activity(
+        db, activity_type="system", created_by=actor(user), task_id=task_id,
+        body=CHANGES_BODY,
+        meta={"agent_review": "changes_requested", "agent_run_id": run_id,
+              "woken": woken, "wake_skipped": skipped},
+    )
+    after = await require_row(db, "pm_tasks", task_id, "Task")
+    return {
+        "task_id": task_id,
+        "changes_requested": True,
+        "status_id": str(after.status_id),
+        "version": wire(after.updated_at),
+        "run_id": run_id,
+        "woken": woken,
+        "wake_skipped": skipped,
+    }, moved, cleared
