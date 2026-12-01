@@ -10,7 +10,8 @@ with."
 
 **Status:** ACTIVE for rung 1 (MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4), the
 read-only Salesforce mirror. MIR-1a is BUILT (task 4705): the adapter and the
-guard cap, with no caller yet. MIR-1c and MIR-3 come after rung 1. The other
+guard cap. MIR-1b is BUILT (task 4706): the runner, the stores, the three routes
+and the flag `SALESFORCE_MIRROR_ORGS`, dark. MIR-1c and MIR-3 come after rung 1. The other
 connectors and the mapping (MIR-3) are PLANNED. Each slice needs its own audit
 (`work_plan.md` §1).
 
@@ -236,7 +237,15 @@ It removes a row that two full walks missed, with the guards of
   each store holds what it must. A new column then follows R6.
 - Record values keep their Salesforce names. The `name` column takes the name
   field of the describe answer. `owner_email` takes the email of the `OwnerId`
-  user when the `User` read has it.
+  user when the `User` read has it. The user must be an active member of the
+  org, as in the Zoho mirror.
+- A Zoho setup of the org can hold the name `SF_<ObjectName>` already, as a
+  module of the Zoho profile or of a Zoho row. Then the object is skipped with
+  the code `name_taken`. Else a CRM tool that reads that Zoho module shows the
+  Salesforce rows too.
+- MIR-1b keeps the state in four kinds of key: `salesforce:lock`,
+  `salesforce:run` (the last run), `salesforce:budget` and
+  `salesforce:obj:<ObjectName>` (the keyset cursor of one object).
 
 ### 4.7 Who reads the copy
 
@@ -263,7 +272,7 @@ flag is empty by default.
 |---|---|
 | `POST /integrations/api/salesforce/mirror/sync` | Starts a run in the background. 409 when a run is active, or when no Salesforce connection exists |
 | `GET /integrations/api/salesforce/mirror` | The state: the run, each object with its count and its cursor state, each skipped object with its code, and the budget |
-| `DELETE /integrations/api/salesforce/mirror` | Deletes every mirrored Salesforce row, field definition and cursor of the org. 409 while a run is active |
+| `DELETE /integrations/api/salesforce/mirror` | Deletes every mirrored Salesforce row, field definition and cursor of the org. 409 while a run is active. It keeps `salesforce:budget`, so a delete gives no API call back |
 
 At most 2 Salesforce runs at once in one gateway process. A third start
 answers 429.

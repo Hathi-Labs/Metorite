@@ -310,13 +310,13 @@ async def _check_reset_allowed(db: Any, org: str) -> None:
         })
 
 
-async def _salesforce_run_active(db: Any, org: str) -> bool:
+async def _salesforce_run_active(db: Any, org: str, *, lock: bool = True) -> bool:
     """Lock the run lock of the Salesforce mirror in *db*, and say whether a
-    live run holds it (MIR-1b). A lazy import: the sync package imports the
-    CRM routes."""
+    live run holds it (MIR-1b). ``lock=False`` only reads. A lazy import: the
+    sync package imports the CRM routes."""
     from gateway.crm_sync import salesforce_mirror
 
-    return await salesforce_mirror.run_active(db, org)
+    return await salesforce_mirror.run_active(db, org, lock=lock)
 
 
 async def _reset_setup(db: Any, org: str) -> None:
@@ -979,7 +979,7 @@ async def reset_crm(
     # MIR-1b: refuse before the Zoho disconnect, which no 409 can undo. The
     # transaction below checks again under the lock.
     async with _tenant_session() as db:
-        if await _salesforce_run_active(db, org):
+        if await _salesforce_run_active(db, org, lock=False):
             raise HTTPException(status_code=409, detail=dict(_SALESFORCE_RUN))
     # The sync stops: no token for a run, and a revoke at Zoho.
     await disconnect_zoho(org)

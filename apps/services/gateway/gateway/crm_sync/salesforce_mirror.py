@@ -169,9 +169,11 @@ _LOCK_SQL = (
 )
 
 _SET_STATE_SQL = (
-    "UPDATE crm_sync_cursors SET cursor_state = CAST(:state AS jsonb), "
-    "last_run_at = now(), last_status = :status "
-    "WHERE organization_id = CAST(:org AS uuid) AND module = :module"
+    "INSERT INTO crm_sync_cursors (organization_id, module, last_run_at, last_status, "
+    "cursor_state) VALUES (CAST(:org AS uuid), :module, now(), :status, "
+    "CAST(:state AS jsonb)) ON CONFLICT (organization_id, module) DO UPDATE SET "
+    "cursor_state = EXCLUDED.cursor_state, last_run_at = now(), "
+    "last_status = EXCLUDED.last_status"
 )
 
 
@@ -220,14 +222,25 @@ async def _set_state(db: Any, org: str, module: str, state: Mapping[str, Any],
     })
 
 
-async def run_active(db: Any, org: str) -> bool:
+_PEEK_SQL = (
+    "SELECT cursor_state, now() AS db_now FROM crm_sync_cursors "
+    "WHERE organization_id = CAST(:org AS uuid) AND module = :module"
+)
+
+
+async def run_active(db: Any, org: str, *, lock: bool = True) -> bool:
     """Lock ``salesforce:lock`` of *org* in the caller's transaction, and say
     whether a live run holds it.
 
     The CRM start over and the delete of the copy call it first, so a page
-    write of a run waits for them, and then finds no lock of its own."""
-    lock, db_now = await _lock_row(db, org, LOCK_KEY)
-    return _active(lock, db_now)
+    write of a run waits for them, and then finds no lock of its own. With
+    ``lock=False`` it only reads, and makes no row: an early check before a
+    step that no answer can undo."""
+    if not lock:
+        row = (await db.execute(text(_PEEK_SQL), {"org": org, "module": LOCK_KEY})).first()
+        return row is not None and _active(_state_of(row.cursor_state), row.db_now)
+    state, db_now = await _lock_row(db, org, LOCK_KEY)
+    return _active(state, db_now)
 
 
 async def claim(org: str, run_id: str) -> bool:
@@ -621,6 +634,36 @@ async def _skip(run: _Run, sobject: str, code: str) -> None:
             row.initial_done_at if row else None, None), "skipped")
 
 
+#: The modules of the other sources that start with the Salesforce prefix.
+_TAKEN_SQL = (
+    "SELECT DISTINCT module FROM crm_module_records "
+    "WHERE organization_id = CAST(:org AS uuid) AND ext_source <> 'salesforce' "
+    "AND module LIKE 'SF\\_%'"
+)
+
+
+async def _taken_modules(org: str) -> frozenset[str]:
+    """The module names that a Zoho setup of *org* holds already: each module
+    of the latest Zoho profile, and each module of a Zoho row.
+
+    A Salesforce object whose ``SF_<Object>`` is one of them is skipped with
+    ``name_taken``. Else a CRM tool that reads that Zoho module would show the
+    Salesforce rows and fields too (§4.7)."""
+    from gateway.crm_sync import profiles
+
+    async with tenant_session(org) as db:
+        latest = await profiles.latest(db, org)
+        rows = (await db.execute(text(_TAKEN_SQL), {"org": org})).fetchall()
+    names = {str(r.module) for r in rows}
+    profile = latest.profile if latest is not None else None
+    modules = profile.get("modules") if isinstance(profile, dict) else None
+    for entry in modules if isinstance(modules, list) else []:
+        name = entry.get("api_name") if isinstance(entry, dict) else None
+        if isinstance(name, str):
+            names.add(name)
+    return frozenset(names)
+
+
 async def execute(org: str, run_id: str) -> str:
     """Run the mirror of *org* once, as the holder of *run_id*. Returns the
     final status. It never raises, except a cancel."""
@@ -647,7 +690,11 @@ async def execute(org: str, run_id: str) -> str:
             run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
             await _write_run(run, STATUS_RUNNING, None, final=False)
             await _owners(run)
+            taken = await _taken_modules(org)
             for sobject in names:
+                if module_of(sobject) in taken:
+                    await _skip(run, sobject, "name_taken")
+                    continue
                 try:
                     await _field_defs(run, sobject)
                     await _read_object(run, sobject)
@@ -788,10 +835,15 @@ _DELETE_FIELDS_SQL = (
     "AND source = 'salesforce'"
 )
 #: Every cursor of the mirror, but the 24-hour spend: a delete of the copy
-#: gives no API calls back to the Salesforce org.
+#: gives no API calls back to the Salesforce org. The lock row goes in its
+#: own statement, because the delete made it to hold it, and it is no count.
 _DELETE_CURSORS_SQL = (
     "DELETE FROM crm_sync_cursors WHERE organization_id = CAST(:org AS uuid) "
-    "AND module LIKE 'salesforce:%' AND module <> :budget"
+    "AND module LIKE 'salesforce:%' AND module <> :budget AND module <> :lock"
+)
+_DELETE_LOCK_SQL = (
+    "DELETE FROM crm_sync_cursors WHERE organization_id = CAST(:org AS uuid) "
+    "AND module = :lock"
 )
 
 
@@ -802,10 +854,11 @@ async def delete_copy(org: str) -> dict[str, int]:
     async with tenant_session(org) as db:
         if await run_active(db, org):
             raise RunActive()
-        params = {"org": org, "budget": BUDGET_KEY}
+        params = {"org": org, "budget": BUDGET_KEY, "lock": LOCK_KEY}
         records = (await db.execute(text(_DELETE_RECORDS_SQL), params)).rowcount or 0
         fields = (await db.execute(text(_DELETE_FIELDS_SQL), params)).rowcount or 0
         cursors = (await db.execute(text(_DELETE_CURSORS_SQL), params)).rowcount or 0
+        await db.execute(text(_DELETE_LOCK_SQL), params)
     _log.info("crm.salesforce_mirror.deleted records=%s fields=%s", records, fields)
     return {"crm_module_records": int(records), "crm_field_defs": int(fields),
             "crm_sync_cursors": int(cursors)}
