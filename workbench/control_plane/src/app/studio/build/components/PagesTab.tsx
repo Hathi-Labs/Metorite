@@ -58,23 +58,29 @@ function HeaderEditor({ manifest, pageId, locked, act }: {
   manifest: unknown; pageId: string; locked: boolean; act: (fn: (m: unknown) => unknown) => boolean;
 }) {
   const h = headerView(manifest, pageId);
-  const [why, setWhy] = useState<string | null>(null);
-  const commit = (check: string | null, fn: (m: unknown) => unknown) => {
-    setWhy(check);
+  // One message for each field, under its field. It goes when the member types again.
+  const [why, setWhy] = useState<{ field: "text" | "label"; say: string } | null>(null);
+  const commit = (field: "text" | "label", check: string | null, fn: (m: unknown) => unknown) => {
+    setWhy(check === null ? null : { field, say: check });
     if (check === null) act(fn);
   };
-  const whyId = `pages-tab-${pageId}-header-why`;
+  const clear = () => setWhy(null);
+  const refusal = (field: "text" | "label") => why?.field === field
+    ? <p role="alert" className="text-xs text-destructive">{why.say}</p> : null;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <CommitInput className="min-w-0 flex-1 basis-48" label={`Header of the ${pageId} page`} value={h.text} maxLength={PAGE_CAPS.headerText}
-          placeholder="Add a header, such as Open orders this week" disabled={locked}
-          onCommit={(t) => commit(headerTextWhy(t), (m) => setHeaderText(m, pageId, t))} />
+          placeholder="Add a header, such as Open orders this week" disabled={locked} onEdit={clear}
+          onCommit={(t) => commit("text", headerTextWhy(t), (m) => setHeaderText(m, pageId, t))} />
         {h.has ? (
-          <Button size="icon-sm" variant="ghost" icon="X" aria-label={`Remove header of the ${pageId} page`} disabled={locked}
-            onClick={() => { setWhy(null); act((m) => removeHeader(m, pageId)); }} />
+          <Button size="sm" variant="ghost" icon="X" aria-label={`Remove header of the ${pageId} page`} disabled={locked}
+            onClick={() => { clear(); act((m) => removeHeader(m, pageId)); }}>
+            Remove header
+          </Button>
         ) : null}
       </div>
+      {refusal("text")}
       {h.has ? (
         <div className="flex flex-wrap items-center gap-2">
           <SelectButton label={`Count of the ${pageId} page`} value={h.count?.object ?? ""} widthClass="w-40" prompt="No count"
@@ -83,8 +89,8 @@ function HeaderEditor({ manifest, pageId, locked, act }: {
           {h.count ? (
             <>
               <CommitInput className="w-40" label={`Label of the count of the ${pageId} page`} value={h.count.label} maxLength={PAGE_CAPS.countLabel}
-                placeholder="Label, such as orders" disabled={locked}
-                onCommit={(t) => commit(countLabelWhy(t), (m) => setCountLabel(m, pageId, t))} />
+                placeholder="Label, such as orders" disabled={locked} onEdit={clear}
+                onCommit={(t) => commit("label", countLabelWhy(t), (m) => setCountLabel(m, pageId, t))} />
               <Button size="icon-sm" variant="ghost" icon="X" aria-label={`Remove the count of the ${pageId} page`} disabled={locked}
                 onClick={() => act((m) => removeHeaderCount(m, pageId))} />
             </>
@@ -93,7 +99,7 @@ function HeaderEditor({ manifest, pageId, locked, act }: {
         </div>
       ) : null}
       {h.count && !h.countShows ? <p className="text-xs text-muted-foreground">{countListNote(h.count.object)}</p> : null}
-      {why ? <p id={whyId} role="alert" className="text-xs text-destructive">{why}</p> : null}
+      {refusal("label")}
     </div>
   );
 }

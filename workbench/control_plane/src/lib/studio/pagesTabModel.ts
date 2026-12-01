@@ -337,7 +337,7 @@ export function layoutView(
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 
-export const HEADER_BLANK = "A header needs some text. To remove the header, press Remove header.";
+export const HEADER_BLANK = "A header cannot be empty, so the old text stays. To remove the header, press Remove header.";
 export const HEADER_CONTROL = "Write plain text with no control character.";
 export const HEADER_LONG = `A header holds at most ${PAGE_CAPS.headerText} characters.`;
 export const COUNT_LABEL_LONG = `A count label holds at most ${PAGE_CAPS.countLabel} characters.`;

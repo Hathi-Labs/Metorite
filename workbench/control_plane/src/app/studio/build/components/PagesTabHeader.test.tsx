@@ -6,9 +6,14 @@
  * Mutation 2: drop `disabled={locked` from a header control. "locks every header control" turns red.
  * Mutation 3: drop the `countShows` note. "says when the count needs a list action" turns red.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+
+import { HEADER_BLANK } from "@/lib/studio/pagesTabModel";
 
 import PagesTab from "./PagesTab";
 
@@ -45,6 +50,21 @@ describe("PagesTab header editor", () => {
     expect(tagOf(html, LABELS[0])).toContain('value="Open orders."');
     expect(tagOf(html, LABELS[0])).toContain('maxLength="160"');
     expect(tagOf(html, LABELS[3])).toContain('maxLength="40"');
+  });
+
+  it("shows the words that its message names on the remove button", () => {
+    const html = draw(base({ text: "Open orders." }));
+    expect(html).toMatch(/aria-label="Remove header of the home page"[^>]*>(?:<svg.*?<\/svg>)?Remove header<\/button>/);
+    expect(HEADER_BLANK).toContain("press Remove header");
+    expect(HEADER_BLANK).toContain("the old text stays");
+  });
+
+  it("drops a refusal when the member types again, and places it by its field", () => {
+    const src = readFileSync(fileURLToPath(new URL("./PagesTab.tsx", import.meta.url)), "utf8");
+    expect(src.split("onEdit={clear}")).toHaveLength(3); // the header text and the count label
+    expect(src.indexOf('{refusal("text")}')).toBeLessThan(src.indexOf("Count of the ${pageId} page"));
+    const input = readFileSync(fileURLToPath(new URL("./CommitInput.tsx", import.meta.url)), "utf8");
+    expect(input).toContain("setText(e.target.value); onEdit?.();");
   });
 
   it("locks every header control", () => {
