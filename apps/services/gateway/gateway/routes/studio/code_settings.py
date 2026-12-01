@@ -18,10 +18,19 @@ in this order:
    dependency, so the router keeps one gate), else 403. It is the right of
    ``routes/crm/access.py`` ``ADMIN_PERMISSION``. D180.5 forbids a new
    permission.
-3. ``PUT`` only: the body, read with a cap (413), then its shape (422). Each
+3. ``PUT`` only: the ``If-Match`` header, when the client sends one. The
+   token is the ``updated_at`` that ``GET`` answers, and
+   ``routes/projects/core.parse_precondition`` reads it (400 for a bad
+   token). Then the body, read with a cap (413), then its shape (422). Each
    subject goes through ``validate_grant_subject``, the one D12 grammar.
    ``org`` is 422. The store folds the subjects and removes twins.
-4. One ``tenant_session()``. The store locks the row and writes.
+4. One ``tenant_session()``. The store locks the row and writes. A token that
+   is not the stored time is 412 ``precondition_failed`` with the current
+   setting, and nothing is written. With no header, ``PUT`` writes as before
+   (D-PM-20: the header is advisory until a client sends it).
+
+Each write answers the stored ``updated_by`` and ``updated_at``, so a client
+can send that time as the next ``If-Match``.
 
 The list and the switch are two writes, so a pause never races an edit of
 the list. A write that changes the value writes ONE ``acb_audit`` line after
@@ -39,9 +48,9 @@ from typing import Any
 from acb_audit import AuditEvent, record
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 from gateway.db import tenant_session as _tenant_session
-from gateway.routes.projects.core import validate_grant_subject
+from gateway.routes.projects.core import parse_precondition, validate_grant_subject
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.packages import FORBIDDEN
@@ -69,6 +78,11 @@ BODY_TOO_LARGE_TEXT = "The body is too large. Send at most 200 writers."
 SETTING_UNREADABLE = "setting_unreadable"
 SETTING_UNREADABLE_TEXT = ("The code setting of your organization cannot be read now. "
                            "Try again in a few seconds.")
+#: The 412 of a stale ``If-Match``. The name is the repo's idiom
+#: (``routes/projects/core.require_precondition``).
+PRECONDITION_FAILED = "precondition_failed"
+PRECONDITION_FAILED_TEXT = ("Another admin changed the list since you loaded it. "
+                            "Load it again, then make your change.")
 
 
 class _WritersBody(BaseModel):
@@ -164,6 +178,11 @@ async def _store_write(user: UserContext, action: str, write: Any) -> dict[str, 
     except code_right.CodeSettingCorrupt as exc:
         _log.warning("studio.code_settings.corrupt", reason=str(exc))
         raise _refused(503, SETTING_UNREADABLE, SETTING_UNREADABLE_TEXT) from None
+    except code_right.CodeSettingStale as exc:
+        raise HTTPException(status_code=412, detail={
+            "code": PRECONDITION_FAILED, "error": PRECONDITION_FAILED,
+            "message": PRECONDITION_FAILED_TEXT, "current": _answer(exc.current),
+        }) from None
     changed = new.doc() != old.doc()
     if changed:
         _audit(user, action, old, new)
@@ -186,12 +205,18 @@ async def get_code_setting(user: UserContext = Depends(get_current_user)) -> dic
 
 @router.put("/settings/code")
 async def put_code_writers(request: Request,
-                           user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
-    """Replace the list. The switch stays as it is."""
+                           user: UserContext = Depends(get_current_user),
+                           if_match: str | None = Header(None, alias="If-Match"),
+                           ) -> dict[str, Any]:
+    """Replace the list. The switch stays as it is. An ``If-Match`` that is
+    not the stored ``updated_at`` is 412, and nothing is written."""
     _admin_gate(user)
+    # A direct call (a test) gets the Header sentinel, so only a str counts.
+    expected = parse_precondition(if_match) if isinstance(if_match, str) else None
     writers = _writers(await _read_body(request))
     return await _store_write(user, "studio.code_right.writers", lambda db: (
-        code_right.save_writers(db, writers=writers, by=str(user.email or ""))))
+        code_right.save_writers(db, writers=writers, by=str(user.email or ""),
+                                if_match=expected)))
 
 
 @router.post("/settings/code/pause")

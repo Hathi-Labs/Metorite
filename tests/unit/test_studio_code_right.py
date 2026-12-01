@@ -34,8 +34,11 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import inspect
+import itertools
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -86,6 +89,14 @@ class _Result:
         return self._scalar
 
 
+_CLOCK = itertools.count(1)
+
+
+def _now() -> datetime:
+    """A new instant at each call, as ``now()`` of a new transaction."""
+    return datetime(2026, 12, 1, tzinfo=UTC) + timedelta(seconds=next(_CLOCK))
+
+
 class FakeDB:
     """One org's ``org_settings`` row and the groups of each member. *fail*
     names the reads that raise: ``read``, ``groups``, ``org``."""
@@ -93,7 +104,7 @@ class FakeDB:
     def __init__(self, value: Any = None, groups: dict[str, list[str]] | None = None,
                  org: str | None = ORG, fail: set[str] | None = None) -> None:
         self.row = None if value is None else SimpleNamespace(
-            value=value, updated_by="seed@j7a.test", updated_at=None)
+            value=value, updated_by="seed@j7a.test", updated_at=_now())
         self.groups = groups or {}
         self.org = org
         self.fail = fail or set()
@@ -120,7 +131,7 @@ class FakeDB:
             assert params["key"] == "studio_code"
             if self.row is None:
                 self.row = SimpleNamespace(value=json.loads(params["value"]),
-                                           updated_by=params["by"], updated_at=None)
+                                           updated_by=params["by"], updated_at=_now())
             return _Result()
         if sql.startswith("SELECT value"):
             assert params["key"] == "studio_code"
@@ -129,26 +140,29 @@ class FakeDB:
             return _Result(first=self.row)
         if sql.startswith("UPDATE org_settings"):
             self.row = SimpleNamespace(value=json.loads(params["value"]),
-                                       updated_by=params["by"], updated_at=None)
-            return _Result()
+                                       updated_by=params["by"], updated_at=_now())
+            assert sql.endswith("RETURNING updated_by, updated_at")
+            return _Result(first=self.row)
         raise AssertionError(f"unexpected SQL: {sql[:80]}")
 
 
+#: The answer of the feature check for each member, as a caller passes it
+#: (``studio_held``). A member not named holds the feature.
+_HELD: dict[str, bool | None] = {}
+
+
 @pytest.fixture
-def studio(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool | None]:
-    """The answer of the feature check for each member. A member not named
-    holds the feature. ``members_holding_studio`` is the one rule."""
-    held: dict[str, bool | None] = {}
-
-    async def _held(members: Any, org: str) -> dict[str, bool | None]:
-        assert org == ORG
-        return {str(m).lower(): held.get(str(m).lower(), True) for m in members}
-
-    monkeypatch.setattr(code_right, "members_holding_studio", _held)
-    return held
+def studio() -> dict[str, bool | None]:
+    """The answer of ``members_holding_studio`` for each member. The caller
+    asks it and passes it to the gate."""
+    _HELD.clear()
+    yield _HELD
+    _HELD.clear()
 
 
-def _gate(db: FakeDB, member: str, **kw: Any) -> Any:
+def _gate(db: FakeDB, member: Any, **kw: Any) -> Any:
+    """The gate as a caller calls it: with the feature answer of *member*."""
+    kw.setdefault("studio_held", _HELD.get(str(member or "").strip().lower(), True))
     return asyncio.run(code_right.code_refusal(db, member, **kw))
 
 
@@ -215,14 +229,19 @@ def test_an_inactive_member_or_one_without_studio_is_refused(
     assert _gate(db, ANA, studio_held=False) == "code_off"
 
 
-def test_a_caller_may_pass_the_feature_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("asked the resolver")
-
-    monkeypatch.setattr(code_right, "members_holding_studio", _never)
+def test_the_caller_must_pass_the_feature_answer() -> None:
+    """Finding 6: the gate opens no second pool connection. ``studio_held``
+    has no default, and the store does not import the resolver."""
+    param = inspect.signature(code_right.code_refusal).parameters["studio_held"]
+    assert param.default is inspect.Parameter.empty
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert not hasattr(code_right, "members_holding_studio")
+    with pytest.raises(TypeError):
+        asyncio.run(code_right.code_refusal(FakeDB(_doc([ANA])), ANA))
     db = FakeDB(_doc([ANA]))
     assert _gate(db, ANA, studio_held=True) is None
     assert _gate(db, ANA, studio_held=False) == "code_off"
+    assert _gate(db, ANA, studio_held=None) == "code_off"
 
 
 # ── 3. The switch ──────────────────────────────────────────────────────────
@@ -242,15 +261,25 @@ def test_the_org_code_switch_stops_each_code_path(studio: dict[str, bool | None]
     assert (_gate(db, ANA), _gate(db, GUS), _gate(db, OUT)) == (None, None, "code_off")
 
 
-def test_the_switch_is_read_before_the_feature_and_the_list(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("asked the resolver")
-
-    monkeypatch.setattr(code_right, "members_holding_studio", _never)
+def test_the_switch_is_read_before_the_feature_and_the_list() -> None:
     db = FakeDB(_doc([ANA], paused=True), groups={GUS: ["group:coders"]})
-    assert _gate(db, ANA) == "code_paused"
+    assert _gate(db, ANA, studio_held=False) == "code_paused"
+    assert _gate(db, GUS, studio_held=None) == "code_paused"
     assert not any("org_group_member" in s for s in db.sql)
+
+
+def test_a_paused_org_with_an_empty_list_answers_paused() -> None:
+    """Finding 2: the switch comes before the check of the list."""
+    db = FakeDB(_doc([], paused=True))
+    for member in (ANA, ADMIN):
+        assert _gate(db, member, studio_held=True) == "code_paused", member
+
+
+@pytest.mark.parametrize("member", ["", None, "no-at-sign", "  "])
+def test_a_paused_org_answers_paused_for_a_member_with_a_bad_address(member: Any) -> None:
+    """Finding 2: the switch comes before the check of the address."""
+    assert _gate(FakeDB(_doc([ANA], paused=True)), member,
+                 studio_held=True) == "code_paused"
 
 
 def test_a_pause_keeps_the_list_and_a_list_edit_keeps_the_pause(
@@ -308,17 +337,19 @@ def test_a_stored_value_of_another_shape_never_answers_none(
     assert _gate(db, ANA) == "code_off"
 
 
-def test_a_session_with_no_bound_org_never_answers_none(
-        studio: dict[str, bool | None]) -> None:
-    assert _gate(FakeDB(_doc([ANA]), org=None), ANA) == "code_off"
+def test_a_session_with_no_bound_org_never_answers_none() -> None:
+    """The ``not org`` guard. A listed member that the caller says holds the
+    feature still gets ``code_off`` when no org is bound."""
+    for org in (None, ""):
+        assert _gate(FakeDB(_doc([ANA]), org=org), ANA, studio_held=True) == "code_off"
 
 
-def test_a_resolver_that_raises_never_answers_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _boom(*_a: Any, **_k: Any) -> Any:
-        raise RuntimeError("resolver down")
-
-    monkeypatch.setattr(code_right, "members_holding_studio", _boom)
-    assert _gate(FakeDB(_doc([ANA])), ANA) == "code_off"
+def test_a_stored_value_that_is_not_an_object_is_corrupt() -> None:
+    """The ``isinstance(raw, dict)`` guard. Without it, a list raises
+    ``AttributeError``, and a write answers 500, not 503."""
+    for raw in ([ANA], "[1]", 5):
+        with pytest.raises(code_right.CodeSettingCorrupt):
+            code_right._parse(SimpleNamespace(value=raw, updated_by=None, updated_at=None))
 
 
 @pytest.mark.parametrize("member", ["", None, "no-at-sign", "  "])
@@ -411,6 +442,79 @@ def test_put_takes_an_empty_list(api: SimpleNamespace) -> None:
     r = _put(api, {"writers": []})
     assert r.status_code == 200, r.text
     assert api.db.row.value["writers"] == []
+
+
+def test_each_write_answers_the_stored_writer_and_time(api: SimpleNamespace) -> None:
+    """Finding 4: a write answers ``updated_by`` and ``updated_at`` of the row."""
+    for send in (lambda: _put(api, {"writers": [ANA]}),
+                 lambda: api.client.post("/studio/settings/code/pause"),
+                 lambda: api.client.post("/studio/settings/code/resume")):
+        r = send()
+        assert r.status_code == 200, r.text
+        assert r.json()["changed"] is True
+        assert r.json()["updated_by"] == ADMIN
+        assert r.json()["updated_at"] == api.db.row.updated_at.isoformat()
+    assert api.client.get("/studio/settings/code").json()["updated_at"] == \
+        api.db.row.updated_at.isoformat()
+
+
+def test_a_write_with_no_change_answers_the_stored_time(api: SimpleNamespace) -> None:
+    api.db = FakeDB(_doc([ANA]))
+    r = _put(api, {"writers": [ANA]})
+    assert r.json()["changed"] is False
+    assert r.json()["updated_by"] == "seed@j7a.test"
+    assert r.json()["updated_at"] == api.db.row.updated_at.isoformat()
+
+
+def _put_if(api: SimpleNamespace, body: Any, token: str) -> Any:
+    return api.client.put("/studio/settings/code", json=body, headers={"If-Match": token})
+
+
+def test_put_with_the_read_time_writes(api: SimpleNamespace) -> None:
+    api.db = FakeDB(_doc([ANA]))
+    token = api.client.get("/studio/settings/code").json()["updated_at"]
+    r = _put_if(api, {"writers": [ANA, GUS]}, token)
+    assert r.status_code == 200, r.text
+    assert api.db.row.value["writers"] == [ANA, GUS]
+    # The quoted ETag spelling of the repo idiom is the same token.
+    r = _put_if(api, {"writers": [GUS]}, f'"{r.json()["updated_at"]}"')
+    assert r.status_code == 200, r.text
+
+
+def test_a_stale_put_answers_412_and_writes_nothing(api: SimpleNamespace) -> None:
+    """Finding 5: a stale page never puts back a writer that another admin
+    removed."""
+    api.db = FakeDB(_doc([ANA, GUS]))
+    stale = api.client.get("/studio/settings/code").json()["updated_at"]
+    assert _put(api, {"writers": [ANA]}).status_code == 200  # the other admin
+    audits = len(api.audits)
+    r = _put_if(api, {"writers": [ANA, GUS, OUT]}, stale)
+    assert r.status_code == 412, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == detail["error"] == "precondition_failed"
+    assert detail["current"]["writers"] == [ANA]
+    assert api.db.row.value["writers"] == [ANA]
+    assert len(api.audits) == audits
+    # A pause moves the time too, so a token from before it is stale.
+    fresh = api.client.get("/studio/settings/code").json()["updated_at"]
+    assert api.client.post("/studio/settings/code/pause").status_code == 200
+    assert _put_if(api, {"writers": [GUS]}, fresh).status_code == 412
+    assert api.db.row.value["writers"] == [ANA]
+
+
+def test_a_put_with_no_row_and_a_token_answers_412() -> None:
+    db = FakeDB()
+    with pytest.raises(code_right.CodeSettingStale):
+        asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN,
+                                            if_match=_now()))
+    assert not any(s.startswith("UPDATE") for s in db.sql)
+
+
+@pytest.mark.parametrize("token", ["yesterday", "2026-12-01T00:00:00", ""])
+def test_a_bad_token_answers_400_and_opens_no_session(api: SimpleNamespace, token: str) -> None:
+    r = _put_if(api, {"writers": [ANA]}, token)
+    assert r.status_code == 400, r.text
+    assert api.sessions == 0 and api.audits == []
 
 
 @pytest.mark.parametrize("body", [
@@ -513,8 +617,9 @@ def test_a_write_with_no_change_writes_no_audit_line(api: SimpleNamespace) -> No
     assert not any(s.startswith("UPDATE") for s in api.db.sql)
 
 
-def test_a_write_that_fails_writes_no_audit_line(api: SimpleNamespace) -> None:
-    api.db = FakeDB({"writers": "x"})
+@pytest.mark.parametrize("stored", [{"writers": "x"}, [ANA]])
+def test_a_write_that_fails_writes_no_audit_line(api: SimpleNamespace, stored: Any) -> None:
+    api.db = FakeDB(stored)
     assert _put(api, {"writers": [ANA]}).status_code == 503
     assert api.client.post("/studio/settings/code/pause").status_code == 503
     assert api.audits == []
@@ -607,3 +712,92 @@ def test_no_draft_save_or_publish_reads_the_code_right() -> None:
                 "apps/services/gateway/gateway/studio/objects_store.py"):
         src = (_ROOT / rel).read_text(encoding="utf-8")
         assert "code_right" not in src and "code_refusal" not in src, rel
+
+
+# ── Finding 1: each statement names the bound org ──────────────────────────
+
+
+def bound_org_gaps(module: Any) -> list[str]:
+    """Each ``_*_SQL`` of *module* on ``org_settings`` that does not name the
+    bound org beside RLS. A read, the lock and the update filter on it. The
+    ensure inserts it."""
+    bound = module._BOUND_ORG
+    gaps = []
+    for name in sorted(vars(module)):
+        sql = getattr(module, name)
+        if not (name.startswith("_") and name.endswith("_SQL") and isinstance(sql, str)):
+            continue
+        if "org_settings" not in sql:
+            continue
+        if sql.startswith("INSERT"):
+            ok = f"VALUES ({bound}, :key" in sql
+        else:
+            ok = f"WHERE organization_id = {bound} AND key = :key" in sql
+        if not ok:
+            gaps.append(name)
+    return gaps
+
+
+def test_each_statement_names_the_bound_org() -> None:
+    names = {n for n in vars(code_right) if n.startswith("_") and n.endswith("_SQL")
+             and "org_settings" in str(getattr(code_right, n))}
+    assert names == {"_READ_SQL", "_ENSURE_SQL", "_LOCK_SQL", "_UPDATE_SQL"}
+    assert bound_org_gaps(code_right) == []
+    assert "app.tenant_id" in code_right._BOUND_ORG
+
+
+def test_a_statement_without_the_bound_org_fails_the_fence() -> None:
+    """Non-vacuity: a statement that drops the clause is a gap."""
+    fake = SimpleNamespace(
+        _BOUND_ORG=code_right._BOUND_ORG,
+        _READ_SQL=code_right._READ_SQL,
+        _LOCK_SQL="SELECT value FROM org_settings WHERE key = :key FOR UPDATE",
+        _UPDATE_SQL=code_right._UPDATE_SQL.replace(
+            f"organization_id = {code_right._BOUND_ORG} AND ", ""),
+        _ENSURE_SQL=code_right._ENSURE_SQL)
+    assert bound_org_gaps(fake) == ["_LOCK_SQL", "_UPDATE_SQL"]
+
+
+# ── Finding 6: each caller of the gate passes studio_held ──────────────────
+
+
+def gate_calls_without_studio_held(sources: dict[str, str]) -> list[str]:
+    """Each file with a call of ``code_refusal`` that does not pass
+    ``studio_held`` by name. ``**kwargs`` does not count."""
+    found: set[str] = set()
+    for name, src in sources.items():
+        if "code_refusal" not in src:
+            continue
+        for node in ast.walk(ast.parse(src)):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            if called != "code_refusal":
+                continue
+            if not any(k.arg == "studio_held" for k in node.keywords):
+                found.add(name)
+    return sorted(found)
+
+
+def test_each_caller_of_the_gate_passes_studio_held() -> None:
+    """A caller asks ``members_holding_studio`` before it opens its session,
+    then passes the answer. G8, G16, L1 and B5 meet this scan."""
+    sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
+               for p in _python_files()}
+    # This file calls the gate without the answer on purpose (the TypeError
+    # test), so the scan reads the R8 file and leaves this one out.
+    r8 = Path(__file__).with_name("test_studio_code_right_r8.py")
+    sources[r8.name] = r8.read_text(encoding="utf-8")
+    assert gate_calls_without_studio_held(sources) == []
+
+
+def test_a_call_without_studio_held_fails_the_scan() -> None:
+    """Non-vacuity: both forms of a call, and a ``**kwargs`` call."""
+    one = {"x.py": "async def f(db):\n    await code_right.code_refusal(db, 'a@b.c')\n"}
+    two = {"y.py": "async def f(db, kw):\n    await code_refusal(db, 'a@b.c', **kw)\n"}
+    ok = {"z.py": "async def f(db):\n"
+                  "    await code_refusal(db, 'a@b.c', studio_held=True)\n"}
+    assert gate_calls_without_studio_held(one) == ["x.py"]
+    assert gate_calls_without_studio_held(two) == ["y.py"]
+    assert gate_calls_without_studio_held(ok) == []

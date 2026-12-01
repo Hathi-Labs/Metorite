@@ -15,8 +15,9 @@ the key :data:`SETTING_KEY`. This module is the ONE module that names the key
 
 Each function takes a session that the caller opened with
 ``tenant_session()``, and no function takes an org. Each statement names the
-bound org beside RLS. No migration: ``org_settings`` is tenant-scoped since
-migration 234.
+bound org beside RLS (fence: ``test_each_statement_names_the_bound_org``, and
+``test_r8_each_statement_names_the_bound_org_without_rls``). No migration:
+``org_settings`` is tenant-scoped since migration 234.
 
 ⚠️ **Never read this setting with ``load_org_setting``.** That function
 returns the default on each fault. The default is closed for the list, but it
@@ -26,9 +27,12 @@ is OPEN for the switch: a fault would read as "not paused".
 
 1. The org switch. A paused org answers ``code_paused``, also for a listed
    member.
-2. The member is an active member of the org with ``feature:studio``
-   (``studio/access.members_holding_studio``, the rule of ``_holds_studio``).
-   The resolver fails closed, so a fault reads as a no.
+2. The member is an active member of the org with ``feature:studio``. The
+   caller passes that answer as ``studio_held``, a REQUIRED argument. The
+   caller asks ``studio/access.members_holding_studio`` BEFORE it opens its
+   session, because that resolver opens its own session. So the gate never
+   holds two pool connections. Each later caller (G8, G16, L1, B5) passes it
+   (fence: ``test_each_caller_of_the_gate_passes_studio_held``).
 3. The member's email, or a group of the member, is on the list. The groups
    come from ``routes/projects/core._MY_GROUPS_SQL`` at each call. This
    module imports that query and does not copy it, as ``routes/crm/access.py``
@@ -38,7 +42,11 @@ is OPEN for the switch: a fault would read as "not paused".
 **The writers.** :func:`save_writers` writes the list, and :func:`pause_code`
 and :func:`resume_code` write the switch. They are separate writes, so a
 pause never races an edit of the list. Each write ensures the row, then locks
-it (``FOR UPDATE``), then changes only its own half. The one caller of the
+it (``FOR UPDATE``), then changes only its own half. A write answers the
+stored ``updated_by`` and ``updated_at`` (``RETURNING``). :func:`save_writers`
+takes an optional ``if_match``: the ``updated_at`` of the read that the client
+edits. A token that is not the stored time raises :class:`CodeSettingStale`,
+and nothing is written. The one caller of the
 three writers is ``routes/studio/code_settings.py`` (fence:
 ``test_studio_code_right.py``). That route writes the audit line after the
 commit.
@@ -48,7 +56,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -57,7 +65,6 @@ from acb_common import get_logger
 from sqlalchemy import text
 
 from gateway.routes.projects.core import _MY_GROUPS_SQL
-from gateway.studio.access import members_holding_studio
 
 _log = get_logger("gateway.studio.code_right")
 
@@ -97,7 +104,8 @@ _LOCK_SQL = _READ_SQL + " FOR UPDATE"
 
 _UPDATE_SQL = (
     "UPDATE org_settings SET value = CAST(:value AS JSONB), updated_by = :by, "
-    f"updated_at = now() WHERE organization_id = {_BOUND_ORG} AND key = :key"
+    f"updated_at = now() WHERE organization_id = {_BOUND_ORG} AND key = :key "
+    "RETURNING updated_by, updated_at"
 )
 
 
@@ -107,6 +115,15 @@ class CodeSettingError(ValueError):
 
 class CodeSettingCorrupt(RuntimeError):
     """The stored value does not have the shape of the setting."""
+
+
+class CodeSettingStale(RuntimeError):
+    """The ``If-Match`` time of a write is not the stored time. Another write
+    came after the read of the client. :attr:`current` is the stored setting."""
+
+    def __init__(self, current: CodeSetting) -> None:
+        super().__init__("the setting changed since the client read it")
+        self.current = current
 
 
 @dataclass(frozen=True)
@@ -216,11 +233,15 @@ async def _locked(db: Any, by: str) -> CodeSetting:
 
 
 async def _write(db: Any, old: CodeSetting, new: CodeSetting, by: str) -> CodeSetting:
+    """Write *new* when it differs from *old*. Answers the setting with the
+    stored ``updated_by`` and ``updated_at``."""
     if new.doc() == old.doc():
         return old
-    await db.execute(text(_UPDATE_SQL), {
-        "key": SETTING_KEY, "value": json.dumps(new.doc()), "by": by})
-    return new
+    row = (await db.execute(text(_UPDATE_SQL), {
+        "key": SETTING_KEY, "value": json.dumps(new.doc()), "by": by})).first()
+    if row is None:  # the locked row is gone: never answer a write that did not land
+        raise CodeSettingCorrupt("the setting row is not writable")
+    return replace(new, updated_by=row.updated_by or None, updated_at=_iso(row.updated_at))
 
 
 def _by(by: str) -> str:
@@ -230,14 +251,31 @@ def _by(by: str) -> str:
     return who
 
 
-async def save_writers(db: Any, *, writers: Iterable[Any], by: str
+def _same_time(stored: str | None, expected: datetime) -> bool:
+    """True when the stored ``updated_at`` is the instant *expected*. The
+    compare is of instants, never of strings."""
+    if stored is None:
+        return False
+    try:
+        return datetime.fromisoformat(stored) == expected
+    except ValueError:
+        return False
+
+
+async def save_writers(db: Any, *, writers: Iterable[Any], by: str,
+                       if_match: datetime | None = None
                        ) -> tuple[CodeSetting, CodeSetting]:
     """Replace the list. The switch stays as it is. Answers ``(old, new)``.
     When the list does not change, nothing is written and ``new`` is
-    ``old``. ⚠️ One caller: ``routes/studio/code_settings.py``."""
+    ``old``. *if_match* is the ``updated_at`` of the read that the client
+    edits. When it is not the stored time, :class:`CodeSettingStale` raises
+    and nothing is written. None skips the check. ⚠️ One caller:
+    ``routes/studio/code_settings.py``."""
     who = _by(by)
     folded = fold_subjects(writers)
     old = await _locked(db, who)
+    if if_match is not None and not _same_time(old.updated_at, if_match):
+        raise CodeSettingStale(old)
     new = CodeSetting(writers=folded, paused_at=old.paused_at, paused_by=old.paused_by)
     return old, await _write(db, old, new, who)
 
@@ -271,15 +309,17 @@ async def _member_groups(db: Any, member: str) -> set[str]:
     return {str(r.subject).lower() for r in rows if getattr(r, "subject", None)}
 
 
-async def code_refusal(db: Any, member: Any, *, studio_held: bool | None = None
+async def code_refusal(db: Any, member: Any, *, studio_held: bool | None
                        ) -> Refusal | None:
     """None when *member* may write code in the org bound to *db*, else the
     refusal: ``code_paused`` or ``code_off``. Never raises, and a fault never
     answers None.
 
-    *studio_held* is the answer of ``studio/access.members_holding_studio``
-    for *member*. A caller that holds many sessions at once asks there first, so
-    this call opens no second session. ``None`` asks here.
+    ⚠️ *studio_held* is REQUIRED. It is the answer of
+    ``studio/access.members_holding_studio`` for *member*. Ask that resolver
+    BEFORE you open *db*, because it opens its own ``tenant_session``. Then
+    this call opens no second pool connection. Only ``True`` passes, so a
+    None (a fault or an unknown member) reads as a no.
     """
     who = str(member or "").strip().lower()
     try:
@@ -295,14 +335,7 @@ async def code_refusal(db: Any, member: Any, *, studio_held: bool | None = None
         return CODE_PAUSED
     if "@" not in who or not org or not setting.writers:
         return CODE_OFF
-    # 2. An active member with feature:studio. The resolver fails closed, so
-    # a fault reads as a no.
-    if studio_held is None:
-        try:
-            studio_held = (await members_holding_studio([who], str(org))).get(who)
-        except Exception as exc:  # it never raises, but fail closed
-            _log.warning("studio.code_right.studio_check_failed", error=type(exc).__name__)
-            return CODE_OFF
+    # 2. An active member with feature:studio, as the caller resolved it.
     if studio_held is not True:
         return CODE_OFF
     # 3. The email, or a group of the member, is on the list.

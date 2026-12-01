@@ -37,11 +37,18 @@ is not a pass.
 8. Each write that changes the value writes one audit event with the org.
 9. A member without the code right, with the switch on, still saves a
    draft and publishes a version.
+
+**The repair round (findings 1, 2, 4 and 5).** Each statement names the bound
+org without RLS too (a role that bypasses RLS). A paused org answers
+``code_paused`` for an empty list and for a bad address. A write answers the
+stored ``updated_by`` and ``updated_at``. A ``PUT`` with a stale ``If-Match``
+answers 412 and writes nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -56,7 +63,9 @@ from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from gateway.routes.studio import code_settings, packages
+from fastapi import HTTPException
 from gateway.studio import code_right
+from gateway.studio.access import members_holding_studio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -198,12 +207,15 @@ def _admin(org: str, email: str | None = None) -> UserContext:
                        access=build_access(ADMIN_GRANTS), organization_id=org)
 
 
-async def _route(handler: str, user: UserContext, payload: Any = None) -> Any:
+async def _route(handler: str, user: UserContext, payload: Any = None,
+                 if_match: str | None = None) -> Any:
     """Call the real handler with the org of *user* bound, as the auth layer does."""
     fn = getattr(code_settings, handler)
     kwargs: dict[str, Any] = {"user": user}
     if handler == "put_code_writers":
         kwargs["request"] = _Request(payload)
+        if if_match is not None:
+            kwargs["if_match"] = if_match
     token = bind_tenant(user.organization_id)
     try:
         return await fn(**kwargs)
@@ -211,9 +223,13 @@ async def _route(handler: str, user: UserContext, payload: Any = None) -> Any:
         release_tenant(token)
 
 
-async def _gate(org: str, key: str) -> Any:
+async def _gate(org: str, key: str | None = None, *, member: Any = None) -> Any:
+    """The gate as a caller calls it. The real resolver answers first, outside
+    the session, and the caller passes that answer (finding 6)."""
+    who = _email(key) if key else member
+    held = (await members_holding_studio([who], org)).get(str(who or "").strip().lower())
     async with tenant_session(org) as db:
-        return await code_right.code_refusal(db, _email(key))
+        return await code_right.code_refusal(db, who, studio_held=held)
 
 
 async def _answers(world: Any) -> dict[str, Any]:
@@ -294,6 +310,21 @@ def test_r8_the_org_code_switch_stops_each_code_path(world) -> None:
     assert during == {key: "code_paused" for key in PEOPLE}
     assert after == before
     assert _stored(world, world.a) == {**listed, "paused_at": None, "paused_by": None}
+
+
+def test_r8_a_paused_org_answers_paused_for_an_empty_list_and_a_bad_address(world) -> None:
+    """Finding 2: the switch comes before the list and the address checks."""
+    async def go() -> Any:
+        await _route("put_code_writers", _admin(world.a), {"writers": []})
+        await _route("post_code_pause", _admin(world.a))
+        answers = await _answers(world)
+        bad = [await _gate(world.a, member=m) for m in ("", "no-at-sign", None)]
+        return answers, bad
+
+    answers, bad = _run(world, go)
+    assert answers == {key: "code_paused" for key in PEOPLE}
+    assert bad == ["code_paused"] * 3
+    assert _stored(world, world.a)["writers"] == []
 
 
 # ── 7. Two orgs under FORCE RLS ────────────────────────────────────────────
@@ -449,3 +480,116 @@ def test_r8_a_member_without_the_code_right_saves_a_draft_and_publishes(world) -
                 c.execute(text(f"DELETE FROM {table} WHERE {col} = ANY(CAST(:ids AS uuid[]))"),
                           {"ids": ids})
             c.execute(text("DELETE FROM apps WHERE slug LIKE :t"), {"t": f"j7a{TAG}-%"})
+
+
+# ── Finding 1: the bound org without RLS ───────────────────────────────────
+
+
+class _SyncDB:
+    """A sync connection with the async surface that the store calls."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
+        return self.conn.execute(stmt, params or {})
+
+    @contextlib.asynccontextmanager
+    async def begin_nested(self) -> Any:
+        with self.conn.begin_nested():
+            yield self
+
+
+def test_r8_each_statement_names_the_bound_org_without_rls(world) -> None:
+    """A role that bypasses RLS, bound to org B. The read, the gate and the
+    update still reach only the row of org B, because each statement names
+    the bound org. Drop the clause, and org B reads or writes the row of org A."""
+    async def seed() -> None:
+        await _route("put_code_writers", _admin(world.a), {"writers": [_email("ana")]})
+        await _route("post_code_pause", _admin(world.a))
+
+    _run(world, seed)
+    a_before = _stored(world, world.a)
+    bob = f"bob.{TAG}@stuj7b.test"
+    with world.p.admin_engine.begin() as c:
+        role = c.execute(text(
+            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")).scalar()
+        assert role is True, "this test needs a role that bypasses RLS"
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.b})
+        db = _SyncDB(c)
+        read = asyncio.run(code_right.read_setting(db))
+        refusal = asyncio.run(code_right.code_refusal(db, _email("ana"), studio_held=True))
+        old, new = asyncio.run(code_right.save_writers(db, writers=[bob], by=_email("admin")))
+    assert read == code_right.CodeSetting()
+    assert refusal == "code_off"  # org A is paused, so a read of org A says code_paused
+    assert old.writers == () and new.writers == (bob,)
+    assert _stored(world, world.a) == a_before
+    assert _stored(world, world.b) == {"writers": [bob], "paused_at": None, "paused_by": None}
+
+
+# ── Finding 4: a write answers the stored writer and time ──────────────────
+
+
+def _row(world: Any, org: str) -> Any:
+    with world.p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT updated_by, updated_at FROM org_settings WHERE key = :k "
+            "AND organization_id = CAST(:o AS uuid)"),
+            {"k": code_right.SETTING_KEY, "o": org}).first()
+
+
+def test_r8_each_write_answers_the_stored_writer_and_time(world) -> None:
+    admin = _admin(world.a)
+    for handler, payload in (("put_code_writers", {"writers": [_email("ana")]}),
+                             ("post_code_pause", None), ("post_code_resume", None)):
+        got = _run(world, lambda h=handler, p=payload: _route(h, admin, p))
+        row = _row(world, world.a)
+        assert got["changed"] is True, handler
+        assert got["updated_by"] == row.updated_by == _email("admin"), handler
+        assert got["updated_at"] == row.updated_at.isoformat(), handler
+    read = _run(world, lambda: _route("get_code_setting", admin))
+    assert read["updated_at"] == _row(world, world.a).updated_at.isoformat()
+
+
+# ── Finding 5: If-Match on PUT ─────────────────────────────────────────────
+
+
+def test_r8_a_stale_if_match_answers_412_and_writes_nothing(world) -> None:
+    admin, other = _admin(world.a), _admin(world.a, f"other.{TAG}@stuj7a.test")
+
+    async def go() -> Any:
+        await _route("put_code_writers", admin, {"writers": [_email("ana"), _email("gus")]})
+        page = await _route("get_code_setting", admin)
+        # The other admin removes gus.
+        await _route("put_code_writers", other, {"writers": [_email("ana")]}, page["updated_at"])
+        try:
+            await _route("put_code_writers", admin,
+                         {"writers": [_email("ana"), _email("gus")]}, page["updated_at"])
+        except HTTPException as exc:
+            return exc
+        return None
+
+    audits_before = len(world.audits)
+    exc = _run(world, go)
+    assert isinstance(exc, HTTPException) and exc.status_code == 412
+    assert exc.detail["code"] == "precondition_failed"
+    assert exc.detail["current"]["writers"] == [_email("ana")]
+    assert _stored(world, world.a)["writers"] == [_email("ana")]
+    assert len(world.audits) == audits_before + 2
+    assert _row(world, world.a).updated_by == f"other.{TAG}@stuj7a.test"
+
+
+def test_r8_put_with_the_read_time_or_no_header_writes(world) -> None:
+    admin = _admin(world.a)
+
+    async def go() -> Any:
+        first = await _route("put_code_writers", admin, {"writers": [_email("ana")]})
+        second = await _route("put_code_writers", admin,
+                              {"writers": [_email("gus")]}, first["updated_at"])
+        third = await _route("put_code_writers", admin, {"writers": [_email("out")]})
+        return first, second, third
+
+    first, second, third = _run(world, go)
+    assert second["changed"] is True and second["updated_at"] != first["updated_at"]
+    assert third["writers"] == [_email("out")]
+    assert _stored(world, world.a)["writers"] == [_email("out")]
