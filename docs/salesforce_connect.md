@@ -13,9 +13,9 @@ Salesforce. Sources: the Salesforce `forcedotcom/mcp-hosted` wiki (read
 
 | Path | Switch | Scope |
 |---|---|---|
-| MCP | `MCP_OAUTH_ENABLED` | All organizations |
+| MCP | `MCP_OAUTH_ENABLED` | All organizations. The owner restarts the gateway after a change |
 | MCP | `MCP_OAUTH_OWN_CLIENT_ORGS` | Your organization on the list |
-| MCP | `MAF_MCP_ORGS` | Your organization on the list. The owner restarts the gateway. Without it, the chat gets no Salesforce tools |
+| MCP | `MAF_MCP_ORGS` | Your organization on the list. Without it, the chat gets no Salesforce tools |
 | API | `API_CONNECTIONS_ORGS` | Your organization on the list |
 
 ## 1. Get a free org
@@ -117,14 +117,15 @@ SOQL. No screen runs these reads yet.
 
 | You see | Do this |
 |---|---|
-| "MCP sign-in is not on for your organization." | Ask the owner for the switches (see **Before step 1**) |
-| "This server refused the registration of Metorite. It needs your company's own app." | Fill **Use your own app** (step 4.6) |
+| No **Connect** button on the row | Check that the auth header fields were empty. Ask the owner for the switches (see **Before step 1**) |
+| No **Use your own app** section in the Connect window | Ask the owner for the switches (see **Before step 1**) |
+| "This server refused the registration of Metorite. It needs your company's own app." | Fill **Use your own app** (step 4.6). If the section is missing, ask the owner for the switches |
 | "This server needs the client secret of your app" | Paste the Consumer Secret too (step 4.6). Salesforce does not send the sign-in check that a client with no secret needs |
 | `invalid_client_id` on the Salesforce page, or "The sign-in did not finish. Nothing was saved." | Wait 30 minutes after you make the app. Check the key, the secret and the callback URL |
 | "The sign-in was cancelled at the provider." | Start again, and click **Allow** |
 | "The sign-in expired or came from another session. Try again." | Start again. Finish in 10 minutes, in the same browser |
 | "The address answered, but not as an MCP server. Check the URL." on **Test** | Activate the server (step 3). Else try the second URL form below |
-| "The server refused the stored header or sign-in." or "The sign-in to this server has expired. Connect it again." | Click **Connect** again |
+| "The server refused the stored header or sign-in." or "The sign-in to this server has expired. Connect it again." | Open the row and click **Reconnect**. On a row that never signed in, click **Connect** (step 4.4) |
 | "The sign-in of this server changed" | Check the row URL. Else click **Disconnect**, then **Remove**. Add the row again (step 4) and paste both keys |
 
 **The second URL form** comes from Salesforce, and nothing here tests it:
@@ -136,7 +137,7 @@ again.
 
 | You see | Do this |
 |---|---|
-| "Salesforce is not on for your organization." | Ask the owner for the switch (see **Before step 1**) |
+| The tile reads **Add API**, not **Connect an API** | Ask the owner for the switch (see **Before step 1**) |
 | "Salesforce refused the consumer key or the secret..." | Check both values. Turn on the client credentials flow in both places. Set **Run As** on the **Policies** tab (step 5) |
 | "Metorite cannot reach Salesforce now. Nothing was saved. Try again." | Check My Domain. Turn on the client credentials flow in both places (step 5). Try again |
 | "This is not a My Domain that ends in .my.salesforce.com..." or "Your My Domain ends in .my.salesforce.com..." | Copy My Domain from **Setup** again, in lower case |
