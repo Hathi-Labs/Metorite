@@ -104,13 +104,30 @@ reader is `acb_skills.tier_policy.turn_kind_nowait_on`. Each delegated run asks
 it at its start, so a reload applies to the next run. A flip stays OWNER-GATE
 (`enforcement-flip`).
 
-`API_CONNECTIONS_ORGS` turns on the API connections of the chat
-(`api_connections.md` §4, D-API-8). API-1 declares it, and the rung 1 slices
-read it. `*` lists every org, and the default is empty. Empty gives no org an
-API connection in the chat. Its one reader is
+`API_CHAT_ORGS` gives the chat of an org the shared API tools
+(`api_connections.md` §2.4 and §4.2, API-4): `api_find_operations`,
+`api_describe_operation` and `api_read`. The attach needs this flag AND
+`API_CONNECTIONS_ORGS`. `*` lists every org, and the default is empty. Empty
+attaches no API tool and no brief line. Its one reader is
+`acb_common.api_connections_flag.api_chat_allowed`.
+
+A reload applies a change, and each tool call reads both flags again. The flip
+stays OWNER-GATE (`enforcement-flip`).
+
+The org also needs `CONNECTED_SYSTEMS_ORGS`. The "Connected systems" block is
+the only text that names a connection to the model, and the executor shows it
+only for an org of that flag (`executor._connected_systems_block`). Without
+it the attach adds no tool and logs `api.no_brief_block`.
+
+`API_CONNECTIONS_ORGS` turns on the API connections of an org
+(`api_connections.md` §4, D-API-8): the call routes, the connect flow and the
+console. `*` lists every org, and the default is empty. Empty gives no org an
+API connection. Its one reader is
 `acb_common.api_connections_flag.api_connections_allowed`. A reload applies a
-change. The flip waits for the rung 1 demo, and it stays OWNER-GATE
-(`enforcement-flip`).
+change.
+
+Production holds `*` (owner, 2026-12-01). So the chat tools of API-4 need
+`API_CHAT_ORGS` too. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`

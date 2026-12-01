@@ -6893,6 +6893,89 @@ async def _inject_mcp_servers(
         _log.info("mcp.copilot_registry_skipped", name=srv.name)
 
 
+#: API-4: the attribute of the run's grant check (``executor._integration_authorizer``)
+#: that holds the folded permission check of the run. A check without it (no
+#: member, a deny of a failed read) attaches no API tool.
+RUN_PERMISSION_ATTR = "has_permission"
+
+
+async def _inject_api_connections(
+    agent: Any,
+    agent_name: str,
+    *,
+    organization_id: str | None = None,
+    is_authorized: Any = None,
+    batch_thread: bool = False,
+    no_egress: bool = False,
+) -> None:
+    """Give *agent* the shared API tools of the run's org (API-4,
+    ``api_connections.md`` §2.4). It runs right after :func:`_inject_mcp_servers`
+    at both call sites, with the same org and grant check.
+
+    It attaches only when each of these holds, else it attaches nothing and
+    writes no brief line:
+
+    * the run reaches outside (no *no_egress*) and is not a batch run;
+    * the agent is not in :data:`UNTRUSTED_INPUT_AGENTS`, and the run holds no
+      email pack (OA-7b);
+    * ``API_CONNECTIONS_ORGS`` AND ``API_CHAT_ORGS`` hold the org, which is
+      *organization_id* (the server's stamp) or the run binding, never the
+      payload (R11);
+    * ``CONNECTED_SYSTEMS_ORGS`` holds the org too, because the brief block
+      is the only text that names a connection to the model;
+    * the agent is a native MAF agent, and a person watches the run;
+    * the run has a verified member, and *is_authorized* carries the folded
+      permission check (:data:`RUN_PERMISSION_ATTR`). A check of None, or a
+      deny with no such attribute, never means allow.
+
+    ``orchestrator.api_tools.attach`` then reads the connections, applies the
+    grant of the routes, adds the tools, installs the gate and writes the
+    brief lines. A fault never blocks the run.
+    Fence: ``tests/unit/test_api_chat_tools.py``."""
+    try:
+        from acb_skills import server_brief
+
+        server_brief.set_api_attached([], [])  # no API line of an older run stays
+    except Exception as exc:  # the class only
+        _log.warning("api.briefs_unavailable", error=type(exc).__name__)
+    if no_egress or batch_thread or is_authorized is None:
+        return
+    has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
+    if not callable(has):
+        return
+    if agent_name in UNTRUSTED_INPUT_AGENTS:
+        _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
+        return
+    if _holds_untrusted_pack(agent):
+        _log.info("api.untrusted_pack_skipped", agent=agent_name)
+        return
+    org = organization_id or _run_org_or_none()
+    if not org:
+        return
+    try:
+        from orchestrator import _maf_mcp, api_tools
+
+        if not api_tools.flags_on(str(org)):
+            return
+        if not _maf_mcp.connected_systems_org_allowed(str(org)):
+            # The "Connected systems" block is the only text that names a
+            # connection, and it shows only for an org of CONNECTED_SYSTEMS_ORGS
+            # (``executor._connected_systems_block``). With no block the model
+            # cannot name a connection, so no tool attaches.
+            _log.info("api.no_brief_block", agent=agent_name)
+            return
+        if not _maf_mcp.is_native_maf_agent(agent) or not _maf_mcp._person_present():
+            return
+        from orchestrator.executor import _verified_run_member
+
+        member = _verified_run_member()
+        if not member:
+            return
+        await api_tools.attach(agent, org=str(org), member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.attach_failed", error=type(exc).__name__)
+
+
 async def _note_withheld_servers(
     agent: Any, agent_name: str, *, organization_id: str | None, is_authorized: Any,
 ) -> None:
