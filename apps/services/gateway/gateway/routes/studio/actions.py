@@ -17,8 +17,9 @@ A read. No action runs here. These sources feed it:
 
 5. ``logic`` (STU-B4a): each first-party logic module of
    ``gateway.studio.logic.MODULES``, as ``logic:<name>``, class B. A row shows
-   only for an org on ``STUDIO_LOGIC_ORGS``. The registry ships empty, so the
-   source gives no row until a module registers.
+   only for an org on ``STUDIO_LOGIC_ORGS``. OPM-1c: the registry holds
+   ``ops_post_stock``, and a module with a ``flag`` shows only for an org on
+   that flag too (``flags.module_flag_allowed``).
 
 6. ``mcp`` (STU-B1b-1): each tool of an MCP server of the org, as
    ``mcp:<server>.<tool>``, class A or B (``gateway.studio.mcp_actions``).
@@ -192,8 +193,10 @@ async def _workflow_rows() -> list[dict[str, Any]]:
 
 def _logic_rows() -> list[dict[str, Any]]:
     """The logic modules of the registry (B4a), for an org on ``STUDIO_LOGIC_ORGS``.
-    The org is the bound tenant. A dark org, and an empty registry, give no row."""
-    if not flags.logic_allowed(current_tenant()):
+    The org is the bound tenant. A dark org, and an empty registry, give no row.
+    OPM-1c: a module with a ``flag`` shows only for an org that the flag opens."""
+    org = current_tenant()
+    if not flags.logic_allowed(org):
         return []
     return [{
         "id": f"logic:{name}",
@@ -204,7 +207,8 @@ def _logic_rows() -> list[dict[str, Any]]:
         "output_schema": None,
         "connection": None,
         "app": None,
-    } for name, module in sorted(_logic.MODULES.items())]
+    } for name, module in sorted(_logic.MODULES.items())
+        if flags.module_flag_allowed(module.flag, org)]
 
 
 def _chat_tool_rows() -> list[dict[str, Any]]:

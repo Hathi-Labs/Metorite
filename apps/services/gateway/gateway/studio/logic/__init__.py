@@ -13,19 +13,32 @@ applies the proposal in :mod:`gateway.studio.logic.apply`, all or none.
   ``(object, op)`` pairs that it may propose. A proposal outside ``writes`` is
   refused before any write.
 * ``run(input, reader)`` is a coroutine. ``reader`` is the ONLY way to read.
-  It is a closure over ``objects_store.query_records`` in the same session,
-  with the viewer of the CALLER (C8a), so a row that the caller cannot read
-  never reaches the module. The module receives only the reader, by
+  ``reader(object, filter=...)`` is a closure over ``objects_store.query_records``
+  and ``reader.get(object, id)`` over ``objects_store.get_record``, in the same
+  session, with the viewer of the CALLER (C8a). So a row that the caller cannot
+  read never reaches the module. The module receives only the reader, by
   convention. It is first-party code that Metorite engineers review, and it
-  runs in process. ⚠️ ``reader.__closure__`` holds the live session, so this is
-  no isolation boundary. B5 (member-authored code) MUST NOT reuse this closure
+  runs in process. ⚠️ The reader holds the live session in its closures, so
+  this is no isolation boundary. B5 (member-authored code) MUST NOT reuse it
   and needs a process or RPC boundary.
+* ``lock`` (OPM-1c): ``"org"`` makes the door take the org lock
+  (``objects_store.lock_org``) before the module runs. The lock holds to the end
+  of the transaction, so the module reads and the batch writes under it. Such a
+  module has a deadline of :data:`LOCK_DEADLINE_S` from the lock. Each read
+  gets the time that is left, and a run past it refuses with ``store_busy``.
+* ``flag`` (OPM-1c): the name of an org setting, such as ``OPS_APPS_ORGS``.
+  An org that the setting leaves out gets ``source_not_open`` at the door, and
+  the catalog leaves the module out. ``routes/studio/flags.module_flag_allowed``
+  reads it.
+* A module refuses an input with :class:`ModuleRefused`, whose code comes from
+  the closed list :data:`MODULE_CODES`. Each is a 422 with that code and one
+  fixed sentence. Each other exception of a module is ``logic_failed``.
 
-**The registry ships EMPTY.** :data:`MODULES` holds no module in production.
-A module registers here in the slice that adds it (B4c names the MRP run).
+**The registry** holds ``ops_post_stock`` (WS-OPS OPM-1c), and nothing else.
 A test adds its own module with ``monkeypatch.setitem``.
 
-⚠️ A module is in-process, trusted code. It has no sandbox and no time limit.
+⚠️ A module is in-process, trusted code. It has no sandbox. A module without
+``lock`` has no deadline of its own: each read has the deadline of the store.
 A member-authored module is B5, on the off-box sandbox. Fence:
 ``tests/unit/test_studio_logic.py``.
 """
@@ -34,11 +47,21 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel
 
-__all__ = ["LOGIC_CLASS", "MODULES", "LogicModule", "ProposedWrite", "Reader"]
+__all__ = [
+    "LOCK_DEADLINE_S",
+    "LOCK_ORG",
+    "LOGIC_CLASS",
+    "MODULES",
+    "MODULE_CODES",
+    "LogicModule",
+    "ModuleRefused",
+    "ProposedWrite",
+    "Reader",
+]
 
 #: The class of each logic action. A module writes records, so it is class B,
 #: and a call needs a direct proof (B4a) or, later, the member's card (B4b).
@@ -57,9 +80,46 @@ class ProposedWrite:
     data: Mapping[str, Any] | None = None
 
 
-#: ``reader(object_name, filter=..., sort=..., limit=..., offset=...)`` gives
-#: the records that the caller may read, as ``[{"id": ..., "data": {...}}]``.
-Reader = Callable[..., Awaitable[list[dict[str, Any]]]]
+#: The one value of ``LogicModule.lock`` (OPM-1c).
+LOCK_ORG = "org"
+#: The deadline of a module under the org lock, in seconds from the lock (OPM-1c).
+LOCK_DEADLINE_S = 2.0
+
+#: The codes that a module may refuse with (OPM-1c). A closed list.
+POSTING_TOO_LARGE = "posting_too_large"
+BAD_INPUT = "bad_input"
+UNKNOWN_ITEM = "unknown_item"
+UNKNOWN_LOCATION = "unknown_location"
+LOCATION_KIND = "location_kind"
+MODULE_CODES = frozenset({POSTING_TOO_LARGE, BAD_INPUT, UNKNOWN_ITEM, UNKNOWN_LOCATION,
+                          LOCATION_KIND})
+
+
+class ModuleRefused(Exception):
+    """A module refuses its input (OPM-1c). *code* must be in
+    :data:`MODULE_CODES`, else the constructor raises ``ValueError`` and the run
+    is ``logic_failed``. The door answers 422 with the code and one fixed
+    sentence, so a module never chooses the text of an answer."""
+
+    def __init__(self, code: str) -> None:
+        if code not in MODULE_CODES:
+            raise ValueError("not a module refusal code")
+        super().__init__(code)
+        self.code = code
+
+
+class Reader(Protocol):
+    """The reads of one run, as the caller.
+
+    ``reader(object_name, filter=..., sort=..., limit=..., offset=...)`` gives
+    one page of the records that the caller may read, as
+    ``[{"id": ..., "data": {...}}]``. ``reader.get(object_name, record_id)``
+    gives one such record, or None (OPM-1c)."""
+
+    async def __call__(self, object_name: str, *, filter: Any = None, sort: Any = None,
+                       limit: Any = None, offset: Any = None) -> list[dict[str, Any]]: ...
+
+    async def get(self, object_name: str, record_id: str) -> dict[str, Any] | None: ...
 
 
 @dataclass(frozen=True)
@@ -72,7 +132,21 @@ class LogicModule:
     writes: frozenset[tuple[str, str]]
     run: Callable[[Any, Reader], Awaitable[list[ProposedWrite]]]
     title: str | None = None
+    #: ``"org"`` or None (OPM-1c). See the module text.
+    lock: str | None = None
+    #: The name of the org setting that opens the module, or None (OPM-1c).
+    flag: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.lock not in (None, LOCK_ORG):
+            raise ValueError("lock is 'org' or None")
 
 
-#: The registry, by name. EMPTY in production (B4a).
-MODULES: dict[str, LogicModule] = {}
+def _registry() -> dict[str, LogicModule]:
+    from gateway.studio.logic import ops_post_stock
+
+    return {ops_post_stock.MODULE.name: ops_post_stock.MODULE}
+
+
+#: The registry, by name (OPM-1c: ``ops_post_stock`` only).
+MODULES: dict[str, LogicModule] = _registry()

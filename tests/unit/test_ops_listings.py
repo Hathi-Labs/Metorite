@@ -14,7 +14,7 @@ b. :func:`listing_problems` is the listing test of §5.6 rule 7. The three objec
    that the posting module writes have the writer ``ops_post_stock`` and no
    ``access``. ``stock_ledger`` is append-only. No action creates, changes or
    deletes a record of them. A copy with ``access`` on one of them fails here.
-c. The hot fields equal §5.9: 10 in the package, at most 8 for one object.
+c. The hot fields equal §5.9: 11 in the package, at most 8 for one object.
 d. The rules: ``group_sum_min`` on the ledger, ``unique`` on each key, and the
    hierarchy on ``location``.
 e. The party fields of §5.2 sit on ``crm.company``.
@@ -48,7 +48,7 @@ from acb_common.studio_manifest import parse_uses, validate_manifest
 TID = "operations"
 WRITER = "ops_post_stock"
 LOGIC = f"logic:{WRITER}"
-#: The catalog of an org on ``STUDIO_LOGIC_ORGS`` once OPM-1c registers the module.
+#: The catalog of an org on ``STUDIO_LOGIC_ORGS`` and ``OPS_APPS_ORGS`` (OPM-1c).
 CATALOG = {LOGIC: "B"}
 #: The objects that only the posting module writes (§5.4, §5.6 rule 7).
 WRITTEN = ("stock_ledger", "stock_balance", "item_valuation")
@@ -56,7 +56,7 @@ WRITTEN = ("stock_ledger", "stock_balance", "item_valuation")
 EDITED = ("item_stock", "location", "unit_conversion", "batch")
 #: The hot fields of the package, from the table of §5.9.
 HOT = {
-    "stock_ledger": {"item_key", "location_key", "qty"},
+    "stock_ledger": {"item_key", "location_key", "qty", "posting_id"},
     "stock_balance": {"balance_key", "item_key", "location_key"},
     "item_stock": {"product"},
     "item_valuation": {"item_key"},
@@ -117,8 +117,9 @@ def test_validate_manifest_passes_with_the_logic_catalog() -> None:
 
 
 def test_a_catalog_with_no_logic_row_refuses_the_listing() -> None:
-    """The publish checks WITH the catalog, and the catalog has no logic row until
-    OPM-1c fills ``MODULES``. So no real org installs the listing early."""
+    """The publish checks WITH the catalog. OPM-1c: the catalog has the logic row
+    only for an org on ``STUDIO_LOGIC_ORGS`` and ``OPS_APPS_ORGS``. So a copy of
+    the listing under another id does not publish for an org off the flag."""
     errors = validate_manifest(_doc(), catalog={})
     assert [(e.path, LOGIC in e.message) for e in errors] == [("$.actions[0].uses", True)]
 
@@ -167,7 +168,7 @@ def test_the_hot_fields_equal_the_budget_of_section_5_9() -> None:
     doc = _doc()
     hot = {o["name"]: {f["key"] for f in o["fields"] if f.get("hot")} for o in doc["objects"]}
     assert {k: v for k, v in hot.items() if v} == HOT
-    assert sum(len(v) for v in hot.values()) == 10
+    assert sum(len(v) for v in hot.values()) == 11
     assert all(len(v) <= MAX_HOT_PER_OBJECT for v in hot.values())
     assert sum(len(v) for v in hot.values()) <= MAX_HOT_PER_ORG
 
