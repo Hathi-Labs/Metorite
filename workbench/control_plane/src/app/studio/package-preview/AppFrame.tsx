@@ -23,6 +23,7 @@ import GenerativeUINode from "@/components/GenerativeUINode";
 import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
+import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
@@ -576,6 +577,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         <SelectButton label="Page" value={built.page.id} widthClass="w-48" options={floorPick} onChange={setPage} />
       ) : null}
       {parts.lifetime ? <PackageLifetimeBar pkg={pkg} /> : null}
+      {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
         return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} /> : null;
