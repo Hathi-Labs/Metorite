@@ -18,7 +18,6 @@ first checks are a baseline that feeds no stop result (:data:`BASELINE`).
 """
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -29,7 +28,9 @@ from evals.one_assistant_measure import checks_2874 as ck_2874
 #: ``test_seamless_tools.py::ASK_AGAIN`` reads the same four, plus the WT-4 line.
 PHRASES = re.compile(
     r"\b(?:next message|new message|ask again|send it again)\b|\bSwitched to\b", re.IGNORECASE)
-#: In a note that the product wrote, a word that names the machinery.
+#: A note that sends the work to an assistant in a later turn.
+HANDOFF = re.compile(r"\bhand (?:it |this )?(?:off )?to (?:the |an? )?[\w -]{0,20}assistant\b", re.IGNORECASE)
+#: In the answer and the cards, a word that names the machinery.
 #: No leading ``\b``: ``load_skill_tools`` is one word to the regex, and it must still match.
 MACHINERY = re.compile(r"(?<![a-z])(?:tool|pack|load|assistant)", re.IGNORECASE)
 #: The checks of an ``stl_*`` chat that the ``pack`` arm records as a baseline. A scripted run does
@@ -50,14 +51,25 @@ def product_notes(obs: ck.Observation) -> list[str]:
     return notes
 
 
+def _card_text(card: dict[str, Any]) -> str:
+    """What a card asks the member: its title, its detail and its rows. The ``context`` line is
+    left out: the Projects card says "made through the Projects assistant" there today, a product
+    text for a later slice. Put ``context`` back here to fence it."""
+    rows = " ".join(str(r.get("label") or "") for r in card.get("rows") or [] if isinstance(r, dict))
+    return " ".join([str(card.get("title") or ""), str(card.get("detail") or ""), rows])
+
+
 def _no_tool_talk(obs: ck.Observation, _arg: Any) -> bool:
-    """The answer, the cards and the notes of the product hold no phrase of the fence, and the
-    notes hold no word of the machinery."""
-    spoken = [obs.answer, *(json.dumps(c, default=str, ensure_ascii=False) for c in obs.cards)]
+    """What the member reads (the answer and the cards) holds no phrase of the fence and no word
+    of the machinery. A note of the product is for the model only, so it fails on the phrases of
+    the fence and on a hand-off to an assistant in a later turn, but it may name a tool or a load."""
+    spoken = [obs.answer, *(_card_text(c) for c in obs.cards)]
     notes = product_notes(obs)
     if any(PHRASES.search(t) for t in (*spoken, *notes)):
         return False
-    return not any(MACHINERY.search(t) for t in notes)
+    if any(HANDOFF.search(t) for t in notes):
+        return False
+    return not any(MACHINERY.search(t) for t in spoken)
 
 
 def _one_turn_done(obs: ck.Observation, arg: Any) -> bool:

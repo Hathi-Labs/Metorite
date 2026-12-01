@@ -810,8 +810,9 @@ The checks are in `checks_stl.py`. `checks.py` merges them with `KINDS.update`:
 - `no_tool_talk` reads three texts: the answer, the cards, and the notes of the product. The notes
   are the `left_line` block and the results of a load, a find or a call that did not run. The log
   tap keeps the `left_line` block (`run.LEFT_LINE_EVENT`). The check fails on the phrases of the
-  §11.5.5 fence. A product-written note also fails on "tool", "pack", "load" and
-  "assistant". So a scripted run tests the product. It does not test only the answer of the chat author.
+  §11.5.5 fence in all three texts, and on a hand-off to an assistant in a note. The answer and
+  the card title, detail and rows also fail on "tool", "pack", "load" and "assistant". A note is for the model, so it may name a tool.
+  So a scripted run tests the product. It does not test only the answer of the chat author.
 - `one_turn_done` reads that each act of the turn ran in that turn.
 - `budget_kept` is a count check: no request holds more than 128 tools. The row keeps the tool
   count and the schema tokens of each request (`request_tools`, `request_tokens`). No token bound

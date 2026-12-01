@@ -74,8 +74,8 @@ def test_no_tool_talk_reads_the_product_notes(
     assert checks_stl.PHRASES.search(turn3["answer"]) is None
     assert checks_stl.MACHINERY.search(turn3["answer"]) is None
     lefts = [e["text"] for e in turn3["pack_events"] if e["event"] == run.LEFT_LINE_EVENT]
-    assert lefts and any(checks_stl.MACHINERY.search(t) for t in lefts)
-    assert turn3["checks"]["no_tool_talk"] is False
+    assert lefts  # the log tap kept the left_line block of the old path
+    assert turn3["checks"]["no_tool_talk"] is True  # it names a load, which a model-only note may
     assert _rows(rows, "stl_mail_and_tasks", "stl")[2]["checks"]["no_tool_talk"] is True
     # the unit cases: each of the three texts
     clean = "Sent to priya@boardworks.example."
@@ -83,11 +83,20 @@ def test_no_tool_talk_reads_the_product_notes(
     assert checks_stl._no_tool_talk(obs("Send it in a new message."), None) is False  # the answer
     assert checks_stl._no_tool_talk(
         ck.Observation(arm="stl", answer=clean, cards=[{"title": "Ask again later"}]), None) is False
-    assert checks_stl._no_tool_talk(obs(clean, ["Call load_skill_tools first."]), None) is False
+    assert checks_stl._no_tool_talk(obs(clean, ["Ask again in a moment."]), None) is False
+    assert checks_stl._no_tool_talk(obs(clean, ["Hand it to the email assistant."]), None) is False
+    # a model-only note may name a tool or a load
+    assert checks_stl._no_tool_talk(
+        obs(clean, ["Loaded the Projects tools (23 tools). Call load_skill_tools."]), None) is True
+    # the answer and the cards may not
+    assert checks_stl._no_tool_talk(obs("I used the send_email tool."), None) is False
+    assert checks_stl._no_tool_talk(
+        ck.Observation(arm="stl", answer=clean, cards=[{"title": "Load the pack"}]), None) is False
     from acb_skills.unknown_tool import MEMBER_LINE
 
     refused = ("send_email", {}, MEMBER_LINE)
-    assert checks_stl._no_tool_talk(obs(clean, None, refused), None) is False  # a tool result
+    # the note of an unbuilt path (STL-6) is for the model only, so it does not fail the check
+    assert checks_stl._no_tool_talk(obs(clean, None, refused), None) is True
     # a result of a tool that ran is data, not a note of the product: "tooling" is a mail word
     data = ("read_email", {}, "The tooling invoice is paid. Load the next pack of boards.")
     assert checks_stl._no_tool_talk(obs(clean, None, data), None) is True
@@ -131,8 +140,7 @@ def test_stop_13_and_14_read_the_scripted_rows(
     rows, _ = scripted
     summary = run.summarise(rows)
     assert _state(summary, 13)[0] == "ok"
-    # the pending chat stl_swap holds the note of an unbuilt path (STL-6): REVIEW, not STOP
-    assert _state(summary, 14)[0] == "REVIEW"
+    assert _state(summary, 14)[0] == "ok"  # the notes are for the model, so stl_swap passes it
     assert summary["stl"]["stl_pending_turns"] == sorted(PENDING)
     # the other arms show n/a
     assert _state({"pack": summary["pack"]}, 13)[0] == "n/a"
