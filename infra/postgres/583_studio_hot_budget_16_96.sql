@@ -1,5 +1,5 @@
 -- ============================================================================
--- 581_studio_hot_budget_16_96.sql — a larger hot field budget for the Studio
+-- 583_studio_hot_budget_16_96.sql — a larger hot field budget for the Studio
 -- object store (WS-STU C10c).
 --
 -- What: one CREATE OR REPLACE of the function `studio_object_fields_hot_budget`
@@ -27,8 +27,8 @@
 -- Tenant-scoped (R5): no new table. RLS and the policies of 323 cover
 -- `studio_object_fields`, and the advisory lock key still starts with the org.
 --
--- The number is taken at build time (R1). On 2026-12-01 origin/main held up
--- to 575, and open branches held 580. Check it again at merge
+-- The number is taken at build time (R1). The box ledger booked 581 on
+-- 2026-12-01, and then 583, because main passed 581 with 582. Check it again at merge
 -- (scripts/premerge.sh). Pinned by tests/unit/test_studio_objects_r8.py,
 -- which finds the latest file that defines the function by CONTENT, never by
 -- number (R1).

@@ -118,7 +118,7 @@ MAX_OBJECTS_PER_ORG = 200
 MAX_RECORDS_PER_ORG = 1_000_000
 MAX_RECORD_BYTES_PER_ORG = 2 * 1024**3
 #: The index budget. The trigger ``studio_object_fields_hot_budget`` holds both.
-#: C10c (task 3094, owner 2026-12-01) raised 8 and 24 to 16 and 96 (migration 581).
+#: C10c (task 3094, owner 2026-12-01) raised 8 and 24 to 16 and 96 (migration 583).
 MAX_HOT_PER_OBJECT = 16
 MAX_HOT_PER_ORG = 96
 #: A field turns hot on an object of at most this many records (the C2 size).

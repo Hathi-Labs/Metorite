@@ -28,7 +28,7 @@ d. A hot field fills its side-table row in the statement of the record
    write, and only a hot field does.
 e. The budget: the 17th hot field of an object and the 97th of an org are
    refused, by the store and by the trigger, also under two writers at once.
-   C10c (task 3094) raised the caps from 8 and 24 to 16 and 96 (migration 581).
+   C10c (task 3094) raised the caps from 8 and 24 to 16 and 96 (migration 583).
 f. A record of more than 64 KiB is refused, by the store and by the CHECK.
 g. A field turns hot with a backfill, on an object of at most 50,000 records.
 h. A deleted package or object leaves no record and no hot row.
