@@ -332,6 +332,28 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert not compute_enabled(None)
 
 
+def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6a, agent_sandbox.md §12.7 decision 2. The reload list holds the
+    deny list, and the one reader of the tools gate sees a change with no
+    restart. Mutation: tools_enabled skips the deny list -> the second
+    ``acme`` assert fails."""
+    from orchestrator.sandbox_broker import tools_enabled
+
+    assert fr.reloadable("USER_TOOL_DISABLED_ORGS")
+    monkeypatch.setenv("USER_TOOL_DISABLED_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    monkeypatch.setenv("MAF_CODING_SCOPE", "tools:acme,tools:globex")
+    get_settings.cache_clear()
+    assert tools_enabled("acme")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_DISABLED_ORGS",)
+    assert not tools_enabled("acme")
+    assert tools_enabled("globex")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "*"})
+    fr.reload_flags()
+    assert not tools_enabled("globex")
+
+
 def test_chat_card_record_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-CO CO-17, chat_organization.md §16.3. The reload list holds the key,
     and the one reader of the card record switch sees a change with no restart."""

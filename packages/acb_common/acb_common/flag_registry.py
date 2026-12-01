@@ -1827,6 +1827,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_alignment_findings_r8.py.
     triage_verdict_orgs: str = ""
 
+    # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
+    #
+    # A DENY list: the organization ids whose `tools` target is off, or `*`
+    # for each one. Empty, the default, disables nothing. It opens nothing:
+    # the tools target still needs `tools:<org>` in MAF_CODING_SCOPE. Both
+    # sides compare in lower case. Listed, `build_tool` and `run_tool` refuse
+    # each new step, and the reaper stops an idle tools container. A running
+    # step finishes. The one reader is
+    # `orchestrator.sandbox_broker.tools_enabled`. A SIGHUP reload applies a
+    # change (`docs/flag_reload.md`). 🔴 A change on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_sandbox_scope_all_orgs.py,
+    # tests/unit/test_sandbox_broker_tools.py and tests/unit/test_flag_reload.py.
+    user_tool_disabled_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
