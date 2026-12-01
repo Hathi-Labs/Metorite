@@ -12,7 +12,7 @@
 --       one channel of SW-77a, so no new table, route or tool exists. A paused
 --       run is derived at read time from this record, never stored.
 -- Depends on: 539_agent_box_health.sql (the table) and
---       567_agent_box_health_capacity.sql (host_label, which the match reads).
+--       572_agent_box_health_capacity.sql (host_label, which the match reads).
 --
 -- Expand only (R6): ADD COLUMN IF NOT EXISTS with no default and no backfill.
 -- Old code does not name the new columns, so they stay NULL until the new
