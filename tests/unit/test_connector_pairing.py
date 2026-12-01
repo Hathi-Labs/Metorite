@@ -585,3 +585,18 @@ async def test_a_streamed_body_over_the_cap_is_413_with_no_length(edge_on, flag_
         assert res.json() == {"error": "invalid_request"}
         assert res.headers["cache-control"] == "no-store"
     assert seen and all("content-length" not in h for h in seen)
+
+
+async def test_the_gate_reads_the_count_and_the_end_of_a_pause_in_one_statement() -> None:
+    """Repair round 2: a second statement would read a later snapshot, so a
+    miss between the two could make ``Retry-After`` read short."""
+    sql: list[str] = []
+
+    class _Gate:
+        async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+            sql.append(str(statement))
+            return _Result([_Row(all_misses=203, org_misses=0, org_retry=None, pause_retry=600)])
+
+    gate = await cp.gate(_Gate(), ORG)
+    assert gate == cp.Gate(cp.PAUSED, 600)
+    assert len(sql) == 1 and "pause_retry" in sql[0] and "all_misses" in sql[0]

@@ -470,21 +470,21 @@ SELECT
                 min(created_at) + make_interval(secs => CAST(:miss_window AS double precision)) - now())) AS integer)
        FROM connector_pairing
       WHERE kind = 'miss' AND organization_id = CAST(:org AS uuid)
-        AND created_at > now() - make_interval(secs => CAST(:miss_window AS double precision))) AS org_retry
-"""
-
-#: When the pause ends: the miss whose end of window takes the rolling count
-#: back to :data:`PAUSE_LIMIT`. With *n* misses in the window, that is the
-#: ``n - PAUSE_LIMIT``-th oldest one, 60 minutes after it was written.
-_PAUSE_END_SQL = """
-SELECT GREATEST(CAST(CEIL(EXTRACT(EPOCH FROM
-           created_at + make_interval(secs => CAST(:pause_window AS double precision)) - now()))
-           AS integer), 1) AS retry
-  FROM connector_pairing
- WHERE kind = 'miss'
-   AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))
- ORDER BY created_at
- OFFSET CAST(:skip AS integer) LIMIT 1
+        AND created_at > now() - make_interval(secs => CAST(:miss_window AS double precision))) AS org_retry,
+    -- When the pause ends: the miss whose end of window takes the rolling
+    -- count back to the limit. With n misses, that is the (n - limit)-th
+    -- oldest one, 60 minutes after it. One statement reads it with the
+    -- count, in one snapshot, so a miss between two reads cannot shorten it.
+    (SELECT GREATEST(CAST(CEIL(EXTRACT(EPOCH FROM
+                w.created_at + make_interval(secs => CAST(:pause_window AS double precision))
+                - now())) AS integer), 1)
+       FROM (SELECT created_at, row_number() OVER (ORDER BY created_at) AS rn,
+                    count(*) OVER () AS n
+               FROM connector_pairing
+              WHERE kind = 'miss'
+                AND created_at > now() - make_interval(secs => CAST(:pause_window AS double precision))
+            ) AS w
+      WHERE w.rn = w.n - CAST(:pause_limit AS integer)) AS pause_retry
 """
 
 _MISS_COUNT_SQL = """
@@ -775,13 +775,10 @@ async def gate(db: Any, org: str) -> Gate | None:
     """
     row = (await _exec(db, _GATE_SQL, {
         "org": str(org), "pause_window": PAUSE_WINDOW_S, "miss_window": MISS_WINDOW_S,
+        "pause_limit": PAUSE_LIMIT,
     })).one()
-    misses = int(row.all_misses)
-    if misses > PAUSE_LIMIT:
-        retry = (await _exec(db, _PAUSE_END_SQL, {
-            "pause_window": PAUSE_WINDOW_S, "skip": misses - PAUSE_LIMIT - 1,
-        })).scalar_one_or_none()
-        return Gate(PAUSED, max(int(retry or 1), 1))
+    if int(row.all_misses) > PAUSE_LIMIT:
+        return Gate(PAUSED, max(int(row.pause_retry or 1), 1))
     if int(row.org_misses) >= MISS_LIMIT:
         return Gate(LOCKED, max(int(row.org_retry or 1), 1))
     return None
