@@ -117,7 +117,7 @@ The EA-13a stamp is `mcp:<host>:<slug>`, so Claude Code reads "Claude Code". The
 
 **SW-10a is BUILT 2026-10-25, not merged, dark (branch `sw10-stranded-mt-c6156bf6`, Metorite task #341).** Stranded runs: nudge once, then hand it to a person (§12.6). Three fixes go live at the merge: an answer that no agent reads turns `stale` after five minutes, an approved archive closes its run, and the agent of a run that the server closed may still leave one late summary. The sweep ships dark behind `agent_run_sweep_enabled`, default off. Migration 305.
 
-**SW-11a is BUILT 2026-10-25, not merged (branch `sw11-attention-mt-eb3949d0`, Metorite task #342).** Needs attention: stalled runs, open runs of closed tasks and tasks blocked by parked work (§12.7). A lens of the Projects board shows them, and a count on the project header opens it. Resume and Close the run are its two acts. It goes live at the merge with no flag of its own, and it adds no migration.
+**SW-11a is BUILT 2026-10-25, not merged (branch `sw11-attention-mt-eb3949d0`, Metorite task #342).** Needs attention: stalled runs, open runs of closed tasks and tasks blocked by parked work (§12.7). A lens of the Projects board shows them. The count sits on its toolbar tab, and the tab opens it (HDR-1, AMR-21 in `agent_coordination.md` §3.12.22). Resume and Close the run are its two acts. It goes live at the merge with no flag of its own, and it adds no migration.
 
 **Verified against code on 2026-10-15 at `7512100f5`.** The sixth audit read the anchors of EA-6e and EA-6g at that commit: `mcp.py` (`instructions` and `_dispatch`), `archive_task` at `tasks.py:1160`, `_write_activity` at `agent_runs.py:619`, `TestTheInstructions` at `test_mcp_edge_agent_runs.py:299`, and the class C row of the archive at `manifest.py:161`. The EA-6 audit read §6.1, §9.2, §9.5, §9.6 and §15 on 2026-10-14 at `2295c9bf9`.
 
@@ -4156,6 +4156,8 @@ The router is `gateway.routes.crm`, with 136 method and path pairs on 2026-10-29
 | Connection, sync, import, cutover, reset and export | `connection.py`, `sync.py`, `import_zoho.py`, `stage_metadata.py`, `cutover.py`, `POST /crm/reset` and `export.py` | X | §19.11 |
 
 **CRM-M2a, 2026-11-08.** `app_manifests/crm.py` gives class B or C to the writes of Setup, the questions, the AI runs and the saved views. This table gives class X to them. The chat-parity ratchet then counts each one as chat debt, because each UI action must also work from chat. Each of those rows stays `off_door`, with the reason that this table gives. MCP-P2a keeps them off the door, unless the owner opens one.
+
+**Task 3959.** `PATCH /crm/settings`, the cutover start, the switch and the reset are class X in `crm.py` now, as this table says. So they are not chat debt.
 
 On 2026-11-08 the CRM router had 144 method and path pairs.
 

@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
@@ -13187,7 +13188,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-1g** Core operators on custom fields | 4622 | HIGH | The core list, board, export and aggregate take `.has`, `.starts`, `.not`, `.empty`, `.from` and `.to` on `custom.<key>`, behind `CRM_CORE_FILTER_WORDS_ORGS`, with a real database test. The fixed columns are task 4639 | `test_crm_filter_ops_r8.py` |
 | **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
-| **CRM-UI-4** Related lists | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
+| **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
 | **CRM-UI-5** Timeline and related filters | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
@@ -13202,6 +13203,20 @@ date ranges today. Each other operator needs gateway work. Build UI-1g (task
 list only. A module list takes the operator words on `field.<key>` only, behind
 `CRM_MODULE_FIND_ORGS`. The CRM screen sends `custom.<key>`, which takes no
 word.
+
+**What CRM-UI-4 built.**
+
+- A company has "View all" on its contacts and on its deals. A contact has it
+  on its deals. The address holds `company_id` or `contact_id`.
+- The list sends the same filter as the related list. It sends no
+  `pipeline_id`, because a related list covers every pipeline.
+- The filter draws as a chip that the member can remove. While it is on, the
+  list has no board switch, no pipeline picker and no "Save view". A board
+  cannot filter by a relation, and a saved view cannot hold one.
+- Each related list shows "Last touched", from its newest `last_activity_at`.
+  A list with no activity shows no line.
+- The contacts of a deal have no "View all". The contact list route has no
+  filter for a deal, so that link needs gateway work.
 
 **What this table changes in section 19.2.**
 

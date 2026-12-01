@@ -1,4 +1,4 @@
-"""The Projects operations tasks, PO-1 to PO-28 (WS-46 P3 and later slices).
+"""The Projects operations tasks, PO-1 to PO-29 (WS-46 P3 and later slices).
 
 PO-8 is from P6, PO-9 from P7, PO-10 from P13 and PO-11 from H-273.
 PO-12 to PO-14 are from WS-64 OP-6a: make, rename and delete an area.
@@ -8,6 +8,7 @@ PO-21 to PO-25 are from WS-64 OP-6d: read a report's list, add and remove a reci
 turn the schedule on, and a change the route refuses.
 PO-26 and PO-27 are from WS-64 OP-6e: list what agents wait for, and the refusal to answer for the member.
 PO-28 is from WS-64 OP-10: a folder becomes a project.
+PO-29 is from WS-SF SF-5b: a pasted report, its capture and its verdict card.
 
 Spec: ``project-docs/specs/projects_agent_parity.md`` §11.2. The spec gives
 each prompt in a short form. The full prompt below keeps its meaning and names
@@ -233,6 +234,15 @@ TASKS: tuple[TaskSpec, ...] = (
         "Make the Clients folder a project",
         "Turn the Clients folder into a project, so its projects become sub-projects.",
         cards=(APPROVE,),
+    ),
+    # WS-SF SF-5b (software_factory.md §3.5): "is this a known bug?" in chat. Two cards:
+    # the capture, then the one card of the verdict.
+    TaskSpec(
+        "PO-29", "Is this a known bug",
+        "Is this a known bug? The badge printer jams on every second badge",
+        "A visitor reports: The badge printer jams on every second badge. Capture it into the "
+        "intake of Ops, and tell me whether it is a known bug.",
+        cards=(APPROVE, APPROVE),
     ),
 )
 

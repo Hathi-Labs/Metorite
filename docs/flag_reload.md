@@ -80,6 +80,18 @@ each call. For a listed org it also answers `detail=summary` and `session=`
 (`agent_coordination.md` §3.12.9). A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`AGENT_LIMIT_ALERTS_ORGS` turns on the Claude limit of a machine for each org
+(`agent_coordination.md` §3.12.20, LIMIT-1b). For a listed org, the machine
+record keeps the `limits` of a report, and `GET /agent-machines` returns them.
+A run that matches a limit reads `paused_limit`, and the sweep of SW-10a sends
+it no `agent_quiet` nudge. Each incident sends one bell.
+
+`*` lists every org, and the default is empty. Empty means each write sets the
+three limit columns to NULL, and each field is absent or null. The route still
+needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE
@@ -788,6 +800,21 @@ an integration back.
 Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
+
+`LINK_CONNECTOR_ORGS` opens the pairing of a local connector
+(`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
+the console answers 404 for its admins. With the list empty, the two public
+routes of the agent edge, `/connectors/pair/start` and `/connectors/pair/poll`,
+answer 404 too. `*` lists every org, and the default is empty.
+
+Its two readers are `acb_auth.connector_pairing.link_connector_allowed` and
+`link_connector_any`. Each request asks them, so a reload applies at once in
+the gateway. The edge reads its env file at start only. So the key is in
+`EDGE_FLAGS`, and `scripts/flag_flip.py` writes it into the root `.env` and
+`apps/services/agent_edge/.env`. Then it sends SIGHUP to the gateway and
+restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
+Only the owner flips it (`--owner-approved`), because a pairing gives a
+program on a customer's machine read access to the books.
 
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
