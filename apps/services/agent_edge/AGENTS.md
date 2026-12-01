@@ -15,6 +15,15 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - `POST /oauth/token` serves `authorization_code` with PKCE S256 and `refresh_token`.
 - `POST /oauth/revoke` answers 200 for an unknown token (RFC 7009).
 
+## The pairing of a local connector (WS-LNK LNK-2)
+
+- `connector_pairing.py` holds `POST /connectors/pair/start` and `POST /connectors/pair/poll` (`integrations_console.md` §3.8.4 and §3.8.14). They take no bearer. The program on the customer's machine has no credential yet. `EdgeGate` answers first, so both need `agent_access_enabled`. Each answers 404 while `LINK_CONNECTOR_ORGS` is empty (`connector_pairing.link_connector_any`).
+- The checks run in this order. A query string gets 400, and a type other than `application/json` gets 400. A body over 4096 bytes gets 413, from a capped read. A body that is not a JSON object gets 400. Every answer says `Cache-Control: no-store`.
+- The source address is `request.client.host` only. The module names no forwarded header.
+- The rules, the SQL and the limits live in `acb_auth.connector_pairing`. The start limit counts rows in Postgres there, so the edge adds no limiter (rule 8 stays).
+- A poll answers 200 or 400 only, and 503 for an outage of the database. The program stops at any other status.
+- No log line holds a code or a credential (rule 7). Fences: `tests/unit/test_connector_pairing.py` and `tests/unit/test_connector_pairing_r8.py`.
+
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)
 
 - `POST /mcp` is the stateless MCP endpoint. `mcp.py` holds the transport and the order of the checks of spec §9.6.
