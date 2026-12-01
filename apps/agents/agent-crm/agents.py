@@ -299,6 +299,8 @@ _LISTED_WRITES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     # Task 3958 (P-3h): crm_set_module_sync, the hold of one count key of the
     # Zoho sync. A key is a fixed word of ``crm_sync.holds.FIXED_KEYS``, or
     # ``module:`` and a Zoho API name. ``_SYNC_HOLD_KEY`` holds the same text.
+    # The path guard test bans a built ``/crm`` path, so the entry is a literal.
+    # ``test_the_listed_hold_pattern_is_built_from_the_hold_alphabet`` holds the two equal.
     # The body holds only ``sync``.
     ("PUT", re.compile(r"/crm/sync/modules/(?:organizations|contacts|leads|deals|activities|tasks|module:[A-Za-z][A-Za-z0-9_]{0,99})"),
      frozenset({"sync"})),
@@ -7907,6 +7909,7 @@ _SYNC_KEY_WORDS: dict[str, str] = {
 _SYNC_CORE_MODULES: dict[str, str] = {
     "accounts": "organizations", "contacts": "contacts", "leads": "leads",
     "deals": "deals", "tasks": "tasks",
+    "calls": "activities", "events": "activities", "notes": "activities",
 }
 
 _SYNC_MODULE_PREFIX = "module:"
@@ -8131,6 +8134,12 @@ def _sync_key(module: Any, health: dict[str, Any]) -> tuple[str | None, str]:
         " ".join(str(m.get("label") or "").split()).casefold())]
     if len(found) > 1:
         return None, f"{data(word)} names more than one module. Give its API name. Nothing was changed."
+    if found:
+        # A label can name a core or activity module. It then takes the fixed key
+        # that the route accepts, as the words of the model do above.
+        api = str(found[0].get("api_name") or "")
+        if api.casefold() in _SYNC_CORE_MODULES:
+            return _SYNC_CORE_MODULES[api.casefold()], ""
     key = f"{_SYNC_MODULE_PREFIX}{found[0].get('api_name')}" if found else ""
     if not found or re.fullmatch(_SYNC_HOLD_KEY, key) is None:
         return None, (f"The Zoho sync has no module {data(word)}. Nothing was changed. "

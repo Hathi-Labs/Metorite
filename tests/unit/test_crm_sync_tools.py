@@ -315,6 +315,49 @@ async def test_a_module_word_resolves_to_one_count_key(word, key, monkeypatch) -
     assert _wire(calls) == [("POST", "/crm/sync/zoho", {"only": key})]
 
 
+def _renamed(label_of: dict[str, str]) -> _State:
+    """A health read where some core or activity modules carry a new label."""
+    state = _State()
+    for api, label in label_of.items():
+        state.health["modules"] = [m for m in state.health["modules"]
+                                   if m["api_name"] != api]
+        state.health["modules"].append(
+            {"api_name": api, "label": label, "custom": False, "api_supported": True,
+             "mirrored": True})
+    return state
+
+
+@pytest.mark.parametrize(("api", "label", "word", "key"), [
+    ("Deals", "Opportunities", "opportunities", "deals"),
+    ("Accounts", "Companies", "companies", "organizations"),
+    ("Calls", "Phone calls", "phone calls", "activities"),
+    ("Events", "Meetings", "meetings", "activities"),
+])
+async def test_a_label_of_a_core_module_resolves_to_its_fixed_key(
+        api, label, word, key, monkeypatch) -> None:
+    """A renamed label must not give ``module:<ApiName>``, which the route
+    refuses with a 422. Mutation: drop the map after the label match -> red."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _renamed({api: label}))
+    await _M.crm_sync_now(word)
+    assert _wire(calls) == [("POST", "/crm/sync/zoho", {"only": key})]
+    assert f"«{api}»" not in cards[0]["title"]
+    cards.clear()
+    calls = _gateway(monkeypatch, _renamed({api: label}))
+    await _M.crm_set_module_sync(word, False)
+    assert _wire(calls) == [("PUT", f"/crm/sync/modules/{key}", {"sync": False})]
+    assert f"module:{api}" not in repr(cards)
+    assert key.capitalize() in cards[0]["title"] or key == "activities"
+
+
+def test_the_listed_hold_pattern_is_built_from_the_hold_alphabet() -> None:
+    """The entry and ``_SYNC_HOLD_KEY`` hold one alphabet, as two literals.
+    Mutation: change one of them and not the other -> red."""
+    [entry] = [p for verb, p, _ in _M._LISTED_WRITES
+               if verb == "PUT" and p.pattern.startswith("/crm/sync/")]
+    assert entry.pattern == f"/crm/sync/modules/{_M._SYNC_HOLD_KEY}"
+
+
 async def test_an_unknown_module_gets_no_card(monkeypatch) -> None:
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
