@@ -1093,6 +1093,10 @@ _NOT_A_VERB = frozenset({
     "validate_and_fix_openai_tools", "validate_and_fix_thinking_param",
     "validate_chat_completion_tool_choice", "normalize_drop_params",
     "drop_params_env_flag", "flatten_form_field_values", "safe_deep_copy",
+    # Compute a price from the local model map. No request. litellm loads
+    # these on first use, so ``dir(litellm)`` shows them only after an earlier
+    # test in the same process asked for one.
+    "completion_cost", "cost_per_token",
     # Map a model or a provider, or read the local model map. No request.
     "get_llm_provider", "declared_authenticating_provider", "get_vertex_ai_model_route",
     "responses_api_bridge_check", "supports_httpx_timeout", "is_bedrock_pricing_only_model",
