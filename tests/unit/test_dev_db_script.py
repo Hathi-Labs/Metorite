@@ -236,3 +236,35 @@ class TestSlots:
         assert "METORITE_SCRATCH_SLOT" in proc.stderr
         assert calls == []
         assert proc.stdout == ""
+
+
+# -- LANE-LIFE-2 (task 4630): the scratch_starter label, a hint only ----------
+
+
+def _labels(calls: list[str]) -> list[str]:
+    out = []
+    for call in calls:
+        words = call.split()
+        if words[0] == "run":
+            out += [words[i + 1] for i, w in enumerate(words) if w == "--label"]
+    return out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake docker needs a POSIX PATH")
+class TestScratchStarterLabel:
+    def test_a_new_set_names_the_git_top_level_of_the_caller(self, tmp_path):
+        root = tmp_path / "repo"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+        proc, calls, _ = _run(tmp_path, "--export", METORITE_SCRATCH_SLOT="2")
+        assert proc.returncode == 0, proc.stderr
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        assert _labels(calls) == [f"metorite.scratch_starter={top}"] * 2
+
+    def test_outside_a_git_tree_there_is_no_label(self, tmp_path):
+        proc, calls, _ = _run(tmp_path, "--export")
+        assert proc.returncode == 0, proc.stderr
+        if subprocess.run(["git", "-C", str(tmp_path), "rev-parse"], capture_output=True).returncode == 0:
+            pytest.skip("the temp folder is inside a git tree")
+        assert _labels(calls) == []

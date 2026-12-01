@@ -853,7 +853,8 @@ def recheck_lane_process(
     - it is not in `protect` (the release itself and its ancestors),
     - its cwd is in one of `trees`,
     - its parent chain reaches a session of the lane, and no other session.
-      Or it is an orphan (only shells up to init) that no other live session
+      A session under a session of the lane (a `claude -p` of the lane) counts
+      as the lane's. Or it is an orphan (only shells up to init) that no other live session
       claims: CLAUDE_PID names no other session, and no other session works
       in its worktree.
 
@@ -879,9 +880,14 @@ def recheck_lane_process(
     chain = _ancestors(by_pid, pid)
     if chain is None:
         return False, "a parent is missing from ps"
+    # A session under a session of the lane (`claude -p` of the lane) is of the lane too.
+    ours = set(sessions)
+    for x in rows:
+        if is_claude_session(x.cmd) and any(a.pid in sessions for a in _ancestors(by_pid, x.pid) or []):
+            ours.add(x.pid)
     roots = [a.pid for a in chain if is_claude_session(a.cmd)]
     if roots:
-        if all(r in sessions for r in roots):
+        if all(r in ours for r in roots):
             return True, f"under session {roots[0]} of the lane, in {cwd}"
         return False, "under a session of another lane"
     if not all(_argv0(a.cmd) in WRAPPERS for a in chain):
@@ -891,12 +897,12 @@ def recheck_lane_process(
         kids.setdefault(x.ppid, []).append(x)
     env = Env(procs=rows, uid=me, environ_of=environ_of, cwd_of=cwd_of)
     cpid = _claude_pid(env, p, chain, kids)
-    if cpid is not None and cpid not in sessions:
+    if cpid is not None and cpid not in ours:
         root = by_pid.get(cpid)
         if root is not None and is_claude_session(root.cmd) and root.age + 5 >= p.age:
             return False, f"an orphan of session {cpid}, which is not of the lane"
     for s in rows:
-        if s.uid == me and is_claude_session(s.cmd) and s.pid not in sessions and _works_in(env, s, kids, cwd):
+        if s.uid == me and is_claude_session(s.cmd) and s.pid not in ours and _works_in(env, s, kids, cwd):
             return False, f"an orphan in {cwd}, where session {s.pid} of another lane works"
     return True, f"an orphan in {cwd}"
 
