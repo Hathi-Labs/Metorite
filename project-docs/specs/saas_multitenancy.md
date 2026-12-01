@@ -2238,8 +2238,8 @@ constructed without one **refuses to run** rather than defaulting.
 >
 > **The deploy of slice 2a (R6).** There is no dual read. The pending steers (TTL 1800 s)
 > and the Stop marks at the restart are lost once. A lost steer is still in the transcript,
-> but no follow-up answers it. The owner has not yet decided, on task 4348, to accept
-> this loss. There is no flag: the release is the cutover.
+> but no follow-up answers it. Owner accepted the one-release loss, task 4348, answer
+> 58a4f05b, 2026-12-01. There is no rename hook and no flag: the release is the cutover.
 >
 > **Verify slice 2a.** Acceptance, with the commands:
 >
