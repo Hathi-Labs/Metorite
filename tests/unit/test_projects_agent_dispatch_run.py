@@ -145,7 +145,7 @@ class _Model:
 
 
 @pytest.fixture
-def model(monkeypatch, short_tmp) -> _Model:  # noqa: F811
+def model(monkeypatch, short_tmp, no_org_display_name) -> _Model:  # noqa: F811
     """The real executor, with the agent built by its real factory.
 
     Replaced: the clone (a scratch dir with the agent's real config), the
