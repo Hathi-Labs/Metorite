@@ -988,9 +988,94 @@ def runtime_line(manifest: Any) -> str:
     return f"Runtime: {kind}, {cost}."
 
 
+#: STU-CE-1: the most pieces that one plan holds, the most characters of one
+#: piece text, and the most piece lines that the card shows.
+MAX_PIECES = 30
+MAX_PIECE_TEXT_CHARS = 300
+MAX_PIECE_CARD_LINES = 10
+MAX_PIECE_LINE_CHARS = 100
+PIECE_SOURCES = ("prebuilt", "custom")
+PIECE_KINDS = ("screen", "module", "app")
+
+
+def _piece_errors(item: Any, i: int) -> list[dict[str, str]]:
+    """The errors of one piece, at index *i*."""
+    if not isinstance(item, dict):
+        return [{"path": f"$.pieces[{i}]", "message": "A piece must be an object."}]
+    errors: list[dict[str, str]] = []
+
+    def bad(key: str, message: str) -> None:
+        errors.append({"path": f"$.pieces[{i}].{key}", "message": message})
+
+    def text(key: str) -> str:
+        value = item.get(key)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            bad(key, f"The {key} must be text.")
+            return ""
+        if len(value) > MAX_PIECE_TEXT_CHARS:
+            bad(key, f"The {key} holds at most {MAX_PIECE_TEXT_CHARS} characters.")
+        return value.strip()
+
+    need, pid, gap, kind = text("need"), text("id"), text("gap"), text("kind")
+    if not need:
+        bad("need", "A piece needs a need: the part of the app that it serves.")
+    source = item.get("source")
+    if source not in PIECE_SOURCES:
+        bad("source", "The source must be prebuilt or custom.")
+    elif source == "prebuilt" and not pid:
+        bad("id", "A prebuilt piece needs the id that studio_describe gave.")
+    elif source == "custom":
+        if kind not in PIECE_KINDS:
+            bad("kind", "A custom piece needs a kind: screen, module or app.")
+        if not gap:
+            bad("gap", "A custom piece needs one sentence that says what no "
+                       "ready-made piece does.")
+    return errors
+
+
+def check_pieces(pieces: Any) -> list[dict[str, str]]:
+    """The errors of a *pieces* list, each with its JSON path. Empty when it is valid.
+
+    ``None`` is valid: a plan with no pieces is the plan of before. A prebuilt
+    piece needs an ``id``. A custom piece needs a ``kind`` and one ``gap``
+    sentence, so a custom piece always says why no ready-made piece fits."""
+    if pieces is None:
+        return []
+    if not isinstance(pieces, list):
+        return _sentence("The pieces must be a list.", "$.pieces")
+    if len(pieces) > MAX_PIECES:
+        return _sentence(f"The plan holds at most {MAX_PIECES} pieces.", "$.pieces")
+    return [e for i, item in enumerate(pieces) for e in _piece_errors(item, i)]
+
+
+def pieces_card_lines(pieces: Any) -> list[str]:
+    """The plain lines of the Pieces section, or [] for no pieces.
+
+    The card shows at most :data:`MAX_PIECE_CARD_LINES` lines of at most
+    :data:`MAX_PIECE_LINE_CHARS` characters, so the card keeps its size."""
+    if not isinstance(pieces, list) or not pieces:
+        return []
+    lines = []
+    for item in pieces:
+        need = str(item.get("need", "")).strip()
+        if item.get("source") == "prebuilt":
+            line = f"Ready-made: {need} ({str(item.get('id', '')).strip()})"
+        else:
+            line = f"Custom {item.get('kind')}: {need}. Gap: {str(item.get('gap', '')).strip()}"
+        lines.append(_clip(line, MAX_PIECE_LINE_CHARS))
+    more = len(lines) - MAX_PIECE_CARD_LINES
+    lines = lines[:MAX_PIECE_CARD_LINES]
+    if more > 0:
+        lines.append(f"And {more} more pieces.")
+    return ["Pieces:", *lines]
+
+
 def plan_card_text(manifest: Any, held: bool = False,
                    added: list[dict[str, str]] | None = None,
-                   skipped: list[str] | None = None) -> str:
+                   skipped: list[str] | None = None,
+                   pieces: list[dict[str, Any]] | None = None) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
@@ -1006,6 +1091,7 @@ def plan_card_text(manifest: Any, held: bool = False,
         f"Parts: {parts_count(manifest)}",
         structure_line(manifest),
         runtime_line(manifest),
+        *pieces_card_lines(pieces),
         *([note] if note else []),
         COST_LINE,
         PLAN_APPROVE_HELD if held else PLAN_APPROVE_CLEAR,
@@ -1013,7 +1099,8 @@ def plan_card_text(manifest: Any, held: bool = False,
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
-async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
+async def studio_plan(manifest: dict[str, Any],
+                      pieces: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Check an app manifest, then show the member ONE plan card and wait.
 
     The card lists the objects, views, workflows, skill, connections and
@@ -1024,10 +1111,20 @@ async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
     and studio_publish can publish this exact manifest. When the check added
     record actions, the result holds the completed manifest. Save that
     manifest with studio_save before you publish.
+
+    Before you plan, call studio_describe with part pieces for each need, to
+    find a ready-made piece. Send pieces as a list of {need, source, id} for a
+    prebuilt piece, or {need, source, kind, gap} for a custom piece. Send a
+    custom piece only with its gap: one sentence on what no ready-made piece
+    does. A custom piece with no gap shows no card. Pieces never change what
+    publishes.
     """
     doc, bad = _as_doc(manifest)
     if bad is not None:
         return bad
+    piece_errors = check_pieces(pieces)
+    if piece_errors:
+        return _result(False, piece_errors, [])  # no card for a bad pieces list
     checked = await _checked(doc, [])
     if not checked["ok"]:
         return _result(False, checked["errors"], [])  # no card for an invalid manifest
@@ -1036,7 +1133,8 @@ async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
     skipped = checked.get("record_actions_skipped", [])
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
-    context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped)
+    context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped,
+                             pieces=pieces)
     from acb_skills import ask_tools
 
     # The run's own member may answer, and no other (PZ-32). The member is the
@@ -1205,7 +1303,7 @@ async def studio_list_actions(
 
 
 #: The parts that :func:`studio_describe` serves, in the order it names them.
-DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame")
+DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces")
 
 
 def _describe_fields() -> dict[str, Any]:
@@ -1534,11 +1632,76 @@ def _describe_frame() -> dict[str, Any]:
     }
 
 
+#: STU-CE-1: what each block does, in words that a need can match.
+_BLOCK_WHY: dict[str, str] = {
+    "table": "rows of records, with sort and filter",
+    "form": "a form to add or edit one record",
+    "detail": "all fields of one record",
+    "board": "records in columns by status, like a kanban",
+    "chart": "a chart of counts or totals",
+    "stat": "one big number, such as a total",
+    "calendar": "records on a calendar by date",
+    "timeline": "records on a time line",
+    "mindMap": "a map of linked ideas",
+    "processFlow": "steps of a process as a flow",
+    "checklist": "a list of items to tick off",
+    "map": "records on a map by place",
+    "markdown": "free text with headings and lists",
+    "tree": "records in a parent and child tree",
+}
+MAX_PIECE_CANDIDATES = 10
+_PIECES_NO_NEED = ("Give the need in words, such as a table of parts, "
+                   "so that the search has something to match.")
+
+
+async def _describe_pieces(need: str) -> dict[str, Any]:
+    """The candidates for *need*: blocks, layouts and catalog actions, best match first.
+
+    A simple word match, with no model call. Live tool packages are not here:
+    no Studio tool reads them today. A catalog that cannot be read leaves the
+    actions out, and the answer still holds the blocks and the layouts."""
+    words = [w for w in re.findall(r"[a-z0-9]+", need.lower()) if len(w) >= 3]
+    rows: list[tuple[int, int, dict[str, str]]] = []
+
+    def add(kind: str, pid: str, title: str, why: str, *extra: str) -> None:
+        hay = " ".join((pid, title, why, *extra)).lower()
+        score = sum(1 for w in words if w in hay)
+        if score:
+            rows.append((score, len(rows), {"kind": kind, "id": pid, "title": title,
+                                            "why": _clip(why, 120)}))
+
+    for token in BLOCKS:
+        why = _BLOCK_WHY.get(token, "a block of the manifest")
+        add("block", token, token, f"Block that gives {why}.")
+    layout_words = dict(LAYOUT_WORDS)
+    for name in PRESET_REGIONS:
+        add("layout", name, name.replace("_", " "),
+            f"Page layout {name.replace('_', ' ')}.", *layout_words.get(name, ()))
+    try:
+        catalog_rows = await _read_catalog()
+    except _Refused:
+        catalog_rows = []
+    for r in catalog_rows:
+        if r.get("source") == "tool":
+            continue  # a chat tool: an app cannot use it
+        title = str(r.get("title") or r["id"])
+        add("action", str(r["id"]), _clip(title, MAX_ACTION_TITLE_CHARS),
+            f"Action that an app may use: {_clip(title, 60)}.")
+    rows.sort(key=lambda t: (-t[0], t[1]))
+    return {"need": _clip(need, MAX_PIECE_TEXT_CHARS),
+            "candidates": [r for _s, _i, r in rows[:MAX_PIECE_CANDIDATES]]}
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
-async def studio_describe(part: str = "manifest") -> dict[str, Any]:
-    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime) or the page, header, section and rail rules and caps (frame)."""
-    if part == "manifest":
-        body: dict[str, Any] = {"schema": Manifest.model_json_schema()}
+async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, Any]:
+    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), or the ready-made pieces for one need (pieces, with need)."""
+    body: dict[str, Any]
+    if part == "pieces":
+        if not isinstance(need, str) or not need.strip():
+            return _result(False, _sentence(_PIECES_NO_NEED), [])
+        body = {"pieces": await _describe_pieces(need)}
+    elif part == "manifest":
+        body = {"schema": Manifest.model_json_schema()}
     elif part == "fields":
         body = {"fields": _describe_fields()}
     elif part == "blocks":
