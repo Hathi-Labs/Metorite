@@ -268,11 +268,20 @@ POLL_HARNESS = r"""
 set -euo pipefail
 source "$POLL"
 # The shim. It answers `gh run list` and `gh run download` from files.
+# The first `run list` is the red search ($GH_LIST), a later one the green
+# search ($GH_GREEN). Each list keeps only its first --limit runs, as gh does.
 gh_cmd() {
   echo "gh $*" >> "$GH_LOG"
   case "$*" in
-    *"run list"*"--status completed"*) cat "$GH_GREEN" ;;
-    *"run list"*) cat "$GH_LIST" ;;
+    *"run list"*)
+      list="$GH_GREEN"
+      [ "$(grep -c 'run list' "$GH_LOG")" -gt 1 ] || list="$GH_LIST"
+      limit=""; prev=""
+      for a in "$@"; do [ "$prev" = "--limit" ] && limit="$a"; prev="$a"; done
+      python3 -I -c '
+import json, sys
+print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8"))[: int(sys.argv[2])]))
+' "$list" "${limit:?the shim needs --limit}" ;;
     *"run view"*"--json jobs"*)
       # The jobs of run $3. A run with no entry stands for a failed read.
       python3 -I -c '
@@ -304,8 +313,15 @@ SUITE_JOB_BEFORE = "Unit tests (a signal on a push, a gate on a release)"
 SUITE_JOB = SUITE_JOB_BEFORE + " / Unit batch (every shard)"
 
 
+def fold():
+    """The jobs of a fold: the caller entry, cancelled. No aggregate job."""
+    return [{"name": SUITE_JOB_BEFORE, "conclusion": "cancelled"}]
+
+
 def batch(conclusion, *, name=SUITE_JOB, mark="success"):
     """The jobs of a push run: the unit batch aggregate and `mark-green`."""
+    if conclusion == "cancelled":
+        return fold()
     return [
         {"name": SUITE_JOB_BEFORE + " / Unit batch (shard 1/8)", "conclusion": conclusion},
         {"name": name, "conclusion": conclusion},
@@ -470,17 +486,52 @@ def test_poll_reads_the_single_suite_job_of_a_run_from_before_civ4d(tmp_path):
 
 def test_poll_a_run_with_no_suite_verdict_is_never_green(tmp_path):
     """Fail closed. A green run with no suite job is not green, and a fold
-    (a cancelled suite) says nothing. The poller looks past both."""
+    (run conclusion cancelled) says nothing. The poller looks past both."""
     runs = [run(32, "success", "c32"), run(31, "cancelled", "c31"), run(30, "failure", "c3")]
     green = [run(25, "success", "c25"), run(20, "success", "c20")]
     jobs = {"32": [{"name": "Lint & type-check", "conclusion": "success"}],
-            "31": batch("cancelled"), "30": batch("failure"),
+            "31": fold(), "30": batch("failure"),
             "25": [{"name": "Mark green/main", "conclusion": "success"}],
             "20": batch("success")}
     proc, ids, calls = run_poll(tmp_path, runs, green, jobs=jobs)
     assert proc.returncode == 0, proc.stderr
     assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
     assert ids == ["30"]
+
+
+def _views(tmp_path: Path) -> list[str]:
+    return [ln for ln in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()
+            if "run view" in ln]
+
+
+def test_poll_finds_the_good_end_under_a_deep_fold_stretch(tmp_path):
+    """Run 46291992305 (2026-11-29): the last green run was 20 completed runs
+    deep. Folds fill a short list, and they cost no jobs read."""
+    folds = [run(i, "cancelled", f"f{i}") for i in range(99, 59, -1)]  # 40 folds
+    green = [run(100, "failure", "c100"), *folds, run(59, "success", "c59")]
+    proc, ids, calls = run_poll(tmp_path, [run(100, "failure", "c100")], green)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c59 c100 tests/unit/test_a.py::test_one"]
+    assert ids == ["100"]
+    assert len(_views(tmp_path)) == 2, "a fold must cost no jobs read"
+
+
+def test_poll_finds_a_red_run_under_a_deep_fold_stretch(tmp_path):
+    runs = [*[run(i, "cancelled", f"f{i}") for i in range(140, 100, -1)], run(100, "failure", "c100")]
+    proc, ids, calls = run_poll(tmp_path, runs, [run(59, "success", "c59")])
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c59 c100 tests/unit/test_a.py::test_one"]
+
+
+def test_poll_looks_past_a_red_run_whose_lint_failed(tmp_path):
+    """Lint failed, so `test` was skipped. No test failed, so no bisect."""
+    runs = [run(31, "failure", "c31"), run(30, "failure", "c3")]
+    jobs = {"31": [{"name": "Lint & type-check", "conclusion": "failure"},
+                   {"name": SUITE_JOB_BEFORE, "conclusion": "skipped"}],
+            "30": batch("failure"), "20": batch("success")}
+    proc, ids, calls = run_poll(tmp_path, runs, [run(20, "success", "c20")], jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
 
 
 def test_poll_stops_when_gh_cannot_read_the_jobs(tmp_path):

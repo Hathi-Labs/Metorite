@@ -14,8 +14,14 @@
 # shell helper, as in bisect_poll.sh.
 #   success              -> GO       (exit 0)
 #   failure              -> STOP     (exit 10), unless the PR title carries "[fixes-main]" (GO)
-#   no verdict           -> the next older run (a fold, a cancelled run, a run with no
-#                           suite job). A run with no verdict is never green.
+#   no verdict, run red  -> STOP too. The suite did not judge, and main is broken
+#                           another way: a failed lint skips `test`. The rule of
+#                           batch_verdict.py reads a cancelled aggregate (a timeout)
+#                           as red already. The bisect poller looks past such a run,
+#                           because it names no failed test. The merge line must stop.
+#   no verdict, run green-> the next older run. A run with no verdict is never green.
+#   a fold               -> completed_runs drops it before any jobs read (run
+#                           conclusion `cancelled`). So the list holds 50 runs.
 #   no run / gh error    -> UNKNOWN  (exit 0 with a warning: a blind gh must not freeze the queue)
 # FAIL CLOSED, the merge line's way. A jobs read that fails is a gh error: UNKNOWN, never
 # "GO main is green". lane-merge calls this script before each merge, so the next merge
@@ -36,14 +42,18 @@ gh_cmd() { gh "$@"; }
 if [ -n "${STL_RUNS_JSON:-}" ]; then
   runs="$STL_RUNS_JSON"
 else
-  runs="$(gh run list --workflow "$WORKFLOW" --branch main --event push --status completed --limit 10 \
+  runs="$(gh run list --workflow "$WORKFLOW" --branch main --event push --status completed --limit 50 \
     --json databaseId,conclusion,headSha,status 2>/dev/null)" || { echo "UNKNOWN gh cannot list runs" >&2; exit 0; }
 fi
 id="" sha="" verdict="" jobs_json=""
-while read -r rid rsha; do
+while read -r rid rsha rconclusion; do
   [ -n "$rid" ] || continue
   rjobs="$(run_jobs "$rid" 2>/dev/null)" || { echo "UNKNOWN gh cannot read the jobs of run $rid" >&2; exit 0; }
   v="$(printf '%s' "$rjobs" | verdict_of_jobs)" || { echo "UNKNOWN the jobs of run $rid do not parse" >&2; exit 0; }
+  # A run that failed with no suite verdict is red for the merge line (CIV-30b).
+  if [ "$v" = unknown ] && [ "$rconclusion" != success ]; then
+    v=failure
+  fi
   case "$v" in
     success | failure) id="$rid"; sha="${rsha:0:9}"; verdict="$v"; jobs_json="$rjobs"; break ;;
   esac

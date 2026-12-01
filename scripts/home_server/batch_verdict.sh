@@ -12,17 +12,27 @@
 BATCH_VERDICT_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/batch_verdict.py"
 
 # completed_runs [older than id]: reads a run list (gh run list --json
-# databaseId,headSha,status) on stdin. It prints "<id> <sha>" for each
-# completed run, newest first. With an id, it prints only the older runs.
+# databaseId,conclusion,headSha,status) on stdin. It prints "<id> <sha> <run
+# conclusion>" for each completed run that a batch can have judged, newest
+# first. With an id, it prints only the older runs.
+#
+# A PRE-FILTER, not a verdict. It keeps the run conclusions success, failure
+# and timed_out, and drops the rest. A fold has the run conclusion
+# `cancelled`, and folds are most push runs (141 of 200 on 2026-12-01). So
+# a reader does not spend a jobs read on each fold, and folds do not fill
+# its list. A run that is red only in `mark-green` has the run conclusion
+# `failure`, so the filter keeps it, and its jobs decide (CIV-30b).
 completed_runs() {
   python3 -I -c '
 import json, sys
 below = int(sys.argv[1]) if len(sys.argv) > 1 else None
+judged = ("success", "failure", "timed_out")
 runs = [r for r in json.load(sys.stdin) if r.get("status") == "completed"
+        and r.get("conclusion") in judged
         and (below is None or r["databaseId"] < below)]
 runs.sort(key=lambda r: r["databaseId"], reverse=True)
 for r in runs:
-    print(r["databaseId"], r["headSha"])
+    print(r["databaseId"], r["headSha"], r["conclusion"])
 ' "$@"
 }
 

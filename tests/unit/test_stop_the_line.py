@@ -29,7 +29,10 @@ print(json.dumps({"jobs": jobs[sys.argv[2]]}))
 
 
 def batch(conclusion, mark="success"):
-    """The jobs of a push run: the unit batch aggregate and `mark-green`."""
+    """The jobs of a push run: the unit batch aggregate and `mark-green`.
+    A fold has no aggregate: only the caller entry, cancelled."""
+    if conclusion == "cancelled":
+        return [{"name": SUITE_JOB_BEFORE, "conclusion": "cancelled"}]
     return [{"name": SUITE_JOB, "conclusion": conclusion},
             {"name": "Mark green/main", "conclusion": mark}]
 
@@ -121,6 +124,37 @@ def test_stop_names_the_failed_jobs_from_the_same_read(tmp_path):
     p = run([r(2, "failure")], jobs=jobs, tmp_path=tmp_path, failed_jobs=None)
     assert p.returncode == 10
     assert p.stdout.strip() == f"STOP 2 abcdef123 {jobs['2'][0]['name']}, {SUITE_JOB}"
+
+
+def test_a_red_run_whose_aggregate_was_cancelled_stops_the_line(tmp_path):
+    """(a) The aggregate hit its 15-min timeout. It is not a fold: a fold has
+    no aggregate job. An older green run must not let the line go."""
+    jobs = {"3": [{"name": SUITE_JOB, "conclusion": "cancelled"},
+                  {"name": "Mark green/main", "conclusion": "skipped"}],
+            "2": batch("success")}
+    p = run([r(3, "failure"), r(2, "success")], tmp_path, jobs=jobs)
+    assert p.returncode == 10, p.stdout
+    assert p.stdout.startswith("STOP 3 ")
+
+
+def test_a_red_run_whose_lint_failed_stops_the_line(tmp_path):
+    """(b) Lint failed, so `test` was skipped. The suite has no verdict, the
+    run is red, and main is broken. The line stops on this run."""
+    jobs = {"3": [{"name": "Lint & type-check", "conclusion": "failure"},
+                  {"name": SUITE_JOB_BEFORE, "conclusion": "skipped"}],
+            "2": batch("success")}
+    p = run([r(3, "failure"), r(2, "success")], tmp_path, jobs=jobs, failed_jobs=None)
+    assert p.returncode == 10, p.stdout
+    assert p.stdout.strip() == "STOP 3 abcdef123 Lint & type-check"
+
+
+def test_a_fold_costs_no_jobs_read(tmp_path):
+    """A fold (run conclusion cancelled) is dropped before the jobs read. Its
+    jobs are missing here, so a read of it would print UNKNOWN."""
+    runs = [r(i, "cancelled") for i in range(60, 10, -1)] + [r(5, "failure")]
+    p = run(runs, tmp_path, jobs={"5": batch("failure")})
+    assert p.returncode == 10, p.stderr
+    assert p.stdout.startswith("STOP 5 ")
 
 
 def test_a_bad_argument_exits_2():

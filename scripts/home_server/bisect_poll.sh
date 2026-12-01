@@ -50,6 +50,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STATE_DIR="${BISECT_STATE_DIR:-$HOME/.cache/metorite-bisect}"
 ARTIFACT="${BISECT_ARTIFACT:-unit-junit}"
+# How many completed push runs each search lists. Folds (run conclusion
+# `cancelled`) are most of them: 141 of 200 on 2026-12-01, and the last green
+# run of a red stretch was 20 runs deep (run 46291992305). completed_runs
+# drops the folds before any jobs read, so a long list costs one call.
+RED_LIST_LIMIT=50
+GREEN_LIST_LIMIT=200
 
 # Every gh call goes through here. Tests replace this function.
 gh_cmd() {
@@ -94,12 +100,14 @@ main() {
   touch "$STATE_DIR/handled"
 
   local list runs older id sha verdict run_id="" bad="" good="" tmp ids_text result code
-  list="$(gh_cmd run list --workflow deploy.yml --branch main --event push --limit 5 \
-    --json databaseId,conclusion,headSha,status)"
+  list="$(gh_cmd run list --workflow deploy.yml --branch main --event push --status completed \
+    --limit "$RED_LIST_LIMIT" --json databaseId,conclusion,headSha,status)"
   runs="$(printf '%s' "$list" | completed_runs)"
   # The newest completed run with a batch verdict decides. A handled run was
-  # red when the poller recorded it, so it needs no second read.
-  while read -r id sha; do
+  # red when the poller recorded it, so it needs no second read. A red run
+  # with no suite verdict (a failed lint skips the suite) has no failed test
+  # id, so the poller looks past it. stop_the_line.sh stops on such a run.
+  while read -r id sha _; do
     [ -n "$id" ] || continue
     if grep -qxF "$id" "$STATE_DIR/handled"; then
       break
@@ -111,7 +119,7 @@ main() {
     case "$verdict" in
       success) break ;;
       failure) run_id="$id"; bad="$sha"; break ;;
-      *) log "run ${id} has no unit batch verdict (a fold, or no suite job). It says nothing about main." ;;
+      *) log "run ${id} has no unit batch verdict (no suite job, or a skipped one). It names no failed test." ;;
     esac
   done <<<"$runs"
   if [ -z "$run_id" ]; then
@@ -123,8 +131,8 @@ main() {
   # The newest run older than the red one whose unit batch passed. Its run
   # can be red, for example when only `mark-green` failed (CIV-30b).
   older="$(gh_cmd run list --workflow deploy.yml --branch main --event push --status completed \
-    --limit 20 --json databaseId,conclusion,headSha,status | completed_runs "$run_id")"
-  while read -r id sha; do
+    --limit "$GREEN_LIST_LIMIT" --json databaseId,conclusion,headSha,status | completed_runs "$run_id")"
+  while read -r id sha _; do
     [ -n "$id" ] || continue
     verdict="$(batch_verdict "$id")" || {
       log "gh cannot read the jobs of run ${id}. This pass stops, and the next one reads it again."

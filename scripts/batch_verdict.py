@@ -16,8 +16,15 @@ The range step keeps its own copy of the two names, because a slot run
 checks out the green tree, which may not hold this file. The fence
 tests/unit/test_batch_verdict.py fails when the two copies differ.
 
-FAIL CLOSED. With no suite job, or a suite job that was skipped or
-cancelled, the verdict is None. A reader must never count None as green.
+FAIL CLOSED. With no suite job, or a suite job with no verdict, the result
+is None. A reader must never count None as green.
+
+A CANCELLED AGGREGATE IS RED. A fold cancels the caller before unit-batch.yml
+starts, so a fold has no aggregate job. An aggregate that exists and has the
+conclusion `cancelled` hit its 15-min timeout, or a person cancelled it while
+it ran. Neither is a green batch, and a release reads it as not green too. A
+cancelled SUITE_JOB_BEFORE stays None: that name is also the caller's own
+entry, which a fold can leave.
 
     python3 -I scripts/batch_verdict.py [--failed] <jobs.json | ->
 
@@ -43,11 +50,11 @@ RED = ("failure", "timed_out")
 
 def verdict(jobs) -> str | None:
     """`success`, `failure`, or None when no suite job has a verdict."""
-    seen = [j.get("conclusion") for j in (jobs or [])
+    seen = [(j.get("name"), j.get("conclusion")) for j in (jobs or [])
             if isinstance(j, dict) and j.get("name") in SUITE_JOBS]
-    if any(c in RED for c in seen):
+    if any(c in RED or (n == SUITE_JOB and c == "cancelled") for n, c in seen):
         return "failure"
-    if any(c == "success" for c in seen):
+    if any(c == "success" for _, c in seen):
         return "success"
     return None
 

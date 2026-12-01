@@ -61,7 +61,10 @@ def test_the_range_step_uses_the_same_names() -> None:
     ([{"name": bv.SUITE_JOB_BEFORE, "conclusion": "failure"}], "failure"),
     # Fail closed: no suite job, or one with no verdict, is never green.
     ([{"name": "Mark green/main", "conclusion": "success"}], None),
-    ([{"name": bv.SUITE_JOB, "conclusion": "cancelled"}], None),
+    # A cancelled aggregate is red: a fold has no aggregate job (CIV-30b).
+    ([{"name": bv.SUITE_JOB, "conclusion": "cancelled"}], "failure"),
+    # The caller entry of a fold keeps no verdict.
+    ([{"name": bv.SUITE_JOB_BEFORE, "conclusion": "cancelled"}], None),
     ([{"name": bv.SUITE_JOB_BEFORE, "conclusion": "skipped"}], None),
     ([{"name": bv.SUITE_JOB_BEFORE + " / Unit batch (shard 1/8)", "conclusion": "success"}], None),
     ([], None),

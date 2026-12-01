@@ -1469,13 +1469,29 @@ The fences are `tests/unit/test_batch_verdict.py`,
   slot run checks out the green tree. A fence fails when the copies differ.
   The shell readers source one helper, `scripts/home_server/batch_verdict.sh`.
 - **Fail closed.** A run with no suite job, or a suite job with the conclusion
-  `skipped` or `cancelled`, has no verdict. No reader counts it as green.
-- **The bisect poller.** The newest completed run with a verdict decides. A
-  red run whose batch passed starts no bisect. The good end is the newest
-  older run whose batch passed, also when its run is red. When `gh` cannot
-  read the jobs, the pass stops with an error and records nothing.
-- **Stop the line.** `stop_the_line.sh` reads the newest completed run with a
-  verdict. A red run whose batch passed gives GO, and a red batch gives STOP.
+  `skipped`, has no verdict. No reader counts it as green.
+- **A cancelled aggregate is red.** A fold cancels the caller before
+  `unit-batch.yml` starts, so a fold has no aggregate job. An aggregate with
+  the conclusion `cancelled` hit its timeout, or a person cancelled it. A
+  cancelled "Unit tests (...)" entry has no verdict, because a fold leaves it.
+- **Folds drop out first.** The shell helper keeps only the runs with the run
+  conclusion `success`, `failure` or `timed_out`, before any jobs read. A fold
+  has the run conclusion `cancelled`. On 2026-12-01, 141 of the last 200
+  completed push runs were folds. A run that is red only in `mark-green` has
+  the run conclusion `failure`, so the filter keeps it.
+- **The bisect poller.** It lists 50 completed runs for the red end and 200
+  for the good end. A good end 20 runs deep (run 46291992305) once fell off a
+  list of 20. The newest run with a verdict decides. A red run whose batch
+  passed starts no bisect. A red run with no suite verdict, such as a failed
+  lint, names no failed test, so the poller reads the next older run. The good
+  end is the newest older run whose batch passed, also when its run is red.
+  When `gh` cannot read the jobs, the pass stops with an error and records
+  nothing.
+- **Stop the line.** `stop_the_line.sh` lists 50 completed runs. The newest
+  run with a verdict decides. A red run whose batch passed gives GO, and a red
+  batch gives STOP. A red run with no suite verdict gives STOP too, because
+  main is broken another way. A failed lint skips `test`, for example. The
+  merge line must stop there, so this rule lives in that reader only.
   The STOP line names the failed jobs from the same read. When `gh` cannot
   read the jobs, the script says UNKNOWN and exits 0, never "GO main is
   green". The merge line keeps its rule for a blind `gh`: it must not freeze
@@ -1483,6 +1499,8 @@ The fences are `tests/unit/test_batch_verdict.py`,
 - **The weekly metrics.** `batch_main.red_rate`, `selection_misses` and
   `red_main_minutes_per_day` read the verdict. Only a green batch ends a red
   stretch. The new key `batch_main.no_verdict` counts the runs with no verdict.
+  A red run with no suite verdict stays in `no_verdict`, because the metrics
+  measure the test batches.
 - **The hourly health check.** When `release` is 30 hours behind main and
   `green/main` equals `release`, the slots ran. The check then says "main has
   been red since <sha>. green/main holds the release." Otherwise it keeps the
