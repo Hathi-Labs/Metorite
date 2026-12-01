@@ -35,6 +35,10 @@ the company of org B, a missing id and an id that is no UUID.
   gate reads the rights of the caller.
 * M3. ``_collects_core_names``: drop the flag check.
   ``test_r8_flag_off_the_answer_equals_main`` goes red.
+* M4 (repair round 2). ``_check_rules``: leave each object with an old target
+  out of the roll-up sources.
+  ``test_r8_a_rollup_over_an_object_with_a_stored_old_target_saves_and_publishes``
+  goes red.
 """
 
 from __future__ import annotations

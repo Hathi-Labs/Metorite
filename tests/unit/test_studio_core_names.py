@@ -23,6 +23,19 @@ Repair round 1 (each run on 2026-12-01, each red):
 * M10. ``objects_store._plan_sync``: pass no held target. The R8 test of a stored target goes red.
 * M11. ``packages_store._check_held``: return at once. The R8 test of a stored target goes red.
 * M12. ``packages_store._check_held``: skip the live version. The R8 test of a stored target goes red.
+
+Repair round 2 (each run on 2026-12-01, each red, with no database):
+
+* M13. ``packages_store._check_held``: return at once. Two save tests go red.
+* M14. ``packages_store._check_held``: skip the live version. ``test_a_save_takes_a_target_that_only_the_live_version_holds`` goes red.
+* M15. ``objects_store._plan_sync``: pass no held target. ``test_the_sync_reads_the_held_target_of_the_stored_object`` goes red.
+* M16. ``packages_store._check_held``: add the targets of the manifest to the stored ones. Two save tests go red.
+* M17. ``_object_fields``: give no parsed fields for a held object. Five F1 and F2 tests go red.
+* M18. ``_check_rules``: give the roll-up no sources. ``test_a_rollup_over_a_held_object_is_valid`` goes red.
+* M19. ``studio_tools._checked``: pass no held target. Four chat tests go red.
+* M20. ``studio_tools._stored_held``: answer the targets of the manifest. Four chat tests go red.
+* M21. ``studio_tools._package_held``: skip the live version. Two tests go red.
+* M22. ``studio_tools.studio_outline``: pass no held target. One chat test goes red.
 """
 
 from __future__ import annotations
