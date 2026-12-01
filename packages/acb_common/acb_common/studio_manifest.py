@@ -81,16 +81,20 @@ BLOCKS: tuple[str, ...] = (
 RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
 
 #: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
-#: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a) and the change
-#: history of one record (C4a-2). No action is added for the aggregate, the tree
-#: or the history by itself, so a package declares it.
-OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history")
+#: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a), the change
+#: history of one record (C4a-2) and the render of one record into a PDF in its
+#: ``file`` field (STU-D13c). No action is added for the aggregate, the tree,
+#: the history or the render by itself, so a package declares it.
+#: :data:`RENDER_OP` names the render, so the door and the catalog read one name.
+RENDER_OP = "render"
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP)
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
 #: (``catalog_rows``) gives the class of each other source. A read is A, and an
 #: aggregate, a tree and a history are reads. A create or an update is B, because the app can undo
-#: it. A delete is C. ``test_studio_action_door.py`` holds these keys equal to
+#: it. A delete is C. A render (D13c) is B: it reads one record and writes one
+#: field of that record. ``test_studio_action_door.py`` holds these keys equal to
 #: :data:`OBJECT_OPS`.
 OBJECT_OP_CLASSES: dict[str, str] = {
     "list": "A",
@@ -101,6 +105,7 @@ OBJECT_OP_CLASSES: dict[str, str] = {
     "aggregate": "A",
     "tree": "A",
     "history": "A",
+    "render": "B",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).

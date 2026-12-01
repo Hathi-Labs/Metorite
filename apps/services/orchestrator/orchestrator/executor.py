@@ -1233,7 +1233,11 @@ async def _prime_email_context(agent_name: str) -> None:
 def _email_context_block(agent_name: str) -> str:
     """The orchestrator's block of the member's mailboxes and of this chat's
     email working set, from the caches, or ``""``. It reads no gateway and
-    no Redis."""
+    no Redis.
+
+    RSA-2: in a run whose record of the packs retires the email assistant
+    (``tool_packs.PackRun.retired``), the two blocks name no agent. Any
+    other run keeps the text of before."""
     if agent_name != _EMAIL_CTX_AGENT:
         return ""
     member = _email_ctx_member()
@@ -1244,11 +1248,28 @@ def _email_context_block(agent_name: str) -> str:
         from acb_skills import email_chat_context as ecc
 
         boxes = ecc.cached_mailboxes(str(org), member)
-        parts = [ecc.mailboxes_block(boxes),
-                 ecc.orchestrator_block(ecc.cached_working_set(), boxes)]
+        if _email_retired():
+            parts = [ecc.mailboxes_block(boxes, retired=True),
+                     ecc.orchestrator_block(ecc.cached_working_set(), boxes, retired=True)]
+        else:
+            parts = [ecc.mailboxes_block(boxes),
+                     ecc.orchestrator_block(ecc.cached_working_set(), boxes)]
     except Exception:
         return ""
     return "\n\n".join(p for p in parts if p)
+
+
+def _email_retired() -> bool:
+    """True when the record of the packs of this run retires the email
+    assistant (RSA-2). It reads the run binding only. Never raises."""
+    try:
+        from acb_skills.tool_packs import PACKS_KEY
+        from acb_skills.write_artifact import artifact_context
+
+        run = artifact_context().get(PACKS_KEY)
+    except Exception:
+        return False
+    return "email-assistant" in (getattr(run, "retired", None) or ())
 
 
 # ── The member's corrections and limits in a chat (WS-67 OA-4) ─────────────
@@ -2657,14 +2678,19 @@ def _pack_left_block(agent_name: str) -> str:
     ``_apply_tool_packs`` built and the run bound after
     ``bind_artifact_context``. A delegated run drops the record, so it gets no
     line. The line is part of the context of the turn, after the cache break,
-    so the persona keeps its bytes. Never raises."""
+    so the persona keeps its bytes. Never raises.
+
+    RSA-2 (B4): beside it, ``tool_packs.retired_off_line`` names the packs of
+    a retired owner that an admin turned off. ``left_line`` gives "" when no
+    sticky pack left, so the off line is a second call, not a branch of it."""
     if agent_name != _PACK_AGENT:
         return ""
     try:
-        from acb_skills.tool_packs import PACKS_KEY, left_line
+        from acb_skills.tool_packs import PACKS_KEY, left_line, retired_off_line
         from acb_skills.write_artifact import artifact_context
 
-        return left_line(artifact_context().get(PACKS_KEY))
+        run = artifact_context().get(PACKS_KEY)
+        return " ".join(filter(None, (left_line(run), retired_off_line(run))))
     except Exception:
         return ""
 

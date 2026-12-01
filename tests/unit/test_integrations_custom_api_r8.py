@@ -17,6 +17,10 @@ non-privileged ``acb_app_h3rls`` role:
 * Both orgs can save one ``service_id``, and each keeps its own row.
 * A save by org B of org A's id never changes org A's row.
 * A delete by org B of org A's id leaves org A's row.
+* A delete removes the sealed keys of that API, in the caller's org only
+  (bug 3766, S1d).
+* A second API of one org cannot declare the key of the first (bug 3766, S1e).
+  Another org can declare it.
 * A database fault reaches the browser as one fixed message, never the text.
 
 Run::
@@ -67,6 +71,8 @@ async def custom_on_promoted(promoted, monkeypatch):  # noqa: F811
     p = promoted
     app_dsn = p.app_url.render_as_string(hide_password=False)
     monkeypatch.setattr(get_settings(), "database_url", app_dsn, raising=False)
+    monkeypatch.setattr(
+        get_settings(), "acb_master_key", "intfix-r8-master-key-for-the-blob", raising=False)
     monkeypatch.setattr(key_store, "_store", None)
     clear_tenant()
     try:
@@ -77,6 +83,9 @@ async def custom_on_promoted(promoted, monkeypatch):  # noqa: F811
         with p.admin_engine.begin() as c:
             c.execute(text(
                 "DELETE FROM custom_api_definitions WHERE organization_id IN "
+                "(CAST(:a AS uuid), CAST(:b AS uuid))"), {"a": p.org_a, "b": p.org_b})
+            c.execute(text(
+                "DELETE FROM provider_keys WHERE organization_id IN "
                 "(CAST(:a AS uuid), CAST(:b AS uuid))"), {"a": p.org_a, "b": p.org_b})
 
 
@@ -169,6 +178,87 @@ async def test_a_delete_by_org_b_leaves_org_a_row(custom_on_promoted) -> None:
     # Not vacuous: org A deletes its own row through the same route.
     await _as(p.org_a, lambda: integrations.delete_custom_api(sid, user=USER))
     assert _rows(p.admin_engine, sid) == {}
+
+
+def _key_rows(admin_engine) -> set[tuple[str, str]]:
+    """``(organization_id, provider)`` of each custom key row, read as the admin."""
+    with admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT organization_id::text, provider FROM provider_keys "
+            "WHERE provider LIKE 'custom:%'")).fetchall()
+    return {(r[0], r[1]) for r in rows}
+
+
+async def _save_key(org: str, key: str) -> None:
+    await _as(org, lambda: integrations.configure_integrations(
+        integrations.ConfigureRequest(
+            vars=[integrations.IntegrationVar(key=key, value="sentinel-value")]),
+        user=USER))
+
+
+async def test_a_delete_removes_the_keys_of_the_caller_org_only(custom_on_promoted) -> None:
+    p = custom_on_promoted
+    sid = _sid()
+    other = f"{sid}-two"  # a longer id that starts with the same text
+    for org in (p.org_a, p.org_b):
+        await _as(org, lambda: integrations.create_custom_api(
+            _defn(sid, "T", key="INTFIX_ONE_TOKEN"), user=USER))
+        await _save_key(org, "INTFIX_ONE_TOKEN")
+    await _as(p.org_a, lambda: integrations.create_custom_api(
+        _defn(other, "Two", key="INTFIX_TWO_TOKEN"), user=USER))
+    await _save_key(p.org_a, "INTFIX_TWO_TOKEN")
+
+    mine = (p.org_a, f"custom:{sid}:intfix_one_token")
+    theirs = (p.org_b, f"custom:{sid}:intfix_one_token")
+    sibling = (p.org_a, f"custom:{other}:intfix_two_token")
+    assert _key_rows(p.admin_engine) >= {mine, theirs, sibling}
+
+    await _as(p.org_a, lambda: integrations.delete_custom_api(sid, user=USER))
+    left = _key_rows(p.admin_engine)
+    assert mine not in left, "the delete left the sealed key of the API"
+    assert theirs in left, "org A's delete removed a key of org B"
+    assert sibling in left, "the delete removed a key of another API"
+
+    # A later definition with the same id starts with no key.
+    await _as(p.org_a, lambda: integrations.create_custom_api(
+        _defn(sid, "Again", key="INTFIX_ONE_TOKEN"), user=USER))
+    status = await _as(p.org_a, lambda: integrations.integration_status(agent=None, user=USER))
+    row = next(r for r in status if r["service"] == sid)
+    assert row["configured"] is False
+    assert row["db_keys"] == []
+
+
+async def test_a_delete_with_no_tenant_removes_no_key(custom_on_promoted) -> None:
+    p = custom_on_promoted
+    sid = _sid()
+    await _as(p.org_a, lambda: integrations.create_custom_api(
+        _defn(sid, "A", key="INTFIX_KEEP_TOKEN"), user=USER))
+    await _save_key(p.org_a, "INTFIX_KEEP_TOKEN")
+    before = _key_rows(p.admin_engine)
+    with pytest.raises(HTTPException) as caught:
+        await _as(None, lambda: integrations.delete_custom_api(sid, user=USER))
+    assert caught.value.detail == integrations.CUSTOM_API_STORE_ERROR
+    assert _key_rows(p.admin_engine) == before
+    assert (p.org_a, f"custom:{sid}:intfix_keep_token") in before
+
+
+async def test_a_second_api_cannot_declare_the_key_of_the_first(custom_on_promoted) -> None:
+    p = custom_on_promoted
+    first, second = _sid(), _sid()
+    await _as(p.org_a, lambda: integrations.create_custom_api(
+        _defn(first, "One", key="INTFIX_TEAM_TOKEN"), user=USER))
+    with pytest.raises(HTTPException) as caught:
+        await _as(p.org_a, lambda: integrations.create_custom_api(
+            _defn(second, "Two", key="INTFIX_TEAM_TOKEN"), user=USER))
+    assert caught.value.status_code == 409
+    assert _rows(p.admin_engine, second) == {}
+    # The same definition saves again, and org B does not see org A's key.
+    await _as(p.org_a, lambda: integrations.create_custom_api(
+        _defn(first, "One again", key="INTFIX_TEAM_TOKEN"), user=USER))
+    await _as(p.org_b, lambda: integrations.create_custom_api(
+        _defn(second, "B two", key="INTFIX_TEAM_TOKEN"), user=USER))
+    assert _rows(p.admin_engine, first) == {p.org_a: "One again"}
+    assert _rows(p.admin_engine, second) == {p.org_b: "B two"}
 
 
 async def test_a_database_fault_never_reaches_the_browser(

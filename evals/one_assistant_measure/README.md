@@ -115,6 +115,7 @@ item 2).
 | `delegation` | Runs | Today's code. The orchestrator hands each CRM or Projects task to the real specialist. |
 | `pack` | Runs | The spec calls it `packs`. `run.pack_flag(owners)` turns on EVERY pack of the email, CRM and Projects owners for the eval org. |
 | `packs+spawn` | Listed, skipped | OA-9 on too. It waits for OA-9b, because `spawn_subagents` does not exist. |
+| `pack_retired` | Runs | RSA-2 (`one_assistant_context.md` §10.6): the `pack` arm with `SPECIALISTS_RETIRED_ORGS` set to the eval org, in the eval process only. The email, CRM, Projects, mixed and held-out chats run on it. Its checks are `no_retired_name` and `plain_end`. A scripted run counts `run.RETIRED_SCRIPTED_CHECKS` only, because a scripted model does not choose. A pass rate needs a live run, and a live run over USD 0.50 needs the owner's OK. |
 
 The key `pack` stays, so the stored results of the email measure still read.
 `run --arms delegation,pack,packs+spawn` prints `SKIP` for the third arm.

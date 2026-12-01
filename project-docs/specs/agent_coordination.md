@@ -31,6 +31,8 @@
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
+**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border, and says "Working" in its first line. Item 2, one trunk for idle lanes, is not built. The captures and the owner preview are open.**
+
 **AMR-18 (task 4301, one suggestion chip) is built, 2026-11-30, dark behind `AGENT_LENSES_ORGS`, on branch `mt-71929bb6-amr18`. It needs SF-12 (PR 3104) first. The map read gives `advice` to an admin, and the strip draws one chip. The visual review and the owner preview are open.**
 
 **AMR-7 (task 4208, the whole Agents map, §3.12.13) is built, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds, the scale group and the phone outline are in. The visual review and the owner preview are open.**
@@ -941,17 +943,26 @@ This replaces some rules of 2026-11-26. They are the Board, Graph and List switc
 - **The start rule.** A person with active work starts open. A person with none starts folded, as a card with the counts and one square for each agent. Under Active, the idle and done agents of an open person fold into one node, "N idle or done". A click opens it.
 - **The lines (G1).** A dispatch line always draws, between people too. It ends on what stands for a hidden agent: a state node, the "idle or done" node, a folded orchestrator or a person card. A plain line joins the scope, a person and an orchestrator to what each holds. The map draws no wait line and no "waits on" column.
 - **A wait (G1).** It is a fact of the card: "Needs you", or "Waiting · CI · 25 min". The details dock keeps the full wait.
-- **The card (G2).** Line 1 holds the name and the age. Line 2 holds the task, or the latest line, and the machine. The foot holds the wait fact and the subagent count. The card keeps the look of `agentCardLook` and `statusAccent`, and adds no colour.
+- **The card (G2).** Line 1 holds the name and the age. Line 2 holds the task, or the latest line, and the machine. The foot holds the wait fact and the subagent count. The card keeps the look of `agentCardLook` and `statusAccent`, and adds no colour. The next three bullets amend it (AMR-5c).
+- **The border of a working card (AMR-5c, task 4162, metorite-78).** No map card draws the travelling spectrum of the `live` edge. A working agent or orchestrator takes a still 2 px border, `AGENT_WORKING_BORDER` of `statusAccent.ts`. The legend draws the same border.
+  - **Why.** Hundreds of moving borders are noise, the orange phase read as Needs you, and a member may ask for reduced motion.
+  - **Where it holds.** The map only (`mapEdge` in `lib/agentLenses.ts`). The board card and the phone card keep the spectrum. The idle glow does not change.
+- **A state reads without colour (AMR-5c).** A member accent can look like the warning tone or the failed tone, so a border colour is never the only sign.
+  - **Line 1.** A working card says "Working" in line 1 (`HeadAge`). An agent card says "Working · 5m ago". The narrow orchestrator card has no room for both, so "Working" stands there in place of the age, and its tip holds the age. The name cuts first, and the word never cuts. The foot does not change: Needs you, Failed and Waiting keep their fact, and the role chip stays whole.
+  - **Under 60 % zoom.** A card that needs you or failed shows its state icon large, in the text colour (`ZoomCue`). A working card shows no such icon.
+- **Light mode (AMR-5c).** The map keeps the theme of the app. Each token of its canvas inherits from `<html>`, so the member accent and the look hold (`TOKEN_FLOW_THROUGH` of `canvasLook.ts`).
+- **The person card (AMR-5c).** A person card gives its count line the full width, so 3 and 4 digits show.
 - **A question of another member (EA3-50).** That session reads "Waiting for" and the member's name. It counts as waiting.
 - **The layout.** A pure function places the nodes (`lib/agentGraph.ts`). `@xyflow/react` pans and zooms.
-- **A stable map (G4).** The viewer comes first, then the people by Needs you, Failed and active counts. Inside a person, the orchestrators come by urgency, then by start. The read holds no start of a session. So the view takes the start of the listed run when it first sees a session, and keeps that value until the page loads again. The order changes only when an agent changes its state group. A node moves in 200 ms, and not at all with reduced motion. After the first view, a refresh never moves the viewport.
+- **A stable map (G4).** The viewer comes first, then the people by Needs you, Failed and active counts. Inside a person, the orchestrators come by urgency, then by start. The read holds no start of a session. So the view takes the start of the listed run when it first sees a session, and keeps that value until the page loads again. The order changes only when an agent changes its state group. A node moves in 200 ms, and not at all with reduced motion. After the first view, a refresh never moves the viewport. The map centres each request for a card once, also after it mounts again (AMR-5c).
 - **Remembered filters (G5).** People and Active or All stay for each member in `localStorage`, inside try and catch (`lib/agentMapPrefs.ts`). An empty store gives the defaults.
 - **The empty state (G6).** Under Active with no active agent, the view reads "No agent works now." and offers "Show all N".
 - **Find.** The map draws the matches, whatever the switch and the folds, with their orchestrator as context. A person with no match does not draw.
 - **The controls.** Fit, zoom out, zoom in and one "Legend" button. The button opens the states and the dispatch line. The legend starts shut, and Escape closes it.
 - **Details.** A click opens a dock at the right. A narrow window uses the shared `Modal`.
 - **The acts.** The view only reads (rule 7 of §3.12.7). The details show the run panel (`AgentRunPanel`) of one task. That panel has no Steer control before SW-86, so a member writes to an agent in its reply box.
-- **Started directly (G7).** The group of the sessions that no orchestrator handed work to reads "Started directly". Its tip reads "Sessions that a person started, not an orchestrator." On the map, those agents hang from their person.
+- **Started directly (G7).** The group of the sessions that no orchestrator handed work to reads "Started directly". Its tip reads "Sessions that a person started, not an orchestrator." On the map, those agents hang from their person, and no node or label names the group. A phone has no hover, so the phone shows the tip as a line of the group row (AMR-5c).
+- **The first-map measure (AMR-5c).** `agents-view:first-map` measures only an answer that draws a map. A view that shows words instead sets no measure, also when a later view draws that answer.
 - **The phone, 760 pixels and under.** It shows the counts, then the questions that wait on the member, then the people. The oldest question comes first. AMR-5 does not change it.
 - **One level for each screen.** On a phone, a person opens their orchestrators. An orchestrator opens its sessions. A session opens in a bottom sheet.
 - **One answer path.** The phone uses the list of agent questions (`QuestionsView`). The map does not draw on a phone.
@@ -981,7 +992,7 @@ The owner asked on 2026-11-26 that the view of §3.12.8 stays usable with hundre
 - **Six states.** Needs you, Failed, Working, Waiting, Idle and Done.
 - **Subagents are a count.** A card shows the short form, an icon with "7 · 2 working" and the failed count beside its icon. So the task or the question keeps most of the line. The accessible name and the tip say "7 subagents · 2 working · 1 failed". The details say it in full. One agent at a time opens its subagents on the map, as at most 8 rows and then "+N more". The details list each one by state, with the done ones folded. A stopped or released subagent reads Idle.
 - **Ways to the work.** "Needs you N" walks the questions that wait on the member, the oldest first. Each step opens the way to the agent, centres the card and opens the details. Find reaches the names of the subagents.
-- **Zoom.** Under 60 % zoom, a card shows its name only.
+- **Zoom.** Under 60 % zoom, a card shows its name only. A card that needs you or failed also shows its state icon large (§3.12.8, AMR-5c).
 - **The speed.** The first map of 500 sessions draws under 1 second after the map answers.
 - **The phone.** The first screen shows four counts: needs you, failed, working and waiting. It shows one question card, with a step back and a step forward. Then it shows the people with their squares. A person shows orchestrators as rows. An orchestrator shows its sessions by state, 10 cards and then "Show more". Idle and Done are rows that open. The answer keeps the one path of `QuestionsView`.
 - **Long lists.** A list of more than 50 rows draws only the rows on screen (`lib/windowedList.ts`). This holds for the session and task lists of the details, the subagent list and the cards of a phone level. The row heights are rem, and the sums use the applied root font size, so each density works. No library.
@@ -3319,6 +3330,18 @@ They keep their own gates.
 - **Risk.** HIGH (a visibility read). **Gate.** AGENT-SAFE. `AGENT_LENSES_ORGS` is on for one org, so the next release shows it there. D145 owner preview before the merge. **Depends on.** AMR-5.
 - **Built, 2026-11-28.** The read runs at most four more statements, and only in the scope of a project. Step 1 finds the dispatcher runs that the lines of the scope do not resolve. Step 2 runs only when step 1 finds one, and the cap counts what step 2 resolves. Step 3 runs only when step 2 finds a node that is not listed. Step 4 reads the projects of the context nodes that step 3 keeps. A lane that a context node dispatched is still in no orchestrator group, so the phone view and the details of the lane do not name it.
 
+#### AMR-5c · The calm map
+
+- **Metorite task.** 4162. Epic 321. Decision: metorite-78.
+- **Scope.** The border, the state, the light mode, the person card, the first-map measure and the phone tip bullets of §3.12.8. It also centres each request for a card once.
+- **Non-goals.** No read, no write and no migration. The board card, the phone card, the idle glow and the baton trunks of the rail do not change. The map gets no node or label for "Started directly".
+- **Done when.** Vitest pins the still border on the agent card, the orchestrator card and the legend. It pins "Working" in line 1 of a working card, and the large icon under 60 % zoom. tsc, eslint and the projects vitest pass.
+- **Fence.** `components/AgentCalm.test.ts`.
+- **Risk.** STANDARD (UI and the layout). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-5, AMR-7, AMR-12.
+- **Built, 2026-11-30.** Each bullet is built, client only. `lib/agentGraph.ts` is the same as on main.
+- **Item 2 (one trunk for idle lanes) is not built.** Three tries failed review. A trunk lost the labels of some lines, or it was absent in most busy maps. One state change added or removed it, and the clean layout cost about 2 times as much at 500 sessions. Item 2 waits on a design decision of metorite-78.
+- **Open.** A line between two lanes of some team maps still loops. The foot of an orchestrator that waits on nothing stays empty, as on main.
+
 #### AMR-9 · The delivery rail and the baton
 
 - **Metorite task.** 4227. Epic c3dd6993 (the orchestrator brief, comment 315078ad, rules 1 to 4 and 8).
@@ -3912,6 +3935,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-1 to AMR-3 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_auth_me_shell.py tests/unit/test_auth_me_shell_r8.py`, `npx vitest run src/app/projects src/lib/shell/shellPrefs.test.ts src/lib/theme` in `workbench/control_plane`, then `visual-review` |
 | AMR-5 | `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | AMR-5b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
+| AMR-5c | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map under All with idle lanes and working cards |
 | AMR-9 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-10 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-18 | `uv run pytest -q -p no:cacheprovider tests/unit/test_capacity_advice_map_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_capacity_advice.py` on a real database, `uv run ruff check` and `uv run mypy` on `capacity_advice_map.py`, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/theme/conformance.test.ts src/lib/nav.test.ts src/lib/typeScale.test.ts` in `workbench/control_plane`, then `visual-review` |
@@ -4131,6 +4155,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-26.** The lenses and the phone view of the Agents view, from the owner's mockup. It adds §3.12.8 and the rows AMR-1 to AMR-3.
 - **2026-11-27, one map.** The owner's ask of that day. It rewrites §3.12.8 and §3.12.9, and adds the row AMR-5.
 - **2026-11-28, the orchestrator outside the project.** Task 4111, decision G8. It adds one bullet to §3.12.8 and one sentence to §3.12.9, points §3.12.7 rule 4 to them, and adds the row AMR-5b.
+- **2026-11-30, the calm map.** Task 4162. It adds the border, state, light mode and measure bullets to §3.12.8, the row AMR-5c and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
 - **2026-11-29, one suggestion chip.** Task 4301. It adds the row AMR-18 and its verify row. The map read gives the advice of SF-12, and the strip draws one chip.
