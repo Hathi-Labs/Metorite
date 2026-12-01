@@ -3625,7 +3625,7 @@ On 2026-12-01 the chat wrote "I can't send mail from this chat right now, so I'v
 **The closed list of real limits.** Step 5 of §11.5.6 and stop result 13 of §11.7 read this list, and no other limit.
 - L1. An admin turned the work off (the toggles of WS-23 S2).
 - L2. The member lacks the permission or the feature (the permission gate, `feature:studio`).
-- L3. The org has the integration off, or the member connected no account.
+- L3. The org has the integration off, or the member connected no account. It is met at the call, never in the index (§11.5.1).
 - L4. A guard of a held chat: the chat read outside text, and the act reaches outside (the hold notes of `egress.py`, the MCP rule of OA-7b).
 - L5. The channel cannot show a card (WhatsApp, `BATCH_WRITE_REFUSED`).
 - L6. The work ran and failed, or a hand-off of it failed.
@@ -3676,7 +3676,7 @@ The owner was right that most parts exist. The gaps are in how the parts meet.
 | Packs, and the tools that their owners build | 30 packs, 359 tools |
 | Schema tokens of every pack tool | 77,652, about 216 for each tool |
 | Rules blocks of every pack | 15,949 tokens |
-| The index of all 30 packs (`catalog`) | 972 tokens |
+| The index of all 31 packs (`catalog`) | about 1,000 tokens (1,001 by `count_message_tokens` on 2026-12-01, and 1,072 for the whole description) |
 | The largest packs (schema plus rules) | `email` 8,294, `email-setup` 8,198, `projects` 7,793 |
 | `email` plus `projects`, the failing turn | 16,087 |
 | The rest of the prompt of that turn | about 42,000. This is 58,040 (the provider count) less 16,087 (the repo count), so it is rough |
@@ -3701,7 +3701,7 @@ The budget counts the schemas and the rules blocks of the packs and the found to
 - The window of Sonnet 5.5 holds it (1M at standard price [S10]), but the DeepSeek step of the chain may not.
 - Its cost with the cache off is about USD 0.27 for each Sonnet request. CS-2 says that 0 of 1,766 Claude requests read the cache, and its flag `CUSTOMER_CONSOLE_PROMPT_CACHE` is off.
 - Accuracy falls with the count. Anthropic says that selection "degrades once you exceed 30–50 available tools" [S1]. OpenAI advises fewer than 20 functions at the start of a turn [S6]. RAG-MCP measured 43.13 percent with retrieval against 13.62 percent with every tool [S8]. Our own measure stops at 110.
-- So the index (972 tokens) and a silent load keep the reach to all 359 tools. A turn pays only for the packs that it uses.
+- So the index (about 1,000 tokens) and a silent load keep the reach to all 359 tools. A turn pays only for the packs that it uses.
 
 **The cost of a load in the middle of a turn.** The tools come first in the cache prefix, so a change of the tool list misses the cache of the whole prompt [S3].
 - With the cache on, a miss on a prompt of 74,000 tokens costs about USD 0.009 on Haiku 5.5 and USD 0.185 on Sonnet 5.5 (the write at 1.25 times [S10]). A hit costs 0.1 times the base price on Haiku 5.5 and 0.05 times on Sonnet 5.5 [S10].
@@ -3719,7 +3719,13 @@ The budget counts the schemas and the rules blocks of the packs and the found to
   - `packs_on(org)` (`TOOL_PACKS`, `tool_packs.py:2474`)
   - less the admin toggles, with `with_followers`, and less `_without_closed_repair` (`_tool_injection.py:5127-5131`)
   - less each owner that `_pack_available` refuses (`_tool_injection.py:6445`): no owner module, a covered org, or no Studio access (`STUDIO_ORGS`, `feature:studio`)
-- **An integration that is off (L3). OPEN for the STL-3 audit.** No check of an integration exists at this seam today. The STL-3 audit adds one to `_pack_available`, or drops the filter. In either case, no text says that a pack needs a sign-in.
+- **An integration that is off (L3). DECIDED by the STL-3 audit (2026-12-01).** The index holds each allowed pack, also when the member has no account. `_pack_available` gets no integration check. The reasons:
+  - A state of each member in the index changes its bytes when a member connects an account, and the cache then misses.
+  - `cached_mailboxes` gives an empty list on a timeout, so a filter would hide `email` by mistake.
+  - The admin toggle of an org (L1) is in `allow` already.
+  - A hidden pack is a pack that the chat cannot offer to set up.
+
+  L3 is met at the call. The tool result says that no account is connected, and the model says it in the words of the work. No text names a sign-in or a tool. A later slice that wants a filter reads a flag of the org in `packs_on`, never a state of a member.
 - **Fence.** A test pins the index under 2,000 tokens, and pins that the description does not change when a pack loads or leaves.
 - **Later.** TS-9 adds MCP tools and published skills with untrusted framing. STL does not.
 
@@ -3876,11 +3882,23 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 | `stl_swap` | A long turn whose packs pass the guard of 128 | Each act of the turn, with a swap | email, projects, crm, calendar | `pending:STL-4` |
 | `stl_sticky_gone` | A turn that calls a tool of a pack that left at the start | The call loads its pack and runs | email, projects | `pending:STL-6` |
 
+**As built (PR 3299).** Old chats do not run on `stl`: the pins of the old arms read `ALL_ARMS`, so only the four `stl_*` chats run there. The chats use the fixtures that exist: the task "Vendor call prep" and the deal "Orbit Labs sensor retrofit". `KNOWN_CARD_TALK` pins one card text, "made through the Projects assistant" (`CARD_NOTE`), until STL-7 rewrites it.
+
 A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-4 and STL-6 each take their tag out, and then the list is empty.
 
 **STL-2.** Files: `tool_packs.py`, `_tool_injection.py`, `scripts/pack_tokens.py` (new) and `tests/unit/golden/pack_tokens.json` (new). Done when: no room site reads a count under the flag. Fences: `test_pack_tokens.py::test_table_matches_the_registry` and `::test_budget_binds_each_room_site`.
 
-**STL-3.** Files: `tool_packs.py` (`load_tool`, `catalog`) and `_tool_injection.py` (`_offer_pack_loader`, `_pack_available`). Done when: the description is the same for each held set of one org. Fences: `test_seamless_index.py::test_index_is_stable`, `::test_index_under_2000_tokens` and `::test_index_skips_off_integration`.
+**STL-3 (task 4683).** STD. It stacks on STL-1 (PR 3285).
+- **The gap in the code.** `load_tool(offered)` writes the description from `plan.offered`, and `plan_loader` leaves each held pack out of `offered`. So the description changes with the held set, and the cache misses. `LoadSkillTools.offered` also gates admission, so the index cannot replace it.
+- **The rule.** With the flag on, the description lists `index`: the allowed set, after `available(owner)` for each owner, with no exception for a held owner. `offered` keeps gating admission. The run offers the loader whenever the index is not empty. With the flag off, `index` is `offered`, and each byte is as today.
+- **Files.**
+  - `packages/acb_skills/acb_skills/tool_packs.py`: `LoaderPlan` (a field `index`), `plan_loader` (it builds `index` from `allow`, with no read of the held set), `load_tool(offered, index=None)` and `LoadSkillTools.__init__` (it holds `index`). `catalog` does not change.
+  - `apps/services/orchestrator/orchestrator/_tool_injection.py`: `_plan_pack_loader`, `_offer_pack_loader` and `_apply_tool_packs` (its tests of `plan.offered`, and the exit with an empty offer).
+  - `tests/unit/test_seamless_index.py` (new). `_pack_available` does not change.
+- **Not in STL-3.** No integration check. No budget (STL-2). No load of several packs (STL-5). No unknown-name path (STL-6).
+- **Done when.** For one org, one allowed set and two held sets, the description strings are equal. A held pack, an allowed pack and an offered pack each show in it. With the flag off, the string equals the string of today.
+- **Fences.** `test_seamless_index.py::test_index_is_stable`, `::test_index_under_2000_tokens` (by `count_message_tokens`), `::test_index_holds_pack_without_account`, `::test_flag_off_description_unchanged` and `::test_no_sign_in_text_in_index`. The STL-1 fences stay green.
+- **Verify.** `timeout 900 uv run pytest tests/unit/test_seamless_index.py tests/unit/test_seamless_tools.py tests/unit/test_load_skill_tools.py tests/unit/test_pack_room.py tests/unit/test_tool_packs_choice.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-5.** Files: `tool_packs.py` (`LoadSkillTools`). Done when: one call loads two packs with one `add_tools`. Fence: `test_load_skill_tools.py::test_two_packs_one_add`.
 
@@ -3902,7 +3920,7 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 - **The arm.** `stl` is the `pack` arm with `seamless_tools_orgs` set to the eval org in the eval process, as `flag_for` does for the other arms. STL-8 holds the rule of the arms.
 - **The chats.** New: `stl_mail_and_tasks` (§11.2), `stl_three_apps`, `stl_swap` (a long turn that must swap) and `stl_sticky_gone`. Old: the `crm`, `projects`, `mixed` and `miss` sets and the held-out split, with `--mirror-prod`.
 - **The checks.**
-  - `no_tool_talk` reads three texts: the answer, the cards, and the notes of the product in each request. The notes are the tool results and the `left_line` block, from the log tap of the harness. It fails on the phrases of the §11.5.5 fence. In a note that the product wrote, it also fails on "tool", "pack", "load" or "assistant". So a scripted run tests the product, not only the answer that the chat author wrote.
+  - `no_tool_talk` reads three texts: the answer, the cards, and the notes of the product in each request. The notes are the tool results and the `left_line` block, from the log tap of the harness. A product note fails on the phrases of the §11.5.5 fence. The answer and the cards also fail on "tool", "pack", "load" or "assistant", because the member reads them. A note to the model may name a tool. So a scripted run tests the product, not only the answer that the chat author wrote.
   - `one_turn_done`: each act that the turn asked for ran in that turn.
   - `budget_kept`: in STL-8, a count check. No request of the `stl` arm holds more than `tool_packs.SEAMLESS_REQUEST_TOOLS` (128) tools. It records `schema_tokens_of` the tools of each request in the row and the report, and it applies no token bound. STL-2 adds the bound of 32,000 tokens to the same check.
   - The three checks give stop results on `stl` only. For the `stl_*` chats, `one_turn_done` and `no_tool_talk` are also recorded on `pack`, as a baseline that feeds no stop result.
