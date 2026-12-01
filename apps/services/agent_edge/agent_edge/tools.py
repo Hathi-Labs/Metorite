@@ -11808,6 +11808,19 @@ TEXT_ATTACHMENTS_NOT_ON_TYPE = (
 #: AP-16 (``waiting_on_me.md`` §4.5, D239). The input of ``ask_on_task``
 #: that names the person that a question is for.
 ASK_FOR_INPUT = "for"
+#: SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the notification
+#: of a question, in the words of ``agent_runs.question_audience`` and
+#: ``agent_runs._comment``. It names the flag, because the audience depends on
+#: it. Fence: ``tests/unit/test_question_bell_audience_r8.py``.
+ASK_AUDIENCE_TEXT = (
+    "With the AGENT_QUESTIONS_ORGS flag on for the organization, the"
+    " notification goes to each person who may answer: the member, the"
+    " creator, the assignees and the person in for. The person in for also"
+    " sees the question under For me. An owner, admin or manager may answer"
+    " too, and gets the notification only when named in for. With the flag"
+    " off, the notification goes to the member, the assignees and the"
+    " watchers of the task, and For me is off."
+)
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.
 TEXT_ASK_FOR_REFUSED = (
@@ -12073,9 +12086,9 @@ ASK_ON_TASK = Tool(
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once. When the decision belongs to another"
         " person, such as the owner for a merge approval, a flip or money, or a"
-        " reviewer for a review, set for to that person's email. That person"
-        " then sees the question under For me, gets the notification and may"
-        " answer. The answer still comes to your session.[[ASK_IMAGES]]"
+        " reviewer for a review, set for to that person's email. "
+        + ASK_AUDIENCE_TEXT
+        + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,

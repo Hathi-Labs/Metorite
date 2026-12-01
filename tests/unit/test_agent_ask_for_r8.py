@@ -397,7 +397,8 @@ class TestWithNoFor:
             got = await _act(call, w.watcher, run, type="prompt", selected=["pg"])
             assert got.status_code == 403, got.text
             assert got.json()["detail"] == ANSWER_REFUSED.format(name=MEMBER)
-        assert _bells(w) == sorted([CREATOR, MEMBER, WATCHER])
+        # SW-126 (FM 6): the watcher may not answer, so the watcher gets no bell.
+        assert _bells(w) == sorted([CREATOR, MEMBER])
 
 
 @_DB_GATE
@@ -409,7 +410,8 @@ class TestTheBell:
         async with _session(w.p) as call:
             _run, asked = await _ask_for(w, call, NAMED_ADMIN)
             assert asked.status_code == 201, asked.text
-        assert _bells(w) == sorted([CREATOR, MEMBER, NAMED_ADMIN, WATCHER])
+        # SW-126 (FM 6): the watcher is not named, so the watcher gets no bell.
+        assert _bells(w) == sorted([CREATOR, MEMBER, NAMED_ADMIN])
 
     async def test_a_named_watcher_gets_one_bell(self, w):
         async with _session(w.p) as call:
