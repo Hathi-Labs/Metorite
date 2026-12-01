@@ -12,7 +12,7 @@ lookup is replaced. No test reaches a network or holds a live credential.
 | Row | Tests |
 |---|---|
 | SB1 | ``test_a_full_run_writes_each_object_and_its_fields_with_counts`` |
-| SB2 | ``test_a_second_run_writes_nothing_new``, ``test_a_stopped_run_resumes_with_no_gap_and_no_repeat`` |
+| SB2 | ``test_a_second_run_writes_nothing_new``, ``test_a_stopped_run_resumes_with_no_gap_and_no_repeat``, ``test_a_cursor_of_another_keyset_reads_the_object_again`` |
 | SB3 | ``test_org_b_reads_starts_and_deletes_nothing_of_org_a`` |
 | SB4 | ``test_a_second_start_answers_409``, ``test_a_stale_heartbeat_is_taken_over_and_the_old_run_writes_nothing``, ``test_a_third_run_in_one_process_answers_429`` |
 | SB5 | ``test_the_budget_stops_the_run_before_the_call_that_passes_it``, ``test_a_spent_budget_sends_no_request`` |
@@ -443,6 +443,19 @@ async def test_a_stopped_run_resumes_with_no_gap_and_no_repeat(sf, app_engine, m
     queries = _queries_of(sf.sf, "Account")
     assert "Id > '001A00000000000001'" in queries[0], "the resume must start after page 1"
     assert _cursor(sf, sf.org_a, "salesforce:run")["written"] == 3 + 2 + 2  # Account, Contact, User
+
+
+async def test_a_cursor_of_another_keyset_reads_the_object_again(sf, app_engine) -> None:
+    """SB2: a stored cursor of the keyset ``Id`` on an object whose describe
+    names ``SystemModstamp`` now is not sent. The object is read again."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    _set_cursor(sf, sf.org_a, "salesforce:obj:Account",
+                {"keyset": "Id", "since": None, "after": "001A00000000000001", "done": True})
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+    state = _cursor(sf, sf.org_a, "salesforce:obj:Account")
+    assert state["keyset"] == "SystemModstamp" and "skipped" not in state
 
 
 # ── SB3 ─────────────────────────────────────────────────────────────────────

@@ -571,6 +571,10 @@ async def _read_object(run: _Run, sobject: str) -> None:
         found = await runs.read_cursors(db, run.org, key)
     row = found.get(key)
     cursor, state = _cursor_of(row)
+    if state.get("keyset") not in (None, described.keyset):
+        # The describe names another keyset now, so the stored cursor is of
+        # the wrong kind. The object is read again from its start.
+        cursor = None
     initial_done = row.initial_done_at if row is not None else None
     while True:
         page = await src.list_changed(sobject, cursor)
