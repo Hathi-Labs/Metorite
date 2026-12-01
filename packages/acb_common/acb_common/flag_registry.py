@@ -1234,8 +1234,9 @@ class FlagRegistry(BaseSettings):
     # (`/connectors/pair/start` and `/connectors/pair/poll`) answer 404 too.
     # `acb_auth.connector_pairing.link_connector_allowed` and
     # `link_connector_any` are the one readers. The gateway and the edge both
-    # read it, so both units need the same value. A SIGHUP reload applies a
-    # change in the gateway (`docs/flag_reload.md`). A pairing gives a program
+    # read it, so both units need the same value. It is in `EDGE_FLAGS` of
+    # `scripts/flag_flip.py`: a flip writes both env files, sends SIGHUP to
+    # the gateway and restarts the edge (`docs/flag_reload.md`). A pairing gives a program
     # on a customer's machine read access to the books, and its answers go to
     # the model vendors, so only the owner flips it (LNK-Q2). Fences:
     # tests/unit/test_connector_pairing.py, tests/unit/test_flag_flip.py.

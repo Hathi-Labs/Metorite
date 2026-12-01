@@ -760,8 +760,11 @@ answer 404 too. `*` lists every org, and the default is empty.
 
 Its two readers are `acb_auth.connector_pairing.link_connector_allowed` and
 `link_connector_any`. Each request asks them, so a reload applies at once in
-the gateway. The edge reads its settings at start, so a change there needs a
-restart of the edge. Only the owner flips it, because a pairing gives a
+the gateway. The edge reads its env file at start only. So the key is in
+`EDGE_FLAGS`, and `scripts/flag_flip.py` writes it into the root `.env` and
+`apps/services/agent_edge/.env`. Then it sends SIGHUP to the gateway and
+restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
+Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and

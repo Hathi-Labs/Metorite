@@ -514,6 +514,29 @@ async def test_more_than_200_misses_pause_every_org_with_one_error_line(lnk) -> 
     assert len(errors) == 1 and errors[0]["log_level"] == "error"
 
 
+async def test_the_retry_after_of_a_pause_is_when_the_rolling_count_falls(lnk) -> None:
+    """The pause lasts until the rolling 60-minute count is 200 or less. With
+    203 misses, the third oldest decides: 50 minutes old, so 10 minutes are
+    left, not a fixed 15."""
+    started = await _start()
+    with lnk.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
+            "SELECT 'miss', CAST(:o AS uuid), now() - interval '55 minutes' "
+            "FROM generate_series(1, 2)"), {"o": lnk.org_b})
+        c.execute(text(
+            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
+            "SELECT 'miss', CAST(:o AS uuid), now() - interval '50 minutes' "
+            "FROM generate_series(1, 1)"), {"o": lnk.org_b})
+        c.execute(text(
+            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
+            "SELECT 'miss', CAST(:o AS uuid), now() - interval '20 minutes' "
+            "FROM generate_series(1, 200)"), {"o": lnk.org_b})
+    paused = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
+    assert 590 <= int(paused.headers["retry-after"]) <= 601, paused.headers["retry-after"]
+
+
 async def test_the_sweep_deletes_rows_older_than_two_hours(lnk) -> None:
     from acb_auth import connector_pairing as cp
 

@@ -29,7 +29,10 @@
 > 🔨 **LNK-2 BUILT (2026-12-01, task 3659), dark.** The pairing of a local
 > connector (§3.8.4): migration 570, the core `acb_auth/connector_pairing.py`,
 > the two edge routes and the console approve form. It is dark behind
-> `LINK_CONNECTOR_ORGS`, and the flip is the owner's. LNK-1 (task 3658, the
+> `LINK_CONNECTOR_ORGS`, and the flip is the owner's. The edge reads the flag
+> too, so `scripts/flag_flip.py` (`EDGE_FLAGS`) writes the root `.env` and the
+> edge `.env`, reloads the gateway and restarts `acb-agent-edge`. The edge also
+> needs `agent_access_enabled` on. LNK-1 (task 3658, the
 > `link` row and its writer) is MERGED. The fences are
 > `test_connector_pairing.py` and `test_connector_pairing_r8.py`.
 
@@ -1015,7 +1018,7 @@ The customer types a code on another screen, so the pairing follows the device g
 - **The domain grants nothing.** When it differs from `organization.domain`, the approval screen says so and asks the admin to confirm again.
 - **The start names no org.** Its answer has one shape for every domain, so a stranger cannot learn who uses Metorite.
 - **Before the approval, the pending record holds no tenant data.** It holds the two hashes, the display fields, the typed domain and the source address. The approval adds the org id and the connection id only. Path B below is still an exception to R5: a table that the EXEMPT map records with its reason. The reason of `agent_token` is the model: a lookup before the tenant is known.
-- **Rate limits.** The start allows 10 calls an hour from one source address. The approve form allows 5 wrong codes in 15 minutes for one org, and then it locks for 15 minutes. Across all orgs, more than 200 wrong codes in one hour pause the form for 15 minutes, and the operator gets an alert. The LNK-1 audit sets the numbers.
+- **Rate limits.** The start allows 10 calls an hour from one source address. The approve form allows 5 wrong codes in the rolling 15 minutes for one org, and then it locks until that count falls below 5. Across all orgs, more than 200 wrong codes in the rolling 60 minutes pause the form. The pause lasts until that count is 200 or less, and the operator gets an alert. The LNK-2 audit set the numbers (below).
 - **Single use.** The approval and the poll each take the record with one conditional update. A second try gets the wrong-code answer or `expired_token` (rule k).
 - **Remote phishing (RFC 8628 §5.4).** A stranger can start a pairing and ask a real admin to type the code. The screen shows the machine, the source address and the domain warning. The default access is "Only these people", and rung 2 reaches no write tool. Rule (d) treats each answer as outside text. The customer also confirms the company name before the program serves a call (step 10).
 
@@ -1051,7 +1054,7 @@ The customer types a code on another screen, so the pairing follows the device g
 | The start limit | 10 an hour from one source key, counted under an advisory lock, so 20 starts at once give exactly 10. Then 429 |
 | The poll | 200 once, with `credential`, `connector_id` and `company_name` (the display name of the org, else its slug). Else 400 with `authorization_pending`, `slow_down` or `expired_token`. A poll sooner than the interval less 1 second gets `slow_down`, and the interval grows by 5 seconds. A poll never gets 429, and gets 5xx only for an outage of the database |
 | The lockout | 5 wrong codes of one org in 15 minutes lock the lookup and the approve of that org. The answer is 429 `locked` with `Retry-After`, and the route tries no code |
-| The pause | More than 200 wrong codes of every org in 60 minutes give 429 `paused` to every org. The wrong code that crosses the line writes one ERROR line, `connector_pair.paused` |
+| The pause | More than 200 wrong codes of every org in the rolling 60 minutes give 429 `paused` to every org. The pause lasts until that count is 200 or less. `Retry-After` names that time, from the time of the miss that takes the count back to 200. The wrong code that crosses the line writes one ERROR line, `connector_pair.paused` |
 | A malformed code | 422 `malformed_code`, and no miss. A wrong, used or expired code is 422 `wrong_code`, and one miss |
 | The approve | `POST /integrations/connectors/pair/approve` in `routes/integrations_connectors.py`, behind the flag, the feature and `integrations:manage`. One transaction takes the record, writes the row with `mcp.save_link`, revokes each live credential of that row (`replaced`), writes the access rule with the one rule writer `integration_access.write_rule`, and names the connection on the record |
 | The access | `chosen` needs `admin:access:manage`. `admins` needs nothing more. `everyone` needs it only when the org holds a rule of the server, because it clears that rule |
@@ -1221,6 +1224,10 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | Whether the frame and the session mark of rule d also bind a URL server | The board | A finding of its own. This section binds the link only |
 | Whether "Only these people" works for a later joiner | Closed by §3.9 | The rule of §3.9 adds a deny at resolve time, and the shared session keeps a deny |
 | The questions LNK-Q1 to LNK-Q9 | The owner | §10 |
+| (a) The global pause before `LINK_CONNECTOR_ORGS=*` (LNK-2 review) | A slice before the flag goes to `*` | About 11 orgs that each send their 5 wrong codes and wait 15 minutes, 4 times in one hour, can feed the pause of every org. Give each org a share of the 200, or raise the bar, before every org is on the flag |
+| (b) The start limit has no global ceiling (LNK-2 review) | A slice before a public launch | The limit counts 10 an hour for each IPv4 address or IPv6 /64. A sender with a large IPv6 prefix can grow `connector_pairing` between two sweeps, and no alert fires. Add a global ceiling of starts an hour, with an alert |
+| (c) A re-pair near the 10-minute end (LNK-2 review) | LNK-3 or LNK-4 | An approve revokes the old credential at once. When the program then polls after the record expires, it gets `expired_token`, and the connector stays unpaired until a new pairing. Revoke at the claim only, or show the admin the state |
+| (d) An access rule in an org off `INTEGRATION_ACCESS_ORGS` (LNK-2 review) | LNK-4, with the owner | An approve with `chosen` or `admins` writes a rule, and the resolver applies it whatever the flag says. An org off that flag has no console control to change the rule. Offer only `everyone` there, or turn the flag on with `LINK_CONNECTOR_ORGS` |
 
 #### 3.8.13 The program on the customer's machine (owner, 2026-11-18)
 
