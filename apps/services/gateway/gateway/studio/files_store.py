@@ -18,9 +18,10 @@ tenant, and each SELECT filters on ``_BOUND_ORG`` too.
 runs no row rule. The route runs the door order first, and calls
 :func:`read_file` last, with the ids that the visible record named.
 
-:func:`put_file` has no caller yet. D13c (the ``document.render`` action) is
-the first writer. The id of the new file goes into the ``file`` field of the
-record after the write.
+:func:`put_file` has one caller: the render of D13c (``object:<name>.render``,
+``routes/studio/invoke.py::_render_store``). It puts the file and sets the
+``file`` field of the record in ONE SAVEPOINT, so a refused write leaves no
+file row.
 
 **The check of a write (D13b-2).** :func:`held_files` is the one read that
 ``objects_store._apply_write`` runs for the ``file`` values that an update

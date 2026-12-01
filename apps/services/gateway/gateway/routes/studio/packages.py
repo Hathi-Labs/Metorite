@@ -836,11 +836,13 @@ async def create_package(
 
 def _template_served(template_id: object, organization_id: str | None) -> bool:
     """True when the org may see and install *template_id* (WS-OPS OPM-1). A
-    listing of ``templates.OPS_TEMPLATE_IDS`` needs ``OPS_APPS_ORGS``. Each other
-    id is served as before. The org comes from the session (R5)."""
+    listing of ``templates.OPS_TEMPLATE_IDS`` needs ``OPS_APPS_ORGS`` and, since
+    OPM-1c repair round 1, ``STUDIO_LOGIC_ORGS``: its posting action is a logic
+    module, so the app does nothing without that flag. Each other id is served
+    as before. The org comes from the session (R5)."""
     if not isinstance(template_id, str) or template_id not in templates.OPS_TEMPLATE_IDS:
         return True
-    return flags.ops_apps_allowed(organization_id)
+    return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
 
 
 @router.get("/templates")

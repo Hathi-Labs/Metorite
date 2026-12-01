@@ -186,7 +186,8 @@ describe("the phone view", () => {
   it("names the sessions that no orchestrator started (G7)", () => {
     const out = phone({ initialPath: [{ kind: "person", person: "ana@x.test" }] });
     expect(out).toContain("Started directly");
-    expect(out).toContain('title="Sessions that a person started, not an orchestrator."');
+    // AMR-5c: a touch screen shows no `title`, so the tip is a line of the row.
+    expect(out).toContain(">Sessions that a person started, not an orchestrator.</span>");
     expect(out).not.toContain("No orchestrator");
   });
   it("draws one level: the orchestrators of a person, then their sessions", () => {
