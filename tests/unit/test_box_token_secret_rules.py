@@ -321,7 +321,7 @@ _FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import hashlib, json, os, sys
 args = sys.argv[1:]
 tok = os.environ.get("METORITE_BOX_TOKEN")
-rec = {"argv": args, "cwd": os.getcwd(),
+rec = {"argv": args, "cwd": os.getcwd(), "stdin_tty": os.isatty(0),
        "env_token_sha": hashlib.sha256(tok.encode()).hexdigest() if tok else None}
 with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(rec) + "\n")

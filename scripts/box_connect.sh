@@ -367,6 +367,10 @@ if [ -n "$BOX_LEGACY_HELPER" ]; then
 fi
 
 # ── 5. Write the MCP entry, with the header helper and no header. ───────────
+# ⚠️ No claude call gets the terminal as its input. `timeout` puts its child
+# outside the foreground group of the terminal. A claude that then touches the
+# terminal stops, and `claude mcp get` does nothing for the whole 60 seconds
+# (Claude Code 2.1.333, task 4779).
 restore_hint() {
   if [ -n "$old_user" ]; then
     say "the old user-scope entry was: $old_user"
@@ -376,14 +380,14 @@ restore_hint() {
   fi
 }
 if [ -n "$old_local" ]; then
-  (cd -- "$verify_dir" && claude mcp remove -s local "$NAME" >/dev/null 2>&1) \
+  (cd -- "$verify_dir" && claude mcp remove -s local "$NAME" </dev/null >/dev/null 2>&1) \
     || die "claude mcp remove -s local $NAME failed in $verify_dir. The old entry is still there." 6
 fi
 if [ -n "$old_user" ]; then
-  claude mcp remove -s user "$NAME" >/dev/null 2>&1 \
+  claude mcp remove -s user "$NAME" </dev/null >/dev/null 2>&1 \
     || { restore_hint; die "claude mcp remove -s user $NAME failed. The old user entry is still there." 6; }
 fi
-if ! claude mcp add-json -s user "$NAME" "$entry_json" >/dev/null 2>&1; then
+if ! claude mcp add-json -s user "$NAME" "$entry_json" </dev/null >/dev/null 2>&1; then
   restore_hint
   die "claude mcp add-json -s user $NAME failed. box.env is written. Run the script again with --replace." 6
 fi
@@ -399,7 +403,7 @@ fi
 # 6a. Which entry wins in that folder? `claude mcp get` names its scope.
 say "running 'claude mcp get $NAME' in $verify_dir (up to 60 s)..."
 get_rc=0
-get_out="$(cd -- "$verify_dir" && env -u "$BOX_TOKEN_VAR" timeout 60 claude mcp get "$NAME" 2>&1 | mask)" || get_rc=$?
+get_out="$(cd -- "$verify_dir" && env -u "$BOX_TOKEN_VAR" timeout 60 claude mcp get "$NAME" </dev/null 2>&1 | mask)" || get_rc=$?
 scope_line="$(printf '%s\n' "$get_out" | grep -m 1 -E '^[[:space:]]*Scope:' || true)"
 scope_line="${scope_line#"${scope_line%%[![:space:]]*}"}"
 case "$scope_line" in
@@ -457,7 +461,7 @@ say "in $verify_dir the effective '$NAME' entry is the user entry with the heade
 # 6b. Does it connect?
 say "running 'claude mcp list' in $verify_dir (up to 60 s)..."
 list_rc=0
-list_out="$(cd -- "$verify_dir" && env -u "$BOX_TOKEN_VAR" timeout 60 claude mcp list 2>&1 | mask)" || list_rc=$?
+list_out="$(cd -- "$verify_dir" && env -u "$BOX_TOKEN_VAR" timeout 60 claude mcp list </dev/null 2>&1 | mask)" || list_rc=$?
 printf '%s\n' "$list_out"
 line="$(printf '%s\n' "$list_out" | grep -E "^${NAME}:" | head -n 1 || true)"
 if [ "$list_rc" -eq 0 ] && [[ "$line" == *Connected* ]] && [[ "$line" != *Failed* ]]; then

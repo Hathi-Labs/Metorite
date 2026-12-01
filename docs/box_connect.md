@@ -23,6 +23,7 @@ Keep these facts:
 - **No request value.** The host and the product name come from the build brand. The route is static.
 - **The token comes from the terminal only.** The served script reads `/dev/tty`. With no terminal it stops, also when a pipe holds a token.
 - **A cut download runs nothing.** The last line calls the function in braces.
+- **No `claude` call gets the terminal.** Each call has `</dev/null`. Before 2026-12-01, a run on a terminal stopped here. `claude mcp get` did nothing for 60 seconds, and the script ended with exit code 7 (Claude Code 2.1.333). `timeout` puts its child outside the foreground group of the terminal.
 - **The tools.** The box needs bash 4.1 or later, GNU coreutils, `python3` and Claude Code. The script names a missing one before it asks for the token. A claude in `~/.local/bin` that is not on the `PATH` yet is found. Nobody tested the command on macOS. A stock macOS has neither the bash nor `timeout`.
 - **The machine name.** The server takes the box name from the token and records it as the machine of each agent run (`agent_coordination.md` §3.12.3). The box sends no name.
 - **Another brand.** The brand table (`lib/brand.ts`) holds no MCP host. The app knows one MCP address, and that address is ours.

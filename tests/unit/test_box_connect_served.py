@@ -21,6 +21,9 @@ Mutations that turn this file red (R7):
 3. A last line with no braces: ``test_a_cut_download_runs_nothing``.
 4. A build that leaves the name of our brand in another brand's script, or an
    output that prints it: the ``*_another_brand_*`` cases.
+9. A claude call that gets the terminal as its input:
+   ``test_no_claude_call_of_a_replace_gets_the_terminal``. The real client
+   case is in ``test_box_token_claude_client.py``.
 5. A build with no second helper name for our brand:
    ``test_our_boxes_keep_the_old_helper_name``.
 6. A build that keeps the temp copy of the helper:
@@ -282,10 +285,27 @@ def test_the_one_command_connects_a_fresh_box(fresh: _Fresh, app: _App, ours: st
     for call in calls:
         _assert_no_token(json.dumps(call), fresh.token)
         assert call["env_token_sha"] is None
+        # The real client stops under `timeout` when it gets the terminal.
+        assert call["stdin_tty"] is False, call["argv"]
     _assert_no_token((fresh.home / ".claude.json").read_text(encoding="utf-8"), fresh.token)
     # One download, with no header. The temp copy of the helper is gone.
     assert app.requests == [("/connect-box.sh", None)]
     assert list(fresh.tmp.iterdir()) == []
+
+
+def test_no_claude_call_of_a_replace_gets_the_terminal(fresh: _Fresh) -> None:
+    """Both remove calls too. Mutation: one claude call with no ``</dev/null``."""
+    old = {"type": "http", "url": "https://old.example/mcp"}
+    (fresh.home / ".claude.json").write_text(json.dumps({
+        "mcpServers": {"metorite": old},
+        "projects": {str(fresh.home): {"mcpServers": {"metorite": old}}}}), encoding="utf-8")
+    rc, out = fresh.run("--replace")
+    assert rc == 0, out
+    calls = fresh.calls()
+    assert [c["argv"][:2] for c in calls] == [
+        ["mcp", "remove"], ["mcp", "remove"], ["mcp", "add-json"], ["mcp", "get"],
+        ["mcp", "list"]]
+    assert [c["stdin_tty"] for c in calls] == [False] * 5
 
 
 def test_our_boxes_keep_the_old_helper_name(fresh: _Fresh) -> None:
