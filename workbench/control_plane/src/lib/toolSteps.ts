@@ -210,6 +210,8 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   update_tasks: { kind: "edit", verb: V.update, object: "tasks" },
   // SP-8a: the contract of an epic, one card.
   set_epic_contract: { kind: "edit", verb: V.save, object: "an epic contract" },
+  // WS-SF SF-7a: the GitHub repository of a project, one card.
+  set_project_github_repo: { kind: "edit", verb: V.set, object: "the GitHub repository" },
   mark_notifications_read: { kind: "edit", verb: V.mark, object: "notifications read" },
   set_my_overlay: { kind: "edit", verb: V.update, object: "your view of a task" },
   set_status_set: { kind: "edit", verb: V.update, object: "the statuses" },

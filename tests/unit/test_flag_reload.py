@@ -199,6 +199,7 @@ _READERS = {
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
     "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
@@ -216,6 +217,7 @@ _READERS = {
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
+    "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
@@ -637,6 +639,22 @@ def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert integration_access_allowed("ACME ")
     assert not integration_access_allowed("globex")
     assert not integration_access_allowed(None)
+
+
+def test_integrations_catalog_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 4701. The reload list holds the key, and the one reader of the new
+    integrations catalog sees a change with no restart."""
+    from gateway.integrations_catalog_flag import integrations_catalog_allowed
+
+    assert fr.reloadable("INTEGRATIONS_CATALOG_ORGS")
+    monkeypatch.setenv("INTEGRATIONS_CATALOG_ORGS", "")
+    get_settings.cache_clear()
+    assert not integrations_catalog_allowed("acme")
+    env(**{**_START, "INTEGRATIONS_CATALOG_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("INTEGRATIONS_CATALOG_ORGS",)
+    assert integrations_catalog_allowed("ACME ")
+    assert not integrations_catalog_allowed("globex")
+    assert not integrations_catalog_allowed(None)
 
 
 def test_connection_model_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

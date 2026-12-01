@@ -22,10 +22,12 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common.app_manifests.base import OP_PATTERN
+from acb_common.brand import branded
 from acb_common.secret_shapes import KEY_SHAPES, PRIVATE_KEY_SHAPE
 from gateway.routes.workflows.engine.handlers import MAX_WAIT_SECONDS
 from gateway.routes.workflows.engine.templating import (
@@ -35,6 +37,14 @@ from gateway.routes.workflows.engine.templating import (
 from gateway.routes.workflows.engine.tool_args import check_args
 
 SERIALIZED_VERSION = 1
+
+#: The issue code and the member words for an agent node that names an
+#: assistant that Metorite retired (WFC-2, WFC-5). This is the ONE copy of the
+#: words: the validator, the Save, the Copilot and the run step all read it.
+#: The caller passes the retired names (``catalog.retired_agent_names()``),
+#: so this engine imports no registry.
+RETIRED_AGENT_CODE = "retired_agent"
+RETIRED_AGENT_MESSAGE = branded("Use Ask Mira: Metorite retired this assistant.")
 
 NODE_TYPES = frozenset(
     {
@@ -178,6 +188,38 @@ def _node_config(node: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def is_retired_agent(agent: Any, retired_agents: Collection[str] | None) -> bool:
+    """True when *agent* names one of *retired_agents* (WFC-5).
+
+    The compare ignores case and outer spaces, because the agent loader can
+    reach a repo by a name in another case. This is the ONE rule: the
+    validator, the Save, the Copilot, ``catalog.known_agent_names`` and the
+    run step (``service._agent_runner``) all call it.
+    """
+    if not retired_agents:
+        return False
+    name = str(agent or "").strip().lower()
+    return bool(name) and name in {str(r).strip().lower() for r in retired_agents}
+
+
+def retired_agent_nodes(
+    graph: Any, retired_agents: Collection[str] | None
+) -> list[GraphIssue]:
+    """One ``retired_agent`` issue for each agent node that names a retired
+    assistant (WFC-5). It reads any graph shape, so a Save refuses the node
+    even in a draft that does not parse yet. ``validate_graph`` gives the same
+    issue for a graph that parses."""
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    issues: list[GraphIssue] = []
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or _node_type(node) != "agent":
+            continue
+        if is_retired_agent(_node_config(node).get("agent"), retired_agents):
+            node_id = str(node.get("id") or "") or None
+            issues.append(GraphIssue(RETIRED_AGENT_CODE, RETIRED_AGENT_MESSAGE, node_id))
+    return issues
+
+
 def _upstream_map(
     parsed: _Parsed,
 ) -> dict[str, set[str]]:
@@ -214,12 +256,16 @@ def validate_graph(
     known_agents: set[str] | None = None,
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
+    retired_agents: Collection[str] | None = None,
 ) -> list[GraphIssue]:
     """Design-time validation. Returns ALL issues (empty list = publishable).
 
     ``known_modules`` / ``known_agents``, when provided, let publish verify
-    referenced capabilities actually exist; ``destructive_actions`` names the
-    write-class tool actions that REQUIRE a Human-approval node upstream
+    referenced capabilities actually exist; ``retired_agents`` (WFC-5) gives
+    an agent node that names one of them ``retired_agent`` with
+    ``RETIRED_AGENT_MESSAGE``, before the ``unknown_agent`` check, so each
+    caller that passes ``known_agents`` passes it too; ``destructive_actions``
+    names the write-class tool actions that REQUIRE a Human-approval node upstream
     (spec success criterion #5); ``tool_schemas`` maps each action to its
     declared arguments so a tool node missing a required one is caught here
     rather than at 3am inside a published run. The pure structural checks
@@ -249,6 +295,7 @@ def validate_graph(
             issues,
             known_modules=known_modules,
             known_agents=known_agents,
+            retired_agents=retired_agents,
         )
         if tool_schemas is not None and _node_type(node) == "tool":
             _validate_tool_args(nid, node, tool_schemas, issues)
@@ -539,6 +586,7 @@ def _validate_node(
     *,
     known_modules: set[str] | None,
     known_agents: set[str] | None,
+    retired_agents: Collection[str] | None = None,
 ) -> None:
     """Per-node checks: type, {{ref}} roots, secrets, required config."""
     ntype = _node_type(node)
@@ -576,6 +624,7 @@ def _validate_node(
         issues,
         known_modules=known_modules,
         known_agents=known_agents,
+        retired_agents=retired_agents,
     )
 
 
@@ -587,12 +636,17 @@ def _validate_node_config(
     *,
     known_modules: set[str] | None,
     known_agents: set[str] | None,
+    retired_agents: Collection[str] | None = None,
 ) -> None:
     """Per-type required-config checks."""
     if ntype == "agent":
         agent = str(config.get("agent") or "").strip()
         if not agent:
             issues.append(GraphIssue("missing_config", "agent node needs an agent name", nid))
+        elif is_retired_agent(agent, retired_agents):
+            # WFC-5: before `unknown_agent`, because `known_agent_names()`
+            # holds no retired name. So the member reads why, not "not registered".
+            issues.append(GraphIssue(RETIRED_AGENT_CODE, RETIRED_AGENT_MESSAGE, nid))
         elif known_agents is not None and agent not in known_agents:
             issues.append(GraphIssue("unknown_agent", f"agent '{agent}' is not registered", nid))
     elif ntype == "tool":
@@ -740,11 +794,13 @@ def compile_graph(
     known_agents: set[str] | None = None,
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
+    retired_agents: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Compile the edit-model to the serialized run-model, or raise.
 
     Raises :class:`GraphValidationError` carrying every issue when the graph
-    is not publishable.
+    is not publishable. ``retired_agents`` is the WFC-5 check of
+    :func:`validate_graph`.
     """
     issues = validate_graph(
         graph,
@@ -752,6 +808,7 @@ def compile_graph(
         known_agents=known_agents,
         destructive_actions=destructive_actions,
         tool_schemas=tool_schemas,
+        retired_agents=retired_agents,
     )
     if issues:
         raise GraphValidationError(issues)

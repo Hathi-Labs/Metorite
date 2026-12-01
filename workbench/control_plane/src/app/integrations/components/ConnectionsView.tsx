@@ -19,6 +19,10 @@
  * list keeps its skeleton until the rules answer, for `ACCESS_WAIT_MS` at
  * most, so no row grows under the pointer.
  *
+ * INT-UX (§3.10): a catalog card sends the browser to `?server=<name>`, and
+ * this view opens that row. With `&signin=1` it also opens the one consent
+ * dialog, and `&own=1` opens its "Use your own app" section.
+ *
  * WS-54 IN-8c (D98): Connect and Reconnect of an OAuth MCP server open a
  * dialog first. It says that the connection acts as this admin for the
  * agents of every member. Its confirm asks the BFF for the consent URL, and
@@ -93,7 +97,14 @@ export function invalidateConnections(): void {
   invalidate("integrations:");
 }
 
-export default function ConnectionsView({ canManage }: { canManage: boolean }) {
+export default function ConnectionsView({
+  canManage,
+  catalog = false,
+}: {
+  canManage: boolean;
+  /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
+  catalog?: boolean;
+}) {
   const router = useRouter();
   const toast = useToast();
   const res = useCachedResource(CONNECTIONS_KEY, api.getConnections);
@@ -141,8 +152,28 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
       title: outcome.title,
     });
     invalidateConnections();
-    router.replace(viewHref("connections"), { scroll: false });
-  }, [searchParams, router, toast, loadedRows]);
+    router.replace(viewHref("connections", {}, catalog), { scroll: false });
+  }, [searchParams, router, toast, loadedRows, catalog]);
+
+  // INT-UX: the server that a catalog card names, once per address, and only
+  // when the list holds it.
+  const opened = useRef<string | null>(null);
+  useEffect(() => {
+    const name = searchParams.get("server");
+    if (!catalog || !name || !loadedRows) return;
+    const key = searchParams.toString();
+    if (opened.current === key) return;
+    const row = loadedRows.find((r) => r.kind === "mcp" && mcpName(r) === name);
+    if (!row) return;
+    opened.current = key;
+    setOpenId(row.id);
+    if (searchParams.get("signin") === "1" && mcpConnect(row, canManage)) {
+      void askConnect(name, searchParams.get("own") === "1");
+    }
+    router.replace(viewHref("connections", {}, true), { scroll: false });
+    // `askConnect` changes on each render. The key holds the one ask.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, router, loadedRows, catalog, canManage]);
 
   // ACC-2: the access rules. `null` for an org off the flag, and for a viewer
   // with no right: then no control draws.
@@ -322,8 +353,10 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
 
   // IN-8e: read the form when the dialog opens. A 404 (the flag is off) or
   // a fault draws the dialog as before.
-  async function askConnect() {
-    const name = open ? mcpName(open) : null;
+  async function askConnect(
+    name: string | null = open ? mcpName(open) : null,
+    ownFirst: boolean = false,
+  ) {
     setConnectError(null);
     setOwnForm(null);
     setOwnInput({ clientId: "", secret: "" });
@@ -334,7 +367,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
     setOwnForm(form);
     if (form) {
       setOwnInput({ clientId: form.clientId, secret: "" });
-      setOwnOpen(Boolean(form.clientId));
+      setOwnOpen(ownFirst || Boolean(form.clientId));
     }
   }
 
@@ -481,7 +514,10 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
             if (confirming || askingConnect) return;
             setOpenId(null);
           }}
-          onNavigate={(href) => router.push(href)}
+          // INT-UX: the bare address is Browse with the catalog on, so a row link stays here.
+          onNavigate={(href) =>
+            router.push(catalog && href === "/integrations" ? viewHref("connections", {}, true) : href)
+          }
           onDisconnect={() => setConfirming(true)}
           onTest={test}
           onSwitches={setSwitches}
@@ -489,7 +525,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
           switches={heldView?.switches ?? null}
           onDescription={saveDescription}
           savingDescription={savingDescription}
-          onConnect={askConnect}
+          onConnect={() => void askConnect()}
           connecting={connecting}
         />
       )}
