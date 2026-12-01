@@ -25,7 +25,7 @@ from agent_framework import Agent
 from orchestrator import _tool_injection as ti
 from orchestrator import executor as ex
 
-from tests.unit.test_find_tools_maf_loop import _own_tools, _Recorder
+from tests.unit.test_find_tools_maf_loop import _named, _own_tools, _Recorder
 
 ORG = "0a0a0a0a-0000-4000-8000-0000000000c3"
 SESSION = "chat-stl3"
@@ -178,12 +178,13 @@ def test_no_sign_in_text_in_index(seamless) -> None:
     assert not found, found
 
 
-def test_loader_stays_with_every_pack_held(seamless) -> None:
+def test_loader_stays_with_every_pack_held(seamless, monkeypatch) -> None:
     """With the flag on and each allowed pack held, the offer is empty and
     the index is not. The run still holds the loader, with the same
     description, so the tool list does not change. A load still answers
     from ``offered`` (empty). Mutation: test ``plan.offered`` in
-    ``_offer_pack_loader`` again -> no loader -> red."""
+    ``_offer_pack_loader`` again -> no loader -> red. Mutation: count the
+    loader in ``executor._log_pack_request_tools`` by its offer -> red."""
     seamless(True)
     held = tp.loadable(EVERY)
     plan = _plan(held)
@@ -195,6 +196,20 @@ def test_loader_stays_with_every_pack_held(seamless) -> None:
     assert loader is not None and loader.offered == ()
     assert str(loader.tool.description) == _description(_plan(HELD_A))
     assert ex._pack_loader_offer(agents[0]) == ()
+    # The true count of the request counts the loader on the run.
+    from acb_common.db import bind_tenant, release_tenant
+
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(ex, "_log", type("_L", (), {
+        "info": lambda self, event, **kw: seen.append(kw),
+        "warning": lambda self, event, **kw: seen.append(kw)})())
+    token = bind_tenant(ORG)
+    try:
+        ex._log_pack_request_tools(agents)
+    finally:
+        release_tenant(token)
+    assert seen == [{"tools": len(ex._agent_tool_names(agents[0])) + 1,
+                     "cap": tp.SEAMLESS_REQUEST_TOOLS}], seen
 
 
 async def test_apply_keeps_the_loader_with_an_empty_offer(seamless, monkeypatch) -> None:
@@ -272,3 +287,59 @@ async def test_admission_reads_offered_not_index(seamless, monkeypatch) -> None:
         assert f'"{slug}" is not a pack that you can load' in answer, answer
         assert not passed
     assert built == [] and len(live) == 3
+
+
+async def test_loader_is_counted_before_choose(seamless, monkeypatch) -> None:
+    """With the flag on, a narrowed allow set, each allowed pack sticky, and
+    the base plus the packs at the guard of 128. The index is not empty, so
+    the run holds the loader, and ``choose`` must count it first. The
+    request then stays at 128 tools or fewer. Mutation: count the loader
+    from ``loadable(allow, choice.slugs)`` only -> 129 -> red."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    seamless(True)
+    allow = frozenset({"settings", "people"})
+    sizes = {slug: len(sf.SKILL_FAMILIES[slug]["tools"]) for slug in allow}
+    base = tp.SEAMLESS_REQUEST_TOOLS - sum(sizes.values())
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    class _Log:
+        def info(self, event: str, **kw: Any) -> None:
+            events.append((event, kw))
+
+        warning = error = debug = info
+
+    async def _same(turn: Any, *_a: Any, **_k: Any) -> Any:
+        return turn
+
+    async def _build(slug: str, ctx: Any, *, holds: Any = None) -> Any:
+        return ti.PackBuild(slug=slug, owner=tp.pack(slug).owner, held=False,
+                            tools=tuple(_named(f"{slug}_{i}".replace("-", "_"))
+                                        for i in range(sizes[slug])))
+
+    async def _plan_real(agent: Any, allow_: Any, held: Any, *, current: int, **_k: Any) -> Any:
+        return tp.plan_loader(allow_, held, current=current, seamless=True)
+
+    monkeypatch.setattr(ti, "_log", _Log())
+    monkeypatch.setattr(ti, "_turn_with_skills", _same)
+    monkeypatch.setattr(ti, "_with_server_words", _same)
+    monkeypatch.setattr(ti, "_pack_tools", _build)
+    monkeypatch.setattr(ti, "_plan_pack_loader", _plan_real)
+    monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _name: frozenset())
+    monkeypatch.setattr(ti, "_pack_base_count", lambda *_a, **_k: base)
+    monkeypatch.setattr(ti, "_pack_base_names", lambda *_a, **_k: set())
+    agents = [Agent(client=_Recorder(), name="orchestrator", tools=_own_tools(2))]
+    sticky = tuple(tp.Sticky(slug=s, first=(1, i), used=1) for i, s in enumerate(sorted(allow)))
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 2, sticky, "", False)
+    token = bind_tenant(ORG)
+    try:
+        applied = await ti._apply_tool_packs(
+            agents, turn, {"session_id": SESSION}, allowed=allow,
+            agent_name="orchestrator", tool_scope=None, agent_config=None, bullets={},
+            offer_loader=True)
+    finally:
+        release_tenant(token)
+    assert applied is not None, events
+    assert ex._pack_loader(agents[0]) is not None, "the index holds an allowed pack"
+    planned = [kw["planned_tools"] for event, kw in events if event == "executor.pack_plan"]
+    assert len(planned) == 1 and planned[0] <= tp.SEAMLESS_REQUEST_TOOLS, planned

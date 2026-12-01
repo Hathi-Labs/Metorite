@@ -5192,14 +5192,18 @@ async def _apply_tool_packs(
         turn, allowed=allow, base_tools=base, specialists=specialists,
         skill_packs=skill_map)
     loader_counted = False
-    if offer_loader and tool_packs.loadable(allow, choice.slugs):
+    if offer_loader and (tool_packs.loadable(allow, choice.slugs)
+                         or (seamless and tool_packs.loadable(allow))):
         # OA-7e: the load tool rides in the request too, so the cap counts
         # it. OA-8f: only when it will be offered, which is when an allowed
         # pack stays unloaded after layer (a). The choice then runs again with
-        # the load tool in the count. When layer (a) loads each allowed pack,
-        # the run offers no load tool and the count has none. The plan can
-        # still refuse the offer when no pack fits, and the count then errs
-        # by one on the safe side.
+        # the load tool in the count. With seamless tools off, when layer (a)
+        # loads each allowed pack, the run offers no load tool and the count
+        # has none. STL-3: with seamless tools on, the run holds the load tool
+        # while the index lists an allowed pack, also when layer (a) loads
+        # each one, so the count has it then too. The plan can still refuse
+        # the offer (or give an empty index), and the count then errs by one
+        # on the safe side.
         base += 1
         loader_counted = True
         choice = tool_packs.choose(
