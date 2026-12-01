@@ -170,8 +170,8 @@ def test_stop_13_and_14_read_the_scripted_rows(
 
 
 def test_pending_list(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
-    # STL-4 and STL-6 each take a tag out, and then this list is empty.
-    assert PENDING == {"stl_swap": "pending:STL-4", "stl_sticky_gone": "pending:STL-6"}
+    # STL-6 took its tag out. STL-4 takes the last one out, and then this list is empty.
+    assert PENDING == {"stl_swap": "pending:STL-4"}
     assert {s.id for s in SCENARIOS_STL if any(t.startswith("pending:") for t in s.tags)} == set(PENDING)
     assert {s.id: t for s in SCENARIOS_STL for t in s.tags if t.startswith("pending:")} == PENDING
     rows, problems = scripted
@@ -183,6 +183,33 @@ def test_pending_list(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
     assert _state(summary, 13)[0] == "ok"
 
 
+def test_sticky_gone_loads_by_the_unknown_name_path(
+        scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
+    """STL-6: ``email`` left at the start of the last turn, and the plan calls ``compose_reply``
+    twice. The first call reaches the unknown-name path, which loads ``email``. The second call
+    runs. Mutation: drop ``unknown_tool`` from the log tap, or let ``email`` stay in the turn
+    (a mail word in the words) → no unknown-name load → red."""
+    rows, _ = scripted
+    stl = _rows(rows, "stl_sticky_gone", "stl")
+    assert "stl_sticky_gone" not in PENDING and all(r["passed"] for r in stl)
+    last = stl[-1]
+    gone = [e["text"] for e in last["pack_events"] if e["event"] == run.LEFT_LINE_EVENT]
+    assert gone and "Email" in gone[0]  # email left at the start of the turn
+    assert last["email_tools"] == ["compose_reply", "compose_reply"]
+    assert last["unknown_loads"] == ["email"]
+    assert last["checks"]["one_turn_done"] is True
+    # the request after the load holds more tools than the one before it
+    assert last["request_tools"][1] > last["request_tools"][0]
+    assert all(not r["unknown_loads"] for r in stl[:-1])
+    # stop result 5 counts each load of the unknown-name path
+    summary = run.summarise(rows)
+    on_stl = [r for r in rows if r["arm"] == "stl"]
+    assert summary["stl"]["unknown_name_loads"] == sum(len(r["unknown_loads"]) for r in on_stl) >= 1
+    assert run.extra_summary([{**last, "checks": {**last["checks"], "right_pack": True}}])[
+        "layer_b_turns"] == 1
+    assert "by the unknown-name path" in _state({"pack": summary["pack"]}, 5)[1]
+
+
 # ── the arms ─────────────────────────────────────────────────────────────────
 
 
@@ -191,7 +218,9 @@ def test_old_chats_keep_their_arms() -> None:
     assert old
     for sc in old:
         assert run.STL_ARM not in run.arms_for(sc, run.ALL_ARMS), sc.id
-    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == ("delegation", "pack")
+    # RSA-2 adds the arm pack_retired, which the CRM chats run on too.
+    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == (
+        "delegation", "pack", run.RETIRED_ARM)
     for sc in SCENARIOS_STL:
         assert run.arms_for(sc, run.ALL_ARMS) == ("pack", "stl")
         assert run.arms_for(sc, ("pack",)) == ("pack",)
