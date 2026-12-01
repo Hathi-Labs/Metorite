@@ -23,7 +23,7 @@
  * `tests/unit/test_workflows_node_offer.py`.
  */
 
-import { manyUnsupported } from "@/lib/studio/blocks";
+import { type RelationNames, manyUnsupported } from "@/lib/studio/blocks";
 import { sourceKey, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, type Drafts } from "@/lib/studio/formModel";
@@ -427,6 +427,7 @@ export function recordOptions(
   rows: readonly Row[],
   recordId: string,
   savedTitle: string | null,
+  names?: RelationNames,
 ): RecordOption[] {
   const out: RecordOption[] = [];
   const seen = new Set<string>();
@@ -436,7 +437,7 @@ export function recordOptions(
     seen.add(id);
     // The last marks of the id tell two records with one title apart. A
     // time-ordered id shares its first marks, so the hint takes the end.
-    out.push({ value: id, label: recordTitle(fields, row), hint: id.slice(-8) });
+    out.push({ value: id, label: recordTitle(fields, row, names), hint: id.slice(-8) });
   }
   if (recordId && !seen.has(recordId)) out.unshift({ value: recordId, label: savedTitle || recordId });
   return out;
