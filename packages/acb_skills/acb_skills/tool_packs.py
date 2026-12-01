@@ -1850,7 +1850,7 @@ _CHAT_FILES_DELEGATION_REFUSED = (
 _AGENT_REGISTRY_RULES = """AGENT REGISTRY TOOLS. You hold the tools of the Agent Registry. Use them
 yourself. No registry agent exists to hand a task to.
 - agent_registry_list lists the agents that the member may see, with the name of each.
-  Read it first, and never guess a name.
+  For a read, read it first, and never guess a name.
 - agent_registry_skills reads the skill switches of one agent.
 - agent_registry_config reads the config.json of a GitHub repository, as the Add Agent
   form does. It registers nothing.
@@ -1864,6 +1864,10 @@ yourself. No registry agent exists to hand a task to.
   agent_registry_rename sets or clears the display name of one agent. Each always shows
   one card first, and the server decides who may do it. Only the platform operator's
   organization can rename an agent.
+- For these two writes, do NOT read the list or the skills first. Call the write at once
+  with the agent name and the families that the member gave. The write checks the name
+  and the families itself, and its card shows the change. A read of this pack makes the
+  chat hold these writes.
 - The chat changes only the skills, the display name and the avatar of an agent. To
   register, pull or remove an agent, or to review a commit, tell the member to use the
   Agent Registry page.

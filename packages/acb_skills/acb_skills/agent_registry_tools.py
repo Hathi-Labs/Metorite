@@ -519,6 +519,13 @@ async def _framed(label: str, rows: Any, key: str, note: str, **extra: Any) -> d
     return {"ok": True, key: block, **extra, "note": frame.note(note)}
 
 
+def _route_detail(status: int, body: Any, member: str) -> str:
+    """The sentence of a route error, with each link, key, address and path
+    removed (``tool_refusals.safe_detail``), then the shape scrub again."""
+    detail, _fields = safe_detail(status, _texts_scrubbed(body), member, limit=MAX_ERROR_CHARS)
+    return _scrub(detail)
+
+
 def _fail(status: int, body: Any, member: str) -> dict[str, Any]:
     """The refusal of a route in plain words. A route sentence loses each
     link, key, address and path (``tool_refusals.safe_detail``)."""
@@ -531,8 +538,7 @@ def _fail(status: int, body: Any, member: str) -> dict[str, Any]:
     # first, and the detail takes the scrub of the shape list again after.
     # Each text of the body goes through the PEM rule and the key rule per
     # line before ``safe_detail`` joins the lines.
-    detail, _fields = safe_detail(status, _texts_scrubbed(body), member, limit=MAX_ERROR_CHARS)
-    detail = _scrub(detail)
+    detail = _route_detail(status, body, member)
     if status == 403:
         return _refusal(f"{_NO_RIGHT} {detail}".strip(), status=403)
     if detail:
@@ -1136,10 +1142,14 @@ OPERATOR_ONLY = "Only the platform operator's organization can rename an agent."
 #: family that another org holds for the same agent fails on the key. A new try,
 #: and the Skills panel, fail the same way. So the answer names the operator.
 _SAVE_FAILED = "The Agent Registry could not save this change. Ask the platform operator."
-#: A 502, 503 or 504: the gateway or a proxy did not answer in time.
-_SAVE_UNREACHED = ("The Agent Registry did not answer, and nothing changed. One later "
-                   "request may work.")
-_GATEWAY_FAULTS = (502, 503, 504)
+#: No answer (0), or a 502, 503 or 504. The route can still have saved: a 503
+#: of a busy database can come after the COMMIT, and a timeout does not stop
+#: the route. So the tool reads again, and never says that nothing changed.
+_UNCONFIRMED = (0, 502, 503, 504)
+_SKILLS_UNCONFIRMED = ("The Agent Registry did not confirm the change. Read the skill "
+                       "switches of the agent to see whether it saved, before you ask again.")
+_RENAME_UNCONFIRMED = ("The Agent Registry did not confirm the rename. Read the agent list "
+                       "to see whether it saved, before you ask again.")
 #: A guillemet would let a name or a reason fake the frame of a card value.
 _GUILLEMET = "{field}: Remove « and ». Nothing changed."
 _NAME_CHANGED = ("The name of the agent changed after the card showed, so nothing was sent. "
@@ -1294,9 +1304,11 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
                                     reason: str = "") -> dict[str, Any]:
     """Turn skill families of one agent off or back on, as the Skills panel of the Agent Registry does. It always shows one card first.
 
+    Call it at once with the names that the member gave. Do not read the list or the skills first: the tool checks the agent and each family itself.
+
     Args:
-        agent: the name of the agent, as agent_registry_list shows it.
-        turn_off: the skill families to turn off, as agent_registry_skills shows them.
+        agent: the name of the agent, as the member gave it.
+        turn_off: the skill families to turn off, such as memory or documents.
         turn_on: the skill families to turn back on.
         reason: why, in a few words. Empty keeps the stored reason of each family.
     """
@@ -1345,8 +1357,20 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
     code, body = await _send("PUT", f"/agent/{_q(name)}/skills", member,
                              body={"settings": plan["settings"]})
     _log.info("agent_registry_tool.skills_sent", status=code)
-    if code in _GATEWAY_FAULTS:
-        return _refusal(_SAVE_UNREACHED, status=code, decision="approved")
+    return await _skills_answer(code, body, member, name, plan)
+
+
+async def _skills_answer(code: int, body: Any, member: str, name: str,
+                         plan: dict[str, Any]) -> dict[str, Any]:
+    """The answer of the skills PUT. With no answer, or a 502, 503 or 504,
+    it reads again: the route can have saved."""
+    if code in _UNCONFIRMED:
+        # The read marks nothing (``_skills_state`` never calls ``_framed``).
+        body, _why = await _skills_state(member, name)
+        if body is None or sorted(str(f) for f in body["disabled_families"]) != sorted(
+                plan["after"]):
+            return _refusal(_SKILLS_UNCONFIRMED, status=code, decision="approved")
+        code = 200
     if code >= 500:
         return _refusal(_SAVE_FAILED, status=code, decision="approved")
     if code != 200:
@@ -1377,8 +1401,10 @@ async def _display_name(member: str, name: str,
 async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]:
     """Set or clear the display name of one agent, as the name field of the Agent Registry does. It always shows one card first.
 
+    Call it at once with the name that the member gave. Do not read the list first: the tool checks the agent itself.
+
     Args:
-        agent: the name of the agent, as agent_registry_list shows it. It never changes.
+        agent: the name of the agent, as the member gave it. It never changes.
         display_name: the new display name. Empty clears it, so the agent shows its name.
 
     Only the platform operator's organization can rename an agent. The route refuses each other org.
@@ -1429,10 +1455,18 @@ async def agent_registry_rename(agent: str, display_name: str) -> dict[str, Any]
     code, body = await _send("PATCH", f"/agent/{_q(name)}", member,
                              body={"display_name": new})
     _log.info("agent_registry_tool.rename_sent", status=code)
+    if code in _UNCONFIRMED:
+        # The list read marks nothing (``_display_name`` never calls ``_framed``).
+        now, _why = await _display_name(member, name, _NOT_LISTED_NOW)
+        if now != new:
+            return _refusal(_RENAME_UNCONFIRMED, status=code, decision="approved")
+        code = 200
     if code == 403:
-        # The tool read agents:manage before the card, so a 403 here is the
-        # org gate of the route (``_require_registry_operator``).
-        return _refusal(f"{OPERATOR_ONLY} Nothing changed.", status=403,
+        # The tool read agents:manage before the card, so a 403 here is most
+        # likely the org gate of the route (``_require_registry_operator``).
+        # The route's own words follow, so a changed role still shows.
+        detail = _route_detail(code, body, member)
+        return _refusal(f"{OPERATOR_ONLY} Nothing changed. {detail}".strip(), status=403,
                         decision="approved")
     if code != 200:
         return _fail(code, body, member)

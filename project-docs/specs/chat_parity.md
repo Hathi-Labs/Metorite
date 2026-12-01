@@ -1806,9 +1806,13 @@ in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
   cannot turn off a family that org B holds for the same agent. The PUT then
   fails with a 500, and nothing changes in either org. The Skills panel fails
   the same way. So the tool answers "The Agent Registry could not save this
-  change. Ask the platform operator." A 502, 503 or 504 gets an answer that
-  says one later request may work. A 403 of the rename names the operator
-  gate, and not an admin of the org. A migration that keys the table by
+  change. Ask the platform operator."
+- **A lost answer.** A 503 of a busy database can come after the COMMIT, and a
+  timeout does not stop the route. So after no answer, or a 502, 503 or 504,
+  each write reads again. When the stored state matches the change, the tool
+  answers the success. Else it tells the model to read the state before it
+  asks again. It never says that nothing changed. A 403 of the rename names
+  the operator gate, then the words of the route. A migration that keys the table by
   tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
   this case, and the test fails when that migration lands.
 
@@ -1838,7 +1842,14 @@ The acceptance criteria. Each has a test in
   credential shape and a name of more than 64 characters.
 - **A8.** With `HELD_CARD_WRITES_ORGS` on, a held chat drops both writes
   (D169, as the avatar write). With the switch off, a read of the pack does
-  not block them. A run with no person sends nothing. Neither write is on
+  not block them. A run with no person sends nothing. Production runs the
+  switch on. There, a write works only in a chat that has read no outside
+  text, and each read of this pack marks the chat. So the rules and the
+  docstrings tell the model to call a write at once, with the name that the
+  member gave. The write checks the name itself, and its checks mark nothing.
+  After a list read, a write in the same chat gets the held answer and no
+  card. A write marks nothing, so a second write in the same chat still
+  works. §7 item 23 asks the owner about the mark of a read. Neither write is on
   `egress.HELD_CARD_WRITE_TOOLS`, because a skills write can turn an access
   family back on, and D169 keeps a change of access off. The annotations are
   `read_only=False` and `open_world=False`.
@@ -2471,3 +2482,8 @@ he approves the merge.
 22. **PAR-10b: the diff read (task 4818).** Is the read of a diff UI-only for
     good, under a new kind of `EXEMPT_KINDS`? Or does it stay debt? No pattern
     can prove that a code diff holds no secret.
+23. **PAR-10b: the mark of a registry read (task 4018).** Must a read of the
+    operator's own Agent Registry mark the chat? Today each read of the pack
+    `agent-registry` marks it. With `HELD_CARD_WRITES_ORGS` on, the skills
+    write and the rename then drop for the rest of the chat. The owner
+    decides. The slice does not change the mark.

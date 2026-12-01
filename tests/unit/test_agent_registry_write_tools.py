@@ -98,6 +98,9 @@ class WriteGateway(base.Gateway):
         self.locked: dict[str, str] = dict(skills_routes.NON_TOGGLEABLE)
         #: The resolved capabilities of the member (``GET /auth/me``).
         self.capabilities: list[str] | None = ["admin:access:manage", "agents:manage"]
+        #: (status, applied) for the next write: the write lands first when
+        #: *applied*, then the answer is *status*, and 0 is a lost answer.
+        self.write_fault: tuple[int, bool] | None = None
         #: handler -> (the call number, a hook that runs after that call).
         self.after: dict[str, tuple[int, Callable[[WriteGateway], None]]] = {}
 
@@ -123,6 +126,14 @@ class WriteGateway(base.Gateway):
             answer = httpx.Response(200, json=me)
         elif name == "get_agent_skills":
             answer = httpx.Response(200, json=self._skills())
+        elif name in ("set_agent_skills", "patch_agent") and self.write_fault is not None:
+            status, applied = self.write_fault
+            self.write_fault = None
+            if applied:
+                self._answer(name, request, body)
+            if status == 0:
+                raise httpx.ReadTimeout("lost")
+            answer = httpx.Response(status, json={"detail": "busy"})
         elif name == "set_agent_skills":
             self.settings = [{**s, "set_by": MEMBER, "set_at": "2026-12-01T09:00:00"}
                              for s in body["settings"]]
@@ -486,26 +497,71 @@ async def test_no_capability_list_fails_closed(gw: WriteGateway, card: Card) -> 
     assert card.cards == []
 
 
-@pytest.mark.parametrize(("status", "words"), [(500, "_SAVE_FAILED"),
-                                               (501, "_SAVE_FAILED"),
-                                               (502, "_SAVE_UNREACHED"),
-                                               (503, "_SAVE_UNREACHED"),
-                                               (504, "_SAVE_UNREACHED")])
-async def test_a_server_fault_of_the_put_says_where_to_go(gw: WriteGateway, card: Card,
-                                                          status: int, words: str) -> None:
+@pytest.mark.parametrize("status", [500, 501])
+async def test_a_server_fault_of_the_put_names_the_operator(gw: WriteGateway, card: Card,
+                                                            status: int) -> None:
     """A 500 of the PUT is the key of a row that another org holds. A new try
     and the Skills panel fail the same way, so the answer names the operator.
-    A 502, 503 or 504 is a fault of the way there, so one later request may
-    work. Mutation: name the panel, or say "try again" -> red."""
+    Mutation: name the panel, or say "try again" -> red."""
     gw.force["set_agent_skills"] = (status, {"detail": "Internal Server Error"})
     with _run():
         out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
-    assert out == {"ok": False, "error": getattr(ar, words), "status": status,
+    assert out == {"ok": False, "error": ar._SAVE_FAILED, "status": status,
                    "decision": "approved"}
     assert "try again" not in out["error"].lower()
     assert "panel" not in out["error"].lower()
-    if status == 500:
-        assert "platform operator" in out["error"]
+    assert "platform operator" in out["error"]
+
+
+UNCONFIRMED = [0, 502, 503, 504]
+
+
+@pytest.mark.parametrize("status", UNCONFIRMED)
+async def test_a_lost_answer_of_a_saved_skills_write_reads_again_and_says_done(
+        gw: WriteGateway, card: Card, status: int) -> None:
+    """The route saved, then the answer was lost (0) or a 502, 503 or 504. The
+    tool reads again and the off list matches, so it answers the success.
+    Mutation: answer "nothing changed" -> red."""
+    gw.write_fault = (status, True)
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+    assert out["ok"] is True, out
+    assert out["off_now"] == ["email", "memory"]
+    assert gw.handled()[-2:] == ["set_agent_skills", "get_agent_skills"]
+
+
+@pytest.mark.parametrize("status", UNCONFIRMED)
+async def test_a_lost_answer_of_an_unsaved_skills_write_says_read_first(
+        gw: WriteGateway, card: Card, status: int) -> None:
+    """The route did not save. The tool never says that nothing changed, and
+    never says "try again". Mutation: claim the success -> red."""
+    gw.write_fault = (status, False)
+    with _run():
+        out = await ar.agent_registry_set_skills("sales", turn_off=["memory"])
+    assert out == {"ok": False, "error": ar._SKILLS_UNCONFIRMED, "status": status,
+                   "decision": "approved"}
+    assert "nothing" not in out["error"].lower() and "try again" not in out["error"].lower()
+
+
+@pytest.mark.parametrize("status", UNCONFIRMED)
+async def test_a_lost_answer_of_a_saved_rename_reads_again_and_says_done(
+        gw: WriteGateway, card: Card, status: int) -> None:
+    gw.write_fault = (status, True)
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert out["ok"] is True and out["display_name"] == "Sales Bot", out
+    assert gw.handled()[-2:] == ["patch_agent", "list_agents"]
+
+
+@pytest.mark.parametrize("status", UNCONFIRMED)
+async def test_a_lost_answer_of_an_unsaved_rename_says_read_first(
+        gw: WriteGateway, card: Card, status: int) -> None:
+    gw.write_fault = (status, False)
+    with _run():
+        out = await ar.agent_registry_rename("sales", "Sales Bot")
+    assert out == {"ok": False, "error": ar._RENAME_UNCONFIRMED, "status": status,
+                   "decision": "approved"}
+    assert "nothing" not in out["error"].lower() and "try again" not in out["error"].lower()
 
 
 async def test_a_failed_read_of_the_rights_fails_closed(gw: WriteGateway, card: Card) -> None:
@@ -530,8 +586,9 @@ async def test_a_refusal_of_the_route_comes_back_in_plain_words(gw: WriteGateway
     assert skills["ok"] is False and skills["status"] == 403
     assert skills["error"].startswith(ar._NO_RIGHT)
     assert OPENAI_KEY not in skills["error"]
-    assert rename == {"ok": False, "error": f"{ar.OPERATOR_ONLY} Nothing changed.",
-                      "status": 403, "decision": "approved"}
+    assert rename["status"] == 403 and rename["decision"] == "approved"
+    assert rename["error"].startswith(f"{ar.OPERATOR_ONLY} Nothing changed. ")
+    assert rename["error"].endswith("Only the platform operator can change the agent registry.")
 
 
 async def test_a_403_of_the_rename_names_the_operator_and_not_an_admin(
@@ -539,11 +596,13 @@ async def test_a_403_of_the_rename_names_the_operator_and_not_an_admin(
     """The tool read ``agents:manage`` first, so a 403 is the org gate of the
     route. An admin of the org cannot open it. Mutation: answer with
     ``_NO_RIGHT`` -> red."""
-    gw.force["patch_agent"] = (403, {"detail": "Forbidden"})
+    gw.force["patch_agent"] = (403, {"detail": f"Missing agents:manage {OPENAI_KEY}"})
     with _run():
         out = await ar.agent_registry_rename("sales", "Sales Bot")
-    assert ar.OPERATOR_ONLY in out["error"]
+    assert out["error"].startswith(ar.OPERATOR_ONLY)
     assert "Ask an admin" not in out["error"]
+    # The route's own words follow, after the scrub, so a changed role shows.
+    assert "agents:manage" in out["error"] and OPENAI_KEY not in out["error"]
 
 
 @pytest.mark.parametrize("reason", ["a​b", f"key {OPENAI_KEY}", "TOKEN=abc123xyz",
@@ -615,10 +674,9 @@ def test_the_source_sends_one_patch_with_one_key() -> None:
 @pytest.mark.parametrize(("name", "verb"), [("agent_registry_set_skills", "PUT"),
                                             ("agent_registry_rename", "PATCH")])
 def test_each_write_awaits_its_card_before_its_send(name: str, verb: str) -> None:
-    """A held card write and a stored call need the card first. The write is a
-    ``_send`` of a verb that is not GET, which the fence of
-    ``test_resume_stored_call.py`` does not name. Mutation: move the send above
-    ``request_confirmation`` -> red."""
+    """Each write shows its card before its one send, a ``_send`` of a verb that
+    is not GET. So a deny, a timeout and a run with no person send nothing.
+    Mutation: move the send above ``request_confirmation`` -> red."""
     tree = ast.parse((REPO / "packages/acb_skills/acb_skills/agent_registry_tools.py")
                      .read_text(encoding="utf-8"))
     fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
@@ -783,6 +841,78 @@ async def test_a_read_then_each_write_shows_its_card_and_writes(
     assert "memory" in str(switched) and "'ok': False" not in str(switched), switched
     assert [c["title"] for c in card.cards] == [ar._RENAME_TITLE, ar._SKILLS_TITLE]
     assert [w["handler"] for w in pack_gw.writes()] == ["patch_agent", "set_agent_skills"]
+
+
+@pytest.mark.parametrize("name", WRITES)
+async def test_with_the_switch_on_a_direct_write_shows_its_card_and_writes(
+        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch, name: str) -> None:
+    """The flow of the rules on production (``HELD_CARD_WRITES_ORGS=*``): the
+    write goes first, with the name that the member gave, and no read before
+    it. Its own reads mark nothing. Mutation: let a check of the write call
+    ``_framed`` -> the chat is held -> red."""
+    _switch(monkeypatch, "*")
+    tools = await _pack_session((name,))
+    assert tools["held"] is False
+    kwargs = ({"agent": "Sales", "display_name": "Sales Bot"} if name == WRITES[1]
+              else {"agent": "Sales", "turn_off": ["memory"]})
+    out = await _call_in_session(tools[name], **kwargs)
+    assert "'ok': True" in str(out), out
+    assert len(card.cards) == 1
+    assert [w["handler"] for w in pack_gw.writes()] == [
+        "patch_agent" if name == WRITES[1] else "set_agent_skills"]
+
+
+@pytest.mark.parametrize("name", WRITES)
+async def test_with_the_switch_on_a_read_then_a_write_gets_the_held_answer(
+        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch, name: str) -> None:
+    """A read of the pack marks the chat. With the switch on, a write later in
+    the same turn gets the held answer: no card and no send (D169). This is
+    why the rules say to call a write first."""
+    _switch(monkeypatch, "*")
+    tools = await _pack_session(("agent_registry_list", name))
+    await _call_in_session(tools["agent_registry_list"])
+    kwargs = ({"agent": "sales", "display_name": "Sales Bot"} if name == WRITES[1]
+              else {"agent": "sales", "turn_off": ["memory"]})
+    out = await _call_in_session(tools[name], **kwargs)
+    # The held answer of ``_tool_injection._held_in_turn``, in the run's scope.
+    assert isinstance(out, str) and out.startswith(f"{name} is off now."), out
+    assert "read text from outside senders" in out
+    assert card.cards == [] and pack_gw.writes() == []
+
+
+async def test_with_the_switch_on_a_second_write_works_too(
+        mark_store: Any, pack_gw: WriteGateway, card: Card, monkeypatch) -> None:
+    """A write marks nothing, so a second write in the same chat still shows
+    its card and writes. Mutation: let a write reach ``_framed`` -> red."""
+    _switch(monkeypatch, "*")
+    tools = await _pack_session(WRITES)
+    first = await _call_in_session(tools[WRITES[1]], agent="sales", display_name="Sales Bot")
+    second = await _call_in_session(tools[WRITES[0]], agent="sales", turn_off=["memory"])
+    assert "'ok': True" in str(first) and "'ok': True" in str(second), (first, second)
+    assert len(card.cards) == 2
+    assert [w["handler"] for w in pack_gw.writes()] == ["patch_agent", "set_agent_skills"]
+
+
+def test_no_check_of_a_write_marks_the_chat() -> None:
+    """The writes and each helper they call never reach ``_framed`` or
+    ``_mark_read``, so a write leaves the chat clear. Mutation: frame a check
+    -> red."""
+    tree = ast.parse((REPO / "packages/acb_skills/acb_skills/agent_registry_tools.py")
+                     .read_text(encoding="utf-8"))
+    funcs = {n.name: n for n in tree.body
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    seen: set[str] = set()
+    todo = list(WRITES)
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in funcs:
+            continue
+        seen.add(name)
+        for node in ast.walk(funcs[name]):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                todo.append(node.func.id)
+    assert {"_listed", "_skills_state", "_display_name", "_feature_refusal"} <= seen
+    assert not seen & {"_framed", "_mark_read", "mark_untrusted_answer"}, seen
 
 
 async def test_a_held_build_drops_both_writes(mark_store: Any, pack_gw: WriteGateway,
