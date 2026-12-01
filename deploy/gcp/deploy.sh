@@ -26,7 +26,8 @@ require_aroh_vm
 # shellcheck source=deploy/gcp/envfile.sh
 . "$GCP_DIR/envfile.sh"
 # The public facts that render_env.sh wrote (root-owned, no secret).
-export_names "$AROH_ETC/stack.conf" APP_URL API_URL OPERATOR_URL DEMO_EMAIL
+export_names "$AROH_ETC/stack.conf" APP_URL API_URL OPERATOR_URL DEMO_EMAIL BRAND
+[[ "$BRAND" =~ ^(aroh|metorite)$ ]] || fail "stack.conf holds no valid BRAND. Run render_env.sh."
 cd "$APP"
 sha="$(src_sha)"
 [ "$(as_acb git -C "$APP" rev-parse HEAD)" = "$sha" ] || fail "the app clone is not at the commit of the root clone (${sha:0:12})"
@@ -106,18 +107,20 @@ as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
 
 # ── 6. The Next.js builds ───────────────────────────────────────────────────
 # A build runs only when the commit changed, so a plain reboot is quick. The
-# heap is the one of scripts/vps_apply.sh (NEXT_BUILD_HEAP_MB).
+# heap is the one of scripts/vps_apply.sh (NEXT_BUILD_HEAP_MB). BRAND goes to
+# the build, because next.config inlines it as NEXT_PUBLIC_BRAND. The stamp
+# holds the brand too, so a change of brand builds again.
 build_next() {  # DIR NAME
   local dir="$1" name="$2" stamp="$1/.aroh-build-sha"
-  if [ -f "$dir/.next/BUILD_ID" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$sha" ]; then
+  if [ -f "$dir/.next/BUILD_ID" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$sha $BRAND" ]; then
     note "$name: built for ${sha:0:12} before, kept"
     return 0
   fi
   as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH npm ci --no-audit --no-fund --loglevel=error"
-  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 timeout -k 60 1800 npm run build"
+  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH BRAND='$BRAND' NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 timeout -k 60 1800 npm run build"
   [ -f "$dir/.next/BUILD_ID" ] || fail "$name: no .next/BUILD_ID after the build"
-  as_acb sh -c "printf '%s\n' '$sha' > '$stamp'"
-  note "$name: built"
+  as_acb sh -c "printf '%s\n' '$sha $BRAND' > '$stamp'"
+  note "$name: built (BRAND=$BRAND)"
 }
 say "6. The Next.js builds"
 build_next "$APP/workbench/control_plane" "the app"
@@ -158,32 +161,79 @@ SQL
 # A failed read must stop the deploy, not read as "seeded".
 count="$(seeded_count)" || fail "the seed check could not read the database"
 [[ "$count" =~ ^[0-9]+$ ]] || fail "the seed check gave no count"
-if [ "$count" != 0 ]; then
-  note "seeded before, kept"
-else
-  fwd_port=15432
-  socat "TCP-LISTEN:$fwd_port,bind=127.0.0.1,reuseaddr,fork" "TCP:$(sql_host):5432" &
-  fwd_pid=$!
-  trap 'kill "$fwd_pid" 2>/dev/null || true' EXIT
-  sleep 1
-  # Each value goes in with `export`, a shell builtin, so no password is on a
-  # command line. The script text holds names only, never a value.
+fwd_port=15432
+socat "TCP-LISTEN:$fwd_port,bind=127.0.0.1,reuseaddr,fork" "TCP:$(sql_host):5432" &
+fwd_pid=$!
+trap 'kill "$fwd_pid" 2>/dev/null || true' EXIT
+sleep 1
+# run_seed [ARG...]: scripts/demo_seed/seed_demo.py with the seed env of THIS
+# stack, as acb. Each value goes in with `export`, a shell builtin, so no
+# password is on a command line. The script text holds names only.
+run_seed() {
   # shellcheck disable=SC2016  # each $ expands in the acb shell
   as_acb bash -c '
-    . "$4"; export_names "$1/.env" "${DB_ENV_NAMES[@]}"
+    app="$1" port="$2" me="$3"
+    . "$4"; export_names "$app/.env" "${DB_ENV_NAMES[@]}"
+    shift 4
     app_user=$(printf "%s" "$DATABASE_URL" | sed -E "s#^[^:]+://([^:]+):.*#\\1#")
     app_pw=$(printf "%s" "$DATABASE_URL" | sed -E "s#^[^:]+://[^:]+:([^@]+)@.*#\\1#")
     export PATH=/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin PYTHONUTF8=1 PYTHONIOENCODING=utf-8
-    export DEMO_DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@127.0.0.1:$2/$POSTGRES_DB?sslmode=$PGSSLMODE"
-    export DEMO_APP_DATABASE_URL="postgresql://$app_user:$app_pw@127.0.0.1:$2/$POSTGRES_DB?sslmode=$PGSSLMODE"
-    export DEMO_GATEWAY_URL=http://127.0.0.1:8080 DEMO_GATEWAY_TOKEN="$GATEWAY_INTERNAL_TOKEN" DEMO_SIGNED_IN_EMAIL="$3"
-    cd "$1" && exec /home/acb/.local/bin/uv run python scripts/demo_seed/seed_demo.py' \
-    sh "$APP" "$fwd_port" "$DEMO_EMAIL" "$GCP_DIR/envfile.sh" \
-    || { kill "$fwd_pid" 2>/dev/null || true; fail "the demo seed failed"; }
-  kill "$fwd_pid" 2>/dev/null || true
-  trap - EXIT
+    export DEMO_DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@127.0.0.1:$port/$POSTGRES_DB?sslmode=$PGSSLMODE"
+    export DEMO_APP_DATABASE_URL="postgresql://$app_user:$app_pw@127.0.0.1:$port/$POSTGRES_DB?sslmode=$PGSSLMODE"
+    export DEMO_GATEWAY_URL=http://127.0.0.1:8080 DEMO_GATEWAY_TOKEN="$GATEWAY_INTERNAL_TOKEN" DEMO_SIGNED_IN_EMAIL="$me"
+    cd "$app" && exec /home/acb/.local/bin/uv run python scripts/demo_seed/seed_demo.py "$@"' \
+    sh "$APP" "$fwd_port" "$DEMO_EMAIL" "$GCP_DIR/envfile.sh" "$@"
+}
+if [ "$count" != 0 ]; then
+  note "seeded before, kept"
+else
+  run_seed || fail "the demo seed failed"
   note "seeded Kite & Co. and Northwind"
 fi
+
+# ── 8b. The demo member, at each boot ───────────────────────────────────────
+# DEMO_EMAIL (the metadata aroh-demo-email) can change after the first seed,
+# and the seed above runs once. So each boot runs the seed's own `people`
+# step as DEMO_EMAIL: it upserts that address as a member of the demo org.
+# Then an existing owner gives it the role admin, through the gateway's own
+# route (PUT /admin/members/{email}/roles). That route keeps the legacy role
+# truthful (executive). No step here writes SQL by hand.
+say "8b. The demo member $DEMO_EMAIL"
+run_seed --only people || fail "the seed's people step failed for $DEMO_EMAIL"
+# Read-only: the roles of DEMO_EMAIL, and one active owner of the demo org.
+# user_role and app_user force RLS, so the read binds the demo org first.
+member_roles() {
+  # shellcheck disable=SC2016  # $1, $2 and $POSTGRES_DB expand in the acb shell
+  as_acb bash -c '. "$2"; export_names "$1/.env" "${DB_ENV_NAMES[@]}"; psql -X -tA -q -v ON_ERROR_STOP=1 -v me="$3" -d "$POSTGRES_DB"' \
+    sh "$APP" "$GCP_DIR/envfile.sh" "$DEMO_EMAIL" <<'SQL' | tr -d '\r'
+SELECT set_config('app.tenant_id', id::text, false) FROM organization WHERE slug = 'default' \gset
+SELECT 'role=' || r.slug FROM user_role ur JOIN org_role r ON r.id = ur.role_id
+  JOIN app_user u ON u.id = ur.user_id
+ WHERE lower(u.email) = lower(:'me') AND r.organization_id = (SELECT id FROM organization WHERE slug = 'default');
+SELECT 'owner=' || lower(u.email) FROM user_role ur JOIN org_role r ON r.id = ur.role_id AND r.slug = 'owner'
+  JOIN app_user u ON u.id = ur.user_id
+ WHERE r.organization_id = (SELECT id FROM organization WHERE slug = 'default') AND u.status = 'active'
+   AND lower(u.email) <> lower(:'me')
+ ORDER BY u.created_at LIMIT 1;
+SQL
+}
+roles_out="$(member_roles)" || fail "could not read the roles of $DEMO_EMAIL"
+if grep -qxE 'role=(owner|admin)' <<<"$roles_out"; then
+  note "$DEMO_EMAIL already holds $(grep -oE 'role=(owner|admin)' <<<"$roles_out" | head -1 | cut -d= -f2), kept"
+else
+  owner="$(grep -oE '^owner=.+' <<<"$roles_out" | head -1 | cut -d= -f2-)"
+  [[ "$owner" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "the demo org has no active owner to grant admin to $DEMO_EMAIL"
+  token="$(val GATEWAY_INTERNAL_TOKEN "$APP/.env")"
+  # The token goes to curl on stdin (-K -), never on the command line.
+  code="$(printf 'header = "Authorization: Bearer %s"\nheader = "X-User-Email: %s"\nheader = "X-User-Role: executive"\nheader = "Content-Type: application/json"\n' "$token" "$owner" \
+    | curl -sS -K - -o "$AROH_RUN/roles.json" -w '%{http_code}' -X PUT \
+        --data '{"roles": ["admin"]}' "http://127.0.0.1:8080/admin/members/$DEMO_EMAIL/roles" || true)"
+  unset token
+  [ "$code" = 200 ] || fail "the gateway answered HTTP $code to the admin role of $DEMO_EMAIL: $(head -c 300 "$AROH_RUN/roles.json" 2>/dev/null)"
+  note "$DEMO_EMAIL: role admin, granted by $owner through the gateway"
+fi
+kill "$fwd_pid" 2>/dev/null || true
+trap - EXIT
 
 # ── 9. The evidence ─────────────────────────────────────────────────────────
 # Each public host, through Caddy on this VM, so the line proves the TLS
