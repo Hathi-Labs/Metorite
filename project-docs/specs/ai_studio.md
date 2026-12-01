@@ -1055,7 +1055,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **REL-R2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
 | **REL-R3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
 | **REL-R4** | split into REL-R4a, REL-R4b and REL-R4c | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4.md) |
-| **REL-R4a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4a.md) |
+| **REL-R4a** | 🔨 BUILT, dark (2026-12-01, task 3385) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4a.md) |
 | **REL-R4b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
 | **REL-R4c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
 
@@ -1470,6 +1470,14 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `packages/acb_skills/acb_skills/tool_packs.py`, `skill_families.py`, `integrations.py`, `ask_tools.py`, `write_artifact.py`
 - `packages/acb_skills/acb_skills/studio_tools.py` — the chat tools of the `studio` pack. G1c added `studio_save`, `studio_publish`, `manifest_hash` and the approval record of a plan (`PLAN_NAMESPACE`)
 - `infra/postgres/114_custom_apps.sql` (`apps`, `app_versions`, `app_grants`, `app_audit`, `app_data`), `123_app_templates.sql`
+
+**REL-R4a, the CRM names of a core relation (read on `a9be664a4e`)**
+
+- `packages/acb_common/acb_common/studio_fields.py` — `CORE_RELATION_TARGETS`, `CORE_CRM_TARGETS`, `CORE_TARGET_ALIASES`, `core_kind_of`, and the closed list in `_check_to`
+- `apps/services/gateway/gateway/routes/studio/invoke.py` — `_relation_ids`, `_relation_names`, `_CorePending` and `_core_names`. `_run_executor` calls `_core_names` after its session closes
+- `apps/services/gateway/gateway/routes/studio/flags.py` (`core_names_allowed`) and `packages/acb_common/acb_common/flag_registry.py` (`studio_core_names_orgs`)
+- `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["crm"].open_refs`, the one CRM read. REL-R4a does not edit it
+- `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r8.py` — the fences
 
 **J2, the share (read on `7eade1dd0`)**
 

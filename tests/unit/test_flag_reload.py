@@ -757,7 +757,8 @@ def test_a_changed_flag_reaches_the_settings_and_its_reader(env) -> None:
 
 
 def test_a_removed_flag_takes_its_default_again(env) -> None:
-    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b")
+    # Only CRM_ORGS leaves the file. STUDIO_ORGS stays, as `_START` holds it.
+    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b", STUDIO_ORGS="acme")
     assert fr.reload_flags().applied == ("CRM_ORGS",)
     assert "CRM_ORGS" not in os.environ
     assert get_settings().crm_orgs == Settings.model_fields["crm_orgs"].default

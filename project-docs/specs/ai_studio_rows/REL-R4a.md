@@ -2,11 +2,11 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After REL-R1. The owner answer of REL-R4 (2026-11-15, task 3385) clears it. The owner turns on `STUDIO_CORE_NAMES_ORGS`
+Gate: AGENT-SAFE. After REL-R1. The owner answer of REL-R4 (2026-11-15, task 3385) clears it. The owner turns on `STUDIO_CORE_NAMES_ORGS`. **Status: Built dark 2026-12-01 (task 3385).** No migration
 
 ## What
 
-**The CRM names of a core relation, and the closed list of core targets** (task 3385). Backend only. Part of the split of [REL-R4](REL-R4.md).
+🔨 **BUILT, dark (2026-12-01, task 3385).** **The CRM names of a core relation, and the closed list of core targets** (task 3385). Backend only. Part of the split of [REL-R4](REL-R4.md).
 
 **Scope.**
 
