@@ -65,6 +65,16 @@ WORST_START_S = 16
 CLEAN_LIFESPAN_S = 1
 
 
+def _org_send_drain_s() -> float:
+    """WS-WB WB-1c. The longest wait of the org send drain in the lifespan:
+    its wait for the writes plus its grace for the cancels. A write takes
+    some milliseconds, so the full wait comes only with a stalled database
+    link. The restart gap counts it in full, from the real constants."""
+    from gateway.routes.whatsapp.org_send import DRAIN_GRACE_S, DRAIN_TIMEOUT_S
+
+    return DRAIN_TIMEOUT_S + DRAIN_GRACE_S
+
+
 def _unit() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for ln in UNIT.read_text(encoding="utf-8").splitlines():
@@ -136,8 +146,9 @@ class TestTheRestartGapFitsTheHolds:
 
     def test_the_drain_plus_the_start_fits_the_workbench_retry(self) -> None:
         # The workbench calls the gateway on localhost, so Caddy's hold does not
-        # cover it. Its own retry does, and it is the shorter of the two.
-        gap = _drain_bound_s() + CLEAN_LIFESPAN_S + WORST_START_S
+        # cover it. Its own retry does, and it is the shorter of the two. The
+        # org send drain (WB-1c) runs in the lifespan, so its worst case counts.
+        gap = _drain_bound_s() + CLEAN_LIFESPAN_S + _org_send_drain_s() + WORST_START_S
         assert gap < _retry_deadline_s(), (
             f"a restart can be down {gap}s, and the workbench retries only "
             f"{_retry_deadline_s()}s, so members see 'Metorite is updating'"
@@ -162,7 +173,7 @@ class TestTheRestartGapFitsTheHolds:
         # lifespan shutdown, systemd would SIGKILL a gateway that is closing
         # cleanly, and lose the audit flush at the end of the lifespan.
         (timeout,) = _unit()["TimeoutStopSec"]
-        assert int(timeout) >= _drain_bound_s() + 20
+        assert int(timeout) >= _drain_bound_s() + _org_send_drain_s() + 20
 
     def test_the_park_fits_inside_the_bound(self) -> None:
         """RESUME-5. The bound starts before the park call, so the park time

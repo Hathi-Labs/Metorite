@@ -68,7 +68,8 @@ def _description(plan: tp.LoaderPlan) -> str:
     """The description that the run sends: the one ``LoadSkillTools`` builds
     from the plan, as ``_offer_pack_loader`` builds it."""
     loader = tp.LoadSkillTools(offered=plan.offered, index=plan.index, run_key="k",
-                               record=_record(), build=_never)
+                               record=_record(), build=_never,
+                               multi=tp.seamless_on(ORG))  # STL-5, as the injection passes it
     return str(loader.tool.description)
 
 

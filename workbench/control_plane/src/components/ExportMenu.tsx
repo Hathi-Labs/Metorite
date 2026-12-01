@@ -36,6 +36,17 @@ export interface ExportMenuProps {
   showLabel?: boolean;
   /** What the export holds, for the hint: "these filters and columns". */
   what?: string;
+  /**
+   * One muted line above the choices, and the end of the hint. For a
+   * filter on screen that the file does not apply (SF-7a, task 4380).
+   */
+  note?: string;
+}
+
+/** The hint of the Export button, with the note at its end. */
+export function exportTitle(what: string, note?: string): string {
+  const base = `Export ${what} as Excel or CSV`;
+  return note ? `${base}. ${note}` : base;
 }
 
 const CHOICES: { format: ExportFormat; label: string; icon: string; hint: string }[] = [
@@ -50,12 +61,14 @@ export default function ExportMenu({
   size = "sm",
   showLabel = true,
   what = "what is on screen",
+  note,
 }: ExportMenuProps) {
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   const menuId = useId();
+  const noteId = useId();
   // The house `Button` takes no ref, so the menu finds its buttons by DOM.
   const items = useCallback(
     () => Array.from(document.getElementById(menuId)?.querySelectorAll<HTMLButtonElement>(
@@ -97,7 +110,7 @@ export default function ExportMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Export"
-        title={`Export ${what} as Excel or CSV`}
+        title={exportTitle(what, note)}
         selected={open}
         onClick={(e) => {
           setAnchor(e.currentTarget);
@@ -111,8 +124,17 @@ export default function ExportMenu({
         open={open}
         align="end"
         className="w-52"
-        panelProps={{ role: "menu", "aria-label": "Export format" }}
+        panelProps={{
+          role: "menu",
+          "aria-label": "Export format",
+          "aria-describedby": note ? noteId : undefined,
+        }}
       >
+        {note ? (
+          <p id={noteId} className="px-3 pb-0.5 pt-2 text-[11px] leading-snug text-muted-foreground">
+            {note}
+          </p>
+        ) : null}
         <div id={menuId} className="flex flex-col p-1" onKeyDown={onMenuKey}>
           {CHOICES.map((choice) => (
             <Button
