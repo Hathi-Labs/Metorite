@@ -1373,6 +1373,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_my_work_plan_order_r8.py.
     my_work_plan_order_orgs: str = ""
 
+    # `ops_apps_orgs` (WS-OPS OPM-1, task 2825, 2026-12-01) lists the
+    # organization ids that get the listings of the Operations apps
+    # (`operations_apps.md` §11 and §13), in the grammar of `studio_orgs`.
+    # Default empty means NO organization (fail closed): `GET /studio/templates`
+    # leaves out each id of `studio_templates.OPS_TEMPLATE_IDS`, and
+    # `POST /studio/packages/from-template` answers 422 `unknown_template` for
+    # it. A publish of a draft with that id answers 422 too. Do not turn it on
+    # before OPM-1c registers `ops_post_stock` in `MODULES`. The one reader is
+    # `gateway.routes.studio.flags.ops_apps_allowed`. A
+    # name in the list spends nothing, so a flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_ops_listings.py,
+    # tests/unit/test_ops_listings_r8.py.
+    ops_apps_orgs: str = ""
+
     # ── Outlook all-mail webhook (WS-17, task 1966) ─────────────────────────
     #
     # `outlook_all_mail_webhook_orgs` lists the organization ids whose Outlook
