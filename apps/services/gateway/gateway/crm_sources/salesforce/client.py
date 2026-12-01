@@ -807,10 +807,16 @@ class SalesforceSource:
                 missing.update(part)
                 queue = queue[len(part):]
                 continue
+            # Salesforce answers an 18-character Id. A caller can ask with the
+            # 15-character form, which is the first 15 characters of it.
             wanted = set(part)
-            got = [r for r in _rows(data) if r["Id"] in wanted]
-            for row in got:
-                found[str(row["Id"])] = row
+            got = []
+            for row in _rows(data):
+                rid = str(row["Id"])
+                asked = rid if rid in wanted else rid[:15]
+                if asked in wanted:
+                    found[asked] = row
+                    got.append(row)
             left = [i for i in part if i not in found]
             more = isinstance(data, dict) and data.get("done") is False
             queue = queue[len(part):]
@@ -847,6 +853,9 @@ class SalesforceSource:
         if len(ext_ids) > IDS_PER_CALL:
             raise ValueError(f"list_by_ids takes at most {IDS_PER_CALL} ids")
         ids = list(dict.fromkeys(soql.record_id(i) for i in ext_ids))
+        # One record asked in both forms comes once, under its long form.
+        long_forms = {i[:15] for i in ids if len(i) == 18}
+        ids = [i for i in ids if len(i) == 18 or i not in long_forms]
         d = await self._read_plan(entity)
         if not ids:
             return ()

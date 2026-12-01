@@ -285,7 +285,8 @@ class Org:
         if found := _ID_IN.fullmatch(clause):
             ids = {i.strip("'") for i in found.group(1).split(",")}
             hidden = self.hide_in_ids
-            return lambda r: r["Id"] in ids and r["Id"] not in hidden
+            # Salesforce matches the 15-character form of an id too.
+            return lambda r: (r["Id"] in ids or r["Id"][:15] in ids) and r["Id"] not in hidden
         return None
 
     # What the tests read.
@@ -754,6 +755,14 @@ async def test_an_id_off_its_shape_sends_nothing(org: Org, bad: str) -> None:
     assert org.requests == []
 
 
+def test_a_record_id_is_15_or_18_characters() -> None:
+    """Salesforce has no id of 16 or 17 characters, and refuses one."""
+    from gateway.crm_sources.salesforce import soql
+
+    assert soql.is_record_id("0" * 15) and soql.is_record_id("0" * 18)
+    assert not soql.is_record_id("0" * 16) and not soql.is_record_id("0" * 17)
+
+
 async def test_list_by_ids_reads_at_most_100_ids(org: Org) -> None:
     rows = rows_at("001", [T1] * 5)
     org.add("Account", std_fields(), rows)
@@ -762,6 +771,15 @@ async def test_list_by_ids_reads_at_most_100_ids(org: Org) -> None:
         await src.list_by_ids("Account", [f"001{i:015d}" for i in range(101)])
     got = await src.list_by_ids("Account", [rows[3]["Id"], rows[1]["Id"], "001999999999999999"])
     assert [r.ext_id for r in got] == [rows[3]["Id"], rows[1]["Id"]]
+
+
+async def test_list_by_ids_finds_a_row_by_its_15_character_id(org: Org) -> None:
+    rows = rows_at("001", [T1] * 3)
+    org.add("Account", std_fields(), rows)
+    full = rows[2]["Id"]
+    assert len(full) == 18
+    got = await source().list_by_ids("Account", [full[:15], full])
+    assert [r.ext_id for r in got] == [full]
 
 
 @pytest.mark.parametrize("bad", OFF_SHAPE)

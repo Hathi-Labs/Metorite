@@ -27,7 +27,7 @@ from gateway.crm_sources.salesforce.objects import is_name
 MAX_URL_BYTES = 12_000
 
 #: The shape of a record id literal (§4.3 and the API-11 template).
-RECORD_ID = re.compile(r"[A-Za-z0-9]{15,18}")
+RECORD_ID = re.compile(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?")
 
 #: A time of an answer: ``2026-01-02T03:04:05.000+0000``, or with ``Z`` or
 #: ``+00:00``. A value off this shape is not a time.
