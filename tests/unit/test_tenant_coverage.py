@@ -93,7 +93,7 @@ def test_exemptions_are_deliberate_and_few() -> None:
     entry and its reason.
 
     Raised 20 → 22 by WS-LNK LNK-2 (``integrations_console.md`` §3.8.4,
-    migration 570). A program on a customer's machine starts and polls a
+    migration 582). A program on a customer's machine starts and polls a
     pairing before any tenant exists for it (``connector_pairing``), and the
     door finds a link credential by its hash before it knows the tenant
     (``connector_link_credential``), as for ``agent_token``.

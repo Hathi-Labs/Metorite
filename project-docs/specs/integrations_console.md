@@ -31,7 +31,7 @@
 > catalog console of §3.10, behind `INTEGRATIONS_CATALOG_ORGS`. No migration.
 
 > 🔨 **LNK-2 BUILT (2026-12-01, task 3659), dark.** The pairing of a local
-> connector (§3.8.4): migration 570, the core `acb_auth/connector_pairing.py`,
+> connector (§3.8.4): migration 582, the core `acb_auth/connector_pairing.py`,
 > the two edge routes and the console approve form. It is dark behind
 > `LINK_CONNECTOR_ORGS`, and the flip is the owner's. The edge reads the flag
 > too, so `scripts/flag_flip.py` (`EDGE_FLAGS`) writes the root `.env` and the
@@ -1035,7 +1035,7 @@ The customer types a code on another screen, so the pairing follows the device g
 
 **Recommendation: B.** It has the whole precedent, the limits included, and it changes no SAFETY seam. Path A is right only if the audit shows that the sweep costs more than the change to the wrapper.
 
-**Decided (LNK-2 audit, 2026-12-01): path B.** Migration 570 adds two RLS-exempt tables, and `gen_tenant_migration.EXEMPT` gives each its reason.
+**Decided (LNK-2 audit, 2026-12-01): path B.** Migration 582 adds two RLS-exempt tables, and `gen_tenant_migration.EXEMPT` gives each its reason.
 
 | Table | What a row holds | Rules |
 |---|---|---|
@@ -1063,7 +1063,7 @@ The customer types a code on another screen, so the pairing follows the device g
 | The approve | `POST /integrations/connectors/pair/approve` in `routes/integrations_connectors.py`, behind the flag, the feature and `integrations:manage`. One transaction takes the record, writes the row with `mcp.save_link`, revokes each live credential of that row (`replaced`), writes the access rule with the one rule writer `integration_access.write_rule`, and names the connection on the record |
 | The access | `chosen` needs `admin:access:manage`. `admins` needs nothing more. `everyone` needs it only when the org holds a rule of the server, because it clears that rule |
 | The notice | The approve sends `notice_version`. A missing one is 422, and one that is not `DATA_NOTICE_VERSION` (`lnk-q2-draft`) is 409 `notice_changed`. The version and the time go into `provider_meta.connector` and the audit line `integrations.connector_paired` |
-| Disconnect and delete | Disconnect of a `link` row deletes it through `mcp.remove`, and the cascade of migration 570 deletes its credentials and its records. No path sets `disconnected` on a `link` row today. `lookup_link_credential` refuses such a row all the same, so a re-enable never revives a credential |
+| Disconnect and delete | Disconnect of a `link` row deletes it through `mcp.remove`, and the cascade of migration 582 deletes its credentials and its records. No path sets `disconnected` on a `link` row today. `lookup_link_credential` refuses such a row all the same, so a re-enable never revives a credential |
 | The lock order | The lookup, the approve, a claiming poll and `mcp.remove` each take the form lock of the org first. Then `mcp.remove` takes the old `mcp_servers` row before the registry row, as every other writer does. So a Disconnect, an approval and a claim of one name never deadlock |
 
 **The credential store.** The link credential follows the rule of `agent_tokens.lookup_token`. A lookup by hash runs with no tenant bound, and it returns the org and the connection. The caller binds that tenant before it reads anything else. `integration_connections` has FORCE RLS, so it cannot serve that lookup. So the credential also needs a table outside RLS, as `agent_token` is.
@@ -1145,7 +1145,7 @@ The door writes the last poll time and the Tally state to a tenant Redis key on 
 
 **Revoke.**
 
-- Disconnect deletes a `link` row through `mcp.remove`, as it deletes every MCP row (LNK-2, §3.8.4). The cascade of migration 570 deletes each credential and each pairing record of that row in the same transaction. The next poll gets 401, and the program shows "Disconnected by your admin".
+- Disconnect deletes a `link` row through `mcp.remove`, as it deletes every MCP row (LNK-2, §3.8.4). The cascade of migration 582 deletes each credential and each pairing record of that row in the same transaction. The next poll gets 401, and the program shows "Disconnected by your admin".
 - A delete is at least as strong as a revoke and a `disconnected` status. No credential row is left to revive, and no re-enable or status write can make one live again. A new pairing makes a new row and a new credential. `lookup_link_credential` also refuses a row with the status `disconnected`, in case a later slice keeps the row.
 - The door checks the revoke again before it answers a held poll. So a poll that waits during a Disconnect gets 401 and no request.
 - Disconnect also deletes the queue of the connection.
@@ -1221,7 +1221,7 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 
 | Open point | Who settles it | Recommendation |
 |---|---|---|
-| Where the pending pairing lives | Settled by the LNK-2 audit (2026-12-01) | Path B, Postgres, migration 570 (§3.8.4) |
+| Where the pending pairing lives | Settled by the LNK-2 audit (2026-12-01) | Path B, Postgres, migration 582 (§3.8.4) |
 | The credential store | Settled by the LNK-2 audit (2026-12-01) | Its own table, `connector_link_credential`. A value of `agent_connection.credential` would let the credential act as the admin on `/mcp` (§3.8.4) |
 | The door: the edge or a gateway route | The pairing: settled by the LNK-2 audit. The link: the LNK-3 audit | The edge. The pairing start and poll live there now (§3.8.4) |
 | The queue primitive and the capacity ceiling | The LNK-3 audit | Pick by the measures of §3.8.5 |
@@ -1800,7 +1800,7 @@ The board numbers the slices: LNK-1 is task 3658, the `link` row and its writer.
 |---|---|---|---|---|---|---|
 | **LNK-0** | 3653 | This section, §3.8, the questions LNK-Q1 to LNK-Q9 and the INDEX row. Docs only | The owner approves §3.8 on task 3653 and answers LNK-Q1 and LNK-Q7 | `test_index_completeness.py`, `test_doc_names_resolve.py` (existing) | LOW | None |
 | **LNK-1** | 3658 | ✅ **MERGED (2026-11-30, `07ddae694`).** The `link` row and its one writer: the store writer `mcp.save_link`, the name lock, the 409 of a URL register over a `link` row and the fence `test_connector_link_shape.py` | A URL register over a `link` row answers 409. A `link` row never reaches a URL client | `test_connector_link_shape.py` | HIGH: the registry | LNK-0 |
-| **LNK-2** | 3659 | 🔨 **BUILT (2026-12-01), dark.** Pairing (§3.8.4): start and poll on the edge, lookup and approve in the console routes, the pending record and the credential table (migration 570), the codes, the rate limits, the lockout and the pause. The mint, the lookup and the revoke of the credential. The only caller of `mcp.save_link`. Disconnect and a delete end the credential, and `mcp.remove` takes the old row before the registry row. The flag `LINK_CONNECTOR_ORGS` | A pairing that an admin of org A approves writes a row in A only. The start names no org. Five wrong codes lock the form. The credential shows once. A different domain shows the warning. A link credential opens no other door | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_shape.py` | HIGH: identity, a credential and a migration | LNK-1 |
+| **LNK-2** | 3659 | 🔨 **BUILT (2026-12-01), dark.** Pairing (§3.8.4): start and poll on the edge, lookup and approve in the console routes, the pending record and the credential table (migration 582), the codes, the rate limits, the lockout and the pause. The mint, the lookup and the revoke of the credential. The only caller of `mcp.save_link`. Disconnect and a delete end the credential, and `mcp.remove` takes the old row before the registry row. The flag `LINK_CONNECTOR_ORGS` | A pairing that an admin of org A approves writes a row in A only. The start names no org. Five wrong codes lock the form. The credential shows once. A different domain shows the warning. A link credential opens no other door | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_shape.py` | HIGH: identity, a credential and a migration | LNK-1 |
 | **LNK-3** | 3660 | The door (§3.8.5, §3.8.6) and the client branch (§3.8.3). The door: poll, reply and revoke, with `lookup_link_credential`, the queue keys, the health key, the row write on a change of state, and the audit of the door, the queue primitive and the capacity (§3.8.5). The client branch: the one client function, the link transport, the transport lists, the row filters and the Studio client. Rules b, c, d and g, with the check of rule g that the audit picks (§3.8.8) | A credential of org A cannot take or answer a request of org B. A revoked credential gets 401 at its next poll. The door drops a reply after its deadline. The audit records the measures and the seven facts of §3.8.5. A member asks the chat, and a tool call goes through the link to a test program and back inside 30 seconds. A run with no member gets no `link` tool. A later joiner gets no tool of an "Only these people" row. A link answer reaches the model framed, and the session is marked | `test_connector_link_r8.py`, `test_connector_link_door.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_link_access_r8.py` | HIGH: a credential, the tenant boundary, a concurrency path, three services and the untrusted frame | LNK-2 |
 | **LNK-4** | 3661 | The console (§3.8.6, §3.8.8): "Pair a local connector" in the Add menu, the code form, and the approval screen with the machine, the domain warning, who may use it and the data notice. The row states and Disconnect | Visual review passes in four contexts. The owner sees the preview and approves it | A vitest under `src/app/integrations` | STANDARD: UI, with an owner preview | LNK-2 and LNK-3. The owner's answer to LNK-Q2 |
 | **LNK-5** | 3662 | Distribution: the signed installer, the update file and its signature check, and the address where Metorite serves them | A clean Windows 11 machine installs the program with no SmartScreen block. The program refuses an update with a bad signature | The tests of the program | STANDARD. Owner gate: the code-signing certificate (LNK-Q3). It gates the general release, not the rung 2 demo | LNK-0, LNK-Q3, LNK-Q4 |

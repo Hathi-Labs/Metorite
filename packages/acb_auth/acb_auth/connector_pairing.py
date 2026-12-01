@@ -1,7 +1,7 @@
 """The pairing of a local connector, and its link credential (WS-LNK LNK-2).
 
 Spec: ``project-docs/specs/integrations_console.md`` §3.8.4, §3.8.7 rules h,
-i and k, and §3.8.14. Migration 570 holds the two tables.
+i and k, and §3.8.14. Migration 582 holds the two tables.
 
 **The flow (RFC 8628).** A program on the customer's machine calls
 :func:`start` through the agent edge, with the typed domain, the machine

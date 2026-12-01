@@ -1,7 +1,7 @@
 """R8 — the pairing of a local connector on a real database (WS-LNK LNK-2).
 
 Spec: ``project-docs/specs/integrations_console.md`` §3.8.4, §3.8.6 (revoke),
-§3.8.7 rules a, h, i and k, §3.8.8, §3.8.14 and §3.9. Migration 570.
+§3.8.7 rules a, h, i and k, §3.8.8, §3.8.14 and §3.9. Migration 582.
 
 Every test runs on a phase-4-promoted catalog with two orgs, as the
 NON-privileged app role (NOBYPASSRLS). The edge app and the console routes run

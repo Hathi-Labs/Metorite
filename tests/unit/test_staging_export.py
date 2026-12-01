@@ -139,7 +139,7 @@ def test_the_minimise_step_blanks_push_keys_plugin_auth_and_code_hashes() -> Non
 
 
 def test_the_minimise_step_deletes_the_pairing_rows_and_link_credentials() -> None:
-    """WS-LNK LNK-2 (migration 570): a pairing row holds two code hashes, and
+    """WS-LNK LNK-2 (migration 582): a pairing row holds two code hashes, and
     a credential row holds the hash of a link credential. Step 6 refuses a
     value in a `code_hash` or `credential` column, so both deletes come
     BEFORE it. The behaviour is proven in ``test_staging_minimise_r8.py``."""

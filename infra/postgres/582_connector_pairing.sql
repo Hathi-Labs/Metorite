@@ -1,13 +1,13 @@
 -- ============================================================================
--- 570_connector_pairing.sql - the pairing of a local connector and its link
+-- 582_connector_pairing.sql - the pairing of a local connector and its link
 -- credential (WS-LNK LNK-2, Metorite task 3659)
 -- ============================================================================
 -- Spec: project-docs/specs/integrations_console.md §3.8.4, §3.8.7 rules h and
 --   k, §3.8.12 · R1 · R5 · R6 · R7 · R8.
 --
--- R1: the lane took 570 at build time. On 2026-12-01 main held 568, and no
---   other branch or worktree held 569 to 579 except 569. Check the number
---   again at merge (scripts/premerge.sh).
+-- R1: the lane built this as 570. On 2026-12-01 main moved to 580, so the lane
+--   renumbered it to 582 (booked on the lane log at 20:2x UTC). Check the
+--   number again at merge (scripts/premerge.sh).
 --
 -- What: two new tables and one unique index.
 --   * `connector_pairing` holds the pending record of one pairing (kind

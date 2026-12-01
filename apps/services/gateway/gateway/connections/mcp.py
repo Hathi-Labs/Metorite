@@ -1207,7 +1207,7 @@ async def remove(org: str, name: str) -> bool:
     that locked the registry row first could deadlock with a pairing
     approval of the same name. Fence: ``test_connector_pairing_r8.py``.
 
-    The cascade of migration 570 deletes each link credential and each
+    The cascade of migration 582 deletes each link credential and each
     pairing record of a deleted ``link`` row, so the credential ends with it.
     ⚠️ So the delete takes the pairing form lock of the org FIRST
     (``connector_pairing.lock_org``), as the approval and a claiming poll
