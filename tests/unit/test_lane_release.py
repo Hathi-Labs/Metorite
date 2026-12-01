@@ -780,3 +780,13 @@ def test_lane_life_scripts_hold_no_home_dev_literal():
     for n in names:
         text = (here / n).read_text(encoding="utf-8")
         assert "/home/dev" not in text, n
+
+
+def test_no_proc_removes_no_set_and_says_so(box):
+    box.tree("ns")
+    lines: list[str] = []
+    rel = box.release(has_proc=lambda: False, procs=lambda: None, out=lines.append)
+    assert rel.run() == lr.EXIT_FREED
+    assert not any("dev_db.sh" in " ".join(c) for c in box.calls)
+    log = (box.lanes / "release.log").read_text(encoding="utf-8")
+    assert f"sets {lr.SKIP_PROCS}" in log and f"processes {lr.SKIP_PROCS}" in log

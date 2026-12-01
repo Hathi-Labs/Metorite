@@ -28,7 +28,7 @@ the log names each one with its reason. 2: a usage error, or the mode is
 ``off``. 3: it cannot read ``state.tsv``, ``claude agents``, ``/proc`` (when
 ``/proc`` exists) or the worktree list, and it changed nothing. A machine with no
 ``/proc`` skips the process step, says "skipped: no /proc on this machine" in the
-output and in the log line, and does the other steps (LANE-LIFE-5). 4: the lane is ``working``, a session of
+output and in the log line, and does the worktree and stack steps (LANE-LIFE-5). It also skips the sets, since only /proc shows a live user of a set. 4: the lane is ``working``, a session of
 the lane is ``busy``, ``premerge.sh`` runs in a worktree of the lane, or another
 release of the lane holds the lock. It changed nothing.
 
@@ -219,8 +219,9 @@ class Release:
         return 0, (row[0], sid), agents, procs
 
     def skip_procs(self) -> None:
-        self.skipped.append(SKIP_PROCS)
-        self.say(SKIP_PROCS)
+        self.skipped.append(f"processes {SKIP_PROCS}")
+        self.skipped.append(f"sets {SKIP_PROCS}")
+        self.say(f"processes {SKIP_PROCS}")
 
     def gate(self, state: tuple[str, str], agents: list[dict], procs: list[reaper.Proc]) -> tuple[int, dict | None]:
         """Step 1: (EXIT_WORKING or 0, the session of the caller or None).
@@ -308,7 +309,10 @@ class Release:
         paths = [x for x in paths if x not in kept]
         kept |= self.stop_stacks(paths)  # step 3: a refused stack keeps its worktree
         paths = [x for x in paths if x not in kept]
-        self.remove_sets(paths, procs, protect)  # step 4
+        if self.skipped:  # LANE-LIFE-5: no /proc, so no live user of a set can be seen
+            self.say(f"sets: {SKIP_PROCS}")
+        else:
+            self.remove_sets(paths, procs, protect)  # step 4
         plan = [x for x in plan if not any(_inside(k, x[3]) for k in kept)]
         kept |= self.stop_processes(plan, paths, live, protect)  # step 5, the signals
         self.remove_trees([t for t in free if t["path"] not in kept])  # step 6
