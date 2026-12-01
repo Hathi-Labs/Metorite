@@ -41,6 +41,11 @@ provider calls its app's own read, so each case seeds the app's own store:
 * M8. ``decisions._open_for_decider``: drop ``AND d.closed_at IS NULL``.
 * M9. ``decisions._open_for_decider``: keep every row, with no
   ``deliverable`` check.
+* M10. ``decisions._open_for_decider``: set ``more`` from ``len(keep)``,
+  the rows after the drop, in place of the rows read.
+* M11. ``decisions._open_for_decider``: read ``LIMIT :lim`` with
+  ``LIST_LIMIT`` and set ``more`` at ``>= LIST_LIMIT``, so exactly the
+  limit reads as a cut.
 
 Run::
 
@@ -223,7 +228,7 @@ def _decision(p: Any, org: str, task: str, decider: str, question: str) -> str:
 
 
 def _person_ask(p: Any, org: str, task: str, addressee: str, question: str, *,
-                asker: str = ASKER, state: str = "open") -> str:
+                asker: str = ASKER, state: str = "open", older: bool = False) -> str:
     """A person ask (source ``person``), written past the service guards on
     purpose: V2 needs a row for an addressee who cannot open the task.
     ``state`` is ``open``, ``answered``, ``withdrawn`` or ``expired``."""
@@ -231,6 +236,8 @@ def _person_ask(p: Any, org: str, task: str, addressee: str, question: str, *,
     opts = [{"key": "reply", "label": "Reply"}, {"key": "not_me", "label": "Not me"}]
     extra_cols, extra_vals = "", ""
     times = "now(), now() + interval '14 days'"
+    if older:
+        times = "now() - interval '1 hour', now() + interval '14 days'"
     if state == "answered":
         extra_cols = ", answered_by, answer_key, answer_reason, answered_at"
         extra_vals = ", :d, 'reply', 'Done', now()"
@@ -648,6 +655,39 @@ class TestThePersonAsk:
                 got = await call(w.one, path)
                 assert got.status_code == 404, path
                 assert "Behind a flag" not in got.text
+
+    async def test_exactly_the_limit_is_not_capped(self, w, monkeypatch):
+        from gateway.routes.projects import decisions
+
+        p = w.p
+        monkeypatch.setattr(decisions, "LIST_LIMIT", 2)
+        for n in range(2):
+            _person_ask(p, p.org_a, w.task, ONE, f"Ask {n}")
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert len(_ids(answer, "person_ask")) == 2
+        assert "person_ask" not in answer["capped"]
+        assert "person_ask" not in total["capped"]
+        assert total["count"] == 2
+
+    async def test_a_drop_of_hidden_tasks_never_hides_a_cut(self, w, monkeypatch):
+        """F1: ``more`` reads the rows before the drop. Two newer asks on a
+        hidden task fill the limit, so the older visible ask is cut. The
+        answer must say capped, never an empty list that reads complete."""
+        from gateway.routes.projects import decisions
+
+        p = w.p
+        monkeypatch.setattr(decisions, "LIST_LIMIT", 2)
+        _person_ask(p, p.org_a, w.task, ONE, "Older visible ask", older=True)
+        for n in range(2):
+            _person_ask(p, p.org_a, w.hidden, ONE, f"Hidden ask {n}")
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert "Hidden ask" not in json.dumps(answer)
+        assert "person_ask" in answer["capped"]
+        assert "person_ask" in total["capped"]
 
     async def test_the_person_ask_read_is_capped_when_it_stops(self, w, monkeypatch):
         from gateway.routes.projects import decisions

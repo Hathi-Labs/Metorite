@@ -475,9 +475,12 @@ async def _open_for_decider(
     """The caller's open decisions as their decider, newest first, on a task
     that the caller can open (§7.2). ``source`` is a key of
     ``_SOURCE_FILTERS``. Returns the rows and ``more``: True when the read
-    stopped at ``LIST_LIMIT``, so rows may be cut."""
+    stopped at ``LIST_LIMIT``, so rows may be cut. The read takes one row
+    more than the limit, so ``more`` says that a row was left out. It reads
+    the rows BEFORE the drop of a task the caller cannot open, so a drop
+    never hides a cut."""
     me = actor(user).strip().lower()
-    rows = (await db.execute(
+    read = (await db.execute(
         text(
             "SELECT d.*, (d.expires_at <= now()) AS is_expired,"
             " (SELECT t.title FROM pm_tasks t WHERE t.id = d.subject_id) AS task_title"
@@ -488,8 +491,9 @@ async def _open_for_decider(
             f"{_SOURCE_FILTERS[source]}"
             " ORDER BY d.created_at DESC LIMIT :lim"
         ),
-        {"me": me, "lim": LIST_LIMIT},
+        {"me": me, "lim": LIST_LIMIT + 1},
     )).fetchall()
+    rows = read[:LIST_LIMIT]
     wire = [_wire(r) for r in rows]
     # The asker by the directory name that the panel shows, from the one
     # resolver (``people.core.names_of``). A system actor has none.
@@ -503,7 +507,7 @@ async def _open_for_decider(
     for item in wire:
         if await deliverable(db, [me], item["subject_id"]):
             keep.append(item)
-    return keep, len(rows) >= LIST_LIMIT
+    return keep, len(read) > LIST_LIMIT
 
 
 async def open_decisions(user: UserContext, *, source: str | None = None) -> dict[str, Any]:
