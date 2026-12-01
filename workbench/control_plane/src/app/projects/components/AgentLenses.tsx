@@ -22,7 +22,12 @@
  * orchestrator, agent and sub-agent, from one tree read (`detail=tree`).
  * "Collapse all" and "Expand all" sit beside the switch, and the folds stay
  * for each member. A click on a node selects it and never changes the scope.
- * The strip gains the scale of the map. Active keeps the summary view.
+ * The strip gains the scale of the map.
+ *
+ * AMR-23 (task 4782, owner, 2026-12-01): Active is the same map as All, drawn
+ * with the live agents only. It reads the tree too, so one routing draws both.
+ * The old state boxes ("N idle or done") are gone from the desktop. The phone
+ * keeps its level view under Active.
  *
  * AMR-20 (task 4374): the host chip on each card names its machine, and a
  * click on it opens the machine card in the dock.
@@ -34,7 +39,7 @@
  * phone outline read the one choice. "N machines" of the scale group opens the
  * map to the machine level, and turns the switch on when it is off.
  *
- * AMR-21 (task 4379): under All, the desktop has a switch "Map | List" beside
+ * AMR-21 (task 4379): the desktop has a switch "Map | List" beside
  * Active and All. List draws the whole map as the foldable outline
  * (`AgentsOutline`), with the same folds, Find, selection and details dock.
  * The choice stays for each account (`lib/agentMapLayout.ts`). Map is the
@@ -160,7 +165,7 @@ const MODES: readonly ModeOption<MapMode>[] = [
   { id: "all", icon: "Layers", label: "All", title: "Idle and done too" },
 ];
 export const MODE_SWITCH_LABEL = "Agents shown";
-/** AMR-21. The two ways the desktop draws the whole map, under All. */
+/** AMR-21. The two ways the desktop draws the whole map, under Active and All. */
 export const MAP_WORD = "Map";
 export const LIST_WORD = "List";
 export const LAYOUT_SWITCH_LABEL = "Draw the agents as";
@@ -446,9 +451,9 @@ export function AgentLenses({
   const treeOn = mode === "all" || !phone;
   // The canvas draws the whole map. The phone draws it as the outline (AMR-7 item 10).
   const whole = treeOn && !phone;
-  // AMR-21: List is the outline on the desktop, under All only. Active keeps its summary map.
+  // AMR-21 and AMR-23: List is the outline on the desktop, under Active and under All.
   const listOn = whole && layout === "list";
-  // AMR-7: under All the page reads only the tree (`detail=tree`), which holds the
+  // AMR-7 and AMR-23: the page reads only the tree (`detail=tree`), which holds the
   // whole summary. An answer with no `cut` is not a tree: the tree did not load.
   const shown = map;
   // The tree read failed, and the one summary read stands in for it. The rows
@@ -872,7 +877,7 @@ export function AgentLenses({
     () => {
       if (!model || !board) return [];
       const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
-      // AMR-20c: under All, the Health line names the machines of the sessions the map shows.
+      // AMR-20c: on the whole map, the Health line names the machines of the sessions the map shows.
       return programStrip(inScope, board, { nowMs, truncated: shown ? sessionsCut(shown) : false, mapSessions: shape?.sessions });
     },
     [model, board, scope, nowMs, shown, shape],
@@ -1164,7 +1169,7 @@ export function AgentLenses({
             />
             {cue}
             {whole ? (
-              // AMR-21: Map or List, under All only. The phone shows no switch.
+              // AMR-21 and AMR-23: Map or List, under Active and All. The phone shows no switch.
               <span className="flex shrink-0" data-agent-layout-switch={layout}>
                 <ModeSwitch
                   modes={LAYOUTS}
