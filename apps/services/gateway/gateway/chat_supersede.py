@@ -578,12 +578,17 @@ async def settle_active_run(
     Returns True when a run was stopped. Refuses when the run is somebody
     else's: an edit must not destroy another person's turn.
 
-    *organization_id* is the session's tenant (R5). ``cancel_run`` gets it,
-    so it does not stop a run that its run record places in another org
-    (task 4831). The route checks that first
-    (``rooms.refuse_run_of_another_org``). This is the second check.
+    *organization_id* is the session's tenant (R5). The route checks the run
+    first (``rooms.refuse_run_of_another_org``). This is the second check
+    (task 4831): a live run that ``run_liveness.run_control_verdict`` calls
+    ``foreign`` refuses the edit at once, with a 409 that names nobody. So no
+    cancel is sent, no wait runs, and no log line says that a run stopped.
+    ``cancel_run`` also gets the org, and refuses such a run too.
     """
     try:
+        from orchestrator.run_liveness import (  # noqa: PLC0415
+            RUN_FOREIGN, run_control_verdict,
+        )
         from orchestrator.stream_relay import (  # noqa: PLC0415
             cancel_run, get_detached_task, get_run_actor, is_active,
         )
@@ -602,6 +607,14 @@ async def settle_active_run(
     except Exception:  # noqa: BLE001
         _log.warning("chat.supersede_probe_failed", thread_id=thread_id[:12])
         return False
+    # Before the owner check, so a run of another org never names its member.
+    if await run_control_verdict(thread_id, organization_id) == RUN_FOREIGN:
+        _log.warning("chat.supersede_refused_other_org", thread_id=thread_id[:12])
+        raise SupersedeRefused(
+            "run_in_progress", 409,
+            "A run is in progress on this conversation. Wait for it to end, "
+            "then edit your message.",
+        )
     me = (actor or "").strip().lower()
     if owner and me and owner.strip().lower() != me:
         raise SupersedeRefused(

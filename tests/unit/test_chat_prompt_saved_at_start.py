@@ -81,6 +81,8 @@ class _World:
     def __init__(self) -> None:
         self.route = "ENGAGE"
         self.payloads: list[dict[str, Any]] = []
+        #: The org that each edit gave ``settle_active_run`` (task 4831).
+        self.settled_orgs: list[str | None] = []
 
 
 @pytest.fixture
@@ -132,7 +134,11 @@ def world(monkeypatch):
         yield {"type": "RUN_STARTED", "threadId": thread_id}
         yield {"type": "RUN_FINISHED", "threadId": thread_id}
 
-    async def _no_run(thread_id, actor, **_kw):
+    async def _no_run(thread_id, actor, *, organization_id):
+        # Task 4831: the edit names the session's org, so `cancel_run` can
+        # refuse a run of another org. A keyword-only argument, not `**kw`:
+        # a call that leaves it out fails here.
+        w.settled_orgs.append(organization_id)
         return False
 
     monkeypatch.setattr(agent, "assert_can_run_agent_in_session", _noop)
@@ -438,6 +444,9 @@ def test_an_edit_replaces_the_server_saved_prompt_with_no_orphan(graph_as_app, w
     edit = _run_body(sid, "u2", "Make two tasks", supersedes="u1")
     edit["payload"]["user_message_ts"] = _T0 + 10
     assert _send_and_close(alice, edit)[0] == 200
+    # Task 4831: the stream door's edit stops the old run with the org of
+    # the session.
+    assert world.settled_orgs == [a]
 
     rows = _rows(graph_as_app, sid)
     ids = [r.id for r in rows]

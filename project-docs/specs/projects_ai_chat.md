@@ -5144,10 +5144,13 @@ live run, or the run record of the live run names the caller's org.
 2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
    only for a room with `unknown_session` and no `resolve_failed`. A saved
    room keeps the room check of §21.11.
-3. The guard answers 404 "Session not found" for `foreign`, the answer of a
-   session of another tenant. It answers 503 for `unknown` (Redis did not
-   answer), at every door. A thread with no row cannot start a run with no
-   Redis either.
+3. The guard answers 404 "Session not found" for `foreign`. That is the
+   answer of a session of another tenant. It answers 503 for `unknown` (Redis did not
+   answer) on a thread with no row, at every door. This fails closed, and
+   it has a cost. During a Redis outage, a member's first message in a new
+   chat gets 503. `/agent/run` on a new thread gets 503 too. Before this
+   change, the stream door fell back to the direct stream. The member can
+   send again when Redis is back.
 4. Five doors call it after their room check and before they act:
    - the cancel route (`POST /agent/run/{thread_id}/cancel`),
    - the stream door (`POST /agent/run/stream`), before the mint and the
@@ -5157,7 +5160,10 @@ live run, or the run record of the live run names the caller's org.
    - the edit route (`POST /chat/sessions/{id}/supersede`).
 5. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
    again, and does not touch a `foreign` run. The cancel route and
-   `chat_supersede.settle_active_run` give it the session's org. It does
+   `chat_supersede.settle_active_run` give it the session's org.
+   `settle_active_run` asks the verdict first. A `foreign` run refuses the
+   edit at once with a 409 that names nobody, and no cancel or wait runs.
+   `cancel_run` does
    not refuse `unknown`. The guard refuses `unknown` first for a thread
    with no row. The database names the members of a saved room. So when
    Redis is down, a Stop there still cancels the local task. A call that gives
@@ -5184,6 +5190,11 @@ member of org A.
   no room to read. It starts `run_detached` on a thread id from the
   request. With no Redis, the start-time guard of `start_detached` fails
   open, and the start cancels a local task of the same thread.
+- A race in `start_detached`. It calls `mark_active` before
+  `register_live_run` and `record_instance_run`. In that short window a
+  live run has no record and no index entry, so the verdict is `foreign`.
+  A Stop of the member's own run then answers `cancelled: false`, or 404
+  on a thread with no row. This slice does not change the order.
 
 ## 22. Chat attachments, read on the platform (H-229)
 

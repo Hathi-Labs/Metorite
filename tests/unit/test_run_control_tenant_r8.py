@@ -73,6 +73,18 @@ async def _start_run(tid: str, org: str) -> asyncio.Task:
     )
 
 
+def _assert_the_guards_404(exc: HTTPException) -> None:
+    """The 404 of ``rooms.refuse_run_of_another_org``, and no other 404.
+
+    A route can answer 404 later for its own reason (``supersede_rows``: "The
+    message to edit is not in this conversation."). Only the guard's own
+    answer proves that the guard refused before the route acted.
+    """
+    assert (exc.status_code, exc.detail) == (404, "Session not found"), (
+        exc.status_code, exc.detail,
+    )
+
+
 @pytest.fixture
 def cancel_calls(monkeypatch):
     """Each thread id that reached ``stream_relay.cancel_run``."""
@@ -123,7 +135,7 @@ def test_org_b_cannot_stop_a_live_run_of_org_a(graph_as_app, fake_redis, cancel_
     outcome, (done, active, record_after, record_before) = asyncio.run(_go())
     assert cancel_calls == [], f"org B reached cancel_run: {outcome!r}"
     assert isinstance(outcome, HTTPException), f"org B got {outcome!r}"
-    assert outcome.status_code == 404, outcome.detail
+    _assert_the_guards_404(outcome)
     assert done is False
     assert active is True
     assert record_after == record_before and record_before is not None
@@ -177,7 +189,7 @@ def test_org_b_cannot_answer_a_question_of_org_a(graph_as_app, fake_redis):  # n
         return refused.value
 
     refused = asyncio.run(_go())
-    assert refused.status_code == 404, refused.detail
+    _assert_the_guards_404(refused)
     published = [c for c, _m in fake_redis.published]
     assert published == [], published
 
@@ -199,7 +211,7 @@ def test_org_b_cannot_start_a_run_on_a_live_thread_of_org_a(graph_as_app, fake_r
         return refused.value, alive
 
     refused, alive = asyncio.run(_go())
-    assert refused.status_code == 404, refused.detail
+    _assert_the_guards_404(refused)
     assert _ALICE not in str(refused.detail)
     assert alive is True
     _no_row(graph_as_app, tid)
@@ -237,6 +249,6 @@ def test_org_b_cannot_supersede_on_a_live_run_of_org_a(graph_as_app, fake_redis,
     outcome, alive = asyncio.run(_go())
     assert alive, f"org B stopped org A's run: {outcome!r}"
     assert isinstance(outcome, HTTPException), f"org B got {outcome!r}"
-    assert outcome.status_code == 404, outcome.detail
+    _assert_the_guards_404(outcome)
     assert _ALICE not in str(outcome.detail)
     _no_row(graph_as_app, tid)

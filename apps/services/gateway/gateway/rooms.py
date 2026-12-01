@@ -592,7 +592,10 @@ async def refuse_run_of_another_org(
     * ``foreign``: 404 "Session not found", the answer of a session of another
       tenant, so the route says nothing of that org.
     * ``unknown`` (Redis did not answer): 503. The run may be somebody else's.
-      A thread with no row cannot start a run with no Redis either.
+      This fails closed, and the cost is real: during a Redis outage, a
+      member's first message in a new chat, and ``/agent/run`` on a new
+      thread, get 503. Before task 4831 the stream door fell back to the
+      direct stream. The member can send again when Redis is back.
 
     A room of a saved thread, a failed lookup and ``None`` (no rooms layer)
     pass. The room check of the caller decides those. Every route that stops,

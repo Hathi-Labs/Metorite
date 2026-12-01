@@ -349,12 +349,15 @@ def test_a_live_run_of_another_member_still_refuses_the_edit(liveness):
     from gateway.chat_supersede import settle_active_run
 
     tid = "t-edit-live"
-    _seed_run(liveness, tid, _LIVE_SIBLING)
+    # The run record names the member's own org (task 4831), so the edit
+    # reaches the owner check.
+    _seed_run(liveness, tid, _LIVE_SIBLING, record=_record(tid))
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
     _seed_actor(liveness, tid, _BOB)
     with pytest.raises(SupersedeRefused) as err:
         _run(settle_active_run(tid, _ME, organization_id=_ORG))
     assert err.value.code == "run_in_progress"
+    assert _BOB in err.value.message
     assert liveness.store.get(f"cc:active:{tid}") == "1"
 
 

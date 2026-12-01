@@ -316,3 +316,43 @@ def test_the_stream_door_refuses_before_it_routes_or_mints(monkeypatch):
     })
     assert r.status_code == 404, r.text
     assert reached == [f"verdict:{_ORG_B}"]
+
+
+def test_an_edit_on_a_foreign_run_refuses_at_once_and_names_nobody(
+    fake_redis, monkeypatch,  # noqa: F811
+):
+    """``settle_active_run``: no cancel, no 6 s wait, no "cancelled" line,
+    and a 409 that names no member of the other org."""
+    from gateway import chat_supersede
+
+    calls: list[str] = []
+
+    async def _spy(thread_id, **_kw):
+        calls.append(thread_id)
+        return False
+
+    monkeypatch.setattr(stream_relay, "cancel_run", _spy)
+    # This process holds the run, so the liveness check reads it as live.
+    monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", {_TID})
+    monkeypatch.setattr(chat_supersede, "_SETTLE_TIMEOUT_S", 3.0)
+    logged: list[str] = []
+    monkeypatch.setattr(chat_supersede._log, "info",
+                        lambda event, **_k: logged.append(event))
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        await fake_redis.set(stream_relay._run_actor_key(_TID), "alice@a.test")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with pytest.raises(chat_supersede.SupersedeRefused) as refused:
+            await chat_supersede.settle_active_run(
+                _TID, "carol@b.test", organization_id=_ORG_B,
+            )
+        return refused.value, loop.time() - started
+
+    refused, took = asyncio.run(_go())
+    assert (refused.code, refused.status) == ("run_in_progress", 409)
+    assert "alice" not in refused.message
+    assert calls == []
+    assert "chat.supersede_run_cancelled" not in logged
+    assert took < 1.0
