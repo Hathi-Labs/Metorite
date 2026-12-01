@@ -2,10 +2,10 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Line: 783 (STU-Q7).
 
-> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-11-30 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-12-01 · **Owner:** vjvarada
 > **Status:** 🔨 **In build.** §14 holds the state of each slice, and a built row starts with 🔨 **BUILT**. Every built slice is dark behind `STUDIO_ORGS`, which is empty on every box, and no org has the `studio` tool pack. The `/studio` pane (A1, E1) is live in the nav for the beta since 2026-11-05 (D179), and its routes still need `STUDIO_ORGS`. An org that the flag does not list sees a "not open yet" state. §15 holds the stages, and §20 holds the plan for apps that serve people outside the org. A slice never edits this line.
 > **Verified against code on 2026-11-08 at `4439b200f`** (main). A script checked that each of the 114 paths that §16 names exists on that commit.
-> **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). D124, D130, D131 and D136 bind it too.
+> **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). **D245**: the coding engine, one engine for chat tools and Studio, prebuilt first (§6.6). D124, D130, D131 and D136 bind it too.
 > **Metorite:** project "AI Studio", umbrella epic #491, this spec task #1135. Each group of §14 has its own epic under #491.
 > **Gate summary:** every slice is AGENT-SAFE unless §14 says otherwise. The owner answered STU-Q1, Q2, Q3, Q5 and Q6 and the template question on 2026-10-31 (D146). The owner answered STU-Q4 on 2026-11-04 and STU-Q4b on 2026-11-05 (D180). Eight questions stay open: Q7, Q8, Q9 and Q11 to Q15 (§12).
 
@@ -595,7 +595,7 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 
 A manifest is data, so the builder needs **no sandbox and no code run**. It is a Mira run with the builder tools (G1). That is why S0 to S3 can ship before the off-box sandbox.
 
-Server code (B5) runs on the one coding harness, profile `app_builder` (CA-14, D139, task #1042). Studio adds no second harness. A custom screen (L1) needs no harness: Mira writes its files with builder tools (G16), and the browser compiles them (D202.4).
+Server code (B5) runs on the one coding harness (CA-14, D139, task #1042), in the build session of the `tools` target that also builds chat tools (D245.2, §6.6). Studio adds no second harness. A custom screen (L1) needs no harness: Mira writes its files with builder tools (G16), and the browser compiles them (D202.4).
 
 ### 6.5 Building a Studio app outside Metorite (D202.10)
 
@@ -656,6 +656,124 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 - A VS Code extension comes later, with the schema, a preview pane and the state of the sync (G27).
 
 **Git.** The GitHub sync (G19) uses the same folder. A push from the CLI and a push to GitHub both make draft revisions (G17).
+
+### 6.6 The coding engine (D245)
+
+**Owner directive, 2026-12-01, in chat (D245).** Board: task 4790 (STU-CE), under epic 491. The owner wrote the directive first, then the north star of the same day:
+
+```text
+"go ahead and ensure that you connect the custom coding engine while still being able to leverage the blocks and modules that we have today. It should be a full coding engine, that leverages the prebuilt pieces, but can build custom pieces if needed."
+"create the AI App Studio as a full-blown web coding tool that enables laymen to be able to create custom extensions and apps within Metorite"
+```
+
+This section joins the parts that §5.4, §6.3, §6.4, §19.10 and `agent_sandbox.md` §7 already hold into one engine. It adds no second harness, no second sandbox, no second store and no second door.
+
+#### 6.6.1 One engine for chat tools and for Studio
+
+Metorite has one coding engine. It builds a tool on the fly in chat (D187, D224) and it builds a custom piece of a Studio app. The parts are these:
+
+| Part | The one seam | Where it is |
+|---|---|---|
+| The harness | `coding_harness_agent`, the one call of MAF `create_harness_agent` (CA-14, D139) | `orchestrator/code_session.py` |
+| The build session | The step engine of a user tool: rounds of write, check and smoke test, with a repair loop | `acb_skills/user_tool_build.py` (`start_build`, `build_tool`, `run_tool`) |
+| The sandbox | The `tools` target of the sandbox broker, off the box (D231, SBX-15). No network but the door and, at install time, the two PyPI hosts | `orchestrator/sandbox_broker.py` (`TOOLS_TARGET`) |
+| The store | One package store and one version table. A tool is a Studio package (D187) | `gateway/studio/packages_store.py`, `app_versions.files` |
+| The door | Every read and write of code goes through the catalog door, as the viewer | §3.2, the `window.cc` bridge, the door client (SBX-13) |
+
+**The build session is the same for both callers.** A chat build gives a gap row and makes a new tool package. A Studio build gives a target package, a draft hash (`based_on`) and the name of the piece.
+
+The session builds in `pkg/` as it does today, with the five files of a tool. It keeps the same package check and smoke test (fence SBX-F12). After a good smoke run, the engine writes those five files into the draft of the target package. They go under `modules/<name>/`. A stale `based_on` writes nothing (CE-3).
+
+**A Studio build writes a draft (D245.8).** A chat build stores a tool only after a good run. A tool keeps no draft (`maf_coding_engine.md` CA-14, `agent_sandbox.md` §7.2). A Studio build also writes nothing before a good smoke run. Then it writes into the draft of a package that exists. Nothing reaches a person before a publish and the approval of that version (§19.10 rule 7).
+
+**A chat tool can become part of an app.** A tool is already a package with one logic module (D187.2). So "put this tool in my app" adds an action to the app that names the live version of the tool. The app copies no code, and the approval of that version stays (CE-5).
+
+**What changes for G7 and `app_builder`.** §6.4 and row G7 named the harness profile `app_builder` for server code. D245.2 puts server code of a Studio package on the build session of the `tools` target. The profile `app_builder` stays for the old App Workshop agent only, until L2 moves its apps. A later decision retires that profile. D139 (one harness) and D84 still hold, because both paths call `coding_harness_agent`.
+
+#### 6.6.2 Prebuilt first, custom when needed
+
+The engine uses what Metorite already has. It writes code only for the gap. This is a check that the tools run, not only a line in a prompt.
+
+1. **Find.** Mira calls `studio_describe` for each need of the plan, with the part `pieces` (CE-1). This is a mode of a core tool. The core `studio` pack holds 10 tools (WS-67 TS-1b), so CE-1 adds no tool. It searches what exists. That is the blocks and layouts (`studio_describe`), the catalog actions (`studio_list_actions`) and the live tool packages of the member. Later rows add the first-party logic modules (B4b, B4c), the templates (K1) and the core app slots (`package_host.md` §8.1).
+2. **Plan.** `studio_plan` takes a `pieces` list beside the manifest. Each piece holds the need and the word `prebuilt` or `custom`. A prebuilt piece holds its id. A custom piece holds its kind and one gap sentence, such as "no block scans a barcode". The plan card shows the list in plain words.
+3. **Refuse.** `studio_plan` refuses a custom piece with no gap sentence. A later row may let the member choose custom over a prebuilt piece on the card. It then names the manifest field and the card control.
+4. **Build.** Prebuilt pieces go into the manifest through the builder tools (G1). Custom pieces go through the engine, by kind.
+
+**The three kinds of custom piece.**
+
+| Kind | What it is | Where it runs | Who builds the path |
+|---|---|---|---|
+| **Screen** | TSX from the UI kit (L4), the same components as the blocks | The viewer's browser, in the locked frame (§5.4) | lane-stu-af: L3 (task 4783), L4 (task 4784), L1 (task 4785), G16 (task 4787) |
+| **Logic module** | A typed function that the catalog serves as an action, with proposed writes | The `tools` container of the sandbox, never the box (D127.2, D85) | CE-3, CE-4 (B5, G7, CA-14) |
+| **Code app** | A package with `format = code` that holds screens and modules | Both of the above | CE-7 (L2) |
+
+**One package mixes both.** A package holds manifest pages and code pieces side by side. A screen imports the kit and calls door actions. A module calls the door client. Neither holds a token, a key or a database link (§19.10 rule 14).
+
+#### 6.6.3 Apps and extensions
+
+The engine builds two shapes of package. **An app** has its own pages in the app frame (§5.5).
+
+**An extension** fits a core app, such as the CRM or Projects, through the parts of `package_host.md` §8 (D202.7). These parts are a slot, an extension field, a sub-app and an overlay. The slot kinds are `record.panel`, `record.action`, `record.field`, `page.tab` and `record.timeline`. An extension never changes the code of the core app. The host draws the slot through the one renderer (CE-6).
+
+#### 6.6.4 Layman first
+
+A member with no code skill builds with the engine. The code stays out of the way.
+
+- **Chat and the plan card first.** The member says what the app must do. Mira asks at most five questions (§6.2) and shows the plan card in plain words.
+- **The IDE hides the code unless the member asks.** The card and the review name what each piece does, not its code. "Show code" and the Files branch open the code for a member who asks. Only a member that the code right names (J7) edits a file by hand. Mira writes the files of a custom piece for a member who holds the code right. A member without it builds with prebuilt pieces only.
+- **A preview, always.** Each change shows in the preview on sample rows (G4), and a screen reloads on save (G9).
+- **Tests run by themselves.** Before the review card shows, the engine runs the tests of G10. These are the smoke test of each module, the render test of each screen and the dry run of each workflow. A failed test goes back to the repair loop, not to the member.
+- **Versions and one-step undo.** Each save is a revision (G17). Each publish is a version (A4). One step undoes the last change (G5).
+- **Plain words on failure.** Each failure gives one code of the fixed set and one sentence (§19.10 rule 17).
+
+The IDE that carries this loop gets a first-principles review on task 4795 (STU-IDE-UX). Its redesign lands in §6.3. A custom piece then shows as part of the app, not as a separate tool.
+
+#### 6.6.5 The loop
+
+```text
+need ─► find (studio_describe, pieces) ─► plan card (pieces, gaps) ─► member approves
+     ─► build: prebuilt through the builder tools, custom through the engine
+     ─► preview ─► tests run (G10) ─► repair (max rounds of the build session)
+     ─► review card (plain words, manifest diff, file diff folded) ─► publish
+```
+
+**Review and publish.** A version with code reaches nobody but its author before a holder of `studio:publish` approves that version (§19.10 rule 7, D180.3, D187.2). The review card shows the plain words, the manifest diff and the file diff. Code runs with the rights of the viewer, never of the author (§19.10 rule 8). The server stores source only (§19.10 rule 15).
+
+#### 6.6.6 Where each part runs
+
+- **The model loop** of the harness runs on the host, with no shell, as `code_session.py` says. It is repo code, not member code.
+- **A screen** compiles and runs only in the browser of the member and of the viewer (D202.4).
+- **A module** builds and runs only in the `tools` container of the sandbox broker, off the box (D127.2, D85, D231).
+- **No model key** enters the sandbox or the frame. Model calls go through the gateway `/v1` (D56, D58).
+
+#### 6.6.7 The gates
+
+The engine ships dark. Each gate stays the owner's.
+
+| Gate | What it unlocks |
+|---|---|
+| `STUDIO_ORGS` (owner, D218) | The Studio routes and the `studio` pack for an org, so CE-1 and CE-6 show |
+| SBX-9 (task 3808), with SBX-G1 (`tools:<org>` in `MAF_CODING_SCOPE` on production), SBX-G6 (the credit price), SBX-G8 (the host list), SBX-G10, SBX-G11 and WS43-G1 to WS43-G5 | The `tools` sandbox on production, so CE-3, CE-4, CE-5 and CE-7 build and run server code. BH-3 (WS43-G1) must be built, not waived: the waiver of task 3786 covers the `compute` rung only (D227.5) |
+| The code right of J7 | Mira writes code pieces for that member, and the member edits files |
+| WS43-G7 | The end of the Copilot `code_task` half after the parity eval. It does not end the `app_builder` profile |
+
+#### 6.6.8 The ladder (D211)
+
+Each rung ends in a demo that the owner uses. Take the lowest open rung first. The rows are Group CE of §14.
+
+| Rung | Slice | Task | Demo | Tier | Needs |
+|---|---|---|---|---|---|
+| 0 | CE-0, this section and D245 | 4790 | None. Docs only | LOW | None |
+| 1 | CE-1, prebuilt first as a check | 4791 | A plan card for "a spares app with a barcode scan screen" lists the prebuilt pieces with their ids, and one custom screen with its gap | STD | None. Dark behind `STUDIO_ORGS` |
+| 2 | CE-2, a custom screen from the kit | 4783, 4784, 4785, 4787 | Mira writes a barcode scan screen that compiles in the browser, draws in the one look and repairs its own compile error | HIGH | lane-stu-af builds it. It reads the pieces of CE-1. G16 needs G8 and J7 |
+| 3 | CE-3, one engine builds a module into a package | 4792 | Mira writes a reorder module, its smoke test passes in the sandbox, and the module shows in the Files branch | HIGH | G8 (the draft file store), G17 (revisions), J7 (the code right), the `tools` target. gcp-sbx owns the sandbox path |
+| 4 | CE-4, a module runs as a catalog action | 4793 | A button runs the module, and its proposed writes wait on one card | HIGH | CE-3, the sandbox switch-ons |
+| 5 | CE-5, promote a chat tool into an app | 4794 | A tool built in chat becomes a button of an app, on the same version | STD | CE-4 |
+| 6 | CE-6, an extension of a core app | 4796 | "Add a warranty panel to each CRM company" shows a panel on the CRM record sheet | STD | CE-1, PKG-14b (task 2321) |
+| 7 | CE-7, a whole code app | 4797 | An old App Workshop app opens and runs from Studio | STD | CE-3, L1 |
+| 8 | CE-8, the layman review card | 4798 | A member with no code skill reads the change in plain words, sees the tests pass, publishes and undoes | STD | CE-3, G5, G10, G12 |
+
+CE-1 needs no sandbox, so it ships first. CE-6 follows when PKG-14b lands. The demos of rungs 3 to 7 run on a dev stack until the owner opens the gates of §6.6.7.
 
 ---
 
@@ -1373,6 +1491,20 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **L6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L6.md) |
 | **L7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L7.md) |
 | **M1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/M1.md) |
+
+### Group CE — The coding engine (D245, §6.6)
+
+Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the custom screen path of L3, L4, L1 and G16 (tasks 4783, 4784, 4785, 4787), so it has no row here.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
+| **CE-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
+| **CE-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
+| **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
+| **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |
+| **CE-7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-7.md) |
+| **CE-8** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-8.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
