@@ -1179,26 +1179,28 @@ export function AgentLenses({
                 aria-label={FIND_LABEL}
               />
             </div>
-            {idleWork === null ? null : (
-              // IDLE-6c: a count, not a button. The item detail stays in the report on the box.
-              <span
-                className="inline-flex h-8 items-center whitespace-nowrap rounded-md border border-border px-2.5 text-xs text-muted-foreground"
-                data-agent-idle-work=""
-              >
-                {idleWorkText(idleWork)}
-              </span>
-            )}
-            {endedSet.size > 0 ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={endedOpen ? "ChevronDown" : "ChevronRight"}
-                selected={endedOpen}
-                data-agent-ended-fold={endedOpen ? "open" : "folded"}
-                onClick={toggleEnded}
-              >
-                {endedPillText(endedSet.size)}
-              </Button>
+            {endedSet.size > 0 || idleWork !== null ? (
+              // IDLE-6c: the two halves of the pill stay together, so a wrap moves both.
+              <div className="flex shrink-0 items-center gap-2" data-agent-pill="">
+                {endedSet.size > 0 ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={endedOpen ? "ChevronDown" : "ChevronRight"}
+                    selected={endedOpen}
+                    data-agent-ended-fold={endedOpen ? "open" : "folded"}
+                    onClick={toggleEnded}
+                  >
+                    {endedPillText(endedSet.size)}
+                  </Button>
+                ) : null}
+                {idleWork === null ? null : (
+                  // A count, not a button. Plain text, so it never reads as a field or a control. The item detail stays in the report on the box.
+                  <span className="whitespace-nowrap px-1 text-xs text-muted-foreground" data-agent-idle-work="">
+                    {idleWorkText(idleWork)}
+                  </span>
+                )}
+              </div>
             ) : null}
             {only && station ? (
               <Button
