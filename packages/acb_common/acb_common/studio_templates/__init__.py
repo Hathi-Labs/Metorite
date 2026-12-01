@@ -7,6 +7,11 @@ creates, publishes and installs a copy for a member in one step.
 
 A template holds no colour, no size in px and no credential (D12, the manifest
 conformance fence). ``tests/unit/test_studio_templates.py`` holds the registry.
+
+**A gated listing (WS-OPS OPM-1).** :data:`OPS_TEMPLATE_IDS` names the listings
+that the per-org flag ``OPS_APPS_ORGS`` gates. The registry serves every id,
+and the routes ``list_app_templates`` and ``create_from_template`` leave out a
+gated id for an org off the flag. ``tests/unit/test_ops_listings.py`` holds it.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-__all__ = ["TEMPLATE_IDS", "TemplateInfo", "get_template", "list_templates"]
+__all__ = ["OPS_TEMPLATE_IDS", "TEMPLATE_IDS", "TemplateInfo", "get_template", "list_templates"]
 
 _DIR = Path(__file__).resolve().parent
 
@@ -31,7 +36,13 @@ TEMPLATE_IDS: tuple[str, ...] = (
     "spares",
     "shipment-tracker",
     "site-survey",
+    "operations",
 )
+
+#: The listings of the Operations apps (``operations_apps.md`` §11 and §13,
+#: OPM-1). The flag ``OPS_APPS_ORGS`` gates each of them in the routes, and the
+#: one reader is ``gateway.routes.studio.flags.ops_apps_allowed``.
+OPS_TEMPLATE_IDS: frozenset[str] = frozenset({"operations"})
 
 
 class TemplateInfo(dict[str, Any]):
