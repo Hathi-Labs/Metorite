@@ -12481,6 +12481,10 @@ _GET_RUN_INPUT: dict[str, Any] = {
                          "default": 0,
                          "description": "Wait up to this many seconds for a new"
                                         " activity. Use 20 while you wait for an answer."},
+        "order": {"type": "string", "enum": ["oldest", "newest"], "default": "oldest",
+                  "description": "oldest gives the oldest 200 activities after the"
+                                 " cursor, oldest first. newest gives the newest 200,"
+                                 " newest first. In both, cursor is the highest seq."},
     },
     "required": ["run_id"],
     "additionalProperties": False,
@@ -12497,6 +12501,9 @@ async def _get_agent_run(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     query = [("wait_s", str(wait))]
     if "after" in args:
         query.append(("after", str(int(args["after"]))))
+    if args.get("order") == "newest":
+        # SW-125. The default order sends nothing, so its request is unchanged.
+        query.append(("order", "newest"))
     body = await _get(ctx, RUN_ROUTE, TEXT_RUN_NOT_FOUND,
                       path_params={"run_id": str(args["run_id"])}, query=query,
                       timeout_s=wait + LONG_POLL_REQUEST_MARGIN_S)
@@ -12516,7 +12523,9 @@ GET_AGENT_RUN = Tool(
     description=(
         "Read one agent run: its status, its state, its open question and its"
         " activities after the cursor. Send the cursor of the result as after"
-        " in the next call, to read only newer activities. With wait_seconds,"
+        " in the next call, to read only newer activities. A run with more than"
+        " 200 activities: send order newest to read the newest 200, newest first."
+        " With wait_seconds,"
         " the call waits until a new activity arrives or the time ends. While"
         " you wait for an answer, call it with wait_seconds 20 again and again."
         " A member's answer is an activity of type prompt with the author"
@@ -12534,7 +12543,8 @@ GET_AGENT_RUN = Tool(
     input_schema=_GET_RUN_INPUT,
     output_schema=_GET_RUN_OUTPUT,
     route=RUN_ROUTE,
-    params={"run_id": "run_id", "after": "after", "wait_seconds": "wait_s"},
+    params={"run_id": "run_id", "after": "after", "wait_seconds": "wait_s",
+            "order": "order"},
     not_found=TEXT_RUN_NOT_FOUND,
     run=_get_agent_run,
     routes=(RUN_ROUTE,),

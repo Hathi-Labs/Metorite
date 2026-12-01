@@ -299,6 +299,8 @@ MAX_WAIT_S = 20
 POLL_S = 2.0
 #: The most activities that one read returns.
 MAX_ACTIVITIES = 200
+#: SW-125. The order of a page of activities. ``oldest`` is the default.
+RunOrder = Literal["oldest", "newest"]
 #: ``action`` parameters: a flat map of strings, as in Plane.
 MAX_PARAMETERS = 50
 MAX_PARAMETER_KEY = 100
@@ -4769,10 +4771,13 @@ async def _stamp_returned(db: Any, run_id: str, rows: list[Any], locked: bool) -
     return rows
 
 
-async def _read_run(user: UserContext, run_id: str, after: int | None) -> tuple[dict, list]:
+async def _read_run(
+    user: UserContext, run_id: str, after: int | None, order: RunOrder = "oldest",
+) -> tuple[dict, list]:
     """One read of the long poll. It opens and closes its own session, and it
     checks the task again each time, so a revoke takes effect at the next
-    read (EA12-4)."""
+    read (EA12-4). SW-125: with *order* ``newest``, the page is the newest
+    :data:`MAX_ACTIVITIES` rows after *after*, newest first."""
     async with _tenant_session() as db:
         run = await _load_visible_run(db, user, run_id)
         own = _reads_for_member(run, user)
@@ -4788,7 +4793,8 @@ async def _read_run(user: UserContext, run_id: str, after: int | None) -> tuple[
                 " WHERE run_id = CAST(:rid AS uuid) AND seq > :after "
                 # SW-43. A withdrawn answer is gone from the read of the agent.
                 "   AND NOT (type = 'prompt' AND content ? 'withdrawn') "
-                " ORDER BY seq LIMIT :limit"
+                + (" ORDER BY seq DESC" if order == "newest" else " ORDER BY seq")
+                + " LIMIT :limit"
             ),
             {"rid": run_id, "after": -1 if after is None else after, "limit": MAX_ACTIVITIES},
         )).fetchall())
@@ -4810,6 +4816,7 @@ async def get_agent_run(
     run_id: str,
     after: int | None = Query(None, ge=0),
     wait_s: int = Query(0, ge=0, le=MAX_WAIT_S),
+    order: RunOrder = Query("oldest"),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The run and its activities after the cursor ``after`` (a ``seq``).
@@ -4817,16 +4824,21 @@ async def get_agent_run(
     With ``wait_s``, the answer waits until a new activity arrives, for at
     most that many seconds. The gateway reads again every 2 seconds, and NO
     session is open while it sleeps (EA12-4, fence R11).
+
+    SW-125 (FM 11). ``order=newest`` gives the newest page after ``after``,
+    newest first, so one read holds the newest answer. ``cursor`` is the
+    highest seq of the page in both orders. The default order is unchanged.
+    Fence: ``tests/unit/test_agent_run_newest_r8.py``.
     """
     run_id = _parse_uuid(run_id, "Agent run")
     deadline = time.monotonic() + wait_s
     while True:
-        run, activities = await _read_run(user, run_id, after)
+        run, activities = await _read_run(user, run_id, after, order)
         left = deadline - time.monotonic()
         if activities or left <= 0:
             break
         await _sleep(min(POLL_S, left))
-    cursor = activities[-1]["seq"] if activities else after
+    cursor = max((a["seq"] for a in activities), default=after)
     return {"run": run, "activities": activities, "cursor": cursor}
 
 
