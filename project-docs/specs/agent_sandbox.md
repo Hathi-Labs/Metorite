@@ -5335,9 +5335,9 @@ SBX-6 owns these rules:
    as `compute_enabled` and `door_orgs` do. A new org then joins only by an
    owner act. This is fail-closed. The owner may overrule it.
 4. **A disabled org.** A running step finishes (§8.1). `acquire_tool` refuses
-   each new build and each new run. `reap_once` removes an idle `tools` handle
-   (no lease, lock free) of an org that `tools_enabled` refuses, as it does
-   for compute.
+   each new build and each new run. `reap_once` also removes an idle `tools`
+   handle (no lease, lock free) when `tools_enabled` refuses its org. It does
+   the same for compute.
 5. **Which version runs.** The store read
    `packages_store.runnable_tool_files(db, member, package_id)` runs in one
    tenant session, in this order:
