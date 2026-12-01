@@ -2113,8 +2113,9 @@ and it changes nothing else in that case.
 **The tier and the flag.** HIGH (third-party data) · AGENT-SAFE dark. The flag
 is `CONNECTION_MODEL_ORGS`, and the slice adds none. The one caller of the
 profiler is the job of SEM-13e-3, which `CONNECTION_MODEL_ORGS` and `JOB_QUEUE`
-keep dark. So no figure reaches a stored row before an owner flip. A
-flag for the figures alone is not needed. This is a choice of this design.
+keep dark. So no figure reaches a stored row before an owner flip.
+
+A flag for the figures alone is not needed. This is a choice of this design.
 
 **The pinned fixture.** `test_a_fixture_with_known_values_gives_the_right_figures`
 reads one entity of 10 records. The expected values below follow the rules
