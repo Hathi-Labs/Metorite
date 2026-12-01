@@ -4,7 +4,7 @@
  * Box tokens in Integrations, AI agents (WS-55 EA-19d, spec §10.9 questions
  * 3, 4 and 5). The pieces that `AgentsView.tsx` places:
  *
- * - `ConnectBoxDialog`: the form, then the token ONCE with the connect command.
+ * - `ConnectBoxDialog`: the form, then the token ONCE with the steps for the box.
  * - `BoxTokenModal`: the same one-time panel for a Rotate and a Rotate now.
  * - `BoxMarks`: the Box badge, the expiry chip and the new-address mark of a row.
  * - `RevokeAllBoxes`: the admin button, with its confirm dialog.
@@ -27,15 +27,17 @@ import { useToast } from "@/components/ui/Toast";
 import { statusAccent } from "@/lib/statusAccent";
 
 import {
-  BOX_CONNECT_COMMAND,
-  BOX_CONNECT_HINT,
   BOX_DAYS_DEFAULT,
   BOX_DAYS_MAX,
+  BOX_NAME_HINT,
   BOX_NAME_MAX,
   BOX_OFF_MESSAGE,
+  BOX_TOKEN_CARE,
   BOX_TOKEN_WARNING,
   EMPTY_BOX_FORM,
   boxScopeRows,
+  boxSteps,
+  buildBoxCommand,
   daysProblem,
   expiryView,
   formProblem,
@@ -114,16 +116,59 @@ export function NewAddressMark({ row, now, own = true }: { row: AgentConnection;
 
 // ── The one-time panel ─────────────────────────────────────────────────────
 
-/** The token, once, with Copy, the warning and the connect command. */
+/**
+ * The five steps for a box, each command with its own copy button. A command
+ * wraps, so the member reads all that they run.
+ */
+export function BoxSteps({ command, rotate = false }: { command: string | null; rotate?: boolean }) {
+  const copy = useCopy();
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-xs font-medium text-muted-foreground">Connect the box</span>
+      <ol data-testid="box-steps" className="flex list-decimal flex-col gap-3 pl-5 text-sm text-foreground">
+        {boxSteps(command, rotate).map((step) => (
+          <li key={step.id} data-testid={`box-step-${step.id}`} className="marker:text-muted-foreground">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <span>{step.title}</span>
+              {step.commands.map((c) => (
+                <div key={c.command} className="flex items-center gap-2">
+                  <code
+                    data-testid="box-step-command"
+                    className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs"
+                  >
+                    {c.command}
+                  </code>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    icon="Copy"
+                    onClick={() => copy(c.command, "Command")}
+                    aria-label={c.label}
+                  />
+                </div>
+              ))}
+              {step.note ? <span className="text-xs text-muted-foreground">{step.note}</span> : null}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** The token, once, with Copy, the warnings and the steps for the box. */
 export function BoxTokenPanel({
   issued,
   onDone,
   holdRef,
+  rotate = false,
 }: {
   issued: IssuedBoxToken;
   onDone: () => void;
   /** Set true while the token is shown and not copied, so a close can ask first. */
   holdRef?: MutableRefObject<boolean>;
+  /** A rotation: the connect command replaces the old entry. */
+  rotate?: boolean;
 }) {
   const copy = useCopy();
   useEffect(() => {
@@ -165,26 +210,11 @@ export function BoxTokenPanel({
           <Icon name="TriangleAlert" size={14} className="mt-px shrink-0" />
           <span>{BOX_TOKEN_WARNING}</span>
         </p>
+        <p data-testid="box-token-care" className="text-xs text-muted-foreground">
+          {BOX_TOKEN_CARE}
+        </p>
       </div>
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs font-medium text-muted-foreground">Connect the box</span>
-        <div className="flex items-center gap-2">
-          <code
-            data-testid="box-connect-command"
-            className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs"
-          >
-            {BOX_CONNECT_COMMAND}
-          </code>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            icon="Copy"
-            onClick={() => copy(BOX_CONNECT_COMMAND, "Command")}
-            aria-label="Copy the command"
-          />
-        </div>
-        <p className="text-xs text-muted-foreground">{BOX_CONNECT_HINT}</p>
-      </div>
+      <BoxSteps command={buildBoxCommand(rotate)} rotate={rotate} />
       <div className="flex justify-end">
         <Button variant="primary" size="sm" onClick={onDone}>
           Done
@@ -234,7 +264,9 @@ export function BoxTokenModal({ issued, onClose }: { issued: IssuedBoxToken | nu
     <>
       <Modal open={issued !== null} onClose={guard.request} title="New box token" icon="KeyRound" size="lg">
         <div className="p-4">
-          {issued ? <BoxTokenPanel issued={issued} onDone={guard.request} holdRef={guard.holdRef} /> : null}
+          {issued ? (
+            <BoxTokenPanel issued={issued} onDone={guard.request} holdRef={guard.holdRef} rotate />
+          ) : null}
         </div>
       </Modal>
       {guard.dialog}
@@ -316,7 +348,7 @@ export function ConnectForm({
         <Input
           value={form.name}
           maxLength={BOX_NAME_MAX}
-          placeholder="metorite-home"
+          placeholder="build-server"
           aria-invalid={nameError ? true : undefined}
           onChange={(e) => setForm({ ...form, name: e.target.value })}
           onBlur={() => setTouched(true)}
@@ -326,7 +358,11 @@ export function ConnectForm({
           <span data-testid="box-name-error" className="text-xs text-destructive">
             {nameError}
           </span>
-        ) : null}
+        ) : (
+          <span data-testid="box-name-hint" className="text-xs text-muted-foreground">
+            {BOX_NAME_HINT}
+          </span>
+        )}
       </label>
 
       <fieldset
