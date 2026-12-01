@@ -19,11 +19,13 @@ tests/unit/test_batch_verdict.py fails when the two copies differ.
 FAIL CLOSED. With no suite job, or a suite job that was skipped or
 cancelled, the verdict is None. A reader must never count None as green.
 
-    python3 -I scripts/batch_verdict.py <jobs.json | ->
+    python3 -I scripts/batch_verdict.py [--failed] <jobs.json | ->
 
 The input is the jobs JSON of one run: `gh api .../runs/<id>/jobs` or
 `gh run view <id> --json jobs`. Both have the key `jobs`. The script prints
-`success`, `failure` or `unknown`. Input that does not parse exits 1.
+`success`, `failure` or `unknown`. With `--failed` it prints the names of
+the failed jobs instead, joined by ", " (stop_the_line.sh shows them).
+Input that does not parse exits 1.
 """
 
 from __future__ import annotations
@@ -50,9 +52,18 @@ def verdict(jobs) -> str | None:
     return None
 
 
+def failed_jobs(jobs) -> list[str]:
+    """The names of the jobs that failed, in the order of the input."""
+    return [str(j.get("name")) for j in (jobs or [])
+            if isinstance(j, dict) and j.get("conclusion") in RED]
+
+
 def main(argv: list[str]) -> int:
+    failed = len(argv) == 3 and argv[1] == "--failed"
+    if failed:
+        argv = [argv[0], argv[2]]
     if len(argv) != 2:
-        print("usage: batch_verdict.py <jobs.json | ->", file=sys.stderr)
+        print("usage: batch_verdict.py [--failed] <jobs.json | ->", file=sys.stderr)
         return 2
     try:
         if argv[1] == "-":
@@ -67,7 +78,7 @@ def main(argv: list[str]) -> int:
     if not isinstance(jobs, list):
         print("batch_verdict: the input has no list of jobs", file=sys.stderr)
         return 1
-    print(verdict(jobs) or "unknown")
+    print(", ".join(failed_jobs(jobs)) if failed else verdict(jobs) or "unknown")
     return 0
 
 

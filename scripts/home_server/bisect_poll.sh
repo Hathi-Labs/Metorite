@@ -25,6 +25,7 @@
 # red when `mark-green` fails after a green batch, and that red says nothing
 # about the tests. scripts/batch_verdict.py holds the rule: the job "Unit
 # batch (every shard)", or the single suite job of a run from before CIV-4d.
+# scripts/home_server/batch_verdict.sh is the shell helper of that rule.
 # A run with no such verdict (a fold, a missing job) is not red and not
 # green. The poller skips it. When gh cannot read the jobs of a run, the
 # pass stops with an error and records nothing, so the next pass tries again.
@@ -68,29 +69,9 @@ run_bisect_script() {
 
 log() { echo "bisect_poll: $*" >&2; }
 
-# completed_runs [older than id]: reads a run list on stdin. It prints
-# "<id> <sha>" for each completed run, newest first. With an id, it prints
-# only the runs older than that run.
-completed_runs() {
-  python3 -I -c '
-import json, sys
-below = int(sys.argv[1]) if len(sys.argv) > 1 else None
-runs = [r for r in json.load(sys.stdin) if r.get("status") == "completed"
-        and (below is None or r["databaseId"] < below)]
-runs.sort(key=lambda r: r["databaseId"], reverse=True)
-for r in runs:
-    print(r["databaseId"], r["headSha"])
-' "$@"
-}
-
-# batch_verdict <run id>: prints success, failure or unknown, the verdict of
-# the unit batch job of the run (CIV-30b). It fails when gh cannot read the
-# jobs, so a caller never takes a failed read as a verdict.
-batch_verdict() {
-  local jobs
-  jobs="$(gh_cmd run view "$1" --json jobs < /dev/null)" || return 1
-  printf '%s' "$jobs" | python3 -I "$ROOT/scripts/batch_verdict.py" -
-}
+# completed_runs and batch_verdict (CIV-30b). They call gh_cmd above.
+# shellcheck source=scripts/home_server/batch_verdict.sh
+. "$ROOT/scripts/home_server/batch_verdict.sh"
 
 record() {
   mkdir -p "$STATE_DIR"

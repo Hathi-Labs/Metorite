@@ -23,6 +23,9 @@ SCRIPT = ROOT / "scripts" / "batch_verdict.py"
 DEPLOY = ROOT / ".github" / "workflows" / "deploy.yml"
 BATCH = ROOT / ".github" / "workflows" / "unit-batch.yml"
 POLL = ROOT / "scripts" / "home_server" / "bisect_poll.sh"
+STOP_LINE = ROOT / "scripts" / "home_server" / "stop_the_line.sh"
+#: The shell helper of the rule. Each shell reader sources it.
+HELPER = ROOT / "scripts" / "home_server" / "batch_verdict.sh"
 METRICS = ROOT / "scripts" / "delivery_metrics.py"
 
 if str(SCRIPT.parent) not in sys.path:
@@ -77,17 +80,44 @@ def test_the_command_line() -> None:
     red = {"jobs": [{"name": bv.SUITE_JOB, "conclusion": "failure"}]}
     assert _cli(json.dumps(red)).stdout.strip() == "failure"
     assert _cli(json.dumps({"jobs": []})).stdout.strip() == "unknown"
+    jobs = {"jobs": [{"name": "a", "conclusion": "failure"}, {"name": "b", "conclusion": "success"},
+                     {"name": "c", "conclusion": "timed_out"}]}
+    assert subprocess.run([sys.executable, "-I", str(SCRIPT), "--failed", "-"], input=json.dumps(jobs),
+                          capture_output=True, text=True, encoding="utf-8",
+                          timeout=30).stdout.strip() == "a, c"
     for bad in ("not json", json.dumps({"total_count": 0})):
         proc = _cli(bad)
         assert proc.returncode == 1 and proc.stdout == ""
 
 
-def test_the_readers_use_the_rule_and_not_the_run() -> None:
-    poll = POLL.read_text(encoding="utf-8")
-    assert "scripts/batch_verdict.py" in poll
-    assert '"conclusion") == "failure"' not in poll
-    assert '"conclusion") == "success"' not in poll
-    assert "--status success" not in poll
+#: Ways a reader can judge a batch by the run-level conclusion.
+_RUN_LEVEL = (
+    '"conclusion") == "failure"',
+    '"conclusion") == "success"',
+    '.get("conclusion") in (',
+    '["conclusion"] in RED',
+    '"$conclusion" = success',
+    "--status success",
+)
+
+
+@pytest.mark.parametrize("reader", [POLL, STOP_LINE], ids=lambda p: p.name)
+def test_the_shell_readers_use_the_rule_and_not_the_run(reader: Path) -> None:
+    text = reader.read_text(encoding="utf-8")
+    assert '. "$ROOT/scripts/home_server/batch_verdict.sh"' in text
+    for needle in _RUN_LEVEL:
+        assert needle not in text, f"{reader.name} judges the batch by the run: {needle}"
+
+
+def test_the_shell_helper_calls_the_rule() -> None:
+    text = HELPER.read_text(encoding="utf-8")
+    assert "batch_verdict.py" in text
+    for needle in _RUN_LEVEL:
+        assert needle not in text
+
+
+def test_the_metrics_use_the_rule_and_not_the_run() -> None:
     metrics = METRICS.read_text(encoding="utf-8")
     assert "from batch_verdict import" in metrics
     assert 'r["conclusion"] == "success" and red_since' not in metrics
+    assert "def _batch_red(run):\n    return run.get(UNIT_BATCH)" in metrics
