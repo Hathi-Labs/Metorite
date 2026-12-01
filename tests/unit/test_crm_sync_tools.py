@@ -209,7 +209,7 @@ async def test_the_status_read_fences_the_error(monkeypatch) -> None:
     _gateway(monkeypatch)
     out = await _M.crm_sync_status()
     assert "The Zoho sync is idle." in out
-    assert "Records read: Organizations 4, Contacts 9, Leads 2, Deals 3, Activities 11." in out
+    assert "Records read: Organizations 4, Contacts 9, Leads 2, Deals 3, Activities (calls, meetings and notes) 11." in out
     assert "Records that failed to save: 1." in out
     assert "Error: «rate_limited»." in out
 
@@ -348,6 +348,17 @@ async def test_a_label_of_a_core_module_resolves_to_its_fixed_key(
     assert _wire(calls) == [("PUT", f"/crm/sync/modules/{key}", {"sync": False})]
     assert f"module:{api}" not in repr(cards)
     assert key.capitalize() in cards[0]["title"] or key == "activities"
+
+
+async def test_a_hold_asked_as_notes_names_every_activity_module(monkeypatch) -> None:
+    """One activities key holds calls, meetings and notes. The card must say
+    so, or the member approves more than they asked for (P-3h review).
+    Mutation: give the activities key the word "Activities" only -> red."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _renamed({}))
+    await _M.crm_set_module_sync("notes", False)
+    assert _wire(calls) == [("PUT", "/crm/sync/modules/activities", {"sync": False})]
+    assert "calls, meetings and notes" in repr(cards[0])
 
 
 def test_the_listed_hold_pattern_is_built_from_the_hold_alphabet() -> None:

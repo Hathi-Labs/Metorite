@@ -7899,9 +7899,12 @@ _HOLD_NOTE = (
 )
 
 #: The words of each fixed count key (``crm_sync.holds.FIXED_KEYS``).
+#: The words of each fixed key. One activities key holds calls, meetings and
+#: notes together, so its words name all three (P-3h review).
 _SYNC_KEY_WORDS: dict[str, str] = {
     "organizations": "Organizations", "contacts": "Contacts", "leads": "Leads",
-    "deals": "Deals", "activities": "Activities", "tasks": "Tasks",
+    "deals": "Deals", "activities": "Activities (calls, meetings and notes)",
+    "tasks": "Tasks",
 }
 
 #: A core Zoho module syncs under its fixed key, never as ``module:<name>``
