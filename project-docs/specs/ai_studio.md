@@ -1046,7 +1046,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C25** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C25.md) |
 | **C26** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C26.md) |
 | **REL-R1** | 🔨 BUILT, dark (2026-11-15, task 3381) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R1.md) |
-| **REL-R2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
+| **REL-R2** | 🔨 BUILT (2026-12-01, task 3383) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
 | **REL-R3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
 | **REL-R4** | open | HIGH | OWNER-GATE: one answer | [row](ai_studio_rows/REL-R4.md) |
 

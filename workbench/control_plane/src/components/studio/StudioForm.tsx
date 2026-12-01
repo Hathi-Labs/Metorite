@@ -20,13 +20,14 @@ import { Input, Textarea } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { accentForHue } from "@/lib/statusAccent";
 import {
-  FLAG_HUE, type Draft, isLines, labelOf, manyUnsupported, quantityReading,
+  FLAG_HUE, type Draft, type RelationNames, isLines, joinLinks, labelOf, manyUnsupported, quantityReading,
+  relationText, splitLinks,
 } from "@/lib/studio/blocks";
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
-  type Drafts, afterSend, blurProblem, checkForm, initialDrafts, sendRecord,
+  type Drafts, type StoredLinks, afterSend, blurProblem, checkForm, initialDrafts, sendRecord, storedLinks,
 } from "@/lib/studio/formModel";
 
 type Parts = Record<string, string>;
@@ -39,7 +40,13 @@ interface ControlProps {
   errorId?: string;
   onChange: (d: Draft) => void;
   onBlur: () => void;
+  /** The stored links of a relation field of an edit (REL-R2), and the names of the records. */
+  links?: StoredLinks;
+  names?: RelationNames;
 }
+
+/** REL-R2. The hint of a field of many links that holds stored links. */
+export const MORE_LINKS_HINT = "To add a link, type the id of a record on its own line";
 
 const HINTS: Partial<Record<FieldSpec["type"], string>> = {
   phone: "+ then 8 to 15 digits, as +919876543210",
@@ -68,9 +75,77 @@ function hintOf(f: FieldSpec): string | undefined {
   return HINTS[f.type];
 }
 
-function Control({ field, draft, id, errorId, onChange, onBlur }: ControlProps) {
+/**
+ * REL-R2. A relation that holds stored links. The form names each one and never shows its id.
+ * One value is a read-only control with "Change", which opens an empty input. Many values are
+ * a list with a remove button each, and a box for new ids. "Keep the current link" undoes both.
+ * The record picker is REL-R3, so a new link is still typed as an id.
+ */
+function LinkedControl({ field, draft, id, errorId, onChange, onBlur, links, names }: ControlProps & { links: StoredLinks }) {
   const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
   const common = { id, onBlur, "aria-required": field.required || undefined, ...bad };
+  const { kept, typed } = splitLinks(String(draft), links.known);
+  // A button that changes the links takes itself off the screen, so the focus goes to the control.
+  const [pressed, setPressed] = useState(0);
+  useEffect(() => { if (pressed > 0) document.getElementById(id)?.focus(); }, [pressed, id]);
+  const press = (next: string) => { onChange(next); setPressed((n) => n + 1); };
+  const gone = links.stored.some((s) => !kept.includes(s));
+  const label = labelOf(field);
+  if (!field.many) {
+    return (
+      <div className="flex min-w-0 items-center gap-2">
+        {kept.length > 0 ? (
+          <>
+            <Input {...common} key="linked" readOnly data-linked-record="" className="min-w-0 flex-1"
+              value={relationText(field, kept[0], names)} />
+            <Button type="button" variant="secondary" size="md" aria-label={`Change ${label}`} onClick={() => press("")}>
+              Change
+            </Button>
+          </>
+        ) : (
+          <>
+            <Input {...common} key="typed" type="text" className="min-w-0 flex-1" value={typed}
+              onChange={(e) => onChange(e.target.value)} />
+            {gone ? (
+              <Button type="button" variant="secondary" size="md" onClick={() => press(links.stored[0])}>
+                Keep the current link
+              </Button>
+            ) : null}
+          </>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-1.5">
+      {kept.length > 0 ? (
+        <ul aria-label={`Linked records of ${label}`} className="space-y-1">
+          {kept.map((rid, i) => (
+            <li key={rid} data-linked-record="" className="flex min-w-0 items-center justify-between gap-2">
+              <span className="min-w-0 break-words text-xs text-foreground">{relationText(field, rid, names)}</span>
+              <Button type="button" variant="ghost" size="icon-xs" icon="X"
+                aria-label={`Remove link ${i + 1}, ${relationText(field, rid, names)}`}
+                onClick={() => press(joinLinks(kept.filter((k) => k !== rid), typed))} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <Textarea {...common} rows={2} value={typed} placeholder="One id on each line"
+        onChange={(e) => onChange(joinLinks(kept, e.target.value))} />
+      {gone ? (
+        <Button type="button" variant="secondary" size="sm" onClick={() => press(joinLinks(links.stored, typed))}>
+          Keep the current links
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function Control(props: ControlProps) {
+  const { field, draft, id, errorId, onChange, onBlur, links } = props;
+  const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
+  const common = { id, onBlur, "aria-required": field.required || undefined, ...bad };
+  if (field.type === "relation" && links) return <LinkedControl {...props} links={links} />;
   if (manyUnsupported(field)) {
     return <p className="text-xs text-muted-foreground">This list of values has no editor yet.</p>;
   }
@@ -205,6 +280,9 @@ export interface FormViewProps {
    * alone, and the markup is the same as before.
    */
   fieldAction?: (field: FieldSpec) => ReactNode;
+  /** REL-R2. The stored relation links of an edit, by field key, and the names of the records. */
+  links?: Readonly<Record<string, StoredLinks>>;
+  names?: RelationNames;
   onDraft: (key: string, d: Draft) => void;
   onBlur: (key: string) => void;
   onSubmit: () => void;
@@ -235,7 +313,7 @@ function QuantityFlagLine({ field, draft }: { field: FieldSpec; draft: Draft }) 
 /** The form, drawn from props. No state, so a test can draw each case. */
 export function FormView({
   fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction,
-  onDraft, onBlur, onSubmit,
+  links, names, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
     <form noValidate aria-label={title ?? "Record form"} className="space-y-3"
@@ -245,7 +323,10 @@ export function FormView({
         const id = controlId(formId, f.key);
         const message = errors[f.key];
         const errorId = message ? errorIdOf(formId, f.key) : undefined;
-        const hint = hintOf(f);
+        const linked = f.type === "relation" ? links?.[f.key] : undefined;
+        // A named link has no id to type. A field of many links says how to add one.
+        const hint = !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
+          : splitLinks(String(drafts[f.key]), linked.known).kept.length > 0 ? undefined : hintOf(f);
         const label = (
           <label htmlFor={id} className="block text-xs font-medium text-foreground">
             {labelOf(f)}
@@ -260,7 +341,7 @@ export function FormView({
                 {fieldAction(f)}
               </div>
             ) : label}
-            <Control field={f} draft={drafts[f.key]} id={id} errorId={errorId}
+            <Control field={f} draft={drafts[f.key]} id={id} errorId={errorId} links={linked} names={names}
               onChange={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
             {hint && !message && <p className="text-xs text-muted-foreground">{hint}</p>}
             <QuantityFlagLine field={f} draft={drafts[f.key]} />
@@ -294,6 +375,8 @@ export interface StudioFormProps {
   extraArgs?: Record<string, unknown>;
   title?: string;
   submitLabel?: string;
+  /** The names of the linked records of the stored record (REL-R2). */
+  names?: RelationNames;
   /** The toast sentence after a save that worked. */
   savedMessage?: string;
   /** Called after the door says ok. */
@@ -301,11 +384,12 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, title, submitLabel, savedMessage = "Saved", onSaved,
+  fields, door, action, initial, extraArgs, title, submitLabel, names, savedMessage = "Saved", onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
   const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
+  const [opened] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -356,6 +440,7 @@ export function StudioForm({
   return (
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
       submitLabel={submitLabel} submitting={submitting} status={status}
+      links={storedLinks(fields, initial, opened)} names={names}
       onDraft={(key, d) => {
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.

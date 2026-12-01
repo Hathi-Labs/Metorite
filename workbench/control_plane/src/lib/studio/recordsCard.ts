@@ -40,7 +40,7 @@
 import { bareToolName } from "@/lib/toolSteps";
 
 import { tableBlock } from "./blocks";
-import { type Row, type StudioDataDoor, type StudioSource, stableJson, withMeta } from "./dataDoor";
+import { type Row, type StudioDataDoor, type StudioSource, rowsMeta, stableJson, withMeta } from "./dataDoor";
 import { fieldSpecs, tableFields } from "./packagePreview";
 import {
   type DeclaredAction, type ObjectRow, type PackageDetail, PackageReadError, SIGN_IN_SENTENCE, StudioOff, createRealDoor,
@@ -197,7 +197,8 @@ export function packageFailure(error: string | null): { sentence: string; retry:
  */
 export function capRows(rows: Row[]): Row[] {
   if (rows.length <= MAX_RECORD_ROWS) return rows;
-  return withMeta(rows.slice(0, MAX_RECORD_ROWS), { atLeast: rows.length });
+  // The cut list keeps the names of the linked records (REL-R2).
+  return withMeta(rows.slice(0, MAX_RECORD_ROWS), { atLeast: rows.length, names: rowsMeta(rows)?.names });
 }
 
 /**
