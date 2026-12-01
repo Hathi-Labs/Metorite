@@ -2146,12 +2146,19 @@ def _written(**options: object) -> dict:
                         {"id": "post", "uses": "logic:ops_post_stock"}]}
 
 
-def test_an_object_with_a_writer_takes_no_access_rule() -> None:
-    """A row rule on an object with a writer could hide a row from the module,
-    which reads as the caller. So ``validate_manifest`` refuses it."""
-    access = [{"role": "clerk", "read": "all"}]
+def test_an_object_with_a_writer_takes_no_row_or_field_filter() -> None:
+    """A row filter (``where``) or a field filter (``hide``) on an object with a
+    writer could hide data from the module, which reads as the caller. So
+    ``validate_manifest`` refuses it. A grant that reads all rows stays allowed
+    (repair round 2: the OPM-1a fixture ``slip`` holds one)."""
+    fields = [{"key": "item", "type": "text"}, {"key": "owner", "type": "person", "hot": True}]
+    read_all = [{"role": "clerk", "read": "all"}]
     assert validate_manifest(_written(writer="ops_post_stock")) == []
-    assert validate_manifest(_written(access=access)) == []
-    errs = validate_manifest(_written(writer="ops_post_stock", access=access))
-    assert [e.path for e in errs] == ["$.objects[0].access"], errs
-    assert "writer" in errs[0].message and "ops_post_stock" in errs[0].message
+    assert validate_manifest(_written(writer="ops_post_stock", access=read_all)) == []
+    for access in ([{"role": "clerk", "read": {"where": "owner = $me"}}],
+                   [{"role": "clerk", "read": "all", "hide": ["item"]}]):
+        assert validate_manifest(_written(fields=fields, access=access)) == [], access
+        errs = validate_manifest(_written(fields=fields, writer="ops_post_stock",
+                                          access=access))
+        assert [e.path for e in errs] == ["$.objects[0].access[0]"], errs
+        assert "ops_post_stock" in errs[0].message and "slip" not in errs[0].message
