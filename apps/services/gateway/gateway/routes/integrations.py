@@ -974,6 +974,9 @@ def _custom_status_row(
     (``custom:<service_id>:<key in lower case>``), and never in the env since
     2026-10-05. A value that an older env write left still counts.
 
+    A definition with no key (a public API) needs nothing, so it is
+    configured, and its storage is ``none``.
+
     🔒 Each row carries ``chat_use`` with ``usable`` false. So ``configured``
     true never reads as usable in the chat (bug 3766).
     """
@@ -984,11 +987,10 @@ def _custom_status_row(
     def _held(key: str) -> bool:
         return key.lower() in custom_db or bool(os.getenv(key, ""))
 
-    configured = bool(
-        env_vars and all(_held(v.get("key", "")) for v in env_vars if v.get("key"))
-    )
+    configured = all(_held(v.get("key", "")) for v in env_vars if v.get("key"))
     missing = [v["key"] for v in env_vars if not _held(v.get("key", ""))]
-    storage = "encrypted-db" if custom_db else ("env-file" if configured else "none")
+    in_env = bool(env_vars) and configured
+    storage = "encrypted-db" if custom_db else ("env-file" if in_env else "none")
     return {
         "service": svc,
         "label": row.get("label", svc),
@@ -1532,8 +1534,9 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
     """The model's answer as a list of API definitions. Empty when unreadable.
 
     The model may wrap the JSON in a markdown fence, and it may answer one
-    object in place of an array. An item without ``service_id``, ``label``
-    and ``env_vars`` is dropped.
+    object in place of an array. An item without ``service_id`` and ``label``
+    is dropped, and so is an item with no ``env_vars`` list. An empty list is
+    legal: a public API needs no key.
     """
     body = "\n".join(
         ln for ln in (content or "").splitlines() if not ln.strip().startswith("```")
@@ -1549,7 +1552,8 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
     return [
         item for item in parsed
         if isinstance(item, dict)
-        and item.get("service_id") and item.get("label") and item.get("env_vars")
+        and item.get("service_id") and item.get("label")
+        and isinstance(item.get("env_vars"), list)
     ]
 
 
