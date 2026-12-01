@@ -44,7 +44,8 @@ def _good() -> dict[str, Any]:
         "v": 1,
         "code": {
             "entities": [{"key": "Sales", "label": "Sales vouchers", "records": 120,
-                          "first_date": "2024-04-01", "last_date": "2025-03-31"}],
+                          "first_date": "2024-04-01", "last_date": "2025-03-31",
+                          "sample": 50}],
             "fields": [{"entity": "Sales", "key": "Amount", "label": "Amount",
                         "type": "currency", "fill": 0.9, "grain": "month",
                         "options": ["Open", "Closed"], "lookup": "search",

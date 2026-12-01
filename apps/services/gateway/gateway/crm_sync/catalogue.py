@@ -1258,9 +1258,26 @@ GRAINS: tuple[str, ...] = ("day", "week", "month", "quarter", "year")
 #: match. No value is stored (§3.3).
 LOOKUPS: tuple[str, ...] = ("search", "exact")
 
-_CODE_ENTITY_KEYS = frozenset({"key", "label", "records", "first_date", "last_date"})
+#: The six keys of the sample figures of SEM-18 (§10.9): ``sample`` on a
+#: ``code`` entity, and the other five on a ``code`` field. A reader that
+#: must leave out the figures (SEM-14, SEM-15) reads this one list.
+FIGURE_KEYS = frozenset({"sample", "fill", "distinct", "len_min", "len_max", "patterns"})
+#: The closed pattern words of a value, in their fixed order (§10.9). The
+#: profiler maps each value that is not null to exactly one of them.
+PATTERN_WORDS: tuple[str, ...] = ("boolean", "number", "date", "email", "web_link", "code",
+                                  "word", "text", "list", "object")
+#: The pattern words of a text that can give a length (§10.9).
+LENGTH_WORDS = frozenset({"email", "web_link", "word", "text"})
+#: The record floor of a figure (§10.9). Below it, no figure is written.
+SAMPLE_FLOOR = 5
+#: The most words of ``patterns`` on one field.
+PATTERNS_MAX = 3
+
+_CODE_ENTITY_KEYS = frozenset({"key", "label", "records", "first_date", "last_date",
+                               "sample"})
 _CODE_FIELD_KEYS = frozenset({"entity", "key", "label", "type", "fill", "grain", "options",
-                              "lookup", "tax"})
+                              "lookup", "tax", "distinct", "len_min", "len_max", "patterns"})
+_PATTERN_KEYS = frozenset({"word", "share"})
 _AI_ENTITY_KEYS = frozenset({"key", "purpose", "text"})
 _AI_FIELD_KEYS = frozenset({"entity", "key", "meaning", "unit", "tax", "text"})
 _TAX_MARK_KEYS = frozenset({"entity", "field", "tax"})
@@ -1281,6 +1298,13 @@ _MONEY = re.compile(r"[₹$€£¥]\s*\d|\d\s*[₹$€£¥]|\b(?:rs|inr|usd|eur|
                     r"|\d\s*(?:inr|usd|eur|gbp)\b|\d\s+rs\b",
                     re.IGNORECASE)
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def has_money_mark(value: str) -> bool:
+    """True when *value* holds a mark of money beside a digit (:data:`_MONEY`).
+    The profiler reads it for the pattern word ``number`` (SEM-18, §10.9),
+    so the money rule stays in one place."""
+    return _MONEY.search(value) is not None
 #: The grammar of a key of a connection model: an identifier of ASCII
 #: letters, digits and ``_``, that starts with a letter. No space, no mark,
 #: no control or format character. The label carries the words.
@@ -1389,6 +1413,8 @@ def _code_entity(item: Mapping[str, Any]) -> str | None:
         return found
     if "records" in item and not _count(item["records"]):
         return "records"
+    if "sample" in item and not _count(item["sample"]):
+        return "sample"
     dates = [item[k] for k in ("first_date", "last_date") if k in item]
     if not all(_iso_date(d) for d in dates):
         return "date"
@@ -1425,6 +1451,70 @@ def _code_field(item: Mapping[str, Any]) -> str | None:
         found = _label_problem(one)
         if found is not None:
             return "options" if found == "label" else "options_value"
+    return None
+
+
+def _samples(body: Mapping[str, Any]) -> dict[Any, int]:
+    """The ``sample`` of each entity of the ``code`` section that holds a
+    count, by entity key (§10.9). An entity with no count has no sample."""
+    parts = body.get(SECTION_CODE)
+    entities = parts.get("entities") if isinstance(parts, Mapping) else None
+    found: dict[Any, int] = {}
+    for e in entities if isinstance(entities, list) else ():
+        if isinstance(e, Mapping) and _count(e.get("sample")):
+            found[e.get("key")] = e["sample"]
+    return found
+
+
+def _length(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _patterns_problem(value: Any) -> bool:
+    """True when *value* is not a list of 1 to :data:`PATTERNS_MAX` objects
+    with exactly ``word`` and ``share``, each word once and from
+    :data:`PATTERN_WORDS`, and each share from 0 to 1."""
+    if not isinstance(value, list) or not 1 <= len(value) <= PATTERNS_MAX:
+        return True
+    words: set[Any] = set()
+    for one in value:
+        if not isinstance(one, Mapping) or set(one) != _PATTERN_KEYS:
+            return True
+        if one["word"] not in PATTERN_WORDS or one["word"] in words:
+            return True
+        if not _share_value(one["share"]):
+            return True
+        words.add(one["word"])
+    return False
+
+
+def _figure_problem(item: Mapping[str, Any], samples: Mapping[Any, int]) -> str | None:
+    """The figure checks of a ``code`` field (SEM-18, §10.9). The value
+    checks run first, then the check of a secret, then the floor checks.
+    ``fill`` has its value check in :func:`_code_field`."""
+    sample = samples.get(item.get("entity"))
+    if "distinct" in item:
+        distinct = item["distinct"]
+        if not _count(distinct) or distinct < SAMPLE_FLOOR:
+            return "distinct"
+        if sample is not None and distinct > sample:
+            return "distinct"
+    lengths = [k for k in ("len_min", "len_max") if k in item]
+    if lengths:
+        if len(lengths) != 2 or not all(_length(item[k]) for k in lengths):
+            return "length"
+        if item["len_min"] > item["len_max"]:
+            return "length"
+    if "patterns" in item and _patterns_problem(item["patterns"]):
+        return "patterns"
+    figures = FIGURE_KEYS & set(item)
+    key = str(item.get("key")).lower()
+    if figures - {"fill"} and any(word in key for word in _SECRET_WORDS):
+        return "secret"
+    if figures and (sample is None or sample < SAMPLE_FLOOR):
+        return "floor"
+    if lengths and item.get("distinct", 0) < SAMPLE_FLOOR:
+        return "floor"
     return None
 
 
@@ -1650,7 +1740,8 @@ def _connection_item_problem(part: str, item: Mapping[str, Any],
 
 
 def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
-                  options: Mapping[tuple[Any, Any], frozenset[Any]]) -> str | None:
+                  options: Mapping[tuple[Any, Any], frozenset[Any]],
+                  samples: Mapping[Any, int]) -> str | None:
     if not isinstance(items, list) or len(items) > PART_ITEMS_MAX:
         return "items"
     if section == SECTION_CODE and part == "entities":
@@ -1677,6 +1768,11 @@ def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
         found = _connection_item_problem(part, item, options)
         if found is not None:
             return found
+        if check is _code_field:
+            # SEM-18: the figures, after the checks of the keys (§10.9).
+            found = _figure_problem(item, samples)
+            if found is not None:
+                return found
         if identity is not None:
             one = identity(item)
             if one in seen:
@@ -1703,6 +1799,9 @@ def shape_only(body: Any) -> str | None:
       :func:`connection_key_problem`), ``filter_option``, ``label_value``,
       ``ai_text``, ``text_value``, ``param_value`` or
       ``query_value`` (the words of :func:`semantic_problem`).
+    * The sample figures of SEM-18 (§10.9): ``code.entities:sample``, and
+      ``code.fields:`` ``distinct``, ``length``, ``patterns``, ``secret`` or
+      ``floor`` (:func:`_figure_problem`).
     """
     if not isinstance(body, Mapping) or set(body) != {"v", *MODEL_SECTIONS}:
         return "body"
@@ -1713,6 +1812,7 @@ def shape_only(body: Any) -> str | None:
         return found
     targets = _targets(body)
     options = _declared_options(body)
+    samples = _samples(body)
     for section in MODEL_SECTIONS:
         parts = body[section]
         if not isinstance(parts, Mapping):
@@ -1722,7 +1822,7 @@ def shape_only(body: Any) -> str | None:
             if part not in SECTION_PARTS[section]:
                 known = any(part in s for s in SECTION_PARTS.values())
                 return f"{where}:{'section' if known else 'part'}"
-            found = _part_problem(section, str(part), items, targets, options)
+            found = _part_problem(section, str(part), items, targets, options, samples)
             if found is not None:
                 return f"{where}:{found}"
     return None
@@ -1738,6 +1838,7 @@ __all__ = [
     "CORE_PURPOSES",
     "DEFAULT_REVENUE",
     "FIELD_OPTIONS_MAX",
+    "FIGURE_KEYS",
     "FILTERS_MAX",
     "GRAINS",
     "GROUP_MAX",
@@ -1747,6 +1848,7 @@ __all__ = [
     "KIND_MEASURE",
     "KIND_QUERY",
     "LABEL_MAX",
+    "LENGTH_WORDS",
     "LOOKUPS",
     "MODEL_SECTIONS",
     "MODEL_V",
@@ -1763,11 +1865,14 @@ __all__ = [
     "PART_ITEMS_MAX",
     "PART_MEANINGS",
     "PART_TYPES",
+    "PATTERNS_MAX",
+    "PATTERN_WORDS",
     "PURPOSES",
     "PURPOSE_MEANINGS",
     "PURPOSE_WORDS",
     "RANK_LIMIT",
     "REVENUE_VALUES",
+    "SAMPLE_FLOOR",
     "SECTION_ADMIN",
     "SECTION_AI",
     "SECTION_CODE",
@@ -1802,6 +1907,7 @@ __all__ = [
     "composite",
     "connection_key_problem",
     "entry_of",
+    "has_money_mark",
     "is_catalogue",
     "is_semantic",
     "item_problem",
