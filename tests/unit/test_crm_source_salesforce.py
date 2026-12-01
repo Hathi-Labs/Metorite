@@ -17,7 +17,7 @@ network or holds a live credential.
 | SA1 | ``test_a_host_off_the_rule_sends_no_request``, ``test_a_redirect_is_refused_and_not_followed``, ``test_the_guard_refuses_http_and_another_port``, ``test_a_refresh_to_another_host_sends_nothing_more``, ``test_each_request_is_pinned_and_plain`` |
 | SA2 | ``test_discovery_keeps_and_skips_each_object_with_a_code``, ``test_a_refused_object_is_skipped_and_the_run_goes_on``, ``test_a_skipped_object_costs_no_call``, ``test_a_cut_describe_skips_the_object``, ``test_an_object_with_no_keyset_is_skipped``, ``test_the_mirror_selects_no_file_body_compound_or_secret_field`` |
 | SA3 | ``test_a_keyset_read_of_three_pages_returns_each_record_once``, ``test_a_read_resumes_from_a_stored_cursor``, ``test_a_chunked_answer_is_read_by_keyset``, ``test_task_and_event_read_archived_rows``, ``test_list_deleted_reads_the_recycle_bin``, ``test_a_wide_object_reads_in_field_groups``, ``test_a_page_that_fills_the_cap_asks_for_fewer_rows`` |
-| SA4 | ``test_a_name_off_the_shape_never_reaches_a_query``, ``test_an_entity_off_the_shape_sends_nothing``, ``test_a_cursor_off_its_shape_sends_no_query``, ``test_an_id_off_its_shape_sends_nothing``, ``test_each_time_literal_is_utc_with_z`` |
+| SA4 | ``test_a_name_off_the_shape_never_reaches_a_query``, ``test_each_builder_refuses_a_value_off_its_shape``, ``test_an_entity_off_the_shape_sends_nothing``, ``test_a_cursor_off_its_shape_sends_no_query``, ``test_an_id_off_its_shape_sends_nothing``, ``test_each_time_literal_is_utc_with_z`` |
 | SA5 | ``test_no_error_log_or_repr_holds_a_secret_or_a_value`` |
 | SA7 | ``test_the_call_past_the_budget_is_not_sent``, ``test_less_than_20_percent_left_stops_before_the_next_call``, ``test_a_retry_counts_against_the_budget`` |
 | SA8 | ``test_every_guard_call_of_the_adapter_is_a_get``, ``test_a_planted_post_is_found``, ``test_no_url_of_an_answer_is_followed`` |
@@ -762,6 +762,23 @@ async def test_list_by_ids_reads_at_most_100_ids(org: Org) -> None:
         await src.list_by_ids("Account", [f"001{i:015d}" for i in range(101)])
     got = await src.list_by_ids("Account", [rows[3]["Id"], rows[1]["Id"], "001999999999999999"])
     assert [r.ext_id for r in got] == [rows[3]["Id"], rows[1]["Id"]]
+
+
+@pytest.mark.parametrize("bad", OFF_SHAPE)
+def test_each_builder_refuses_a_value_off_its_shape(bad: str) -> None:
+    """The second check: a caller that forgot the first gets no query text."""
+    with pytest.raises(ValueError):
+        soql.select(["Id", bad], "Account")
+    with pytest.raises(ValueError):
+        soql.select(["Id"], bad)
+    with pytest.raises(ValueError):
+        soql.keyset_clause(bad, _t(T1), "001000000000000000")
+    with pytest.raises(ValueError):
+        soql.order_by(bad)
+    with pytest.raises(ValueError):
+        soql.ids_clause(["001000000000000000", bad])
+    with pytest.raises(ValueError):
+        soql.keyset_clause("SystemModstamp", _t(T1), bad)
 
 
 async def test_each_time_literal_is_utc_with_z(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
