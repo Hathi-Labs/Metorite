@@ -54,6 +54,9 @@ NO_BUILDER = {
     "decision": f"tasks:{TID}",
     # AO-2: the AI vendor alert gives no feed signal. Its entity is the vendor.
     "provider_alert": "providers:anthropic",
+    # WS-STU I8b-1b: the connection ask gives no feed signal. Its entity is
+    # the provider.
+    "connection_ask": "integrations:ask:mcp:tally",
 }
 
 
