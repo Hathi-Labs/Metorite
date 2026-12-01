@@ -3745,11 +3745,13 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 
 - **The room rule has its own switch.** With `SEAMLESS_TOOLS_ORGS` on, `spare` and `_leave_order` act also where `HELD_CARD_WRITES_ORGS` is off. The held writes of D169 keep their own switch.
 - **G1 (rung 0).** In the cap loop of `choose`, packs leave in this order, until the count guard holds:
-  1. a new pack that came in only by the words of this turn, the last one first
-  2. a sticky pack that this turn does not name, least recently used first
+  1. a sticky pack that this turn does not name, least recently used first
+  2. a new pack that came in only by the words of this turn, the last one first
   3. a sticky pack that this turn names, least recently used first
 
-  A pack of the surface or of a reference does not leave. Named packs can remain over the guard. Then the pack that came in last by the words of this turn stays out of the request. Its load fails closed, and the model-only note says: finish this part first, then load it. This is a real limit (L6), and no text names a tool or a later message.
+  This order keeps D169 item 8: a new need never loses to an old sticky pack. It agrees with steps 2 and 3 of the list above. Among the new packs, STL-1 keeps the rule of task 1573. A pack of the surface only leaves before a pack of the words.
+
+  Named packs can remain over the guard. Then the pack that came in last by the words of this turn stays out of the request. Its load fails closed, and the model-only note says: finish this part first, then load it. This is a real limit (L6), and no text names a tool or a later message.
 - **The history.** A pack that leaves keeps its results in the history. When a later step needs it, it loads again in silence. A pack leaves and comes back at most twice in a run. The log counts each swap.
 - **A stored call to a tool that left.** Since task 1747, a turn can start with a pack gone while the history of earlier turns names its tool. The model then got "Function not found" and no error from the provider (`tool_packs.py:4553-4555`). That evidence is from a later turn, not from the same run. So STL-4 probes a swap inside one run on each vendor of the chains before it merges.
 
@@ -3844,7 +3846,7 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
   - A site that reads `MAX_PACKS` or `MAX_REQUEST_TOOLS` and is not in this list is a defect. `::test_no_max_packs_site_binds_when_on` finds it.
 - **Not in STL-1.** No `PACK_TOKENS` and no token budget (STL-2). No index in the description (STL-3). No load of several packs in one call (STL-5). No leave orders 4 and 5 (STL-4). No unknown-name path (STL-6). No change to the WT-4 line or the step rows (STL-7).
 - **Done when.** A replay of §11.2 as a unit test keeps both packs with the flag on, and gives the choice of today with it off. No note text holds the phrases of §11.5.5. The scripted eval `--arms pack,stl` is the done-when of STL-8. STL-8 merges after STL-1 and before the flip.
-- **Fences.** `test_seamless_tools.py::test_named_sticky_pack_outlasts_word_pack`, `::test_named_pack_never_leaves_for_word_pack` (two named packs over the guard), `::test_flag_off_keeps_the_caps`, `::test_no_max_packs_site_binds_when_on`, `::test_offer_holds_each_allowed_pack`, `::test_notes_hold_no_ask_again`, `::test_room_rule_without_held_card_writes` and `::test_flag_reloads_without_restart`.
+- **Fences.** `test_seamless_tools.py::test_named_sticky_pack_outlasts_word_pack`, `::test_named_pack_never_leaves_for_word_pack` (two named packs over the guard), `::test_g1_order_of_the_three_classes`, `::test_flag_off_keeps_the_caps`, `::test_no_max_packs_site_binds_when_on`, `::test_offer_holds_each_allowed_pack`, `::test_notes_hold_no_ask_again`, `::test_room_rule_without_held_card_writes` and `::test_flag_reloads_without_restart`.
 - **Verify.** `timeout 900 uv run pytest tests/unit/test_seamless_tools.py tests/unit/test_tool_packs_choice.py tests/unit/test_exact_tool_count.py tests/unit/test_pack_room.py tests/unit/test_load_skill_tools.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_integrations_env_hardening.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-8.** Files: `evals/one_assistant_measure/run.py`, `checks.py`, `scenarios.py` and `README.md`, and `tests/unit/test_one_assistant_measure_stl.py` (new). Done when: `--scripted --arms pack,stl` runs the four `stl_*` chats, and the checks of §11.7 return None on each other arm. Fence: `test_one_assistant_measure_stl.py`.
