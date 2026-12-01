@@ -5,7 +5,7 @@ Spec: ``project_management_app.md`` §6.4, task 4693.
 ``agent_dispatch.on_event`` starts an agent run when a member assigns a task
 to ``agent:<name>``. ``_RUNS`` and ``_LIVE`` live in one process, so they
 cannot cap a gateway with two workers. The cap reads the ledger
-``pm_agent_dispatch_runs`` (migration 569), which each worker shares. It
+``pm_agent_dispatch_runs`` (migration 575), which each worker shares. It
 takes an advisory lock on the org and the member, counts that member's open
 runs, and inserts the ledger row of each run it admits, in the transaction
 that writes the "started" row. Its ``task_id`` has no foreign key, so a task
@@ -587,7 +587,7 @@ def test_the_ledger_refuses_a_task_of_another_org(
     board, app_engine,  # noqa: F811
 ) -> None:
     """Bound to org A, a ledger row that names a task of org B is refused
-    (the same-org guard of migration 569)."""
+    (the same-org guard of migration 575)."""
     from sqlalchemy.exc import DBAPIError
 
     other = board.promoted.org_a

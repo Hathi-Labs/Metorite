@@ -849,7 +849,7 @@ class FakeProjectsDB:
         # A lock returns nothing that a route reads, and one process holds it.
         if "pg_advisory_xact_lock" in statement:
             return _Result([])
-        # H-444 gap 1: the ledger of the dispatch cap (migration 569,
+        # H-444 gap 1: the ledger of the dispatch cap (migration 575,
         # `agent_dispatch._OPEN_RUNS_SQL`, `_INSERT_RUN_SQL` and
         # `_CLOSE_RUN_SQL`). The fake skips the time window.
         # `test_projects_agent_dispatch_cap_r8.py` runs the real statements

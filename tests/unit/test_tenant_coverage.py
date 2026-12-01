@@ -449,7 +449,7 @@ def test_the_dispatch_record_is_tenant_scoped() -> None:
 
 
 def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
-    """H-444 gap 1 (``project_management_app.md`` §6.4, migration 569).
+    """H-444 gap 1 (``project_management_app.md`` §6.4, migration 575).
     ``pm_agent_dispatch_runs`` holds the agent runs of the members of one
     organization. It must never be exempt, and the committed policy phase
     must carry it (R5)."""

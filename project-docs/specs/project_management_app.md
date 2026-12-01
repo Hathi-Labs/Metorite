@@ -14,7 +14,7 @@
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
 > module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
-> It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 569). No flag.
+> It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
 > `PROJECTS_AGENT_DISPATCH` stays OFF. The owner confirms the three defaults (task 4693). Gaps 2 to 5 stay open.
 > 🟢 **WS-39 WM-5 BUILT 2026-11-11, not merged** (§13.6a, migration 516, task 984). The Goal type
 > (`pm_task_types.is_goal`) and the Goal of an epic (`pm_tasks.goal_task_id`). `GET /projects/tasks/{id}` rolls a Goal
@@ -988,7 +988,7 @@ guarantee.
 >
 > **Status, 2026-12-01 (H-444 gap 1, task 4693): a cap on live runs.**
 > `_RUNS` and `_LIVE` live in one process, so they cannot cap two workers.
-> The cap reads the ledger table `pm_agent_dispatch_runs`, which migration 569
+> The cap reads the ledger table `pm_agent_dispatch_runs`, which migration 575
 > adds. The ledger keeps one row for each run, with FORCE RLS on the org.
 > Its `task_id` has no foreign key, so a task delete does not free a slot.
 > The cap does not read `pm_activities`, so that table needs no new index.

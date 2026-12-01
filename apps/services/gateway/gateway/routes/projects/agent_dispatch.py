@@ -74,7 +74,7 @@ run: the cap of H-444 gap 1 refuses it with one ``capped`` row. Fences:
 **A cap on live runs that holds across workers (H-444 gap 1, task 4693).**
 `_RUNS` and `_LIVE` live in one process, so they cannot cap a gateway with
 two workers. The cap reads the ledger `pm_agent_dispatch_runs` (migration
-569), which every worker shares. Its ``task_id`` has no foreign key, so a
+575), which every worker shares. Its ``task_id`` has no foreign key, so a
 task delete keeps the row of a live run. In the transaction that writes the
 "started" row, :func:`_admit` takes an advisory lock on the org and the
 member, counts that member's open runs, and inserts one ledger row for each
@@ -193,7 +193,7 @@ NO_MEMBER_BODY = (
 )
 
 #: The open runs of one member in one org (H-444 gap 1). The partial index
-#: `pm_agent_dispatch_runs_open_idx` of migration 569 serves it. The alias is
+#: `pm_agent_dispatch_runs_open_idx` of migration 575 serves it. The alias is
 #: the fingerprint that `tests/unit/_projects_fakes.py` answers.
 _OPEN_RUNS_SQL = """
     SELECT count(*) AS open_dispatch_runs

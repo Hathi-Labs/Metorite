@@ -1,5 +1,5 @@
 -- ============================================================================
--- 569_pm_agent_dispatch_runs.sql — the ledger of the cap on live agent runs
+-- 575_pm_agent_dispatch_runs.sql — the ledger of the cap on live agent runs
 -- that the Projects dispatch sink starts.
 --
 -- What: one new table, `pm_agent_dispatch_runs`. Each row is one run that
